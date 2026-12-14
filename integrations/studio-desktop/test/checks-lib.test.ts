@@ -41,16 +41,17 @@ test("a window asked for and never answered: its steps from its own opening, an 
 	assert.equal(loadSteps(KEY, before.length), "opened 15.2 s, asked for 21.2 s, committed not yet, first state not yet, loaded not yet");
 });
 
-test("a window that committed late: when, and where its first state says its request's time went", () => {
+test("a window that committed late: when, where its first state says its request's time went, and its page's last title", () => {
 	report([
 		...before,
 		{ since: 14004, what: "window-opened", key: KEY },
 		asked(KEY, 14230),
 		{ since: 44888, what: "did-commit-navigation", key: KEY },
-		{ since: 44998, what: "page", key: KEY, detail: { type: "state", n: 1, loaded: false, nav: { fetch: 2, connect: 29918, request: 29921 } } },
+		{ since: 44998, what: "page", key: KEY, detail: { type: "state", n: 1, loaded: false, title: "fennec studio", nav: { fetch: 2, connect: 29918, request: 29921 } } },
+		{ since: 45120, what: "page", key: KEY, detail: { type: "state", n: 2, loaded: false, title: "Not connected · fennec studio" } },
 	]);
 	assert.equal(
 		loadSteps(KEY, before.length),
-		"opened 14.0 s, asked for 14.2 s, committed 44.9 s, first state 45.0 s, loaded not yet; its request left 29921 ms after its navigation began",
+		'opened 14.0 s, asked for 14.2 s, committed 44.9 s, first state 45.0 s, loaded not yet; its request left 29921 ms after its navigation began; its page last titled "Not connected · fennec studio"',
 	);
 });

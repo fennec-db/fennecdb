@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { assertClean, CASE_BLIND, cmd, D, evalIn, lines, procs, quit, R, startApp, step, textOf, until, waitFor, waitStudio, log } from './lib.mjs';
+import { STUDIO_MS, assertClean, CASE_BLIND, cmd, D, evalIn, lines, procs, quit, R, startApp, step, textOf, until, waitFor, waitStudio, log } from './lib.mjs';
 
 assertClean('before');
 const FOLDER = join(R, 'new-here');
@@ -47,7 +47,8 @@ const started = await waitFor((l, i) => i >= n && l.what === 'server-started', 2
 assert.equal(started.path, FRESH);
 assert.ok(existsSync(FRESH));
 const KEY = `file:${FRESH}`;
-await waitFor((l, i) => i >= n && l.what === 'page' && l.key === KEY && l.detail?.type === 'state', 30000, 'its studio');
+// The window's first load, in a store of its own: on Windows a cold browser's (lib.mjs's STUDIO_MS).
+await waitFor((l, i) => i >= n && l.what === 'page' && l.key === KEY && l.detail?.type === 'state', STUDIO_MS, 'its studio');
 await waitFor((l, i) => i >= n && l.what === 'window-close' && l.key === 'newdb', 10000, 'the new-database window closing');
 
 step('close it: its server stops, and what is on disk is a database');
