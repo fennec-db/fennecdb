@@ -236,6 +236,10 @@ widened to pass a seed.
   its answer has reached the app, then or later, it is counted and its
   rows are left out of the end's checks (`World::lost_tail`). Drawn where
   F3 cannot reach ([below](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor)).
+  Under `always` there is no window: a write is answered once it is on
+  disk and a replay once all the database holds is, so a 200 the cut took
+  fails the run, its answer delivered or not. Read as a window there, a
+  server answering before its fsync passed every seed (the table below).
 - *A stream that missed `SENT_WAIT`* under `--sync always`: matters once
   failover is in scope (wave 5).
 
@@ -421,8 +425,10 @@ clogged link carries held, a binding's 10 s timeout meeting what is held
 longer; process crashes and power losses past the last fsync (a cut, a torn
 record, zeros after it or in its place); failed fsyncs (3%); the server's
 streams dropped; `online` flaps; index creates and drops; compacts;
-server restarts, which empty the change ring and the buckets, half of them
-a power loss where the seed's server may lose its power, which cuts what
+server restarts, which empty the change ring and the tenant's buckets (a
+scoped caller's `--request-rate` bucket outlives one: `rate.rs`'s table is
+the process's, keyed by the database's address, which the run keeps), half
+of them a power loss where the seed's server may lose its power, which cuts what
 no fsync covered -- `--sync <ms>`'s last interval, `off`'s every write
 since the file was written whole -- drawn only where F3 cannot reach
 ([below](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor));
@@ -464,8 +470,9 @@ After each event:
   sent under an idempotency key, one at a time, the first of the queue's
   (where the replica is not failed); a wait is at most the network's
   backoff's ceiling (`BACKOFF_MAX_MS`), the token's (`TOKEN_BACKOFF_MAX_MS`)
-  or the longest the server named (`retry_after_ms`), with its 30% jitter;
-  no action names an id the core cancelled; one token ask is out at a time,
+  where the server asks for one, or the longest the server named
+  (`retry_after_ms`), with its 30% jitter; no action names an id the core
+  cancelled; one token ask is out at a time,
   and none where the server asks for no token.
 - **A token's `exp`**, the rule of
   [access's CLAUDE.md](../../crates/fennec-http/src/access/CLAUDE.md) (*A
@@ -489,8 +496,10 @@ At the end, settled:
   acknowledged write left it, a delete included; a write in doubt may have
   landed or not, never twice, until a delete acknowledged after it, which
   is the row's end either way; a write resent past its key's lifetime, and
-  one acknowledged and lost to the server's power loss, are the documented
-  windows above.
+  one acknowledged and lost to the server's power loss under `--sync <ms>`
+  or `off`, are the documented windows above; under `always` a write the
+  server answered 200 and its power loss took fails the run at the restart
+  (`World::lost_tail`).
 - **S-end-4, no refusal.** The app's writes are valid by construction, so a
   `refused` action fails the run, but inside a documented window.
 - **Determinism**, the two runs' hashes, made by the runner.
@@ -603,8 +612,11 @@ first runs.
   ([above](#f3-a-servers-lost-changes-numbered-again-under-a-streams-cursor)):
   then a server's power loss is drawn under every `--sync` for every seed,
   and seed 317 pinned.
-- **Not drawn yet**: the `stop` signal; a rows or bytes quota, whose 507
-  the app's writes, valid by construction, may not meet; a streams quota's
+- **Not drawn yet**: a 503 naming its wait -- a move's, a failover's, the
+  connection ceiling's -- since the first harness's injected ones went:
+  the sync's branch is the 429's, which the tenant's buckets reach; the
+  `stop` signal; a rows or bytes quota, whose 507 the app's writes, valid
+  by construction, may not meet; a streams quota's
   429 at an opening, which wants a stream the server holds after its
   client went.
 - **Wave 4**: the model's draw of every write form in the simulator.

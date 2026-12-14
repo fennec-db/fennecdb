@@ -859,7 +859,7 @@ impl World {
             skeleton: ask.skeleton.then(|| {
                 vec![match &token {
                     Some(t) => format!(r#"{{"do": "start", "token": "{t}"}}"#),
-                    None => r#"{"do": "start"}"#.to_string(),
+                    None => r#"{"do": "start", "token": null}"#.to_string(),
                 }]
             }),
             frames: BTreeMap::new(),
@@ -1072,11 +1072,16 @@ impl World {
             }
             "wait" => {
                 let ms = int(member(a, "ms"));
-                // The network's backoff's ceiling, the token's, or the
-                // longest wait the server named, 30% jitter on top
+                // The network's backoff's ceiling, the token's where the
+                // server asks for one -- only a token's timer waits it --
+                // or the longest wait the server named, 30% jitter on top
                 // (`Sync::wait`).
+                let token = match self.faults.token_life {
+                    0 => 0,
+                    _ => fennec_abi::sync::TOKEN_BACKOFF_MAX_MS,
+                };
                 let most = fennec_abi::sync::BACKOFF_MAX_MS
-                    .max(fennec_abi::sync::TOKEN_BACKOFF_MAX_MS)
+                    .max(token)
                     .max(self.named_wait)
                     * 13
                     / 10
@@ -1864,14 +1869,29 @@ impl World {
     /// The server came back at change `kept` from `before`: each keyed
     /// write it answered past `kept` is gone, a documented window --
     /// `--sync <ms>` and `off` answer before the fsync -- once its answer
-    /// reached the app, now or later.
+    /// reached the app, now or later. Under `--sync always` none is: a
+    /// write is answered once it is on disk, a replay once all the
+    /// database holds is (`idempotent::replay`), and after a storage error
+    /// both are 500, so a 200 the cut took fails the run whether or not
+    /// it reached the app (server.html, `--sync`). Read as a window, a
+    /// server answering before its fsync passed every seed.
     fn lost_tail(&mut self, kept: u64, before: u64) {
         self.lost_changes += before - kept;
         let (gone, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut self.served)
             .into_iter()
             .partition(|w| w.0 > kept);
         self.served = stay;
-        for (_, inc, id, key) in gone {
+        for (seq, inc, id, key) in gone {
+            if self.faults.durable == Durable::Always {
+                self.violation(
+                    "lost write",
+                    format!(
+                        "{key}, answered 200 at change {seq} under --sync always, lost to \
+                         the server's power loss, which kept {kept} of {before}"
+                    ),
+                );
+                continue;
+            }
             match self.acked.contains(&(inc, id)) {
                 true => self.lost_write(&key),
                 false => {
@@ -2011,7 +2031,7 @@ impl World {
         if let Some(s) = &mut self.skeleton {
             s.push(match &self.token {
                 Some(t) => format!(r#"{{"do": "restart", "token": "{t}"}}"#),
-                None => r#"{"do": "restart"}"#.into(),
+                None => r#"{"do": "restart", "token": null}"#.into(),
             });
         }
         if self.net.partitioned {
