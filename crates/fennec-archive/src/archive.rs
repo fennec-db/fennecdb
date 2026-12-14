@@ -2319,26 +2319,23 @@ impl Archive {
         }
         let had = w.images;
         let taken = image.is_some();
-        match image {
-            Some(image) => {
-                // Timed by the archiver's clock, but never before the latest
-                // write the archive holds ([`Self::take`]): a clock behind
-                // the one that timed the writes dated the image before writes
-                // it follows, and `prune`, reading image times as in order,
-                // took it for the base of a window those writes are in,
-                // letting go of the image a restore inside it starts from.
-                let time = self.image_time(w.latest);
-                let path = self.image_path(seq, time);
-                self.put_with(&path, Role::Image, seq, time, image)?;
-                if let Some(s) = &mut w.segment {
-                    s.sync().map_err(unsynced)?;
-                }
-                w.segment = None;
-                w.at = seq;
-                w.images = true;
+        // Judged above: a hello with no image is at the place.
+        if let Some(image) = image {
+            // Timed by the archiver's clock, but never before the latest
+            // write the archive holds ([`Self::take`]): a clock behind the
+            // one that timed the writes dated the image before writes it
+            // follows, and `prune`, reading image times as in order, took
+            // it for the base of a window those writes are in, letting go
+            // of the image a restore inside it starts from.
+            let time = self.image_time(w.latest);
+            let path = self.image_path(seq, time);
+            self.put_with(&path, Role::Image, seq, time, image)?;
+            if let Some(s) = &mut w.segment {
+                s.sync().map_err(unsynced)?;
             }
-            // Judged above: a hello with no image is at the place.
-            None => {}
+            w.segment = None;
+            w.at = seq;
+            w.images = true;
         }
         // Written, and fsynced, only when it moved: an archiver of a node
         // says hello to every tenant each time it connects, and a thousand

@@ -97,7 +97,7 @@ pub fn line_history(line: &Line, view: &View) -> io::Result<History> {
     }
     // Newest first, the first of a generation on the chain taken: the
     // chain is fetched only as far down as that generation.
-    all.sort_by(|a, b| b.0.cmp(&a.0));
+    all.sort_by_key(|e| std::cmp::Reverse(e.0));
     let mut newest = None;
     for (n, key) in all {
         if view.range(n.gen().unwrap_or(0))?.is_some() {

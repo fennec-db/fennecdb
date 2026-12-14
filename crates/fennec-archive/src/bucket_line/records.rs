@@ -300,7 +300,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(key: &str, v: &str, most: usize) -> Result<Vec<u8>, String> {
-    if v.len() % 2 != 0 || v.len() / 2 > most {
+    if !v.len().is_multiple_of(2) || v.len() / 2 > most {
         return Err(format!("`{key}` is not a history's bytes"));
     }
     v.as_bytes()
