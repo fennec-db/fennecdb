@@ -3342,6 +3342,16 @@ said only that it read the line's generations, every 10 s for minutes;
 the refusal took `fennec verify` to find. The errors are the client's,
 scrubbed of secrets before any is made.
 
+*What these cost.* Nothing on a request's or a write's path: the keys are
+named and listed by the fence's thread, the writer's and a restore's, and
+an error is kept only where a store's call failed (a lock and a string,
+off every success). `fennec-server` (aarch64-apple-darwin, release, this
+change against train #855's head e2555283): `__TEXT`'s sections grow by
+2 619 bytes -- `__text` 1 984, unwind tables 556, strings 79 -- and the
+file by one 16 KiB page, 7 704 736 to 7 721 264; `fennec` (the `cli`
+profile) by 16 bytes. R2's order and `MemObjects`' check are in no
+binary.
+
 *The fence.* The holder of `g` holds its claim as slot 0 and takes slot
 `n + 1` every renewal (10 s); its lease runs to the first send of the
 newest slot it took plus 30 s on the boot clock (`lease::Moment`, which
