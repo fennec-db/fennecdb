@@ -1035,7 +1035,7 @@ password, client and server keys -- is no block any allocator takes back
 32 or more, none holding a key, where the same look found a block that
 held one), and no test may read a frame once its function returned: a test build
 notes each such run right after its wipe (`crypto::left`, fennec-wire's
-`tests::left`, a line under `#[cfg(test)]` beside each wipe, none in a
+`tests::left`, a line under `#[cfg(test)]` -- fennec-http's `any(test, feature = "test-seams")`, for fennec-archive's tests -- beside each wipe, none in a
 release), and the case holds the note to zeros. That holds that the wipe is
 there and zeros the run it names, not that no copy of the run is left
 elsewhere on the stack, which nothing holds (*Not defended*). What is read
@@ -1047,7 +1047,7 @@ build too, and out of line the machine code keeps plain stores as well
 of the first, inlined build for an `HmacKey`, a `seal::Key` and a `Secret`
 dropped from a box (`objdump -d` of a scratch example with the three drops
 `#[no_mangle]`).
-Miri interprets fennec-http's cases named `wipe` (`tools/miri.sh`): the
+Miri interprets fennec-http's cases named `wipe` and fennec-archive's seal's three (`tools/miri.sh`): the
 view of a run as `u64`s and the stores through it, the allocators' reads,
 and every case of that crate above that reads no file; those that read
 one -- a key file's, a JWKS file's -- are named without it, since Miri,

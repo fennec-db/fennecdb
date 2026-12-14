@@ -11,7 +11,8 @@
 #                               and a stream's lists, what fennec-abi reads
 #                               of a caller's buffers, the buffers a page
 #                               hands fennec-wasm's exports and an app
-#                               fennec-ffi's C ABI, and fennec-http's wipe
+#                               fennec-ffi's C ABI, fennec-http's wipe
+#                               and fennec-archive's seal
 #   aarch64-unknown-linux-gnu   fennec-core's own again, where aarch64 writes
 #                               its own: the CRC instruction, the lanes, the
 #                               NEON kernels
@@ -140,6 +141,20 @@ END
 }
 ABI=$(abi)
 
+# fennec-archive's seal (`seal.rs`, fennec-http's lib until the archive's
+# crate): a file's frames dropped in place and their key's field read back
+# where the drop left it, and a key read from hex or generated wiping the
+# bytes it was made of. Named, each, so that a run finding none fails:
+# `wipe` alone, which picked them in fennec-http's lib, matches crypto's
+# own tests there, and found nothing missing when they moved.
+seal() { names <<'END'
+seal::tests::frames_wipe_their_key_as_they_drop
+seal::tests::a_key_read_from_hex_wipes_the_bytes_it_read
+seal::tests::a_generated_key_wipes_the_random_bytes_it_was_made_of
+END
+}
+SEAL=$(seal)
+
 # fennec-ffi's test of `fennec_open` over a file, the one function of the C
 # ABI whose test opens one: the open locks it (`fcntl`'s `F_SETLK`) and maps
 # it, and Miri models neither. Every other function's is called at its edges.
@@ -192,6 +207,7 @@ miri $X86 +sse4.2 "$FLAGS" -p fennec-abi --lib -- $ABI
 # run as `u64`s at every offset and length, and each holder's drop read back
 # by `tests/wipe.rs`'s own allocator. The rest of the crate asks the kernel.
 miri $X86 +sse4.2 "$FLAGS" -p fennec-http --lib --test wipe -- wipe
+miri $X86 +sse4.2 "$FLAGS" -p fennec-archive --lib -- $SEAL
 miri $X86 +sse4.2 "$FLAGS" -p fennec-wasm --lib --
 miri $X86 +sse4.2 "$FFI_FLAGS" -p fennec-ffi --lib --test all -- tests:: bounds:: $FFI_OPEN $(skips "$FFI_FILES")
 miri $ARM +crc "$FLAGS" -p fennec-core --lib -- $KERNELS $(skips "$SLOW") $(skips "$ARM_LACKS")
