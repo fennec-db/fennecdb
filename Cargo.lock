@@ -497,6 +497,7 @@ dependencies = [
  "fennec-abi",
  "fennec-archive",
  "fennec-core",
+ "fennec-http",
  "fennec-ql",
  "fennec-tls",
 ]

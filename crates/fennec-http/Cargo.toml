@@ -35,6 +35,8 @@ fennec-abi = { workspace = true, features = ["sync"] }
 # benchmark's archive and restore -- as fennec-core's tests take fennec-ql.
 # Never a normal dependency: tools/deps_check.py refuses one.
 fennec-archive.workspace = true
+# This crate itself with `archive-crate`, for its examples and tests.
+fennec-http = { workspace = true, features = ["archive-crate"] }
 
 [features]
 # `timing`: where a request's time goes, phase by phase, at `GET /_timing`
@@ -54,6 +56,12 @@ tls = ["dep:fennec-tls"]
 # deploy/Dockerfile's `chaos` stage builds a binary with it, and fennec-server
 # built with it says so in its version. Off, none of it is compiled.
 test-clock = []
+# `archive-crate`: compiles nothing. It tells a program built both here and
+# over a release's tree -- examples/replica.rs, which the night lays over its
+# base (crates/fennec-bench/ycsb/run-ab.sh, HARNESS_BASE) -- that the archive
+# is fennec-archive's, where up to 0.2.0 it was this crate's. Turned on by
+# this crate's dev dependency on itself, for its examples and tests alone.
+archive-crate = []
 # `test-seams`: the seams fennec-http's lib tests use -- the system's
 # randomness given or refused on a test's thread (`crypto::given_randomness`,
 # `without_randomness`), the notes of a wipe's runs on the stack
