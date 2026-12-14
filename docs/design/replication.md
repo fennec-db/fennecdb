@@ -4242,11 +4242,14 @@ each of its opens on Linux. A rewrite of a running server's file -- a
 checkpoint, a compact under the lock or beside it -- writes the note again
 after its image, in the side file it renames into place, so with no fsync
 of its own (`Database::note_after_image`), and beside the writes before the
-head's patches, which flush it with the image's last bytes: no write call
-of its own either (the I/O gate's `io-compact` counted one when it came
-after them). The note's cost is its bytes, 10 at the root's history: once
-a run, in the file after the gate's setup (`file_before`, 32 -> 42 in each
-workload), and once a compact (`io-compact`'s side file). And its fsync: a node opens
+head's patches, which flush what is buffered. The note's cost is its
+bytes, 10 at the root's history: once a run, in the file after the gate's
+setup (`file_before`, 32 -> 42 in each workload), and once a compact
+(`io-compact`'s side file, 2 139 997 -> 2 140 007 bytes written); and a
+write call of its own where nothing is buffered as it goes in: a compact
+beside an idle database finds its side file flushed by the rounds before,
+and `io-compact` counted 5 -> 6 write calls with the note before the
+patches as after them. And its fsync: a node opens
 an idle-closed tenant on the request that names it, and that request
 waits for the note's fsync too. Measured on a 1 000-row file
 (`fs::open_serving`, then `note_run`, 200 opens, release): in a Linux
