@@ -40,6 +40,8 @@
 //! `Archive::held`), never read as another tenant's or a choice it did not
 //! make.
 
+pub mod bucket;
+
 use crate::archive::{Archive, Incoming, Parent, Took, Writer};
 use crate::seal::Key;
 use fennec_core::history::History;
@@ -163,8 +165,9 @@ pub struct NodeArchive {
     _lock: fennec_abi::lock::FileLock,
 }
 
-/// What the node's stream sends, decoded.
-enum NodeMessage {
+/// What the node's stream sends, decoded: the directory's session and a
+/// bucket's ([`bucket`]) read it alike.
+pub(crate) enum NodeMessage {
     Node,
     Hello {
         name: String,
@@ -721,7 +724,7 @@ impl Kept {
 }
 
 /// The node's stream, asked for from where the archives stand.
-fn open(upstream: &Upstream, places: &str) -> io::Result<Receiver> {
+pub(crate) fn open(upstream: &Upstream, places: &str) -> io::Result<Receiver> {
     let mut s = replication::connect(&upstream.addr)?;
     s.set_read_timeout(Some(replication::SILENCE))?;
     s.set_write_timeout(Some(replication::SILENCE))?;
@@ -753,7 +756,7 @@ fn node_sends(tag: u8) -> Option<u64> {
     }
 }
 
-struct Receiver<R = BufReader<fennec_http::dial::Stream>> {
+pub(crate) struct Receiver<R = BufReader<fennec_http::dial::Stream>> {
     r: R,
     /// The bytes of an image a hello announced that are still on the
     /// stream: passed over before the next message, where nothing took them
@@ -797,14 +800,14 @@ impl<R: BufRead> Receiver<R> {
     /// and checked as it streams (`replication::take_image`); what it left
     /// unread, refused part way, is passed over before the next message.
     #[deny(clippy::arithmetic_side_effects)]
-    fn take_image(&mut self, out: &mut dyn io::Write) -> io::Result<()> {
+    pub(crate) fn take_image(&mut self, out: &mut dyn io::Write) -> io::Result<()> {
         let (taken, left) = replication::taken_of(&mut self.r, self.unread, out);
         self.unread = left;
         taken
     }
 
     #[deny(clippy::arithmetic_side_effects)]
-    fn receive(&mut self) -> io::Result<NodeMessage> {
+    pub(crate) fn receive(&mut self) -> io::Result<NodeMessage> {
         let bad = || io::Error::other("the node sent a message it should not");
         if self.unread > 0 {
             let n = std::mem::take(&mut self.unread);

@@ -883,3 +883,122 @@ fn every_refusal_of_the_line_comes_before_a_lock_or_a_request() {
     assert!(!said.contains("SECRETMARKER"), "{said}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A tenant of a node, written as a client writes: executed, then synced,
+/// which sends it on.
+fn tenant_exec(t: &fennec_http::tenants::Tenant, sql: &str) {
+    let durable = {
+        let mut g = t.db.write().unwrap();
+        g.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+        g.flush().unwrap()
+    };
+    if let Some(d) = durable {
+        d().unwrap();
+    }
+}
+
+/// A node's tenants archived into one root under one fence
+/// (`fennec_archive::node_archive::bucket`, through the S3 client), and
+/// each tenant's line then verified, restored and pruned by the shell as
+/// any line is, with no read of its root: a tenant's line is a line alone.
+/// It takes [`store`], so `tools/s3_compat.py` runs it on a real store.
+#[test]
+fn a_nodes_tenants_lines_read_alone_with_the_shell() {
+    use fennec_archive::bucket_line::follow::Archiving;
+    use fennec_archive::bucket_line::Timings;
+    use fennec_archive::node_archive::bucket::{self, NodeArchiving};
+    use fennec_http::tenants::{Replicated, Tenants};
+    let d = scratch("node-root");
+    let s = store();
+    fennec_http::audit::set_delay(0);
+    let tenants = Arc::new(
+        Tenants::new(d.join("node"))
+            .unwrap()
+            .with_replication(Replicated {
+                token: TOKEN.into(),
+                buffer: 8 << 20,
+                upstream: None,
+                sync_on_write: true,
+            }),
+    );
+    let cfg = Config {
+        addr: "127.0.0.1:0".into(),
+        admin_token: Some("adm".into()),
+        sync_on_write: true,
+        ..Config::default()
+    };
+    let server = Server::with_tenants(Arc::clone(&tenants), cfg);
+    let listener = server.bind().unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let _ = server.serve_on(listener);
+    });
+    let mut made = Vec::new();
+    for name in ["acme", "beta"] {
+        let t = tenants.create(name).unwrap();
+        tenant_exec(&t, "create collection notes (n int)");
+        for n in 1..=5 {
+            tenant_exec(&t, &format!("put notes {{n: {n}}}"));
+        }
+        made.push(t);
+    }
+    let mut na = NodeArchiving::new(Archiving {
+        timings: Timings {
+            renew: Duration::from_secs(1),
+            valid: Duration::from_secs(3),
+            lag: Duration::from_secs(3),
+        },
+        put_every: Duration::from_millis(100),
+        image_every: Duration::from_secs(3600),
+        keep: None,
+        host: "test".into(),
+        version: "0.0.0".into(),
+    });
+    na.scratch = d.join("scratch");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let objects = s.objects("root");
+    let (flag, node_url) = (Arc::clone(&stop), url.clone());
+    let archiver = std::thread::spawn(move || {
+        let upstream =
+            fennec_archive::node_archive::node_upstream(&node_url, TOKEN.into()).unwrap();
+        bucket::follow(objects, None, &upstream, &na, &flag, &|_| {})
+    });
+    for (t, name) in made.iter().zip(["acme", "beta"]) {
+        line_reaches(
+            &s,
+            &format!("root/{name}"),
+            t.db.read().unwrap().change_seq(),
+        );
+    }
+    for n in 6..=8 {
+        tenant_exec(&made[0], &format!("put notes {{n: {n}}}"));
+    }
+    let seq = made[0].db.read().unwrap().change_seq();
+    line_reaches(&s, "root/acme", seq);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    archiver.join().unwrap().unwrap();
+
+    let line = s.url("root/acme");
+    let (code, text) = run(&s, &["verify", &line]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(&format!(" to {seq}, from ")), "{text}");
+    let out = d.join("acme.fennec");
+    let (code, text) = run(&s, &["restore", &line, out.to_str().unwrap()]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(restored_ns(&out), (1..=8).collect::<Vec<_>>());
+    let (code, text) = run(&s, &["prune", &line, "--keep", "7d"]);
+    assert_eq!(code, 0, "{text}");
+    let again = d.join("again.fennec");
+    let (code, text) = run(&s, &["restore", &line, again.to_str().unwrap()]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(restored_ns(&again), (1..=8).collect::<Vec<_>>());
+    let beta = d.join("beta.fennec");
+    let (code, text) = run(
+        &s,
+        &["restore", &s.url("root/beta"), beta.to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(restored_ns(&beta), (1..=5).collect::<Vec<_>>());
+    drop(made);
+    let _ = std::fs::remove_dir_all(&d);
+}

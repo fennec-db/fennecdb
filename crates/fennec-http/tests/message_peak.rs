@@ -897,6 +897,7 @@ fn a_restore_from_a_bucket_checks_what_it_fetched_within_its_budget() {
         change: 0,
         time: 0,
         history: db.history().current(),
+        after: 0,
     };
     let mut w = LineWriter::begin(std::sync::Arc::clone(&line), 1, start, db.history()).unwrap();
     let image = db.snapshot();
