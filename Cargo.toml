@@ -138,9 +138,11 @@ opt-level = "z"
 [profile.cli.package.fennec-bucket]
 opt-level = "z"
 # The archive (crates/fennec-archive) waits on a disk or a bucket, and no
-# request or write runs it: built for size, as fennec-bucket is
-# (docs/design/crates.md#the-archive-crate). The shell built fennec-http,
-# which held it before, for size already.
+# request or write runs it: built for size, as fennec-bucket is, it took
+# 36 864 bytes off the x86_64 server, its code 36% smaller, at 7% more
+# instructions a record of a restore of one-row writes; "s" took none off
+# and cost half that (docs/design/crates.md#the-archive-crate). The shell
+# built fennec-http, which held it before, for size already.
 [profile.release.package.fennec-archive]
 opt-level = "z"
 [profile.cli.package.fennec-archive]
