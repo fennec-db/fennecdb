@@ -1371,10 +1371,30 @@ goes out (`answered_at_home`): a write that landed and is answered past
 as a tenant's is under a router's lease (`unknown_outcome` is
 `outcome_unknown`'s body, its words given); an unmarked read answered past
 `reads` is 503. A marked request runs as it is, its answer asked only where
-it replays a kept write. The paths that do not go through `handle` ask
-`refused_at_home`: a subscription as it opens and as it is seeded again
-(`sse::serve`'s reseed), and `/_changes` past its token. `/_ready` answers
-`reads`, with the state and the generation.
+it replays a kept write. An answer that goes out after a wait is asked
+again then: a write held by `Fennec-Wait` (`held_answered`, at its wait's
+end and at a shutdown's -- its run wrote nothing, so its answer is a read,
+asked of `reads`), and a `/_changes` page that waited for writes. The paths
+that do not go through `handle` ask `refused_at_home`: a subscription as it
+opens and at the top of each turn after (`sse::serve`), ending with an
+`error` event, and `/_changes` past its token and again as its page goes
+out (a consumer's commit aside: a write, which the engine's fence holds).
+`/_ready` answers `reads`, with the state and the generation.
+
+*Found in review:* the first version asked a held write only as each run
+was let in and answered, and a stream only as it was seeded again. A held
+claim let in before a handover was answered `200 {"affected":0}` 20 s on,
+while the new holder held a row it matched, and a stream opened under the
+lease stayed open past a handover with keep-alives alone, the old instance
+staying up in the lost state. A stream turns at a write, a row's time or a
+keep-alive's wait (`--http-keepalive`, 20 s), so it ends within one of
+those past the lease: no write of another generation ever reaches it, so
+nothing is sent meanwhile but keep-alives. Waking it at the lease's end
+was weighed and left: a lapse is a known time, but a handover's close is
+not, and a wake would need the home to reach every stream's hub. *Costs*
+nothing without a bucket: `held_answered` is cold and asks an `Option`;
+`/_changes` asks `refused_at_home` once more, an `Option`'s look; a
+stream's turn the same look.
 
 **The handover** -- on a want, and in the one shutdown -- closes the gate,
 flushes the database so its stream sends its last writes, waits for the
@@ -1386,7 +1406,12 @@ way would end the generation before a segment of it, which a reader of a
 generation no later one bounded would then take past its end: so a
 shutdown whose segments' thread is still putting puts no `.end` and leaves
 the lease to lapse (33 s for the next start), as the design's section 4.4
-has it. After a handover the fence watches for the next claim; where none
+has it. The segments' thread is idle while the bucket is behind where an
+image of writes that outran it is uploading on the receiving thread: the
+stop then ends the generation at the change the bucket holds and logs it
+with the database's (`a_stop_with_the_bucket_behind_ends_at_what_it_holds`;
+the first version of the user's page said such a stop left its lease to
+lapse). After a handover the fence watches for the next claim; where none
 comes within 1.1 leases it claims the next generation itself (`How::TookBack`),
 and `fennec-home` puts its `.start` at the line's end -- refused unless the
 bucket holds this server's writes exactly through it -- and opens the gate.
@@ -1466,6 +1491,10 @@ ignored; `an_image_uploading_holds_no_segment`: the image taken under the
 segments' writer; `handed_over_takes_back`: the line never taken back;
 `store_ignoring_if_none_match_is_refused`: the probe left out;
 `secrets_stay_out_of_logs`: a store's error body logged whole;
+`past_a_handover_held_writes_and_streams_are_refused`: a held answer sent
+as its run left it, and a stream asking the home only as it is seeded
+again; `a_stop_with_the_bucket_behind_ends_at_what_it_holds`: no end put
+where the bucket is behind;
 `bucket_flags_are_refused_where_they_cannot_hold`: `--s3-endpoint` taken
 alone), and `fennec-http`'s `a_bucket_homes_answers_are_asked_again` (the
 answer's re-check left out).

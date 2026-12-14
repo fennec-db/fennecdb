@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-server's invariants -- every way it stops is the one shutdown, it archives itself over a socket pair, a home in a bucket answers only under its lease, and a start as root becomes its user before it touches a file -- for code in `crates/fennec-server/`; the archive's rule binds fennec-http's `replication::serve_self` and `Archive::follow_on` too, the bucket's its `Home`, `handle_home`, `answered_at_home` and `refused_at_home`. A replica's comparison with its primary, which `main` starts (`--replica-compare`, `compare::start`), is fennec-http's: its rule is in [crates/fennec-http/src/replication/CLAUDE.md](../fennec-http/src/replication/CLAUDE.md), read before changing how the comparison is started. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
+fennec-server's invariants -- every way it stops is the one shutdown, it archives itself over a socket pair, a home in a bucket answers only under its lease, and a start as root becomes its user before it touches a file -- for code in `crates/fennec-server/`; the archive's rule binds fennec-http's `replication::serve_self` and `Archive::follow_on` too, the bucket's its `Home`, `handle_home`, `answered_at_home`, `held_answered` and `refused_at_home`. A replica's comparison with its primary, which `main` starts (`--replica-compare`, `compare::start`), is fennec-http's: its rule is in [crates/fennec-http/src/replication/CLAUDE.md](../fennec-http/src/replication/CLAUDE.md), read before changing how the comparison is started. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../../CLAUDE.md).
 
 ## Invariants
 
@@ -48,8 +48,9 @@ write past the lease's end or the 30 s lag bound as its block lands
 (`Database::set_fence`, `Gate::writes`); `handle_home` refuses an unmarked
 request past the lease as it is let in and asks again as its answer goes
 out (`answered_at_home`: a landed write past it is outcome unknown, a read
-503), and every other path an unmarked read takes -- a subscription's seed,
-`/_changes` -- asks `refused_at_home`. A want and the one shutdown hand
+503), a held write's at its wait's end (`held_answered`); every other path
+an unmarked read takes -- a subscription at each turn, `/_changes` let in and
+answered -- asks `refused_at_home`. A want and the one shutdown hand
 over: writes closed, the last segment put, then the `.end`, never at a
 change the bucket does not hold. Without a bucket no fence, thread or pair
 exists. A new path that reads or writes the file meets the gate, held by

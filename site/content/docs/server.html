@@ -692,7 +692,8 @@ about 31 s of answered writes are only on the local disk. A write past the
 bound is 503 with <code>Retry-After</code>, so a bulk import is slowed to the
 uplink; writes that outrun it by more than the replication ring
 (<code>--replication-buffer</code>, 64 MiB) go to the bucket as an image of
-the database in their place. A handover loses no write. Past its lease a server answers no
+the database in their place. A handover a new server asks for loses no
+write. Past its lease a server answers no
 unmarked read either: behind a load balancer a client writes through one
 instance and reads through another, and a read from a file the line has
 moved past would lose the client's own write without an error.</p>
@@ -715,15 +716,23 @@ process starved between the two -- says neither: its answer is 500 with
 <code>"outcome": "unknown"</code>, the change it landed at beside it, as a
 tenant node's is under its router's lease. Every path a write or an unmarked
 read takes meets the fence: the REST routes, <code>/query</code>,
-<code>/batch</code>, <code>/_call</code>, the MCP endpoint, a subscription's
-seed and <code>/_changes</code>; the engine refuses a write past it as its
-block lands, a scheduled statement's or a hook's too.</p>
+<code>/batch</code>, <code>/_call</code>, the MCP endpoint and
+<code>/_changes</code>, each answer asked again as it goes out -- a write
+held by <code>Fennec-Wait</code> and a <code>/_changes</code> page that
+waited too, at the end of their wait -- and a subscription, which ends with
+an <code>error</code> event at its next turn past the lease (a write, or
+<code>--http-keepalive</code>'s 20 s); the engine refuses a write past it as
+its block lands, a scheduled statement's or a hook's too.</p>
 
 <p><b>The one shutdown hands over.</b> <code>SIGTERM</code> closes the
-writes, puts the last segment and ends the generation before the last sync:
-the next start claims at once. One that runs out of time (four seconds for
-the bucket to catch up) leaves its lease to lapse, and the next start waits
-33 s. A server that handed over watches for the next claim: where none comes
+writes, waits up to four seconds for the bucket to hold every write the
+server answered, and ends the generation at the change the bucket holds
+before the last sync: the next start claims at once. Where the bucket was
+further behind -- an image of writes that outran it still uploading -- the
+server logs the change it ends at and the database's: on a disk that keeps
+its file the next start puts the writes past it, and on one that resets they
+are lost. One whose last segment is still on its way two seconds later puts
+no end, so its lease lapses and the next start waits 33 s. A server that handed over watches for the next claim: where none comes
 within 33 s -- the new server died in its restore -- it takes the line back,
 its file at the line's end, and answers again. A server that lost the line
 says how many of its writes were not archived and does not exit: under a
