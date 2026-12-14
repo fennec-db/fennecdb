@@ -4191,9 +4191,15 @@ A router's directory, which only routers follow and only by replication,
 takes no run (`settle_history`'s `runs`).
 
 *When the run changes.* Only at an open that cannot tell its last writer
-stopped clean: the file does not end with a close's mark, or holds no
-record (`Database::stopped_clean`, from the load's walk: the whole file
-ends where the last whole mark does). A server's stop ends the file with
+stopped clean: the file ends neither with a close's mark nor at an image's
+end with nothing after it, and holds a record (`Database::stopped_clean`,
+from the load's walk: the whole file ends where the last whole mark or the
+image does). An image alone is a file written whole and renamed into
+place -- a tenant moved to another node (`Tenants::import`), a restore, a
+writer at rest's compact -- which lost nothing; read as unclean, a move
+forked its tenant's history, which a node's archive holds it never does
+(`node_archive`'s `a_tenant_moved_between_nodes_goes_on_in_each_nodes_archive`
+failed so). A server's stop ends the file with
 one after its last sync and checkpoint, and syncs it (`Database::close_log`,
 the one shutdown's and a node's for each open tenant); a file's sink
 writes one as it is dropped, a tenant's idle close among them. That alone
@@ -4204,8 +4210,12 @@ streams were sent past. So a server opening a file that did stop clean
 writes its history record again and fsyncs it before it serves
 (`Database::note_run`), by the file's own fsync (`Sink::sync_direct`): the
 log's first sync would have made a read-only tenant's 260 KB sync log at
-each of its opens on Linux. The file then ends with no mark while the run
-writes it, whatever a power loss takes. A clean stop and start keeps the
+each of its opens on Linux. A rewrite of a running server's file -- a
+checkpoint, a compact under the lock or beside it -- writes the note again
+after its image, in the side file it renames into place, so with no fsync
+of its own (`Database::note_after_image`); a promotion notes its run as it
+forks. The file then ends neither with a mark nor at an image while the
+run writes it, whatever a power loss takes. A clean stop and start keeps the
 history; every `--sync` forks at an unclean open, `always` too, since its
 stream also sends before the fsync. A close's mark a power cut tore is
 read as unclean -- a fork nobody needed, which costs a stream nothing -- and

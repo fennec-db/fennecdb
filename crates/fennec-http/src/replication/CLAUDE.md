@@ -98,12 +98,13 @@ its token (`admitted`), a stream's before its head.
 
 **[A stream resumes on its history, which an unclean open forks.](../../../../docs/design/replication.md#a-streams-history)**
 A change stream is sent a write before its fsync, under every `--sync`, so
-a server opening a file that does not end with a close's mark
-(`Database::stopped_clean`) forks its history where the file came back
-(`settle_run`), and one that does writes its history again and fsyncs it
-before it serves (`Database::note_run`, the file's own fsync: no sync log
-begun); a stop ends the file with the mark, synced (`close_log`). A
-router's directory takes no run. A seed's last part names its history
+a server opening a file that ends neither with a close's mark nor at an
+image (`Database::stopped_clean`) forks its history where the file came
+back (`settle_run`), and notes its run, fsynced before it serves
+(`Database::note_run`, the file's own fsync: no sync log begun), again
+after each rewrite's image (`note_after_image`) and at a promotion; a stop
+ends the file with the mark, synced (`close_log`). A router's directory
+takes no run. A seed's last part names its history
 after its rows; a stream resumed with `since` goes on only where the
 history its `Fennec-History` names holds that change (`sse::resumes`,
 `History::holds`: none named is the root's, up to its first fork), and

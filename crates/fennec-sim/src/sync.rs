@@ -546,7 +546,11 @@ fn mint(by: &Access, exp: i64) -> String {
 impl Server {
     fn new(f: &Faults) -> Server {
         let disk = Disk::new();
-        let db = Database::with_sink(Box::new(disk.clone()));
+        let mut db = Database::with_sink(Box::new(disk.clone()));
+        // Its run noted, as `fennec-server` settles a new file's before it
+        // serves (`replication::settle_run`): a compact's image then carries
+        // the note after it, as every restart's does (`World::restart`).
+        fennec_http::replication::settle_run(&mut db, false).expect("the run is settled");
         let mut s = Server {
             db: Arc::new(RwLock::new(Database::new())),
             disk,
@@ -1850,8 +1854,8 @@ impl World {
         // history of its own where the file did not stop clean, its id
         // drawn from the run (`replication::sim::ids`).
         fennec_http::replication::sim::ids(Some(self.seed.rotate_left(29) ^ entry));
-        let forked = fennec_http::replication::settle_run(&mut db, false)
-            .expect("the run is settled");
+        let forked =
+            fennec_http::replication::settle_run(&mut db, false).expect("the run is settled");
         self.say(
             Node::Server,
             &format!(
