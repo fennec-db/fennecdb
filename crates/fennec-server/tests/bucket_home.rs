@@ -2,6 +2,13 @@
 //! whose home is a bucket, against the stand-in S3 server
 //! (`fennec_server::bucket_home`; docs/design/durability.md#a-server-whose-home-is-a-bucket).
 //!
+//! The tests that need no fault of the stand-in's take [`store`], which is
+//! a real store where `FENNEC_BUCKET_URL` names one, as fennec-bucket's
+//! `tests/store.rs` is pointed at one: `tools/s3_compat.py`, the weekly
+//! `s3-compat.yml` against SeaweedFS, runs them there by name. The rest
+//! take [`stand_in`] whatever the environment says: a real store cannot be
+//! told to hang or to ignore `If-None-Match`.
+//!
 //! Each test runs the binary at the server's own timings -- a 10 s
 //! renewal, a 30 s lease, a candidate's 33 s wait, a 30 s lag bound -- so a
 //! test that waits out a lease takes that long; each waits for an event,
@@ -13,7 +20,7 @@ use crate::support::{column, command_env, ended, start_env, tmp, Http, Server, S
 use fennec_bucket::stand_in::{Act, Fault, Gate, Key, StandIn, When};
 use fennec_http::crypto::Secret;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,8 +45,109 @@ fn key(access: &str) -> Key {
 }
 
 /// The stand-in, taking the two servers' key pairs.
-fn store() -> StandIn {
+fn stand_in() -> StandIn {
     StandIn::start(&[BUCKET], vec![key("AKIDA"), key("AKIDB")]).unwrap()
+}
+
+/// Where a test's servers find their line: the store's endpoint, the line,
+/// and what a server started as `access` signs with.
+trait Reach {
+    fn endpoint(&self) -> Option<String>;
+    fn line(&self) -> String;
+    fn env(&self, access: &str) -> Vec<(String, String)>;
+}
+
+impl Reach for StandIn {
+    fn endpoint(&self) -> Option<String> {
+        Some(self.url())
+    }
+
+    fn line(&self) -> String {
+        LINE.into()
+    }
+
+    /// Its own key pair for each server, so a fault falls on one's
+    /// requests alone.
+    fn env(&self, access: &str) -> Vec<(String, String)> {
+        env_of(access).to_vec()
+    }
+}
+
+/// A real store, named as `tests/store.rs` names one: `FENNEC_BUCKET_URL`
+/// (`s3://bucket/prefix`), `FENNEC_BUCKET_ENDPOINT` for a store other than
+/// AWS, and the `AWS_*` key pair, which each server inherits -- one for
+/// both of a test's servers. Each test takes a line of its own under the
+/// prefix, the process and a count in its name, and deletes nothing: the
+/// weekly job's store goes with its runner, and a run by hand names a
+/// bucket of its own.
+struct Named {
+    endpoint: Option<String>,
+    line: String,
+}
+
+impl Reach for Named {
+    fn endpoint(&self) -> Option<String> {
+        self.endpoint.clone()
+    }
+
+    fn line(&self) -> String {
+        self.line.clone()
+    }
+
+    fn env(&self, _: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+}
+
+/// The store of a test that needs no fault: the one `FENNEC_BUCKET_URL`
+/// names, or the stand-in.
+enum Store {
+    StandIn(StandIn),
+    Named(Named),
+}
+
+impl Reach for Store {
+    fn endpoint(&self) -> Option<String> {
+        match self {
+            Store::StandIn(s) => s.endpoint(),
+            Store::Named(n) => n.endpoint(),
+        }
+    }
+
+    fn line(&self) -> String {
+        match self {
+            Store::StandIn(s) => s.line(),
+            Store::Named(n) => n.line(),
+        }
+    }
+
+    fn env(&self, access: &str) -> Vec<(String, String)> {
+        match self {
+            Store::StandIn(s) => s.env(access),
+            Store::Named(n) => n.env(access),
+        }
+    }
+}
+
+fn store() -> Store {
+    let set = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
+    let Some(url) = set("FENNEC_BUCKET_URL") else {
+        return Store::StandIn(stand_in());
+    };
+    static LINES: AtomicU64 = AtomicU64::new(0);
+    let n = LINES.fetch_add(1, Ordering::SeqCst);
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    Store::Named(Named {
+        endpoint: set("FENNEC_BUCKET_ENDPOINT"),
+        line: format!(
+            "{}/home-{at}-{}-{n}",
+            url.trim_end_matches('/'),
+            std::process::id()
+        ),
+    })
 }
 
 /// A server's file in a directory of its own, missing.
@@ -59,45 +167,41 @@ fn env_of(access: &str) -> [(String, String); 2] {
     ]
 }
 
-fn args_of(s: &StandIn, file: &str) -> Vec<String> {
-    [
-        "--file",
-        file,
-        "--s3-endpoint",
-        &s.url(),
-        "--restore-from",
-        LINE,
-        "--archive-to",
-        LINE,
-    ]
-    .iter()
-    .map(|a| a.to_string())
-    .collect()
+fn args_of(s: &dyn Reach, file: &str) -> Vec<String> {
+    let line = s.line();
+    let mut args = vec!["--file".to_string(), file.to_string()];
+    if let Some(e) = s.endpoint() {
+        args.extend(["--s3-endpoint".to_string(), e]);
+    }
+    for flag in ["--restore-from", "--archive-to"] {
+        args.extend([flag.to_string(), line.clone()]);
+    }
+    args
 }
 
-/// A server whose home is the stand-in's line, as `access`, once it
+/// A server whose home is the store's line, as `access`, once it
 /// listens.
-fn home(s: &StandIn, file: &str, access: &str) -> Server {
+fn home(s: &dyn Reach, file: &str, access: &str) -> Server {
     home_with(s, file, access, &[])
 }
 
 /// The same, with flags of its own.
-fn home_with(s: &StandIn, file: &str, access: &str, more: &[&str]) -> Server {
+fn home_with(s: &dyn Reach, file: &str, access: &str, more: &[&str]) -> Server {
     let mut args = args_of(s, file);
     args.extend(more.iter().map(|a| a.to_string()));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let env = env_of(access);
+    let env = s.env(access);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     start_env(&args, &env)
 }
 
 /// The same, as a process whose start may never listen.
-fn home_child(s: &StandIn, file: &str, access: &str, more: &[&str]) -> Child {
+fn home_child(s: &dyn Reach, file: &str, access: &str, more: &[&str]) -> Child {
     let mut args = args_of(s, file);
     args.extend(more.iter().map(|a| a.to_string()));
     args.extend(["--http".to_string(), "127.0.0.1:0".to_string()]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let env = env_of(access);
+    let env = s.env(access);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     command_env(&args, &env)
 }
@@ -470,7 +574,7 @@ fn past_a_handover_held_writes_and_streams_are_refused() {
 /// answered past the lease).
 #[test]
 fn holder_cut_off_stops_writing() {
-    let s = store();
+    let s = stand_in();
     let a = home(&s, &file("bh-cut", "a"), "AKIDA");
     made(&mut Client::of(&a));
     let w = Writer::start(&a, 1);
@@ -532,7 +636,7 @@ fn holder_cut_off_stops_writing() {
 /// catch up. Mutation: the lag bound ignored.
 #[test]
 fn lag_closes_the_fence() {
-    let s = store();
+    let s = stand_in();
     let a = home(&s, &file("bh-lag", "a"), "AKIDA");
     let mut c = Client::of(&a);
     made(&mut c);
@@ -573,7 +677,7 @@ fn lag_closes_the_fence() {
 /// taken on the segments' thread.
 #[test]
 fn an_image_uploading_holds_no_segment() {
-    let s = store();
+    let s = stand_in();
     let a = home(&s, &file("bh-image", "a"), "AKIDA");
     let mut c = Client::of(&a);
     made(&mut c);
@@ -609,7 +713,7 @@ fn an_image_uploading_holds_no_segment() {
 /// server stopped, exit 1).
 #[test]
 fn writes_outrunning_the_bucket_go_as_an_image() {
-    let s = store();
+    let s = stand_in();
     let path = file("bh-outrun", "a");
     let mut args = args_of(&s, &path);
     // Each write on disk as it is answered, so the ring holds only what the
@@ -671,7 +775,7 @@ fn writes_outrunning_the_bucket_go_as_an_image() {
 /// behind (the next start waits out the lease).
 #[test]
 fn a_stop_with_the_bucket_behind_ends_at_what_it_holds() {
-    let s = store();
+    let s = stand_in();
     let more = ["--replication-buffer", "1", "--sync", "always"];
     let a = home_with(&s, &file("bh-behind", "a"), "AKIDA", &more);
     let mut c = Client::of(&a);
@@ -730,7 +834,7 @@ fn a_stop_with_the_bucket_behind_ends_at_what_it_holds() {
 /// Mutation: the line never taken back.
 #[test]
 fn handed_over_takes_back() {
-    let s = store();
+    let s = stand_in();
     let a = home(&s, &file("bh-back", "a"), "AKIDA");
     let mut c = Client::of(&a);
     made(&mut c);
@@ -806,7 +910,7 @@ fn said_before_listening(mut child: Child, what: &str, within: Duration) -> Stri
 /// only that it reads the generations).
 #[test]
 fn a_start_says_why_it_waits() {
-    let s = store();
+    let s = stand_in();
     s.put(BUCKET, "app/gen/0000000001", b"");
     s.put(BUCKET, "app/gen/0000000001.want", b"");
     let child = home_child(&s, &file("bh-why", "a"), "AKIDA", &[]);
@@ -827,7 +931,7 @@ fn a_start_says_why_it_waits() {
 /// anything of the line is made. Mutation: the probe left out.
 #[test]
 fn store_ignoring_if_none_match_is_refused() {
-    let s = store();
+    let s = stand_in();
     s.ignore_if_none_match(true);
     let child = home_child(&s, &file("bh-probe", "a"), "AKIDA", &[]);
     let (code, log) = ended(child, SPARE);

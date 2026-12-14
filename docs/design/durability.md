@@ -1544,3 +1544,112 @@ the one-row database (an image at change 25 503 and the 4 498 writes after
 it), 1.3 MB in 0.1 s. Replay is then not the part that bounds a start: at
 these rates a gigabyte of writes after the image replays in 4-36 s, below
 the link's time to fetch it.
+
+### Where each guarantee is held
+
+The S3 design's table of tests (its 9.3), as the tests stand: each guarantee,
+the tests that hold it, their files, and where they run. **CI** is every pull
+request, against the stand-in S3 server (`fennec_bucket::stand_in`, which lists
+in R2's order) or `MemObjects`; **weekly** is `.github/workflows/s3-compat.yml`
+against SeaweedFS, `chrislusf/seaweedfs:4.57` by digest, its S3 API checking
+signatures against a key pair made for the run; **by hand** is a person with a
+store of their own. A test that needs a fault of the stand-in's -- a request
+hung, `If-None-Match` ignored, a listing in R2's order -- runs in CI alone: no
+real store can be told to make it.
+
+| Guarantee | Test | File | Where |
+|---|---|---|---|
+| a restore after a crash holds every write answered more than `--archive-every` and a put before the kill | `restore_after_kill` | `crates/fennec-server/tests/bucket_home.rs` | CI, weekly |
+| a handover loses no answered write | `handover_loses_nothing` | same | CI, weekly |
+| a server that may not hold the line answers no unmarked read | `lost_line_refuses_reads`; `past_a_handover_held_writes_and_streams_are_refused` (a held write, a `/_changes` page, a live query) | same | CI, weekly |
+| a second writer is fenced | `holder_cut_off_stops_writing` | `bucket_home.rs`; `crates/fennec-http/tests/bucket_line.rs` | CI |
+| the archive never lags past the bound | `lag_closes_the_fence`; `an_image_uploading_holds_no_segment`; `writes_outrunning_the_bucket_go_as_an_image` | `bucket_line.rs`, `bucket_home.rs` | CI |
+| a stop ends at what the bucket holds | `a_stop_with_the_bucket_behind_ends_at_what_it_holds` | `bucket_home.rs` | CI |
+| a takeover stopped half way ends | `handed_over_takes_back`; `taken_slot_lets_any_claim` | `bucket_line.rs`, `bucket_home.rs` | CI |
+| a renewal and a takeover never both win | `slot_race` (in memory, a fifth of the creates throttled); `a_create_only_race_has_one_winner` (eight racers, 25 rounds, on the store) | `bucket_line.rs`; `crates/fennec-bucket/tests/store.rs` | CI; weekly, by hand |
+| a stale candidate never wins a live generation | `stale_candidate_meets_412` | `bucket_line.rs` | CI |
+| a zombie's late put is never read, its late delete takes nothing needed | `late_put_of_an_ended_generation_is_passed_over`; `late_delete_finds_nothing_needed` | `bucket_line.rs` | CI |
+| a generation starts at the line's end, its time held | `start_is_the_lines_end` | `bucket_line.rs` | CI |
+| a restore fetches few objects | `restore_reads_rollups` | `bucket_line.rs` | CI |
+| a store without conditional writes is refused | `store_ignoring_if_none_match_is_refused`; `the_probe_passes_a_store_that_honours_if_none_match_and_refuses_one_that_does_not` | `bucket_home.rs`, `crates/fennec-cli/tests/bucket.rs`; fennec-bucket's `client.rs` | CI |
+| a hostile object is refused, nothing written | `hostile_bucket`; `a_hostile_object_is_refused_by_name_with_nothing_written`; `a_hostile_listing_is_refused` and the rest of `hostile.rs` | `bucket_line.rs`; `bucket.rs`; fennec-bucket | CI; the shell's, weekly too |
+| a listing in R2's order is refused, and no key a line writes begins another | `r2s_listing_of_a_key_and_one_it_begins_is_refused`; `names::tests::no_key_is_a_proper_prefix_of_another`; every test above, the stand-in listing as R2 does | fennec-bucket's `hostile.rs`; `bucket_line/names.rs` | CI |
+| a wait says why | `a_start_says_why_it_waits`; `an_archiver_says_why_it_waits`; `a_fence_keeps_what_it_waits_on` | `bucket_home.rs`; `bucket.rs`; `bucket_line.rs` | CI |
+| a PUT that landed is not written twice; a wrong clock signs | `a_put_that_landed_and_timed_out_is_ours`; `a_wrong_clock_is_corrected_from_the_stores_date` | fennec-bucket's `retries.rs` | CI |
+| no secret reaches a log | `secrets_stay_out_of_logs`; `neither_the_secret_nor_the_token_reaches_an_error_or_a_log_line`; `no_secret_the_container_gave_reaches_an_error_or_a_log_line` | `bucket_home.rs`; fennec-bucket | CI |
+| the shell's round trip over a bucket | `archive_verify_restore_prune_over_a_bucket`; `a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either`; `an_image_beside_the_stream_of_another_database_is_not_put` | `bucket.rs` | CI, weekly |
+| every call of the client on a store | `every_call_against_a_real_store` | `store.rs` | weekly, by hand |
+| a container whose disk resets keeps its data | the recipe of `site/content/docs/cloud.html#disk-resets-try` | -- | by hand: SeaweedFS and MinIO, plain and sealed; R2 once |
+| no write-path cost without a bucket | the perf gate | `tools/perf_gate.py` | CI |
+
+**How the weekly job points the tests at a store.** `bucket_home.rs` and the
+shell's `bucket.rs` take `store()`, as fennec-bucket's `store.rs` takes
+`named()`: the store `FENNEC_BUCKET_URL` (`s3://bucket/prefix`),
+`FENNEC_BUCKET_ENDPOINT` and the `AWS_*` key pair name, the stand-in where none
+is named. Each test takes a line under a prefix of its own (the process, a
+count and the time in its name) and deletes nothing of it: the job's store goes
+with its runner. A test that needs a fault takes `stand_in()` whatever the
+environment says. `tools/s3_compat.py` reads the tests that take `store()`
+from the two files, every test of `store.rs` with them, so a test written to
+take it is run against the store from the day it lands; it runs them by exact
+name and names each that failed or never ran -- a test renamed, a build that
+failed -- as an annotation and in the job's summary, exiting 1, and refuses to
+run (2) with no store named, where the tests would pass against the stand-in
+and say nothing of a store. `tools/test_s3_compat.py` holds its choice and its
+reading of libtest's output in CI's fmt job. Rejected: an environment variable
+the server reads (a test hook a user would find, as the lease's timings are not
+one); a list of the tests in the workflow (one a new test would be missing
+from); running the fault tests against the stand-in in the weekly job too (CI
+runs them on every pull request).
+
+**Real stores** (14 December 2026). The workflow's steps ran in
+`rust:1.100.0-alpine` against SeaweedFS 4.57 in Docker, the store started by
+the workflow's own step and checking signatures (an anonymous PUT 403, a signed
+one 200): 10 of 10 passed, the race's 25 rounds 133 s of the tests' 185; natively on macOS against the same store, 9 of 9 before
+the race was added, and the race alone at 100 rounds. MinIO by hand, Bitnami's legacy build
+(`bitnamilegacy/minio:2025.7.23-debian-12-r5`, MinIO
+`DEVELOPMENT.2025-07-23T15-54-02Z`, by digest): 10 of 10. The two answer alike
+in every test; they differ in two places none reaches:
+
+- *The create-only race.* Eight PUTs with `If-None-Match: *` onto one new key,
+  each its own connection, by `curl`: MinIO answers all eight within 0.1 s, one
+  200 and seven 412. SeaweedFS answers one 200 at once and the 412s one a
+  second, the eighth about 7 s after the first -- its conditional write waits
+  on a per-key lock it tries again each second. The outcome is the fence's
+  (one winner in each of 100 rounds by the test, as A.3 measured), but a round takes about
+  5.5 s there: `a_create_only_race_has_one_winner` runs 25 rounds, about two
+  minutes on SeaweedFS and 9 s on MinIO. A fence's own race has two parties, a
+  holder and a candidate, so a contested slot on SeaweedFS costs a second.
+- *An emptied prefix.* After its keys are deleted, SeaweedFS still lists the
+  prefix as a common prefix under a `delimiter`, with no key under it: a
+  directory of its filer, which its cleaner let go about two and a half
+  minutes later. The client lists with no delimiter.
+
+MinIO's `If-Match` on a deleted key (200, where S3 answers 404 and R2 412,
+A.3) is the third difference the design recorded; the fence never sends one.
+R2 is run by hand alone, with the owner's keys (the design's A.9, train #855),
+which a workflow of this public repository does not hold.
+
+**The recipe**, as `cloud.html` gives it, the server image built from this
+change by the root `Dockerfile` (no release carries the bucket's flags yet):
+
+| Store | Rows after the `docker stop`, after the kill | Ready: first start, after a `docker stop`, after the kill |
+|---|---|---|
+| SeaweedFS 4.57 | 2, 3 | 7 s, 1 s, 34 s |
+| SeaweedFS 4.57, sealed | 2, 3 | 6 s, 0 s, 34 s |
+| MinIO (Bitnami's legacy build) | 2, 3 | 0 s, 1 s, 33 s |
+| MinIO, sealed | 2, 3 | 1 s, 0 s, 34 s |
+
+The first start's time includes the store's own start; a start after a stop
+claims at once, the stop having ended its generation; after the kill it waits
+out the lease, 33 s from the last renewal. The recipe's first form killed with
+`docker kill` and failed once, sealed on SeaweedFS: the next `docker
+run` met the name still taken, `docker rm -f` having raced the kill; the page's
+kill is now `docker rm -f -v`, a `SIGKILL` and the removal in one step. A
+sealed key is a file the image's user (65534) reads, made into a volume of its
+own for the run. Heroku's wrapper image of the page (alpine, its shell reading
+`$PORT`) ran against SeaweedFS as a user that is not root: it listened on the
+port given, held the line and ended its generation at `docker stop`. The
+platforms' own commands -- `gcloud`, `aws`, `az`, `doctl`, `heroku`,
+`wrangler` -- were checked against each platform's documentation, not run: no
+account here holds them.

@@ -763,7 +763,9 @@ const { text } = await generateText({
     <p class="lede rise">Open it in a web page from npm, keep it in an app's
       file, or start the server from the Docker image or a release — for
       Linux, macOS or Windows — and send it a request from the language you
-      already use. Or clone one small app, the same in every language, and
+      already use. On a VM or Kubernetes it keeps its file on a volume; on
+      <a href="docs/cloud.html#disk-resets">Cloud Run, Fargate or Heroku</a>,
+      where the disk resets, its file's home is a bucket. Or clone one small app, the same in every language, and
       run it.</p>
     <p class="hero-cta rise">
       <a class="btn btn-fill" href="docs/quickstart.html">Get started</a>

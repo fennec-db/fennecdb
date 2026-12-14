@@ -773,7 +773,10 @@ startup probe a deadline above the restore's time for the database's size,
 and run one instance. A restore is the newest image and the writes after it
 fetched at the link's rate, then the writes replayed: measured on three
 cores, 236-265 MB/s for writes of 500 rows each and 500 000 one-row writes a
-second, so the fetch, not the replay, is what a deadline has to cover.</p>
+second, so the fetch, not the replay, is what a deadline has to cover.
+Cloud Run's, Fargate's, Container Apps', App Platform's, Heroku's and
+Cloudflare Containers' probes, instance counts and deadlines are on <a
+href="/docs/cloud#disk-resets">Cloud platforms</a>.</p>
 
 <p>What <code>/_metrics</code> shows of it:
 <code>fennec_archive_up</code> (1 while it holds the line, its
@@ -797,7 +800,9 @@ ended and are never read, but the write's answer can reach a client. A store
 that is not strongly consistent, or whose conditional write is not one step,
 cannot keep two writers apart. A platform that gives a container no CPU
 between requests leaves the lease unrenewed while idle: the first request
-after an idle spell meets a closed fence until a renewal lands. A write's
+after an idle spell meets a closed fence until a renewal lands. Cloud Run does
+so under its default, request-based billing, and App Runner always (<a
+href="/docs/cloud#disk-resets">Cloud platforms</a>). A write's
 time in the line is the server's wall clock: a clock that is wrong makes a
 restore to a moment as wrong as it was; a restore to a change is exact.</p>
 </details>
