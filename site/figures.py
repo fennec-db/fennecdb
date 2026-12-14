@@ -499,6 +499,8 @@ not_measured(RM, r"\[32 bytes at least\]", "a limit: the least length of a token
 not_measured(RM, r"alike: 10 s from its first byte", "a limit: the time a request is read in")
 not_measured(RM, r"never more than about (31) s of answered writes off the bucket",
              "a bound: a home in a bucket's lag bound (30 s) and its one-second tick, constants of the code")
+not_measured(RM, r"a stop that waits up to (4) s for the bucket",
+             "a limit: the time a home in a bucket's stop gives the bucket to catch up, a constant of the code")
 not_measured("site/motion.js", r"waits twice the last, 5 s at most",
              "a limit: the longest a request refused for its token is made to wait (--auth-delay)")
 SETTING = "a setting of the run beside it, not its result: "
