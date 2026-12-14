@@ -627,7 +627,8 @@ RAILWAY_DEPLOYMENT_DRAINING_SECONDS=60</pre>
 Cloudflare Containers a container's disk is gone at every start and no block
 volume outlives it. There a bucket is the file's home: <code>--archive-to
 s3://&lt;bucket&gt;/&lt;prefix&gt;</code> puts every write in an S3-compatible
-bucket within about a second, and <code>--restore-from</code> the same line
+bucket within <code>--archive-every</code> (1 s) and a PUT while the bucket
+keeps up, and <code>--restore-from</code> the same line
 brings the file back at the next start (<a href="/docs/server#bucket">A home
 in a bucket</a> has every flag and guarantee). One server holds the line at a
 time, by a lease it renews every 10 s. A new instance restores the line while
@@ -672,7 +673,8 @@ restores.</p>
     store other than AWS named by <code>--s3-endpoint</code>; on Fargate the
     task role alone, no keys. A sealed line takes its key as a file
     (<code>--archive-key-file</code>): Cloud Run and Container Apps mount a
-    secret as one, readable by the image's user.</li>
+    secret as one, which the image's user (65534) must be able to read, and
+    who owns it differs by platform.</li>
   <li><b>Let the stop run.</b> <code>SIGTERM</code> closes the writes, waits up
     to 4 s for the bucket to hold them and ends the server's generation, so the
     next start claims the line at once. Every platform here waits at least
