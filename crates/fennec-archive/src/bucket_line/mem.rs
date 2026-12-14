@@ -212,6 +212,13 @@ impl Client {
         self.faults.wake.notify_all();
     }
 
+    /// Lets the creates under `prefix` go, those under any other prefix
+    /// held still.
+    pub fn let_go_of(&self, prefix: &str) {
+        lock(&self.faults.held_puts).retain(|p| p != prefix);
+        self.faults.wake.notify_all();
+    }
+
     /// Its deletes of keys under `prefix` wait until [`Self::let_deletes_go`].
     pub fn hold_deletes(&self, prefix: &str) {
         lock(&self.faults.held_deletes).push(prefix.to_string());

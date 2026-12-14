@@ -4,7 +4,8 @@
 //!
 //! The archiver holds the root's fence (`.node/`, [`Fence`] as it stands)
 //! as a standby generation that never asks a holder to hand over, and puts
-//! nothing in any line but while it sees that one lease held. Holding
+//! nothing in any line but while it sees that one lease held -- every put
+//! into a line asks it ([`Gated`]). Holding
 //! generation `g` it reads every followed line's place -- from the
 //! manifest its predecessor put at a clean stop, one GET, or each line's
 //! end after a crash, 32 at a time -- aborts the root's earlier uploads in
@@ -38,7 +39,7 @@ use crate::bucket_line::read::{line_end, View};
 use crate::bucket_line::records::{End, Ended, Ends, Kind, Note, Start, TenantLine, Word};
 use crate::bucket_line::root::{self, LineAt, Root, RootKey};
 use crate::bucket_line::writer::{put_record, Images, LineWriter};
-use crate::bucket_line::{Line, PLAIN_MOST};
+use crate::bucket_line::{Line, Timings, PLAIN_MOST};
 use crate::seal::Key;
 use fennec_core::history::History;
 use fennec_http::objects::{Created, Objects};
@@ -46,8 +47,8 @@ use fennec_http::replication::{Message, Upstream};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::fs::{self, File};
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -66,8 +67,12 @@ pub const SPILL_MOST: usize = 64 << 20;
 pub const WAITING_MOST: usize = 256 << 20;
 /// The most a generation's `.end` is given to be put.
 const ENDING: Duration = Duration::from_secs(10);
-/// How often the writes taken and the lag are said.
-const SAY_EVERY: Duration = Duration::from_secs(10);
+/// How often the writes taken and the lag -- the age of the oldest write
+/// taken and not yet in the bucket -- are said.
+pub const SAY_EVERY: Duration = Duration::from_secs(10);
+/// What a session's scratch directory's name begins with, the root's id
+/// after it: [`NodeArchiving::scratch`].
+pub const SCRATCH_NAME: &str = "fennec-node-scratch-";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -87,8 +92,11 @@ pub struct NodeArchiving {
     /// How long after its claim the holder settles every line:
     /// [`root::SETTLED`].
     pub settle: Duration,
-    /// Where images that came on the stream wait for their puts: a
-    /// directory of its own, emptied as it starts.
+    /// Where images that came on the stream wait for their puts: in a
+    /// directory a generation makes there for itself, named for the root
+    /// ([`scratch_name`]) and locked while it lives. A generation's start
+    /// removes every other of the root's there that no archiver holds --
+    /// what one killed left -- before the first read.
     pub scratch: PathBuf,
     /// [`SCRATCH_MOST`].
     pub scratch_most: u64,
@@ -96,6 +104,8 @@ pub struct NodeArchiving {
     pub spill_most: usize,
     /// [`WAITING_MOST`].
     pub waiting_most: usize,
+    /// [`SAY_EVERY`].
+    pub say_every: Duration,
     /// The session's own threads alive -- the workers, the images beside,
     /// the ticker -- which a test holds to not growing with tenants.
     #[doc(hidden)]
@@ -104,22 +114,86 @@ pub struct NodeArchiving {
 
 impl NodeArchiving {
     /// `a` with the node's bounds, the scratch in the system's temporary
-    /// directory (`$TMPDIR`), a directory of this process's.
+    /// directory (`$TMPDIR`).
     pub fn new(a: Archiving) -> NodeArchiving {
         NodeArchiving {
             archiving: a,
             settle: root::SETTLED,
-            scratch: std::env::temp_dir().join(format!(
-                "fennec-node-scratch-{}-{:016x}",
-                std::process::id(),
-                fennec_http::crypto::id_u64()
-            )),
+            scratch: std::env::temp_dir(),
             scratch_most: SCRATCH_MOST,
             spill_most: SPILL_MOST,
             waiting_most: WAITING_MOST,
+            say_every: SAY_EVERY,
             threads: Arc::default(),
         }
     }
+}
+
+/// What the scratch directories of the root `root` are named with: each
+/// generation's is this and a number of its own.
+pub fn scratch_name(root: &Root) -> String {
+    let id: String = root.id().iter().map(|b| format!("{b:02x}")).collect();
+    format!("{SCRATCH_NAME}{id}-")
+}
+
+/// The node's address as a claim's host label takes it -- its host and
+/// port, the scheme, any user and path left out, letters, digits and
+/// `.-:` alone -- after the archiver's own and a `+`, 64 bytes at the most,
+/// the archiver's cut first: what a later holder reads its predecessor's
+/// node from.
+pub fn host_with_node(host: &str, url: &str) -> String {
+    let node = node_of(url);
+    let room = crate::bucket_line::records::LABEL_MOST.saturating_sub(node.len() + 1);
+    let mine: String = host.chars().take(room).collect();
+    let label = format!("{mine}+{node}");
+    label
+        .chars()
+        .take(crate::bucket_line::records::LABEL_MOST)
+        .collect()
+}
+
+/// The node's part of a claim's host label: `url`'s host and port.
+fn node_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+    let node: String = authority
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || ".-:".contains(*c))
+        .collect();
+    match node.is_empty() {
+        true => "node".into(),
+        false => node,
+    }
+}
+
+/// What the holder of `gen` says of the node its predecessor `after`
+/// followed, where its claim's host label names another than `mine`:
+/// the root binds no node, so a standby started with another node's
+/// address follows that one, each tenant diverging into a new line.
+fn predecessors_node(root: &Root, gen: u64, after: u64, mine: &str) -> Option<String> {
+    if after == 0 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    root.line
+        .objects
+        .get(
+            &Name::Claim(after).key(),
+            crate::bucket_line::records::RECORD_MOST as u64,
+            &mut bytes,
+        )
+        .ok()?;
+    let claim = crate::bucket_line::records::Claim::parse(&bytes).ok()?;
+    let theirs = claim.host.rsplit_once('+').map(|(_, n)| n)?;
+    let mine = mine.rsplit_once('+').map_or(mine, |(_, n)| n);
+    (theirs != mine).then(|| {
+        format!(
+            "generation {after} of the root followed the node at {theirs}, generation {gen} \
+             follows {mine}: a tenant of the other node's name diverges into a new line -- \
+             stop this archiver if the address is wrong"
+        )
+    })
 }
 
 /// How a generation of the root held by the archiver ended.
@@ -133,7 +207,10 @@ enum Held {
 /// another holds it, holding it once that one is over or silent, and
 /// waiting again once lost. The root is made where there is none, and
 /// refused -- nothing created -- where the prefix holds one database's
-/// line. `report` hears each thing worth telling an operator.
+/// line. The root's claims name the node's address beside the archiver's
+/// host ([`host_with_node`]), and a holder says where its predecessor
+/// followed another node. `report` hears each thing worth telling an
+/// operator.
 pub fn follow(
     objects: Arc<dyn Objects>,
     key: Option<Key>,
@@ -146,19 +223,23 @@ pub fn follow(
     let t = a.archiving.timings;
     let options = Options {
         kind: Kind::Archiver,
-        host: a.archiving.host.clone(),
+        host: host_with_node(&a.archiving.host, upstream.url()),
         version: a.archiving.version.clone(),
     };
     report(&format!(
-        "following the node at {} into its root",
-        upstream.url()
+        "following the node at {} into its root, claiming as {}",
+        upstream.url(),
+        options.host
     ));
-    let mut fence = Fence::start(Arc::clone(&root.line), t, options.clone())?;
+    // Shared with the session's gate, which every put into a line asks;
+    // dropped, it stops as `Fence::stop` does.
+    let start = || Fence::start(Arc::clone(&root.line), t, options.clone()).map(Arc::new);
+    let mut fence = start()?;
     let mut said = None;
     let mut failed_said: Option<Instant> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
-            fence.stop();
+            drop(fence);
             return Ok(());
         }
         match fence.wait(t.poll(), |s| {
@@ -166,6 +247,9 @@ pub fn follow(
         }) {
             Status::Holding { gen, after, .. } => {
                 said = None;
+                if let Some(other) = predecessors_node(&root, gen, after, &options.host) {
+                    report(&other);
+                }
                 let held = hold(&root, &fence, gen, after, upstream, a, stop, report);
                 match held {
                     // Before any tenant's put, or after every one returned:
@@ -184,7 +268,7 @@ pub fn follow(
                         report(&format!(
                             "generation {by} holds the root: waiting as a standby"
                         ));
-                        fence = Fence::start(Arc::clone(&root.line), t, options.clone())?;
+                        fence = start()?;
                     }
                 }
             }
@@ -192,7 +276,7 @@ pub fn follow(
                 report(&format!(
                     "generation {by} holds the root: waiting as a standby"
                 ));
-                fence = Fence::start(Arc::clone(&root.line), t, options.clone())?;
+                fence = start()?;
             }
             Status::Waiting { gen, .. } if said != Some(gen) => {
                 said = Some(gen);
@@ -283,6 +367,9 @@ enum Op {
         said: u64,
     },
     Settle,
+    /// The settle pass's notes alone, owed until the stream said what it
+    /// holds of the tenant.
+    Notes,
     Roll,
     End,
 }
@@ -333,7 +420,15 @@ struct Tenant {
     written: AtomicBool,
     /// What the stream said of it since its hello: present, gone; when.
     said: Mutex<Option<(bool, u64)>>,
+    /// The settle pass's notes owed, the stream having said nothing of it
+    /// by `SETTLED`: answered once it does.
+    unsettled: AtomicBool,
+    /// The node's time of the oldest write of the segment being put, 0
+    /// where none is: the lag.
+    out: AtomicU64,
     spill: AtomicUsize,
+    /// Passed over until the stream is made again: a record of it that
+    /// did not take, or a line that is not this root's.
     broken: AtomicBool,
 }
 
@@ -356,9 +451,28 @@ impl Tenant {
             images: Mutex::new(None),
             written: AtomicBool::new(false),
             said: Mutex::new(None),
+            unsettled: AtomicBool::new(false),
+            out: AtomicU64::new(0),
             spill: AtomicUsize::new(0),
             broken: AtomicBool::new(false),
         }
+    }
+
+    /// The node's time of its oldest write taken and not yet in the
+    /// bucket: being put, waiting in an op, or waiting to be due.
+    fn oldest(&self) -> Option<u64> {
+        let out = self.out.load(Ordering::SeqCst);
+        let q = lock(&self.q);
+        let queued = q.ops.iter().filter_map(|op| match op {
+            Op::Writes(w) => w.times.first().copied(),
+            _ => None,
+        });
+        (out > 0)
+            .then_some(out)
+            .into_iter()
+            .chain(queued)
+            .chain(q.waiting.times.first().copied())
+            .min()
     }
 }
 
@@ -373,9 +487,13 @@ struct Recv {
     word: Word,
 }
 
-/// Images that came on the stream, waiting in files for their puts.
+/// Images that came on the stream, waiting in files for their puts: a
+/// directory of the generation's own, removed as the session ends.
 struct Scratch {
     dir: PathBuf,
+    /// `lock` in `dir`, held while the session lives: a start finding it
+    /// held leaves the directory to its archiver.
+    lock: Option<File>,
     held: Mutex<u64>,
     freed: Condvar,
     most: u64,
@@ -383,11 +501,42 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new(dir: PathBuf, most: u64) -> io::Result<Scratch> {
-        let _ = fs::remove_dir_all(&dir);
-        fennec_core::fs::create_dir_private(&dir)?;
+    /// A directory made new under `base`, named `name` and a number, its
+    /// lock held -- every other of `name`'s there whose lock no archiver
+    /// holds, an archiver's killed with its images waiting, removed first.
+    /// A name made new and never another's: the temporary directory is
+    /// every user's on a Unix, and a name there could be put first.
+    fn new(base: &Path, name: &str, most: u64) -> io::Result<Scratch> {
+        fennec_core::fs::create_dir_private(base)?;
+        if let Ok(entries) = fs::read_dir(base) {
+            for e in entries.flatten() {
+                let path = e.path();
+                let ours = e.file_name().to_str().is_some_and(|n| n.starts_with(name));
+                // A link is no scratch of an archiver's: left as it is.
+                if !ours || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                    continue;
+                }
+                match File::open(path.join("lock")) {
+                    Ok(f) if f.try_lock().is_ok() => {
+                        drop(f);
+                        let _ = fs::remove_dir_all(&path);
+                    }
+                    Ok(_) => {}
+                    // Made, and its archiver gone before it locked it: it
+                    // holds nothing, and goes where it is empty.
+                    Err(_) => {
+                        let _ = fs::remove_dir(&path);
+                    }
+                }
+            }
+        }
+        let dir = base.join(format!("{name}{:016x}", fennec_http::crypto::id_u64()));
+        fennec_core::fs::create_dir_new(&dir)?;
+        let lock = fennec_core::fs::create_private(&dir.join("lock"))?;
+        lock.try_lock().map_err(io::Error::other)?;
         Ok(Scratch {
             dir,
+            lock: Some(lock),
             held: Mutex::new(0),
             freed: Condvar::new(),
             most,
@@ -443,9 +592,139 @@ impl Scratch {
     }
 }
 
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Let go before the removal: Windows removes no file held open.
+        drop(self.lock.take());
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Whether the root's lease is seen held: asked before each put into a
+/// line ([`Gated`]), so that no put of the generation is first sent past
+/// it -- not one op's first alone, whose later puts (a `.start`, its
+/// history, a segment) could follow a slow one past the lease.
+struct Gate {
+    fence: Arc<Fence>,
+    timings: Timings,
+    /// Shut for good: the generation lost.
+    lost: AtomicBool,
+}
+
+impl Gate {
+    /// Open while the lease holds; waited for while a renewal is late, a
+    /// lease and a tenth at most: past that, or the root lost, shut for
+    /// good.
+    fn open(&self) -> bool {
+        let began = Instant::now();
+        loop {
+            if self.lost.load(Ordering::SeqCst) {
+                return false;
+            }
+            match self.fence.status() {
+                Status::Lost { .. } => break,
+                _ if self.fence.reads_open() => return true,
+                _ if began.elapsed() > self.timings.wait() => break,
+                _ => std::thread::sleep(self.timings.poll().min(Duration::from_millis(100))),
+            }
+        }
+        self.lost.store(true, Ordering::SeqCst);
+        false
+    }
+
+    fn shut(key: &str) -> io::Error {
+        io::Error::other(format!("{key}: not put, the root's lease not seen held"))
+    }
+}
+
+/// The bucket under a root as a generation's session puts into its lines:
+/// each create and delete -- and each part of one in parts -- once the
+/// gate is open. Reads go as they are.
+struct Gated {
+    inner: Arc<dyn Objects>,
+    gate: Arc<Gate>,
+}
+
+/// A body's bytes, each write once the gate is open: an upload in parts
+/// stops at the first part past the lease, never completed.
+struct GatedWrite<'a> {
+    out: &'a mut dyn Write,
+    gate: &'a Gate,
+}
+
+impl Write for GatedWrite<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self.gate.open() {
+            true => self.out.write(buf),
+            false => Err(Gate::shut("a part")),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+impl Objects for Gated {
+    fn create(&self, key: &str, body: &[u8]) -> io::Result<Created> {
+        match self.gate.open() {
+            true => self.inner.create(key, body),
+            false => Err(Gate::shut(key)),
+        }
+    }
+
+    fn create_with(
+        &self,
+        key: &str,
+        len: u64,
+        fill: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<Created> {
+        if !self.gate.open() {
+            return Err(Gate::shut(key));
+        }
+        let gate = &*self.gate;
+        self.inner
+            .create_with(key, len, &mut |out| fill(&mut GatedWrite { out, gate }))
+    }
+
+    fn get(&self, key: &str, most: u64, out: &mut dyn Write) -> io::Result<u64> {
+        self.inner.get(key, most, out)
+    }
+
+    fn exists(&self, key: &str) -> io::Result<bool> {
+        self.inner.exists(key)
+    }
+
+    fn list(
+        &self,
+        prefix: &str,
+        after: &str,
+        each: &mut dyn FnMut(&str, u64) -> bool,
+    ) -> io::Result<()> {
+        self.inner.list(prefix, after, each)
+    }
+
+    fn first(&self, prefix: &str) -> io::Result<Option<String>> {
+        self.inner.first(prefix)
+    }
+
+    fn delete(&self, key: &str) -> io::Result<()> {
+        match self.gate.open() {
+            true => self.inner.delete(key),
+            false => Err(Gate::shut(key)),
+        }
+    }
+
+    fn abort_uploads(&self, prefix: &str, stale: &dyn Fn(&str) -> bool) -> io::Result<usize> {
+        self.inner.abort_uploads(prefix, stale)
+    }
+}
+
 /// A generation's session over the root: what its threads share.
 struct Session<'a> {
-    root: &'a Root,
+    /// The root, every put into a line through the gate.
+    root: Root,
+    gate: Arc<Gate>,
     fence: &'a Fence,
     gen: u64,
     a: &'a NodeArchiving,
@@ -457,8 +736,6 @@ struct Session<'a> {
     woke: Condvar,
     /// Workers on a tenant.
     busy: AtomicUsize,
-    /// The gate shut for good: the generation lost.
-    lost: AtomicBool,
     /// Stopping: every op is taken whatever its age, and a failed one is
     /// let go.
     finishing: AtomicBool,
@@ -494,29 +771,22 @@ impl Drop for Alive<'_> {
 
 impl Session<'_> {
     fn halted(&self) -> bool {
-        self.stop.load(Ordering::SeqCst) || self.lost.load(Ordering::SeqCst)
+        self.stop.load(Ordering::SeqCst) || self.lost()
     }
 
-    /// Whether the root's lease is seen held, waited for while a renewal
-    /// is late, a lease and a tenth at most: past that, or the root lost,
+    /// The gate shut for good: the generation lost.
+    fn lost(&self) -> bool {
+        self.gate.lost.load(Ordering::SeqCst)
+    }
+
+    /// Whether the root's lease is seen held ([`Gate::open`]): past it,
     /// nothing more is put by this generation.
     fn gate(&self) -> bool {
-        let t = &self.a.archiving.timings;
-        let began = Instant::now();
-        loop {
-            if self.lost.load(Ordering::SeqCst) {
-                return false;
-            }
-            match self.fence.status() {
-                Status::Lost { .. } => break,
-                _ if self.fence.reads_open() => return true,
-                _ if began.elapsed() > t.wait() => break,
-                _ => std::thread::sleep(t.poll().min(Duration::from_millis(100))),
-            }
+        let open = self.gate.open();
+        if !open {
+            self.woke.notify_all();
         }
-        self.lost.store(true, Ordering::SeqCst);
-        self.woke.notify_all();
-        false
+        open
     }
 
     fn tenant(&self, name: &str) -> Option<Arc<Tenant>> {
@@ -557,7 +827,7 @@ impl Session<'_> {
 #[allow(clippy::too_many_arguments)]
 fn hold(
     root: &Root,
-    fence: &Fence,
+    fence: &Arc<Fence>,
     gen: u64,
     after: u64,
     upstream: &Upstream,
@@ -566,7 +836,21 @@ fn hold(
     report: &(dyn Fn(&str) + Sync),
 ) -> io::Result<Held> {
     let claimed = Instant::now();
-    let (places, broken) = takeover(root, gen, after, report)?;
+    let gate = Arc::new(Gate {
+        fence: Arc::clone(fence),
+        timings: a.archiving.timings,
+        lost: AtomicBool::new(false),
+    });
+    // Every line read, made and written through the gate: the lines the
+    // takeover opens are the ones the session puts into.
+    let lines = Root {
+        objects: Arc::new(Gated {
+            inner: Arc::clone(&root.objects),
+            gate: Arc::clone(&gate),
+        }),
+        line: Arc::clone(&root.line),
+    };
+    let (places, broken) = takeover(&lines, gen, after, report)?;
     // Every earlier generation's uploads left in progress, in one listing
     // of the root rather than one a line.
     let _ = root
@@ -576,7 +860,8 @@ fn hold(
             _ => false,
         });
     let s = Session {
-        root,
+        root: lines,
+        gate,
         fence,
         gen,
         a,
@@ -587,14 +872,13 @@ fn hold(
         queue: Mutex::new(VecDeque::new()),
         woke: Condvar::new(),
         busy: AtomicUsize::new(0),
-        lost: AtomicBool::new(false),
         finishing: AtomicBool::new(false),
         done: AtomicBool::new(false),
         waiting: AtomicUsize::new(0),
         spilled: AtomicUsize::new(0),
         rolling: AtomicBool::new(false),
         due: Mutex::new(BinaryHeap::new()),
-        scratch: Scratch::new(a.scratch.clone(), a.scratch_most)?,
+        scratch: Scratch::new(&a.scratch, &scratch_name(root), a.scratch_most)?,
         taken: AtomicU64::new(0),
         claimed,
         settling: AtomicUsize::new(0),
@@ -626,9 +910,10 @@ fn hold(
         lock(&s.tenants).insert(name, Arc::new(t));
     }
     report(&format!(
-        "holding generation {gen} of the root: following the node's {} archived tenants and \
-         every one it holds",
-        recv.len()
+        "holding generation {gen} of the root: following the {} archived tenants of the node at \
+         {} and every one it holds",
+        recv.len(),
+        upstream.url()
     ));
     let held = std::thread::scope(|sc| {
         let live = &*a.threads;
@@ -654,7 +939,7 @@ fn hold(
                 ticker(&s)
             });
         let held = stream(&s, &mut recv, &broken);
-        if !s.lost.load(Ordering::SeqCst) {
+        if !s.lost() {
             s.finishing.store(true, Ordering::SeqCst);
             let all: Vec<Arc<Tenant>> = lock(&s.tenants).values().cloned().collect();
             for t in &all {
@@ -668,9 +953,8 @@ fn hold(
         s.woke.notify_all();
         held
     });
-    let _ = fs::remove_dir_all(&a.scratch);
     match held {
-        Held::Stopped if !s.lost.load(Ordering::SeqCst) => {
+        Held::Stopped if !s.lost() => {
             let ends = manifest(&s);
             if s.gate() {
                 root.put_ends(gen, &ends)?;
@@ -848,7 +1132,7 @@ fn stream(s: &Session<'_>, recv: &mut BTreeMap<String, Recv>, broken: &BTreeSet<
         if s.stop.load(Ordering::SeqCst) {
             return Held::Stopped;
         }
-        if s.lost.load(Ordering::SeqCst) {
+        if s.lost() {
             return Held::Lost(s.gen.saturating_add(1));
         }
         match session(s, recv, &mut broken) {
@@ -868,12 +1152,18 @@ fn stream(s: &Session<'_>, recv: &mut BTreeMap<String, Recv>, broken: &BTreeSet<
 }
 
 /// One stream of the node's, asked from where the stream stands for every
-/// tenant, read until stopped or lost.
+/// tenant, read until stopped or lost. A tenant passed over in the last
+/// stream is taken again from what its line holds, as the directory's
+/// session reads every archive again at each stream.
 fn session(
     s: &Session<'_>,
     recv: &mut BTreeMap<String, Recv>,
     broken: &mut BTreeSet<String>,
 ) -> io::Result<()> {
+    let all: Vec<Arc<Tenant>> = lock(&s.tenants).values().cloned().collect();
+    for t in all.iter().filter(|t| t.broken.load(Ordering::SeqCst)) {
+        again(s, t, recv);
+    }
     let mut body = String::new();
     for (name, r) in recv.iter() {
         if broken.contains(name)
@@ -905,6 +1195,57 @@ fn session(
         }
         let message = rx.receive()?;
         message_in(s, &mut rx, recv, broken, message)?;
+    }
+}
+
+/// A tenant passed over taken again: what it had waiting let go, and the
+/// stream's place for it its line's -- the end put, its history and image
+/// -- or none where it has no line yet, so the node is asked from what the
+/// bucket holds.
+fn again(s: &Session<'_>, t: &Arc<Tenant>, recv: &mut BTreeMap<String, Recv>) {
+    let work = lock(&t.work);
+    {
+        let mut q = lock(&t.q);
+        let ops = std::mem::take(&mut q.ops);
+        let waiting = std::mem::replace(&mut q.waiting, Waiting::new());
+        drop(q);
+        for op in ops {
+            let_go(s, op);
+        }
+        let_go(s, Op::Writes(waiting));
+    }
+    let p = &work.place;
+    match work.at {
+        None => {
+            recv.remove(&t.name);
+        }
+        Some(_) => {
+            recv.insert(
+                t.name.clone(),
+                Recv {
+                    at: p.end,
+                    next: p.end.saturating_add(1),
+                    history: p.history.clone(),
+                    image: p.image,
+                    line: true,
+                    word: p.word,
+                },
+            );
+        }
+    }
+    *lock(&t.followed) = (p.history.current(), p.end);
+    t.broken.store(false, Ordering::SeqCst);
+    (s.report)(&format!(
+        "tenant `{}`: taken again from change {}",
+        t.name, p.end
+    ));
+}
+
+/// The settle pass's notes, owed to `t` since `SETTLED` came before the
+/// stream said anything of it, queued now that it did.
+fn heard(s: &Session<'_>, t: &Arc<Tenant>) {
+    if t.unsettled.swap(false, Ordering::SeqCst) {
+        s.push(t, Op::Notes);
     }
 }
 
@@ -1024,6 +1365,7 @@ fn message_in(
                 r.word = Word::Back;
             }
             *lock(&t.said) = Some((true, said));
+            heard(s, &t);
             *lock(&t.followed) = (r.history.current(), r.at);
         }
         NodeMessage::Writes { name, .. } if passed(&name, broken) => {}
@@ -1097,6 +1439,7 @@ fn message_in(
                     ));
                 }
                 *lock(&t.said) = Some((false, at));
+                heard(s, &t);
             }
         }
         NodeMessage::Alive => {}
@@ -1151,9 +1494,13 @@ fn work_on(s: &Session<'_>, t: &Arc<Tenant>) {
                 return;
             }
         };
+        if let Op::Writes(w) = &op {
+            t.out
+                .store(w.times.first().copied().unwrap_or(0), Ordering::SeqCst);
+        }
         let mut pause = Duration::from_millis(100);
         loop {
-            if t.broken.load(Ordering::SeqCst) || s.lost.load(Ordering::SeqCst) {
+            if t.broken.load(Ordering::SeqCst) || s.lost() {
                 let_go(s, op);
                 break;
             }
@@ -1163,6 +1510,13 @@ fn work_on(s: &Session<'_>, t: &Arc<Tenant>) {
             }
             match put(s, t, &mut work, &op) {
                 Ok(()) => {
+                    let_go(s, op);
+                    break;
+                }
+                // The gate shut under a put: nothing more of this
+                // generation goes.
+                Err(_) if s.lost() => {
+                    s.woke.notify_all();
                     let_go(s, op);
                     break;
                 }
@@ -1198,6 +1552,7 @@ fn work_on(s: &Session<'_>, t: &Arc<Tenant>) {
                 }
             }
         }
+        t.out.store(0, Ordering::SeqCst);
     }
 }
 
@@ -1227,7 +1582,7 @@ fn let_go(s: &Session<'_>, op: Op) {
 fn begun<'w>(s: &Session<'_>, t: &Tenant, work: &'w mut Work) -> io::Result<&'w mut LineWriter> {
     if work.w.is_none() {
         let line = work
-            .line(s.root)?
+            .line(&s.root)?
             .ok_or_else(|| io::Error::other("a tenant's write before its line was made"))?;
         let p = &work.place;
         let start = Start {
@@ -1292,6 +1647,7 @@ fn put(s: &Session<'_>, t: &Tenant, work: &mut Work, op: &Op) -> io::Result<()> 
         Op::Note { gone, at } => note(s, work, *gone, *at)?,
         Op::NewLine { history, said } => new_line(s, t, work, history, *said)?,
         Op::Settle => settle(s, t, work)?,
+        Op::Notes => settle_notes(s, t, work)?,
         Op::Roll => {
             if let Some(w) = work.w.as_mut() {
                 w.roll()?;
@@ -1369,7 +1725,7 @@ fn spilled(s: &Session<'_>, t: &Tenant, work: &Work) {
 /// A note put after the line's last, numbered on: a create that meets
 /// another's note of the number lists again.
 fn note(s: &Session<'_>, work: &mut Work, gone: bool, at: u64) -> io::Result<()> {
-    let Some(line) = work.line(s.root)? else {
+    let Some(line) = work.line(&s.root)? else {
         return Ok(());
     };
     loop {
@@ -1463,25 +1819,46 @@ fn new_line(
 /// generation has not begun is answered by beginning it -- its `.start`
 /// after the head the read found takes the late one off the chain -- and a
 /// last note standing that says other than the stream since its hello by a
-/// note saying what the stream said. Two listings a line; a GET only where
-/// a note landed that this generation did not read or write.
+/// note saying what the stream said -- once it said anything of the
+/// tenant: a stream not yet made by `SETTLED`, or one that has not come to
+/// the tenant, owes the notes until it does ([`heard`]). Two listings a
+/// line; a GET only where a note landed that this generation did not read
+/// or write.
 fn settle(s: &Session<'_>, t: &Tenant, work: &mut Work) -> io::Result<()> {
     let Some(at) = work.at.clone() else {
         return Ok(());
     };
-    let objects = s.root.objects_of(&at.label);
     if work.w.is_none() {
         let mut head = 0;
-        objects.list(names::GENS, "", &mut |k, _| {
-            if let Some(Name::Start(g)) = Name::parse(k) {
-                head = head.max(g);
-            }
-            true
-        })?;
+        s.root
+            .objects_of(&at.label)
+            .list(names::GENS, "", &mut |k, _| {
+                if let Some(Name::Start(g)) = Name::parse(k) {
+                    head = head.max(g);
+                }
+                true
+            })?;
         if head > work.place.head {
             begun(s, t, work)?;
         }
     }
+    // Owed first, then looked at: a hello landing between is answered
+    // here or by its own [`heard`], never by neither.
+    t.unsettled.store(true, Ordering::SeqCst);
+    if lock(&t.said).is_some() && t.unsettled.swap(false, Ordering::SeqCst) {
+        settle_notes(s, t, work)?;
+    }
+    Ok(())
+}
+
+/// The settle pass's notes for `t`: its last note standing, where it says
+/// other than the stream said since its hello, answered by a note saying
+/// what the stream said.
+fn settle_notes(s: &Session<'_>, t: &Tenant, work: &mut Work) -> io::Result<()> {
+    let Some(at) = work.at.clone() else {
+        return Ok(());
+    };
+    let objects = s.root.objects_of(&at.label);
     let mut listed = Vec::new();
     objects.list(names::NOTES, "", &mut |k, _| {
         if let Some(Name::Presence { n, gen }) = Name::parse(k) {
@@ -1495,7 +1872,7 @@ fn settle(s: &Session<'_>, t: &Tenant, work: &mut Work) -> io::Result<()> {
         // The last this generation read or wrote, and none after it.
         Some(&(n, _)) if n == work.place.note && highest == n => work.place.word,
         Some(&(n, gen)) => {
-            let line = work.line(s.root)?.expect("a line at a label");
+            let line = work.line(&s.root)?.expect("a line at a label");
             match root::read_note(&line, n, gen)? {
                 Some(note) if note.gone => Word::Gone,
                 Some(_) => Word::Back,
@@ -1515,7 +1892,8 @@ fn settle(s: &Session<'_>, t: &Tenant, work: &mut Work) -> io::Result<()> {
 }
 
 /// The ticker: tenants whose writes are due queued, the settle pass begun
-/// at its time, and the writes taken said every ten seconds.
+/// at its time, the gate shut once the fence sees the root lost, and the
+/// writes taken and the lag said every `say_every`.
 fn ticker(s: &Session<'_>) {
     let mut settled = false;
     let mut told = Instant::now();
@@ -1551,14 +1929,30 @@ fn ticker(s: &Session<'_>) {
                 s.push(t, Op::Settle);
             }
         }
-        if told.elapsed() >= SAY_EVERY {
+        // Lost with nothing to put: the stream let go of rather than kept
+        // open on the node until a write comes.
+        if !s.lost() && matches!(s.fence.status(), Status::Lost { .. }) {
+            s.gate();
+        }
+        if told.elapsed() >= s.a.say_every {
+            told = Instant::now();
             let taken = s.taken.swap(0, Ordering::SeqCst);
-            if taken > 0 {
+            let all: Vec<Arc<Tenant>> = lock(&s.tenants).values().cloned().collect();
+            let oldest = all.iter().filter_map(|t| t.oldest()).min();
+            // No fence holds the node's writes back, so the log is what
+            // tells an operator how far behind the bucket is.
+            let lag = match oldest {
+                Some(at) => format!(
+                    "the oldest not yet in the bucket {:.1} s old",
+                    now_ms().saturating_sub(at) as f64 / 1000.0
+                ),
+                None => "every one taken in the bucket".into(),
+            };
+            if taken > 0 || oldest.is_some() {
                 (s.report)(&format!(
-                    "{taken} writes archived across the node's tenants"
+                    "{taken} writes taken across the node's tenants; {lag}"
                 ));
             }
-            told = Instant::now();
         }
     }
 }
@@ -1665,4 +2059,42 @@ fn manifest(s: &Session<'_>) -> Ends {
         });
     }
     Ends { lines }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bucket_line::records::Claim;
+
+    /// A claim's host label carries the node's host and port after the
+    /// archiver's, a label a claim takes at any length -- the archiver's cut
+    /// first, the node's kept -- with no scheme, user or path.
+    #[test]
+    fn a_claims_host_names_the_node() {
+        assert_eq!(
+            host_with_node("web-1", "http://10.0.0.5:8080"),
+            "web-1+10.0.0.5:8080"
+        );
+        assert_eq!(
+            host_with_node("web-1", "https://u:p@[::1]:9/t/x"),
+            "web-1+::1:9"
+        );
+        let long = "h".repeat(70);
+        let label = host_with_node(&long, "http://node.example:8080");
+        assert_eq!(label.len(), crate::bucket_line::records::LABEL_MOST);
+        assert!(label.ends_with("+node.example:8080"), "{label}");
+        for (host, url) in [
+            ("a", "http://x"),
+            (long.as_str(), &format!("http://{long}")),
+        ] {
+            let claim = Claim {
+                holder: [1; 16],
+                kind: Kind::Archiver,
+                host: host_with_node(host, url),
+                lease_ms: 1,
+                version: "1".into(),
+            };
+            assert_eq!(Claim::parse(&claim.encode()), Ok(claim));
+        }
+    }
 }

@@ -751,15 +751,22 @@ pub fn verify_line(line: &Line, scratch: &Path) -> io::Result<Verified> {
     done
 }
 
-/// Every line of the root verified ([`verify_line`]), by label.
+/// Every line of the root verified ([`verify_line`]), by label: a record
+/// whose line never began -- an ended generation's landing late, or a
+/// crash between the record and the image -- passed over, as every reader
+/// passes it over, for it is no line.
 pub fn verify_all(root: &Root, scratch: &Path) -> io::Result<Vec<(String, io::Result<Verified>)>> {
     let mut out = Vec::new();
     for at in root.lines()?.into_values().flatten() {
-        let v = match root.open_line(&at) {
-            Ok(Some(line)) => verify_line(&line, &scratch.join(&at.label)),
-            Ok(None) => Err(io::Error::other(
-                "no line there: its record names one never begun",
-            )),
+        let v = match root.began(&at) {
+            Ok(None) => continue,
+            Ok(Some(_)) => match root.open_line(&at) {
+                Ok(Some(line)) => verify_line(&line, &scratch.join(&at.label)),
+                Ok(None) => Err(io::Error::other(
+                    "its `began` is there and its `fennec-line` is not",
+                )),
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         };
         out.push((at.label, v));

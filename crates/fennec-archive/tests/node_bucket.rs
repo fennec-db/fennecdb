@@ -10,7 +10,9 @@ use fennec_archive::bucket_line::follow::Archiving;
 use fennec_archive::bucket_line::mem::{Client, MemObjects};
 use fennec_archive::bucket_line::names::Name;
 use fennec_archive::bucket_line::read::{self, View};
-use fennec_archive::bucket_line::records::{Ends, Kind, LineKind, Note, Start, TenantLine, Word};
+use fennec_archive::bucket_line::records::{
+    Claim, Ends, Kind, LineKind, Note, Start, TenantLine, Word,
+};
 use fennec_archive::bucket_line::root::{self, LineAt, Root, Under};
 use fennec_archive::bucket_line::writer::LineWriter;
 use fennec_archive::bucket_line::{Line, Timings};
@@ -21,6 +23,7 @@ use fennec_core::prelude::*;
 use fennec_http::objects::Objects;
 use fennec_http::tenants::{Replicated, Tenant, Tenants};
 use fennec_http::{Config, Server};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
@@ -247,6 +250,65 @@ fn obj(c: &Arc<Client>) -> Arc<dyn Objects> {
     Arc::clone(c) as Arc<dyn Objects>
 }
 
+/// A way to the node whose connections a test cuts, and which, shut,
+/// takes none: the archiver's stream made again, or kept from the node.
+struct Proxy {
+    url: String,
+    open: Arc<AtomicBool>,
+    conns: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+fn proxy(to: &str) -> Proxy {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let to = to.trim_start_matches("http://").to_string();
+    let open = Arc::new(AtomicBool::new(true));
+    let conns: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+    let (o, c) = (Arc::clone(&open), Arc::clone(&conns));
+    std::thread::spawn(move || {
+        for a in listener.incoming() {
+            let Ok(a) = a else { continue };
+            if !o.load(Ordering::SeqCst) {
+                let _ = a.shutdown(Shutdown::Both);
+                continue;
+            }
+            let Ok(b) = TcpStream::connect(&to) else {
+                continue;
+            };
+            let mut held = c.lock().unwrap();
+            held.push(a.try_clone().unwrap());
+            held.push(b.try_clone().unwrap());
+            drop(held);
+            let ways = [(a.try_clone().unwrap(), b.try_clone().unwrap()), (b, a)];
+            for (mut from, mut into) in ways {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut into);
+                    let _ = into.shutdown(Shutdown::Both);
+                    let _ = from.shutdown(Shutdown::Both);
+                });
+            }
+        }
+    });
+    Proxy { url, open, conns }
+}
+
+impl Proxy {
+    /// Every connection through it closed: a stream ended under its reader.
+    fn cut(&self) {
+        for s in self.conns.lock().unwrap().drain(..) {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// Shut, every connection cut and none taken; open again.
+    fn shut(&self, on: bool) {
+        self.open.store(!on, Ordering::SeqCst);
+        if on {
+            self.cut();
+        }
+    }
+}
+
 /// Guarantee 2: idle tenants cost nothing. A node of many tenants, each
 /// written once and archived; a second holder takes over after a clean
 /// stop, settles, and then its requests over 50 renewals are a lone
@@ -366,7 +428,10 @@ fn a_tenants_line_restores_alone() {
 }
 
 /// Holds generation 1's renewals and its put of `acme`'s next segment,
-/// until 2 claims: the put is on its way as 1's lease lapses.
+/// until 2 claims: the put is on its way as 1's lease lapses. One write, so
+/// the segment held holds every write since: writes a `put_every` apart
+/// would leave the later ones for a segment the lost generation never
+/// sends, and the line short of the node.
 fn late_segment_of_one(
     m: &MemObjects,
     n: &Node,
@@ -377,9 +442,7 @@ fn late_segment_of_one(
     let a1 = archiver(obj(&c1), None, &n.url, options(d));
     archived(&obj(&m.client()), "acme", None, seq(acme));
     c1.hold_puts("acme/writes-");
-    for i in 0..3 {
-        write(acme, 10 + i);
-    }
+    write(acme, 10);
     until("1's segment was not sent", || c1.held() >= 1);
     c1.hold_puts(".node/lease/");
     (a1, c1)
@@ -750,6 +813,13 @@ fn a_late_line_record_is_passed_over() {
     assert!(
         matches!(&done[..], [(_, Restoring::Restored(_, l))] if l == "acme"),
         "{done:?}"
+    );
+    // Verified as read: the record that never began is no line, and no
+    // failure. Mutation: `verify_all` taking every record's line.
+    let verified = root::verify_all(&r, &d.join("v")).unwrap();
+    assert!(
+        matches!(&verified[..], [(l, Ok(_))] if l == "acme"),
+        "{verified:?}"
     );
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -1404,12 +1474,17 @@ fn a_late_back_is_answered() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// The bytes of the files in `dir`.
+/// The bytes of the files under `dir`, a generation's scratch directory
+/// among them.
 fn dir_bytes(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
         .map(|r| {
-            r.filter_map(|e| e.ok()?.metadata().ok())
-                .map(|m| m.len())
+            r.filter_map(|e| e.ok())
+                .map(|e| match e.metadata() {
+                    Ok(m) if m.is_dir() => dir_bytes(&e.path()),
+                    Ok(m) => m.len(),
+                    Err(_) => 0,
+                })
                 .sum()
         })
         .unwrap_or(0)
@@ -1472,5 +1547,262 @@ fn the_image_scratch_is_held_to_its_budget() {
             rows(&t.db.read().unwrap())
         );
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The gate: nothing is put in any line but while the root's lease is seen
+/// held, asked before every put rather than once an op. Generation 2 begins
+/// `acme` lazily -- its `.start`, then its history, then its segment, one
+/// op -- its `.start` held as it goes and its renewals held after, so 3
+/// claims the root; let go, the `.start` lands late and no later put of 2's
+/// follows it. Mutations: the gate asked once an op alone; no gate.
+#[test]
+fn a_lost_lease_puts_nothing_more() {
+    let d = scratch("gate");
+    let n = node(&d.join("node"), None);
+    let acme = made(&n, "acme", 3);
+    let m = MemObjects::new();
+    let o = obj(&m.client());
+    let a1 = archiver(Arc::clone(&o), None, &n.url, options(&d));
+    archived(&o, "acme", None, seq(&acme));
+    a1.finish().unwrap();
+    let c2 = m.client();
+    let a2 = archiver(obj(&c2), None, &n.url, options(&d));
+    until("2 did not hold the root", || {
+        has(&m, ".node/gen/0000000002.start")
+    });
+    c2.hold_puts("acme/gen/");
+    write(&acme, 20);
+    until("2's start of acme was not sent", || c2.held() >= 1);
+    c2.hold_puts(".node/lease/");
+    let a3 = archiver(Arc::clone(&o), None, &n.url, options(&d));
+    until("3 did not hold the root", || {
+        has(&m, ".node/gen/0000000003.start")
+    });
+    let twos = || {
+        m.keys()
+            .into_iter()
+            .filter(|k| k.starts_with("acme/") && k.contains(".g0000000002"))
+            .collect::<Vec<_>>()
+    };
+    c2.let_go_of("acme/gen/");
+    until("2's start did not land", || {
+        has(&m, "acme/gen/0000000002.start")
+    });
+    until("2 neither stopped nor put", || {
+        a2.said("waiting as a standby") || !twos().is_empty()
+    });
+    assert_eq!(
+        twos(),
+        Vec::<String>::new(),
+        "2 put into acme past its lease"
+    );
+    archived(&o, "acme", None, seq(&acme));
+    c2.let_puts_go();
+    a2.finish().unwrap();
+    a3.finish().unwrap();
+    assert!(twos().is_empty());
+    assert_eq!(
+        restored(&o, "acme", None, &d),
+        rows(&acme.db.read().unwrap())
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A tenant passed over -- here its prefix held a server's line -- is taken
+/// again when the stream is made again, as the directory's session reads
+/// every archive at each stream, from what its line holds. Mutation: a
+/// tenant passed over for the rest of the generation.
+#[test]
+fn a_tenant_passed_over_is_taken_again_with_the_next_stream() {
+    let d = scratch("again");
+    let n = node(&d.join("node"), None);
+    let acme = made(&n, "acme", 2);
+    let beta = made(&n, "beta", 2);
+    let p = proxy(&n.url);
+    let m = MemObjects::new();
+    let o = obj(&m.client());
+    Line::open_or_make(Under::new(Arc::clone(&o), "acme/"), None, now_ms()).unwrap();
+    let a = archiver(Arc::clone(&o), None, &p.url, options(&d));
+    archived(&o, "beta", None, seq(&beta));
+    a.wait_said("one database's line");
+    // The operator takes the server's line away, and the node's stream
+    // ends -- the node restarted.
+    for k in m.keys().into_iter().filter(|k| k.starts_with("acme/")) {
+        o.delete(&k).unwrap();
+    }
+    p.cut();
+    a.wait_said("tenant `acme`: taken again");
+    archived(&o, "acme", None, seq(&acme));
+    write(&acme, 7);
+    archived(&o, "acme", None, seq(&acme));
+    a.finish().unwrap();
+    assert_eq!(
+        restored(&o, "acme", None, &d),
+        rows(&acme.db.read().unwrap())
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The image scratch: a generation's start removes the root's scratch an
+/// archiver killed with images waiting left -- its lock held by no one --
+/// and leaves a live archiver's and another root's. Mutation: the scratch
+/// named for the process alone, never looked for again.
+#[test]
+fn a_killed_archivers_scratch_goes_at_the_next_start() {
+    let d = scratch("scratch-left");
+    let n = node(&d.join("node"), None);
+    let acme = made(&n, "acme", 2);
+    let m = MemObjects::new();
+    let o = obj(&m.client());
+    let r = Root::open_or_make(Arc::clone(&o), None, now_ms()).unwrap();
+    let na = options(&d);
+    let name = bucket::scratch_name(&r);
+    let dead = na.scratch.join(format!("{name}dead"));
+    std::fs::create_dir_all(&dead).unwrap();
+    std::fs::write(dead.join("lock"), b"").unwrap();
+    std::fs::write(dead.join("0.image"), vec![7u8; 4096]).unwrap();
+    let live = na.scratch.join(format!("{name}live"));
+    std::fs::create_dir_all(&live).unwrap();
+    let held = std::fs::File::create(live.join("lock")).unwrap();
+    held.lock().unwrap();
+    let other = na
+        .scratch
+        .join(format!("{}{}-x", bucket::SCRATCH_NAME, "0".repeat(32)));
+    std::fs::create_dir_all(&other).unwrap();
+    let a = archiver(Arc::clone(&o), None, &n.url, na);
+    archived(&o, "acme", None, seq(&acme));
+    assert!(!dead.exists(), "a killed archiver's images were left");
+    assert!(live.exists(), "a live archiver's scratch was taken");
+    assert!(other.exists(), "another root's scratch was taken");
+    a.finish().unwrap();
+    drop(held);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Guarantee 18 where the stream comes late: at `SETTLED` the holder has
+/// not reached the node, so nothing is said of `acme` and its late `gone`
+/// stays; once the stream says `acme` is there, the settle pass's notes
+/// owed answer it with a `back`. Mutation: the notes judged once, at
+/// `SETTLED` alone.
+#[test]
+fn a_late_gone_is_answered_once_the_stream_comes() {
+    let d = scratch("late-gone-late");
+    let n = node(&d.join("node"), None);
+    let acme = made(&n, "acme", 3);
+    let p = proxy(&n.url);
+    let m = MemObjects::new();
+    let o = obj(&m.client());
+    let a1 = archiver(Arc::clone(&o), None, &n.url, options(&d));
+    archived(&o, "acme", None, seq(&acme));
+    a1.finish().unwrap();
+    p.shut(true);
+    let a2 = archiver(Arc::clone(&o), None, &p.url, options(&d));
+    until("2 did not hold the root", || {
+        has(&m, ".node/gen/0000000002.start")
+    });
+    let line = line_of(&o, "acme", None).unwrap();
+    root::put_note(
+        &line,
+        1,
+        1,
+        Note {
+            gone: true,
+            at: now_ms(),
+        },
+    )
+    .unwrap();
+    a2.wait_said("settled every line");
+    assert_eq!(root::last_word(&line).unwrap().0, Word::Gone);
+    p.shut(false);
+    until("the late gone was not answered", || {
+        root::last_word(&line).unwrap().0 == Word::Back
+    });
+    a2.finish().unwrap();
+    let r = root_of(Arc::clone(&o), None);
+    let done = root::restore_all(&r, &d.join("out"), Target::End, &d.join("s")).unwrap();
+    assert!(
+        matches!(&done[..], [(_, Restoring::Restored(..))]),
+        "{done:?}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The seconds a report of the lag says the oldest write waiting is old.
+fn lag_said(said: &str) -> Option<f64> {
+    let rest = said.split("the oldest not yet in the bucket ").nth(1)?;
+    rest.split(" s old").next()?.parse().ok()
+}
+
+/// The lag: every `say_every` the archiver says how old the oldest write
+/// taken and not yet in the bucket is -- the node's writes have no fence,
+/// so the log is an operator's measure of the archive's recovery point. A
+/// segment held, the age said grows past the hold. Mutations: the writes
+/// taken said alone; the age of a put out not counted.
+#[test]
+fn the_lag_is_said() {
+    let d = scratch("lag");
+    let n = node(&d.join("node"), None);
+    let acme = made(&n, "acme", 2);
+    let m = MemObjects::new();
+    let c = m.client();
+    let o = obj(&c);
+    let mut na = options(&d);
+    na.say_every = Duration::from_millis(100);
+    let a = archiver(Arc::clone(&o), None, &n.url, na);
+    archived(&o, "acme", None, seq(&acme));
+    c.hold_puts("acme/writes-");
+    write(&acme, 30);
+    until("the segment was not sent", || c.held() >= 1);
+    until("the lag past the hold was not said", || {
+        a.said
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|s| lag_said(s))
+            .any(|age| age >= 0.5)
+    });
+    c.let_puts_go();
+    archived(&o, "acme", None, seq(&acme));
+    a.finish().unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The root binds no node: each claim's host label names the node's
+/// address after the archiver's, and a holder whose predecessor followed
+/// another node says so; one following the same node says nothing.
+/// Mutation: no look at the predecessor's claim.
+#[test]
+fn a_holder_says_when_its_node_differs() {
+    let d = scratch("other-node");
+    let x = node(&d.join("x"), None);
+    let y = node(&d.join("y"), None);
+    // Another tenant of the name, behind the line's end: its line
+    // diverges into the next.
+    let ax = made(&x, "acme", 3);
+    let ay = made(&y, "acme", 1);
+    let m = MemObjects::new();
+    let o = obj(&m.client());
+    let a1 = archiver(Arc::clone(&o), None, &x.url, options(&d));
+    archived(&o, "acme", None, seq(&ax));
+    a1.finish().unwrap();
+    let xs = x.url.trim_start_matches("http://");
+    let claim = Claim::parse(&m.bytes(".node/gen/0000000001.claim").unwrap()).unwrap();
+    assert_eq!(claim.host, format!("test+{xs}"));
+    let a2 = archiver(Arc::clone(&o), None, &y.url, options(&d));
+    a2.wait_said("holding generation 2");
+    assert!(
+        a2.said(&format!(
+            "generation 1 of the root followed the node at {xs}"
+        )),
+        "{:?}",
+        a2.said.lock().unwrap()
+    );
+    archived(&o, "acme.000002", None, seq(&ay));
+    a2.finish().unwrap();
+    let a3 = archiver(Arc::clone(&o), None, &y.url, options(&d));
+    a3.wait_said("holding generation 3");
+    assert!(!a3.said("followed the node at"));
+    a3.finish().unwrap();
     let _ = std::fs::remove_dir_all(&d);
 }
