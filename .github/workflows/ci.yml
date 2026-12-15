@@ -698,7 +698,10 @@ jobs:
       # model's and not the tests' beside it: beside the crate's other tests
       # it took up to 71 s here. A bound from above, which
       # conventions.md#the-clock keeps for a time that is the property, with
-      # seconds to spare.
+      # seconds to spare: this job is one the merge queue requires on each of
+      # its three runners, so a run of a minute drops a merge group, and one
+      # past three quarters of it -- as slow as three CPUs beside three busy
+      # loops make the model, the conventions' runner -- is a warning first.
       - name: The engine's model within a minute
         run: |
           times="$RUNNER_TEMP/model-times"
@@ -715,7 +718,9 @@ jobs:
             grep -q "^$build 200 1000 " "$times" ||
               { echo "::error::the model's 200 seeds of 1 000 steps ($build) wrote no time"; exit 1; }
           done
-          awk '$5 >= 60 { printf "::error::the model (%s) took %s s, past a minute\n", $1, $5; late = 1 } END { exit late }' "$times"
+          awk '$5 >= 60 { printf "::error::the model (%s) took %s s, past a minute\n", $1, $5; late = 1; next }
+               $5 > 45 { printf "::warning::the model (%s) took %s s, past three quarters of its minute\n", $1, $5 }
+               END { exit late }' "$times"
 
       # fennec-server's OpenAPI document (`GET /_openapi.json`), as a file's
       # server, a tenant node and a router serve it, read by an OpenAPI

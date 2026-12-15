@@ -24,11 +24,11 @@
 //! `make test` runs 200 seeds of 1 000 steps, in the full build -- alone,
 //! a binary of its own (`main.rs`) -- and in the one without the indexes
 //! (`tests/features.rs`), and `.github/workflows/model.yml` 1 000 seeds of
-//! 100 000 in both each week, seeds no run took before. A divergence is a bug, the engine's -- fixed
-//! with a test of its own, beside the code's others -- or the model's: never
-//! a step the generator stops drawing. A write form or an index kind the
-//! engine gains is drawn here too. The environment asks for more, or for
-//! one seed:
+//! 100 000 in both each week, seeds no run took before. A divergence is a
+//! bug, the engine's -- fixed with a test of its own, beside the code's
+//! others -- or the model's: never a step the generator stops drawing. A
+//! write form or an index kind the engine gains is drawn here too. The
+//! environment asks for more, or for one seed:
 //!
 //! ```text
 //! FENNEC_MODEL_SEEDS=1000 FENNEC_MODEL_OPS=100000 cargo test -p fennec-core --release --test model

@@ -1136,18 +1136,24 @@ alone 52.4 to 52.9 s. Without the indexes it stays in `tests/features.rs`,
 whose other tests are done in their first two seconds. A run that passes
 appends a line to the file `FENNEC_MODEL_TIMES` names -- its build, seeds,
 steps, threads and seconds -- and CI's test job names one for `make test`:
-the step after puts each run in the job's summary and fails where either
-build's 200 seeds of 1 000 steps wrote no time or took a minute or more.
-That is a bound from above on a time, which
-[conventions.md](conventions.md#the-clock) keeps for a time that is the
-property, as this one is the plan's, with seconds to spare: without the
-indexes, alone in all but name, it took 13 to 31 s on `ubuntu-latest`, 12
-to 21 s on its arm runner and 14 to 27 s on macOS (above), where the build
-with every index retires a quarter more instructions; both now retire a
-sixth fewer, so the full build's run should take some 14 to 33 s on those
-runners, the first runs of the step to say. Beside three busy loops on
-three CPUs, the harshest setting the conventions measure in, it is 52.4 to
-52.9 s, and 39.7 to 39.8 s without the indexes (49.0 s before).
+the step after puts each run in the job's summary, warns where one took
+past three quarters of a minute, and fails where either build's 200 seeds
+of 1 000 steps wrote no time or took a minute or more. The test job is
+one the merge queue requires on each of its three runners,
+`ubuntu-latest`, `ubuntu-24.04-arm` and `macos-latest`, so a run of a
+minute there drops a merge group. That is a bound from above on a time,
+which [conventions.md](conventions.md#the-clock) keeps for a time that is
+the property, as this one is the plan's, with seconds to spare. The
+step's first runs (15 December) took 35.54 s on `ubuntu-latest` and 23.19
+s on its arm runner, and 25.07 and 16.28 s without the indexes, where
+before, alone in all but name, the build without them took 13 to 31 s on
+`ubuntu-latest`, 12 to 21 s on its arm runner and 14 to 27 s on macOS
+(above); `windows (core)`, which holds no time, ran the binary in 34 s.
+Beside three busy loops on three CPUs, the harshest setting the
+conventions measure in, it is 52.4 to 52.9 s, and 39.7 to 39.8 s without
+the indexes (49.0 s before): seven seconds to spare where the runners
+give twenty-four or more, which is why a run past 45 s is a warning, a
+runner come that close shown before one fails a landing.
 
 It was made cheaper too, drawing what it drew: a digest of each seed's
 steps as FennecQL, and so of the model each step was drawn against, was
