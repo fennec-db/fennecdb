@@ -2398,9 +2398,10 @@ case_i() {
     fi
 
     # i2: `<file>.times` beside a new primary's file, met by the old server.
-    # A file of its own, holding no `@hnsw` graph: one that does costs a
-    # replica behind a restart an image whatever its times (the graph saved
-    # as the server closes), and the image here must be the untimed write's
+    # A file of its own, holding no `@hnsw` graph: behind 0.2.0's restart one
+    # that does costs a replica an image whatever its times (0.2.0 rewrites
+    # the file as an image as it closes; this tree appends the changed graphs
+    # instead since #898), and the image here must be the untimed write's
     # alone -- with this tree's server in the old one's place, its write
     # timed, the replica takes it as a record and the part fails.
     why=
