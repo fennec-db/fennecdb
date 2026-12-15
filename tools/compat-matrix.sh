@@ -35,14 +35,19 @@
 #   a4  what the old release writes and this tree no longer takes -- a
 #       stored definition holding 1e400, a vector component of 1e39 --
 #       followed by a new replica and read there as the old primary reads it;
-#   b1-b4  archives: the old `fennec archive`'s, plain and sealed (version 1),
+#   b1-b6  archives: the old `fennec archive`'s, plain and sealed (version 1),
 #       verified and restored by the new `fennec`, to the end and to a moment;
 #       the new archiver's, plain, read by the old `fennec`, and sealed
-#       (version 3), refused by it in RELEASING.md's words;
+#       (version 3), refused by it in RELEASING.md's words, every file as it
+#       was; the old archiver started again on that sealed archive, stopping
+#       of itself in words, every file as it was; and the old `fennec backup`
+#       into it, which does not stop -- it adds an image sealed as version 1
+#       -- the new `fennec` refusing the archive naming that image in
+#       RELEASING.md's words and reading it once the image is moved out;
 #   c1-c3  the old `fennec backup`, plain and sealed, opened by the new
 #       server; a file the old server wrote, opened and written by the new,
 #       then verified, typed and opened by the old; the new backup opened, or
-#       refused in words, by the old;
+#       refused in words by the old `restore` and `verify`, as it was;
 #   d1-d2  an old router over new nodes and a new router over old nodes: a
 #       tenant created, written, copied to its replica, moved and deleted;
 #       the new nodes under the old router, asking no token, run
@@ -70,7 +75,17 @@
 #       compaction of its own due and a look for it waited out, ending with
 #       the primary's rows, and beside one whose own compaction runs, which
 #       reads the write a field late and, from the primary's next `alter`,
-#       the rows it rewrote a field early, as compatibility.md says.
+#       the rows it rewrote a field early, as compatibility.md says;
+#   i1-i2  what a new primary writes, met by the old release: the old
+#       archiver following it through the whole history, its archive verified
+#       by the old `fennec` and what both restores wrote of it opened by the
+#       old server (RELEASING.md's archiver and server lines; a2 holds its
+#       replica's); and `<file>.times`, which the old server leaves as it was
+#       over a write of its own, the new primary then sending its replica,
+#       behind that write, an image rather than the write with no time.
+#
+# Every part is a row of compatibility.md's table of the matrix, and every
+# row a part (the self-test holds the two to one list).
 #
 # Not driven, each for its reason (compatibility.md says the same):
 # `token_expired` and a seed sent in parts (#665) are the sync client's,
@@ -234,6 +249,57 @@ refused_start() {
     done
     stop "$pid"
     fail "the server neither exited nor listened in 30 s: $(tail -2 "$log" | tr '\n' ' ' | bare)"
+}
+
+# exits LOG CMD...: CMD, a process that must stop of itself -- an old
+# archiver restarted on what this tree wrote -- started in the background and
+# waited for by its exit, bounded: EXIT_RC its status. One still running
+# after 30 s went on where it must stop, and fails the case by its name
+# rather than following the primary to the job's timeout.
+exits() {
+    local log=$1 pid
+    spawn "$@"
+    pid=$SPAWNED
+    for _ in $(seq 1 600); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            EXIT_RC=0
+            wait "$pid" || EXIT_RC=$?
+            return 0
+        fi
+        sleep 0.05
+    done
+    stop "$pid"
+    fail "$(basename "$log" .log) went on for 30 s where it must stop: $(tail -2 "$log" | tr '\n' ' ' | bare)"
+}
+
+# A file's SHA-256, whichever tool the machine has.
+digest() {
+    if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+# sums PATH: every file under the directory PATH, or the file PATH itself,
+# by its SHA-256 and its name, one a line in name order: what an old binary
+# meeting this tree's archive, backup or side file is held to leave as it
+# was. A name holds no space (the matrix makes every one).
+sums() {
+    local f
+    if [ -d "$1" ]; then
+        (cd "$1" && find . -type f | sort | while read -r f; do echo "$(digest "$f") $f"; done)
+    elif [ -f "$1" ]; then
+        echo "$(digest "$1") $(basename "$1")"
+    fi
+}
+
+# changed_files BEFORE AFTER: two `sums`, each file that differs named --
+# `<name> changed`, `<name> added`, `<name> gone` -- on one line; nothing
+# where every file is as it was.
+changed_files() {
+    awk 'NF == 2 && NR == FNR { b[$2] = $1; next }
+        NF == 2 { a[$2] = $1 }
+        END {
+            for (n in b) { if (!(n in a)) print n " gone"; else if (a[n] != b[n]) print n " changed" }
+            for (n in a) if (!(n in b)) print n " added"
+        }' <(printf '%s\n' "$1") <(printf '%s\n' "$2") | sort | tr '\n' ' ' | sed 's/ $//'
 }
 
 # server NAME BIN_DIR ARGS...: a fennec-server on port 0; ADDR and PID set.
@@ -1036,12 +1102,14 @@ case_b() {
 
     # b4: the new archiver's sealed archive is version 3, which the old
     # `fennec` refuses as RELEASING.md says ("not a sealed file", "not sealed,
-    # where the archive is"), writing nothing; the new reads it. Words that
-    # name no version: 0.2.0 knew of no other.
+    # where the archive is"), writing nothing and leaving every file of the
+    # archive as it was; the new reads it. Words that name no version: 0.2.0
+    # knew of no other.
     why=
     v=$(sealed_version "$(first_image "$C/new-sealed")")
     [ "$v" = 3 ] || why="its image is no version 3 sealed file (version '$v')"
-    local verify_said= restore_said=
+    local verify_said= restore_said= kept left
+    kept=$(sums "$C/new-sealed")
     if [ -z "$why" ]; then
         if "$OLD/fennec" verify "$C/new-sealed" --key-file "$C/new.key" >"$C/b4-verify.log" 2>&1; then
             why="the old verify read it"
@@ -1062,13 +1130,107 @@ case_b() {
         restore_said=$(grep -Em1 'not (a )?sealed' "$C/b4-restore.log" | bare || true)
     fi
     if [ -z "$why" ]; then
+        left=$(changed_files "$kept" "$(sums "$C/new-sealed")")
+        [ -z "$left" ] || why="the old verify and restore left the archive other than it was: $left"
+    fi
+    if [ -z "$why" ]; then
         archived "$C/new-sealed" "$NEW" "$C/b4-new.fennec" --key-file "$C/new.key"
         state_holds "$want" "$OPENED" || why="the new restore of it: $(first_difference "$want" "$OPENED")"
     fi
     if [ -z "$why" ]; then
-        held b4 "the new archiver's sealed archive (version 3) refused by the old \`fennec\` as promised, in words naming no version -- verify: \"$verify_said\"; restore: \"$restore_said\", no file written -- and restored by the new"
+        held b4 "the new archiver's sealed archive (version 3) refused by the old \`fennec\` as promised, in words naming no version -- verify: \"$verify_said\"; restore: \"$restore_said\", no file written, every file of the archive as it was -- and restored by the new"
     else
         differs b4 "the new archiver's sealed archive: $why"
+    fi
+
+    # b5: the old archiver started again on that archive, its key given -- an
+    # archiver rolled back after RELEASING.md's order had it upgraded --
+    # stops of itself in the words its verify says (`history: not sealed,
+    # where the archive is`: the first file it reads), exit other than 0,
+    # every file of the archive as it was; it neither follows the primary
+    # nor sweeps or cuts a file it cannot read.
+    why=
+    kept=$(sums "$C/new-sealed")
+    local said_
+    exits "$C/b5-old-archiver.log" "$OLD/fennec" archive "$P" "$C/new-sealed" --token r --image-every 1s \
+        --key-file "$C/new.key"
+    said_=$(grep -m1 'not sealed, where the archive is' "$C/b5-old-archiver.log" | bare || true)
+    if [ "$EXIT_RC" = 0 ]; then
+        why="the old archiver exited 0: $(tr '\n' ' ' <"$C/b5-old-archiver.log" | bare)"
+    elif [ -z "$said_" ]; then
+        why="the old archiver stopped in other words, exit $EXIT_RC: $(tr '\n' ' ' <"$C/b5-old-archiver.log" | bare)"
+    fi
+    if [ -z "$why" ]; then
+        left=$(changed_files "$kept" "$(sums "$C/new-sealed")")
+        [ -z "$left" ] || why="the old archiver left the archive other than it was: $left"
+    fi
+    if [ -z "$why" ]; then
+        held b5 "the old archiver started again on the new archiver's sealed archive (version 3), its key given, stopped of itself, exit $EXIT_RC: \"$said_\"; every file of the archive as it was"
+    else
+        differs b5 "the old archiver started again on the new archiver's sealed archive: $why"
+    fi
+
+    # b6: the old `fennec backup` into that archive (`fennec backup <primary>
+    # <archive-dir>`, a base image), its key given, does not stop: knowing
+    # no version but its own it seals its image as version 1 beside the
+    # version 3 files. The new `fennec` then refuses the archive naming that
+    # image in RELEASING.md's words (`sealed before version 3, at or past
+    # ...: no archiver puts it there`), writing no file, and with the image
+    # moved out of the directory, as those words say, verifies and restores
+    # it. Every file the archive held before is as it was.
+    why=
+    kept=$(sums "$C/new-sealed")
+    local added= image= nv_said=
+    "$OLD/fennec" backup "$P" "$C/new-sealed" --token r --key-file "$C/new.key" >"$C/b6-backup.log" 2>&1 ||
+        why="the old backup into the archive failed: $(tr '\n' ' ' <"$C/b6-backup.log" | bare)"
+    if [ -z "$why" ]; then
+        left=$(changed_files "$kept" "$(sums "$C/new-sealed")")
+        added=${left#./}
+        added=${added% added}
+        case $left in
+        *" "*" "*) why="the old backup changed more than one file of the archive: $left" ;;
+        "./image-"*" added") ;;
+        *) why="the old backup changed the archive other than by one image added: ${left:-nothing}" ;;
+        esac
+    fi
+    if [ -z "$why" ]; then
+        image=$C/new-sealed/$added
+        v=$(sealed_version "$image")
+        [ "$v" = 1 ] || why="the old backup's image, $added, is no version 1 sealed file (version '$v')"
+    fi
+    if [ -z "$why" ]; then
+        if "$NEW/fennec" verify "$C/new-sealed" --key-file "$C/new.key" >"$C/b6-verify.log" 2>&1; then
+            why="the new verify read the archive with the old backup's image in it"
+        elif ! grep -q "$added: .*sealed before version 3, at or past .*no archiver puts it there" "$C/b6-verify.log"; then
+            why="the new verify refused it in other words: $(tr '\n' ' ' <"$C/b6-verify.log" | bare)"
+        fi
+        nv_said=$(grep -o 'sealed before version 3, at or past [^:]*: no archiver puts it there' "$C/b6-verify.log" | head -1 || true)
+    fi
+    if [ -z "$why" ]; then
+        if "$NEW/fennec" restore "$C/new-sealed" "$C/b6-new.fennec" --key-file "$C/new.key" \
+            >"$C/b6-restore.log" 2>&1; then
+            why="the new restore read the archive with the old backup's image in it"
+        elif ! grep -q "$added: .*no archiver puts it there" "$C/b6-restore.log"; then
+            why="the new restore refused it in other words: $(tr '\n' ' ' <"$C/b6-restore.log" | bare)"
+        elif [ -e "$C/b6-new.fennec" ]; then
+            why="the new restore wrote a file"
+        fi
+    fi
+    if [ -z "$why" ]; then
+        mkdir -p "$C/b6-moved"
+        mv "$image" "$C/b6-moved/"
+        left=$(changed_files "$kept" "$(sums "$C/new-sealed")")
+        [ -z "$left" ] || why="with the image moved out, the archive is not what it held before the old backup: $left"
+    fi
+    if [ -z "$why" ]; then
+        verified_to "$C/new-sealed" "$seq" "$C/new.key"
+        archived "$C/new-sealed" "$NEW" "$C/b6-new.fennec" --key-file "$C/new.key"
+        state_holds "$want" "$OPENED" || why="the new restore with the image moved out: $(first_difference "$want" "$OPENED")"
+    fi
+    if [ -z "$why" ]; then
+        held b6 "the old \`fennec backup\` into the new archiver's sealed archive added one image sealed as version 1 ($added), every other file as it was; the new verify and restore refused the archive naming it (\"$nv_said\"), and with it moved out verified and restored it to change $seq"
+    else
+        differs b6 "the old \`fennec backup\` into the new archiver's sealed archive: $why"
     fi
 }
 
@@ -1140,7 +1302,10 @@ case_c() {
     fi
 
     # c3: the new `fennec backup`, plain, opened by the old server; sealed
-    # (version 3), refused by the old `fennec restore` in RELEASING.md's words.
+    # (version 3), refused by the old `fennec restore` in RELEASING.md's words
+    # and by the old `fennec verify`, which takes a file that is no version 1
+    # sealed file for a database and refuses its signature; neither writes a
+    # file, and the backup is as it was.
     why=
     server new-primary "$NEW" --file "$C/n.fennec" --http-token t --replication-token r
     local NN=$ADDR
@@ -1157,7 +1322,8 @@ case_c() {
     state_holds "$OPENED" "$want" || why="its plain backup, opened by the old server: $(first_difference "$want" "$OPENED")"
     v=$(sealed_version "$C/new-backup.sealed")
     [ -n "$why" ] || [ "$v" = 3 ] || why="its sealed backup is no version 3 file (version '$v')"
-    local said_=
+    local said_= verify_said= kept left
+    kept=$(sums "$C/new-backup.sealed")
     if [ -z "$why" ]; then
         if "$OLD/fennec" restore "$C/new-backup.sealed" "$C/c3-old.fennec" --key-file "$C/new.key" \
             >"$C/c3-restore.log" 2>&1; then
@@ -1170,7 +1336,19 @@ case_c() {
         said_=$(grep -m1 'not a sealed file' "$C/c3-restore.log" | bare || true)
     fi
     if [ -z "$why" ]; then
-        held c3 "the new \`fennec backup\` opened by the old server; sealed (version 3), refused by the old restore as promised, in words naming no version: \"$said_\", no file written"
+        if "$OLD/fennec" verify "$C/new-backup.sealed" --key-file "$C/new.key" >"$C/c3-verify.log" 2>&1; then
+            why="the old verify passed its sealed backup"
+        elif ! grep -q 'invalid fennecdb signature' "$C/c3-verify.log"; then
+            why="the old verify refused its sealed backup in other words: $(tr '\n' ' ' <"$C/c3-verify.log" | bare)"
+        fi
+        verify_said=$(grep -m1 'invalid fennecdb signature' "$C/c3-verify.log" | bare || true)
+    fi
+    if [ -z "$why" ]; then
+        left=$(changed_files "$kept" "$(sums "$C/new-backup.sealed")")
+        [ -z "$left" ] || why="the old restore and verify left its sealed backup other than it was: $left"
+    fi
+    if [ -z "$why" ]; then
+        held c3 "the new \`fennec backup\` opened by the old server; sealed (version 3), refused by the old restore as promised, in words naming no version: \"$said_\", no file written, and by the old verify, which reads it as a database: \"$verify_said\"; the backup as it was"
     else
         differs c3 "the new \`fennec backup\`: $why"
     fi
@@ -1877,6 +2055,139 @@ new_primary_dropped() {
 case_h3() { new_primary_dropped h3 off; }
 case_h4() { new_primary_dropped h4; }
 
+# --- i: what this tree writes, kept and met by the old release ----------------------
+
+# RELEASING.md's upgrade list says what an older reader does with what a newer
+# primary wrote: an archiver keeps the stream, its `fennec verify` and
+# `restore` read what it kept or refuse it in words, and a server opens the
+# file a restore wrote or refuses it in words. a2 holds the replica's line;
+# i1 holds the rest. Against 0.2.0 no write of HISTORY is one it does not
+# read (UNKNOWN_TO_OLD is empty), so each reads: the old archiver follows
+# this tree's primary through the whole history, the old `fennec` verifies
+# its archive to the primary's change, and the old server opens what the old
+# and the new `fennec restore` wrote of it. While UNKNOWN_TO_OLD names a
+# write, i1 fails saying so, until that write's stop is written here as a2's
+# is: a part that cannot hold its line never passes over it.
+#
+# i2 holds `<file>.times` (compatibility.md), which this tree keeps beside a
+# file whose server may feed replicas, and which 0.2.0 has no reader of: the
+# old server opening that file and writing to it leaves it byte for byte as
+# it was, and this tree's primary opened on the file again sends its
+# replica, behind the old server's write, an image -- never that write as a
+# record, with a time nobody gave it -- the replica ending with its rows.
+case_i() {
+    server primary "$NEW" --file "$C/p.fennec" --http-token t --replication-token r --sync always
+    local P=$ADDR PP=$PID n=${#HISTORY[@]} seq why=
+    spawn "$C/old-archiver.log" "$OLD/fennec" archive "$P" "$C/old-plain" --token r --image-every 1s
+    local A=$SPAWNED
+    said "$C/old-archiver.log" 'image at change' ||
+        fail "the old archiver took no image: $(tail -2 "$C/old-archiver.log" | tr '\n' ' ' | bare)"
+    server replica "$NEW" --file "$C/r.fennec" --http-token t --replication-token r --replica-of "$P"
+    local R=$ADDR RP=$PID
+    history "$P" 0 "$n"
+    local want=${SNAP[$n]}
+    answered "the new primary's reads of its own history" "$want"
+    seq=$(seq_of "$P")
+    verified_to "$C/old-plain" "$seq"
+    until_state "$R" "$want" ||
+        fail "the new replica's reads are not its primary's: $(first_difference "$want" "$(state "$R")")"
+    stop "$A"
+
+    # i1: the old archiver of this tree's primary, its archive read by the old
+    # `fennec`, and the files both restores wrote opened by the old server.
+    if [ -n "${UNKNOWN_TO_OLD[*]+x}" ]; then
+        differs i1 "UNKNOWN_TO_OLD names a write the old release does not read: this part holds the old archiver, its \`fennec\` and its server to the whole history, and is given that write's stop before it can hold them"
+    else
+        if ! "$OLD/fennec" verify "$C/old-plain" >"$C/i1-verify.log" 2>&1; then
+            why="the old verify refused it: $(tr '\n' ' ' <"$C/i1-verify.log" | bare)"
+        elif ! grep -q "to $seq," "$C/i1-verify.log"; then
+            why="the old verify did not reach change $seq: $(tr '\n' ' ' <"$C/i1-verify.log" | bare)"
+        fi
+        if [ -z "$why" ]; then
+            archived "$C/old-plain" "$OLD" "$C/i1-old.fennec"
+            state_holds "$OPENED" "$want" ||
+                why="restored by the old \`fennec\` and opened by the old server: $(first_difference "$want" "$OPENED")"
+        fi
+        if [ -z "$why" ]; then
+            "$NEW/fennec" restore "$C/old-plain" "$C/i1-new.fennec" >"$C/i1-new.restore.log" 2>&1 ||
+                why="the new restore of it failed: $(tr '\n' ' ' <"$C/i1-new.restore.log" | bare)"
+        fi
+        if [ -z "$why" ]; then
+            opened i1-new-open "$OLD" "$C/i1-new.fennec"
+            state_holds "$OPENED" "$want" ||
+                why="restored by the new \`fennec\` and opened by the old server: $(first_difference "$want" "$OPENED")"
+        fi
+        if [ -z "$why" ]; then
+            held i1 "the old archiver kept the new primary's $n writes, every kind, tag and op this tree writes, verified to change $seq by the old \`fennec\`; what the old and the new \`fennec restore\` wrote of it opened by the old server, the primary's reads"
+        else
+            differs i1 "the old archiver of the new primary: $why"
+        fi
+    fi
+
+    # i2: `<file>.times` beside a new primary's file, met by the old server.
+    # A file of its own, holding no `@hnsw` graph: one that does costs a
+    # replica behind a restart an image whatever its times (the graph saved
+    # as the server closes), and the image here must be the untimed write's
+    # alone -- with this tree's server in the old one's place, its write
+    # timed, the replica takes it as a record and the part fails.
+    why=
+    stop "$RP" "$PP"
+    server times-primary "$NEW" --file "$C/t.fennec" --http-token t --replication-token r --sync always
+    P=$ADDR PP=$PID
+    server times-replica "$NEW" --file "$C/tr.fennec" --http-token t --replication-token r --replica-of "$P"
+    R=$ADDR RP=$PID
+    w "$P" "create collection times (x int)"
+    w "$P" "put times [{x: 1}, {x: 2}]"
+    local before after images kept left
+    before=$(q "$P" "get times order id")
+    for _ in $(seq 1 300); do
+        [ "$(q "$R" "get times order id")" = "$before" ] && break
+        sleep 0.1
+    done
+    [ "$(q "$R" "get times order id")" = "$before" ] ||
+        fail "the new replica did not take its primary's rows: $(q "$R" "get times order id")"
+    stop "$RP" "$PP"
+    [ -s "$C/t.fennec.times" ] || fail "the new primary kept no <file>.times beside its file"
+    kept=$(sums "$C/t.fennec.times")
+    server old-on-new "$OLD" --file "$C/t.fennec" --http-token t --replication-token r
+    local O=$ADDR OP=$PID
+    [ "$(q "$O" "get times order id")" = "$before" ] ||
+        why="the old server's reads of the new primary's file: $(q "$O" "get times order id")"
+    w "$O" "put times {x: 3}"
+    stop "$OP"
+    if [ -z "$why" ]; then
+        left=$(changed_files "$kept" "$(sums "$C/t.fennec.times")")
+        [ -z "$left" ] || why="the old server left <file>.times other than it was: $left"
+    fi
+    server times-primary-again "$NEW" --file "$C/t.fennec" --http-token t --replication-token r --sync always
+    P=$ADDR
+    after=$(q "$P" "get times order id")
+    if [ -z "$why" ]; then
+        jq -e 'map(.x) == [1, 2, 3]' <<<"$after" >/dev/null ||
+            why="the new primary opened again does not answer the old server's write: $after"
+    fi
+    server times-replica-again "$NEW" --file "$C/tr.fennec" --http-token t --replication-token r --replica-of "$P"
+    R=$ADDR
+    if [ -z "$why" ]; then
+        for _ in $(seq 1 300); do
+            [ "$(q "$R" "get times order id")" = "$after" ] && break
+            sleep 0.1
+        done
+        [ "$(q "$R" "get times order id")" = "$after" ] ||
+            why="the replica behind the old server's write does not hold its primary's rows: $(q "$R" "get times order id")"
+    fi
+    if [ -z "$why" ]; then
+        images=$(status "$R" | jq -r .images)
+        [ "$images" = 1 ] ||
+            why="the replica behind the old server's write says it took $images images, not the 1 a write with no time costs: $(status "$R")"
+    fi
+    if [ -z "$why" ]; then
+        held i2 "the old server opened a new primary's file and wrote to it, leaving <file>.times as it was; the new primary opened again answered that write, and sent its replica, behind it, an image (\`images\` 1), never the write as a record, the replica ending with its rows"
+    else
+        differs i2 "<file>.times met by the old server: $why"
+    fi
+}
+
 # --- The run -----------------------------------------------------------------------
 
 # Every case, and the parts it owes: each prints exactly one line a part,
@@ -1887,7 +2198,7 @@ CASES=(
     "a3:a3"
     "a3b:a3b"
     "a4:a4"
-    "b:b1 b2 b3 b4"
+    "b:b1 b2 b3 b4 b5 b6"
     "c:c1 c2 c3"
     "d1:d1"
     "d2:d2"
@@ -1899,7 +2210,30 @@ CASES=(
     "h2:h2"
     "h3:h3"
     "h4:h4"
+    "i:i1 i2"
 )
+
+# The cases of CASES, in its order, and every part they owe, one a line.
+case_names() {
+    local spec
+    for spec in "${CASES[@]}"; do echo "${spec%%:*}"; done
+}
+case_parts() {
+    local spec p
+    for spec in "${CASES[@]}"; do
+        for p in ${spec#*:}; do echo "$p"; done
+    done | sort -u
+}
+
+# doc_parts ROOT: the parts compatibility.md's table of the matrix names in
+# its first column ("b3, b4"), one a line: the docs say what the matrix
+# drives, and the self-test holds the two to one list.
+doc_parts() {
+    awk '/^\| Case \| What it holds \|$/ { t = 1; next }
+        t && /^\|/ { split($0, cell, "|"); print cell[2]; next }
+        t { exit }' "$1/docs/design/compatibility.md" |
+        tr ',' '\n' | tr -d ' ' | grep -Ev '^-+$' | grep . | sort -u
+}
 
 # consts ROOT REGEX: every `const NAME: u8` of ROOT's crates/fennec-core/src
 # whose NAME REGEX matches, in any file and of any visibility (`pub(in ..)`
@@ -2235,6 +2569,46 @@ self_test() {
         echo "compat-matrix self-test FAILED: state_holds"
         bad=1
     fi
+    # What an old binary is held to leave as it was (b4 to b6, c3, i2): a
+    # directory or a file as it was says nothing; a byte changed, a file
+    # added and a file gone are each named, and a file read where it is gone
+    # is named gone.
+    local d=$WORK/sums before same changed file_before file_changed
+    mkdir -p "$d/sub"
+    echo one >"$d/a"
+    echo two >"$d/sub/b"
+    echo three >"$d/c"
+    before=$(sums "$d")
+    file_before=$(sums "$d/a")
+    same=$(changed_files "$before" "$(sums "$d")")
+    printf x >>"$d/a"
+    echo four >"$d/sub/new"
+    rm "$d/c"
+    changed=$(changed_files "$before" "$(sums "$d")")
+    file_changed=$(changed_files "$file_before" "$(sums "$d/a")")$(changed_files "$file_before" "$(sums "$d/gone")")
+    if [ -z "$same" ] && [ "$changed" = "./a changed ./c gone ./sub/new added" ] &&
+        [ "$file_changed" = "a changeda gone" ]; then
+        echo "compat-matrix self-test ok: a file or a directory left as it was says nothing, and each file changed, added or gone is named"
+    else
+        echo "compat-matrix self-test FAILED: sums and changed_files: as it was \"$same\"; changed \"$changed\"; a file \"$file_changed\""
+        bad=1
+    fi
+    # The parts the run is held to are the ones compatibility.md's table
+    # says it drives, both ways.
+    if out=$(same_list "a part of CASES and a row of compatibility.md's table of the matrix" \
+        "$(case_parts)" "$(doc_parts "$ROOT")"); then
+        echo "compat-matrix self-test ok: every part of CASES has its row in compatibility.md's table, and every row a part"
+    else
+        echo "compat-matrix self-test FAILED: $out"
+        bad=1
+    fi
+    if out=$(same_list "a part of a table with a row more" "$(case_parts)" "$(printf '%s\nz9\n' "$(doc_parts "$ROOT")" | sort)") ||
+        ! grep -q 'not its first: z9' <<<"$out"; then
+        echo "compat-matrix self-test FAILED: a row of compatibility.md's table naming no part passed: $out"
+        bad=1
+    else
+        echo "compat-matrix self-test ok: a row of compatibility.md's table naming no part fails"
+    fi
     if out=$(check_tables "$ROOT"); then
         echo "compat-matrix self-test ok: every table names every code of the tree, and every line a code it has"
     else
@@ -2331,9 +2705,6 @@ NEW_SAYS=$(first_line "$NEW/fennec-server" --version)
 
 # Both trees may say the same version (this tree's is bumped at a release),
 # so the binaries are told apart by their paths and bytes.
-digest() {
-    if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
-}
 for side in OLD NEW; do
     dir=$OLD
     [ "$side" = NEW ] && dir=$NEW
@@ -2350,7 +2721,9 @@ done
 check_tables "$ROOT" || exit 1
 
 SPECS=()
-for c in ${COMPAT_CASES:-a1 a2 a3 a3b a4 b c d1 d2 e f g1 g2 h1 h2 h3 h4}; do
+# Every case of CASES unless COMPAT_CASES names some: one list, so a case
+# added there runs without a second list to forget it in.
+for c in ${COMPAT_CASES:-$(case_names)}; do
     found=
     for spec in "${CASES[@]}"; do
         if [ "${spec%%:*}" = "$c" ]; then found=$spec; fi
