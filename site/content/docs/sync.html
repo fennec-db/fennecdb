@@ -429,6 +429,16 @@ wakes in one block, and the derived rows come back through a shape following
 their collection, in the change numbered as the write's own
 <code>Fennec-Seq</code>.</p>
 
+<p>A game's moves work this way in
+<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a>: a player's order is an
+<code>insertNew</code> the page draws at once, the binding <code>kindle</code>
+judges it in the order's block, and a refused order is put back and told to
+<code>onRefused</code> with the binding's reason as <code>e.reason</code>
+(<code>not beside your lantern</code>). What the binding wrote that the
+player's token may read, the mark that they have ordered, comes back through
+a shape; what it may not, the hex they kindled, never reaches their stream
+or anyone else's.</p>
+
 <pre data-lang="ts">import { sync } from './fennec.js';
 
 const db = await sync({

@@ -126,7 +126,14 @@ security tests. A third is courier dispatch in Next.js
 a company a tenant behind <code>fennec-shard</code> with its plan's quota,
 orders claimed by the nearest courier under a lease or held at the server
 until one comes, couriers on a live map, and couriers' and customers'
-tokens held to their own rows, with the gaps it found listed.</p>
+tokens held to their own rows, with the gaps it found listed. A fourth is a
+multiplayer game with no game server
+(<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">wickfen</a>): each page a
+<code>sync()</code> replica of its match whose move is an optimistic
+<code>insertNew</code>, the rules statements bound to writes, the round's
+bell a held call the server's clock wakes, and the moves hidden from every
+other token's stream until the bell, with bots that play through the same
+replica in Node.</p>
 
 <h3 id="subscribe">A shape's rows, as they change</h3>
 
