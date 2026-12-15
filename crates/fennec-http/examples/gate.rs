@@ -50,10 +50,30 @@
 //!
 //!     gate --list-io
 //!     gate io-setup io-put 127.0.0.1:8080; gate io io-put 127.0.0.1:8080
+//!
+//! Built with `--cfg fennec_gate_old_base`, it leaves out the workloads
+//! whose loops need what a base older than them lacks -- `repl-land` and
+//! `repl-send`, the replication module's steps, which v0.2.0 has none of
+//! -- and is otherwise the same program. The gate builds it so on both
+//! sides, by `cargo rustc` and for this example alone, only where a base
+//! has no program of its own and builds this one only without them: a
+//! release held to v0.2.0 (`perf-release.yml`), and the holdout's pairs,
+//! both commits from before the program (`perf-holdout.yml`). Everything
+//! a left-out workload alone uses carries the cfg too, the replication
+//! import first, so an item that names it and lacks the cfg fails this
+//! tree's build under the cfg as well as the old base's. A workload added
+//! whose loop needs anything else v0.2.0 lacks takes the cfg as well,
+//! with what it alone uses: this tree builds it either way, so only a
+//! build at the tag finds one that does not, perf-release's or one by
+//! hand (docs/design/benchmarks.md, *A tag older than a workload's
+//! seams*).
+//!
+//!     cargo rustc --release -p fennec-http --example gate --features fennec-abi/sync -- --cfg fennec_gate_old_base
 
 use fennec_core::prelude::*;
 use fennec_http::access::{Access, CheckPlugin};
 use fennec_http::http::{Method, Request};
+#[cfg(not(fennec_gate_old_base))]
 use fennec_http::replication::{
     self, message, u64s, Clocks, Feed, Follower, Message, Tee, Turn, Turns,
 };
@@ -99,7 +119,9 @@ const WORKLOADS: &[(&str, usize, Setup)] = &[
     ("file-open", 1, file_open),
     ("file-compact", 1, file_compact),
     ("sync-apply", 20, sync_apply),
+    #[cfg(not(fennec_gate_old_base))]
     ("repl-land", 1_000, repl_land),
+    #[cfg(not(fennec_gate_old_base))]
     ("repl-send", 1_000, repl_send),
 ];
 
@@ -1209,6 +1231,9 @@ fn sync_apply(dir: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
 }
 
 // ------------------------------------------------------------------ repl
+//
+// Every item here is out of the program built for a base older than the
+// replication module's steps (`fennec_gate_old_base`, the module's doc).
 
 /// `f`, run between two of a workload's ops but out of its count:
 /// callgrind collects nothing while it runs, and what it asks of the
@@ -1217,6 +1242,7 @@ fn sync_apply(dir: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
 /// between ops -- a write reaching the primary's disk before its stream's
 /// turn (`repl_send`) -- the rest of a setup being all before the loop.
 /// Natively, where the requests are no work, it is `f`.
+#[cfg(not(fennec_gate_old_base))]
 fn uncounted<R>(f: impl FnOnce() -> R) -> R {
     callgrind::request(callgrind::TOGGLE_COLLECT);
     let before = Heap::now();
@@ -1232,6 +1258,7 @@ fn uncounted<R>(f: impl FnOnce() -> R) -> R {
 
 /// The wall clock the replication workloads read, and every time their
 /// primary is said to have appended a write at: a fixed day.
+#[cfg(not(fennec_gate_old_base))]
 const HELD_MS: u64 = 1_765_000_000_000;
 
 /// The clocks a primary's stream and a copy's follower read here: one
@@ -1240,8 +1267,10 @@ const HELD_MS: u64 = 1_765_000_000_000;
 /// clock for its lag: on the system's, a run under callgrind would pass
 /// `ALIVE` at whichever message the machine's load put it, and send a
 /// keep-alive more or fewer.
+#[cfg(not(fennec_gate_old_base))]
 struct Held(Instant);
 
+#[cfg(not(fennec_gate_old_base))]
 impl Clocks for Held {
     fn at_ms(&self) -> u64 {
         HELD_MS
@@ -1252,6 +1281,7 @@ impl Clocks for Held {
 }
 
 /// The shutdown's look a stream takes each turn: never.
+#[cfg(not(fennec_gate_old_base))]
 fn never() -> bool {
     false
 }
@@ -1260,8 +1290,10 @@ fn never() -> bool {
 /// workload decides when each write reaches the primary's disk, and so
 /// when its stream may send it -- a `Tee` makes a write sendable once its
 /// sync has run.
+#[cfg(not(fennec_gate_old_base))]
 struct Pending;
 
+#[cfg(not(fennec_gate_old_base))]
 impl Sink for Pending {
     fn append(&mut self, _: &[u8]) -> Result<()> {
         Ok(())
@@ -1279,12 +1311,14 @@ impl Sink for Pending {
 /// fixed id, so its records are the same bytes run after run, and `t (n
 /// int)` made and on its disk. Each write is `repl_turns.rs`'s, the same
 /// 100 rows written again (`put t [{id: 1, n: $1}, ...]`).
+#[cfg(not(fennec_gate_old_base))]
 struct Primary {
     db: Database,
     feed: Arc<Feed>,
     put: Statement,
 }
 
+#[cfg(not(fennec_gate_old_base))]
 impl Primary {
     fn new() -> Primary {
         let feed = Feed::new(replication::DEFAULT_BUFFER);
@@ -1313,6 +1347,7 @@ impl Primary {
 /// A write's sync run as a durable write's is, but for its wait for the
 /// streams keeping up to send it: that wait is the writer's thread's,
 /// which a stream on this one thread would hold for its `SENT_WAIT`.
+#[cfg(not(fennec_gate_old_base))]
 fn on_disk(durable: Durability) {
     replication::unwaited(durable).unwrap();
 }
@@ -1320,6 +1355,7 @@ fn on_disk(durable: Durability) {
 /// The stream's `W` of the writes on disk it has not sent, and its turn
 /// after, which finds nothing more and waits: the `W`'s first write, the
 /// times its records were appended at, and the records.
+#[cfg(not(fennec_gate_old_base))]
 fn took(turns: &mut Turns, feed: &Feed, clocks: &Held) -> (u64, Vec<u64>, Vec<u8>) {
     let Turn::Writes {
         first,
@@ -1346,6 +1382,7 @@ fn took(turns: &mut Turns, feed: &Feed, clocks: &Held) -> (u64, Vec<u64>, Vec<u8
 /// stream's, one a write as each reached its disk, made in the setup: the
 /// primary's work, its stream's and the socket's reads are not counted.
 /// Each is sent at `HELD_MS`, which the copy's lag is read against.
+#[cfg(not(fennec_gate_old_base))]
 fn repl_land(dir: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
     let clocks = Held(Instant::now());
     let mut p = Primary::new();
@@ -1405,6 +1442,7 @@ fn repl_land(dir: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
 /// writes are the primary's, made in the setup; each reaches the disk at
 /// its op, out of the count (`uncounted`), and the stream's wait for it,
 /// a condvar's, is no turn.
+#[cfg(not(fennec_gate_old_base))]
 fn repl_send(_: &Path, ops: usize) -> Box<dyn FnMut(usize)> {
     let clocks = Held(Instant::now());
     let mut p = Primary::new();
