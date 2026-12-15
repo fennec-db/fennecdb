@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Each fuzz target's runs since its code last changed, read off fuzz.yml's runs.
 
-    tools/fuzz_state.py [--rev REV] [--repo fennec-db/fennecdb] [--runs 12] [--need 10000000]
+    tools/fuzz_state.py [--rev REV] [--repo fennec-db/fennecdb] [--need 10000000]
 
 The 1.0 plan asks each target of crates/fennec-fuzz for 10 million runs since
 its code last changed, and no finding open (RELEASING.md's 1.0 check 8). This
@@ -18,26 +18,36 @@ many it has:
     or targets.rs's own `use` lines name; each such crate's manifest,
     build.rs and src/, and those of every workspace crate its manifest
     depends on (optional ones too), and any file a `#[path]` module it
-    reaches compiles (fennec-tls's end_point.rs). Seeds, tests, benches,
-    examples and docs are not code.
+    reaches compiles (fennec-tls's end_point.rs), and the workspace's
+    manifest, which says the features each crate is built with and the
+    fuzzer's profile. Seeds, tests, benches, examples and docs are not code.
   * Its fingerprint at a commit is the hash of `git ls-tree -r` over those
     paths there, the set REV's reach names (a crate's dependencies are in
     its manifest, so the same manifest at two commits is the same set).
-  * It reads the last N completed runs of fuzz.yml (`--runs`) and keeps each
-    job of a run whose commit is REV or behind it -- the weekly run on main,
-    or one dispatched on a commit that landed -- and whose target's
-    fingerprint there is REV's: the runs a job that passed says it made
-    ("fennec-fuzz: <target>: N runs from seed S"), the most of each seed
-    once (one seed's runs are its inputs again), added up. Each job that
-    ended on a finding ("... at run N, its input ... made again by") is
-    listed: at REV's fingerprint an open finding; at an earlier one, code
-    that has changed since, which a maintainer makes the input again for
-    on REV (`fennec-fuzz reproduce`) before taking it as fixed.
+  * It reads every completed run of fuzz.yml and every attempt of each (a
+    job run again hides the one before from GitHub's listing unless asked
+    for `filter=all`), and keeps each job of a run whose commit is REV or
+    behind it -- the weekly run on main, or one dispatched on a commit that
+    landed -- and whose target's fingerprint there is REV's: the runs a job
+    that passed says it made ("fennec-fuzz: <target>: N runs from seed S"),
+    the most of each seed once (one seed's runs are its inputs again, an
+    attempt's too), added up.
+  * Each job of those runs that failed in its fuzz step, at any code, is
+    open until a line of crates/fennec-fuzz/cleared.txt at REV names it
+    (`CLEARED`): a finding ("... at run N, its input ... made again by"), or
+    a failure saying none -- a process killed past its memory, which a
+    leak `detect_leaks=0` lets grow would be, or a runner lost -- alike. A
+    maintainer accounts for it -- a finding's input made at the commit its
+    run tested (`fennec-fuzz reproduce`) and replayed on REV (`fennec-fuzz
+    replay`), a silent failure read in its log -- and names its job there.
+    A job that failed before its fuzz step (the checkout, the toolchain)
+    ran no fuzzer and is only not counted.
 
-Exit 0 when every target has --need runs and no finding is open at its code,
-1 otherwise, 2 when GitHub or git could not be read. A job's log is GitHub's
-for 90 days; a run whose log is gone counts nothing. Standard library, git
-and `gh` (authenticated) only; docs/design/conventions.md#fuzzing.
+Exit 0 when every target has --need runs and every failed job is cleared, 1
+otherwise, 2 when GitHub, git or the ledger could not be read. A job's log
+is GitHub's for 90 days: a passing job whose log is gone counts nothing, and
+a failed one stays open, unread, till the ledger names it. Standard library,
+git and `gh` (authenticated) only; docs/design/conventions.md#fuzzing.
 """
 import argparse
 import hashlib
@@ -53,6 +63,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FUZZ = "crates/fennec-fuzz"
 TARGETS_RS = FUZZ + "/src/targets.rs"
 NEED = 10_000_000
+# The failed jobs a maintainer has accounted for, read at REV.
+CLEARED = FUZZ + "/cleared.txt"
+# fuzz.yml's step that builds and runs the fuzzer; a step failing before it
+# ran none.
+FUZZ_STEP = "Fuzz "
 
 # A top-level item's first line, past its visibility and qualifiers.
 ITEM = re.compile(
@@ -68,6 +83,7 @@ RUNS_LINE = re.compile(r"fennec-fuzz: ([a-z_]+): (\d+) runs from seed (\d+), cor
 FINDING_LINE = re.compile(
     r"fennec-fuzz: ([a-z_]+): .* at run (\d+), its input \d+ bytes of fnv ([0-9a-f]+); made again by")
 JOB_NAME = re.compile(r"fuzz \(([a-z_]+),")
+LEDGER_LINE = re.compile(r"(\d+) ([a-z_]+): (\S.*)")
 
 
 class Unread(Exception):
@@ -273,7 +289,7 @@ def code_paths(root, rev):
     others = [show(root, rev, p) for p in listed if p.endswith(".rs") and p != TARGETS_RS]
     out = {}
     for target, (crates, files) in reach(text, others).items():
-        paths = {FUZZ + "/Cargo.toml", FUZZ + "/src"} | files
+        paths = {"Cargo.toml", FUZZ + "/Cargo.toml", FUZZ + "/src"} | files
         for c in depends(root, rev, crates):
             d = crate_dir(c)
             paths |= {d + "/Cargo.toml", d + "/build.rs", d + "/src"}
@@ -307,6 +323,21 @@ def gh_json(path, **fields):
     return json.loads(_gh(*args))
 
 
+PAGE = 100  # GitHub's most a page
+
+
+def gh_all(path, key, **fields):
+    """Every item of a listing GitHub gives a page at a time."""
+    out, page = [], 1
+    while True:
+        got = gh_json(path, per_page=PAGE, page=page, **fields)
+        items = got.get(key, [])
+        out += items
+        if not items or len(out) >= got.get("total_count", 0):
+            return out
+        page += 1
+
+
 def gh_text(path):
     """A job's log, or None where GitHub no longer keeps it."""
     try:
@@ -332,72 +363,102 @@ def read_log(text, target):
 
 # ------------------------------------------------------------------ state
 
-def state(root, repo, rev, runs, need=NEED):
-    """Each target's runs at REV's code, the jobs counted and the findings."""
+def cleared(root, rev):
+    """The ledger at `rev`: {(job id, target): how it was accounted for}."""
+    r = git(root, "show", f"{rev}:{CLEARED}", ok=(0, 128))
+    out = {}
+    for n, line in enumerate(r.stdout.splitlines() if r.returncode == 0 else [], 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        m = LEDGER_LINE.fullmatch(line.strip())
+        if not m:
+            raise ValueError(f"{CLEARED}:{n}: not `<job id> <target>: how it was accounted for`: {line!r}")
+        out[(int(m.group(1)), m.group(2))] = m.group(3)
+    return out
+
+
+def fuzzed(job):
+    """Whether a failed job reached its fuzz step: no step before it failed."""
+    for step in job.get("steps") or []:
+        if step.get("name", "").startswith(FUZZ_STEP):
+            return True
+        if step.get("conclusion") == "failure":
+            return False
+    return True
+
+
+def state(root, repo, rev, need=NEED):
+    """Each target's runs at REV's code, the jobs counted and every job that
+    failed in its fuzz step, open or cleared."""
     rev = git(root, "rev-parse", "--verify", rev + "^{commit}").stdout.strip()
     paths = code_paths(root, rev)
     at = {t: fingerprint(root, rev, p) for t, p in paths.items()}
+    ledger = cleared(root, rev)
     seeds = {t: {} for t in paths}
     counted = {t: [] for t in paths}
-    findings, skipped = [], []
-    listed = gh_json(f"repos/{repo}/actions/workflows/fuzz.yml/runs", status="completed",
-                     per_page=min(runs, 100))
-    for run in listed.get("workflow_runs", [])[:runs]:
+    failures, skipped = [], []
+    # Every run, never the last few: a failure is open until the ledger
+    # names it, however many weeks have run since.
+    for run in gh_all(f"repos/{repo}/actions/workflows/fuzz.yml/runs", "workflow_runs", status="completed"):
         sha, rid = run["head_sha"], run["id"]
         anc = git(root, "merge-base", "--is-ancestor", sha, rev, ok=(0, 1, 128)).returncode
         if anc != 0:
             skipped.append(f"run {rid} at {sha[:8]}: {'not behind REV' if anc == 1 else 'not in this clone'}")
             continue
-        jobs = gh_json(f"repos/{repo}/actions/runs/{rid}/jobs", per_page=100).get("jobs", [])
-        for job in jobs:
+        # Every attempt's jobs: by default GitHub lists the last attempt's
+        # alone, and a job run again would hide what the one before found.
+        for job in gh_all(f"repos/{repo}/actions/runs/{rid}/jobs", "jobs", filter="all"):
             m = JOB_NAME.match(job.get("name", ""))
             if not m or m.group(1) not in paths:
                 continue
-            t = m.group(1)
+            t, jid, conclusion = m.group(1), job["id"], job.get("conclusion")
             same = fingerprint(root, sha, paths[t]) == at[t]
-            # A pass at other code counts nothing; a failure there may be a
-            # finding still to be made again on REV.
-            if not same and job.get("conclusion") == "success":
+            where = f"run {rid}'s {t}" + (f" (attempt {job['run_attempt']})" if job.get("run_attempt", 1) > 1 else "")
+            log = f"repos/{repo}/actions/jobs/{jid}/logs"
+            if conclusion == "failure" and fuzzed(job):
+                # Open at any code: a finding at earlier code may be at
+                # REV's still, and a failure saying none is unexplained.
+                f = {"target": t, "job": jid, "run": rid, "attempt": job.get("run_attempt", 1), "sha": sha,
+                     "same": same, "url": job.get("html_url", ""), "cleared": ledger.get((jid, t)), "found": None, "log": None}
+                if f["cleared"] is None:
+                    text = gh_text(log)
+                    f["found"] = read_log(text, t)[1] if text is not None else None
+                    f["log"] = text is not None
+                failures.append(f)
                 continue
-            if job.get("conclusion") not in ("success", "failure"):
-                # Cancelled -- past its timeout among them -- or skipped:
-                # no line says its runs.
-                if same:
-                    skipped.append(f"run {rid}'s {t} {job.get('conclusion')}: nothing counted "
-                                   f"{job.get('html_url', '')}")
+            if not same:
+                continue  # other code's runs count nothing
+            if conclusion != "success":
+                # Cancelled -- past its timeout among them --, skipped, or
+                # failed before its fuzzer ran: no line says its runs.
+                skipped.append(f"{where} {conclusion}: nothing counted {job.get('html_url', '')}")
                 continue
-            text = gh_text(f"repos/{repo}/actions/jobs/{job['id']}/logs")
+            text = gh_text(log)
             if text is None:
-                skipped.append(f"run {rid}'s {t}: its log is gone")
+                skipped.append(f"{where}: its log is gone")
                 continue
-            said, found = read_log(text, t)
-            for f_run, fnv in found:
-                findings.append({"target": t, "run": rid, "sha": sha, "open": same,
-                                 "at_run": f_run, "fnv": fnv, "url": job.get("html_url", "")})
-            if job["conclusion"] == "success" and said:
-                seed, n = said
-                seeds[t][seed] = max(n, seeds[t].get(seed, 0))
+            said = read_log(text, t)[0]
+            if not said:
+                skipped.append(f"{where} passed saying no count: its runs not counted {job.get('html_url', '')}")
+                continue
+            seed, n = said
+            seeds[t][seed] = max(n, seeds[t].get(seed, 0))
+            if (rid, sha, seed, n) not in counted[t]:  # a passed job an attempt again carries
                 counted[t].append((rid, sha, seed, n))
-            elif same and not found:
-                # Past its runs, a leak ASan found at the exit fails the
-                # job into the runner's file (`log_path`), saying nothing.
-                how = "failed saying no finding" if job["conclusion"] == "failure" else "passed saying no count"
-                skipped.append(f"run {rid}'s {t} {how}: its runs not counted {job.get('html_url', '')}")
     totals = {t: sum(s.values()) for t, s in seeds.items()}
     return {"rev": rev, "fingerprints": at, "totals": totals, "counted": counted,
-            "findings": findings, "skipped": skipped,
-            "ok": all(v >= need for v in totals.values()) and not any(f["open"] for f in findings)}
+            "failures": failures, "skipped": skipped,
+            "ok": all(v >= need for v in totals.values()) and all(f["cleared"] for f in failures)}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--rev", default="HEAD", help="the commit whose code is asked about (HEAD)")
     ap.add_argument("--repo", default="fennec-db/fennecdb")
-    ap.add_argument("--runs", type=int, default=12, help="fuzz.yml's last completed runs to read (12)")
     ap.add_argument("--need", type=int, default=NEED, help="runs each target needs (10 000 000)")
     a = ap.parse_args(argv)
     try:
-        s = state(ROOT, a.repo, a.rev, a.runs, a.need)
+        s = state(ROOT, a.repo, a.rev, a.need)
     except (Unread, ValueError) as e:
         print(f"fuzz_state: {e}", file=sys.stderr)
         return 2
@@ -406,14 +467,27 @@ def main(argv=None):
         jobs = ", ".join(f"run {rid} seed {seed}: {n:,}" for rid, _, seed, n in s["counted"][t]) or "no run"
         mark = "ok" if total >= a.need else "SHORT"
         print(f"  {t:<19} code {s['fingerprints'][t]}  {total:>12,}  {mark:<5}  {jobs}")
-    for f in s["findings"]:
-        where = ("OPEN at this code" if f["open"]
-                 else "at earlier code: reproduce it on this commit before taking it as fixed")
-        print(f"  finding: {f['target']} in run {f['run']} at {f['sha'][:8]}, run {f['at_run']} "
-              f"fnv {f['fnv']}: {where} {f['url']}")
+    for f in s["failures"]:
+        job = (f"{f['target']} job {f['job']}, run {f['run']}"
+               + (f" attempt {f['attempt']}" if f["attempt"] > 1 else "")
+               + f" at {f['sha'][:8]} ({'this' if f['same'] else 'earlier'} code)")
+        if f["cleared"]:
+            print(f"  cleared: {job}: {f['cleared']}")
+            continue
+        if not f["log"]:
+            what = "failed, its log gone"
+        elif f["found"]:
+            what = "; ".join(f"a finding at run {r}, fnv {fnv}" for r, fnv in f["found"])
+        else:
+            what = "failed in its fuzz step saying no finding"
+        print(f"  OPEN: {job}: {what} {f['url']}")
     for line in s["skipped"]:
         print(f"  not counted: {line}")
-    print("every target has its runs and no finding is open" if s["ok"] else "NOT YET: see the lines above")
+    if any(not f["cleared"] for f in s["failures"]):
+        print(f"an OPEN job is accounted for and named in {CLEARED} (RELEASING.md's 1.0 check 8): a finding's "
+              "input made at the commit its run tested, `fennec-fuzz reproduce`, and replayed on this one, "
+              "`fennec-fuzz replay`")
+    print("every target has its runs and every failed job is cleared" if s["ok"] else "NOT YET: see the lines above")
     return 0 if s["ok"] else 1
 
 

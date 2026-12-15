@@ -103,6 +103,8 @@ mod tests {
 '''
 
 TREE = {
+    "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n\n[workspace.dependencies]\n'
+                  'fennec-core = { path = "crates/fennec-core", default-features = false }\n',
     "crates/fennec-fuzz/Cargo.toml": '[package]\nname = "fennec-fuzz"\n\n[dependencies]\n'
                                      'fennec-core.workspace = true\nfennec-http.workspace = true\n',
     "crates/fennec-fuzz/src/lib.rs": "pub mod targets;\npub fn quiet() {\n    fennec_core::one_thread();\n}\n",
@@ -163,30 +165,51 @@ def log(target, seed=None, runs=None, finding=None):
 
 
 class Recorded:
-    """Stands in for fs.gh_json and fs.gh_text: runs, their jobs and logs."""
+    """Stands in for fs.gh_json and fs.gh_text as GitHub answers: runs, their
+    jobs and logs, a page at a time, and a run's last attempt alone unless
+    asked for `filter=all`."""
 
     def __init__(self):
         self.runs, self.jobs, self.logs, self.read = [], {}, {}, []
         self._ids = iter(range(100, 10**6))
 
-    def run(self, sha, number, jobs):
+    def run(self, sha, number, jobs, attempt=1):
+        """A run's jobs at an attempt, each (target, conclusion, log), and
+        "toolchain" after them where that step failed before the fuzzer's;
+        their ids."""
         rid = 9000 + number
-        self.runs.append({"id": rid, "head_sha": sha, "run_number": number})
-        self.jobs[rid] = []
-        for target, conclusion, text in jobs:
+        if rid not in self.jobs:
+            self.runs.append({"id": rid, "head_sha": sha, "run_number": number})
+            self.jobs[rid] = []
+        ids = []
+        for target, conclusion, text, *failed in jobs:
             jid = next(self._ids)
+            before = failed == ["toolchain"]
+            steps = [{"name": "Set up job", "conclusion": "success"},
+                     {"name": "Install the fuzzer's nightly, pinned to a date",
+                      "conclusion": "failure" if before else "success"},
+                     {"name": f"Fuzz {target} for 30 minutes and 10 million runs",
+                      "conclusion": "skipped" if before else conclusion}]
             self.jobs[rid].append({"id": jid, "name": f"fuzz ({target}, 30 min and 10 million runs under ASan)",
-                                   "conclusion": conclusion, "html_url": f"https://x/job/{jid}"})
+                                   "conclusion": conclusion, "run_attempt": attempt, "steps": steps,
+                                   "html_url": f"https://x/job/{jid}"})
             self.logs[jid] = text
+            ids.append(jid)
+        return ids
 
     def gh_json(self, path, **fields):
+        per, page = int(fields["per_page"]), int(fields["page"])
         if path.endswith("/actions/workflows/fuzz.yml/runs"):
             assert fields["status"] == "completed"
-            return {"workflow_runs": self.runs}
-        m = re.search(r"/actions/runs/(\d+)/jobs$", path)
-        if m:
-            return {"jobs": self.jobs[int(m.group(1))]}
-        raise AssertionError(path)
+            key, items = "workflow_runs", self.runs
+        else:
+            m = re.search(r"/actions/runs/(\d+)/jobs$", path)
+            assert m, path
+            key, items = "jobs", self.jobs[int(m.group(1))]
+            if fields.get("filter", "latest") == "latest":
+                last = max(j["run_attempt"] for j in items)
+                items = [j for j in items if j["run_attempt"] == last]
+        return {"total_count": len(items), key: items[(page - 1) * per:page * per]}
 
     def gh_text(self, path):
         jid = int(re.search(r"/actions/jobs/(\d+)/logs$", path).group(1))
@@ -225,6 +248,12 @@ class Reach(unittest.TestCase):
             self.assertIn("fennec-core", crates, target)
             self.assertNotIn("fennec-fuzz", crates, target)
         self.assertEqual(got["certificate"][1], {"crates/fennec-tls/src/end_point.rs"})
+
+    def test_fuzz_yml_runs_each_target_to_the_count_a_release_reads_in_the_step_it_reads(self):
+        with open(os.path.join(os.path.dirname(HERE), ".github/workflows/fuzz.yml")) as f:
+            text = f.read()
+        self.assertIn(f"--min-runs {fs.NEED}\"", text)
+        self.assertRegex(text, r"\n      - name: " + re.escape(fs.FUZZ_STEP) + r"\$\{\{ matrix\.target \}\}")
 
 
 class Code(unittest.TestCase):
@@ -270,6 +299,11 @@ class Code(unittest.TestCase):
         c4 = self.repo.commit({"crates/fennec-fuzz/src/lib.rs": "pub mod targets;\n"})
         at4 = self.prints(c4)
         self.assertTrue(all(at4[t] != at3[t] for t in at4))
+        # So is the workspace's manifest: the features each crate is built
+        # with, and the fuzzer's profile.
+        c5 = self.repo.commit({"Cargo.toml": TREE["Cargo.toml"].replace("default-features = false", "")})
+        at5 = self.prints(c5)
+        self.assertTrue(all(at5[t] != at4[t] for t in at5))
 
 
 class State(unittest.TestCase):
@@ -277,21 +311,34 @@ class State(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Repo(self.tmp.name)
         fs._listed.clear()
-        self.saved = (fs.gh_json, fs.gh_text)
+        self.saved = (fs.gh_json, fs.gh_text, fs.PAGE)
+        self.gh = Recorded()
+        fs.gh_json, fs.gh_text = self.gh.gh_json, self.gh.gh_text
 
     def tearDown(self):
-        fs.gh_json, fs.gh_text = self.saved
+        fs.gh_json, fs.gh_text, fs.PAGE = self.saved
         self.tmp.cleanup()
 
-    def test_a_codes_runs_are_added_up_a_seed_once_and_a_finding_at_it_is_open(self):
+    def clear(self, *lines):
+        """A commit whose ledger names those jobs: no target's code moves."""
+        return self.repo.commit({fs.CLEARED: "# cleared\n\n" + "".join(f"{line}\n" for line in lines)})
+
+    @staticmethod
+    def open_ones(s):
+        return [(f["target"], [r for r, _ in f["found"] or []], f["same"], f["log"])
+                for f in s["failures"] if not f["cleared"]]
+
+    def test_a_codes_runs_are_added_up_a_seed_once_and_every_failure_in_its_fuzz_step_is_open(self):
+        gh = self.gh
         c0 = self.repo.commit(TREE)
         c1 = self.repo.commit({"crates/fennec-http/src/lib.rs": "pub mod http;\npub mod more;\n"})
         side = self.repo.git("commit-tree", f"{c1}^{{tree}}", "-p", c1, "-m", "a branch's")
         c2 = self.repo.commit({"crates/fennec-core/tests/t.rs": "// another\n"})
-        gh = Recorded()
-        # Newest first, as GitHub lists them. A job failing past its runs
-        # (a leak ASan reports at the exit, into the runner's file) counts
-        # none of them.
+        # Newest first, as GitHub lists them. A job failing before its
+        # fuzzer ran (the toolchain's step) is only not counted.
+        gh.run(c2, 8, [("served", "failure", "", "toolchain")])
+        # A job failing in its fuzz step saying no finding -- killed past
+        # its memory, say -- counts none of its runs and is open.
         gh.run(c2, 7, [("cert", "failure", log("cert", 7, 7 * M))])
         gh.run(side, 6, [("served", "success", log("served", 6, 9 * M))])
         gh.run(c2, 5, [("served", "success", log("served", 5, 6 * M)),
@@ -305,31 +352,93 @@ class State(unittest.TestCase):
         gh.run(c1, 3, [("served", "success", log("served", 4, 4 * M))])
         gh.run(c0, 2, [("served", "success", log("served", 2, 8 * M)),
                        ("plain", "success", log("plain", 2, 2 * M))])
+        # At the server's code before: open still, as it may be at c2's.
         gh.run(c0, 1, [("served", "failure", log("served", 1, finding=12))])
-        fs.gh_json, fs.gh_text = gh.gh_json, gh.gh_text
-        s = fs.state(self.repo.root, "o/r", c2, 12)
+        s = fs.state(self.repo.root, "o/r", c2)
         # served: c2's and c1's runs, its code the same since c1's server;
         # never the branch's, nor c0's, the server's code before.
         self.assertEqual(s["totals"], {"plain": 5 * M, "served": 11 * M, "cert": 0})
         self.assertEqual(sorted(n for *_, n in s["counted"]["served"]), [4 * M, 5 * M, 6 * M])
-        self.assertEqual([(f["target"], f["at_run"], f["open"]) for f in s["findings"]],
-                         [("plain", 77, True), ("served", 12, False)])
+        self.assertEqual(self.open_ones(s), [("cert", [], True, True), ("plain", [77], True, True),
+                                             ("served", [12], False, True)])
         self.assertFalse(s["ok"])
         self.assertIn(f"run 9006 at {side[:8]}: not behind REV", s["skipped"])
-        self.assertIn("run 9007's cert failed saying no finding: its runs not counted", "\n".join(s["skipped"]))
+        self.assertIn("run 9008's served failure: nothing counted", "\n".join(s["skipped"]))
         # A job that passed at other code is never read.
         c0_served = gh.jobs[9002][0]["id"]
         self.assertNotIn(c0_served, gh.read)
 
-    def test_every_target_at_its_count_and_no_finding_open_passes(self):
+    def test_every_target_at_its_count_and_no_failure_open_passes(self):
         c0 = self.repo.commit(TREE)
-        gh = Recorded()
-        gh.run(c0, 1, [(t, "success", log(t, 1, 10 * M)) for t in ("plain", "served", "cert")])
-        fs.gh_json, fs.gh_text = gh.gh_json, gh.gh_text
-        s = fs.state(self.repo.root, "o/r", c0, 12)
+        self.gh.run(c0, 1, [(t, "success", log(t, 1, 10 * M)) for t in ("plain", "served", "cert")])
+        s = fs.state(self.repo.root, "o/r", c0)
         self.assertTrue(s["ok"], s)
-        s = fs.state(self.repo.root, "o/r", c0, 12, need=10 * M + 1)
+        s = fs.state(self.repo.root, "o/r", c0, need=10 * M + 1)
         self.assertFalse(s["ok"])
+
+    def test_a_job_run_again_leaves_what_the_attempt_before_found_open(self):
+        c0 = self.repo.commit(TREE)
+        # "Re-run failed jobs": the same run's number, so the same seed, and
+        # on another runner the finding -- one by the clock -- is not met.
+        found, _, _ = self.gh.run(c0, 1, [("plain", "failure", log("plain", 1, finding=136251)),
+                                          ("served", "success", log("served", 1, 10 * M)),
+                                          ("cert", "success", log("cert", 1, 10 * M))])
+        self.gh.run(c0, 1, [(t, "success", log(t, 1, 10 * M)) for t in ("plain", "served", "cert")], attempt=2)
+        s = fs.state(self.repo.root, "o/r", c0)
+        self.assertEqual(s["totals"], {"plain": 10 * M, "served": 10 * M, "cert": 10 * M})
+        self.assertEqual(len(s["counted"]["served"]), 1)
+        self.assertEqual(self.open_ones(s), [("plain", [136251], True, True)])
+        self.assertEqual(s["failures"][0]["attempt"], 1)
+        self.assertFalse(s["ok"])
+        c1 = self.clear(f"{found} plain: made at its commit, a wall clock's; replayed clean")
+        self.assertTrue(fs.state(self.repo.root, "o/r", c1)["ok"])
+
+    def test_a_failure_saying_no_finding_at_this_code_is_open_till_the_ledger_names_it(self):
+        c0 = self.repo.commit(TREE)
+        silent, gone = self.gh.run(c0, 3, [("plain", "failure", log("plain", 3, 10 * M)),
+                                           ("cert", "failure", None)])
+        self.gh.run(c0, 2, [("served", "failure", "", "toolchain")])
+        self.gh.run(c0, 1, [(t, "success", log(t, 1, 10 * M)) for t in ("plain", "served", "cert")])
+        s = fs.state(self.repo.root, "o/r", c0)
+        self.assertEqual(s["totals"], {"plain": 10 * M, "served": 10 * M, "cert": 10 * M})
+        # Killed past its memory, say, with no report: the code's, until
+        # someone has read it; a log gone says nothing either way.
+        self.assertEqual(self.open_ones(s), [("plain", [], True, True), ("cert", [], True, False)])
+        self.assertFalse(s["ok"])
+        c1 = self.clear(f"{silent} plain: the runner lost, its log says", f"{gone} cert: read before it went")
+        s = fs.state(self.repo.root, "o/r", c1)
+        self.assertTrue(s["ok"], s)
+        self.assertEqual([f["cleared"] for f in s["failures"]],
+                         ["the runner lost, its log says", "read before it went"])
+        # A cleared job's log is not read again.
+        self.assertEqual(self.gh.read.count(silent), 1)
+        # A line names a job and its target, both.
+        c2 = self.clear(f"{silent} cert: the runner lost", f"{gone} cert: read before it went")
+        self.assertFalse(fs.state(self.repo.root, "o/r", c2)["ok"])
+
+    def test_a_finding_at_earlier_code_is_open_however_many_runs_came_after(self):
+        fs.PAGE = 5
+        c0 = self.repo.commit(TREE)
+        found, = self.gh.run(c0, 1, [("plain", "failure", log("plain", 1, finding=136251))])
+        c1 = self.repo.commit({"crates/fennec-fuzz/src/lib.rs": "pub mod targets;\n"})
+        for n in range(2, 15):
+            self.gh.run(c1, n, [(t, "success", log(t, n, M)) for t in ("plain", "served", "cert")])
+        self.gh.runs.reverse()  # newest first
+        s = fs.state(self.repo.root, "o/r", c1)
+        self.assertEqual(s["totals"], {"plain": 13 * M, "served": 13 * M, "cert": 13 * M})
+        # Thirteen weekly runs on, past three of GitHub's pages, the
+        # finding at code since changed is open: nothing says it was fixed.
+        self.assertEqual(self.open_ones(s), [("plain", [136251], False, True)])
+        self.assertFalse(s["ok"])
+        c2 = self.clear(f"{found} plain: made at c0, replayed clean at c2; fixed by c1, its test plain_136251")
+        self.assertTrue(fs.state(self.repo.root, "o/r", c2)["ok"])
+
+    def test_a_ledger_line_it_cannot_read_is_refused(self):
+        self.repo.commit(TREE)
+        c1 = self.clear("12 plain: fine", "plain 12: the other way round")
+        with self.assertRaisesRegex(ValueError, r"cleared\.txt:4: not `<job id> <target>: how"):
+            fs.cleared(self.repo.root, c1)
+        self.assertEqual(fs.cleared(self.repo.root, self.repo.git("rev-parse", "HEAD~1")), {})
 
 
 if __name__ == "__main__":
