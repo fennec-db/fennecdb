@@ -137,7 +137,7 @@ pub(crate) fn report(seed: u64, graph: u64, steps: &[Step], d: &Divergence) -> S
     let _ = writeln!(s, "  {}", d.detail);
     // The build it ran in: every index, or none (`tests/features.rs`).
     let build = match cfg!(feature = "vector") {
-        true => "--test all",
+        true => "--test model",
         false => "--no-default-features --features std-fs,language --test features",
     };
     // Built as the weekly run builds it: a release, with the checks a

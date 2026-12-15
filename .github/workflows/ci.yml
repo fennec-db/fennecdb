@@ -684,9 +684,38 @@ jobs:
         run: python3 tools/test_night_ab.py
 
       # Rust first, then the JS tests -- `cargo test` is also what builds the
-      # fennec-server binary that the sync tests run against.
+      # fennec-server binary that the sync tests run against. Each run of the
+      # engine's model appends its time to FENNEC_MODEL_TIMES.
       - name: Test
+        env:
+          FENNEC_MODEL_TIMES: ${{ runner.temp }}/model-times
         run: make test
+
+      # docs/design/engine.md#the-model: `make test`'s model -- 200 seeds of
+      # 1 000 steps in each build -- within a minute, each run's time in the
+      # job's summary. It runs alone, a binary of its own (without the
+      # indexes, beside a few tests that take little), so the time is the
+      # model's and not the tests' beside it: beside the crate's other tests
+      # it took up to 71 s here. A bound from above, which
+      # conventions.md#the-clock keeps for a time that is the property, with
+      # seconds to spare.
+      - name: The engine's model within a minute
+        run: |
+          times="$RUNNER_TEMP/model-times"
+          [ -s "$times" ] || { echo "::error::no run of the engine's model wrote its time to $times"; exit 1; }
+          cat "$times"
+          {
+            echo "### The engine's model"
+            echo
+            echo "| build | seeds | steps | threads | seconds |"
+            echo "|---|--:|--:|--:|--:|"
+            awk '{ printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5 }' "$times"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for build in indexes scan; do
+            grep -q "^$build 200 1000 " "$times" ||
+              { echo "::error::the model's 200 seeds of 1 000 steps ($build) wrote no time"; exit 1; }
+          done
+          awk '$5 >= 60 { printf "::error::the model (%s) took %s s, past a minute\n", $1, $5; late = 1 } END { exit late }' "$times"
 
       # fennec-server's OpenAPI document (`GET /_openapi.json`), as a file's
       # server, a tenant node and a router serve it, read by an OpenAPI

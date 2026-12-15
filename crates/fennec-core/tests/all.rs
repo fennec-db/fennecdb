@@ -1,8 +1,9 @@
 //! The crate's integration tests, one binary: each file was a binary of
 //! its own, each linked with everything under it, and on macOS each
 //! waited out the system's check of a new program on its first run.
-//! The files apart (Cargo.toml) read the process's own counts, or run
-//! without the indexes.
+//! The files apart (Cargo.toml) read the process's own counts, run
+//! without the indexes, or -- the model, `tests/model/` -- run alone, so
+//! that the time CI holds them to is their own.
 
 mod aggregate;
 mod alter;
@@ -58,7 +59,6 @@ mod match_filter;
 mod mcp_docs;
 mod memory;
 mod mixed_numbers;
-mod model;
 mod nan;
 mod read_calls;
 mod reader;

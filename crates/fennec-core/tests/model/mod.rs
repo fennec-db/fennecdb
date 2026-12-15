@@ -21,18 +21,18 @@
 //! in one block: the weekly run's 2 200 pass the 1 024 nodes past which a
 //! batch links in parallel and the 2 048 a bit index codes from.
 //!
-//! `make test` runs 200 seeds of 1 000 steps, in the full build and in the
-//! one without the indexes (`tests/features.rs`), and
-//! `.github/workflows/model.yml` 1 000 seeds of 100 000 in both each week,
-//! seeds no run took before. A divergence is a bug, the engine's -- fixed
+//! `make test` runs 200 seeds of 1 000 steps, in the full build -- alone,
+//! a binary of its own (`main.rs`) -- and in the one without the indexes
+//! (`tests/features.rs`), and `.github/workflows/model.yml` 1 000 seeds of
+//! 100 000 in both each week, seeds no run took before. A divergence is a bug, the engine's -- fixed
 //! with a test of its own, beside the code's others -- or the model's: never
 //! a step the generator stops drawing. A write form or an index kind the
 //! engine gains is drawn here too. The environment asks for more, or for
 //! one seed:
 //!
 //! ```text
-//! FENNEC_MODEL_SEEDS=1000 FENNEC_MODEL_OPS=100000 cargo test -p fennec-core --release --test all model::
-//! FENNEC_MODEL_SEED=17 FENNEC_MODEL_OPS=400 cargo test -p fennec-core --test all model::
+//! FENNEC_MODEL_SEEDS=1000 FENNEC_MODEL_OPS=100000 cargo test -p fennec-core --release --test model
+//! FENNEC_MODEL_SEED=17 FENNEC_MODEL_OPS=400 cargo test -p fennec-core --test model
 //! ```
 //!
 //! `FENNEC_MODEL_FIRST` moves where the seeds start, `FENNEC_MODEL_THREADS`
@@ -41,7 +41,8 @@
 //! command that runs it again as the weekly run built it, and the steps
 //! shrunk to the fewest that still diverge the same way (within
 //! `FENNEC_MODEL_SHRINK_SECS`, 120 by default), as FennecQL and the
-//! operations around it.
+//! operations around it. A run that passed appends its time to the file
+//! `FENNEC_MODEL_TIMES` names, which CI's test job holds to a minute.
 //!
 //! Its files: `draw.rs`, the collections, the statements and the
 //! generator, over fennec-core's public API alone -- nothing of the files
@@ -62,6 +63,7 @@ mod run;
 mod world;
 
 use run::{knob, run_seed};
+use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as Atomic};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -184,5 +186,25 @@ fn the_engine_answers_as_its_model() {
     });
     if let Some(report) = failed.into_inner().unwrap() {
         panic!("{report}");
+    }
+    // The run's time, which CI's test job shows and holds to a minute: a
+    // line appended to the file `FENNEC_MODEL_TIMES` names -- the build,
+    // the seeds, the steps, the threads and the seconds.
+    if let Ok(path) = std::env::var("FENNEC_MODEL_TIMES") {
+        let build = match cfg!(feature = "vector") {
+            true => "indexes",
+            false => "scan",
+        };
+        let line = format!(
+            "{build} {} {ops} {threads} {:.2}\n",
+            seeds.len(),
+            began.elapsed().as_secs_f64()
+        );
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(line.as_bytes()))
+            .unwrap_or_else(|e| panic!("FENNEC_MODEL_TIMES={path}: {e}"));
     }
 }
