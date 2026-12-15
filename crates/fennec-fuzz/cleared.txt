@@ -12,3 +12,5 @@
 # crate saying so, or clean. A failure saying no finding is read in its log.
 # A line says which, and names no more of a finding than its recipe did
 # until its fix has landed, as SECURITY.md asks.
+
+132792926168 image: made at 7bfdc094 (`fennec-fuzz reproduce`, its 453 bytes of fnv 36e2fe667f276fc8, on an aarch64 Mac from the x86-64 runner's recipe), a panic of an add overflowing where an open read a create record naming collection u32::MAX (`cid + 1`); replayed clean at f89de34f, plain and under ASan (`fennec-fuzz replay`): fixed by f2699712, in #670, the merge after the commit the run tested, which refuses a record naming that id (`unmade_collection`) -- bisected, its parent still panics -- its test fennec-core's damage.rs `a_record_naming_a_collection_no_create_gives_is_refused_where_a_file_is_opened_and_applied`, and the smoke's seeds image/collection-id-u32-max-1 and -2 the same panic before it
