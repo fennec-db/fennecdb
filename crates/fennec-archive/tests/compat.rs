@@ -665,6 +665,14 @@ fn the_walk_reads_the_times_a_server_keeps() {
     let timed = t.after(&file, 0).unwrap();
     assert_eq!(timed.len(), 12, "writes 0 to 11: {timed:?}");
     assert!(timed[2..].iter().all(Option::is_some), "{timed:?}");
+    // Each entry asked from once, a write each, synced alone: a set's
+    // walk asks from 64 of them, spread over every entry rather than over
+    // the slots.
+    let lasts = t.lasts();
+    assert!(
+        lasts.windows(2).all(|w| w[0] < w[1]) && (2..12).all(|w| lasts.contains(&w)),
+        "three lives: the entries' lasts {lasts:?}"
+    );
 
     // Cut back to the second life's end, as a power cut leaves a file
     // whose later writes never reached the disk, and opened again: the

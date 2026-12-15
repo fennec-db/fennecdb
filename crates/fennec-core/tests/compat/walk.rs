@@ -2494,16 +2494,22 @@ impl Times {
         )
     }
 
-    /// The last write of every entry that counts, ascending: where a
-    /// reader may be asked from.
+    /// The last write of every entry that counts, each once, ascending:
+    /// where a reader may be asked from. An entry is taken from its own
+    /// slot alone: a slot never written reads as entry 0's number, and
+    /// taken by that number it gave entry 0's last once a slot -- 65 535
+    /// times over a few entries' at the default buffer, so the 64 a set's
+    /// walk asks from were all entry 0's.
     pub fn lasts(&self) -> Vec<u64> {
-        let mut v: Vec<u64> = self
-            .ring
-            .iter()
-            .filter_map(|(e, _)| self.entry(e.n))
+        let mut v: Vec<u64> = (0..self.slots)
+            .filter_map(|i| {
+                self.entry(self.ring[i as usize].0.n)
+                    .filter(|e| e.n % self.slots == i)
+            })
             .map(|e| e.last)
             .collect();
         v.sort_unstable();
+        v.dedup();
         v
     }
 }
