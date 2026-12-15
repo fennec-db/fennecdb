@@ -6,6 +6,7 @@ use super::draw::*;
 use super::model::*;
 use fennec_core::prelude::{Database, Response, Sink, Statement, Value};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
 use std::sync::{Arc, Mutex};
 
@@ -92,6 +93,9 @@ pub(crate) fn record_ends(b: &[u8], from: usize) -> Vec<usize> {
 /// cut back to one of their ends must leave.
 pub(crate) const KEPT: usize = 8;
 
+/// What a step's state check reads `t`'s rows past their time with.
+pub(crate) const EXPIRED: &str = "get t where expired()";
+
 /// A database over a file in memory, and its model.
 pub(crate) struct World {
     pub(crate) db: Database,
@@ -101,6 +105,12 @@ pub(crate) struct World {
     /// and what the model held then.
     pub(crate) history: Vec<(usize, Model)>,
     pub(crate) rewrites: usize,
+    /// The reads of a step's state check, parsed once: `get` of each
+    /// collection, in `ALL`'s order, then [`EXPIRED`]. Their texts hold no
+    /// vector, so `parse_one_for` reads them as the text alone says,
+    /// whatever the schema; parsed at every check, `get` alone was 54 000
+    /// parses of four texts in 40 seeds.
+    pub(crate) reads: Vec<Statement>,
 }
 
 impl World {
@@ -122,12 +132,21 @@ impl World {
         // them.
         db.checkpoint().expect("checkpoint");
         let len = tap.file.lock().unwrap().len();
+        let reads = ALL
+            .iter()
+            .map(|c| format!("get {}", c.name()))
+            .chain([EXPIRED.to_string()])
+            .map(|text| {
+                fennec_ql::parse_one_for(&db, &text).unwrap_or_else(|e| panic!("{text}: {e}"))
+            })
+            .collect();
         World {
             db,
             rewrites: tap.rewrites.load(Atomic::Relaxed),
             tap,
             history: vec![(len, m.clone())],
             m,
+            reads,
         }
     }
 
@@ -232,7 +251,9 @@ impl World {
             self.rewrites = rewrites;
             self.history = vec![(len, self.m.clone())];
         } else if len != before {
-            let ends = record_ends(&self.file(), before);
+            // Read in place: copied, the whole file was copied again after
+            // every write.
+            let ends = record_ends(&self.tap.file.lock().unwrap(), before);
             if ends != [len] {
                 return diverged(
                     "one write, one record",
@@ -582,15 +603,22 @@ impl World {
         };
         for c in ALL.into_iter().filter(|c| touched.contains(c)) {
             let coll = self.m.coll(c);
-            let columns = coll.columns();
-            let rows = |ids: Vec<u64>| {
-                ids.into_iter()
+            let cut = self.m.cut(c);
+            // Held where the model keeps its rows; only a divergence builds
+            // them, to be told as `held_as` tells it.
+            let told = |text: &str, ids: Vec<u64>, got| {
+                let columns = coll.columns();
+                let rows = ids
+                    .into_iter()
                     .map(|id| (id, coll.values(id, &coll.rows[&id], &columns)))
-                    .collect()
+                    .collect();
+                held_as("state", text, &Want::Rows(columns, rows), got)
             };
-            let text = format!("get {}", c.name());
-            let want = Want::Rows(columns.clone(), rows(self.m.visible(c)));
-            held_as("state", &text, &want, &self.query(&text)?)?;
+            let got = self.db.query(&self.reads[c as usize], &[]);
+            let living = coll.rows.iter().filter(|(_, row)| coll.alive(row, cut));
+            if !rows_are(coll, living, &got) {
+                told(&format!("get {}", c.name()), self.m.visible(c), &got)?;
+            }
             // Each graph holds a document for every row holding its field's
             // vector, those past their time among them, and none other: a
             // vector a `put` left waiting for a row it took out again, or
@@ -622,12 +650,18 @@ impl World {
                 }
             }
             if c == C::T {
-                let text = "get t where expired()";
-                let want = match coll.ttl.is_none() && !coll.rows.is_empty() {
-                    false => Want::Rows(columns.clone(), rows(self.m.past_their_time(c))),
-                    true => Want::Fail(Kind::Query),
-                };
-                held_as("state", text, &want, &self.query(text)?)?;
+                let got = self.db.query(&self.reads[ALL.len()], &[]);
+                if coll.ttl.is_none() && !coll.rows.is_empty() {
+                    held_as("state", EXPIRED, &Want::Fail(Kind::Query), &got)?;
+                } else {
+                    let past = coll
+                        .rows
+                        .iter()
+                        .filter(|(id, _)| cut.is_some_and(|cut| coll.expired(**id, cut)));
+                    if !rows_are(coll, past, &got) {
+                        told(EXPIRED, self.m.past_their_time(c), &got)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -880,6 +914,71 @@ pub(crate) fn near_held(
         last = s;
     }
     Ok(())
+}
+
+/// Whether `got` answers `rows` as a `get` of the whole collection does:
+/// `coll`'s columns, the id first, and each row's id and values -- what
+/// `held_as` holds `Want::Rows` of `Coll::values` to, without building
+/// them. Built at every check, each value cloned out of its row, they
+/// were 9% of a run; a check reads 13 rows a collection on average.
+pub(crate) fn rows_are<'a>(
+    coll: &Coll,
+    rows: impl Iterator<Item = (&'a u64, &'a Rc<Row>)>,
+    got: &fennec_core::error::Result<Response>,
+) -> bool {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let Ok(Response::Rows(rs)) = got else {
+        return false;
+    };
+    let width = 1 + coll.fields.len();
+    if rs.columns.len() != width || rs.columns[0] != "id" {
+        return false;
+    }
+    // Each field and its column in the order a row's map keeps its names,
+    // so that a row is read in one pass beside them: a search of the map
+    // for each field cost as much as building the values had.
+    let mut by_name: Vec<(&str, usize)> = Vec::with_capacity(coll.fields.len());
+    for (i, f) in coll.fields.iter().enumerate() {
+        if rs.columns[i + 1] != f.name {
+            return false;
+        }
+        by_name.push((&f.name, i + 1));
+    }
+    by_name.sort_unstable();
+    let mut answered = rs.rows.iter();
+    for (id, row) in rows {
+        let Some(r) = answered.next() else {
+            return false;
+        };
+        // The model's value on the left, as `Vec`'s `==` compares them.
+        let id_value = Value::Int(*id as i64);
+        if r.id != *id || r.values.len() != width || id_value != r.values[0] {
+            return false;
+        }
+        let mut held = row.iter().peekable();
+        for &(name, column) in &by_name {
+            let mut want = &Value::Null;
+            while let Some(&(k, v)) = held.peek() {
+                match k.as_str().cmp(name) {
+                    Less => {
+                        held.next();
+                    }
+                    Equal => {
+                        want = v;
+                        break;
+                    }
+                    Greater => break,
+                }
+            }
+            if name == "id" {
+                want = &id_value;
+            }
+            if *want != r.values[column] {
+                return false;
+            }
+        }
+    }
+    answered.next().is_none()
 }
 
 pub(crate) fn held(
