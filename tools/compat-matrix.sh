@@ -709,6 +709,14 @@ caught_up() {
     fail "$3 is not connected, \`behind\` 0, at its primary's counter (${p:-none said}) after 30 s: its status $(echo "$s" | cut -c1-200)"
 }
 
+# log_line LOG PATTERN: the last line of LOG matching PATTERN (grep -i),
+# without the run's paths; nothing where none does, and never a failure: it
+# only names what a failure says, and a grep finding nothing in a command
+# substitution under `set -eE` would write a failure of its own first.
+log_line() {
+    { grep -i -- "$2" "$1" 2>/dev/null || true; } | tail -1 | bare
+}
+
 # tls_addr LOG PID: waits, bounded, for the server PID serving HTTPS to say
 # where it listens, and gives it as https://localhost:PORT, the name the
 # tests' certificate is for; the case's failure where it exits or says none.
@@ -1975,7 +1983,7 @@ case_g3() {
     want=$(state "$P")
     answered "the https:// primary's reads of its own history" "$want"
     until_held "$R" "$want" ||
-        fail "the old replica of the https:// primary does not hold its reads: $(first_difference "$want" "$(state "$R")"); its log: $(grep -i 'could not\|refus\|certif\|handshake\|error' "$C/replica.log" | tail -1 | bare)"
+        fail "the old replica of the https:// primary does not hold its reads: $(first_difference "$want" "$(state "$R")"); its log: $(log_line "$C/replica.log" 'could not\|refus\|certif\|handshake\|error')"
     caught_up "$R" "$P" "the old replica of the https:// primary"
     held g3 "the old replica followed a new primary serving HTTPS alone, at https://localhost (--replica-of, the tests' CA its --tls-ca), through all ${#HISTORY[@]} writes: its reads held by the primary's, connected, \`behind\` 0, at the primary's counter ($(seq_of "$P"))"
 }
@@ -2007,7 +2015,7 @@ case_g4() {
     want=$(state "$rt/t/secure")
     answered "the https:// node's reads of its tenant" "$want"
     until_held "$(node_at c)/t/secure" "$want" ||
-        fail "the old node's replica of the tenant on the https:// node does not hold its reads: $(first_difference "$want" "$(state "$(node_at c)/t/secure")"); its log: $(grep -i 'could not\|refus\|certif\|handshake\|error' "$C/c.log" | tail -1 | bare)"
+        fail "the old node's replica of the tenant on the https:// node does not hold its reads: $(first_difference "$want" "$(state "$(node_at c)/t/secure")"); its log: $(log_line "$C/c.log" 'could not\|refus\|certif\|handshake\|error')"
     caught_up "$(node_at c)/t/secure" "$url/t/secure" "the old node's replica of the tenant on the https:// node"
     held g4 "a tenant's replica placed by this tree's router on a node of the release, its primary a node of this tree's recorded at https://: followed over TLS (the tests' CA its --tls-ca) through all ${#HISTORY[@]} writes, its reads held by the primary's, connected, \`behind\` 0, at its counter"
 }
@@ -2489,7 +2497,7 @@ case_j() {
     want=$(state "$rt/t/pair")
     answered "the new primary's reads of the tenant its old standby follows" "$want"
     until_held "$(node_at s)/t/pair" "$want" ||
-        fail "the old standby does not hold the new primary's reads: $(first_difference "$want" "$(state "$(node_at s)/t/pair")"); its log: $(grep -m1 -i 'could not\|refus' "$C/s.log" | bare)"
+        fail "the old standby does not hold the new primary's reads: $(first_difference "$want" "$(state "$(node_at s)/t/pair")"); its log: $(log_line "$C/s.log" 'could not\|refus')"
     caught_up "$(node_at s)/t/pair" "$(node_at p1)/t/pair" "the old standby"
     held j1 "a node pair's standby of the release, following this tree's primary node: a tenant created there by this tree's router, all ${#HISTORY[@]} writes of the history, the standby's reads held by the primary's, connected, \`behind\` 0, at its counter"
 
@@ -2506,7 +2514,7 @@ case_j() {
     want=$(state "$rt/t/acme")
     answered "the new primary's reads of the tenant its old replica follows" "$want"
     until_held "$(node_at "$rep")/t/acme" "$want" ||
-        fail "the old replica on $rep does not hold the new primary's reads: $(first_difference "$want" "$(state "$(node_at "$rep")/t/acme")"); its log: $(grep -m1 -i 'could not\|refus' "$C/$rep.log" | bare)"
+        fail "the old replica on $rep does not hold the new primary's reads: $(first_difference "$want" "$(state "$(node_at "$rep")/t/acme")"); its log: $(log_line "$C/$rep.log" 'could not\|refus')"
     caught_up "$(node_at "$rep")/t/acme" "$(node_at p2)/t/acme" "the old replica on $rep"
     held j2 "a tenant's replica placed by --replicas on a node of the release, following this tree's primary node: all ${#HISTORY[@]} writes, the replica's reads held by the primary's, connected, \`behind\` 0, at its counter"
 
@@ -2532,7 +2540,7 @@ case_j() {
     jq -e --arg to "$to" '.node == $to' "$C/admin.out" >/dev/null ||
         fail "the tenant is not on $to after its move: $(cat "$C/admin.out")"
     out=$(event "$rt/t/acme/_hooks/gh" '{"after":"bbb","ref":"refs/heads/main"}' j3-old || true)
-    case $out in *' 200') ;; *) fail "the old node the tenant moved onto did not take a verified event: $out; its log: $(grep -m1 -i 'hook' "$C/$to.log" | bare)" ;; esac
+    case $out in *' 200') ;; *) fail "the old node the tenant moved onto did not take a verified event: $out; its log: $(log_line "$C/$to.log" 'hook')" ;; esac
     out=$(q "$rt/t/acme" "get ledger where o = 7 count")
     jq -e '. == [{"count": 2}]' <<<"$out" >/dev/null 2>&1 || fail "the hook's statement did not run once an event: \`get ledger where o = 7 count\` is $out"
     held j3 "a tenant's hook set by this tree's router: copied by \`hook-secrets\` onto its replica on the old node $rep, and onto the old node $to the move put it on, which took a verified event (200), its statement writing the row"
@@ -2546,7 +2554,7 @@ case_j() {
     done
     took=$(($(date +%s) - sched_at))
     jq -e '.[0].count >= 1' <<<"$out" >/dev/null 2>&1 ||
-        fail "the old node ran no slot of a schedule declared by the tenant's schema in $took s: \`get ticks count\` is $out; its log: $(grep -m1 -i 'schedul\|tick' "$C/c.log" | bare)"
+        fail "the old node ran no slot of a schedule declared by the tenant's schema in $took s: \`get ticks count\` is $out; its log: $(log_line "$C/c.log" 'schedul\|tick')"
     held j4 "a tenant created by this tree's router on the old node with a schema declaring a bound, a scheduled and a hook's statement and a schedule of a minute: applied, and the minute's run made by the old node's clock $took s after the definition"
 }
 
