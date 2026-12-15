@@ -1,0 +1,14 @@
+# Each failed job of fuzz.yml a maintainer has accounted for. A job that
+# failed in its fuzz step, at any commit a release's history holds, is open
+# in tools/fuzz_state.py, and so in RELEASING.md's 1.0 check 8, until a line
+# here names it (docs/design/conventions.md#fuzzing):
+#
+#     <job id> <target>: how it was accounted for
+#
+# the job's id the last part of its URL, which fuzz_state.py prints. A
+# finding's input is made at the commit its run tested (`fennec-fuzz
+# reproduce`, from the recipe in the job's log) and replayed on the commit
+# to be tagged (`fennec-fuzz replay`): fixed there, a regression test in its
+# crate saying so, or clean. A failure saying no finding is read in its log.
+# A line says which, and names no more of a finding than its recipe did
+# until its fix has landed, as SECURITY.md asks.

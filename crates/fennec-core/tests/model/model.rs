@@ -94,17 +94,25 @@ impl Model {
     /// `st` run as a block of one: what it answers, the model moved on
     /// where it lands -- or why the model cannot say.
     pub(crate) fn run(&mut self, st: &St) -> Result<Want, String> {
-        let mut next = self.clone();
-        match next.apply(st) {
-            Ok(w) => {
-                *self = next;
-                Ok(w)
-            }
+        // What `apply` changes, kept to put back where it stops part way:
+        // a clone of the whole model a statement, as it was, was four
+        // collections and their fields copied for one.
+        let c = st.coll();
+        let (coll, writes) = (self.coll(c).clone(), self.writes);
+        let out = self.apply(st);
+        if out.is_err() {
+            self.cs[c as usize] = coll;
+            self.writes = writes;
+        }
+        match out {
+            Ok(w) => Ok(w),
             Err(Out::Fail(k)) => Ok(Want::Fail(k)),
             Err(Out::Unknown(why)) => Err(why),
         }
     }
 
+    /// `st` run on the model: it changes `st.coll()`'s collection and the
+    /// change counter, nothing else -- what `run` puts back when it stops.
     pub(crate) fn apply(&mut self, st: &St) -> Result<Want, Out> {
         // A schema change is one write; a write counts its rows as it goes.
         if !matches!(

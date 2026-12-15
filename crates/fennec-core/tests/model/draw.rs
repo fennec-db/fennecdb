@@ -437,8 +437,13 @@ impl Coll {
     }
 
     pub(crate) fn alive(&self, row: &Row, cut: Option<i64>) -> bool {
-        match (cut, row.get("at")) {
-            (Some(cut), Some(Value::Timestamp(t))) => *t > cut,
+        // The row's `at` looked up only where a ttl makes it matter: every
+        // read the model answers asks this of every row.
+        let Some(cut) = cut else {
+            return true;
+        };
+        match row.get("at") {
+            Some(Value::Timestamp(t)) => *t > cut,
             _ => true,
         }
     }

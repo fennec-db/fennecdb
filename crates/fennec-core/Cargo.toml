@@ -95,3 +95,9 @@ path = "tests/all.rs"
 [[test]]
 name = "features"
 path = "tests/features.rs"
+
+# Apart: the engine held to its model, alone, so that its time is its own
+# (tests/model/main.rs; docs/design/engine.md#the-model).
+[[test]]
+name = "model"
+path = "tests/model/main.rs"

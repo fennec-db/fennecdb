@@ -96,13 +96,13 @@ jobs:
         id: build
         run: |
           case "${{ matrix.build }}" in
-            indexes) cargo test -p fennec-core --release --lib --test all --no-run ;;
+            indexes) cargo test -p fennec-core --release --lib --test model --no-run ;;
             scan) cargo test -p fennec-core --release --no-default-features --features std-fs,language --lib --test features --no-run ;;
           esac
       - name: The model
         run: |
           case "${{ matrix.build }}" in
-            indexes) cargo test -p fennec-core --release --test all model::the_engine -- --nocapture ;;
+            indexes) cargo test -p fennec-core --release --test model model::the_engine -- --nocapture ;;
             scan) cargo test -p fennec-core --release --no-default-features --features std-fs,language --test features model:: -- --nocapture ;;
           esac
       # Whatever the engine's model found: each names its own seeds.

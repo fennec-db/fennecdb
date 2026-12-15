@@ -1418,8 +1418,11 @@ or in an archive holding nothing sealed now, as a tenant's line moved
 aside before the upgrade, reads as the archive's own; an older image put
 in before the upgraded archiver seals that image, standing after the
 archive's own last one, is what that image is made from. No archiver puts
-an older file where it is refused, so <code>fennec verify</code> or a
-restore that refuses one (<code>image-…: an image of change 7, sealed
+an older file where it is refused, but a <code>fennec backup</code> of
+0.2.0 into the archive's directory does, sealing its image as 0.2.0 sealed
+files: upgrade <code>fennec</code> wherever it backs up into an archive, as
+wherever it restores or verifies, before the archiver. <code>fennec
+verify</code> or a restore that refuses one (<code>image-…: an image of change 7, sealed
 before version 3, at or past its image of change 7 taken at …, the first
 file this archive holds of version 3: no archiver puts it there, so it is
 not this archive's</code>) names the way out: move that file out of the
@@ -1434,7 +1437,9 @@ older archive and backups with the old key for as long as you keep
 them.</p>
 
 <p>A binary from 0.2.0 or earlier refuses a file sealed now (<code>not a
-sealed file</code>, <code>not sealed, where the archive is</code>), and an
+sealed file</code>, <code>not sealed, where the archive is</code>, and its
+<code>fennec verify</code> of a backup <code>corrupt: invalid fennecdb
+signature</code>, which there means a later version, not a damaged file), and an
 upgraded archiver seals its next image and segment so at once: upgrade
 what reads an archive — <code>fennec restore</code>, <code>fennec
 verify</code>, the hosts a restore drill runs on — before what writes

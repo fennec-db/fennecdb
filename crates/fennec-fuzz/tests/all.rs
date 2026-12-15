@@ -25,6 +25,7 @@ fn options(crashes: PathBuf, runs: u64) -> Options {
     Options {
         seconds: None,
         runs: Some(runs),
+        min_runs: 0,
         seed: 7,
         corpus: None,
         crashes,
@@ -503,6 +504,65 @@ fn the_smoke_runs_each_target_its_count_under_its_cap_of_cpu_time() {
     // Without it, no cap.
     let opts = fennec_fuzz::run_options(&PEEK, &["--runs".to_string(), "3".to_string()]).unwrap();
     assert_eq!((opts.runs, opts.cap), (Some(3), None));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Answers every input.
+static QUICK: Target = Target {
+    name: "quick",
+    about: "answers every input",
+    max_len: 64,
+    smoke: 1,
+    seeds: || vec![b"x".to_vec()],
+    dictionary: &[],
+    run: |_| {},
+};
+
+/// The weekly run fuzzes each target for half an hour and on, past it,
+/// until 10 million runs (`--min-runs`, fuzz.yml): the clock ends no run
+/// before its count, which a release reads as the target's runs since its
+/// code last changed (tools/fuzz_state.py). Without it the same clock ends
+/// the run once its seeds are run.
+#[test]
+fn min_runs_holds_a_run_past_its_seconds() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("min-runs");
+    let crashes = dir.to_str().unwrap();
+    let flags = |more: &[&str]| -> Vec<String> {
+        [
+            "--seconds",
+            "0",
+            "--corpus",
+            "none",
+            "--quiet",
+            "--crashes",
+            crashes,
+        ]
+        .iter()
+        .chain(more)
+        .map(|f| f.to_string())
+        .collect()
+    };
+    let opts = fennec_fuzz::run_options(&QUICK, &flags(&["--min-runs", "5000"])).unwrap();
+    assert_eq!((opts.seconds, opts.min_runs), (Some(0), 5000));
+    match fennec_fuzz::fuzz(&QUICK, opts) {
+        Outcome::Clean { runs, .. } => assert_eq!(runs, 5000),
+        found => panic!("{found:?}"),
+    }
+    // Nor does a count of runs end it sooner.
+    let opts =
+        fennec_fuzz::run_options(&QUICK, &flags(&["--runs", "10", "--min-runs", "300"])).unwrap();
+    match fennec_fuzz::fuzz(&QUICK, opts) {
+        Outcome::Clean { runs, .. } => assert_eq!(runs, 300),
+        found => panic!("{found:?}"),
+    }
+    let opts = fennec_fuzz::run_options(&QUICK, &flags(&[])).unwrap();
+    assert_eq!(opts.min_runs, 0);
+    match fennec_fuzz::fuzz(&QUICK, opts) {
+        Outcome::Clean { runs, .. } => assert_eq!(runs, 1),
+        found => panic!("{found:?}"),
+    }
+    assert!(fennec_fuzz::run_options(&QUICK, &flags(&["--min-runs", "ten"])).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

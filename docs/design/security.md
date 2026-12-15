@@ -1228,7 +1228,7 @@ under AddressSanitizer a fixed count of runs on every pull request
 90 000, `tail` 60 000, `times` 120 000, `tz` 200 000, `collate` 200 000,
 `bucket_answer` 200 000, `bucket_xml` 130 000, `bucket_records` 180 000,
 `bucket_names` 250 000, `bucket_credentials` 200 000)
-and half an hour each a week (`fuzz.yml`);
+and half an hour each a week and on until 10 million runs (`fuzz.yml`);
 [conventions.md](conventions.md#fuzzing) has how. `certificate` walks the
 certificate a PostgreSQL server shows to the hash its channel binding
 takes, and `stream` reads a primary's answer as a replica, an archiver

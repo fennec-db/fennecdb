@@ -224,6 +224,14 @@ jobs:
       - name: tools/ci_flakes.py counts a failed job in a cancelled run
         run: python3 tools/test_ci_flakes.py
 
+      # docs/design/conventions.md#fuzzing: a release reads each fuzz
+      # target's runs since its code last changed off fuzz.yml's logs
+      # (RELEASING.md's 1.0 check 8); held over a repository of the test's
+      # own and recorded `gh` answers, and the reach of every target this
+      # tree's targets.rs holds read as fuzz.yml's matrix names them.
+      - name: tools/fuzz_state.py counts a target's runs at the code it reaches alone
+        run: python3 tools/test_fuzz_state.py
+
       # docs/design/durability.md#where-each-guarantee-is-held: the weekly
       # s3-compat.yml runs against SeaweedFS each bucket test taking
       # `store()`, read from the files; held here so a test it would no
@@ -684,9 +692,43 @@ jobs:
         run: python3 tools/test_night_ab.py
 
       # Rust first, then the JS tests -- `cargo test` is also what builds the
-      # fennec-server binary that the sync tests run against.
+      # fennec-server binary that the sync tests run against. Each run of the
+      # engine's model appends its time to FENNEC_MODEL_TIMES.
       - name: Test
+        env:
+          FENNEC_MODEL_TIMES: ${{ runner.temp }}/model-times
         run: make test
+
+      # docs/design/engine.md#the-model: `make test`'s model -- 200 seeds of
+      # 1 000 steps in each build -- within a minute, each run's time in the
+      # job's summary. It runs alone, a binary of its own (without the
+      # indexes, beside a few tests that take little), so the time is the
+      # model's and not the tests' beside it: beside the crate's other tests
+      # it took up to 71 s here. A bound from above, which
+      # conventions.md#the-clock keeps for a time that is the property, with
+      # seconds to spare: this job is one the merge queue requires on each of
+      # its three runners, so a run of a minute drops a merge group, and one
+      # past three quarters of it -- as slow as three CPUs beside three busy
+      # loops make the model, the conventions' runner -- is a warning first.
+      - name: The engine's model within a minute
+        run: |
+          times="$RUNNER_TEMP/model-times"
+          [ -s "$times" ] || { echo "::error::no run of the engine's model wrote its time to $times"; exit 1; }
+          cat "$times"
+          {
+            echo "### The engine's model"
+            echo
+            echo "| build | seeds | steps | threads | seconds |"
+            echo "|---|--:|--:|--:|--:|"
+            awk '{ printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5 }' "$times"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for build in indexes scan; do
+            grep -q "^$build 200 1000 " "$times" ||
+              { echo "::error::the model's 200 seeds of 1 000 steps ($build) wrote no time"; exit 1; }
+          done
+          awk '$5 >= 60 { printf "::error::the model (%s) took %s s, past a minute\n", $1, $5; late = 1; next }
+               $5 > 45 { printf "::warning::the model (%s) took %s s, past three quarters of its minute\n", $1, $5 }
+               END { exit late }' "$times"
 
       # fennec-server's OpenAPI document (`GET /_openapi.json`), as a file's
       # server, a tenant node and a router serve it, read by an OpenAPI
@@ -3229,22 +3271,22 @@ jobs:
   # is why it says a panic's message and an ASan report here, where
   # fuzz.yml's runs, each week's own, say only the recipe. The test job runs
   # the same targets over their seeds in a plain build; fuzz.yml gives each
-  # half an hour a week. Each target is capped at six minutes of CPU time
-  # (`SMOKE_CAP`), and the first past its cap ends the job, named. The
-  # eleven -- `tail`, `times` and `tz` came after the eight -- took 148 to
-  # 261 s together, the build 62 to 93 (main's runs at b530e60e and
-  # 76cb0fd7, ten of them; #829's at 27059df1, all eleven, `fennecql` the
-  # longest at 44 s); `collate`, after them, takes about `tz`'s 12 s (its
-  # 200 000 runs 16.7 s of a Mac's CPU where `tz`'s took 16.0), and so do
-  # `bucket_answer` and `bucket_xml`, the S3 client's (19.6 and 19.8 s of
-  # a Mac's CPU where `tz`'s took 20.0), and `bucket_records` and
-  # `bucket_names`, a line in a bucket's (17.3 and 16.8 s where `tz`'s took
-  # 16.7), and `bucket_credentials`, the container's credentials (15.5 and
-  # 15.1 s where `tz`'s took 18.3 and 17.2: about 10 s here). So a commit
-  # slowing every run alike meets `fennecql`'s cap at 8.2 times that, the
-  # seventeen 45 minutes at most and the build, inside this timeout. Nine
-  # just under their caps fit in it, 54 minutes and the build; seventeen
-  # are 102, which this timeout ends with no target named.
+  # half an hour a week and 10 million runs at least. Each target is capped
+  # at six minutes of CPU time (`SMOKE_CAP`), and the first past its cap
+  # ends the job, named. The eleven -- `tail`, `times` and `tz` came after
+  # the eight -- took 148 to 261 s together, the build 62 to 93 (main's runs
+  # at b530e60e and 76cb0fd7, ten of them; #829's at 27059df1, all eleven,
+  # `fennecql` the longest at 44 s); `collate`, after them, takes about
+  # `tz`'s 12 s (its 200 000 runs 16.7 s of a Mac's CPU where `tz`'s took
+  # 16.0), and so do `bucket_answer` and `bucket_xml`, the S3 client's (19.6
+  # and 19.8 s of a Mac's CPU where `tz`'s took 20.0), and `bucket_records`
+  # and `bucket_names`, a line in a bucket's (17.3 and 16.8 s where `tz`'s
+  # took 16.7), and `bucket_credentials`, the container's credentials (15.5
+  # and 15.1 s where `tz`'s took 18.3 and 17.2: about 10 s here). So a
+  # commit slowing every run alike meets `fennecql`'s cap at 8.2 times that,
+  # the seventeen 45 minutes at most and the build, inside this timeout.
+  # Nine just under their caps fit in it, 54 minutes and the build;
+  # seventeen are 102, which this timeout ends with no target named.
   fuzz-smoke:
     name: fuzz-smoke (each target a count of runs under ASan)
     runs-on: ubuntu-latest
