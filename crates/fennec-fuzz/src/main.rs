@@ -6,7 +6,8 @@
 //!     fennec-fuzz replay <target> <file>...  run one over inputs, as a finding is reproduced
 //!     fennec-fuzz reproduce <target> <recipe>  a finding's input made again from its recipe, and run
 //!
-//! run's options: --seconds N, --runs N, --smoke (the runs `make fuzz-smoke`
+//! run's options: --seconds N, --runs N, --min-runs N (no end before so many,
+//! whatever the other two say: the weekly run's), --smoke (the runs `make fuzz-smoke`
 //! gives the target, within `SMOKE_CAP` of CPU time), --seed N, --corpus DIR (kept inputs, read at the
 //! start; default target/fuzz/corpus/<target>, `none` for none), --crashes
 //! DIR (default target/fuzz/crashes), --timeout-ms N (default 30000),

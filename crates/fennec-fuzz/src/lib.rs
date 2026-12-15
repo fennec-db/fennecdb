@@ -11,7 +11,7 @@
 //! targets and runs one; `make fuzz-smoke` runs each for a count of runs its
 //! own, about 30 s, built with AddressSanitizer and LLVM's coverage counters on
 //! a nightly compiler pinned to a date -- CI's `fuzz-smoke` job -- and `fuzz.yml`
-//! each week for half an hour. A build without them (`cargo test`) runs every
+//! each week for half an hour and 10 million runs at least. A build without them (`cargo test`) runs every
 //! target over its seeds and a few hundred of their mutations.
 
 // No unsafe code but where a module or an item allows it, saying what for.
@@ -57,6 +57,11 @@ pub struct Options {
     /// ever.
     pub seconds: Option<u64>,
     pub runs: Option<u64>,
+    /// The fewest runs it makes, whatever `seconds` or `runs` says
+    /// (`--min-runs`): the weekly run's 10 million, which its half hour
+    /// by the clock left eight targets short of (fuzz.yml,
+    /// docs/design/conventions.md#fuzzing).
+    pub min_runs: u64,
     pub seed: u64,
     /// Where the inputs that reached new coverage are kept, and read from
     /// at the start: a run goes on from the one before.
@@ -148,7 +153,7 @@ impl Drop for Stops {
 /// What `fennec-fuzz` says of how it is run, after a flag that does not
 /// read.
 pub const USAGE: &str = "usage: fennec-fuzz list | names | run <target> [--seconds N] [--runs N] \
-    [--smoke] [--seed N] [--corpus DIR|none] [--crashes DIR] [--timeout-ms N] [--max-alloc-mb N] [--quiet] \
+    [--min-runs N] [--smoke] [--seed N] [--corpus DIR|none] [--crashes DIR] [--timeout-ms N] [--max-alloc-mb N] [--quiet] \
     [--private] | replay <target> <file>... | reproduce <target> --seed N --start HASH \
     [--corpus DIR] --run N --fnv HASH --kept RUNS [--out FILE]";
 
@@ -162,6 +167,7 @@ pub fn run_options(target: &Target, args: &[String]) -> Result<Options, String> 
     let mut opts = Options {
         seconds: None,
         runs: None,
+        min_runs: 0,
         seed: 1,
         corpus: Some(root.join("corpus").join(target.name)),
         crashes: root.join("crashes"),
@@ -188,6 +194,7 @@ pub fn run_options(target: &Target, args: &[String]) -> Result<Options, String> 
         match flag.as_str() {
             "--seconds" => opts.seconds = Some(number(value()?)?),
             "--runs" => opts.runs = Some(number(value()?)?),
+            "--min-runs" => opts.min_runs = number(value()?)?,
             "--smoke" => {
                 opts.runs = Some(target.smoke);
                 opts.cap = Some(SMOKE_CAP);
@@ -530,6 +537,7 @@ fn fuzz_here(target: &'static Target, opts: &Options) -> Outcome {
     loop {
         let runs = inputs.run();
         if runs >= starts
+            && runs >= opts.min_runs
             && (opts.runs.is_some_and(|n| runs >= n)
                 || opts
                     .seconds
