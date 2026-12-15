@@ -3,7 +3,10 @@
 `V=1.0.0-rc.1` for a release candidate.
 
 The workspace's version and every crate's where the workspace names it (a
-`version = "0.1.3"` is `^0.1.3`, which 0.2.0 does not meet), the
+`version = "0.1.3"` is `^0.1.3`, which 0.2.0 does not meet) -- each
+`fennec-*` entry of `[workspace.dependencies]` holding a `version`, read
+from Cargo.toml itself ([`write_entries`]), every member taking the
+workspace's ([`own_versions`]) -- the
 Python package's, the npm packages' and their lock files, NuGet's FennecDb, and
 the image the README pulls -- site/build.py holds the README to the
 workspace, and packages.yml refuses a release whose packages say another
@@ -43,6 +46,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -120,6 +124,84 @@ def sub(path, pattern, repl):
     if n != 1:
         sys.exit(f"{path}: no match for {pattern!r}")
     p.write_text(text, encoding="utf-8")
+
+
+def fennec_entries(text, table, key):
+    """Each `fennec-*` entry of the TOML table `table` (its keys from the
+    top: `("workspace", "dependencies")`) in the manifest `text` that holds
+    `key`, by name in the file's order: what it holds there. Read by TOML's
+    own reader, so no entry is passed over for its shape: a bare string is
+    a dependency's version, as a `version` is."""
+    at = tomllib.loads(text)
+    for part in table:
+        at = at.get(part, {})
+    out = {}
+    for name, spec in at.items():
+        if name.startswith("fennec-") and isinstance(spec, dict) and key in spec:
+            out[name] = spec[key]
+        elif name.startswith("fennec-") and isinstance(spec, str) and key == "version":
+            out[name] = spec
+    return out
+
+
+def write_entries(path, table, key, value, root=ROOT):
+    """`key = "value"` in every `fennec-*` entry of `table` in the manifest
+    at `path` that holds `key` ([`fennec_entries`]), and how many: the
+    names read from the file, never listed here. A list of seven crates
+    stood here until fennec-bucket and fennec-archive joined
+    `[workspace.dependencies]` at 0.2.0 (#846, #861); `make version
+    V=1.0.0-rc.1` left both there, `^0.2.0`, which no crate at the
+    candidate meets, and `cargo metadata` exited 101. Each is written where
+    its one line says it -- an inline table, `key` anywhere in it -- and the
+    file is held to TOML's reading before it is written: an entry of
+    another shape (a bare version, a table of its own) stops the run
+    naming it, the file untouched, as a file whose shape moved stops
+    [`sub`]; so do a table holding no such entry and a line read wrong."""
+    p = root / path
+    text = p.read_text(encoding="utf-8")
+    header = ".".join(table)
+    names = fennec_entries(text, table, key)
+    head = re.search(rf"^[ \t]*\[{re.escape(header)}\][ \t]*(?:#.*)?$", text, flags=re.M)
+    if not names or not head:
+        sys.exit(f"{path}: no fennec-* entry of [{header}] holds a `{key}`")
+    end = re.search(r"^[ \t]*\[", text[head.end():], flags=re.M)
+    stop = head.end() + end.start() if end else len(text)
+    section = text[head.end():stop]
+    for name in names:
+        line = rf'^([ \t]*{re.escape(name)}[ \t]*=[ \t]*\{{(?:[^\n]*?,)?[ \t]*{key}[ \t]*=[ \t]*)"[^"\n]*"'
+        section, n = re.subn(line, lambda m: f'{m.group(1)}"{value}"', section, flags=re.M)
+        if n != 1:
+            sys.exit(f"{path}: [{header}]'s {name} is not one line's inline table naming its `{key}`, the one "
+                     "shape this writes: write it so")
+    text = text[:head.end()] + section + text[stop:]
+    after = fennec_entries(text, table, key)
+    wrong = {name: held for name, held in after.items() if held != value}
+    if after.keys() != names.keys() or wrong:
+        sys.exit(f"{path}: [{header}] reads {wrong or after} after writing `{key} = \"{value}\"`")
+    p.write_text(text, encoding="utf-8")
+    return len(names)
+
+
+def own_versions(root):
+    """Each member of the workspace whose manifest says a version of its
+    own, not `version.workspace = true`, or that has no manifest: one the
+    workspace's number would never reach -- fennec-server's `--version`,
+    which release.yml's `binaries` job holds to the tag, is its package's
+    version, and fennec's too -- and, where `[workspace.dependencies]`
+    names it, one cargo finds at no number the workspace asks for."""
+    members = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8")).get("workspace", {}).get("members", [])
+    out = []
+    for member in members:
+        dirs = sorted(root.glob(member)) or [root / member]
+        for d in dirs:
+            manifest = d / "Cargo.toml"
+            if not manifest.is_file():
+                out.append(f"{manifest.relative_to(root)}: missing")
+                continue
+            package = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {})
+            if package.get("version") != {"workspace": True}:
+                out.append(f"{manifest.relative_to(root)}: a version of its own, not `version.workspace = true`")
+    return out
 
 
 def tagged(root, version):
@@ -355,9 +437,13 @@ def main():
         sys.exit(why)
     refuse_without_set(ROOT, v)
     guard(v)
+    own = own_versions(ROOT)
+    if own:
+        sys.exit("a member of the workspace the version would not reach:\n  " + "\n  ".join(own))
+    # The crates before the workspace's own line: an entry this cannot
+    # write stops the run with no file written.
+    crates = write_entries("Cargo.toml", ("workspace", "dependencies"), "version", v)
     sub("Cargo.toml", r'^version = "[^"]+"', f'version = "{v}"')
-    for crate in ("core", "ql", "abi", "http", "wire", "import", "tls"):
-        sub("Cargo.toml", rf'^(fennec-{crate} = \{{ version = )"[^"]+"', rf'\g<1>"{v}"')
     sub("integrations/python/pyproject.toml", r'^version = "[^"]+"', f'version = "{pep440(v)}"')
     for path in ("web/package.json", "integrations/react/package.json", "integrations/cloudflare/package.json", "integrations/langchain/package.json",
                  "integrations/grafana/package.json"):
@@ -407,7 +493,8 @@ def main():
     sub("integrations/swift/README.md", r'(\.package\(url: "https://github\.com/fennec-db/fennecdb", from: )"[^"]+"', rf'\g<1>"{v}"')
     changelogs(v)
     examples(v)
-    print(f"version {v}: Cargo.toml, pyproject.toml{'' if pep440(v) == v else f' ({pep440(v)})'}, every "
+    print(f"version {v}: Cargo.toml (the workspace and {crates} crates), "
+          f"pyproject.toml{'' if pep440(v) == v else f' ({pep440(v)})'}, every "
           "package.json and lock, FennecDb.csproj, README.md, the Kotlin and Dart packages and their changelogs, "
           "the Flutter plugin, Package.swift, the examples")
 
@@ -450,9 +537,11 @@ def examples(v):
     # them is the first this line resolves at.
     sub("examples/go/go.mod", r"^(require github\.com/fennec-db/fennecdb/integrations/go )v\S+$", rf"\g<1>v{v}")
     sub("examples/dotnet/Notes.csproj", r'(<PackageReference Include="FennecDb" Version=")[^"]+(")', rf"\g<1>{v}\g<2>")
-    # The crates are not on crates.io: Cargo takes them from the release's tag.
-    for crate in ("fennec-core", "fennec-ql", "fennec-abi"):
-        sub("examples/rust/Cargo.toml", rf'^({crate} = \{{ git = "[^"]+", tag = )"v[^"]+"', rf'\g<1>"v{v}"')
+    # The crates are not on crates.io: Cargo takes them from the release's
+    # tag, each the example names by one, read from the file as the
+    # workspace's are (examples/run-tests.sh puts every such line on this
+    # checkout's crate alike).
+    write_entries("examples/rust/Cargo.toml", ("dependencies",), "tag", f"v{v}")
     sub("examples/swift/Package.swift", r'(\.package\(url: "https://github\.com/fennec-db/fennecdb", from: )"[^"]+"', rf'\g<1>"{v}"')
     sub("examples/kotlin-android/gradle.properties", r"^fennecVersion=.+$", f"fennecVersion={v}")
     sub("examples/flutter/pubspec.yaml", r"^version: .+$", f"version: {v}")

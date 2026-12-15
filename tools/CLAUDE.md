@@ -112,7 +112,9 @@ holds each copy to one definition, and runs it), and the one `make
 version` writes, without its `v` (`tools/version.py`,
 `tools/test_version.py`: a candidate goes wherever a release's number
 does, in its ecosystem's spelling, PyPI's `X.Y.ZrcN` and the candidate
-named in the npm packages' peer range for `@fennecdb/web` among them, and
+named in the npm packages' peer range for `@fennecdb/web` among them,
+every `fennec-*` crate `[workspace.dependencies]` versions too, read from
+`Cargo.toml`, never a list of names, and no member keeping its own; and
 whatever reads a version back takes both, the claims of the site's build
 too, whose pages name the tree's version, a candidate's as a release's)
 -- and `packages.yml`'s
