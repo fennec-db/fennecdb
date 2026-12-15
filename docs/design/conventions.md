@@ -1027,8 +1027,8 @@ near 20, ended each target on the same line.
 *CI* runs each target for its count of runs under ASan on every pull
 request and push (ci.yml's `fuzz-smoke`, `make fuzz-smoke`), about 30 s
 each on its runner, and for 30 minutes each on Sundays (`fuzz.yml`), by
-the clock and from a seed of each week's own (the run's number), to look
-where the smoke does not. The repository is public, and so are a job's
+the clock and on until 10 million runs (`--min-runs`, below), from a seed
+of each week's own (the run's number), to look where the smoke does not. The repository is public, and so are a job's
 log and its artifacts for 90 days, while SECURITY.md asks a finding be
 reported privately. The smoke's inputs are its commit's, which anyone
 makes again with `make fuzz-smoke`: it says a panic's message and where
@@ -1046,8 +1046,53 @@ week's mutations are its own. Not yet fuzzed, after 1.0: a sealed archive's
 and a backup's frames (`seal.rs`), an archive's segments, PostgreSQL's
 messages and `pgoutput` (`fennec-wire`), a JWT and a JWKS (`access`), the
 sync's messages through the native library and the browser module, and
-IndexedDB's chunks; nor is each target held to a count of runs since its
-code last changed.
+IndexedDB's chunks.
+
+*Each target's runs are counted since its code last changed*, 10 million
+and no finding open being the 1.0 plan's G5. Half an hour left eight
+short on 13 December (run 49144170041): `image` 2 290 617 runs, `stream`
+2 955 319, `http` 3 448 807, `json` 3 578 795, `fennecql` 3 729 618,
+`sqlite` 4 189 927, `codec` 4 343 095, `bucket_xml` 7 833 538; the other
+six made 13.1 to 40.7 million, and the three that came after it took 12.3
+to 16.7 s for their smoke on CI (#889's merge group), as fast as `tz`,
+which made 29.6 million. Adding a target's runs up across weeks while its
+code stays the same costs no minutes, but the code each of the eight
+reaches changed in every one of the seven weeks before (fennec-core's
+sources in 3 to 28 merges a week, `git log --first-parent`): a week's runs
+are all a target has. So each weekly run goes on past its half hour until
+10 million (`--min-runs`: no run ends before its count, whatever the clock
+says), a count rather than a time sized to a guess of the runner's speed.
+At the rate of their last five minutes the eight take 40 (`bucket_xml`)
+to 137 minutes (`image`), 191 at two thirds of it, inside the job's
+300-minute timeout and a hosted job's six hours: about 1 000 runner
+minutes a week where half an hour each was some 540 (fourteen jobs took
+31.4 to 32.2 minutes, 446 in all). `tools/fuzz_state.py` says each
+target's count for a commit (RELEASING.md's 1.0 check 8): it reads
+`fuzz.yml`'s last completed runs, keeps the jobs of runs whose commit is
+that one or behind it and whose target's code there is that commit's, and
+adds up the runs each said, a seed's once; each finding it lists is open
+at that code, or at earlier code to be made again on the commit from its
+recipe -- the first weekly run's `image` finding (run 43707916592, 15
+November) among them. A target's code is found, never listed by hand,
+which a target calling another crate would leave stale: the items of
+`targets.rs` its registry entry reaches, name by name with comments and
+literals blanked, the crates their paths name and fennec-core, whose
+prelude the file takes whole; each such crate's manifest, `build.rs` and
+`src/`, and those of every workspace crate it depends on, optional ones
+too; a file a `#[path]` module compiles; and the fuzzer's own sources --
+its hash at a commit `git ls-tree`'s over those paths there. A name an
+item shares with a local only takes more in, and a line at column 0 the
+reading cannot place is refused, so it errs only toward more code. At
+413a7c26 it tells six codes apart: fennec-core alone (`json`, `tz`,
+`collate`), with fennec-ql (`fennecql`, `codec`, `image`, `tail`,
+`times`), the server (`http`, `certificate`), the importer (`sqlite`), the
+archive (`stream`, `bucket_records`, `bucket_names`) and the S3 client
+(`bucket_answer`, `bucket_xml`, `bucket_credentials`), so a change to the
+server leaves `image`'s count standing. Seeds, tests and docs are not
+code, nor are the toolchain and the profile: a release's own run is on its
+commit. Read at run 49144170041's commit it gives that run's counts back;
+at 413a7c26 every target is at 0, the code of each having changed on 14
+December. `tools/test_fuzz_state.py` holds it, in CI's fmt job.
 
 ## Arithmetic
 
