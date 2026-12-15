@@ -1095,7 +1095,12 @@ adds up the runs each said, a seed's once. A job that failed in its fuzz
 step is open, at any code and however many runs came after, until a line
 of `crates/fennec-fuzz/cleared.txt` at the commit names it: a finding at
 earlier code, which nothing says the change since fixed -- the first
-weekly run's `image` finding (run 43707916592, 15 November) is one -- and
+weekly run's `image` finding (run 43707916592, 15 November) was one: made
+again at its commit, 7bfdc094, on an aarch64 Mac from the x86-64 runner's
+recipe, it was an add overflowing where an open read a create record
+naming collection `u32::MAX`, which the merge after it had fixed
+(f2699712 in #670, `unmade_collection`, found by bisecting the input's
+replay), and its line says so -- and
 a failure saying no finding, a process killed past its memory (a leak
 grows unreported, `detect_leaks=0`) or a runner lost, alike. A maintainer
 makes a finding's input at the commit its run tested (`fennec-fuzz

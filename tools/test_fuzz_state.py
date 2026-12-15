@@ -440,6 +440,20 @@ class State(unittest.TestCase):
             fs.cleared(self.repo.root, c1)
         self.assertEqual(fs.cleared(self.repo.root, self.repo.git("rev-parse", "HEAD~1")), {})
 
+    def test_the_repositorys_ledger_reads_and_names_targets_the_fuzzer_has(self):
+        # A line the reader refuses stops a release's check 8 (exit 2), and
+        # one naming a target misspelt clears nothing: met in the pull
+        # request adding the line, as the file stands, rather than at the tag.
+        root = os.path.dirname(HERE)
+        with open(os.path.join(root, fs.CLEARED)) as f:
+            got = fs.ledger(f.read())
+        with open(os.path.join(root, fs.TARGETS_RS)) as f:
+            targets = fs.reach(f.read())
+        for job, target in got:
+            self.assertIn(target, targets, job)
+        # The first weekly run's finding, made again and replayed clean.
+        self.assertIn((132792926168, "image"), got)
+
 
 if __name__ == "__main__":
     unittest.main()
