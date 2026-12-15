@@ -1225,7 +1225,7 @@ under AddressSanitizer a fixed count of runs on every pull request
 60 000, `image` 35 000, `sqlite` 45 000, `certificate` 300 000, `stream`
 90 000, `tail` 60 000, `times` 120 000, `tz` 200 000, `collate` 200 000,
 `bucket_answer` 200 000, `bucket_xml` 130 000, `bucket_records` 180 000,
-`bucket_names` 250 000, `bucket_credentials` SMOKE)
+`bucket_names` 250 000, `bucket_credentials` 200 000)
 and half an hour each a week (`fuzz.yml`);
 [conventions.md](conventions.md#fuzzing) has how. `certificate` walks the
 certificate a PostgreSQL server shows to the hash its channel binding
