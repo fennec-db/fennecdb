@@ -147,6 +147,7 @@ summary { cursor: pointer; color: var(--ink); }
   background: rgb(15 34 56 / 0.7);
 }
 #result h2 { margin-top: 0; }
+#places { list-style: none; padding: 0; }
 #places .me { color: var(--amber); }
 
 #toast {

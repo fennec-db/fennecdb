@@ -146,6 +146,17 @@ run_saas() {
         FENNEC_SHARD="${SAAS_FENNEC_SHARD:-$root/target/debug/fennec-shard}" sh scripts/ci.sh)
 }
 
+# Wickfen (examples/wickfen/scripts/ci.sh): lint, and its rules, bell,
+# replica, security and matchmaking tests, each file over a cluster of its
+# own -- tenant nodes and fennec-shard -- and the browser module in Node.
+run_wickfen() {
+    has node || { missing node "wickfen"; return; }
+    w=$(npm_example wickfen)
+    [ -x "${WICKFEN_FENNEC_SHARD:-$root/target/debug/fennec-shard}" ] || "$cargo" build -q -p fennec-shard --manifest-path "$root/Cargo.toml"
+    (cd "$w" && FENNEC_SERVER="${WICKFEN_FENNEC_SERVER:-$root/target/debug/fennec-server}" \
+        FENNEC_SHARD="${WICKFEN_FENNEC_SHARD:-$root/target/debug/fennec-shard}" sh scripts/ci.sh)
+}
+
 # Kestrel (examples/analytics/scripts/ci.sh): a tenant node and the app of
 # its own, 40 days of history folded, lint and its correctness, security,
 # SEO and latency tests; ANALYTICS_LIGHTHOUSE=1 adds Lighthouse CI,
@@ -231,7 +242,7 @@ run_flutter() {
     (cd "$here/flutter" && ./run-tests.sh)
 }
 
-all="node-server web-local react shop ledger saas analytics dispatch recipes python go dotnet rust swift kotlin-android flutter"
+all="node-server web-local react shop ledger saas wickfen analytics dispatch recipes python go dotnet rust swift kotlin-android flutter"
 "$cargo" build -q -p fennec-server --manifest-path "$root/Cargo.toml"
 for e in ${*:-$all}; do
     echo "== $e"
@@ -242,6 +253,7 @@ for e in ${*:-$all}; do
         shop) run_shop ;;
         ledger) run_ledger ;;
         saas) run_saas ;;
+        wickfen) run_wickfen ;;
         analytics) run_analytics ;;
         dispatch) run_dispatch ;;
         recipes) run_recipes ;;

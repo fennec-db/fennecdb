@@ -130,9 +130,14 @@ class Bot {
       shapes: [{ collection: 'match' }, { collection: 'board' }, { collection: 'keepers' }, { collection: 'orders', key: 'key' }],
       onRefused: (e) => this.house.event(this, 'refused', { match, detail: e.reason ?? e.status }),
     });
+    let beats: ReturnType<typeof setInterval> | undefined;
     try {
       // Seeded first: a live query names collections the replica makes as each shape seeds.
       await db.ready();
+      // Presence, as a page beats it.
+      const beat = () => db.remote.run('set keepers {seen: now()} where sub = $1', [this.sub]).catch(() => {});
+      void beat();
+      beats = setInterval(beat, 5000);
       await new Promise<void>((done) => {
         let tried = 0;
         const stop = db.live('get match select phase, round, len, ends_at', (rows: MatchRow[]) => {
@@ -153,6 +158,7 @@ class Bot {
         });
       });
     } finally {
+      clearInterval(beats);
       db.close();
       this.house.event(this, 'over', { match });
     }

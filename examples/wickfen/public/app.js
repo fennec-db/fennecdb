@@ -190,7 +190,7 @@ function render() {
   const at = new Map(state.board.map((c) => [`${c.q},${c.r}`, c]));
   const near = (c) => DIRS.map(([dq, dr]) => at.get(`${c.q + dq},${c.r + dr}`)).filter(Boolean);
   const color = new Map(state.keepers.map((k) => [k.sub, k.color]));
-  const mine = state.orders.find((o) => o.keeper === me.sub && o.round === m.round);
+  const mine = m.phase === 'play' ? state.orders.find((o) => o.keeper === me.sub && o.round === m.round) : undefined;
   const canOrder = m.phase === 'play' && !mine;
   // The last rung round: its orders were revealed at its bell, and drawn as trails.
   const rung = m.phase === 'over' ? m.round : m.round - 1;

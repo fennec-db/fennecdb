@@ -2655,6 +2655,59 @@ jobs:
             target/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
+  # examples/wickfen: Wickfen, the game held by the server alone, over
+  # release fennec-server tenant nodes and fennec-shard -- its rules held to
+  # a model, the bell, browser replicas in Node (so `make wasm`), the role
+  # matrix and matchmaking. A job of its own, like the Trellis one's:
+  # release binaries, and a cluster a test file.
+  wickfen:
+    name: examples (wickfen)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned toolchain
+        run: rustup show
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: v2-ubuntu-latest-wickfen-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: v2-ubuntu-latest-wickfen-${{ hashFiles('rust-toolchain.toml') }}-
+
+      - name: Wickfen
+        run: |
+          make wasm
+          cargo build --release -p fennec-server -p fennec-shard
+          WICKFEN_FENNEC_SERVER="$PWD/target/release/fennec-server" WICKFEN_FENNEC_SHARD="$PWD/target/release/fennec-shard" \
+            examples/run-tests.sh wickfen
+
+      - name: Prune target/ to the crates from outside the workspace (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: sh tools/ci_prune_target.sh
+
+      - name: Save the cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   # examples/recipes: the docs' guides to auth, files in S3 or R2, and functions
   # and webhooks, each run against this checkout's debug fennec-server and
   # web/ -- auth.sh, the files demo against SeaweedFS (pinned) in Docker, which
