@@ -51,9 +51,11 @@ nothing reaches a registry before the notes have had a read.
    reads).
    Then `cargo check` moves `Cargo.lock` (`cargo metadata --offline
    --format-version 1 >/dev/null` does too, building nothing: it moves the
-   workspace's members to the version and fails where a crate is left at
-   another), and the change goes through a pull request like any other. Once the release is published, run the commands of
-   the Quickstart, Quickstart: in the browser, Install and The shell once
+   workspace's members to the version and fails where a
+   `[workspace.dependencies]` entry is left at another; a member naming a
+   version of its own is refused by `version.py` before it writes), and
+   the change goes through a pull request like any other. Once the release
+   is published, run the commands of the Quickstart, Quickstart: in the browser, Install and The shell once
    more: the outputs they show come from the release they install (the
    Quickstart's curl steps and its eight programs are held to their answers by
    `make languages-test`; the rest are compared by hand).
