@@ -679,14 +679,16 @@ written() {
 }
 
 # until_held URL NEW [SECONDS]: waits for URL's state, an older release's,
-# to be held by NEW, a state of this tree's (`state_holds`).
+# to be held by NEW, a state of this tree's (`state_holds`), SECONDS (60)
+# by the clock: a state is a read of each of READS, so a count of tries
+# would bound the wait at several times what it says.
 until_held() {
-    local tries=$((${3:-60} * 10))
-    for _ in $(seq 1 "$tries"); do
+    local end=$(($(date +%s) + ${3:-60}))
+    while :; do
         state_holds "$(state "$1")" "$2" && return 0
+        [ "$(date +%s)" -lt "$end" ] || return 1
         sleep 0.1
     done
-    return 1
 }
 
 # caught_up COPY PRIMARY WHAT: waits, bounded, for COPY's replication status
@@ -694,8 +696,8 @@ until_held() {
 # RELEASING.md's condition, the counter beside it so a copy that stopped
 # short says so; the case's failure where it does not in 30 s.
 caught_up() {
-    local s= p=
-    for _ in $(seq 1 600); do
+    local s= p= end=$(($(date +%s) + 30))
+    while [ "$(date +%s)" -lt "$end" ]; do
         s=$(status "$1" 2>/dev/null || true)
         p=$(seq_of "$2" 2>/dev/null || true)
         if [ -n "$p" ] &&
