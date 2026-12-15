@@ -52,8 +52,13 @@ for a file, there is no such line. Under `--sync always` the `LOST` lines
 say when the gone writes were answered against what the cut kept and the
 compacts about them: gone from the last compact's answer on, gone while a
 compact ran with later ones kept, rewrites taken alone, a spill taken or
-kept, and nothing said of a cut that kept every acknowledged write. The standard library
-alone, as client.py: ci.yml's fmt job runs it.
+kept, and nothing said of a cut that kept every acknowledged write. A
+standby's history is held to the node's as the node judges a read sent
+after a change of it: run 49443455756's first cut, the standby on the
+history the node's open forked from at its change, passes, and so does one
+two forks back; one of another lineage, one past the fork point -- whose
+change alone passes -- and a node naming no later fork of the lineage
+each fail. The standard library alone, as client.py: ci.yml's fmt job runs it.
 """
 
 import argparse
@@ -1074,6 +1079,102 @@ class StandbySynced(unittest.TestCase):
         held = max(p["next"] for p in c.check.pages if p["at"] < c.check.cut_at - 2.0)
         bad = c(lambda: c.check.standby_near(held, held))
         self.assertTrue(has(bad, "the standby lacked a write the node acknowledged and had on disk"), bad)
+
+
+# Run 49443455756's first cut, tenant `a`: the standby on the history the
+# node's first start took, the node back on the one its open forked there.
+BEFORE, AFTER = 0x85415F592EC79EFD, 0x85415F59DE0D55F3
+
+
+class Primary(client.Server):
+    """A node's tenant as it came back, through the requests the check
+    sends it: `/_changes`'s head, its rows (none), and a read sent after a
+    change of a history, judged as fennec-http's `after` judges it
+    (`History::continues`). `lineage` is `(id, from)`, oldest first."""
+
+    def __init__(self, lineage, now):
+        super().__init__("http://127.0.0.1:9", "t", prefix="/t/a")
+        self.lineage, self.now = lineage, now
+        self.asked = []
+
+    def name(self):
+        return f"{len(self.lineage)}-{self.lineage[-1][0]:016x}"
+
+    def continues(self, id, seq):
+        ids = [i for i, _ in self.lineage]
+        if seq > self.now or id not in ids:
+            return False
+        k = ids.index(id)
+        return seq <= (self.lineage[k + 1][1] if k + 1 < len(ids) else self.now)
+
+    def request(self, method, path, body=b"", headers=None, timed=False):
+        h = headers or {}
+        if path == "/t/a/query":
+            return 200, {}, b'{"rows":[]}'
+        assert (method, path) == ("GET", "/t/a/_changes?wait=0&limit=1"), (method, path)
+        if "Fennec-After" not in h:
+            return 200, {"fennec-seq": str(self.now), "fennec-history": self.name()}, b"[]"
+        n, of = int(h["Fennec-After"]), h.get("Fennec-History")
+        self.asked.append((n, of, h.get("Fennec-Wait")))
+        if n <= self.now if of is None else self.continues(int(of.partition("-")[2], 16), n):
+            return 200, {}, b"[]"
+        return 504, {}, json.dumps({"error": f"change {n} is not in this copy's history", "seq": self.now}).encode()
+
+
+class ReplicaHistory(unittest.TestCase):
+    """The standby's history held to the node's across the fork every power
+    cut's open makes (`Database::fork_if_unclean`): its own, or one the
+    node's lineage forked from at the standby's change or after it, as the
+    node says."""
+
+    def cut(self, lineage, now):
+        ev, _, cut_at, killed = load(0.25, 0.008, 5.0, every=0.01)
+        c = Cut(self, ev, cut_at, killed, sync_ms=0, name="a")
+        c.check.s = Primary(lineage, now)
+        return c
+
+    def test_run_49443455756s_first_cut_on_the_history_the_node_forked_from_passes(self):
+        # The standby at the node's last change, which the node came back
+        # at and forked there: its history the fork's parent.
+        c = self.cut([], 0)
+        tip = max(e["seq"] for e in c.check.acked.values())
+        c.check.s = Primary([(BEFORE, 0), (AFTER, tip)], tip)
+        snap = {"seq": tip, "history": f"1-{BEFORE:016x}"} | {k: {} for k in ("docs", "probe", "churn", "spill")}
+        with open(client.named(c.check.args, "replica", CUT), "w") as f:
+            json.dump(snap | {"idem": []}, f)
+        self.assertEqual(c(c.check.replica_before), [], c.out.getvalue())
+        self.assertEqual(c.check.s.asked, [(tip, f"1-{BEFORE:016x}", "0")])
+        self.assertIn(f"FORK the primary came back on history 2-{AFTER:016x}, forked from the replica's 1-{BEFORE:016x}", c.out.getvalue())
+
+    def test_a_history_further_back_in_the_lineage_passes(self):
+        # Two forks since the standby's: a promotion, then the open.
+        c = self.cut([(BEFORE, 0), (0x85415F5900000007, 900), (AFTER, 1000)], 1000)
+        self.assertEqual(c(lambda: c.check.replica_history(800, f"1-{BEFORE:016x}", f"3-{AFTER:016x}")), [])
+
+    def test_the_same_history_asks_nothing(self):
+        c = self.cut([(BEFORE, 0)], 1000)
+        self.assertEqual(c(lambda: c.check.replica_history(1000, f"1-{BEFORE:016x}", f"1-{BEFORE:016x}")), [])
+        self.assertEqual(c.check.s.asked, [])
+
+    def test_an_unrelated_history_fails(self):
+        # Of another lineage: no history the node's ever forked from.
+        c = self.cut([(BEFORE, 0), (AFTER, 1000)], 1000)
+        bad = c(lambda: c.check.replica_history(1000, "1-0123456789abcdef", f"2-{AFTER:016x}"))
+        self.assertTrue(has(bad, "the replica's history 1-0123456789abcdef at change 1000 is not one the primary's"), bad)
+
+    def test_a_standby_past_the_fork_fails(self):
+        # Change 1001 of the old history, which the node lost, where its
+        # own 1001 is a write after the open: the change alone passes.
+        c = self.cut([(BEFORE, 0), (AFTER, 1000)], 1001)
+        bad = c(lambda: c.check.replica_history(1001, f"1-{BEFORE:016x}", f"2-{AFTER:016x}"))
+        self.assertTrue(has(bad, "at change 1001 is not one the primary's"), bad)
+        self.assertEqual(c.check.s.asked, [(1001, f"1-{BEFORE:016x}", "0")])
+
+    def test_a_node_naming_no_later_fork_of_the_lineage_fails(self):
+        # It holds the change, and names a history of another lineage.
+        c = self.cut([(BEFORE, 0), (0x0123456789ABCDEF, 1000)], 1000)
+        bad = c(lambda: c.check.replica_history(1000, f"1-{BEFORE:016x}", "2-0123456789abcdef"))
+        self.assertTrue(has(bad, "is no later fork of it"), bad)
 
 
 if __name__ == "__main__":
