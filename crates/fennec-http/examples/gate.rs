@@ -57,10 +57,16 @@
 //! -- and is otherwise the same program. The gate builds it so on both
 //! sides, by `cargo rustc` and for this example alone, only where a base
 //! has no program of its own and builds this one only without them: a
-//! release held to v0.2.0 (`perf-release.yml`). Everything a left-out
-//! workload alone uses carries the cfg too, the replication import first,
-//! so an item that needs it and lacks it fails this tree's build under
-//! the cfg as well as the old base's.
+//! release held to v0.2.0 (`perf-release.yml`), and the holdout's pairs,
+//! both commits from before the program (`perf-holdout.yml`). Everything
+//! a left-out workload alone uses carries the cfg too, the replication
+//! import first, so an item that names it and lacks the cfg fails this
+//! tree's build under the cfg as well as the old base's. A workload added
+//! whose loop needs anything else v0.2.0 lacks takes the cfg as well,
+//! with what it alone uses: this tree builds it either way, so only a
+//! build at the tag finds one that does not, perf-release's or one by
+//! hand (docs/design/benchmarks.md, *A tag older than a workload's
+//! seams*).
 //!
 //!     cargo rustc --release -p fennec-http --example gate --features fennec-abi/sync -- --cfg fennec_gate_old_base
 

@@ -150,7 +150,10 @@ nothing reaches a registry before the notes have had a read.
    before. From #852 until that change (2026-12-13 to 12-15) the job
    built no program at v0.2.0 and counted nothing
    (docs/design/benchmarks.md#the-gate, *A tag older than a workload's
-   seams*).
+   seams*). A run saying the tag builds the program neither whole nor
+   without them means a workload added since needs something else
+   v0.2.0 lacks, which the build's error names: it takes the cfg as
+   theirs do, in a pull request, and the job runs again.
    A failure is the release's own change over the bar, the sum of
    pull requests each under it: win the workload back in a pull request
    and run it again. A `PERF_ACCEPTED` entry added since the tag is the

@@ -4484,9 +4484,9 @@ the API: an edit of another job, named by nothing, of the same class.
 worktree, so both sides run the same work against their own crates; a
 program the base's crates do not build -- an interface the change altered
 -- falls back to the base's own copy, its workloads held to these by name;
-a base with none, a release's tag from before the program, to this tree's
-without the workloads whose loops need what the tag lacks, on both sides
-(*A tag older than a workload's seams*, below).
+a base with none, a release's tag or a holdout pair from before the
+program, to this tree's without the workloads whose loops need what the
+tag lacks, on both sides (*A tag older than a workload's seams*, below).
 It is built for `x86_64-unknown-linux-musl` in the release profile, the
 code the release's binaries and the image are, its symbols kept
 (`CARGO_PROFILE_RELEASE_STRIP=false`): stripping moves no instruction, and
@@ -4766,7 +4766,10 @@ base's error, 16 characters at the least -- a word or two is in every
 error -- and is judged on the workloads both sides run, one so named that
 the base runs, or does not for another reason, or that this tree runs
 fewer than five times, failing it (`perf_gate.py check --expect
---cannot-run`). Its first run (43682293646, main at 8743f0d9), every
+--cannot-run`). Since #852 both commits of a pair run this tree's
+program without `repl-land` and `repl-send`, which neither has the steps
+of, those held to nothing (*A tag older than a workload's seams*, below).
+Its first run (43682293646, main at 8743f0d9), every
 merged pair expected to pass, held the control and 19 of the 24 pairs as
 expected; five were not, each cost found in the two sides' median
 profiles, function by function, and in the lines its change wrote. #593: a
@@ -4989,15 +4992,42 @@ at v0.2.0 in release, listing the other 25 workloads. The import's cfg is
 what keeps the set whole: an item that names a replication type and lacks
 the cfg fails this tree's build under it as it would fail v0.2.0's (a
 control: `Option<Turns>` named in `never`, E0425), so clippy of the
-example under the cfg catches it without a tag at hand. `run` tries this
+example under the cfg catches that without a tag at hand -- and only that.
+A workload added whose loop needs anything else v0.2.0 lacks, an API of
+fennec-core's or fennec-http's made since, builds here either way, cfg or
+none, and fails only a build at the tag: it owes the cfg as these two do,
+with every item it alone uses. No CI job builds the tag before a release
+(one would be a perf job, the owner's to add), so a pull request adding a
+workload checks it by hand -- `git worktree add --detach <dir> v0.2.0`,
+this tree's `gate.rs` copied in, then there `cargo rustc --locked
+--profile check -p fennec-http --example gate --features fennec-abi/sync
+-- --cfg fennec_gate_old_base --check-cfg 'cfg(fennec_gate_old_base)'`,
+a check build, nothing linked. One missed fails perf-release at a
+release's step 2a, the build's error naming the item: never a pass, a
+fix of a line, found late. `run` tries this
 tree's program whole on both sides; then the base's own copy where it has
 one, as before; and only where it has none, this tree's under the cfg on
 both sides. A base with a program of its own is never left a workload
 this way, since its list holds the head's by name and a workload of it
 must run; and a pull request's base builds the program whole, so nothing
-there differs. The results then carry `not_at_base` (name and ops: what
-the whole program lists and the cfg'd one does not, read off the two
-binaries' `--list`), which `judge` holds to nothing under a verdict of
+there differs. *The holdout's pairs too.* Both commits of every pair
+predate the program, and since #852 neither builds it whole: the head
+first, so `run` stopped there before it reached the base's fallback, and
+the holdout's last runs (2026-12-05) came before #852. Its oldest and
+newest commits, d45afa21 and 378f4a81, with this tree's `gate.rs` under
+1.100.0, fail whole on the same imports and check clean under the cfg, as
+8bc349b9 did for the review. So a replayed head with no program of its
+own that does not build it whole goes on to the same build, beside a
+base from before the program that does not either; this tree, a head
+with a copy of its own, and a head beside a base that builds the program
+whole or has its own still stop where they do not build it whole. The
+pairs' expectations were read with the program before #852, and no run
+has read them with the cfg'd one yet: the next dispatch does. The
+results then carry `not_at_base` (name and ops: what this tree's
+`gate.rs` lists, read as the check reads a base's, and the cfg'd
+binary's `--list` does not -- never a whole binary's, which a replayed
+head has none of and which the cfg'd build writes over at its path),
+which `judge` holds to nothing under a verdict of
 its own -- never as dropped, and refused where the results count one too
 -- and the table names in a paragraph above its rows; perf-release's
 summary names them as well, and says the tag's build ran every *other*
@@ -5023,7 +5053,8 @@ M1, 21 units in 55 s and then one in 25 s; at v0.2.0, whose whole build
 fails at the example, one in 23 and 24 s. (With the target directory on a
 macOS bind mount, cargo found 8 units stale: the mount's times, not the
 command.) So the fallback costs each side two links of the example, the
-two sides side by side, in the release job alone. The cfg is declared in
+two sides side by side, in the release job and the holdout's pairs alone
+(one each there, `--no-memory`). The cfg is declared in
 the workspace's lints, beside `fennec_sim`, and on the command line for a
 tag whose manifest does not name it. *Rejected*: `RUSTFLAGS`, which
 builds every crate of each side again under new flags; a Cargo feature,
@@ -5035,7 +5066,10 @@ landings since it. The tests (`OldBase`) build nothing: `run` with its
 builds stood in, each failing under the mutation it names -- the head
 counted whole, the cfg'd program tried after a base's own failed or for a
 base that builds whole, a name `not_at_base` holds read as dropped or an
-entry naming it refused, the cfg's build by `cargo build` or undeclared.
+entry naming it refused, the cfg's build by `cargo build` or undeclared;
+a replayed head stopping as before, this tree or a head with its own copy
+or beside a base that builds whole or has its own let through, and the
+whole list read off a binary (the stand-in lists only the cfg'd one).
 *An index's memory* is read beside the instructions (`run`, *Each
 index's memory*, below) and held to the tag's at +2% as a workload is:
 by the fixtures the tag's own `gate.rs` lists, and by this tree's where

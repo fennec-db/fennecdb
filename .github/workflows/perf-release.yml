@@ -223,7 +223,7 @@ jobs:
             fi
             echo
             if [ -n "$absent" ]; then
-              echo "Not at \`$BASE\`: $absent. Its crates lack what their loops need, so \`$program\` does not build there whole, and both sides ran it built without them (\`--cfg fennec_gate_old_base\`): they are held to nothing, and every other workload is held to \`$BASE\`."
+              echo "Not at \`$BASE\`, held to nothing: $absent. \`$BASE\`'s crates lack what each one's loop needs, so \`$program\` does not build there whole, and both sides ran it with this list left out (\`--cfg fennec_gate_old_base\`); every other workload is held to \`$BASE\`."
               echo
             fi
             if [ -n "$unrun" ]; then

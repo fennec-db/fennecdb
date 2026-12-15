@@ -144,8 +144,10 @@ is from before the program, never held to nothing there but those whose
 loops need what the tag lacks (v0.2.0: `repl-land`, `repl-send`), left out
 on both sides by `--cfg fennec_gate_old_base` -- `cargo rustc`'s, to the
 example alone, only where the tag has no program of its own and this
-tree's does not build there whole -- and named in the table as not at the
-base; its job named as
+tree's does not build there whole, as for the holdout's pairs -- and
+named in the table as not at the base, a workload added whose loop needs
+anything else v0.2.0 lacks taking the cfg with what it alone uses, which
+only a build at the tag finds missing; its job named as
 none of the gate's; its table on x86_64 the verdict, taken as it is --
 never another target's read for it, nothing of the gate's changed to pass
 it; and no I/O, which a tag from before the I/O gate (#677) leaves counted
