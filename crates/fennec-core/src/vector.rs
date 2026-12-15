@@ -6215,8 +6215,20 @@ impl VectorIndex {
     /// single id is missing or validation fails it returns `None` and the
     /// caller rebuilds the index from scratch: the graph is derived data, so
     /// an inconsistency means a rebuild rather than data loss.
-    #[deny(clippy::arithmetic_side_effects)]
     pub fn restore_graph(
+        bytes: &[u8],
+        expect_dim: usize,
+        expect_prec: VecPrec,
+        lookup: impl Fn(DocId, &mut Vec<f32>) -> bool + Sync,
+    ) -> Option<VectorIndex> {
+        Self::restore_graph_as::<UNLINKED>(bytes, expect_dim, expect_prec, lookup)
+    }
+
+    /// [`Self::restore_graph`] by a build that can hold a node waiting to
+    /// be linked (`WAITS`, [`UNLINKED`]) or cannot: natively a test reads a
+    /// record as the browser module does. One copy a build.
+    #[deny(clippy::arithmetic_side_effects)]
+    fn restore_graph_as<const WAITS: bool>(
         bytes: &[u8],
         expect_dim: usize,
         expect_prec: VecPrec,
@@ -6226,18 +6238,22 @@ impl VectorIndex {
         let version = *bytes.first()?;
         let aliased = matches!(version, GRAPH_VERSION_ALIASED | GRAPH_VERSION_ALIASED_KEPT);
         let flat = aliased || matches!(version, GRAPH_VERSION_FLAT | GRAPH_VERSION_FLAT_KEPT);
-        // A browser keeps no graph of its own in a tail, and rebuilds one a
-        // server kept, as it does one with nodes waiting.
-        let kept = UNLINKED
+        let kept = WAITS
             && matches!(
                 version,
                 GRAPH_VERSION_KEPT | GRAPH_VERSION_FLAT_KEPT | GRAPH_VERSION_ALIASED_KEPT
             );
-        let waits = UNLINKED && (version == GRAPH_VERSION_UNLINKED || kept || flat);
+        let waits = WAITS && (version == GRAPH_VERSION_UNLINKED || kept || flat);
+        // A browser reads a flat graph a server kept in its tail as the
+        // image's: it holds no node waiting, and builds either again where
+        // a node waits (`Read::flag`). It built every kept one again, and a
+        // server's stop keeps its graphs so (`Database::keep_graphs`): a
+        // page took 906 ms to load a 5 000 x 128 file a server stopped, and
+        // takes 5.6, 3.6 from an image.
         let plain = matches!(
             version,
             GRAPH_VERSION | GRAPH_VERSION_QUANT | GRAPH_VERSION_FLAT | GRAPH_VERSION_ALIASED
-        );
+        ) || (!WAITS && flat);
         if !waits && !kept && !plain {
             return None;
         }
@@ -7837,6 +7853,46 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A graph a server kept in its file's tail -- its stop's
+    /// (`Database::keep_graphs`) or its keeper's -- restores in the browser
+    /// module as the image's record of it does, read here as the module
+    /// reads it (`UNLINKED` false); one holding a node still waiting to be
+    /// linked is built again there, as an image's is. The module built
+    /// every kept one again, so a page loading a file a server stopped
+    /// linked its whole graph.
+    #[test]
+    fn a_graph_kept_in_a_tail_restores_in_the_module() {
+        let (dim, mut rng) = (8, Rng(57));
+        let vector =
+            |rng: &mut Rng| -> Vec<f32> { (0..dim).map(|_| rng.next_f32() - 0.5).collect() };
+        let items: Vec<(u64, Vec<f32>)> = (0..400).map(|i| (i, vector(&mut rng))).collect();
+        let late: Vec<(u64, Vec<f32>)> = (400..410).map(|i| (i, vector(&mut rng))).collect();
+        let held: HashMap<u64, Vec<f32>> = items.iter().chain(&late).cloned().collect();
+        let lookup = |doc: u64, out: &mut Vec<f32>| {
+            out.clear();
+            out.extend_from_slice(held.get(&doc).map_or(&[][..], |v| &v[..]));
+            held.contains_key(&doc)
+        };
+        let page =
+            |bytes: &[u8]| VectorIndex::restore_graph_as::<false>(bytes, dim, VecPrec::F32, lookup);
+        let mut ix = VectorIndex::new(dim, VectorIndexSpec::default());
+        ix.insert_batch(&items);
+        ix.remove(7);
+        let (image, kept) = (ix.serialize(false), ix.serialize(true));
+        assert_eq!(kept[0], GRAPH_VERSION_ALIASED_KEPT);
+        let back = page(&kept).expect("the kept graph built again");
+        assert!(back.serialize(false) == image, "restored otherwise");
+        assert_eq!(back.unlinked(), 0);
+        // A node waiting: natively it waits again, in the module the
+        // graph is built again.
+        ix.defer_batch(&late);
+        for bytes in [ix.serialize(true), ix.serialize(false)] {
+            assert!(page(&bytes).is_none(), "version {} restored", bytes[0]);
+            let native = VectorIndex::restore_graph(&bytes, dim, VecPrec::F32, lookup);
+            assert_eq!(native.map(|ix| ix.unlinked()), Some(late.len()));
         }
     }
 
