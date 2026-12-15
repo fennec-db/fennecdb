@@ -1225,6 +1225,62 @@ newest write read, the batch's; with a keep-alive short of the disk
 noting no `owed`, the short keep-alive's last write's; with the named
 write met before a guessed time is replaced, the first write's.
 
+The socket test's phases each wait for the writes they need, never for
+the writer's pace, which is its disk's, each write durable before the
+next: the copy caught up to where its primary stood as its reads were
+let go (the two equal at a look needed one between a write the copy took
+and the next the primary made, the writer's 10 ms sleep less the copy's
+apply) and its lag there under a second, held past `OVERDUE` until its
+primary is 20 writes ahead -- 19 of them in its sockets at least, the
+newest maybe still on its way to the disk, which the stream sends only
+after -- and read slowly until a write it reads is over a second old
+with its primary 10 ahead still, its `behind` at most 1 there. The 10
+were asserted at the slow read's first look, 4.3 s into the hold
+whatever the writer had made, and
+failed once in Windows CI's `windows (http)` (run 49431001930,
+2026-12-15): the copy at write 34, 4.2 s old, its `behind` 0, its
+primary short of 44 -- under 10 writes in the hold, on a runner whose
+system disk, where `%TEMP%` and so the test's file is, stalls fsyncs for
+seconds ([the desktop app's probe](integrations.md#studio-desktop)). In
+`docker run --cpus=3` beside three busy loops, each write held a uniform
+0 to 900 ms before its fsync (a stand-in in the writer, for the
+reproduction alone), main's test failed 21 of 30 runs as CI's did (4.0 s
+held, 5 to 9 writes waiting at the slow read's first look, the lag 4.25
+to 4.28 s, `behind` 0), this one none of 30 (held 6.7 to 11.1 s for its
+20, 10 to 15 s a run), and none of 10 with 0 to 2 000 ms (held 14.6 to
+22.9 s, 21 to 28 s a run); unslowed, `replication::` passed 30 of 30
+runs on each side, 6 to 7 s a run, the hold's 4.0 s finding 296 to 348
+writes waiting, so its 20 add nothing there. The slow read's event
+alone, the hold as it was, failed 7 of 10 at its bound: read four a
+second, a backlog under 10 drains faster than such a writer adds to it
+(1 or 2 writes waiting after 60 s, the lag 245 to 601 ms). With only the
+quiet counted the slow read waits out its bound (3 of 3, 4 722 to 4 772
+writes waiting, last heard 110 to 180 ms before, its `behind` and lag
+0).
+
+Caught up, the copy's lag is the newest write's age, which the catch-up
+waits to read under a second, so that the slow read's second is a
+write's own: until a write is read the lag is the hello's, the image's
+1.5 s load, and that alone met the slow read's first look. A copy whose
+writes never moved its lag passed every phase -- the hold counts the
+quiet from `current`, which a write moves still, and the last phase's
+keep-alive sets the lag back. So it did with `Lag::wrote` leaving `read`
+as the hello set it (`let _ = at;`, which twelve tests of `Lag` alone
+fail), and with the follower never calling it
+(`Follower::took_writes`), which no other test in `replication::` sees
+(60 of 60 passed): in Docker as above, unslowed, the socket test passed
+each 2 of 2 without the wait, the slow read's first look reading 1 504
+to 1 511 ms, and fails each 2 of 2 with it, at the catch-up's bound, the
+copy at its primary's place and its lag 1 501 to 1 513 ms. The wait asks
+for one write read within a second of its append once the copy holds its
+primary's place, which a disk stalling fsyncs for seconds now and then
+gives within its bound: the lag read there 0 to 7 ms unslowed (10 of 10
+passed, 6 to 7 s a run), 197 to 894 ms with each write held 0 to 900 ms
+before its fsync (10 of 10, 11 to 15 s), 631 to 930 ms with 0 to 2 000
+ms (5 of 5, 20 to 30 s), and 0 to 15 ms with one write in ten held 4 s
+(10 of 10, 8 to 29 s, the hold 4.0 to 22.3 s); `replication::` passed 10
+of 10 unslowed, 6 to 7 s a run.
+
 The deploy kit alerts on both figures, `FennecReplicaLagging`
 (`fennec_replica_lag_seconds`, a standby router or a file's replica) and
 `FennecTenantCopiesLagging` (`fennec_copies_lag_seconds`), each past 5 s
