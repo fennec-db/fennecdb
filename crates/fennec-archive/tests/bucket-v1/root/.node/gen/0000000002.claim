@@ -1,0 +1,5 @@
+holder d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+kind archiver
+host archiver-2+127.0.0.1:7000
+lease-ms 30000
+version 1.0.0

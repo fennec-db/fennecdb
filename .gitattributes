@@ -16,3 +16,6 @@ crates/fennec-core/tests/compat/*/*.fennec~ binary
 site/fonts/OFL-IBMPlexMono.txt -text
 # Files 0.2.0 sealed, opened byte for byte: no line ending is theirs.
 crates/fennec-archive/tests/sealed-v1/** binary
+# A line and a node's root in a bucket, each object a file by its key, read
+# byte for byte by every later binary.
+crates/fennec-archive/tests/bucket-v1/** binary
