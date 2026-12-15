@@ -832,8 +832,8 @@ release before any primary does. A binary one release back beside a newer
 one either works or stops in words, and never reads a record as another;
 where it names the record kind, the type tag or the version it does not
 know, it names it, and where it knew of no other it cannot: 0.2.0's
-`fennec` refuses a version 3 sealed file as "not a sealed file", naming
-nothing, so the notes of the release that made version 3 name it. A newer
+`fennec restore` refuses a version 3 sealed backup as "not a sealed file",
+naming nothing, so the notes of the release that made version 3 name it. A newer
 reader reads what an older writer wrote, but for four values and types
 0.2.0 took that no write makes any more
 (`docs/design/compatibility.md#what-1x-does-not-read-of-020s-files`,
@@ -872,9 +872,11 @@ kept. Three things that order cannot say alone:
 
 `compat.yml` (`make compat-check`) drives the order with the last
 published release's server and `fennec` and its tag's router, weekly and
-on every release tag; `make upgrade-check` drives the cases below against
-the commits before a kind, an op or the checksums. More than one release
-back is not driven.
+on every release tag, and most cases below against those binaries
+(`tools/compat-matrix.sh`; docs/design/compatibility.md says which part
+holds which, and which lines none drives yet); `make upgrade-check` drives
+them by hand against the commits before a kind, an op or the checksums,
+readers from before 0.2.0. More than one release back is not driven in CI.
 
 **A release whose first use moves the format says so in its notes.** The
 first release with named statements is one: installing it changes nothing
@@ -901,7 +903,9 @@ it, and the same order is written in the runbook and
 
 What an older binary does where the order is not kept, each case of which
 `make upgrade-check` (`tools/upgrade-order.sh`) drives against the
-binaries of the last main before the kind, beside this tree's:
+binaries of the last main before the kind, beside this tree's, and
+`compat.yml` against the last release's, which reads every kind of this
+tree and so takes each where these stop (a2, i1, d3, d4):
 
 - a replica following a primary refuses the record ("record kind 13 is not
   a write") and connects again for ever, taking no write past it;
@@ -1076,10 +1080,14 @@ backup --key-file` a backup, as version 3 (`FENECSL\x03`: each file under
 a key of its own, its frames chained, its head naming its role, archive,
 tenant and first change), which a `fennec restore` or `fennec verify` from
 0.2.0 or earlier refuses (`not a sealed file`, `not sealed, where the
-archive is`), and a build of main from before it by its number (`sealed
+archive is`, and its `verify` of a backup, which it then reads as a
+database, `corrupt: invalid fennecdb signature`), and a build of main from
+before it by its number (`sealed
 as version 3, which this binary does not open (it opens 1 and 2): a later
 fennecdb's`): its notes say, under their upgrade heading, to upgrade
-`fennec` wherever an archive is restored or verified before any archiver;
+`fennec` wherever an archive is restored, verified or backed up into
+(`fennec backup <primary> <archive-dir>`, whose image 0.2.0 seals as
+version 1 beside the version 3 files) before any archiver;
 that an upgraded archiver seals an image of each line's end as version 3
 before the line's next write (a node's archiver, each line's as it starts)
 -- read from the archive as the hourly image is, once a line, a one-time
@@ -1105,9 +1113,14 @@ is restarted on it. `make upgrade-check` drives the archive's case: CK_BASE's `f
 restore` and `fennec verify` refuse a backup and an archive this tree
 sealed, which this tree's read. `compat.yml` drives each against 0.2.0's
 own binaries: its `fennec` refusing a backup and an archive sealed as
-version 2 in those words, writing no file, and opening what it sealed
-itself; a hooks file's `key delivery` refused at the start, exit 2; and a
-tenant's set kept with it by a 0.2.0 node, its verified event answered 409
+version 3 in those words -- each of the three, its `verify` of the backup
+in the last -- writing no file and changing none, and opening
+what it sealed itself; its archiver started again on such an archive
+stopping in them, nothing changed; its `fennec backup` into one adding an
+image sealed as version 1, which this tree's `verify` and `restore` refuse
+in the words above until it is moved out; a hooks file's `key delivery`
+refused at the start, exit 2; and a tenant's set kept with it by a 0.2.0
+node, its verified event answered 409
 once the router and the node are upgraded, nothing written, until it is
 set again with `key body`.
 
@@ -1232,11 +1245,22 @@ Before a 1.x tag, check:
    tag's router (*Two releases beside each other*, under A release) -- a
    replica, an archiver, `fennec`, a router and a node of either release
    beside the other's, each working or stopping in words, never reading
-   wrong, and a rolling upgrade under writes losing no acknowledged one. `make upgrade-check` (by hand) still
-   passes against the commits before kind 13, its ops and the checksums:
-   an older replica stops by name on a record kind or tag it does not
-   know. The notes name any feature whose first use moves the file format,
-   and say that every reader upgrades before any primary.
+   wrong, and a rolling upgrade under writes losing no acknowledged one --
+   the lines of *Every reader upgrades before any primary* the matrix has
+   parts for driven against the previous release's binaries: its replica
+   and archiver following this tree's primary, its `fennec` and server
+   reading what they kept, its router reading a tenant's schema and its
+   node taking a tenant moved onto it, each reading what it knows and
+   stopping in words, changing nothing, at what it does not (a sealed file
+   of a later version), and this tree naming what that release writes into
+   an archive it cannot read; the lines no part drives yet are named in
+   docs/design/compatibility.md's *Replication and archives* row. `make
+   upgrade-check` (by hand) still passes against the commits
+   before kind 13, its ops and the checksums: what only a reader from
+   before 0.2.0 shows, an older replica stopping by name on a record kind
+   or tag it does not know. The notes name any feature whose first use
+   moves the file format, and say that every reader upgrades before any
+   primary.
 5. No asset of the table above is renamed or dropped, nor a target
    archive's format changed: it is `.tar.gz` for all of 1.x
    (docs/design/integrations.md#the-binary-archives-format).
