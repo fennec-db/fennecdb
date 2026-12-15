@@ -24,9 +24,10 @@
 #     each file given one its node minted, and the delete taking it away.
 #
 # Every one of these lines is driven against the last release too, in CI,
-# by tools/compat-matrix.sh (compat.yml): its a2, i1 and d1 to d4 (b4 and c3
-# the sealed frame's below). The last release reads every kind, op and the
-# checksums, so there each reads where these stop; what this script keeps
+# by tools/compat-matrix.sh (compat.yml): its a2, i1, d1 to d4, g3, g4 and
+# j1 to j4 (b4 and c3 the sealed frame's below). The last release reads
+# every kind, op and the checksums and dials HTTPS, so there each reads
+# where these stop; what this script keeps
 # is what only a reader from before 0.2.0 shows -- the words of a binary
 # that does not know them, which no release since can be made to say -- by
 # hand, while its bases build (docs/design/compatibility.md, "The old

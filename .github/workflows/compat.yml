@@ -7,11 +7,12 @@
 # backups plain and sealed, the values 0.2.0 wrote that this tree does not
 # read whole, a router over nodes of the other release, a rolling upgrade
 # of a router and a node pair under durable writes, a dropped field across
-# a compact, which 0.2.0 takes the places out at, both ways round, and the
-# lines of RELEASING.md's upgrade list the matrix has parts for: what the
-# old release's replica, archiver, `fennec`, server, router and node do with
-# what this tree wrote -- reading it, or stopping in words with every file
-# as it was (docs/design/compatibility.md names the lines no part drives).
+# a compact, which 0.2.0 takes the places out at, both ways round, and every
+# line of RELEASING.md's upgrade list: what the old release's replica (of an
+# https:// primary too), standby, archiver, `fennec`, server, router and
+# node -- a tenant's copy, a move's target, a schedule's runner, a hook's
+# answerer -- do with what this tree wrote, reading it, or stopping in words
+# with every file as it was.
 #
 # The last release is `tools/release-bins.sh latest`'s, the one rule
 # night-base.yml names its base by too (`--tag latest`): the newest
