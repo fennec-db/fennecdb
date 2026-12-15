@@ -169,7 +169,8 @@ cannot answer (`PICKED`), as a scenario holds.
 model, an index to the scan's twin; a divergence is fixed with a test of
 its own, never by drawing less. Its draw, `tests/model/draw.rs`, which
 the simulator draws from, reads fennec-core's public API alone, no
-`cfg!` (`stands_alone`), for a crate outside to take by `#[path]`.
+`cfg!` (`stands_alone`), for a crate outside to take by `#[path]`. It
+runs alone, CI's test job holding it to a minute.
 
 ### Indexes
 

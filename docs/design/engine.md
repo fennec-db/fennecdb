@@ -1097,7 +1097,7 @@ What it costs (`/usr/bin/time -l`, instructions retired): `make test`'s
 336.5 G without, 88 and 71 s of CPU here, where before the vectors in
 every kind of graph, the reads over them, the graph runs, the documents
 of a `put` meeting each other and the graphs' counts they took 321.9 G
-and 298.6 G, 65 and 63 s. On CI it is not within a minute everywhere.
+and 298.6 G, 65 and 63 s. On CI it was not within a minute everywhere.
 The test prints no time, so its own is read from a job's log two ways:
 libtest starts its tests in the order of their names, one as another
 ends, and says when one has run a minute, and the two readings agree to
@@ -1115,13 +1115,61 @@ alone: `windows (core)` 32 to 87 s, 7 of 16 past a minute, its arm
 runner 29 to 51 s, and macOS under Rosetta 50 to 89 s, 13 of 15 past
 one. One run of each macOS job drew a machine of five threads or more,
 where the order gives only a least time (18 s, and 9 s without the
-indexes; 27 s under Rosetta) and no notice came. Nothing holds the test
-to a time: a minute is where libtest says so, no step's bound. In the
+indexes; 27 s under Rosetta) and no notice came. Nothing held the test
+to a time: a minute was where libtest said so, no step's bound. In the
 weekly run's build one seed of 100 000 steps
 takes 78.1 G and 7.8 s of CPU here, where it took 63.1 G and 6.7 s: a
 job's 125 seeds, some 31 a thread, are four minutes of this machine's
 CPU a thread, ten to twenty on a runner's slower vCPUs with the build, of
 the 180 a job may take.
+
+Now it is held to a minute (the 1.0 plan's T8), and runs alone for it, a
+binary of its own (`tests/model/main.rs`, a `[[test]]` of Cargo.toml's)
+where `tests/all.rs` held it among the crate's other tests: there its
+threads shared the runner with theirs, and its time was the runner's that
+run as much as its own -- the 71 s above beside a binary that took 240 to
+262 s whole. In `docker run --cpus=3` beside three busy loops (the
+conventions' GitHub runner) the binary took 528.7 s whole and the model
+104.8 s of it, where alone it took 62.4 to 63.4 s; now the binary takes
+458.2 s and the model after it 53.1 s, 511.3 s the two, and the model
+alone 52.4 to 52.9 s. Without the indexes it stays in `tests/features.rs`,
+whose other tests are done in their first two seconds. A run that passes
+appends a line to the file `FENNEC_MODEL_TIMES` names -- its build, seeds,
+steps, threads and seconds -- and CI's test job names one for `make test`:
+the step after puts each run in the job's summary and fails where either
+build's 200 seeds of 1 000 steps wrote no time or took a minute or more.
+That is a bound from above on a time, which
+[conventions.md](conventions.md#the-clock) keeps for a time that is the
+property, as this one is the plan's, with seconds to spare: without the
+indexes, alone in all but name, it took 13 to 31 s on `ubuntu-latest`, 12
+to 21 s on its arm runner and 14 to 27 s on macOS (above), where the build
+with every index retires a quarter more instructions; both now retire a
+sixth fewer, so the full build's run should take some 14 to 33 s on those
+runners, the first runs of the step to say. Beside three busy loops on
+three CPUs, the harshest setting the conventions measure in, it is 52.4 to
+52.9 s, and 39.7 to 39.8 s without the indexes (49.0 s before).
+
+It was made cheaper too, drawing what it drew: a digest of each seed's
+steps as FennecQL, and so of the model each step was drawn against, was
+the same before and after for `make test`'s 200 seeds in each build. The
+state check after every step built each row's values, each cloned out of
+the model's row, to hold the engine's `get` to them, and parsed its five
+reads again: `rows_are` now holds the engine's rows where the model keeps
+them, reading a row beside the fields in the order of their names in one
+pass -- searching the row for each field cost what building the values had
+-- and builds them only to tell a divergence, as `held_as` told it; each
+way of breaking the engine's answer, a value, an id, a row too many or too
+few, a column, the order, still diverges as `state`, the `expired()`
+read's too. The reads are parsed once a world: their texts hold no vector,
+so no schema changes what they parse to. A statement run on the model kept
+a clone of all four collections to put back where it stops part way, and
+keeps its own collection and the counter, all `apply` changes; and a
+write's record was looked for in a copy of the whole file, which is read
+in place; and a row's `at` is looked up only where a ttl makes it matter.
+`make test`'s 200 seeds on one thread here, the debug build
+(`/usr/bin/time -l`): 419.0 G instructions and 46.8 s of CPU before, 358.9
+G and 38.2 s after, with every index; 334.9 G and 34.8 s before, 276.0 G
+and 29.4 s after, without.
 
 Its first runs found two bugs, each fixed with a test of its own: a `set`
 refused a `@unique` value a row past its time held, which a `put` took
