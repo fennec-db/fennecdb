@@ -69,7 +69,9 @@ past the next sync.
 its files apart (DIR/state-<name>.json, DIR/events-N-<name>.jsonl). `replica`
 reads a replica of it as the cut left it (DIR/replica-N-<name>.json), and
 `check --replica-url` holds that to the primary as it came back -- the
-replica holds nothing the primary lost, and was near the tip when the
+replica holds nothing the primary lost, on the primary's history or one the
+primary forked from at its change or after it, which the primary is asked
+(every power cut forks it: `Check.replica_history`), and was near the tip when the
 primary went (`STANDBY_LAG`), the acknowledged writes it lacked counted:
 what a promotion at the cut would have lost -- then waits for the replica
 to reach the primary and finds the two the same. With `--sync-ms` too, a
@@ -320,6 +322,34 @@ class Server:
         if status != 200:
             raise SystemExit(f"/_changes answered {status}: {data[:300]!r}")
         return int(h["fennec-seq"]), h.get("fennec-history")
+
+    def holds(self, seq, history):
+        """Whether the database holds change `seq` of `history` as it was,
+        as it judges a read sent after a write: `Fennec-After` and
+        `Fennec-History`, with no wait (fennec-http's `after`,
+        `History::continues`), on the route `seq` reads. It does where
+        `history` is its own, up to now, or one its lineage forked from at
+        `seq` or later -- a promotion, or an open that could not show its
+        last writer stopped clean (`Database::fork_if_unclean`), which every
+        power cut's is. Neither id names its parent nor where it forked, so
+        only the database can say. (status, body): 200 where it holds it,
+        504 saying why where it does not."""
+        h = {"Fennec-After": str(seq), "Fennec-Wait": "0"}
+        if history:
+            h["Fennec-History"] = history
+        status, _, data = self.request("GET", self.prefix + "/_changes?wait=0&limit=1", headers=h)
+        return status, data
+
+
+def fork(history):
+    """`<term>-<id>` as `Fennec-History` writes it: (term, the lineage's
+    eight hex digits), or None where it is no such name. The term counts
+    the histories of its lineage, one more at each fork, and a fork keeps
+    the top half of its lineage's first id (`History::fork_id`)."""
+    term, _, id = (history or "").partition("-")
+    if not (term.isdigit() and len(id) == 16):
+        return None
+    return int(term), id[:8]
 
 
 def token(args):
@@ -1451,16 +1481,16 @@ class Check:
         """The replica as the cut left it (`replica`), held to the primary as
         it came back: a primary sends a write once an fsync covered it, so it
         holds every write any replica was sent -- the replica's change no
-        later than the primary's, each of its documents the primary's or one
-        the primary wrote over since."""
+        later than the primary's, on a history the primary holds it on
+        (`replica_history`), each of its documents the primary's or one the
+        primary wrote over since."""
         with open(named(self.args, "replica", self.args.cut)) as f:
             snap = json.load(f)
         seq, history = self.s.seq()
         n = len(self.bad)
         if snap["seq"] > seq:
             self.fail(f"the replica held change {snap['seq']}, and the primary came back at {seq}: it lost what it had sent")
-        if snap["history"] and history and snap["history"] != history:
-            self.fail(f"the replica's history {snap['history']} is not the primary's {history}")
+        self.replica_history(snap["seq"], snap["history"], history)
         mine = snapshot(self.s)
         for c in ("docs", "probe"):
             for i, d in snap[c].items():
@@ -1481,6 +1511,34 @@ class Check:
                 f"the primary came back at change {seq} holding every one"
             )
         self.standby_near(snap["seq"], seq)
+
+    def replica_history(self, held, theirs, mine):
+        """The replica's history as the cut left it, at change `held`,
+        against the primary's as it came back. An open that cannot show its
+        last writer stopped clean -- every power cut's -- forks the history
+        where the file came back, before anything it writes
+        (docs/design/replication.md#a-streams-history), and the replica,
+        sent only what an fsync covered, stood at or before that change: it
+        goes on across the fork as across a promotion. So its history is
+        the primary's, or one the primary's lineage forked from at `held`
+        or later -- asked of the primary (`Server.holds`), not read from the
+        ids differing -- and the primary's then a later term of the same
+        lineage (`fork`). A replica on the root names none: the root is
+        every database's, and proves nothing the change does not."""
+        if not theirs or theirs == mine:
+            return
+        status, body = self.s.holds(held, theirs)
+        if status != 200:
+            self.fail(
+                f"the replica's history {theirs} at change {held} is not one the primary's {mine} holds it on: "
+                f"{status} {body[:200]!r}"
+            )
+            return
+        t, m = fork(theirs), fork(mine)
+        if not (t and m and m[0] > t[0] and m[1] == t[1]):
+            self.fail(f"the primary holds change {held} of the replica's history {theirs}, and its own {mine} is no later fork of it")
+            return
+        print(f"FORK the primary came back on history {mine}, forked from the replica's {theirs} at change {held} or after it")
 
     def standby_near(self, held, back):
         """The standby against the node's tip at the cut: the acknowledged
