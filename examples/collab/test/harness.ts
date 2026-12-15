@@ -282,3 +282,51 @@ export class Stream {
 export function rowsIn(events: any[]): any[] {
   return events.flatMap((c) => c.puts ?? c.rows ?? []);
 }
+
+export interface Sent {
+  seq: number;
+  status: number;
+  key: string | null;
+  replayed: boolean;
+}
+
+/** A replica's fetch that notes each write's answer: its `Fennec-Seq`, status and key. */
+export function recorder(): { fetch: typeof fetch; writes: Sent[] } {
+  const writes: Sent[] = [];
+  const f: typeof fetch = async (u, init) => {
+    const res = await fetch(u, init);
+    if ((init?.method ?? 'GET') === 'POST') {
+      writes.push({
+        seq: Number(res.headers.get('fennec-seq')) || 0,
+        status: res.status,
+        key: new Headers(init?.headers).get('idempotency-key'),
+        replayed: res.headers.get('idempotent-replayed') === 'true',
+      });
+    }
+    return res;
+  };
+  return { fetch: f, writes };
+}
+
+/** localStorage for a replica in Node: the pending store's place. */
+export class MemoryStorage {
+  #m = new Map<string, string>();
+  getItem(k: string): string | null {
+    return this.#m.get(k) ?? null;
+  }
+  setItem(k: string, v: string): void {
+    this.#m.set(k, String(v));
+  }
+  removeItem(k: string): void {
+    this.#m.delete(k);
+  }
+}
+
+/** Settled promises counted: how many landed, and each refusal's reason. */
+export async function settle(ps: Promise<unknown>[]): Promise<{ ok: number; reasons: string[] }> {
+  const all = await Promise.allSettled(ps);
+  return {
+    ok: all.filter((s) => s.status === 'fulfilled').length,
+    reasons: all.filter((s): s is PromiseRejectedResult => s.status === 'rejected').map((s) => s.reason?.reason ?? String(s.reason)),
+  };
+}
