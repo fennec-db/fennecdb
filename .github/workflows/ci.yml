@@ -224,6 +224,14 @@ jobs:
       - name: tools/ci_flakes.py counts a failed job in a cancelled run
         run: python3 tools/test_ci_flakes.py
 
+      # docs/design/conventions.md#fuzzing: a release reads each fuzz
+      # target's runs since its code last changed off fuzz.yml's logs
+      # (RELEASING.md's 1.0 check 8); held over a repository of the test's
+      # own and recorded `gh` answers, and the reach of every target this
+      # tree's targets.rs holds read as fuzz.yml's matrix names them.
+      - name: tools/fuzz_state.py counts a target's runs at the code it reaches alone
+        run: python3 tools/test_fuzz_state.py
+
       # docs/design/durability.md#where-each-guarantee-is-held: the weekly
       # s3-compat.yml runs against SeaweedFS each bucket test taking
       # `store()`, read from the files; held here so a test it would no
@@ -3229,7 +3237,8 @@ jobs:
   # is why it says a panic's message and an ASan report here, where
   # fuzz.yml's runs, each week's own, say only the recipe. The test job runs
   # the same targets over their seeds in a plain build; fuzz.yml gives each
-  # half an hour a week. Each target is capped at six minutes of CPU time
+  # half an hour a week and 10 million runs at least. Each target is capped
+  # at six minutes of CPU time
   # (`SMOKE_CAP`), and the first past its cap ends the job, named. The
   # eleven -- `tail`, `times` and `tz` came after the eight -- took 148 to
   # 261 s together, the build 62 to 93 (main's runs at b530e60e and
