@@ -24,7 +24,12 @@ nothing reaches a registry before the notes have had a read.
    nothing else is taken, the refusal saying which part of what was asked
    is not that. Moving on from a candidate's version, to the next
    candidate or to the release, asks for nothing of it: no set (step 7)
-   and no tag, with its tag in the clone or without. Then the one version goes into the workspace, the
+   and no tag, with its tag in the clone or without. It refuses, before it
+   writes a file, a member of the workspace whose `Cargo.toml` says a
+   version of its own rather than `version.workspace = true`, which the
+   number would never reach. Then the one version goes into the workspace
+   -- its own and every `fennec-*` crate `[workspace.dependencies]` names
+   with a version, read from the file -- the
    Python package, the npm packages, the NuGet package, the Kotlin and Dart
    packages, the Flutter plugin, `Package.swift`'s release, the image the
    README pulls and the examples' dependencies (`examples/`), a candidate's
@@ -44,8 +49,10 @@ nothing reaches a registry before the notes have had a read.
    `{{version}}` of the docs (Install's lines and the image's tag among them),
    a candidate's as a release's (["1.0"](#10) says what a visitor then
    reads).
-   Then `cargo check` moves `Cargo.lock`, and the change goes through a pull
-   request like any other. Once the release is published, run the commands of
+   Then `cargo check` moves `Cargo.lock` (`cargo metadata --offline
+   --format-version 1 >/dev/null` does too, building nothing: it moves the
+   workspace's members to the version and fails where a crate is left at
+   another), and the change goes through a pull request like any other. Once the release is published, run the commands of
    the Quickstart, Quickstart: in the browser, Install and The shell once
    more: the outputs they show come from the release they install (the
    Quickstart's curl steps and its eight programs are held to their answers by
