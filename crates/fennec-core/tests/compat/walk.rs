@@ -262,6 +262,16 @@ pub const ALTERNATIVES: &[&str] = &[
     "sync log: an entry torn",
     "sync log: header wiped, a spent generation after it",
     "sync log: all zeros, never begun",
+    // The times beside a served file, from the release after v0.2.0
+    // ([`LATER_FILES`]).
+    "times: one life",
+    "times: lives before its own",
+    "times: a head naming another file",
+    "times: a slot never written",
+    "times: an entry that counts",
+    "times: an entry of no known time",
+    "times: an entry that counts no more",
+    "times: a slot failing its check",
     // A sealed file, an archive, the page's stores.
     "seal: whole, one frame",
     "seal: whole, several frames",
@@ -539,6 +549,35 @@ const V0_2_0_SHAPES: &[&str] = &[
     "durable object: values image",
     "durable object: values writes",
 ];
+
+/// The files beside a database a release before them keeps none of, by
+/// the prefix of their alternatives' names and the last release keeping
+/// none: `<file>.times` (`FENECTIM`, version 1) came after v0.2.0. A line
+/// of a release at or before it places none of them, in a file or absent,
+/// and the newest release's sets place them only once it keeps the file.
+pub const LATER_FILES: &[(&str, &str)] = &[("times:", "v0.2.0")];
+
+/// `v<major>.<minor>.<patch>`'s numbers.
+fn version_of(tag: &str) -> (u64, u64, u64) {
+    let v: Vec<u64> = tag
+        .trim_start_matches('v')
+        .split('.')
+        .map(|n| {
+            n.parse()
+                .unwrap_or_else(|_| panic!("{tag}: not a release's tag"))
+        })
+        .collect();
+    assert_eq!(v.len(), 3, "{tag}: not a release's tag");
+    (v[0], v[1], v[2])
+}
+
+/// Whether the release `tag` keeps none of the file `shape` is an
+/// alternative of ([`LATER_FILES`]).
+pub fn predates(tag: &str, shape: &str) -> bool {
+    LATER_FILES
+        .iter()
+        .any(|(prefix, last)| shape.starts_with(prefix) && version_of(tag) <= version_of(last))
+}
 
 /// The alternatives only fennec-http's walk meets: a seal is opened by
 /// its `seal.rs`, which fennec-core does not have.
@@ -2297,6 +2336,316 @@ pub fn sync_log(file: &[u8], log: &[u8], name: &str, seen: &mut Seen) -> Vec<u8>
     }
     seen.shape("sync log: a past pass's bytes after the last entry");
     out
+}
+
+// ------------------------------------------------------------- the times
+
+/// `<file>.times` (`times.rs`, `FENECTIM` version 1): a head's page, then a
+/// ring of entries of seven words.
+const TIMES_HEAD: usize = 4096;
+const TIMES_SLOT: usize = 56;
+const TIMES_LIVES_AT: usize = 96;
+const TIMES_LIVES: usize = (TIMES_HEAD - TIMES_LIVES_AT - 8) / 16;
+/// The hint's word, past what the head's CRC covers.
+const TIMES_HINT: usize = TIMES_LIVES_AT + 16 * TIMES_LIVES;
+/// The most of the database file a head names it by.
+const TIMES_PRINT: usize = 4096;
+/// An entry's time where none is known: a gap.
+const TIMES_UNKNOWN: u64 = u64::MAX;
+
+fn times_mix(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// One entry: writes up to `last` appended at `ms`, noted under `epoch`
+/// where the file's appends ended at `end`, `tail` the 8 bytes before.
+#[derive(Clone, Copy, Debug)]
+struct TimesEntry {
+    n: u64,
+    last: u64,
+    ms: u64,
+    epoch: u64,
+    end: u64,
+    tail: u64,
+}
+
+impl TimesEntry {
+    /// Its check under the file's generation: its words mixed in, tail
+    /// first, the generation last.
+    fn check(&self, generation: u64) -> u64 {
+        let mut x = 0x9e37_79b9_7f4a_7c15;
+        for w in [
+            self.tail, self.end, self.ms, self.last, self.n, self.epoch, generation,
+        ] {
+            x = times_mix(w ^ x);
+        }
+        x
+    }
+
+    /// Whether `file` holds the bytes it was noted after.
+    fn held_by(&self, file: &[u8]) -> bool {
+        let (Ok(end), true) = (usize::try_from(self.end), self.end >= 8) else {
+            return false;
+        };
+        file.get(end - 8..end)
+            .is_some_and(|b| u64::from_le_bytes(b.try_into().unwrap()) == self.tail)
+    }
+}
+
+/// What the walk read of a times file: its head and every slot's words,
+/// enough to read the times as a reader does ([`Times::after`]).
+pub struct Times {
+    generation: u64,
+    slots: u64,
+    epoch: u64,
+    base: u64,
+    floor: u64,
+    /// `(upto, epoch)` of each life, oldest first.
+    lives: Vec<(u64, u64)>,
+    hint: u64,
+    /// Each slot's entry and check word, in slot order.
+    ring: Vec<(TimesEntry, u64)>,
+}
+
+impl Times {
+    /// The epoch entry `n`, at or before the base, counts by: its life's,
+    /// the first whose `upto` is at or past it.
+    fn epoch_of(&self, n: u64) -> Option<u64> {
+        if n < self.floor {
+            return None;
+        }
+        self.lives.iter().find(|l| l.0 >= n).map(|l| l.1)
+    }
+
+    fn counts(&self, e: &TimesEntry) -> bool {
+        match e.n > self.base {
+            true => e.epoch == self.epoch,
+            false => self.epoch_of(e.n) == Some(e.epoch),
+        }
+    }
+
+    /// Entry `n`, where its slot holds it whole and it counts.
+    fn entry(&self, n: u64) -> Option<TimesEntry> {
+        let (e, check) = self.ring[(n % self.slots) as usize];
+        (check != 0 && e.n == n && check == e.check(self.generation) && self.counts(&e))
+            .then_some(e)
+    }
+
+    /// The newest entry: from the hint's on while the next is whole and
+    /// later, or -- the hint's not there -- from the newest of the ring.
+    fn newest(&self) -> Option<TimesEntry> {
+        let mut e = self.entry(self.hint).or_else(|| {
+            self.ring
+                .iter()
+                .filter_map(|(e, _)| self.entry(e.n))
+                .max_by_key(|e| e.n)
+        })?;
+        for _ in 0..self.slots {
+            match e.n.checked_add(1).and_then(|n| self.entry(n)) {
+                Some(next) if next.last > e.last => e = next,
+                _ => break,
+            }
+        }
+        Some(e)
+    }
+
+    fn before(&self, e: &TimesEntry) -> Option<TimesEntry> {
+        self.entry(e.n.checked_sub(1)?).filter(|p| p.last < e.last)
+    }
+
+    /// The time of each write from `since` on, as a reader of `file`'s
+    /// records takes them -- the newest entry the file holds, back through
+    /// those before it that it holds while they reach past `since`, a run
+    /// whose start is gone no one's -- write `since` first, 4 097 at most;
+    /// none where no entry the file holds counts.
+    pub fn after(&self, file: &[u8], since: u64) -> Option<Vec<Option<u64>>> {
+        let mut e = self.newest()?;
+        while !e.held_by(file) {
+            e = self.before(&e)?;
+        }
+        let mut runs = Vec::new();
+        let fence = loop {
+            if e.last <= since {
+                break e.last;
+            }
+            runs.push((e.last, e.ms));
+            match self.before(&e).filter(|p| p.held_by(file)) {
+                Some(p) => e = p,
+                None => {
+                    runs.pop();
+                    break e.last;
+                }
+            }
+        };
+        runs.reverse();
+        let top = runs.last().map_or(since, |r| r.0);
+        Some(
+            (since..=top.min(since.saturating_add(1 << 12)))
+                .map(|last| {
+                    if last <= fence {
+                        return None;
+                    }
+                    let k = runs.partition_point(|&(l, _)| l < last);
+                    runs.get(k).map(|r| r.1).filter(|&ms| ms != TIMES_UNKNOWN)
+                })
+                .collect(),
+        )
+    }
+
+    /// The last write of every entry that counts, each once, ascending:
+    /// where a reader may be asked from. An entry is taken from its own
+    /// slot alone: a slot never written reads as entry 0's number, and
+    /// taken by that number it gave entry 0's last once a slot -- 65 535
+    /// times over a few entries' at the default buffer, so the 64 a set's
+    /// walk asks from were all entry 0's.
+    pub fn lasts(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = (0..self.slots)
+            .filter_map(|i| {
+                self.entry(self.ring[i as usize].0.n)
+                    .filter(|e| e.n % self.slots == i)
+            })
+            .map(|e| e.last)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+}
+
+/// `<file>.times` beside `file` -- its bytes as an open reads them --
+/// every byte: the head -- magic, version 1, the generation, the slots it
+/// is as long as, the file named by device, inode and a CRC of its first
+/// bytes, the head's CRC, the epoch, base, floor and lives, zeros past
+/// them, the hint -- then each slot: zeros, never written; an entry whole
+/// under the generation, counting by its number's epoch or no more, its
+/// time known or a gap; or its words failing their check, torn or another
+/// generation's. The device and inode are the release's machine's, read
+/// by no walk.
+pub fn times(file: &[u8], bytes: &[u8], name: &str, seen: &mut Seen) -> Times {
+    let fail = |at: usize, what: &str| -> ! { Cur::new(name, bytes, at).fail(what) };
+    if bytes.len() < TIMES_HEAD + TIMES_SLOT
+        || !(bytes.len() - TIMES_HEAD).is_multiple_of(TIMES_SLOT)
+    {
+        fail(
+            0,
+            &format!("{} bytes: no head and whole slots", bytes.len()),
+        );
+    }
+    let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let half = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    if &bytes[..8] != b"FENECTIM" {
+        fail(0, "no times' magic");
+    }
+    if half(8) != 1 || half(12) != 0 {
+        fail(8, "not version 1");
+    }
+    let (generation, slots) = (word(16), word(24));
+    if slots == 0 || slots != ((bytes.len() - TIMES_HEAD) / TIMES_SLOT) as u64 {
+        fail(
+            24,
+            &format!("{slots} slots in a file of {} bytes", bytes.len()),
+        );
+    }
+    let (print_len, print) = (word(48), half(56));
+    if print_len > TIMES_PRINT as u64 {
+        fail(48, &format!("a print of {print_len} bytes"));
+    }
+    let crc = fennec_core::crc::crc32c(
+        fennec_core::crc::crc32c(0, &bytes[..60]),
+        &bytes[64..TIMES_HINT],
+    );
+    if half(60) != crc {
+        fail(60, "a head failing its CRC");
+    }
+    let named = file
+        .get(..print_len as usize)
+        .is_some_and(|b| fennec_core::crc::crc32c(0, b) == print);
+    if !named {
+        seen.shape("times: a head naming another file");
+    }
+    let (epoch, base, floor, count) = (word(64), word(72), word(80), word(88));
+    if count == 0 || count > TIMES_LIVES as u64 {
+        fail(88, &format!("{count} lives"));
+    }
+    let lives: Vec<(u64, u64)> = (0..count as usize)
+        .map(|i| {
+            (
+                word(TIMES_LIVES_AT + 16 * i),
+                word(TIMES_LIVES_AT + 16 * i + 8),
+            )
+        })
+        .collect();
+    if !lives.windows(2).all(|w| w[0].0 < w[1].0)
+        || lives.last().unwrap().0 != base
+        || floor > lives[0].0
+    {
+        fail(
+            TIMES_LIVES_AT,
+            &format!("lives {lives:?} under a base of {base}, a floor of {floor}"),
+        );
+    }
+    seen.shape(match count {
+        1 => "times: one life",
+        _ => "times: lives before its own",
+    });
+    let past = TIMES_LIVES_AT + 16 * count as usize;
+    if let Some(k) = bytes[past..TIMES_HINT].iter().position(|&b| b != 0) {
+        fail(past + k, "bytes past the lives that are not zeros");
+    }
+    let hint = word(TIMES_HINT);
+    if let Some(k) = bytes[TIMES_HINT + 8..TIMES_HEAD]
+        .iter()
+        .position(|&b| b != 0)
+    {
+        fail(TIMES_HINT + 8 + k, "bytes past the hint that are not zeros");
+    }
+    let mut t = Times {
+        generation,
+        slots,
+        epoch,
+        base,
+        floor,
+        lives,
+        hint,
+        ring: Vec::with_capacity(slots as usize),
+    };
+    for i in 0..slots as usize {
+        let at = TIMES_HEAD + i * TIMES_SLOT;
+        let w = |k: usize| word(at + 8 * k);
+        let e = TimesEntry {
+            n: w(0),
+            last: w(1),
+            ms: w(2),
+            epoch: w(3),
+            end: w(4),
+            tail: w(5),
+        };
+        let check = w(6);
+        t.ring.push((e, check));
+        if bytes[at..at + TIMES_SLOT].iter().all(|&b| b == 0) {
+            seen.shape("times: a slot never written");
+            continue;
+        }
+        if check == 0 || check != e.check(generation) {
+            seen.shape("times: a slot failing its check");
+            continue;
+        }
+        // Whole: written into the slot its number goes in, by a writer
+        // that numbers its entries below 2^62.
+        if e.n % slots != i as u64 || e.n >= 1 << 62 {
+            fail(at, &format!("entry {} whole in slot {i} of {slots}", e.n));
+        }
+        if !t.counts(&e) || e.n < t.floor {
+            seen.shape("times: an entry that counts no more");
+        } else if e.ms == TIMES_UNKNOWN {
+            seen.shape("times: an entry of no known time");
+        } else {
+            seen.shape("times: an entry that counts");
+        }
+    }
+    t
 }
 
 // ------------------------------------------------------------- the page

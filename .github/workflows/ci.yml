@@ -1027,17 +1027,19 @@ jobs:
   # paths there. macos-latest is arm64, so the x86_64 test binaries run under
   # Rosetta 2. The crates the tarball is made of, the shell's and the
   # server's own binaries built for the target too.
-  # Only on the merge queue and main: the macOS slots (5 at once) are CI's
-  # bottleneck, and a pull request's x86_64 run would wait for one. A job
-  # skipped by `if:` reports success, so it can still be a required check.
+  # Only on main's pushes, its schedule and a manual dispatch: the macOS slots (5 at once) are
+  # CI's bottleneck, and a pull request's or a merge group's x86_64 run
+  # would wait for one. A job skipped by `if:` reports success, so it can
+  # still be a required check.
   macos-x86_64:
     name: test (macos x86_64, Rosetta)
-    # Not in a merge group: the account gets five macOS runners at once and a
-    # group asked for six, so on 14 December #871 left the queue six times, its
-    # Mac jobs never given a runner. A pull request runs this job, and main's
-    # scheduled run twice a day (the owner's choice, 14 December). A group
-    # keeps the Mac jobs that hold a release's archives to their ceilings
-    # (symbols, iOS) and the Mac's test run.
+    # Not in a pull request and not in a merge group: the account gets five
+    # macOS runners at once and a group asked for six, so on 14 December #871
+    # left the queue six times, its Mac jobs never given a runner. This job
+    # runs on main's pushes, its scheduled run twice a day and a manual dispatch (the
+    # owner's choice, 14 December: skipped in the queue, run on the schedule). A
+    # group keeps the Mac jobs that hold a release's archives to their
+    # ceilings (symbols, iOS) and the Mac's test run.
     if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 30

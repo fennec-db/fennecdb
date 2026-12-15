@@ -1,0 +1,581 @@
+# The keys and records a scripted line and a scripted node's root write
+# (crates/fennec-archive/tests/bucket_layout.rs), each plain and sealed:
+# every key in byte order, a record's text, an image's or a segment's
+# magic, a history's bytes, and what a sealed object's seal binds it to.
+# Written again by `make bucket-layout-golden`; a line of it changed or
+# gone is a break of a frozen surface (docs/design/compatibility.md).
+
+## line
+
+began
+    4102444800000
+fennec-line
+    fennec line 1
+    archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
+    created 4102444800000
+    sealed no
+gen/0000000001.claim
+    holder a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+    kind server
+    host server-a
+    lease-ms 30000
+    version 1.0.0
+gen/0000000001.end
+    change 5
+    time 4102444803000
+gen/0000000001.start
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+gen/0000000001.want
+    by b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+gen/0000000002.claim
+    holder b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+    kind archiver
+    host archiver-b
+    lease-ms 30000
+    version 1.0.0
+gen/0000000002.start
+    change 5
+    time 4102444803000
+    history 0123456789abcdef
+    after 1
+gen/0000000003.claim
+    holder c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+    kind server
+    host server-c
+    lease-ms 30000
+    version 1.0.0
+gen/0000000003.end
+    change 8
+    time 4102444807000
+gen/0000000003.start
+    change 6
+    time 4102444804000
+    history 0123456789abcdef
+    after 2
+history.g0000000001.000001
+    bytes 0001efcdab896745230100
+history.g0000000002.000001
+    bytes 0001efcdab896745230100
+history.g0000000003.000001
+    bytes 0001efcdab896745230100
+image-00000000000000000002-4102444800000.g0000000001.fennec
+    a database's image: FENECDB\x01
+image-00000000000000000007-4102444806000.g0000000003.fennec
+    a database's image: FENECDB\x01
+lease/0000000001/9999999998
+    holder a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+lease/0000000002/9999999998
+    holder c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+    taken-for 3
+roll-00000000000000000003-00000000000000000004.g0000000001.log
+    an archive's writes: FENECLG\x01
+writes-00000000000000000003.g0000000001.log
+    an archive's writes: FENECLG\x01
+writes-00000000000000000004.g0000000001.log
+    an archive's writes: FENECLG\x01
+writes-00000000000000000005.g0000000001.log
+    an archive's writes: FENECLG\x01
+writes-00000000000000000006.g0000000002.log
+    an archive's writes: FENECLG\x01
+writes-00000000000000000007.g0000000002.log
+    an archive's writes: FENECLG\x01
+writes-00000000000000000007.g0000000003.log
+    an archive's writes: FENECLG\x01
+writes-00000000000000000008.g0000000003.log
+    an archive's writes: FENECLG\x01
+
+## line-sealed
+
+began
+    4102444800000
+fennec-line
+    fennec line 1
+    archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
+    created 4102444800000
+    sealed yes
+gen/0000000001.claim
+    holder a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+    kind server
+    host server-a
+    lease-ms 30000
+    version 1.0.0
+gen/0000000001.end
+    sealed whole as history (3), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 1, time 0, began 0, tenant ``
+    change 5
+    time 4102444803000
+gen/0000000001.start
+    sealed whole as history (3), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 1, time 0, began 0, tenant ``
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+gen/0000000001.want
+    by b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+gen/0000000002.claim
+    holder b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+    kind archiver
+    host archiver-b
+    lease-ms 30000
+    version 1.0.0
+gen/0000000002.start
+    sealed whole as history (3), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 2, time 0, began 0, tenant ``
+    change 5
+    time 4102444803000
+    history 0123456789abcdef
+    after 1
+gen/0000000003.claim
+    holder c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+    kind server
+    host server-c
+    lease-ms 30000
+    version 1.0.0
+gen/0000000003.end
+    sealed whole as history (3), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 3, time 0, began 0, tenant ``
+    change 8
+    time 4102444807000
+gen/0000000003.start
+    sealed whole as history (3), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 3, time 0, began 0, tenant ``
+    change 6
+    time 4102444804000
+    history 0123456789abcdef
+    after 2
+history.g0000000001.000001
+    sealed whole as history (3), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 0, time 0, began 0, tenant ``
+    bytes 0001efcdab896745230100
+history.g0000000002.000001
+    sealed whole as history (3), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 0, time 0, began 0, tenant ``
+    bytes 0001efcdab896745230100
+history.g0000000003.000001
+    sealed whole as history (3), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 0, time 0, began 0, tenant ``
+    bytes 0001efcdab896745230100
+image-00000000000000000002-4102444800000.g0000000001.fennec
+    sealed whole as image (2), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 2, time 4102444800000, began 4102444800000, tenant ``
+    a database's image: FENECDB\x01
+image-00000000000000000007-4102444806000.g0000000003.fennec
+    sealed whole as image (2), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 7, time 4102444806000, began 4102444800000, tenant ``
+    a database's image: FENECDB\x01
+lease/0000000001/9999999998
+    holder a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+lease/0000000002/9999999998
+    holder c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+    taken-for 3
+roll-00000000000000000003-00000000000000000004.g0000000001.log
+    sealed appended as segment (1), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 3, time 0, began 0, tenant ``
+    an archive's writes: FENECLG\x01
+writes-00000000000000000003.g0000000001.log
+    sealed appended as segment (1), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 3, time 0, began 0, tenant ``
+    an archive's writes: FENECLG\x01
+writes-00000000000000000004.g0000000001.log
+    sealed appended as segment (1), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 4, time 0, began 0, tenant ``
+    an archive's writes: FENECLG\x01
+writes-00000000000000000005.g0000000001.log
+    sealed appended as segment (1), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 5, time 0, began 0, tenant ``
+    an archive's writes: FENECLG\x01
+writes-00000000000000000006.g0000000002.log
+    sealed appended as segment (1), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 6, time 0, began 0, tenant ``
+    an archive's writes: FENECLG\x01
+writes-00000000000000000007.g0000000002.log
+    sealed appended as segment (1), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 7, time 0, began 0, tenant ``
+    an archive's writes: FENECLG\x01
+writes-00000000000000000007.g0000000003.log
+    sealed appended as segment (1), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 7, time 0, began 0, tenant ``
+    an archive's writes: FENECLG\x01
+writes-00000000000000000008.g0000000003.log
+    sealed appended as segment (1), archive 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a, change 8, time 0, began 0, tenant ``
+    an archive's writes: FENECLG\x01
+
+## root
+
+.node/ends/0000000001
+    fennec ends 1
+    acme 1 5 4102444803000 1 1 2 back 0001efcdab896745230100
+    beta 2 3 4102444804000 1 1 0 none 00011032547698badcfe00
+    gamma 1 3 4102444802200 1 1 1 gone 0001efcdab896745230100
+.node/fennec-line
+    fennec line 1
+    archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+    created 4102444800000
+    sealed no
+    kind node
+.node/gen/0000000001.claim
+    holder d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
+    kind archiver
+    host archiver-1+127.0.0.1:7000
+    lease-ms 30000
+    version 1.0.0
+.node/gen/0000000001.end
+    change 0
+    time 4102444805000
+.node/gen/0000000001.start
+    change 0
+    time 4102444800000
+    history 0000000000000000
+    after 0
+.node/gen/0000000002.claim
+    holder d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+    kind archiver
+    host archiver-2+127.0.0.1:7000
+    lease-ms 30000
+    version 1.0.0
+.node/gen/0000000002.start
+    change 0
+    time 4102444805000
+    history 0000000000000000
+    after 1
+.node/lease/0000000002/9999999998
+    holder d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+.node/lines/acme.000001
+    tenant acme
+    made 4102444800000
+    gen 1
+    history 0123456789abcdef
+.node/lines/beta.000001
+    tenant beta
+    made 4102444800000
+    gen 1
+    history 0123456789abcdef
+.node/lines/beta.000002
+    tenant beta
+    made 4102444803500
+    gen 1
+    history fedcba9876543210
+.node/lines/gamma.000001
+    tenant gamma
+    made 4102444800000
+    gen 1
+    history 0123456789abcdef
+acme/began
+    4102444800000
+acme/fennec-line
+    fennec line 1
+    archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a
+    created 4102444800000
+    sealed no
+    kind tenant
+    tenant acme
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+acme/gen/0000000001.end
+    change 5
+    time 4102444803000
+acme/gen/0000000001.start
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+acme/gen/0000000002.start
+    change 5
+    time 4102444803000
+    history 0123456789abcdef
+    after 1
+acme/history.g0000000001.000001
+    bytes 0001efcdab896745230100
+acme/history.g0000000002.000001
+    bytes 0001efcdab896745230100
+acme/image-00000000000000000002-4102444800000.g0000000001.fennec
+    a database's image: FENECDB\x01
+acme/presence-0000000001.g0000000001
+    gone 4102444802500
+acme/presence-0000000002.g0000000001
+    back 4102444802600
+acme/roll-00000000000000000003-00000000000000000004.g0000000001.log
+    an archive's writes: FENECLG\x01
+acme/writes-00000000000000000003.g0000000001.log
+    an archive's writes: FENECLG\x01
+acme/writes-00000000000000000004.g0000000001.log
+    an archive's writes: FENECLG\x01
+acme/writes-00000000000000000005.g0000000001.log
+    an archive's writes: FENECLG\x01
+acme/writes-00000000000000000006.g0000000002.log
+    an archive's writes: FENECLG\x01
+beta.000002/began
+    4102444803500
+beta.000002/fennec-line
+    fennec line 1
+    archive 1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c
+    created 4102444803500
+    sealed no
+    kind tenant
+    tenant beta
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+beta.000002/gen/0000000001.end
+    change 3
+    time 4102444804000
+beta.000002/gen/0000000001.start
+    change 0
+    time 4102444803500
+    history fedcba9876543210
+    after 0
+beta.000002/history.g0000000001.000001
+    bytes 00011032547698badcfe00
+beta.000002/image-00000000000000000002-4102444803500.g0000000001.fennec
+    a database's image: FENECDB\x01
+beta.000002/writes-00000000000000000003.g0000000001.log
+    an archive's writes: FENECLG\x01
+beta/began
+    4102444800000
+beta/fennec-line
+    fennec line 1
+    archive 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b
+    created 4102444800000
+    sealed no
+    kind tenant
+    tenant beta
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+beta/gen/0000000001.end
+    change 3
+    time 4102444801500
+beta/gen/0000000001.start
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+beta/history.g0000000001.000001
+    bytes 0001efcdab896745230100
+beta/image-00000000000000000002-4102444800000.g0000000001.fennec
+    a database's image: FENECDB\x01
+beta/writes-00000000000000000003.g0000000001.log
+    an archive's writes: FENECLG\x01
+gamma/began
+    4102444800000
+gamma/fennec-line
+    fennec line 1
+    archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d
+    created 4102444800000
+    sealed no
+    kind tenant
+    tenant gamma
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+gamma/gen/0000000001.end
+    change 3
+    time 4102444802200
+gamma/gen/0000000001.start
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+gamma/history.g0000000001.000001
+    bytes 0001efcdab896745230100
+gamma/image-00000000000000000002-4102444800000.g0000000001.fennec
+    a database's image: FENECDB\x01
+gamma/presence-0000000001.g0000000001
+    gone 4102444804500
+gamma/writes-00000000000000000003.g0000000001.log
+    an archive's writes: FENECLG\x01
+
+## root-sealed
+
+.node/ends/0000000001
+    sealed whole as history (3), archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b, change 1, time 0, began 0, tenant ``
+    fennec ends 1
+    acme 1 5 4102444803000 1 1 2 back 0001efcdab896745230100
+    beta 2 3 4102444804000 1 1 0 none 00011032547698badcfe00
+    gamma 1 3 4102444802200 1 1 1 gone 0001efcdab896745230100
+.node/fennec-line
+    fennec line 1
+    archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+    created 4102444800000
+    sealed yes
+    kind node
+.node/gen/0000000001.claim
+    holder d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
+    kind archiver
+    host archiver-1+127.0.0.1:7000
+    lease-ms 30000
+    version 1.0.0
+.node/gen/0000000001.end
+    sealed whole as history (3), archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b, change 1, time 0, began 0, tenant ``
+    change 0
+    time 4102444805000
+.node/gen/0000000001.start
+    sealed whole as history (3), archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b, change 1, time 0, began 0, tenant ``
+    change 0
+    time 4102444800000
+    history 0000000000000000
+    after 0
+.node/gen/0000000002.claim
+    holder d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+    kind archiver
+    host archiver-2+127.0.0.1:7000
+    lease-ms 30000
+    version 1.0.0
+.node/gen/0000000002.start
+    sealed whole as history (3), archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b, change 2, time 0, began 0, tenant ``
+    change 0
+    time 4102444805000
+    history 0000000000000000
+    after 1
+.node/lease/0000000002/9999999998
+    holder d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+.node/lines/acme.000001
+    sealed whole as history (3), archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b, change 1, time 0, began 0, tenant `acme`
+    tenant acme
+    made 4102444800000
+    gen 1
+    history 0123456789abcdef
+.node/lines/beta.000001
+    sealed whole as history (3), archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b, change 1, time 0, began 0, tenant `beta`
+    tenant beta
+    made 4102444800000
+    gen 1
+    history 0123456789abcdef
+.node/lines/beta.000002
+    sealed whole as history (3), archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b, change 2, time 0, began 0, tenant `beta`
+    tenant beta
+    made 4102444803500
+    gen 1
+    history fedcba9876543210
+.node/lines/gamma.000001
+    sealed whole as history (3), archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b, change 1, time 0, began 0, tenant `gamma`
+    tenant gamma
+    made 4102444800000
+    gen 1
+    history 0123456789abcdef
+acme/began
+    4102444800000
+acme/fennec-line
+    fennec line 1
+    archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a
+    created 4102444800000
+    sealed yes
+    kind tenant
+    tenant acme
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+acme/gen/0000000001.end
+    sealed whole as history (3), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 1, time 0, began 0, tenant `acme`
+    change 5
+    time 4102444803000
+acme/gen/0000000001.start
+    sealed whole as history (3), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 1, time 0, began 0, tenant `acme`
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+acme/gen/0000000002.start
+    sealed whole as history (3), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 2, time 0, began 0, tenant `acme`
+    change 5
+    time 4102444803000
+    history 0123456789abcdef
+    after 1
+acme/history.g0000000001.000001
+    sealed whole as history (3), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 0, time 0, began 0, tenant `acme`
+    bytes 0001efcdab896745230100
+acme/history.g0000000002.000001
+    sealed whole as history (3), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 0, time 0, began 0, tenant `acme`
+    bytes 0001efcdab896745230100
+acme/image-00000000000000000002-4102444800000.g0000000001.fennec
+    sealed whole as image (2), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 2, time 4102444800000, began 4102444800000, tenant `acme`
+    a database's image: FENECDB\x01
+acme/presence-0000000001.g0000000001
+    sealed whole as presence (4), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 1, time 1, began 0, tenant `acme`
+    gone 4102444802500
+acme/presence-0000000002.g0000000001
+    sealed whole as presence (4), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 2, time 1, began 0, tenant `acme`
+    back 4102444802600
+acme/roll-00000000000000000003-00000000000000000004.g0000000001.log
+    sealed appended as segment (1), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 3, time 0, began 0, tenant `acme`
+    an archive's writes: FENECLG\x01
+acme/writes-00000000000000000003.g0000000001.log
+    sealed appended as segment (1), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 3, time 0, began 0, tenant `acme`
+    an archive's writes: FENECLG\x01
+acme/writes-00000000000000000004.g0000000001.log
+    sealed appended as segment (1), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 4, time 0, began 0, tenant `acme`
+    an archive's writes: FENECLG\x01
+acme/writes-00000000000000000005.g0000000001.log
+    sealed appended as segment (1), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 5, time 0, began 0, tenant `acme`
+    an archive's writes: FENECLG\x01
+acme/writes-00000000000000000006.g0000000002.log
+    sealed appended as segment (1), archive 1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a, change 6, time 0, began 0, tenant `acme`
+    an archive's writes: FENECLG\x01
+beta.000002/began
+    4102444803500
+beta.000002/fennec-line
+    fennec line 1
+    archive 1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c
+    created 4102444803500
+    sealed yes
+    kind tenant
+    tenant beta
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+beta.000002/gen/0000000001.end
+    sealed whole as history (3), archive 1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c, change 1, time 0, began 0, tenant `beta`
+    change 3
+    time 4102444804000
+beta.000002/gen/0000000001.start
+    sealed whole as history (3), archive 1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c, change 1, time 0, began 0, tenant `beta`
+    change 0
+    time 4102444803500
+    history fedcba9876543210
+    after 0
+beta.000002/history.g0000000001.000001
+    sealed whole as history (3), archive 1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c, change 0, time 0, began 0, tenant `beta`
+    bytes 00011032547698badcfe00
+beta.000002/image-00000000000000000002-4102444803500.g0000000001.fennec
+    sealed whole as image (2), archive 1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c, change 2, time 4102444803500, began 4102444803500, tenant `beta`
+    a database's image: FENECDB\x01
+beta.000002/writes-00000000000000000003.g0000000001.log
+    sealed appended as segment (1), archive 1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c, change 3, time 0, began 0, tenant `beta`
+    an archive's writes: FENECLG\x01
+beta/began
+    4102444800000
+beta/fennec-line
+    fennec line 1
+    archive 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b
+    created 4102444800000
+    sealed yes
+    kind tenant
+    tenant beta
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+beta/gen/0000000001.end
+    sealed whole as history (3), archive 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b, change 1, time 0, began 0, tenant `beta`
+    change 3
+    time 4102444801500
+beta/gen/0000000001.start
+    sealed whole as history (3), archive 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b, change 1, time 0, began 0, tenant `beta`
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+beta/history.g0000000001.000001
+    sealed whole as history (3), archive 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b, change 0, time 0, began 0, tenant `beta`
+    bytes 0001efcdab896745230100
+beta/image-00000000000000000002-4102444800000.g0000000001.fennec
+    sealed whole as image (2), archive 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b, change 2, time 4102444800000, began 4102444800000, tenant `beta`
+    a database's image: FENECDB\x01
+beta/writes-00000000000000000003.g0000000001.log
+    sealed appended as segment (1), archive 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b, change 3, time 0, began 0, tenant `beta`
+    an archive's writes: FENECLG\x01
+gamma/began
+    4102444800000
+gamma/fennec-line
+    fennec line 1
+    archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d
+    created 4102444800000
+    sealed yes
+    kind tenant
+    tenant gamma
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+gamma/gen/0000000001.end
+    sealed whole as history (3), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 1, time 0, began 0, tenant `gamma`
+    change 3
+    time 4102444802200
+gamma/gen/0000000001.start
+    sealed whole as history (3), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 1, time 0, began 0, tenant `gamma`
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+gamma/history.g0000000001.000001
+    sealed whole as history (3), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 0, time 0, began 0, tenant `gamma`
+    bytes 0001efcdab896745230100
+gamma/image-00000000000000000002-4102444800000.g0000000001.fennec
+    sealed whole as image (2), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 2, time 4102444800000, began 4102444800000, tenant `gamma`
+    a database's image: FENECDB\x01
+gamma/presence-0000000001.g0000000001
+    sealed whole as presence (4), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 1, time 1, began 0, tenant `gamma`
+    gone 4102444804500
+gamma/writes-00000000000000000003.g0000000001.log
+    sealed appended as segment (1), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 3, time 0, began 0, tenant `gamma`
+    an archive's writes: FENECLG\x01

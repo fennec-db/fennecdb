@@ -17,6 +17,9 @@ pkg/
 # `older_sealed_archives_still_open`).
 !crates/fennec-archive/tests/sealed-v1/archive/*.fennec
 !crates/fennec-archive/tests/sealed-v2/archive/*.fennec
+# A line and a node's root in a bucket as this tree wrote them before 1.0,
+# which every later binary reads (crates/fennec-archive/tests/bucket_layout.rs).
+!crates/fennec-archive/tests/bucket-v1/**/*.fennec
 .DS_Store
 node_modules/
 web/fennec-schema.d.ts

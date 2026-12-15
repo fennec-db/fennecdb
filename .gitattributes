@@ -7,6 +7,7 @@
 # never a diff shown. Its statements and answers are text, LF everywhere.
 crates/fennec-core/tests/compat/*/*.fennec binary
 crates/fennec-core/tests/compat/*/*.sync binary
+crates/fennec-core/tests/compat/*/*.times binary
 crates/fennec-core/tests/compat/*/*.sealed binary
 crates/fennec-core/tests/compat/*/archive/** binary
 crates/fennec-core/tests/compat/*/archive-plain/** binary
@@ -16,3 +17,6 @@ crates/fennec-core/tests/compat/*/*.fennec~ binary
 site/fonts/OFL-IBMPlexMono.txt -text
 # Files 0.2.0 sealed, opened byte for byte: no line ending is theirs.
 crates/fennec-archive/tests/sealed-v1/** binary
+# A line and a node's root in a bucket, each object a file by its key, read
+# byte for byte by every later binary.
+crates/fennec-archive/tests/bucket-v1/** binary
