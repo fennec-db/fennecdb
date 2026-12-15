@@ -13,7 +13,11 @@ one whose servers hold many threads (past macOS's 2 048 a process, a
 server answers 503 to whichever test asked), and so are `fennec-http`'s
 `tests/audit.rs` and `fennec-shard`'s `tests/refusals.rs`: the wait after a
 refusal is the process's, so the other tests' servers ask with none
-(`audit::set_delay(0)` in their helpers). Measurement programs are each
+(`audit::set_delay(0)` in their helpers). So is a test whose time CI
+holds, fennec-core's model (`tests/model/main.rs`): among the crate's
+other tests its threads shared the runner with theirs, and the time CI's
+test job holds to a minute was theirs as much as its own
+([engine.md](engine.md#the-model)). Measurement programs are each
 crate's `examples/` and `fennec-bench`'s binaries, wired to `make` targets,
 not to CI -- but for the perf gate's workloads
 (`crates/fennec-http/examples/gate.rs`), which CI counts in instructions on
