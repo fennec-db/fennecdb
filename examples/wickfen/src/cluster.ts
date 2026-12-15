@@ -51,6 +51,12 @@ export interface ClusterOptions {
   nodeFlags?: string[];
 }
 
+// A process that exits however it exits takes its nodes and router with it.
+const children = new Set<ChildProcess>();
+process.on('exit', () => {
+  for (const c of children) c.kill('SIGKILL');
+});
+
 interface Proc {
   child: ChildProcess;
   out: string[];
@@ -151,7 +157,8 @@ export class Cluster {
     };
     child.stdout!.on('data', keep);
     child.stderr!.on('data', keep);
-    const exited = new Promise<void>((r) => child.on('exit', () => r()));
+    children.add(child);
+    const exited = new Promise<void>((r) => child.on('exit', () => (children.delete(child), r())));
     this.#procs.set(name, { child, out, exited });
     // Up once it says where it listens: the `listening on: http://<address>`
     // line names the port the system picked, read to the space after it so

@@ -82,8 +82,11 @@ class Bot {
           match = (r.rows as { match: string }[])[0]?.match ?? null;
         } catch (e) {
           if (unseat.signal.aborted) break;
-          if ((e as { status?: number }).status !== 412) throw e;
-          // The wait ended unseated: still waiting, unless the ticket went.
+          throw e;
+        }
+        if (!match) {
+          // The wait ended unseated (a held write that wrote nothing answers
+          // no rows): still waiting, unless the ticket went.
           const t = await this.#lobby().rows('get tickets select state where player = $1', [this.sub]);
           if (!t.length) break;
         }
@@ -128,6 +131,8 @@ class Bot {
       onRefused: (e) => this.house.event(this, 'refused', { match, detail: e.reason ?? e.status }),
     });
     try {
+      // Seeded first: a live query names collections the replica makes as each shape seeds.
+      await db.ready();
       await new Promise<void>((done) => {
         let tried = 0;
         const stop = db.live('get match select phase, round, len, ends_at', (rows: MatchRow[]) => {

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wickfen</title>
+  <link rel="stylesheet" href="/static/fen.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Wickfen</h1>
+    <span id="pill" class="pill" hidden></span>
+  </header>
+
+  <main>
+    <section id="welcome" hidden>
+      <p class="lead">A fen at night. Each keeper starts with one lantern on its rim. Every
+        round, everyone at once kindles the reed beside one of their lanterns &mdash;
+        and where two reach for the same reed, it fills with smoke.</p>
+      <form id="name-form">
+        <label for="name">Your name</label>
+        <input id="name" name="name" maxlength="24" autocomplete="nickname" required>
+        <button>Enter the fen</button>
+      </form>
+    </section>
+
+    <section id="lobby" hidden>
+      <p>Keeper <strong id="me"></strong>, choose a fen:</p>
+      <div class="modes">
+        <button data-mode="duel"><strong>Duel</strong><span>two keepers, 16 rounds</span></button>
+        <button data-mode="fen"><strong>Fen</strong><span>four keepers, 18 rounds</span></button>
+      </div>
+      <div id="waiting" hidden>
+        <p><span class="wisp-dot"></span> Waiting for keepers&hellip; bots join a fen a person waits in.</p>
+        <button id="leave" class="quiet">Leave the queue</button>
+      </div>
+      <details>
+        <summary>How it plays</summary>
+        <ul>
+          <li>A round lasts four seconds. Click an open hex beside one of your lanterns to kindle it: one order a round, and it cannot be taken back.</li>
+          <li>Orders are hidden until the bell. You see <em>who</em> has ordered (the mark beside a name), never <em>where</em>.</li>
+          <li>At the bell, a hex kindled by one keeper becomes their lantern. A hex two or more kindled fills with smoke: nobody gets it, and it stays closed for the next round.</li>
+          <li>Reed is worth 1, a will-o'-wisp 3; pools are never lit. The keeper whose lanterns are worth the most at the last bell wins.</li>
+        </ul>
+      </details>
+    </section>
+
+    <section id="match" hidden>
+      <div class="bar">
+        <svg id="clock" viewBox="0 0 40 40" aria-hidden="true">
+          <circle class="track" cx="20" cy="20" r="16"></circle>
+          <circle id="clock-ring" class="ring" cx="20" cy="20" r="16"></circle>
+        </svg>
+        <span id="round"></span>
+        <ol id="keepers"></ol>
+      </div>
+      <svg id="board" role="img" aria-label="The fen"></svg>
+      <div id="result" hidden>
+        <h2 id="result-title"></h2>
+        <ol id="places"></ol>
+        <button id="again">Back to the lobby</button>
+      </div>
+    </section>
+
+    <div id="toast" role="status" aria-live="polite"></div>
+  </main>
+</body>
+</html>

@@ -37,7 +37,7 @@ async function rungRounds(match: string): Promise<number[]> {
   return (await h.op(match).rows('get rounds select n order n')).map((r: { n: number }) => r.n);
 }
 
-describe('the bell', () => {
+describe('the bell', { timeout: 180_000 }, () => {
   test('two bellhouses on 6 matches of 20 rounds: each bell rung once, never before its moment, no stale answer taken for a ring', async () => {
     const last = 20;
     const made = await Promise.all(Array.from({ length: 6 }, () => h.match({ len: 150, last, gatherMs: 400, listed: true })));

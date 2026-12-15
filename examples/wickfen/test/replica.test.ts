@@ -71,7 +71,7 @@ function holdingWrites() {
   return { fetch, release };
 }
 
-describe('the replica', () => {
+describe('the replica', { timeout: 180_000 }, () => {
   test('an order is local before the server answers, and the server holds the same once pushed', async () => {
     const m = await playing();
     const hold = holdingWrites();

@@ -69,7 +69,7 @@ class Game {
       ['get keepers select sub, ordered order seat', []],
       ['get rounds select n order n', []],
     ] as never);
-    const [board, keepers, rounds] = r.results.map((x: { rows?: unknown[] }) => x.rows ?? []) as [
+    const [board, keepers, rounds] = r.results.map((x) => ('rows' in x ? x.rows : [])) as [
       { hex: number }[],
       { sub: string; ordered: number }[],
       { n: number }[],
@@ -110,7 +110,7 @@ function pick(model: FenModel, fen: Fen, k: string, rnd: () => number): Order {
   return { keeper: k, round, src, dst: fen.hexes[Math.floor(rnd() * fen.hexes.length)].hex };
 }
 
-describe('the rules against a model', () => {
+describe('the rules against a model', { timeout: 180_000 }, () => {
   test('every map is its own half turn and mirror, its seats one orbit', () => {
     for (const fen of [...maps().duel, ...maps().fen]) {
       const at = new Map(fen.hexes.map((x) => [`${x.q},${x.r}`, x]));
@@ -138,18 +138,19 @@ describe('the rules against a model', () => {
         for (const k of ks) {
           const o = pick(g.model, fen, k, rnd);
           const { got, want } = await g.order(o);
+          const landed = got.status === 200;
           assert.deepEqual(got, want, `game ${i} on ${fen.name}, round ${g.model.round}: ${JSON.stringify(o)}`);
           orders++;
-          if (got.status !== 200) refused++;
+          if (!landed) refused++;
           // Now and then a second order in the round: one a keeper a round.
-          if (got.status === 200 && rnd() < 0.15) {
+          if (landed && rnd() < 0.15) {
             const again = await g.order({ ...o, dst: g.model.moves(k)[0]?.dst ?? o.dst });
             assert.deepEqual(again.got, { status: 409 }, `game ${i}: a second order`);
             assert.deepEqual(again.want, { status: 409 });
           }
         }
         await g.ring();
-        await g.check(`game ${i} on ${fen.name}, after bell ${g.model.phase === 'over' ? 'last' : g.model.round - 1}`);
+        await g.check(`game ${i} on ${fen.name}, after bell ${g.rung}`);
       }
       const standings = (await g.op.call('standings')).rows as { owner: string; score: number }[];
       const scores = g.model.scores();

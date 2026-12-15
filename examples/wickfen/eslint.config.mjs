@@ -5,7 +5,7 @@ import ts from 'typescript-eslint';
 const browser = Object.fromEntries(
   [
     'document', 'window', 'location', 'history', 'navigator', 'sessionStorage', 'fetch', 'setTimeout', 'clearTimeout',
-    'crypto', 'CSS', 'requestAnimationFrame', 'performance', 'WebAssembly', 'FormData', 'URLSearchParams', 'TextDecoder', 'Node', 'confirm', 'prompt', 'console', 'AbortController',
+    'crypto', 'CSS', 'requestAnimationFrame', 'setInterval', 'clearInterval', 'performance', 'WebAssembly', 'FormData', 'URLSearchParams', 'TextDecoder', 'Node', 'confirm', 'prompt', 'console', 'AbortController',
   ].map((g) => [g, 'readonly']),
 );
 

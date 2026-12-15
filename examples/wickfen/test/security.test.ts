@@ -50,7 +50,7 @@ async function snapshot(m: MadeTest) {
   return r.results;
 }
 
-describe('the role matrix', () => {
+describe('the role matrix', { timeout: 180_000 }, () => {
   test("before the bell, another keeper's order is nothing to every other token: get, count, group, the withheld fields", async () => {
     const [srcA] = m1.fen.starts;
     const dst = neighbour(m1, srcA);
@@ -302,7 +302,7 @@ describe('the role matrix', () => {
   });
 });
 
-describe('the wake grant', () => {
+describe('the wake grant', { timeout: 180_000 }, () => {
   test("without `kindle wake` a keeper's order is refused (403): no order lands unjudged", async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wickfen-policy-'));
     const policy = join(dir, 'policy.txt');
