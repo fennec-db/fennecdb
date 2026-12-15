@@ -1063,7 +1063,10 @@ earlier moments -- `fennec archive` into a new directory, or, for a node's
 tenant, with the archiver stopped, its directory moved aside as
 `<root>/<tenant>.<any name>` beside it, and the archiver begins the new
 line with the node's image. So `fennec` is upgraded on every machine that
-restores or verifies -- an operator's, the weekly restore's -- with step 1, before
+restores or verifies -- an operator's, the weekly restore's -- or backs up
+into an archive (`fennec backup <primary> <archive-dir>`: 0.2.0's seals its
+image as version 1 beside the archive's version 3 files, which `verify` and
+a restore then refuse by name, below), with step 1, before
 any archiver is restarted on the new release. The older files still open
 under their key, bound to nothing a restore holds them to, and whoever
 holds two of them can build a third from their frames: to be rid of that,

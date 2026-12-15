@@ -23,6 +23,14 @@
 #     identity, creates, replicates, moves and deletes a tenant as before,
 #     each file given one its node minted, and the delete taking it away.
 #
+# Every one of these lines is driven against the last release too, in CI,
+# by tools/compat-matrix.sh (compat.yml): its a2, b4 to b6, c3, d3, d4, i1
+# and i2. The last release reads every kind, op and the checksums, so there
+# each reads where these stop; what this script keeps is what only a reader
+# from before 0.2.0 shows -- the words of a binary that does not know them,
+# which no release since can be made to say -- by hand, while its bases
+# build (docs/design/compatibility.md, "The old side").
+#
 # This builds `fennec-server`, `fennec` and `fennec-shard` at BASE, the last
 # main before the kind, runs this tree's binaries beside the old ones,
 # defines a statement, and holds each old one to what it said:
