@@ -633,16 +633,20 @@ sync is not retried: after a failed <code>fsync</code> the kernel may already
 have dropped the pages, so a retry that succeeds would prove nothing.</p>
 
 <p><b>The shutdown checkpoint.</b> After the sync, if a vector index exists,
-a checkpoint is written: the HNSW graph lands in the file and the next open
-does not rebuild it — 9 ms instead of 3.4 s at 100 000 × 128. Vectors still
-waiting to be linked after a crash are written as waiting, and linked after
-the next open. The cost is that shutdown takes longer on a large database:
-the image is written into the new file as it is produced, so it is a copy on
-disk rather than one in memory. <code>--no-checkpoint</code> turns it off.
-The order is deliberate. The sync comes first, so even if the process is
-killed while the checkpoint is being written, the data is already on disk and
-only the graph is lost. The rewrite goes to a side file and is renamed, so a
-half-written checkpoint cannot corrupt anything.</p>
+a checkpoint is written: each HNSW graph that changed since it last reached
+the file is appended to it, and the next open restores it rather than
+rebuild it — 13 ms instead of 3.4 s at 100 000 × 128. Vectors still waiting
+to be linked after a crash are written as waiting, and linked after the next
+open. Nothing else in the file is rewritten, so a replica or an archive
+behind the stop is sent the writes it missed rather than a whole copy
+(<a href="replication.html">Replication</a>); the dead records the file
+holds go at its next compaction. The log says
+<code>checkpoint written: 1 HNSW graph(s) appended to the file</code>.
+<code>--no-checkpoint</code> turns it off. The order is deliberate. The sync
+comes first, so even if the process is killed while the checkpoint is being
+written, the data is already on disk and only the graph is lost: a graph
+cut short is cut off the file, and the next open restores the one before
+it and links the vectors written since.</p>
 </details>
 
 <h2 id="bucket">A home in a bucket</h2>
@@ -1319,13 +1323,13 @@ href="#compaction">Compaction</a>).</p>
 
 <p><b>The restart cost depends on how it stopped.</b>
 <code>docker stop</code> sends <code>SIGTERM</code> and a checkpoint is
-written, so the next open takes 9 ms. After <code>kill -9</code> or a
-cgroup OOM the graph of the last checkpoint is restored, and the vectors
-written since it go in unlinked: the server answers once the documents
-are read, and links them on a thread beside its queries,
-<code>near</code> measuring each of them until then. The only checkpoint
-the server writes on its own is the one at shutdown, but it appends its
-graphs to the file as they change — a graph that changed in 10 000 nodes,
+written, each changed graph appended to the file, so the next open takes
+13 ms. After <code>kill -9</code> or a cgroup OOM the graph the file last
+holds is restored, and the vectors written since it go in unlinked: the
+server answers once the documents are read, and links them on a thread
+beside its queries, <code>near</code> measuring each of them until then.
+The only checkpoint the server writes on its own is the one at shutdown,
+but it appends its graphs to the file as they change — a graph that changed in 10 000 nodes,
 once the file has grown by three times its record, logged as
 <code>1 graph written into the file</code>, with writes held off for
 the 5 ms that takes at 100 000 × 768 — so what waits is what came

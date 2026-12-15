@@ -455,6 +455,99 @@ records handed over to the bytes appended in turn; and a file written
 through two keeper's saves and a compact beside the database by this build
 and by the one before (2 811 714 and 847 955 bytes) compared equal.
 
+**A stop appends its graphs too.** A server's shutdown, and a node's
+close of a tenant, wrote a checkpoint where a graph was: the whole file
+rewritten as an image holding the graphs, so the next open restored them
+and linked nothing. That image took every record after the file's last
+image out of it, and a replica or an archive behind the stop -- whose
+place a primary opened again finds among those records, each sent with
+the time `<file>.times` kept
+([replication.md](replication.md#a-reopened-primarys-records)) -- was sent
+a whole image at the next start instead, though every write had its time;
+a primary holding no graph wrote no checkpoint and sent the records.
+#892's compatibility matrix met it, its part i2 taking a file with no
+graph so that the one image it counts is a write's with no time.
+Reproduced with this tree's binaries -- a primary under `--sync always`
+with an `@hnsw` field and 20 writes, a replica caught up and stopped, five
+writes more, the primary stopped by `SIGTERM` and started again, then the
+replica -- the replica's `/_replication/status` counted 1 image; 0 with no
+graph, under `--no-checkpoint`, and for a replica at the primary's change
+when it stopped. So the stop keeps the graphs as the keeper does, by
+appending (`Database::keep_graphs`): each graph that changed since it last
+reached the file, whatever `GRAPH_SAVE_CHANGES` and `GRAPH_SAVE_GROWTH`
+say, its nodes still waiting to be linked written as waiting, then a sync,
+all before the close's mark (`close_log`), so the stop still reads clean
+([replication.md](replication.md#a-streams-history)). The next open
+restores each graph from that record with nothing after it to link, as
+from the image; a graph that did not change since it reached the file --
+restored at the open, or saved by the keeper since -- is not appended
+again. At 100 000 x 128 under `--sync always`, a replica 1 000 writes
+behind (two puts of 500) when the primary stopped -- three rounds a side,
+the release `fennec-server`s of the base and of this change in turns, each
+begun under a load of 2.5 on the 8-core M1 (a scratch script of the case
+above) -- took the writes as records, its file grown by 525 020 bytes,
+where it was sent an image, its 59.6 MB file replaced by a 60.2 MB one,
+and caught up in 0.136-0.150 s against 0.091-0.096: over loopback with the
+file in the page cache the image is the quicker, as it arrives linked and
+the records' 1 000 vectors are linked on the replica, but its bytes are the
+whole file's, sent, written and fsynced, which a network and a disk pay
+and which grow with the file (the P6 soak's 1.05 GB image was 19-20 s of
+no apply, [replication.md](replication.md#a-reopened-primarys-records)).
+The primary's stop took 0.082-0.160 s against 0.095-0.162, and left its
+file at 64.7-67.4 MB against the image's 60.2 MB, its records and the
+keeper's and the stop's graph records in it. Its next open pays for the
+records: `fs::open_serving` of the two files, one build, 6.1 ms against
+13.1 (medians of 30, the file's pages cached as a stop leaves them) and
+169 against 279 ms with its pages read from the disk (20 copies, each
+flushed with `F_FULLFSYNC` first), `Store::replay_mapped` most of the
+difference as `sample` shows it -- the open of a file's tail, frame by
+frame, where an image's index is taken whole; the server's start to its
+`listening on` line 0.033-0.034 s against 0.034-0.042 in the rounds above.
+That is what every server whose file holds no graph has always paid at
+its start, and what the image did besides -- a file of its live records
+alone -- the file's own compaction does once half of it is dead
+([storage.md](storage.md#compaction)), every graph record in the tail
+counted dead there (`Garbage`). It cost the release `fennec-server` 448
+bytes of `__text` on aarch64 macOS, its `__TEXT` the pages it was.
+
+**A page restores the graph a server kept.** The browser module, which
+holds no node waiting, built every graph record in a tail again, so a
+server's file handed to a page -- restored from its image while the stop
+wrote one -- had its whole graph linked there once the stop appended it: a
+5 000 x 128 file a server stopped loaded (`db.load`) in 917 ms against 3.6
+for its image, 30 000 x 64 in 5 983 against 14.3. The module reads a flat
+record a server kept (versions 8 and 10) as the image's, and builds it
+again only where a node waits (`Read::flag`), as it does an image's: those
+files load in 5.7 and 20.3 ms, the tail's records replayed beside the
+image's index taken whole, and the 30 000 x 64 one stopped three times,
+10 000 vectors each run, in 33.8. The module has no `survey` to find a
+graph's last record, so it restores each record it meets: one for each
+stop that changed the graph, until a compaction drops them. Medians of 5,
+each file loaded into a fresh module under Node, the vectors distinct,
+begun under a load of 4.1 on the 8-core M1; the image figures moved by 0.3
+ms at most between the two modules. The module is 14 bytes larger (878
+201), its gzip 3 and its brotli 189 -- inside the 0.3 KB the layout of its
+bytes alone moves it; reading every kept version so, version 6 too, was
+22, 32 and 79. Held by
+`vector::tests::a_graph_kept_in_a_tail_restores_in_the_module`, which
+reads a record as the module does (`restore_graph_as::<false>`): with the
+module's refusal of a kept record back, it fails on version 10 built
+again.
+
+Rejected for the stop: the checkpoint kept, and said
+-- every deploy of a primary holding vectors would cost each replica and
+archive behind it a whole image, the cost a reopened primary's records
+were made to take away; a checkpoint only where nothing replicates -- a
+copy or an archive that connects later is not known at the stop, and a
+file would be kept two ways by who read it. Held by fennec-core's
+`crash::a_stop_appends_each_changed_graph_and_rewrites_nothing` (with
+`keep_graphs` a checkpoint, it fails on the file rewritten), fennec-http's
+`tenants::tests::a_tenant_closed_with_a_graph_keeps_the_records_of_its_file`
+(with the close's checkpoint back, the file's first write is no record of
+it) and fennec-server's
+`replica::a_replica_behind_a_primary_stopped_holding_a_graph_is_sent_its_writes`
+(with `keep_graphs` a checkpoint, the replica counts 1 image).
+
 ## Aliases
 
 **A vector written again is one node** (`VectorIndex::place`,

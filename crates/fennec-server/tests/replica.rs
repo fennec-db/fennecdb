@@ -485,3 +485,81 @@ fn a_replica_told_0_asks_nothing_and_an_older_primary_is_said_once() {
         1
     );
 }
+
+/// The images `node` says it took, as `/_replication/status` says it.
+fn images_of(node: &Server) -> u64 {
+    let a = node
+        .http()
+        .with_token(TOKEN)
+        .ask("GET", "/_replication/status", "");
+    number_after(&a.body, "\"images\":").unwrap_or_else(|| panic!("no images in {}", a.body))
+}
+
+/// A primary whose file holds an `@hnsw` graph, stopped cleanly and started
+/// again, sends a replica behind the stop the writes it lacks as records,
+/// as a primary holding no graph does. Its stop appends the graph to the
+/// file (`keep_graphs`); it rewrote the file as a checkpoint's image, which
+/// took those records out of it, and the replica took a whole image though
+/// every write had its time. The primary opened again links nothing: the
+/// graph is restored from its record. Where a file keeps no times --
+/// Windows, 32-bit -- the replica takes its image as after any restart.
+#[test]
+fn a_replica_behind_a_primary_stopped_holding_a_graph_is_sent_its_writes() {
+    let (pf, rf) = (tmp("graph-stop", "p.fennec"), tmp("graph-stop", "r.fennec"));
+    let (pf, rf) = (pf.to_str().unwrap(), rf.to_str().unwrap());
+    let args = [
+        "--file",
+        pf,
+        "--replication-token",
+        TOKEN,
+        "--sync",
+        "always",
+    ];
+    let put = |c: &mut Http, i: i64| {
+        c.run(&format!(
+            "put items {{v: [{i}, 1, 0.5, {}], n: {i}}}",
+            i % 3
+        ));
+    };
+    let primary = start(&args);
+    let mut p = primary.http();
+    p.run("create collection items (v vector<4> @hnsw(cosine), n int)");
+    for i in 0..20 {
+        put(&mut p, i);
+    }
+    let replica = replica_of(rf, &primary, "0");
+    caught_up(&replica, &primary);
+    let (code, log) = replica.terminate();
+    assert_eq!(code, 0, "{log}");
+    for i in 20..25 {
+        put(&mut p, i);
+    }
+    drop(p);
+    let (code, log) = primary.terminate();
+    assert_eq!(code, 0, "{log}");
+    assert!(
+        log.contains("checkpoint written: 1 HNSW graph(s) appended to the file"),
+        "{log}"
+    );
+
+    let primary = start(&args);
+    let replica = replica_of(rf, &primary, "0");
+    assert_eq!(caught_up(&replica, &primary), 26);
+    // Where the file keeps its records' times (64-bit Unix): Windows and
+    // 32-bit builds keep none, and send a replica behind any restart an
+    // image, a graph in the file or not.
+    let images = match cfg!(all(unix, target_pointer_width = "64")) {
+        true => 0,
+        false => 1,
+    };
+    assert_eq!(
+        images_of(&replica),
+        images,
+        "{}",
+        replica.log.lock().unwrap()
+    );
+    let mut r = replica.http();
+    sees(&mut r, 25);
+    let log = primary.log.lock().unwrap().clone();
+    assert!(!log.contains("vectors into the graph"), "{log}");
+}

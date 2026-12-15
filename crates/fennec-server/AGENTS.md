@@ -14,6 +14,7 @@ holding until the exit --, `--exit-on-stdin-close`'s end of stdin
 (`request_shutdown`) and a failure of what runs beside the database
 (`stop_with`, its exit code) set one flag, `SHUTDOWN`; the syncer, a file's
 or a node's, looks every `LOOK` whatever `--sync` is, syncs, checkpoints
+-- each changed graph appended, the file never rewritten (`keep_graphs`) --
 (only once `serving`, and exiting 0, `checkpoints`), lets the sync log go
 and ends the file with its close's mark, for its next open to keep its
 history (`Database::close_log`: held, the database is never dropped) and exits

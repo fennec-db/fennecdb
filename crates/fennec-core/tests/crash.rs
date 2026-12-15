@@ -583,6 +583,53 @@ fn the_last_whole_graph_record_is_the_one_restored() {
     assert_eq!(ids(&back, "get d select id limit 5000", &[]).len(), 2400);
 }
 
+/// A server's stop keeps its graphs (`keep_graphs`) by appending each that
+/// changed since it last reached the file, whatever `save_graphs`' bounds,
+/// where it rewrote the file as a checkpoint's image: the image took every
+/// record out of the file, and a replica behind the stop was sent a whole
+/// image at the next start rather than the writes it lacked. The bytes
+/// before stay as they were, the first write still a record of the tail;
+/// the next open restores the graph from the record, tombstone and all,
+/// nothing to link; the counter does not move, and a graph that did not
+/// change is not appended again. Nodes still waiting to be linked are
+/// written as waiting: the open after links them, none lost.
+#[test]
+fn a_stop_appends_each_changed_graph_and_rewrites_nothing() {
+    use fennec_core::engine::{GRAPH_SAVE_CHANGES, GRAPH_SAVE_GROWTH};
+    let (file, mut db) = saving(GRAPH_SAVE_CHANGES, GRAPH_SAVE_GROWTH);
+    let mut r = Rng(35);
+    put(&mut db, &mut r, 300);
+    exec(&mut db, "del d where id = 7", &[]);
+    assert!(!db.graphs_due(), "the keeper's bounds are not reached");
+    let before = file.0.lock().unwrap().clone();
+    let seq = db.change_seq();
+    assert_eq!(db.keep_graphs().unwrap(), 1);
+    assert_eq!(db.change_seq(), seq);
+    let after = file.0.lock().unwrap().clone();
+    assert!(
+        after.len() > before.len() && after.starts_with(&before),
+        "the file was rewritten: {} bytes, {} before",
+        after.len(),
+        before.len()
+    );
+    assert!(fennec_core::engine::tail_find(&after, 1).unwrap().is_some());
+    assert_eq!(db.keep_graphs().unwrap(), 0);
+    assert_eq!(file.0.lock().unwrap().len(), after.len());
+    let back = reopen_serving(&file);
+    assert_eq!(back.unlinked(), 0);
+    assert_eq!(arena(&back, "d"), arena(&db, "d"), "restored, not rebuilt");
+
+    put(&mut db, &mut r, 50);
+    let mut waiting = reopen_serving(&file);
+    assert_eq!(waiting.unlinked(), 50);
+    assert_eq!(waiting.keep_graphs().unwrap(), 1);
+    assert_eq!(reopen_serving(&file).unlinked(), 50);
+    let linked = reopen(&file);
+    assert_eq!(linked.unlinked(), 0);
+    assert_eq!(arena(&linked, "d"), arena(&db, "d"));
+    assert_eq!(ids(&linked, "get d select id limit 5000", &[]).len(), 349);
+}
+
 /// `rerank` reads the stored vectors, and a `vector<N, f16>` field is
 /// stored halved under its own tag: it used to read as empty, and the
 /// rerank returned no rows.

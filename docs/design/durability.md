@@ -1183,8 +1183,10 @@ asked for before that thread was: read after it, the flag was a
 supervisor's answer to the thread's own `listening on` line 1 time in 200
 beside 16 busy loops, and a server that had served kept no graph) and only
 when it exits 0 (`checkpoints`), a server's or
-a node's (`Tenants::shutdown_with`): a checkpoint rewrites the whole file,
-and the review of #383 measured a file server of 100 000 64-dimension
+a node's (`Tenants::shutdown_with`): a checkpoint rewrote the whole file
+then -- it appends each graph that changed now (`Database::keep_graphs`,
+[hnsw.md](hnsw.md#graphs-in-the-tail)), a record of the whole graph each,
+which a failed start's tries would add up as well -- and the review of #383 measured a file server of 100 000 64-dimension
 vectors whose port was held log `checkpoint written` at every failed start,
 its inode new and its file 26.4, 28.4, 28.9, 29.3 MB, each graph a part
 (the next open still linked 91 691 vectors), a `--dir --replica-of` standby
