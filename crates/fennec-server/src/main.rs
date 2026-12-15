@@ -102,10 +102,11 @@ usage: fennec-server [options]
                             at every 5 s, tenants and replicas too
                             default: 0.5 (the file stays under twice its data)
       --no-checkpoint       do not write a checkpoint on shutdown. The
-                            default is to write one: the HNSW graph lands in
-                            the file and the next open does not rebuild it
-                            (4.4 s -> 9 ms at 100k x 128). It lengthens
-                            shutdown and peaks memory at ~3x the file
+                            default is to write one: each HNSW graph that
+                            changed is appended to the file and the next
+                            open does not rebuild it (4.4 s -> 9 ms at
+                            100k x 128). Nothing else is rewritten: a
+                            replica behind the stop is sent its writes
       --exit-on-stdin-close  shut down as on SIGTERM -- sync, checkpoint,
                             the file's lock let go, exit 0 -- once stdin
                             ends: for a parent holding a pipe on it, whose

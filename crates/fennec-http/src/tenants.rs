@@ -1079,7 +1079,8 @@ impl Tenants {
     }
 
     /// Whether closing a tenant (idle, delete, shutdown) writes a checkpoint
-    /// when it has a vector index -- the same trade as `--no-checkpoint`.
+    /// when it has a vector index, each graph that changed appended to its
+    /// file (`Database::keep_graphs`) -- the same trade as `--no-checkpoint`.
     pub fn with_checkpoint(mut self, on: bool) -> Tenants {
         self.checkpoint = on;
         self
@@ -2403,7 +2404,10 @@ impl Tenants {
     /// Closes the slot's tenant if nothing but the slot holds it or its
     /// database and it is not frozen: checkpoint when there is a graph to
     /// keep, then the last `Arc` goes and `Drop` does the final sync -- all
-    /// under the slot lock.
+    /// under the slot lock. The checkpoint appends the graphs that changed
+    /// (`Database::keep_graphs`) rather than rewrite the file, whose image
+    /// took the records out of it: a copy or an archive behind the close was
+    /// sent the tenant's whole image at its next open.
     fn close(&self, held: &mut Held) -> bool {
         self.close_with(held, self.checkpoint)
     }
@@ -2465,7 +2469,7 @@ impl Tenants {
         if checkpoint {
             let mut g = t.write();
             if g.stats().iter().any(|s| !s.vector_indexes.is_empty()) {
-                if let Err(e) = g.checkpoint() {
+                if let Err(e) = g.keep_graphs() {
                     crate::log!("could not write the checkpoint ({}): {e}", t.name);
                 }
             }
@@ -3347,7 +3351,7 @@ impl Tenants {
                 }
                 let graphs = g.stats().iter().any(|s| !s.vector_indexes.is_empty());
                 if checkpoint && self.checkpoint && graphs {
-                    if let Err(e) = g.checkpoint() {
+                    if let Err(e) = g.keep_graphs() {
                         crate::log!("could not write the checkpoint ({}): {e}", t.name);
                     }
                 }
@@ -4587,6 +4591,41 @@ mod tests {
             upstream: None,
             sync_on_write: true,
         })
+    }
+
+    /// A tenant closed with a graph keeps it by appending it
+    /// (`Database::keep_graphs`) where a checkpoint rewrote its file as an
+    /// image: the file still holds its first write as a record of its tail,
+    /// which a copy or an archive behind the close is sent from there, and
+    /// the open after restores the graph with nothing to link.
+    #[test]
+    fn a_tenant_closed_with_a_graph_keeps_the_records_of_its_file() {
+        let dir = scratch("graph-close");
+        let reg = replicating(&dir);
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection d (v vector<4> @hnsw(cosine))");
+        for i in 0..20 {
+            run(&t, &format!("put d {{v: [{i}, 1, 0.5, {}]}}", i % 3));
+        }
+        drop(t);
+        // Waited for, as `half_swapped` does: a linking slice or a warm-up
+        // holds the database a few milliseconds past a write.
+        let until = Instant::now() + Duration::from_secs(30);
+        while reg.open_tenants().iter().any(|t| t.name == "t") {
+            reg.close_idle(Duration::ZERO);
+            assert!(Instant::now() < until, "the tenant was never closed");
+            std::thread::yield_now();
+        }
+        let bytes = std::fs::read(reg.path("t")).unwrap();
+        assert!(
+            fennec_core::engine::tail_find(&bytes, 1).unwrap().is_some(),
+            "the close rewrote the file: its first write is no record of it"
+        );
+        let t = reg.get("t").unwrap();
+        assert_eq!(t.db.read().unwrap().unlinked(), 0);
+        drop(t);
+        drop(reg);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A tenant whose database something beside the queries holds -- a
