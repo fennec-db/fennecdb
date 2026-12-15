@@ -872,11 +872,11 @@ kept. Three things that order cannot say alone:
 
 `compat.yml` (`make compat-check`) drives the order with the last
 published release's server and `fennec` and its tag's router, weekly and
-on every release tag, and every case below against those binaries
+on every release tag, and most cases below against those binaries
 (`tools/compat-matrix.sh`; docs/design/compatibility.md says which part
-holds which); `make upgrade-check` drives them by hand against the commits
-before a kind, an op or the checksums, readers from before 0.2.0. More
-than one release back is not driven in CI.
+holds which, and which lines none drives yet); `make upgrade-check` drives
+them by hand against the commits before a kind, an op or the checksums,
+readers from before 0.2.0. More than one release back is not driven in CI.
 
 **A release whose first use moves the format says so in its notes.** The
 first release with named statements is one: installing it changes nothing
@@ -1246,14 +1246,16 @@ Before a 1.x tag, check:
    replica, an archiver, `fennec`, a router and a node of either release
    beside the other's, each working or stopping in words, never reading
    wrong, and a rolling upgrade under writes losing no acknowledged one --
-   every line of *Every reader upgrades before any primary* driven against
-   the previous release's binaries: its replica and archiver following
-   this tree's primary, its `fennec` and server reading what they kept,
-   its router reading a tenant's schema and its node taking a tenant moved
-   onto it, each reading what it knows and stopping in words, changing
-   nothing, at what it does not (a sealed file of a later version), and
-   this tree naming what that release writes into an archive it cannot
-   read. `make upgrade-check` (by hand) still passes against the commits
+   the lines of *Every reader upgrades before any primary* the matrix has
+   parts for driven against the previous release's binaries: its replica
+   and archiver following this tree's primary, its `fennec` and server
+   reading what they kept, its router reading a tenant's schema and its
+   node taking a tenant moved onto it, each reading what it knows and
+   stopping in words, changing nothing, at what it does not (a sealed file
+   of a later version), and this tree naming what that release writes into
+   an archive it cannot read; the lines no part drives yet are named in
+   docs/design/compatibility.md's *Replication and archives* row. `make
+   upgrade-check` (by hand) still passes against the commits
    before kind 13, its ops and the checksums: what only a reader from
    before 0.2.0 shows, an older replica stopping by name on a record kind
    or tag it does not know. The notes name any feature whose first use
