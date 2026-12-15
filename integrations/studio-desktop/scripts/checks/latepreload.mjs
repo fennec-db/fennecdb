@@ -32,7 +32,8 @@ await quit(app);
 
 step('the control: without the guard the same window keeps the document with no bridge, and says nothing');
 app = startApp('latepreload-control', { FENNEC_DESKTOP_OPEN: SMALL, FENNEC_DESKTOP_BRIDGELESS_FIRST: '1', FENNEC_DESKTOP_NO_PRELOAD_GUARD: '1' });
-await waitFor((l) => l.what === 'did-navigate' && l.key === KEY, 60000, 'the window loaded');
+// One load, in a cold browser: on Windows held to the studio's bound like every first load.
+await waitFor((l) => l.what === 'did-navigate' && l.key === KEY, STUDIO_MS, 'the window loaded');
 // The guard's load again came within a second of the first in every run above; five is the wait for what must not come.
 await waitNone((l) => l.key === KEY && l.detail?.type === 'state', 5000, 'a document with no bridge reported');
 assert.equal(loads(), 1, 'loaded once, and left so');
