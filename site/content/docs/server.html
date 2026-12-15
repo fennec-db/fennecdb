@@ -635,7 +635,7 @@ have dropped the pages, so a retry that succeeds would prove nothing.</p>
 <p><b>The shutdown checkpoint.</b> After the sync, if a vector index exists,
 a checkpoint is written: each HNSW graph that changed since it last reached
 the file is appended to it, and the next open restores it rather than
-rebuild it — 9 ms instead of 3.4 s at 100 000 × 128. Vectors still waiting
+rebuild it — 13 ms instead of 3.4 s at 100 000 × 128. Vectors still waiting
 to be linked after a crash are written as waiting, and linked after the next
 open. Nothing else in the file is rewritten, so a replica or an archive
 behind the stop is sent the writes it missed rather than a whole copy
@@ -1324,7 +1324,7 @@ href="#compaction">Compaction</a>).</p>
 <p><b>The restart cost depends on how it stopped.</b>
 <code>docker stop</code> sends <code>SIGTERM</code> and a checkpoint is
 written, each changed graph appended to the file, so the next open takes
-9 ms. After <code>kill -9</code> or a cgroup OOM the graph the file last
+13 ms. After <code>kill -9</code> or a cgroup OOM the graph the file last
 holds is restored, and the vectors written since it go in unlinked: the
 server answers once the documents are read, and links them on a thread
 beside its queries, <code>near</code> measuring each of them until then.

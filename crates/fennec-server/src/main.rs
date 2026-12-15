@@ -104,7 +104,7 @@ usage: fennec-server [options]
       --no-checkpoint       do not write a checkpoint on shutdown. The
                             default is to write one: each HNSW graph that
                             changed is appended to the file and the next
-                            open does not rebuild it (4.4 s -> 9 ms at
+                            open does not rebuild it (4.4 s -> 13 ms at
                             100k x 128). Nothing else is rewritten: a
                             replica behind the stop is sent its writes
       --exit-on-stdin-close  shut down as on SIGTERM -- sync, checkpoint,
