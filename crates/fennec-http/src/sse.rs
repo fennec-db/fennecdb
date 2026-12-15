@@ -660,11 +660,18 @@ impl Opened {
                 let mut quiet = false;
                 let mut view = None;
                 let mut own = None;
+                let mut withheld = false;
                 if let Who::Scoped(scope) = who {
                     quiet = matches!(sub.filter, Some(Expr::Lit(Value::Bool(false))));
                     let shape = if quiet { None } else { sub.filter.take() };
+                    withheld = scope.withholds(&sub.collection);
+                    // A shape that holds nothing reads its rows' ids alone,
+                    // but where its token may be withheld a field: then the
+                    // rows as the token is shown them, masked and digested
+                    // and never sent, so a write to a withheld field alone
+                    // wakes no live query (`Seen`).
                     if quiet {
-                        sub.project = Some(vec!["id".to_string()]);
+                        sub.project = (!withheld).then(|| vec!["id".to_string()]);
                     }
                     if who.reaches_out() {
                         own = Some((shape.clone(), sub.project.clone()));
@@ -677,11 +684,11 @@ impl Opened {
                     sub.filter = scope.subscribed(&sub.collection, shape)?;
                 }
                 let reach = Reach::of(who, &sub, own);
-                Ok((sub, quiet, view, reach))
+                Ok((sub, quiet, view, reach, withheld))
             });
             (sub, at)
         };
-        let (sub, quiet, view, reach) = match sub {
+        let (sub, quiet, view, reach, withheld) = match sub {
             Ok(s) => s,
             Err(e) => {
                 // Over a collection the token is granted nothing on, the
@@ -705,14 +712,19 @@ impl Opened {
         // go with no write to them ([`enter_and_leave`]), which only the
         // rows it was sent can tell.
         //
-        // Masked, each id keeps a digest of the row as it was sent, and a
-        // row written again that shows the same is not sent: a write to a
-        // field the token does not see would otherwise tell it when that
-        // field changed, which a scoped poll's content tag (`same_answer`)
-        // keeps from it as well.
+        // Where a read rule of the token's names the fields it shows, each
+        // id keeps a digest of the row as it was sent, and a row written
+        // again that shows the same is not sent: a write to a field the
+        // token does not see would otherwise tell it when that field
+        // changed, which a scoped poll's content tag (`same_answer`) keeps
+        // from it as well. Asked of the rules, not of the mask: a `select`
+        // naming shown fields alone leaves no column to mask, and digests
+        // kept only where a mask was sent every write to a row it read --
+        // a keeper's board told which hex another kindled, its `heat`
+        // withheld (docs/design/access.md#field-lists).
         let seen = (who.scope().is_some() || reach.is_some()).then(|| Seen {
             ids: Default::default(),
-            digests: shows(&view).is_some(),
+            digests: withheld,
         });
         // A token is checked as the stream opens, and a stream is held for
         // as long as its client stays: past the token's `exp` it is ended,
@@ -1733,9 +1745,9 @@ fn same_values(xs: &[Expr], ys: &[Expr]) -> bool {
 /// The rows the shape holds `now`, as a change to a stream that was sent
 /// `seen`: those it was not sent enter, and those it was sent and the
 /// shape no longer holds leave -- a deletion, told only of a row it was
-/// sent. Where its rows are masked every row goes, and those that show
-/// what they showed when sent are left out by their digests: a row the
-/// rules now admit by another field list shows other fields.
+/// sent. Where its token may be withheld a field every row goes, and those
+/// that show what they showed when sent are left out by their digests: a
+/// row the rules now admit by another field list shows other fields.
 fn enter_and_leave(b: &mut ChangeBatch, now: ResultSet, seen: &Seen) {
     let held: std::collections::HashSet<DocId> = now.rows.iter().map(|r| r.id).collect();
     let put: std::collections::HashSet<DocId> = b.puts.rows.iter().map(|r| r.id).collect();
@@ -1755,7 +1767,10 @@ fn enter_and_leave(b: &mut ChangeBatch, now: ResultSet, seen: &Seen) {
 }
 
 /// The rows a scoped stream was sent, by id: the ones it may be told
-/// left. Where its rows are masked, each with a digest of the row as sent.
+/// left. Where a read rule of its token names the fields it shows
+/// (`Scope::withholds`), each with a digest of the row as sent, whatever
+/// its list: masked or not, a row it reads may hold a field it is not
+/// shown.
 struct Seen {
     ids: std::collections::HashMap<DocId, u64>,
     digests: bool,
@@ -2907,6 +2922,108 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(hub.wait(900, Duration::from_millis(50)), 900);
         assert!(t.elapsed() >= Duration::from_millis(40));
+    }
+
+    /// A stream of a token whose read rule names the fields it shows is
+    /// sent no row a write left showing what it showed, whatever its own
+    /// `select`: one naming shown fields alone left no column to mask, kept
+    /// no digest and was sent every write to its rows -- a keeper told when
+    /// another kindled a hex, its `heat` withheld (Wickfen's F1). Nor is a
+    /// live query's stream (`where=false`) woken by such a write. A write
+    /// to a shown field reaches each; a stream whose token is withheld
+    /// nothing of the collection -- unscoped, or fielded on another -- is
+    /// sent every write to its rows, as it chose. Turn by turn, so the
+    /// withheld write is looked at alone, never in one batch with the next.
+    #[test]
+    fn a_streams_own_select_opens_nothing_a_rule_withholds() {
+        let access = crate::access::Access::new(
+            b"thirty-two bytes and a few more, for HS256",
+            "board read(hex, state) for keeper\nboard read for owner\nnotes read(title) for owner\n",
+        )
+        .unwrap();
+        let who = |claims: &str| {
+            let token = access.mint(claims).unwrap();
+            Who::Scoped(Arc::new(access.scope(&token, 0).unwrap()))
+        };
+        let (keeper, owner) = (
+            who(r#"{"sub":"kB","role":"keeper"}"#),
+            who(r#"{"sub":"o","role":"owner"}"#),
+        );
+        let mut db = Database::new();
+        for q in [
+            "create collection board (hex int @unique, state text, heat int)",
+            "create collection notes (title text, body text)",
+            r#"put board [{hex: 1, state: "open", heat: 0}, {hex: 2, state: "open", heat: 0}]"#,
+        ] {
+            db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+        }
+        let db = Arc::new(RwLock::new(db));
+        let write = |q: &str| {
+            let mut g = db.write().unwrap();
+            g.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+        };
+        let (cfg, hub) = (Config::default(), Hub::new());
+        let never = || false;
+        let open = |who: &Who, query: &[(&str, &str)]| {
+            let req = Request {
+                method: crate::http::Method::Get,
+                target: "/board/changes".into(),
+                path: "/board/changes".into(),
+                query: (query.iter())
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                headers: Vec::new(),
+                body: Vec::new(),
+                keep_alive: true,
+            };
+            let mut out = Vec::new();
+            let o = Opened::open(&db, &req, who).ok().expect("it opens");
+            let s = o.start(&db, &mut out, &ServerClocks).expect("it seeds");
+            assert!(out.starts_with(b"event: seed\n"));
+            s
+        };
+        let shown = [("select", "hex,state")];
+        let mut streams = [
+            ("a keeper's select of shown fields", open(&keeper, &shown)),
+            ("a keeper's whole rows", open(&keeper, &[])),
+            (
+                "a keeper's live query",
+                open(&keeper, &[("select", "id"), ("where", "false")]),
+            ),
+            ("the server's select", open(&Who::Full, &shown)),
+            ("an owner's select", open(&owner, &shown)),
+        ];
+        let turn = |s: &mut Stream| {
+            let mut out = Vec::new();
+            assert!(matches!(
+                s.turn(&db, &cfg, &hub, &mut out, &ServerClocks, never),
+                Turn::Wait { .. }
+            ));
+            String::from_utf8(out).unwrap()
+        };
+        for (name, s) in &mut streams {
+            assert_eq!(turn(s), "", "{name}: nothing written");
+        }
+        write("set board {heat: 1} where hex = 1");
+        for (i, (name, s)) in streams.iter_mut().enumerate() {
+            let heard = turn(s);
+            match i {
+                0..=2 => assert_eq!(heard, "", "{name} told of a withheld write"),
+                _ => assert!(
+                    heard.starts_with("event: change\n") && heard.contains(r#""id":1"#),
+                    "{name} not sent the write it chose to hear: {heard}"
+                ),
+            }
+        }
+        write(r#"set board {state: "lit"} where hex = 1"#);
+        for (i, (name, s)) in streams.iter_mut().enumerate() {
+            let heard = turn(s);
+            assert!(heard.starts_with("event: change\n"), "{name}: {heard}");
+            match i {
+                2 => assert!(heard.contains(r#""puts":[],"dels":[]"#), "{name}: {heard}"),
+                _ => assert!(heard.contains(r#""lit""#), "{name}: {heard}"),
+            }
+        }
     }
 
     /// A request waiting on `hub` for `change` until `look` finds it there,
