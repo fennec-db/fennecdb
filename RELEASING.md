@@ -872,11 +872,11 @@ kept. Three things that order cannot say alone:
 
 `compat.yml` (`make compat-check`) drives the order with the last
 published release's server and `fennec` and its tag's router, weekly and
-on every release tag, and every case below against those binaries
-(`tools/compat-matrix.sh`; docs/design/compatibility.md says which part
-holds which); `make upgrade-check` drives them by hand against the commits
-before a kind, an op or the checksums, readers from before 0.2.0. More
-than one release back is not driven in CI.
+on every release tag, and every line of the upgrade lists below against
+those binaries (`tools/compat-matrix.sh`; docs/design/compatibility.md
+says which part holds which); `make upgrade-check` drives them by hand
+against the commits before a kind, an op or the checksums, readers from
+before 0.2.0. More than one release back is not driven in CI.
 
 **A release whose first use moves the format says so in its notes.** The
 first release with named statements is one: installing it changes nothing
@@ -1269,8 +1269,7 @@ Before a 1.x tag, check:
    words, changing nothing, at what it does not (a sealed file of a later
    version), and this tree naming what that release writes into an archive
    it cannot read. `make upgrade-check` (by hand) still passes against the
-   commits
-   before kind 13, its ops and the checksums: what only a reader from
+   commits before kind 13, its ops and the checksums: what only a reader from
    before 0.2.0 shows, an older replica stopping by name on a record kind
    or tag it does not know. The notes name any feature whose first use
    moves the file format, and say that every reader upgrades before any

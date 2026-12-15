@@ -691,10 +691,11 @@ until_held() {
     done
 }
 
-# caught_up COPY PRIMARY WHAT: waits, bounded, for COPY's replication status
-# to say it is connected, `behind` 0 and at PRIMARY's change counter --
-# RELEASING.md's condition, the counter beside it so a copy that stopped
-# short says so; the case's failure where it does not in 30 s.
+# caught_up COPY PRIMARY WHAT [LOG]: waits, bounded, for COPY's replication
+# status to say it is connected, `behind` 0 and at PRIMARY's change counter
+# -- RELEASING.md's condition, the counter beside it so a copy that stopped
+# short says so; the case's failure where it does not in 30 s, naming LOG's
+# last line of a refusal where LOG, the copy's log, is given.
 caught_up() {
     local s= p= end=$(($(date +%s) + 30))
     while [ "$(date +%s)" -lt "$end" ]; do
@@ -706,7 +707,27 @@ caught_up() {
         fi
         sleep 0.05
     done
-    fail "$3 is not connected, \`behind\` 0, at its primary's counter (${p:-none said}) after 30 s: its status $(echo "$s" | cut -c1-200)"
+    fail "$3 is not connected, \`behind\` 0, at its primary's counter (${p:-none said}) after 30 s: its status $(echo "$s" | cut -c1-200)${4:+; its log: $(log_line "$4" 'could not\|refus\|certif\|handshake\|error')}"
+}
+
+# images_of COPY: the images COPY's replication status says it took.
+images_of() {
+    status "$1" | jq -er .images
+}
+
+# as_records COPY IMAGES WHAT: COPY took no image past IMAGES, the count read
+# once it stood at its primary's counter before the history, so every write
+# of the history reached it as a record: the copy read this tree's records,
+# not an image holding them. Its reads and its counter alone do not tell --
+# a copy that attaches late, or reconnects past what its primary's buffer
+# kept, is sent an image and ends the same. 0.2.0 counts an image before it
+# says it is connected (`Follower::session`), so the count `caught_up` leaves
+# moves only with an image taken after it.
+as_records() {
+    local now
+    now=$(images_of "$1") || fail "no image count from $3's status"
+    [ "$now" = "$2" ] ||
+        fail "$3 took an image during the history (\`images\` $2 before it, $now after), not every write as a record: its status $(status "$1" | cut -c1-200)"
 }
 
 # log_line LOG PATTERN: the last line of LOG matching PATTERN (grep -i),
@@ -723,7 +744,7 @@ log_line() {
 # awk, not a pipe of greps: no line is no failure of a pipeline.
 tls_addr() {
     local log=$1 pid=$2 a=
-    for _ in $(seq 1 600); do
+    local end=$(($(date +%s) + 30)); while [ "$(date +%s)" -lt "$end" ]; do
         a=$(awk '/listening on: https:\/\//{ match($0, /https:\/\/[^ ]*/); print substr($0, RSTART, RLENGTH); exit }' "$log" 2>/dev/null || true)
         if [ -n "$a" ]; then
             echo "https://localhost:${a##*:}"
@@ -1965,11 +1986,12 @@ case_g2() { https_case g2 "$NEW" "$OLD"; }
 # takes nothing (upgrade-order.sh drives it against its base), and the last
 # release, which dials HTTPS, must follow one. This tree's file server
 # serving HTTPS alone (`--tls-cert`), the release's started on it beside
-# (`--replica-of https://localhost:PORT`, the tests' CA its `--tls-ca`)
-# before the history, which reaches it as records over TLS: its reads held
-# by the primary's, connected, `behind` 0, at the primary's counter.
+# (`--replica-of https://localhost:PORT`, the tests' CA its `--tls-ca`) and
+# at its counter before the history, which reaches it as records over TLS
+# (`as_records`): its reads held by the primary's, connected, `behind` 0, at
+# the primary's counter.
 case_g3() {
-    local certs=$ROOT/crates/fennec-http/tests/certs P R want
+    local certs=$ROOT/crates/fennec-http/tests/certs P R want images
     # The primary answers HTTPS alone, so every curl of the case trusts the
     # tests' CA, as the replica is told to by --tls-ca.
     export CURL_CA_BUNDLE=$certs/ca.pem
@@ -1979,21 +2001,25 @@ case_g3() {
     server replica "$OLD" --file "$C/r.fennec" --http-token t --replication-token r --replica-of "$P" \
         --tls-ca "$certs/ca.pem"
     R=$ADDR
+    caught_up "$R" "$P" "the old replica of the https:// primary, before the history," "$C/replica.log"
+    images=$(images_of "$R")
     written "$P"
     want=$(state "$P")
     answered "the https:// primary's reads of its own history" "$want"
     until_held "$R" "$want" ||
         fail "the old replica of the https:// primary does not hold its reads: $(first_difference "$want" "$(state "$R")"); its log: $(log_line "$C/replica.log" 'could not\|refus\|certif\|handshake\|error')"
     caught_up "$R" "$P" "the old replica of the https:// primary"
-    held g3 "the old replica followed a new primary serving HTTPS alone, at https://localhost (--replica-of, the tests' CA its --tls-ca), through all ${#HISTORY[@]} writes: its reads held by the primary's, connected, \`behind\` 0, at the primary's counter ($(seq_of "$P"))"
+    as_records "$R" "$images" "the old replica of the https:// primary"
+    held g3 "the old replica followed a new primary serving HTTPS alone, at https://localhost (--replica-of, the tests' CA its --tls-ca), through all ${#HISTORY[@]} writes, each a record over TLS (\`images\` $images throughout): its reads held by the primary's, connected, \`behind\` 0, at the primary's counter ($(seq_of "$P"))"
 }
 
 # g4: the same line for a node's tenant: this tree's router (`--replicas`)
 # and node serving HTTPS, recorded at https://, the tenant's replica placed
 # on a node of the release in the clear, which dials its primary's address
-# as the router hands it over, the tests' CA its `--tls-ca`.
+# as the router hands it over, the tests' CA its `--tls-ca`; at its counter
+# before the history, which reaches it as records, as g3's.
 case_g4() {
-    local certs=$ROOT/crates/fennec-http/tests/certs url rt code rep want
+    local certs=$ROOT/crates/fennec-http/tests/certs url rt code rep want images
     export CURL_CA_BUNDLE=$certs/ca.pem
     spawn "$C/p.log" "$NEW/fennec-server" --dir "$C/p" --http 127.0.0.1:0 --admin-token ap --replication-token r \
         --tls-cert "$certs/server.pem" --tls-key "$certs/server.key"
@@ -2011,13 +2037,16 @@ case_g4() {
     admin "$rt" GET /_shard/tenants/secure >/dev/null
     rep=$(jq -r '.replica // .replica_on // empty' "$C/admin.out")
     [ "$rep" = c ] || fail "the tenant's replica is on '$rep', not on the old node c: $(cat "$C/admin.out")"
+    caught_up "$(node_at c)/t/secure" "$url/t/secure" "the old node's replica of the tenant on the https:// node, before the history," "$C/c.log"
+    images=$(images_of "$(node_at c)/t/secure")
     written "$rt/t/secure"
     want=$(state "$rt/t/secure")
     answered "the https:// node's reads of its tenant" "$want"
     until_held "$(node_at c)/t/secure" "$want" ||
         fail "the old node's replica of the tenant on the https:// node does not hold its reads: $(first_difference "$want" "$(state "$(node_at c)/t/secure")"); its log: $(log_line "$C/c.log" 'could not\|refus\|certif\|handshake\|error')"
     caught_up "$(node_at c)/t/secure" "$url/t/secure" "the old node's replica of the tenant on the https:// node"
-    held g4 "a tenant's replica placed by this tree's router on a node of the release, its primary a node of this tree's recorded at https://: followed over TLS (the tests' CA its --tls-ca) through all ${#HISTORY[@]} writes, its reads held by the primary's, connected, \`behind\` 0, at its counter"
+    as_records "$(node_at c)/t/secure" "$images" "the old node's replica of the tenant on the https:// node"
+    held g4 "a tenant's replica placed by this tree's router on a node of the release, its primary a node of this tree's recorded at https://: followed over TLS (the tests' CA its --tls-ca) through all ${#HISTORY[@]} writes, each a record (\`images\` $images throughout), its reads held by the primary's, connected, \`behind\` 0, at its counter"
 }
 
 # --- h: a dropped field across a compact -----------------------------------------
@@ -2459,7 +2488,7 @@ TICK_WAIT=150
 # are this tree's, s, c and m the release's: s p1's standby, and a tenant on
 # p2 takes its replica on c or m, the only nodes in no pair besides p2.
 case_j() {
-    local rt code n rep to want out sched_at took
+    local rt code n rep to want out sched_at took images
     server p1 "$NEW" --dir "$C/p1" --admin-token ap1 --replication-token r
     echo "$ADDR" >"$C/p1.addr"
     server s "$OLD" --dir "$C/s" --admin-token as --replication-token r --replica-of "$(node_at p1)"
@@ -2493,13 +2522,16 @@ case_j() {
     # j1: the pair's standby.
     code=$(admin "$rt" PUT /_shard/tenants/pair '{"node":"p1"}')
     case $code in 2??) ;; *) fail "the create on the new node with the old standby was refused ($code): $(cat "$C/admin.out")" ;; esac
+    caught_up "$(node_at s)/t/pair" "$(node_at p1)/t/pair" "the old standby, before the history," "$C/s.log"
+    images=$(images_of "$(node_at s)/t/pair")
     written "$rt/t/pair"
     want=$(state "$rt/t/pair")
     answered "the new primary's reads of the tenant its old standby follows" "$want"
     until_held "$(node_at s)/t/pair" "$want" ||
         fail "the old standby does not hold the new primary's reads: $(first_difference "$want" "$(state "$(node_at s)/t/pair")"); its log: $(log_line "$C/s.log" 'could not\|refus')"
     caught_up "$(node_at s)/t/pair" "$(node_at p1)/t/pair" "the old standby"
-    held j1 "a node pair's standby of the release, following this tree's primary node: a tenant created there by this tree's router, all ${#HISTORY[@]} writes of the history, the standby's reads held by the primary's, connected, \`behind\` 0, at its counter"
+    as_records "$(node_at s)/t/pair" "$images" "the old standby"
+    held j1 "a node pair's standby of the release, following this tree's primary node: a tenant created there by this tree's router, all ${#HISTORY[@]} writes of the history, each a record (\`images\` $images throughout), the standby's reads held by the primary's, connected, \`behind\` 0, at its counter"
 
     # j2: a tenant's replica, placed by --replicas on a node of the release.
     code=$(admin "$rt" PUT /_shard/tenants/acme '{"node":"p2"}')
@@ -2510,13 +2542,16 @@ case_j() {
     c | m) ;;
     *) fail "the tenant's replica is on '$rep', not on c or m, the old nodes in no pair: $(cat "$C/admin.out")" ;;
     esac
+    caught_up "$(node_at "$rep")/t/acme" "$(node_at p2)/t/acme" "the old replica on $rep, before the history," "$C/$rep.log"
+    images=$(images_of "$(node_at "$rep")/t/acme")
     written "$rt/t/acme"
     want=$(state "$rt/t/acme")
     answered "the new primary's reads of the tenant its old replica follows" "$want"
     until_held "$(node_at "$rep")/t/acme" "$want" ||
         fail "the old replica on $rep does not hold the new primary's reads: $(first_difference "$want" "$(state "$(node_at "$rep")/t/acme")"); its log: $(log_line "$C/$rep.log" 'could not\|refus')"
     caught_up "$(node_at "$rep")/t/acme" "$(node_at p2)/t/acme" "the old replica on $rep"
-    held j2 "a tenant's replica placed by --replicas on a node of the release, following this tree's primary node: all ${#HISTORY[@]} writes, the replica's reads held by the primary's, connected, \`behind\` 0, at its counter"
+    as_records "$(node_at "$rep")/t/acme" "$images" "the old replica on $rep"
+    held j2 "a tenant's replica placed by --replicas on a node of the release, following this tree's primary node: all ${#HISTORY[@]} writes, each a record (\`images\` $images throughout), the replica's reads held by the primary's, connected, \`behind\` 0, at its counter"
 
     # j3: the tenant's hook set, relayed onto its new primary and copied by
     # `hook-secrets` onto its old replica, then onto the old node a move
@@ -2525,7 +2560,7 @@ case_j() {
     case $code in 2??) ;; *) fail "the router refused the tenant's hook ($code): $(cat "$C/admin.out")" ;; esac
     out=$(event "$rt/t/acme/_hooks/gh" '{"after":"aaa","ref":"refs/heads/main"}' j3-new || true)
     case $out in *' 200') ;; *) fail "the new primary did not take a verified event: $out" ;; esac
-    for _ in $(seq 1 600); do
+    local end=$(($(date +%s) + 30)); while [ "$(date +%s)" -lt "$end" ]; do
         out=$(curl -sS --max-time 30 -H "Authorization: Bearer a$rep" "$(node_at "$rep")/_admin/tenants/acme/hooks" || true)
         echo "$out" | jq -e '[.hooks[].name] == ["gh"]' >/dev/null 2>&1 && break
         sleep 0.05
