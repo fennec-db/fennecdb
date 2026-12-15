@@ -501,7 +501,8 @@ fn images_of(node: &Server) -> u64 {
 /// file (`keep_graphs`); it rewrote the file as a checkpoint's image, which
 /// took those records out of it, and the replica took a whole image though
 /// every write had its time. The primary opened again links nothing: the
-/// graph is restored from its record.
+/// graph is restored from its record. Where a file keeps no times --
+/// Windows, 32-bit -- the replica takes its image as after any restart.
 #[test]
 fn a_replica_behind_a_primary_stopped_holding_a_graph_is_sent_its_writes() {
     let (pf, rf) = (tmp("graph-stop", "p.fennec"), tmp("graph-stop", "r.fennec"));
@@ -544,7 +545,19 @@ fn a_replica_behind_a_primary_stopped_holding_a_graph_is_sent_its_writes() {
     let primary = start(&args);
     let replica = replica_of(rf, &primary, "0");
     assert_eq!(caught_up(&replica, &primary), 26);
-    assert_eq!(images_of(&replica), 0, "{}", replica.log.lock().unwrap());
+    // Where the file keeps its records' times (64-bit Unix): Windows and
+    // 32-bit builds keep none, and send a replica behind any restart an
+    // image, a graph in the file or not.
+    let images = match cfg!(all(unix, target_pointer_width = "64")) {
+        true => 0,
+        false => 1,
+    };
+    assert_eq!(
+        images_of(&replica),
+        images,
+        "{}",
+        replica.log.lock().unwrap()
+    );
     let mut r = replica.http();
     sees(&mut r, 25);
     let log = primary.log.lock().unwrap().clone();

@@ -2238,9 +2238,11 @@ image. A stop now appends each changed
 graph rather than rewrite the file (`Database::keep_graphs`, a server's
 and a node's close of a tenant alike; [hnsw.md](hnsw.md#graphs-in-the-tail),
 which has the figures), and the records stay: that copy took the five
-records, no image. Held by fennec-server's
+records, no image. Windows and 32-bit builds keep no times, and send a
+copy behind any restart an image, as before. Held by fennec-server's
 `replica::a_replica_behind_a_primary_stopped_holding_a_graph_is_sent_its_writes`,
-which counts 1 image with the checkpoint back.
+which counts 1 image with the checkpoint back (and 1 where no times are
+kept, CI's Windows jobs).
 
 *The records* are the file's, after its image (`engine::tail_find`,
 `tail_read`): the walk starts at the image's end, which its counter header
