@@ -92,7 +92,7 @@ export async function runBots(cfg: Config, count = 12): Promise<{ stop(): Promis
       const op = `${b.sub}.${++b.n}.${Date.now().toString(36)}`;
       await items(b).where('key', c.key).update({ x: Math.round(tx), y: Math.round(ty), pos_op: op, pos_by: b.sub }).catch(() => {});
       await beat(b);
-    } else if (roll < 0.7 && all.length < 60) {
+    } else if (roll < 0.7 && all.length < 30) {
       const op = `${b.sub}.${++b.n}.${Date.now().toString(36)}`;
       const body = `${pick(words)} ${pick(words)} ${pick(words)}`.replace(/^./, (s) => s.toUpperCase());
       await items(b)

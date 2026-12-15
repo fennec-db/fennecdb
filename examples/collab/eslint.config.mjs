@@ -8,6 +8,7 @@ const browser = Object.fromEntries(
     'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame', 'crypto', 'URL', 'URLSearchParams', 'Blob',
     'console', 'AbortController', 'AbortSignal', 'Headers', 'Response', 'Request', 'caches', 'self', 'addEventListener',
     'BroadcastChannel', 'matchMedia', 'performance', 'getComputedStyle', 'DOMParser', 'XMLSerializer', 'structuredClone',
+    'CSS', 'Node', 'FormData', 'prompt', 'confirm',
   ].map((g) => [g, 'readonly']),
 );
 

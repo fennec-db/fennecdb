@@ -7,8 +7,8 @@
 // on the router's own origin (CORS), so the database gets the browser's six
 // HTTP/1.1 connections to itself (G1); the CSP names the router as the one
 // place a script may connect to beside this origin.
-import { randomBytes } from 'node:crypto';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, extname, join, normalize } from 'node:path';
@@ -46,10 +46,20 @@ const MAX_BODY = 16 * 1024;
 /** Wrong join codes an address may send a minute; past it, 429. */
 const JOIN_TRIES = 10;
 
+/**
+ * The page's import map is the one inline script, allowed by its hash: it
+ * names `@fennecdb/web` and `node-diff3` for the browser as Node resolves
+ * them, so the tests import the page's own modules.
+ */
+const IMPORT_MAP = (() => {
+  const m = /<script type="importmap">([\s\S]*?)<\/script>/.exec(readFileSync(join(PUBLIC, 'index.html'), 'utf8'));
+  return m ? `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'` : '';
+})();
+
 export function csp(cfg: Config): string {
   return [
     "default-src 'self'",
-    "script-src 'self' 'wasm-unsafe-eval'",
+    `script-src 'self' 'wasm-unsafe-eval' ${IMPORT_MAP}`,
     `connect-src 'self' ${new URL(cfg.publicRouterUrl).origin}`,
     "style-src 'self'",
     "img-src 'self' data: blob:",
