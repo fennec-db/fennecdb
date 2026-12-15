@@ -8,6 +8,7 @@ import { Bellhouse, type BellEvent } from '../src/bell.ts';
 import { BotHouse } from '../src/bots.ts';
 import { MATCH_SCHEMA } from '../src/cluster.ts';
 import { Gate, newMatchName, type MadeMatch } from '../src/gate.ts';
+import { Tokens } from '../src/tokens.ts';
 import { harness, refusal, ROUTER, status, type Harness } from './harness.ts';
 
 let h: Harness;
@@ -207,6 +208,90 @@ describe('matchmaking', { timeout: 180_000 }, () => {
     } finally {
       bots.stop();
       await Promise.all([g.stop(), bellhouse.stop()]);
+    }
+  });
+
+  test('a bot whose ticket a match left ready plays that match, and a visitor alone is seated all the same', async () => {
+    await clearQueue();
+    const made: MadeMatch[] = [];
+    const { g, next } = gate(made);
+    const events: { bot: string; kind: string; match?: string }[] = [];
+    let wake = () => {};
+    const until = (done: () => boolean) =>
+      new Promise<void>((r) => {
+        wake = () => done() && r();
+        wake();
+      });
+    const bots = new BotHouse({
+      router: h.router,
+      tokens: h.cluster.tokens,
+      wasm: await wasmModule(),
+      count: 3,
+      onEvent: (e) => {
+        events.push(e);
+        wake();
+      },
+    });
+    try {
+      await g.start();
+      // What a house restarted between the gate's `ready` and its bot's join
+      // leaves: bot-1's ticket ready for a match it never joined. A second
+      // `queue` is a 409, and `leave` a 412.
+      for (const s of ['p-gone', 'bot-1']) await player(s).call('queue', { mode: 'duel' });
+      await next(1);
+      const old = made[0];
+      assert.deepEqual(await h.op('lobby').rows("get tickets select state, match where player = 'bot-1'"), [{ state: 'ready', match: old.name }]);
+      await h.op(old.name).run("set match {phase: 'over'}");
+      bots.start();
+      await player('p-v').call('queue', { mode: 'duel' });
+      const seated = (await player('p-v').run(JOIN, ['p-v'], { wait: 20_000 })) as { rows: { match: string }[] };
+      assert.equal(seated.rows.length, 1, 'the visitor was seated');
+      await next(2);
+      const m = made[1];
+      assert.equal(seated.rows[0].match, m.name);
+      const bot = m.keepers.find((k) => k.sub.startsWith('bot-'))!;
+      assert.ok(bot, 'a bot took the other seat');
+      assert.ok(events.some((e) => e.bot === 'bot-1' && e.kind === 'playing' && e.match === old.name), 'bot-1 joined the match its ticket was ready for');
+      assert.deepEqual(events.filter((e) => e.kind === 'error'), []);
+      await h.op(m.name).run("set match {phase: 'over'}");
+      await until(() => events.some((e) => e.bot === bot.sub && e.kind === 'over' && e.match === m.name));
+    } finally {
+      bots.stop();
+      await g.stop();
+    }
+  });
+
+  test('a bot refused tries again a second later, never at once', async () => {
+    await clearQueue();
+    class Lapsed extends Tokens {
+      override player(sub: string, name: string): string {
+        return this.mint({ sub, name, tenant: 'lobby', role: 'player' }, -60);
+      }
+    }
+    const errors: number[] = [];
+    let wake = () => {};
+    const bots = new BotHouse({
+      router: h.router,
+      tokens: new Lapsed(h.cluster.tokens.key),
+      wasm: await wasmModule(),
+      count: 1,
+      onEvent: (e) => {
+        if (e.kind !== 'error') return;
+        errors.push(performance.now());
+        wake();
+      },
+    });
+    try {
+      bots.start();
+      await player('p-w').call('queue', { mode: 'duel' });
+      await new Promise<void>((r) => {
+        wake = () => errors.length >= 3 && r();
+        wake();
+      });
+      const gaps = errors.slice(1).map((t, i) => Math.round(t - errors[i]));
+      assert.ok(gaps.every((ms) => ms >= 900), `the gaps between refused tries, in ms: ${gaps.join(', ')}`);
+    } finally {
+      bots.stop();
     }
   });
 });

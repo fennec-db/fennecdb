@@ -65,10 +65,22 @@ class Bot {
       try {
         await this.#lobby().call('queue', { mode });
       } catch (e) {
-        // A ticket left from before: dropped, then queued again.
         if ((e as { status?: number }).status !== 409) throw e;
-        await this.#lobby().call('leave').catch(() => {});
-        await this.#lobby().call('queue', { mode });
+        // A ticket left from before. One still waiting is dropped and queued
+        // again in this mode. One a match claimed (`leave` is a 412) -- a
+        // house restarted between the gate's `ready` and its bot's join --
+        // is held for as a page holds it: the join seats the bot in that
+        // match, and `queue` would only be the same 409 again.
+        const left = await this.#lobby()
+          .call('leave')
+          .then(
+            () => true,
+            (err: { status?: number }) => {
+              if (err.status === 412) return false;
+              throw err;
+            },
+          );
+        if (left) await this.#lobby().call('queue', { mode });
       }
       this.house.event(this, 'queued', { mode });
       let match: string | null = null;
@@ -97,6 +109,9 @@ class Bot {
       }
     } catch (e) {
       this.house.event(this, 'error', { detail: String((e as Error).message ?? e) });
+      // Not again at once: what refused this try refuses the next as fast,
+      // and `rebalance` would send it to the lobby's node in a tight loop.
+      await new Promise((r) => setTimeout(r, 1000));
     } finally {
       this.state = 'idle';
       this.mode = null;
@@ -189,6 +204,7 @@ export class BotHouse {
   readonly bots: Bot[];
   #waiting: { player: string; mode: Mode }[] = [];
   #unwatch: (() => void) | null = null;
+  #stopped = false;
 
   constructor(readonly opts: BotOptions) {
     this.bots = Array.from({ length: opts.count ?? 3 }, (_, i) => new Bot(`bot-${i + 1}`, NAMES[i % NAMES.length], this));
@@ -211,12 +227,16 @@ export class BotHouse {
   }
 
   stop(): void {
+    // A bot let go after this queues no more: the waiting tickets it would
+    // read are the last the watch saw.
+    this.#stopped = true;
     this.#unwatch?.();
     for (const b of this.bots) void b.leave();
   }
 
   /** As many bots in each mode as make the people waiting there a match; none where nobody waits. */
   rebalance(): void {
+    if (this.#stopped) return;
     for (const mode of Object.keys(MODES) as Mode[]) {
       const people = this.#waiting.filter((t) => t.mode === mode && !isBot(t.player)).length;
       const queued = this.bots.filter((b) => b.state === 'queued' && b.mode === mode);
