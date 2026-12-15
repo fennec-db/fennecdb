@@ -4,7 +4,7 @@
 // ordered -- by a read, a count, a group or a replica's live stream.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { writeFileSync, readFileSync, mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -317,6 +317,7 @@ describe('the wake grant', { timeout: 180_000 }, () => {
       assert.deepEqual(await g.op(m.name).rows('get orders'), []);
     } finally {
       await g.stop();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
