@@ -1437,7 +1437,9 @@ older archive and backups with the old key for as long as you keep
 them.</p>
 
 <p>A binary from 0.2.0 or earlier refuses a file sealed now (<code>not a
-sealed file</code>, <code>not sealed, where the archive is</code>), and an
+sealed file</code>, <code>not sealed, where the archive is</code>, and its
+<code>fennec verify</code> of a backup <code>corrupt: invalid fennecdb
+signature</code>, which there means a later version, not a damaged file), and an
 upgraded archiver seals its next image and segment so at once: upgrade
 what reads an archive — <code>fennec restore</code>, <code>fennec
 verify</code>, the hosts a restore drill runs on — before what writes

@@ -988,6 +988,18 @@ case_a4() {
 
 # --- b: archives ----------------------------------------------------------------
 
+# The words the old release refuses a sealed file of this tree in (version 3,
+# whose magic 0.2.0 does not take, so they name no version): its `restore`
+# of a backup, its `verify`, `restore` and archiver of an archive, and its
+# `verify` of a backup, which takes the file for a database. b4, b5 and c3
+# hold its binaries to them, and the self-test holds RELEASING.md's and the
+# runbook's paragraphs on a sealed file bound to what it is to naming each
+# (`old_words_named`): a release's notes are written from them, and the
+# first review found the last missing there.
+OLD_NOT_SEALED='not a sealed file'
+OLD_NOT_ARCHIVE='not sealed, where the archive is'
+OLD_NOT_DATABASE='invalid fennecdb signature'
+
 # archived ARCHIVE BIN_DIR OUT [ARGS...]: BIN_DIR's `fennec restore` of
 # ARCHIVE into OUT, opened by BIN_DIR's server; its state in OPENED.
 archived() {
@@ -1121,21 +1133,21 @@ case_b() {
     if [ -z "$why" ]; then
         if "$OLD/fennec" verify "$C/new-sealed" --key-file "$C/new.key" >"$C/b4-verify.log" 2>&1; then
             why="the old verify read it"
-        elif ! grep -q 'not sealed, where the archive is' "$C/b4-verify.log"; then
+        elif ! grep -qF "$OLD_NOT_ARCHIVE" "$C/b4-verify.log"; then
             why="the old verify refused it in other words: $(tr '\n' ' ' <"$C/b4-verify.log")"
         fi
-        verify_said=$(grep -m1 'not sealed' "$C/b4-verify.log" | bare || true)
+        verify_said=$(grep -m1 -F "$OLD_NOT_ARCHIVE" "$C/b4-verify.log" | bare || true)
     fi
     if [ -z "$why" ]; then
         if "$OLD/fennec" restore "$C/new-sealed" "$C/b4-old.fennec" --key-file "$C/new.key" \
             >"$C/b4-restore.log" 2>&1; then
             why="the old restore read it"
-        elif ! grep -Eq 'not (a )?sealed' "$C/b4-restore.log"; then
+        elif ! grep -qF -e "$OLD_NOT_SEALED" -e "$OLD_NOT_ARCHIVE" "$C/b4-restore.log"; then
             why="the old restore refused it in other words: $(tr '\n' ' ' <"$C/b4-restore.log")"
         elif [ -e "$C/b4-old.fennec" ]; then
             why="the old restore wrote a file"
         fi
-        restore_said=$(grep -Em1 'not (a )?sealed' "$C/b4-restore.log" | bare || true)
+        restore_said=$(grep -m1 -F -e "$OLD_NOT_SEALED" -e "$OLD_NOT_ARCHIVE" "$C/b4-restore.log" | bare || true)
     fi
     if [ -z "$why" ]; then
         left=$(changed_files "$kept" "$(sums "$C/new-sealed")")
@@ -1162,7 +1174,7 @@ case_b() {
     local said_
     exits "$C/b5-old-archiver.log" "$OLD/fennec" archive "$P" "$C/new-sealed" --token r --image-every 1s \
         --key-file "$C/new.key"
-    said_=$(grep -m1 'not sealed, where the archive is' "$C/b5-old-archiver.log" | bare || true)
+    said_=$(grep -m1 -F "$OLD_NOT_ARCHIVE" "$C/b5-old-archiver.log" | bare || true)
     if [ "$EXIT_RC" = 0 ]; then
         why="the old archiver exited 0: $(tr '\n' ' ' <"$C/b5-old-archiver.log" | bare)"
     elif [ -z "$said_" ]; then
@@ -1336,20 +1348,20 @@ case_c() {
         if "$OLD/fennec" restore "$C/new-backup.sealed" "$C/c3-old.fennec" --key-file "$C/new.key" \
             >"$C/c3-restore.log" 2>&1; then
             why="the old restore read its sealed backup"
-        elif ! grep -q 'not a sealed file' "$C/c3-restore.log"; then
+        elif ! grep -qF "$OLD_NOT_SEALED" "$C/c3-restore.log"; then
             why="the old restore refused its sealed backup in other words: $(tr '\n' ' ' <"$C/c3-restore.log")"
         elif [ -e "$C/c3-old.fennec" ]; then
             why="the old restore wrote a file from its sealed backup"
         fi
-        said_=$(grep -m1 'not a sealed file' "$C/c3-restore.log" | bare || true)
+        said_=$(grep -m1 -F "$OLD_NOT_SEALED" "$C/c3-restore.log" | bare || true)
     fi
     if [ -z "$why" ]; then
         if "$OLD/fennec" verify "$C/new-backup.sealed" --key-file "$C/new.key" >"$C/c3-verify.log" 2>&1; then
             why="the old verify passed its sealed backup"
-        elif ! grep -q 'invalid fennecdb signature' "$C/c3-verify.log"; then
+        elif ! grep -qF "$OLD_NOT_DATABASE" "$C/c3-verify.log"; then
             why="the old verify refused its sealed backup in other words: $(tr '\n' ' ' <"$C/c3-verify.log" | bare)"
         fi
-        verify_said=$(grep -m1 'invalid fennecdb signature' "$C/c3-verify.log" | bare || true)
+        verify_said=$(grep -m1 -F "$OLD_NOT_DATABASE" "$C/c3-verify.log" | bare || true)
     fi
     if [ -z "$why" ]; then
         left=$(changed_files "$kept" "$(sums "$C/new-backup.sealed")")
@@ -2508,6 +2520,37 @@ check_tables() {
     return $bad
 }
 
+# The paragraphs on a sealed file bound to what it is, each `FILE|its first
+# words`: the release's notes' and the operator's, which name what the old
+# release says where the order is not kept.
+SEALED_PARAGRAPHS=(
+    "RELEASING.md|**A sealed file bound to what it is moves a sealed archive at once.**"
+    "deploy/RUNBOOK.md|**A sealed archive's next file is bound to what it is, which older readers"
+)
+
+# old_words_named ROOT: each of SEALED_PARAGRAPHS in ROOT names every word
+# b4, b5 and c3 hold the old release to (OLD_NOT_*), a line's break read as
+# a space. Says what is missing; 1 where anything is.
+old_words_named() {
+    local root=$1 bad=0 entry para w
+    for entry in "${SEALED_PARAGRAPHS[@]}"; do
+        para=$(awk -v head="${entry#*|}" 'BEGIN { RS = "" } index($0, head) == 1' "$root/${entry%%|*}" 2>/dev/null |
+            tr '\n' ' ' | tr -s ' ')
+        if [ -z "$para" ]; then
+            echo "compat-matrix: ${entry%%|*} has no paragraph beginning ${entry#*|}"
+            bad=1
+            continue
+        fi
+        for w in "$OLD_NOT_SEALED" "$OLD_NOT_ARCHIVE" "$OLD_NOT_DATABASE"; do
+            if ! grep -qF -- "$w" <<<"$para"; then
+                echo "compat-matrix: ${entry%%|*}'s paragraph ${entry#*|} does not name \`$w\`, which the old release says"
+                bad=1
+            fi
+        done
+    done
+    return $bad
+}
+
 # run_cases SPEC...: each SPEC `case:part ...`, case_<case> run in a
 # subshell of its own; its lines printed, its logs' tails where it failed.
 # 1 where any case failed or any part went unsaid.
@@ -2721,6 +2764,28 @@ self_test() {
     else
         echo "compat-matrix self-test FAILED: the tables against the tree: $out"
         bad=1
+    fi
+    # The old release's words (b4, b5, c3) named where its notes are written
+    # from; a word no paragraph says, and a paragraph gone, each fail by name.
+    if out=$(old_words_named "$ROOT"); then
+        echo "compat-matrix self-test ok: RELEASING.md's and the runbook's paragraphs on a sealed file name every word the old release refuses one in"
+    else
+        echo "compat-matrix self-test FAILED: $out"
+        bad=1
+    fi
+    if out=$(OLD_NOT_DATABASE='a word no paragraph says' && old_words_named "$ROOT") ||
+        ! grep -q "RELEASING.md's paragraph .* does not name \`a word no paragraph says\`" <<<"$out"; then
+        echo "compat-matrix self-test FAILED: a word of the old release's no paragraph names passed, or failed in other words: $out"
+        bad=1
+    else
+        echo "compat-matrix self-test ok: a word of the old release's a paragraph on a sealed file does not name fails, naming it"
+    fi
+    if out=$(SEALED_PARAGRAPHS=("RELEASING.md|**No such paragraph.**") && old_words_named "$ROOT") ||
+        ! grep -q 'has no paragraph beginning \*\*No such paragraph' <<<"$out"; then
+        echo "compat-matrix self-test FAILED: a paragraph on a sealed file gone passed, or failed in other words: $out"
+        bad=1
+    else
+        echo "compat-matrix self-test ok: a paragraph on a sealed file gone fails, naming it"
     fi
     # Each table held both ways to a tree with a code more (a code with no
     # line) and to a table with a line more (a line with no code): the

@@ -1040,7 +1040,8 @@ backup --key-file` its backup, as version 3 (`FENECSL\x03`: its own key,
 its frames chained, its head naming its role, archive, tenant and first
 change), and a `fennec restore` or `fennec verify` from 0.2.0 or earlier
 refuses such a file (`not a sealed file`, `<image>: not sealed, where the
-archive is`). The files sealed before still open in the new release, and a
+archive is`, and its `verify` of a backup, read as a database: `corrupt:
+invalid fennecdb signature`, which names no damage). The files sealed before still open in the new release, and a
 segment an older archiver began is closed: before the next write the
 archiver seals an image of the archive's end as version 3 -- read from the
 archive as the hourly image is, once a line; a node's archiver seals each
