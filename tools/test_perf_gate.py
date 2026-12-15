@@ -43,6 +43,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -2536,27 +2537,39 @@ class OldBase(unittest.TestCase):
     `repl-land` and `repl-send` -- is counted with this tree's program
     built without them (OLD_BASE_CFG) on both sides, by `cargo rustc` for
     the example alone, those named as not at the base and held to nothing;
-    a base with a program of its own falls back to it and never to that, a
-    base building the program whole -- a pull request's -- builds nothing
-    more, and a base that builds neither counts nothing and says why."""
+    so is a replayed pair from before the program, the holdout's, whose
+    head does not build it whole either. A base with a program of its own
+    falls back to it and never to that, a base building the program whole
+    -- a pull request's -- builds nothing more, a head that is this tree,
+    has its own copy or stands beside such a base stops where it does not
+    build whole, and a base that builds neither counts nothing and says
+    why."""
 
     setUp = Reading.setUp
     write = Reading.write
     run_check = Reading.run_check
 
-    WHOLE = [("core-put", 2_000), ("repl-land", 1_000), ("repl-send", 1_000)]
+    # This tree's list, read as `run` reads it: the source's, cfg'd
+    # entries and all.
+    with open(os.path.join(gate.ROOT, gate.PROGRAM), encoding="utf-8") as f:
+        WHOLE = gate.workload_names(f.read())
+    LACKED = ("repl-land", "repl-send")
 
-    def run_gate(self, base_builds, head_builds=("whole", "old"), own=False):
+    def run_gate(self, base_builds, head_builds=("whole", "old"), own=False, replay=False, head_own=False):
         """`run` against a base whose program builds as `base_builds` says
         -- `whole` (this tree's), `own` (its own copy, where `own` gives it
-        one) and `old` (this tree's under OLD_BASE_CFG) -- and a head as
-        `head_builds` does: its exit, its results, the binaries each count
-        was handed, the builds it asked for and its log."""
+        one) and `old` (this tree's under OLD_BASE_CFG) -- and a head, this
+        tree or a replayed commit (`replay`, with a copy of its own where
+        `head_own` gives it one), as `head_builds` does: its exit, its
+        results, the binaries each count was handed, the builds it asked
+        for and its log."""
         builds, handed, state = [], {}, {"own": False}
 
         def worktree(ref, where):
-            os.makedirs(os.path.join(where, os.path.dirname(gate.PROGRAM)), exist_ok=True)
-            if own:
+            # Made anew, as `worktree` makes it: no copy a run before left.
+            shutil.rmtree(where, ignore_errors=True)
+            os.makedirs(os.path.join(where, os.path.dirname(gate.PROGRAM)))
+            if own if os.path.basename(where) == "base" else head_own:
                 with open(os.path.join(where, gate.PROGRAM), "w", encoding="utf-8") as f:
                     f.write(GATE_RS)
             return "b" * 40
@@ -2579,9 +2592,11 @@ class OldBase(unittest.TestCase):
             return path, path + "-memory" if memory else None
 
         def listed(binary):
-            if binary.endswith("gate-old"):
-                return [w for w in self.WHOLE if not w[0].startswith("repl-")]
-            return list(self.WHOLE)
+            # Only the program built without them is listed: the whole
+            # program's list is the source's, and the cfg'd build writes
+            # over the whole binary's path (`build`).
+            self.assertTrue(binary.endswith("gate-old"), binary)
+            return [(n, ops) for n, ops in self.WHOLE.items() if n not in self.LACKED]
 
         def measure_bins(base_bin, head_bin, *a, **k):
             handed["instructions"] = (base_bin, head_bin)
@@ -2598,7 +2613,8 @@ class OldBase(unittest.TestCase):
                          measure_bins=measure_bins, measure_memory=measure_memory)
         said = io.StringIO()
         with mock.patch.multiple(gate, **stand_ins), contextlib.redirect_stdout(said):
-            code = gate.main(["run", "--base", "HEAD", "--work", work, "--out", out, "--no-check", "--keep"])
+            code = gate.main(["run", "--base", "HEAD", *(["--head", "HEAD"] if replay else []), "--work", work,
+                              "--out", out, "--no-check", "--keep"])
         got = None
         if os.path.exists(out):
             with open(out, encoding="utf-8") as f:
@@ -2657,6 +2673,33 @@ class OldBase(unittest.TestCase):
         self.assertEqual((code, res, handed), (1, None, {}))
         self.assertIn("an item only a left-out workload uses lacks the cfg", said)
 
+    def test_a_replayed_pair_from_before_the_program_is_held_without_what_both_lack(self):
+        # perf-holdout.yml's pairs: neither commit builds this tree's
+        # program whole since #852, and both build it without them.
+        code, res, handed, builds, said = self.run_gate(base_builds=("old",), head_builds=("old",), replay=True)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(res["not_at_base"], {"repl-land": 1_000, "repl-send": 1_000})
+        self.assertEqual(builds, [("base", "old"), ("base", "whole"), ("head", "old"), ("head", "whole")])
+        counted, read = self.binaries("old")
+        self.assertEqual(handed, {"instructions": counted, "memory": read})
+        # One that builds it neither way lacks more than they need.
+        code, res, handed, _, said = self.run_gate(base_builds=("old",), head_builds=(), replay=True)
+        self.assertEqual((code, res, handed), (1, None, {}))
+        self.assertIn("a replayed head that builds it neither whole nor so lacks more than they need", said)
+
+    def test_a_head_that_does_not_build_whole_stops_but_beside_a_base_as_old(self):
+        stopped = "the gate program does not build at the head"
+        # This tree; a replayed head with a program of its own; a replayed
+        # head beside a base that builds the program whole, or has its own:
+        # none is built without them, whatever it would build so.
+        for case in (dict(base_builds=("old",)), dict(base_builds=("old",), replay=True, head_own=True),
+                     dict(base_builds=("whole", "old"), replay=True),
+                     dict(base_builds=("own", "old"), own=True, replay=True)):
+            code, res, handed, builds, said = self.run_gate(head_builds=("old",), **case)
+            self.assertEqual((code, res, handed), (1, None, {}), case)
+            self.assertEqual(builds, [("base", "whole"), ("head", "whole")], case)
+            self.assertIn(stopped, said, case)
+
     def test_the_check_holds_what_is_not_at_the_base_to_nothing_and_names_it(self):
         # perf-release.yml holds a tag without a program to this tree's list.
         listing = GATE_RS.replace('("gone", 20, core_gone),', '("repl-land", 1_000, repl_land),')
@@ -2671,6 +2714,9 @@ class OldBase(unittest.TestCase):
         self.assertIn(f"| repl-land | 1000 | - | - | - | - | - | - | - | - | {gate.NOT_AT_BASE} |", summary)
         self.assertIn("**Not at the base: `repl-land`.** The base has no program of its own", summary)
         self.assertIn(f"built without it (`--cfg {gate.OLD_BASE_CFG}`)", summary)
+        # A holdout pair's expectation, held to this tree's list too.
+        code, summary = self.run_check(res, [], [], ["--base-program", program, "--expect", "pass"])
+        self.assertEqual(code, 0, summary)
         # `run`'s own check reads the tag's empty program, and an entry
         # added since the tag naming the workload is no unknown name.
         empty = self.write("tag_gate.rs", "")

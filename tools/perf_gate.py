@@ -21,7 +21,9 @@ build did not run: neither is held to nothing. A base with no program of
 its own that builds this tree's only without the workloads whose loops
 need what it lacks -- v0.2.0, older than the replication module's steps --
 is counted with this tree's program built without them (OLD_BASE_CFG) on
-both sides, and those are named as not at the base, held to nothing.
+both sides, and those are named as not at the base, held to nothing; so is
+a replayed pair from before the program, the holdout's, whose head does
+not build it whole either.
 
 Why a median: std's hash tables draw their keys at random in each process
 (`RandomState`), and a hundred or so sit on the engine's paths. Whether two
@@ -194,9 +196,11 @@ FEATURES = "fennec-abi/sync"
 # The rustc cfg under which gate.rs leaves out the workloads whose loops
 # need what a base older than them lacks: `repl-land` and `repl-send`,
 # whose replication steps v0.2.0 has none of. Built so only where a base
-# has no program of its own and builds this tree's only without them, and
-# then on both sides, so the workloads compared are one program's: under
-# fat LTO a cfg in the example may move code anywhere in the binary.
+# has no program of its own and builds this tree's only without them --
+# beside a head that builds it whole, or a replayed head with no program of
+# its own that does not -- and then on both sides, so the workloads
+# compared are one program's: under fat LTO a cfg in the example may move
+# code anywhere in the binary.
 OLD_BASE_CFG = "fennec_gate_old_base"
 # What no build of the program reads: a change whose every path is under
 # one of these, or is Markdown, is the base's program to the byte. Anything
@@ -3477,6 +3481,9 @@ def run(args):
         # workloads are then held to these by name, said in the summary.
         own = os.path.join(base_tree, PROGRAM)
         had = os.path.exists(own)
+        # A replayed head from before the program -- each of the holdout's
+        # pairs' -- has none of its own either, and lacks what the base does.
+        head_had = head_tree == ROOT or os.path.exists(os.path.join(head_tree, PROGRAM))
         for tree in {base_tree, head_tree} - {ROOT}:
             shutil.copyfile(os.path.join(ROOT, PROGRAM), os.path.join(tree, PROGRAM))
         log(f"building the gate program in {head_tree} and at {args.base} ({sha[:10]}), side by side")
@@ -3487,7 +3494,13 @@ def run(args):
             base_f = pool.submit(build_side, base_tree, args.target, os.path.join(work, "base-target"), args.cargo,
                                  log, memory)
             (head_bin, head_read), (base_bin, base_read) = head_f.result(), base_f.result()
-        if head_bin is None or (memory and head_read is None):
+        head_whole = head_bin is not None and not (memory and head_read is None)
+        # Only a replayed head with no program of its own goes on unbuilt,
+        # and only to the build without the workloads an old base lacks,
+        # beside a base from before the program that does not build it
+        # whole either: this tree, a head with its own copy or one beside a
+        # base that builds it stops here, as ever.
+        if not head_whole and (head_had or had or base_bin is not None):
             log(f"replay {args.base} -> {args.head or 'this tree'}: the gate program does not build at the head")
             return 1
         programs = "this tree's"
@@ -3504,8 +3517,12 @@ def run(args):
             # (OLD_BASE_CFG) on both sides, so the workloads compared are one
             # program's, built as each other; the rest are named. Never where
             # the base has a program of its own, whose list holds the head's
-            # by name: a workload of it is never left out this way.
-            whole = listed(head_bin)
+            # by name: a workload of it is never left out this way. The
+            # whole list is the source's, as the check reads a base's: a
+            # replayed head from before the program has no whole binary to
+            # list, and the cfg'd build writes over this tree's.
+            with open(os.path.join(ROOT, PROGRAM), encoding="utf-8") as f:
+                whole = workload_names(f.read())
             log(f"the base builds no gate program whole and has none of its own: building this tree's without "
                 f"the workloads an old base lacks (--cfg {OLD_BASE_CFG}), on both sides")
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -3518,11 +3535,12 @@ def run(args):
                 if old_head is None or (memory and old_head_read is None):
                     log(f"replay {args.base} -> {args.head or 'this tree'}: the base builds the gate program "
                         f"without the workloads an old base lacks, and the head does not (--cfg {OLD_BASE_CFG}): "
-                        "an item only a left-out workload uses lacks the cfg")
+                        + ("an item only a left-out workload uses lacks the cfg" if head_whole else
+                           "a replayed head that builds it neither whole nor so lacks more than they need"))
                     return 1
                 head_bin, head_read = old_head, old_head_read
                 kept = {name for name, _ in listed(head_bin)}
-                not_at_base = {name: ops for name, ops in whole if name not in kept}
+                not_at_base = {name: ops for name, ops in whole.items() if name not in kept}
                 log(f"not at the base, held to nothing: {', '.join(sorted(not_at_base)) or 'none'}")
         if base_bin is None:
             log(f"replay {args.base} -> {args.head or 'this tree'}: the base builds no gate program, "
