@@ -21,7 +21,13 @@
 # from before the program (v0.2.0 and older) lists none, so there every
 # workload of this tree's is the tag's too, and one the tag's build does
 # not run fails rather than passing as new. The summary names each
-# workload the tag's build did not run, and what the build said.
+# workload the tag's build did not run, and what the build said. But a
+# workload whose loop needs what such a tag lacks -- `repl-land` and
+# `repl-send` count the replication steps of #852, which v0.2.0 has none
+# of -- leaves the program unbuilt there whole: `run` then builds this
+# tree's program without them (`--cfg fennec_gate_old_base`) on both
+# sides, so the workloads compared are one program's, and the summary and
+# the table name those as not at the base, held to nothing.
 #
 # No I/O is counted here. Since the gate counts it (#677, 2026-11-21) a
 # count there is held to the call at every pull request, so nothing gathers
@@ -197,6 +203,13 @@ jobs:
           print(", ".join(f"`{n}`" for n in sorted(workloads) if not workloads[n].get("base")))
           EOF
           )
+          absent=$(python3 - "$W/results.json" <<'EOF'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              absent = json.load(f).get("not_at_base") or {}
+          print(", ".join(f"`{n}`" for n in sorted(absent)))
+          EOF
+          )
           own=$(git show "$base:rust-toolchain.toml" 2>/dev/null | sed -n 's/^channel *= *"\([A-Za-z0-9.-]*\)".*/\1/p')
           {
             echo "## Instructions and heap bytes an op against \`$BASE\`"
@@ -209,10 +222,14 @@ jobs:
               echo "Both sides were built by $rustc, the release \`rust-toolchain.toml\` pins, as each binary says of itself."
             fi
             echo
+            if [ -n "$absent" ]; then
+              echo "Not at \`$BASE\`: $absent. Its crates lack what their loops need, so \`$program\` does not build there whole, and both sides ran it built without them (\`--cfg fennec_gate_old_base\`): they are held to nothing, and every other workload is held to \`$BASE\`."
+              echo
+            fi
             if [ -n "$unrun" ]; then
               echo "\`$BASE\`'s build did not run $unrun: each one's verdict is in the table, and what the build said of it under the table."
             else
-              echo "\`$BASE\`'s build ran every workload."
+              echo "\`$BASE\`'s build ran every${absent:+ other} workload."
             fi
             echo
             cat "$W/table.md"

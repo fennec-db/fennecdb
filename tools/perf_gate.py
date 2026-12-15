@@ -17,7 +17,11 @@ in this tree are THRESHOLD (1%) or more above BASE's fails the gate, unless
 the pull request adds an entry to PERF_ACCEPTED below naming it, what it
 lets through, the most and why. So does a workload the base's program runs
 that this tree's dropped, and one the base's program has that the base's
-build did not run: neither is held to nothing.
+build did not run: neither is held to nothing. A base with no program of
+its own that builds this tree's only without the workloads whose loops
+need what it lacks -- v0.2.0, older than the replication module's steps --
+is counted with this tree's program built without them (OLD_BASE_CFG) on
+both sides, and those are named as not at the base, held to nothing.
 
 Why a median: std's hash tables draw their keys at random in each process
 (`RandomState`), and a hundred or so sit on the engine's paths. Whether two
@@ -187,6 +191,13 @@ ALLOCATOR = frozenset({
 # otherwise, asked for on the command line: a base whose fennec-http
 # manifest predates its dev-dependency builds the program too.
 FEATURES = "fennec-abi/sync"
+# The rustc cfg under which gate.rs leaves out the workloads whose loops
+# need what a base older than them lacks: `repl-land` and `repl-send`,
+# whose replication steps v0.2.0 has none of. Built so only where a base
+# has no program of its own and builds this tree's only without them, and
+# then on both sides, so the workloads compared are one program's: under
+# fat LTO a cfg in the example may move code anywhere in the binary.
+OLD_BASE_CFG = "fennec_gate_old_base"
 # What no build of the program reads: a change whose every path is under
 # one of these, or is Markdown, is the base's program to the byte. Anything
 # else is counted -- the root manifest's profiles, .cargo/, the lock, the
@@ -590,6 +601,11 @@ def heap_figures(name, w):
     return {"calls": (med(base, "calls"), med(head, "calls")), "bytes": (bb, hb), "delta": delta}
 
 
+# The verdict of a workload `run` left out of both sides' program, the base
+# being older than what its loop needs (OLD_BASE_CFG).
+NOT_AT_BASE = "not at the base: its crates lack what the loop needs -- held to nothing"
+
+
 def judge(results, entries=(), threshold=THRESHOLD, base_names=None, cannot_run=None):
     """Each workload of `results` judged: (rows, failed), a row (name, ops,
     base, head, delta, verdict, counted, heap) -- base and head figures for
@@ -605,13 +621,20 @@ def judge(results, entries=(), threshold=THRESHOLD, base_names=None, cannot_run=
     known not to run, the words `why` in its error -- held to nothing where
     the base did not run one and said so and this tree ran it RUNS times,
     failed where the base ran one or did not for another reason, or this
-    tree ran it fewer times."""
+    tree ran it fewer times. A workload the results name as not at the
+    base (`not_at_base`, {name: ops}: `run` built this tree's program
+    without it on both sides, OLD_BASE_CFG) is held to nothing and said
+    so, never read as dropped; one they also counted is refused."""
     if results.get("metric") != "instructions":
         raise ValueError(f"these results hold {results.get('metric')!r}, not instructions")
     # An I/O workload's entries are the I/O judgement's (`judge_io`).
     entries = [e for e in entries if metric_of(e) in INSTRUCTION_METRICS]
     names = set(results["workloads"])
-    known = names | set(base_names or ())
+    not_at_base = results.get("not_at_base") or {}
+    both = sorted(set(not_at_base) & names)
+    if both:
+        raise ValueError(f"{', '.join(both)}: named as not at the base and counted on both sides, which no run makes")
+    known = names | set(base_names or ()) | set(not_at_base)
     for e in entries:
         if e["workload"] not in known:
             raise ValueError(f"PERF_ACCEPTED names {e['workload']!r}, which no workload is")
@@ -636,8 +659,10 @@ def judge(results, entries=(), threshold=THRESHOLD, base_names=None, cannot_run=
             failures.append(f"{metric} past its PERF_ACCEPTED entry's +{most * 100:.1f}%")
 
     rows, failed = [], False
+    for name, ops in sorted(not_at_base.items()):
+        rows.append((name, ops, None, None, None, NOT_AT_BASE, None, None))
     for name, ops in sorted((base_names or {}).items()):
-        if name not in names:
+        if name not in names and name not in not_at_base:
             rows.append((name, ops, None, None, None, "FAILED: dropped -- the base's program runs it, this tree's does not", None, None))
             failed = True
     for name in sorted(names):
@@ -850,6 +875,18 @@ def table(results, rows):
         ]
     elif programs:
         out += [f"The program: {programs} `{PROGRAM}`, built on both sides.", ""]
+    gone = results.get("not_at_base")
+    if gone:
+        listing = ", ".join(f"`{n}`" for n in sorted(gone))
+        many = len(gone) > 1
+        out += [
+            f"**Not at the base: {listing}.** The base has no program of its own, and its crates lack what "
+            f"{'their loops need' if many else 'its loop needs'}, so both sides ran this tree's program built "
+            f"without {'them' if many else 'it'} (`--cfg {OLD_BASE_CFG}`), which is otherwise the same: "
+            f"{'they are' if many else 'it is'} held to nothing, and every other workload is held to the base "
+            "as ever.",
+            "",
+        ]
     control = results.get("control")
     if control:
         out += [
@@ -3359,15 +3396,24 @@ def io_measure(args):
 # ------------------------------------------------------------------ building
 
 
-def build(tree, target, target_dir, cargo, log, memory=False):
+def build(tree, target, target_dir, cargo, log, memory=False, old_base=False):
     """Builds the gate program in `tree`: the binary's path, or None where
     it does not build there. `memory`: the build that reads each index's
     memory (MEMORY_ENV), copied to `gate-memory` beside it, since the
     counted build cargo makes next -- whose path it shares -- writes over
-    it."""
-    cmd = [cargo, "build", "--locked", "--release", "-p", "fennec-http", "--example", "gate", "--features", FEATURES]
+    it. `old_base`: the program without the workloads a base older than
+    them cannot build (OLD_BASE_CFG), at the same path."""
+    cmd = [cargo, "rustc" if old_base else "build", "--locked", "--release", "-p", "fennec-http",
+           "--example", "gate", "--features", FEATURES]
     if target:
         cmd += ["--target", target]
+    if old_base:
+        # To the example alone: `cargo rustc` hands what follows `--` to the
+        # last compiler it runs, so every crate is the one the whole
+        # program's build already made and only the example is compiled
+        # again -- where RUSTFLAGS would build every crate of the side anew.
+        # Declared here too, for a base whose manifest does not name it.
+        cmd += ["--", "--cfg", OLD_BASE_CFG, "--check-cfg", f"cfg({OLD_BASE_CFG})"]
     # The release profile's code with its symbols kept, which the profile
     # strips: a stripped binary's code is the same, and a profile of one
     # names no function a regression is in.
@@ -3379,7 +3425,9 @@ def build(tree, target, target_dir, cargo, log, memory=False):
         env[MEMORY_ENV] = "1"
     p = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True)
     if p.returncode != 0:
-        log(f"the gate program{' (memory)' if memory else ''} did not build in {tree}:\n{p.stderr[-4000:]}")
+        kind = " (memory)" if memory else ""
+        kind += f" without the workloads an old base lacks (--cfg {OLD_BASE_CFG})" if old_base else ""
+        log(f"the gate program{kind} did not build in {tree}:\n{p.stderr[-4000:]}")
         return None
     path = os.path.join(target_dir, *([target] if target else []), "release", "examples", "gate")
     if not memory:
@@ -3389,13 +3437,14 @@ def build(tree, target, target_dir, cargo, log, memory=False):
     return kept
 
 
-def build_side(tree, target, target_dir, cargo, log, memory):
+def build_side(tree, target, target_dir, cargo, log, memory, old_base=False):
     """The gate program built in `tree`, (counted, memory): the memory
     build first where `memory` asks for one -- None where it does not build
     -- then the counted one, which leaves the target directory's `gate`
-    the counted program that `io` finds built."""
-    read = build(tree, target, target_dir, cargo, log, memory=True) if memory else None
-    return build(tree, target, target_dir, cargo, log), read
+    the counted program that `io` finds built. `old_base`: both without
+    the workloads an old base lacks (`build`)."""
+    read = build(tree, target, target_dir, cargo, log, memory=True, old_base=old_base) if memory else None
+    return build(tree, target, target_dir, cargo, log, old_base=old_base), read
 
 
 def worktree(ref, where):
@@ -3442,14 +3491,45 @@ def run(args):
             log(f"replay {args.base} -> {args.head or 'this tree'}: the gate program does not build at the head")
             return 1
         programs = "this tree's"
+        not_at_base = None
         if base_bin is None and had:
             git("checkout", "--", PROGRAM, cwd=base_tree)
             base_bin, base_read = build_side(base_tree, args.target, os.path.join(work, "base-target"), args.cargo,
                                              log, memory)
             programs = "each tree's own"
+        elif base_bin is None:
+            # A base from before the program -- v0.2.0 -- that this tree's
+            # does not build at: whole, the workloads whose loops need what
+            # the base lacks are why. This tree's program without them
+            # (OLD_BASE_CFG) on both sides, so the workloads compared are one
+            # program's, built as each other; the rest are named. Never where
+            # the base has a program of its own, whose list holds the head's
+            # by name: a workload of it is never left out this way.
+            whole = listed(head_bin)
+            log(f"the base builds no gate program whole and has none of its own: building this tree's without "
+                f"the workloads an old base lacks (--cfg {OLD_BASE_CFG}), on both sides")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                head_f = pool.submit(build_side, head_tree, args.target, os.path.join(work, "head-target"),
+                                     args.cargo, log, memory, old_base=True)
+                base_f = pool.submit(build_side, base_tree, args.target, os.path.join(work, "base-target"),
+                                     args.cargo, log, memory, old_base=True)
+                (old_head, old_head_read), (base_bin, base_read) = head_f.result(), base_f.result()
+            if base_bin is not None:
+                if old_head is None or (memory and old_head_read is None):
+                    log(f"replay {args.base} -> {args.head or 'this tree'}: the base builds the gate program "
+                        f"without the workloads an old base lacks, and the head does not (--cfg {OLD_BASE_CFG}): "
+                        "an item only a left-out workload uses lacks the cfg")
+                    return 1
+                head_bin, head_read = old_head, old_head_read
+                kept = {name for name, _ in listed(head_bin)}
+                not_at_base = {name: ops for name, ops in whole if name not in kept}
+                log(f"not at the base, held to nothing: {', '.join(sorted(not_at_base)) or 'none'}")
         if base_bin is None:
             log(f"replay {args.base} -> {args.head or 'this tree'}: the base builds no gate program, "
-                "neither with this tree's nor its own: nothing to hold the head to")
+                + ("neither with this tree's nor its own" if had else
+                   f"neither with this tree's whole nor without the workloads an old base lacks "
+                   f"(--cfg {OLD_BASE_CFG}), and has none of its own")
+                + ": nothing to hold the head to")
             return 1
         log(f"counting {args.runs} runs a build of each workload, {args.jobs} at a time ({programs} program)")
         scratch = tempfile.mkdtemp(prefix="scratch-", dir=work)
@@ -3470,6 +3550,8 @@ def run(args):
                                                base_built=base_read is not None)
         results["base"] = sha
         results["programs"] = programs
+        if not_at_base is not None:
+            results["not_at_base"] = not_at_base
         out = args.out or os.path.join(work, "results.json")
         with open(out, "w", encoding="utf-8") as f:
             json.dump(results, f, indent=1)
