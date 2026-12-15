@@ -92,7 +92,7 @@ took it for a crash's torn tail and cut it. Windows refuses that cut while
 the server maps the file (`ERROR_USER_MAPPED_FILE`, os error 1224), which
 failed that test on a `windows (server) arm` runner (run 49495860286, on a
 pull request that changed only the site); Linux and macOS take it. Measured
-on arm64 Linux in `docker run --cpus=3` beside three busy loops, a server
+by a scratch test the tree does not keep, on arm64 Linux in `docker run --cpus=3` beside three busy loops, a server
 under `--sync 50` taking 400 puts of 16 KB rows one after another while
 the test opened its file in a loop: opened to write, in 5 runs of 5 the
 looks met a torn tail 1 to 4 times and wrote 2 or 3 forks, the server's
@@ -105,9 +105,14 @@ read all 400, the 5 726 looks of 20 of them meeting a torn tail 28 times.
 file's bytes as they were and the server's next write to landing whole.
 The lock is never `fs::open`'s own: fennec-core takes none, its callers
 take it (`fennec_abi::lock::hold`), so a Rust program embedding
-fennec-core that opens with `fs::open` (`examples/rust`, the Rust tab of
-`languages.html`) takes none either, and beside a served file it writes it
-as those looks did. That is open, named here and not closed.
+fennec-core that opens with `fs::open`, as
+[embedding.html](../../site/content/docs/embedding.html) shows and
+`examples/rust` does, takes none either, and beside a served file it
+writes it as those looks did. That page says so to the embedder (*One
+process per file*: no lock file, no advisory locking, "the single-writer
+rule is yours to keep"): the open takes no lock by a documented contract,
+and an open that took one would change that contract, a decision of its
+own.
 
 **A node's tenants, the router's directory, and links.** A `--dir` node
 took no lock, so `fennec T/acme.fennec -c 'put ...'` beside it printed
