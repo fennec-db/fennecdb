@@ -325,6 +325,307 @@ describe('board', () => {
     assert.equal((await row(c.key)).plus, 200);
     for (const r of reps) await until(async () => (await local(r, c.key)).plus === 200, `${r.sub} at 200`);
   });
-});
 
-export { insertMany, poster };
+  test('13. the offline queue: fifty writes go in order, the ten conflicting ones refused and put back, the rest once', async () => {
+    await board(R, 'b13');
+    const A = await rep('ed1');
+    const B = await rep('ed2');
+    const theirs: Record<string, any>[] = [];
+    for (let i = 0; i < 20; i++) theirs.push(await card(B, 'b13', { body: `card ${i}` }, A));
+    A.db.setOnline(false);
+    const ps: Promise<unknown>[] = [];
+    const order: [string, string][] = [];
+    const mine: string[] = [];
+    const items = A.db.from('items') as any;
+    for (let i = 0; i < 10; i++) {
+      for (const step of ['add', 'move', 'edit', 'add', 'move']) {
+        if (step === 'add') {
+          const c = item('ed1', 'b13', 'card');
+          mine.push(c.key);
+          order.push(['added', c.pos_op]);
+          ps.push(A.db.from('items').insertNew(c));
+        } else if (step === 'move') {
+          const op = stamp('ed1');
+          order.push(['moved', op]);
+          ps.push(A.db.from('items').where('key', theirs[i].key).update({ x: expr('x + ?', 5), pos_op: op, pos_by: 'ed1' }));
+        } else {
+          const t = theirs[10 + i];
+          ps.push(items.where('key', t.key).where('text_op', t.text_op).update({ body: 'mine', text_op: stamp('ed1'), text_by: 'ed1' }, { require: 1, reason: EDITED }));
+        }
+      }
+    }
+    for (let i = 10; i < 20; i++) {
+      await B.db.from('items').where('key', theirs[i].key).where('text_op', theirs[i].text_op).update({ body: 'theirs', text_op: stamp('ed2'), text_by: 'ed2' }, { require: 1, reason: EDITED });
+    }
+    A.db.setOnline(true);
+    const outcome = await settle(ps);
+    assert.equal(outcome.ok, 40);
+    assert.deepEqual(outcome.reasons, Array(10).fill(EDITED));
+    assert.equal(A.refused.length, 10, 'onRefused told of each');
+    const lines = await R.rows("get activity select verb, op where board = 'b13' and actor = 'ed1' order id");
+    assert.deepEqual(lines.map((l: any) => [l.verb, l.op]), order, 'in the order they were made, each once');
+    assert.equal((await R.rows('get items select key where key in $1', [mine])).length, 20);
+    for (let i = 10; i < 20; i++) {
+      await until(async () => (await local(A, theirs[i].key)).body === 'theirs', 'the refused edit put back');
+    }
+  });
+
+  test('14. a lost answer: ten writes resent under their keys, one row and one feed line each', async () => {
+    await board(R, 'b14');
+    const once = new Set<string>();
+    let lost = 0;
+    let replayed = 0;
+    const lossy: typeof fetch = async (u, init) => {
+      const res = await fetch(u, init);
+      const key = new Headers(init?.headers).get('idempotency-key');
+      if (res.headers.get('idempotent-replayed') === 'true') replayed++;
+      if ((init?.method ?? 'GET') === 'POST' && key && !once.has(key)) {
+        once.add(key);
+        lost++;
+        await res.arrayBuffer();
+        throw new TypeError('fetch failed: the answer was lost on the way back');
+      }
+      return res;
+    };
+    const A = await rep('ed1', { fetch: lossy });
+    const cards = Array.from({ length: 10 }, () => item('ed1', 'b14', 'card'));
+    assert.equal((await settle(cards.map((c) => A.db.from('items').insertNew(c)))).ok, 10);
+    assert.equal(lost, 10, 'each first answer dropped after the server wrote it');
+    assert.equal(replayed, 10, 'each resend answered from the kept answer');
+    const keys = cards.map((c) => c.key);
+    assert.equal((await R.rows('get items select key where key in $1', [keys])).length, 10);
+    assert.equal((await R.rows("get activity select item where item in $1 and verb = 'added'", [keys])).length, 10);
+  });
+
+  test('15. the feed: one line per landed move, edit, removal and vote, in the write\'s own change; none for a refusal', async () => {
+    await board(R, 'b15');
+    const ed = R.tok('ed1');
+    const c1 = item('ed1', 'b15', 'card');
+    const c2 = item('ed1', 'b15', 'card');
+    assert.equal((await R.q(ed, 'insert items $1', [[c1, c2]])).status, 200);
+    const feed = stream('activity/changes?board=eq.b15', 'ed1');
+    await until(() => feed.of('seed').length, 'the feed seeded');
+    const landed: [number, string][] = [];
+    const w = async (verb: string, a: Promise<{ status: number; seq: number }>) => {
+      const r = await a;
+      assert.equal(r.status, 200);
+      landed.push([r.seq, verb]);
+    };
+    await w('moved', R.q(ed, 'set items {x: $1, pos_op: $2, pos_by: $3} where key = $4', [70, stamp('ed1'), 'ed1', c1.key]));
+    const op = stamp('ed1');
+    await w('edited', R.q(ed, "set items {body: $1, text_op: $2, text_by: $3} where key = $4 and text_op = $5 require 1 else 'edited by someone else'", ['new', op, 'ed1', c1.key, c1.text_op]));
+    const stale = await R.q(ed, "set items {body: $1, text_op: $2, text_by: $3} where key = $4 and text_op = $5 require 1 else 'edited by someone else'", ['lost', stamp('ed1'), 'ed1', c1.key, c1.text_op]);
+    assert.equal(stale.status, 412);
+    await w('removed', R.q(ed, 'set items {gone_at: now(), gone_op: $1, gone_by: $2} where key = $3', [stamp('ed1'), 'ed1', c2.key]));
+    await w('revealed', R.call(R.tok('lead'), 'reveal', { board: 'b15' }));
+    await w('opened the vote', R.call(R.tok('lead'), 'open_vote', { board: 'b15', dots: 3, ends: new Date(Date.now() + 3_600_000).toISOString() }));
+    await w('voted', R.q(ed, 'insert items $1', [item('ed1', 'b15', 'dot', { parent: c1.key })]));
+    const changes = await until(() => (feed.of('change').length >= landed.length ? feed.of('change') : null), 'every line on the feed');
+    assert.deepEqual(changes!.map((e: any) => [e.seq, e.puts.map((r: any) => r.verb).join()]), landed);
+    assert.equal((await R.rows("get activity where board = 'b15' and body = 'lost'")).length, 0);
+  });
+
+  test('16. reveal: drafts face down to others, face up at the call\'s change; a withdrawn one stays down; a late draft goes face up', async () => {
+    const eds = ['e0', 'e1', 'e2', 'e3', 'e4'];
+    await board(R, 'b16', { editors: eds });
+    const reps = await Promise.all(eds.map((e) => rep(e)));
+    const drafts: Record<string, any>[] = [];
+    for (const r of reps) {
+      for (let i = 0; i < 3; i++) {
+        const d = item(r.sub, 'b16', 'card', { hidden: true, body: `draft ${i} of ${r.sub}` });
+        drafts.push(d);
+        await r.db.from('items').insertNew(d);
+      }
+    }
+    const withdrawn = drafts[0];
+    await reps[0].db.from('items').where('key', withdrawn.key).update({ gone_at: new Date(), gone_op: stamp('e0'), gone_by: 'e0' });
+    const all = (r: Replica) => r.db.from('items').where('board', 'b16').run().then((x: any) => x.rows);
+    for (const r of reps) {
+      const rows = await until(async () => ((await all(r)).length === 15 && (await local(r, withdrawn.key)).gone_at ? all(r) : null), `${r.sub} holds 15`);
+      const others = rows.filter((x: any) => x.author !== r.sub);
+      assert.equal(others.length, 12);
+      assert.ok(others.every((x: any) => x.body === null && x.text_op === null && x.hidden === true), 'face down: no body, no stamp');
+      assert.ok(rows.filter((x: any) => x.author === r.sub).every((x: any) => x.body !== null), 'my own face up to me');
+    }
+    const rv = await R.call(R.tok('lead'), 'reveal', { board: 'b16' });
+    assert.equal(rv.status, 200);
+    for (const r of reps) {
+      await until(async () => (await all(r)).filter((x: any) => x.body !== null).length === (r.sub === 'e0' ? 15 : 14), `${r.sub} face up`);
+      assert.ok(r.db.status()[0].cursor >= rv.seq);
+      const w = await local(r, withdrawn.key);
+      if (r.sub !== 'e0') assert.equal(w.body, null, 'the withdrawn draft stays face down');
+    }
+    assert.equal((await row(withdrawn.key)).hidden, true);
+    const late = item('e1', 'b16', 'card', { hidden: true, body: 'late' });
+    await assert.rejects(reps[1].db.from('items').insertNew(late), (e: any) => e.reason === 'the cards were revealed');
+    assert.equal(await reps[1].db.from('items').insertNew({ ...late, key: `${late.key}.up`, hidden: false }), 1);
+  });
+
+  test('17. pre-work: ten drafts written offline land face down once each, the token renewed at the 401', async () => {
+    await board(R, 'b17');
+    const key = `rookery:dune:ed1:${Math.random()}`;
+    const P = await replica(R, 'ed1', { persist: key });
+    P.db.setOnline(false);
+    const drafts = Array.from({ length: 10 }, (_, i) => item('ed1', 'b17', 'card', { hidden: true, body: `pre-work ${i}` }));
+    for (const d of drafts) P.db.from('items').insertNew(d).catch(() => {});
+    await P.db.close();
+    const asks: any[] = [];
+    const P2 = await rep('ed1', {
+      persist: key,
+      token: R.tok('ed1', { exp: Math.floor(Date.now() / 1000) - 60 }),
+      tokenProvider: (why: any) => {
+        asks.push(why);
+        return R.tok('ed1');
+      },
+    });
+    await P2.db.pushed();
+    assert.ok(asks.length >= 1);
+    assert.equal(asks[0].errorCode, 'token_expired');
+    const keys = drafts.map((d) => d.key);
+    const landed = await R.rows('get items select hidden where key in $1', [keys]);
+    assert.equal(landed.length, 10);
+    assert.ok(landed.every((x: any) => x.hidden === true));
+    assert.equal((await R.rows("get activity where item in $1 and verb = 'drafted'", [keys])).length, 10);
+  });
+
+  test('18. a closed board refuses a move, an edit, an insert and a removal, each put back; a +1 lands', async () => {
+    await board(R, 'b18');
+    const A = await rep('ed1');
+    const c = await card(A, 'b18', { body: 'keep' });
+    const c2 = await card(A, 'b18');
+    assert.equal((await R.call(R.tok('lead'), 'close_board', { board: 'b18' })).status, 200);
+    const items = () => A.db.from('items') as any;
+    const outcome = await settle([
+      items().where('key', c.key).update({ x: 999, pos_op: stamp('ed1'), pos_by: 'ed1' }),
+      items().where('key', c.key).where('text_op', c.text_op).update({ body: 'changed', text_op: stamp('ed1'), text_by: 'ed1' }, { require: 1, reason: EDITED }),
+      items().insertNew(item('ed1', 'b18', 'card')),
+      items().where('key', c2.key).update({ gone_at: new Date(), gone_op: stamp('ed1'), gone_by: 'ed1' }),
+    ]);
+    assert.deepEqual(outcome, { ok: 0, reasons: Array(4).fill('the board is closed') });
+    assert.equal(await items().where('key', c.key).update({ plus: inc(1) }), 1);
+    const server = await row(c.key);
+    assert.deepEqual([server.x, server.body, server.plus], [c.x, 'keep', 1]);
+    await until(async () => {
+      const l = await local(A, c.key);
+      return l.x === c.x && l.body === 'keep' && l.plus === 1 && (await local(A, c2.key)).gone_at === null;
+    }, 'each put back in the replica');
+    assert.equal(await A.db.from('items').where('board', 'b18').count(), 2);
+  });
+
+  test('19. settings: two PATCHes under one ETag, one 200 and one 412; a resend under its key replays 200', async () => {
+    await board(R, 'b19');
+    const lead = R.tok('lead');
+    const id = (await R.rows("get boards select id where key = 'b19'"))[0].id;
+    const g = await fetch(`${R.base}/boards/${id}`, { headers: { authorization: `Bearer ${lead}` } });
+    const tag = g.headers.get('etag')!;
+    assert.ok(tag);
+    const patch = (title: string, key: string) =>
+      fetch(`${R.base}/boards/${id}`, { method: 'PATCH', headers: { authorization: `Bearer ${lead}`, 'content-type': 'application/json', 'if-match': tag, 'idempotency-key': key }, body: JSON.stringify({ title }) });
+    const [a, b] = [await patch('Retro, renamed', 'settings-1'), await patch('Retro, mine', 'settings-2')];
+    assert.deepEqual([a.status, b.status], [200, 412]);
+    assert.equal('title' in (await b.json()), false, 'a 412 carries no new values: the dialog GETs again');
+    const again = await patch('Retro, renamed', 'settings-1');
+    assert.equal(again.status, 200);
+    assert.equal(again.headers.get('idempotent-replayed'), 'true');
+    const now = await fetch(`${R.base}/boards/${id}`, { headers: { authorization: `Bearer ${lead}` } });
+    assert.equal((await now.json()).title, 'Retro, renamed');
+    assert.notEqual(now.headers.get('etag'), tag);
+  });
+
+  test('20. membership: added, a replica seeds the board at once; removed, its stream drops the rows in that change and its queued write is refused', async () => {
+    await board(R, 'b20');
+    const A = await rep('ed1');
+    for (let i = 0; i < 5; i++) await card(A, 'b20');
+    await R.seat('late');
+    const L = await rep('late');
+    const raw = stream('items/changes?board=eq.b20', 'late');
+    assert.equal(await L.db.from('items').where('board', 'b20').count(), 0);
+    assert.equal((await R.call(R.tok('lead'), 'add_member', { board: 'b20', member: 'late', role: 'editor' })).status, 200);
+    await until(async () => (await L.db.from('items').where('board', 'b20').count()) === 5, 'late seeded with the board');
+    const one = (await L.db.from('items').where('board', 'b20').first()) as any;
+    await until(async () => (await local(L, one.key))?.id === (await row(one.key)).id, 'echoed');
+    L.db.setOnline(false);
+    const moved = L.db.from('items').where('key', one.key).update({ x: 1, pos_op: stamp('late'), pos_by: 'late' });
+    const added = L.db.from('items').insertNew(item('late', 'b20', 'card'));
+    const rm = await R.call(R.tok('lead'), 'remove_member', { board: 'b20', member: 'late' });
+    assert.equal(rm.status, 200);
+    const gone = await until(() => raw.of('change').find((e) => e.seq === rm.seq), 'the removal on late\'s stream');
+    assert.equal(gone.dels.length, 5, 'the board\'s rows deleted in the change that removed them');
+    L.db.setOnline(true);
+    // The insert is outside what the token may write: 403, put back, told.
+    // The move reaches no row the token may see: answered, nothing written.
+    await assert.rejects(added, (e: any) => e.status === 403);
+    assert.equal(L.refused.at(-1).status, 403);
+    await moved;
+    assert.equal((await row(one.key)).x, one.x);
+    assert.equal((await R.rows("get activity where board = 'b20' and actor = 'late'")).length, 0);
+    await until(async () => (await L.db.from('items').where('board', 'b20').count()) === 0, 'the rows left the replica');
+  });
+
+  test('21. a deadline already past refuses the next dot with no wait; end_votes, run now, relabels the board', async () => {
+    await board(R, 'b21');
+    const c = item('ed1', 'b21', 'card');
+    await R.q(R.tok('ed1'), 'insert items $1', [c]);
+    const boards = stream('boards/changes', 'lead');
+    await until(() => boards.of('seed').length, 'boards seeded');
+    await voting('b21', 3, new Date(Date.now() - 1000));
+    const dot = await R.q(R.tok('ed1'), 'insert items $1', [item('ed1', 'b21', 'dot', { parent: c.key })]);
+    assert.equal(dot.status, 412);
+    assert.equal(dot.body.reason, 'voting is closed');
+    const run = await R.q(env.cfg.operatorToken, 'call end_votes');
+    assert.equal(run.status, 200, run.text);
+    const ev = await until(() => boards.of('change').find((e) => e.seq === run.seq), 'end_votes on the stream');
+    assert.equal(ev.puts.find((b: any) => b.key === 'b21').phase, 'decide');
+  });
+
+  test('22. a cursor beat is an upsert; fifteen seconds after its last beat the row leaves, told to the stream', async () => {
+    await board(R, 'b22');
+    const ed = R.tok('ed1');
+    const beat = (seen: Date) =>
+      R.q(ed, 'put cursors {member: $1, board: $2, name: $3, color: $4, x: $5, y: $6, drag: null, dx: 0, dy: 0, drafts: 0, seen: $7} if absent else set {x: $5, y: $6, seen: $7}', ['ed1', 'b22', 'ed1', '#888', 10, 20, seen.toISOString()]);
+    const s = stream('cursors/changes?board=eq.b22', 'ed2');
+    await until(() => s.of('seed').length, 'cursors seeded');
+    assert.equal((await beat(new Date())).status, 200);
+    assert.equal((await beat(new Date())).status, 200);
+    const rows = await R.rows("get cursors where member = 'ed1' and board = 'b22'");
+    assert.equal(rows.length, 1, 'two beats, one row');
+    assert.equal((await beat(new Date(Date.now() - 14_800))).status, 200);
+    const del = await until(() => s.of('change').find((e) => e.dels.includes(rows[0].id)), 'the deletion at the row\'s time');
+    assert.ok(del);
+    assert.equal((await R.rows("get cursors where member = 'ed1' and board = 'b22'")).length, 0);
+  });
+
+  test('23. find on board: match on the replica finds a card written offline, with highlight offsets', async () => {
+    await board(R, 'b23');
+    const A = await rep('ed1');
+    A.db.setOnline(false);
+    const c = item('ed1', 'b23', 'card', { body: 'Rollback took forty minutes' });
+    A.db.from('items').insertNew(c).catch(() => {});
+    const found = await A.db.from('items').where('board', 'b23').match('body', 'rollback').select('key').highlight('body').run();
+    assert.deepEqual(found.rows.map((r: any) => [r.key, r['highlight(body)']]), [[c.key, [[0, 8]]]]);
+    A.db.setOnline(true);
+    await A.db.pushed();
+  });
+
+  test('24. a seed in parts: a board of 6 000 items lands whole, and a write made meanwhile is kept', async () => {
+    await board(R, 'b24');
+    // A replica that holds the room, offline, writes a card; meanwhile the
+    // board grows by 6 000 items. Back online, its scoped stream reseeds the
+    // whole shape (G5), in parts past 1 MiB, landed in one block over the
+    // write still waiting.
+    const A = await rep('ed1');
+    A.db.setOnline(false);
+    const meanwhile = item('ed1', 'b24', 'card', { body: 'written while offline' });
+    const wrote = A.db.from('items').insertNew(meanwhile);
+    const big = Array.from({ length: 6000 }, (_, i) => item('ed1', 'b24', 'card', { body: `card ${i} `.padEnd(240, 'lorem ipsum ') }));
+    await insertMany(poster(env.cfg, R.slug), env.cfg.operatorToken, big);
+    const raw = stream('items/changes?board=eq.b24', 'ed1');
+    await until(() => raw.of('seed').some((p) => p.more === undefined && p.part), 'the raw seed\'s last part');
+    assert.ok(raw.of('seed').length > 1, 'over 1 MiB, the seed comes in parts');
+    assert.equal(await A.db.from('items').where('board', 'b24').count(), 1, 'only the waiting write, before the reseed');
+    A.db.setOnline(true);
+    assert.equal(await wrote, 1);
+    await until(async () => (await A.db.from('items').where('board', 'b24').count()) === 6001, 'the replica whole, the write kept');
+    assert.equal((await R.rows("get items select id where board = 'b24'")).length, 6001);
+  });
+});

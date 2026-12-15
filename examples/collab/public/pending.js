@@ -24,6 +24,8 @@ export const stamp = (me) => `${me}.${Date.now().toString(36)}${(seq++ % 1296).t
 export class Pending {
   /** In-flight ops of this tab: their promise decides them, not the reconcile. */
   inflight = new Set();
+  /** This tab's last landed edit of each card, `{op, body}`, until its echo comes back (G20). */
+  answered = new Map();
 
   constructor(storage, name) {
     this.storage = storage;
@@ -63,7 +65,19 @@ export class Pending {
  * which a `require` cannot reach yet (G8).
  */
 export async function edit(ctx, card, text) {
-  const entry = { key: card.key, base: card.body ?? '', mine: text, op: stamp(ctx.me), seen: card.text_op, t: Date.now() };
+  let base = card.body ?? '';
+  let seen = card.text_op;
+  const last = ctx.store.answered.get(card.key);
+  if (last && seen !== last.op) {
+    // G20: my last edit was answered before its echo, and an older echo of
+    // mine came down the stream since and rolled the row back. Chain on the
+    // stamp I landed, once the replica holds it (or someone else's newer
+    // one), or the replica's own check refuses the edit.
+    base = last.body;
+    seen = last.op;
+    await echoed(ctx.db, card.key, 'text_op', last.op, ctx.me);
+  }
+  const entry = { key: card.key, base, mine: text, op: stamp(ctx.me), seen, t: Date.now() };
   ctx.store.put(entry);
   return send(ctx, entry, 3);
 }
@@ -93,7 +107,24 @@ async function send(ctx, entry, tries) {
   ctx.store.inflight.delete(entry.op);
   if (ctx.guard === false) return { sent: true, op: entry.op, entry };
   ctx.store.drop(entry.op);
+  ctx.store.answered.set(entry.key, { op: entry.op, body: entry.mine });
   return { landed: true, op: entry.op };
+}
+
+/**
+ * Waits while the replica's row holds an older stamp of mine in `field`
+ * than `op`, which an answered write leaves until its own echo (G20): the
+ * stream's rows overwrite the replica's once nothing waits on them. Ends
+ * at `op`, at someone else's stamp, or after 5 s, whichever is first.
+ */
+export async function echoed(db, key, field, op, me, ms = 5000) {
+  const by = field.replace(/_op$/, '_by');
+  const t0 = Date.now();
+  for (;;) {
+    const row = await db.from('items').where('key', key).select(field, by).first();
+    if (!row || row[field] === op || row[by] !== me || Date.now() - t0 > ms) return row;
+    await new Promise((r) => setTimeout(r, 5));
+  }
 }
 
 /** A refused entry against the row as it stands: removed, landed, merged and sent again, or a note. */
