@@ -329,6 +329,13 @@ impl StandIn {
         lock(&self.state.faults).clear();
     }
 
+    /// The faults set with [`When::key`] `key` taken away, every other kept:
+    /// a store taking its writes again while a request it holds stays held,
+    /// which a [`Self::clear`] and a fault set again would race.
+    pub fn lift(&self, key: &str) {
+        lock(&self.state.faults).retain(|f| f.when.key.as_deref() != Some(key));
+    }
+
     /// The stand-in's clock set `secs` ahead of the machine's.
     pub fn clock_ahead(&self, secs: i64) {
         *lock(&self.state.clock) = secs;
