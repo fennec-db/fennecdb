@@ -330,3 +330,66 @@ export async function settle(ps: Promise<unknown>[]): Promise<{ ok: number; reas
     reasons: all.filter((s): s is PromiseRejectedResult => s.status === 'rejected').map((s) => s.reason?.reason ?? String(s.reason)),
   };
 }
+
+/**
+ * A replica's fetch whose item stream can be held: while `held`, each
+ * event the server sends is kept back, in order, until `release` lets it
+ * through -- what a test races, it holds. `onAsk(body)` sees each POST's
+ * body before it is sent.
+ */
+export class Gate {
+  held = false;
+  onAsk: (body: string) => void = () => {};
+  #kept: { text: string; ctl: ReadableStreamDefaultController<Uint8Array> }[] = [];
+  #enc = new TextEncoder();
+
+  fetch: typeof fetch = async (u, init) => {
+    if ((init?.method ?? 'GET') === 'POST') this.onAsk(String(init?.body ?? ''));
+    const res = await fetch(u, init);
+    if (new Headers(init?.headers).get('accept') !== 'text/event-stream' || !res.body) return res;
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    const body = new ReadableStream<Uint8Array>({
+      start: (ctl) => {
+        void (async () => {
+          let buf = '';
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let i;
+            while ((i = buf.indexOf('\n\n')) >= 0) {
+              const text = buf.slice(0, i + 2);
+              buf = buf.slice(i + 2);
+              if (this.held || this.#kept.length) this.#kept.push({ text, ctl });
+              else ctl.enqueue(this.#enc.encode(text));
+            }
+          }
+          ctl.close();
+        })().catch((e) => {
+          try {
+            ctl.error(e);
+          } catch {
+            // already closed
+          }
+        });
+      },
+      cancel: (why) => reader.cancel(why),
+    });
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+
+  /** Lets kept events through: up to and including the first `upTo` picks, or all of them, ending the hold. */
+  release(upTo?: (event: string) => boolean): void {
+    if (!upTo) this.held = false;
+    while (this.#kept.length) {
+      const { text, ctl } = this.#kept.shift()!;
+      try {
+        ctl.enqueue(this.#enc.encode(text));
+      } catch {
+        // that stream is gone
+      }
+      if (upTo?.(text)) break;
+    }
+  }
+}

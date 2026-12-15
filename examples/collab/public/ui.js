@@ -5,7 +5,13 @@ export function h(tag, attrs = {}, ...kids) {
     if (v === null || v === undefined || v === false) continue;
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else if (k === 'class') e.className = v;
-    else e.setAttribute(k, v === true ? '' : String(v));
+    // The CSP's `style-src 'self'` refuses a style attribute; CSSOM is no attribute.
+    else if (k === 'style') {
+      for (const d of String(v).split(';')) {
+        const i = d.indexOf(':');
+        if (i > 0) e.style.setProperty(d.slice(0, i).trim(), d.slice(i + 1).trim());
+      }
+    } else e.setAttribute(k, v === true ? '' : String(v));
   }
   for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
   return e;

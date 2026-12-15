@@ -47,6 +47,38 @@ const MAX_BODY = 16 * 1024;
 const JOIN_TRIES = 10;
 
 /**
+ * Rooms an address may make an hour; past it, 429. Each is a tenant on the
+ * workshop plan, placed with the router's token, so nobody fills the nodes
+ * from one address. A deployment puts room making behind its own sign-in.
+ */
+const NEW_ROOMS = 5;
+
+/** Counts by address in a window; past `n`, `may` is false. Spent windows go as the map grows. */
+class Bound {
+  #by = new Map<string, { n: number; since: number }>();
+  #n: number;
+  #ms: number;
+  constructor(n: number, ms: number) {
+    this.#n = n;
+    this.#ms = ms;
+  }
+  may(ip: string): boolean {
+    const t = this.#by.get(ip);
+    return !t || Date.now() - t.since > this.#ms || t.n < this.#n;
+  }
+  count(ip: string): void {
+    const now = Date.now();
+    const t = this.#by.get(ip);
+    if (t && now - t.since <= this.#ms) {
+      t.n++;
+      return;
+    }
+    if (this.#by.size >= 1024) for (const [k, v] of this.#by) if (now - v.since > this.#ms) this.#by.delete(k);
+    this.#by.set(ip, { n: 1, since: now });
+  }
+}
+
+/**
  * The page's import map is the one inline script, allowed by its hash: it
  * names `@fennecdb/web` and `node-diff3` for the browser as Node resolves
  * them, so the tests import the page's own modules.
@@ -106,7 +138,8 @@ function cookies(req: IncomingMessage): Map<string, string> {
 export function rookeryServer(cfg: Config, rooms: Rooms, server: Server = createServer()): Server {
   const secure = cfg.insecureCookies ? '' : '; Secure';
   const shell = csp(cfg);
-  const tries = new Map<string, { n: number; since: number }>();
+  const wrongCodes = new Bound(JOIN_TRIES, 60_000);
+  const newRooms = new Bound(NEW_ROOMS, 3_600_000);
 
   const seatCookie = (slug: string) => `rookery_${slug.replace(/-/g, '_')}`;
 
@@ -120,18 +153,6 @@ export function rookeryServer(cfg: Config, rooms: Rooms, server: Server = create
       'referrer-policy': 'no-referrer',
     });
     createReadStream(path).pipe(res);
-  }
-
-  /** A wrong code counts against the address; true while it may try again. */
-  function mayTry(ip: string): boolean {
-    const t = tries.get(ip);
-    if (!t || Date.now() - t.since > 60_000) return true;
-    return t.n < JOIN_TRIES;
-  }
-  function missed(ip: string) {
-    const t = tries.get(ip);
-    if (!t || Date.now() - t.since > 60_000) tries.set(ip, { n: 1, since: Date.now() });
-    else t.n++;
   }
 
   function issue(res: ServerResponse, slug: string, seat: Seat, setCookie: boolean) {
@@ -178,10 +199,10 @@ export function rookeryServer(cfg: Config, rooms: Rooms, server: Server = create
       const code = str(body.code, 100);
       const name = str(body.name, 40);
       if (!name) throw new RoomError(400, 'a name, please');
-      if (!mayTry(ip)) throw new RoomError(429, 'too many wrong codes from here: wait a minute');
+      if (!wrongCodes.may(ip)) throw new RoomError(429, 'too many wrong codes from here: wait a minute');
       const room = await rooms.check(slug, code);
       if (!room) {
-        missed(ip);
+        wrongCodes.count(ip);
         throw new RoomError(403, 'no room by that name and code');
       }
       const had = openSeat(cookies(req).get(seatCookie(slug)), cfg.cookieSecret);
@@ -204,6 +225,8 @@ export function rookeryServer(cfg: Config, rooms: Rooms, server: Server = create
     if (path === '/api/rooms') {
       const slug = str(body.room, 40);
       const name = str(body.name, 60) || slug;
+      if (!newRooms.may(ip)) throw new RoomError(429, 'too many new rooms from here: wait an hour');
+      newRooms.count(ip);
       const code = randomBytes(6).toString('base64url');
       await rooms.create(slug, name, code);
       return json(res, 201, { room: slug, code });

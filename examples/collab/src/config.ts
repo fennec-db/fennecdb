@@ -73,7 +73,7 @@ export function config(over: Partial<Config> & { dataDir?: string } = {}): Confi
     cookieSecret: env.ROOKERY_COOKIE_SECRET ?? keptSecret(join(dataDir, 'cookie.secret')),
     shardToken: env.ROOKERY_SHARD_TOKEN ?? 'rookery-dev-shard',
     operatorToken: env.ROOKERY_OPERATOR_TOKEN ?? 'rookery-dev-operator',
-    insecureCookies: env.ROOKERY_INSECURE_COOKIES !== '0',
+    insecureCookies: env.ROOKERY_INSECURE_COOKIES ? env.ROOKERY_INSECURE_COOKIES !== '0' : !(env.ROOKERY_ORIGIN ?? '').startsWith('https:'),
     plan: WORKSHOP,
     tokenTtl: 600,
     ...rest,

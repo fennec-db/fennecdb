@@ -13,7 +13,7 @@ import { expr, inc, sync } from '@fennecdb/web';
 import { Canvas } from './canvas.js';
 import { download, markdown, snapshot, svgOf } from './export.js';
 import { renderFeed, renderHistory } from './history.js';
-import { choose, echoed, edit, Pending, reconcile, stamp } from './pending.js';
+import { choose, echoed, edit, faceDown, insertCard, Pending, reconcile, reseeded, stamp } from './pending.js';
 import { $, h, toast } from './ui.js';
 
 const GROUP_CAP = 100;
@@ -108,10 +108,7 @@ async function main() {
   const ctx = {
     db, store: pending, me: seat.sub,
     // F7: after a reload the shape reseeds after pushed(); read "theirs" once the replica holds the server's stamp.
-    fresh: async (key) => {
-      const want = (await db.remote.rows('get items select text_op where key = $1', [key]))[0]?.text_op;
-      for (let i = 0; i < 400 && (await db.from('items').where('key', key).select('text_op').first())?.text_op !== want; i++) await new Promise((r) => setTimeout(r, 10));
-    },
+    fresh: reseeded(db),
   };
   const landed = async (key, op) => (await db.remote.rows('get activity select op where item = $1 and op = $2 limit 1', [key, op])).length > 0;
   const settleAll = async () => {
@@ -119,7 +116,8 @@ async function main() {
     await db.pushed();
     const out = await reconcile(ctx, landed, before).catch(() => null);
     if (out?.merged.length) toast(`${out.merged.length} edit(s) refused while away were merged and sent again`);
-    for (const n of out?.notes ?? []) showNote(n);
+    if (out?.up.length) toast(`The cards were revealed: ${out.up.length} draft(s) written before went up face up`);
+    for (const n of [...(out?.notes ?? []), ...(out?.lost ?? [])]) showNote(n);
   };
   const room = { slug, seat, db, ctx, settleAll, token: () => token };
   if (route[2]) await boardView(room, route[2]);
@@ -327,18 +325,17 @@ async function boardView(room, key) {
     const op = stamp(me);
     return { key: `${op}.${Math.random().toString(36).slice(2, 8)}`, board: key, kind, parent: null, target: null, x: Math.round(x), y: Math.round(y), w, h: hh, z: Date.now() % 1e6, body: null, color: seat.color, author: me, hidden: false, plus: 0, pos_op: `${op}.p`, pos_by: me, text_op: `${op}.t`, text_by: me, gone_op: `${op}.g`, gone_by: me, gone_at: null, made: new Date(), ...extra };
   };
+  // A draft that met the reveal goes again face up under a fresh key, with
+  // the text typed into it meanwhile (pending.js).
   async function insert(d) {
-    try {
-      await db.from('items').insertNew(d);
-    } catch (e) {
-      // A draft that met the reveal goes again face up, under a fresh key.
-      if (e.reason === 'the cards were revealed') return insert({ ...d, key: `${d.key}.up`, hidden: false });
-      refused(e);
-    }
+    const r = await insertCard(ctx, d);
+    if (r.up) toast('The cards were revealed: your draft went up face up');
+    else if (r.lost) showNote(r.lost);
+    else if (r.refused) refused(r.refused);
   }
   function place(x, y, w, hh) {
     if (canvas.tool === 'card') {
-      const d = doc('card', x, y, 200, 120, { hidden: board?.phase === 'gather', body: '' });
+      const d = doc('card', x, y, 200, 120, { hidden: faceDown(board), body: '' });
       insert(d);
       setTool('select');
       setTimeout(() => openEditor(d.key), 50);
@@ -428,6 +425,7 @@ async function boardView(room, key) {
       if (out.merged) toast('Someone edited this card; your words were merged');
       if (out.note) showNote(out.note);
       if (out.removed) showNote(out.removed);
+      if (out.lost) showNote(out.lost);
       if (out.refused) refused(out.refused);
     };
     ta.addEventListener('blur', done, { once: true });
@@ -438,10 +436,13 @@ async function boardView(room, key) {
   showNote = (n) => {
     const close = () => box.remove();
     const box = h('div', { class: 'note', role: 'dialog' },
-      h('strong', {}, n.removed ? 'The card was removed' : `${nameOf(canvas.items.get(n.key)?.text_by)} edited this card too`),
+      h('strong', {}, n.lost ? 'Your card did not reach the board' : n.removed ? 'The card was removed' : `${nameOf(canvas.items.get(n.key)?.text_by)} edited this card too`),
       h('p', { class: 'mine' }, 'Yours: ', n.mine),
-      !n.removed && h('p', { class: 'theirs' }, 'Theirs: ', n.theirs),
-      n.removed
+      n.lost && h('p', { class: 'muted' }, n.why ?? 'It is not on the board.'),
+      !n.removed && !n.lost && h('p', { class: 'theirs' }, 'Theirs: ', n.theirs),
+      n.lost
+        ? h('button', { onclick: () => (pending.drop(n.op), close()) }, 'Dismiss')
+        : n.removed
         ? h('button', { onclick: async () => {
           const row = await db.from('items').where('key', n.key).first();
           await db.from('items').where('key', n.key).where('gone_op', row.gone_op).update({ gone_at: null, gone_op: stamp(me), gone_by: me }, { require: 1, reason: 'restored or removed since' }).catch(refused);
@@ -460,7 +461,7 @@ async function boardView(room, key) {
     );
     notes.append(box);
   };
-  for (const n of pending.list().filter((e) => e.note || e.removed)) showNote(n);
+  for (const n of pending.list().filter((e) => e.note || e.removed || e.lost)) showNote(n);
 
   async function showHistory(k) {
     const r = canvas.items.get(k);

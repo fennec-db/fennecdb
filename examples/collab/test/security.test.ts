@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { connect } from '@fennecdb/web';
 import { ROOT } from '../src/config.ts';
-import { appToken, signJwt } from '../src/tokens.ts';
+import { appToken, roomTenant, signJwt } from '../src/tokens.ts';
 import { edit, Pending, stamp } from '../public/pending.js';
 import {
   board, http, inc, item, MemoryStorage, replica, room, start, Stream, until,
@@ -341,6 +341,51 @@ describe('security', () => {
     const xss = item('ed1', 'sb', 'card', { body: '<img src=x onerror=alert(1)></textarea><script>alert(2)</script>' });
     await q(R.tok('ed1'), 'insert items $1', [xss]);
     assert.equal((await R.rows('get items select body where key = $1', [xss.key]))[0].body, xss.body, 'stored as typed');
+  });
+
+  test('a style goes in through CSSOM, never as an attribute the CSP refuses', async () => {
+    // The CSP's style-src is 'self' alone: a browser drops a style attribute
+    // a script sets, so the editor's place and a person's colour go by CSSOM.
+    const csp = (await fetch(`${env.app}/`)).headers.get('content-security-policy') ?? '';
+    assert.match(csp, /style-src 'self'(;|$)/);
+    const attrs: string[] = [];
+    const props: string[][] = [];
+    class N {}
+    class El extends N {
+      className = '';
+      style = { setProperty: (k: string, v: string) => props.push([k, v]) };
+      setAttribute(k: string) {
+        attrs.push(k);
+      }
+      addEventListener() {}
+      append() {}
+    }
+    const g = globalThis as any;
+    const was = { document: g.document, Node: g.Node };
+    g.Node = N;
+    g.document = { createElement: () => new El(), createTextNode: () => new N() };
+    try {
+      const { h } = await import('../public/ui.js');
+      h('textarea', { class: 'editor', style: 'left:4px;top:5px;width:6px;height:7px' });
+      h('li', { style: '--c:#e4572e' }, 'Ada');
+    } finally {
+      g.document = was.document;
+      g.Node = was.Node;
+    }
+    assert.deepEqual(attrs, []);
+    assert.deepEqual(props, [['left', '4px'], ['top', '5px'], ['width', '6px'], ['height', '7px'], ['--c', '#e4572e']]);
+  });
+
+  test('new rooms: five an hour from one address, then 429', async () => {
+    const tag = Math.random().toString(36).slice(2, 7);
+    const made = [];
+    for (let i = 0; i < 6; i++) {
+      const res = await fetch(`${env.app}/api/rooms`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ room: `nr-${tag}-${i}`, name: 'Ada' }) });
+      made.push(res.status);
+    }
+    assert.deepEqual(made, [201, 201, 201, 201, 201, 429]);
+    const placed = (i: number) => http(`${env.router}/_shard/tenants/${roomTenant(`nr-${tag}-${i}`)}`, { token: env.cfg.shardToken });
+    assert.deepEqual([(await placed(4)).status, (await placed(5)).status], [200, 404], 'the sixth placed no tenant');
   });
 
   test('join: a wrong code is 403, past ten a minute 429; the right one sets an HttpOnly cookie that refreshes the token', async () => {

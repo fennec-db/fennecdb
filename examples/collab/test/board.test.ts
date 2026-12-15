@@ -5,10 +5,10 @@
 // so a failure ends.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { edit, EDITED, Pending, reconcile, stamp } from '../public/pending.js';
+import { edit, EDITED, faceDown, insertCard, Pending, reconcile, reseeded, REVEALED, stamp } from '../public/pending.js';
 import { insertMany, poster } from '../src/seed.ts';
 import {
-  board, expr, inc, item, MemoryStorage, recorder, replica, room, settle, start, Stream, until,
+  board, expr, Gate, inc, item, MemoryStorage, recorder, replica, room, settle, start, Stream, until,
   type Env, type Replica, type Room,
 } from './harness.ts';
 
@@ -44,6 +44,9 @@ const row = async (key: string) => (await R.rows('get items where key = $1', [ke
 const local = (r: Replica, key: string) => r.db.from('items').where('key', key).first() as Promise<any>;
 const ctxOf = (r: Replica, store: Pending) => ({ db: r.db, store, me: r.sub });
 const pending = (name: string) => new Pending(new MemoryStorage(), name);
+/** The page's `landed`: the feed's own record of an edit. */
+const landedIn = (r: Replica) => async (k: string, op: string) =>
+  (await r.db.remote.rows('get activity select op where item = $1 and op = $2 limit 1', [k, op])).length > 0;
 
 /**
  * A card on `b`, landed and echoed: every replica given holds it under the
@@ -179,22 +182,24 @@ describe('board', () => {
     edit(ctxOf(B, new Pending(storage, 'p6')), c, 'alpha beta gamma epsilon').catch(() => {});
     await edit(ctxOf(A, pending('a6')), c, 'omega beta gamma delta');
     await B.db.close();
-    const B2 = await rep('ed2', { persist: key });
+    // The reopened replica's stream is held: what the shape reseeds after
+    // pushed() comes only once the reconcile asks the server for the row's
+    // stamp, as the page's `fresh` does (F7). A reconcile that read the
+    // replica at once would merge over the row it held before the reload.
+    const gate = new Gate();
+    gate.held = true;
+    const B2 = await rep('ed2', { persist: key, fetch: gate.fetch });
     const asked = Date.now();
     await B2.db.pushed();
     assert.equal(B2.refused.length, 1);
     assert.equal(B2.refused[0].reason, EDITED);
     assert.equal(B2.refused[0].status, 412);
     assert.equal('params' in B2.refused[0], false, 'a refusal after a reload carries no values (G11)');
-    // F7: the shape reseeds after pushed(); read "theirs" once the replica holds the server's stamp.
-    const fresh = async (k: string) => {
-      const want = (await row(k)).text_op;
-      await until(async () => (await local(B2, k))?.text_op === want, 'the reseed');
-    };
-    const landed = async (k: string, op: string) =>
-      (await B2.db.remote.rows('get activity select op where item = $1 and op = $2 limit 1', [k, op])).length > 0;
-    const out = await reconcile({ db: B2.db, store: new Pending(storage, 'p6'), me: 'ed2', fresh }, landed, asked);
+    gate.onAsk = (body) => body.includes('get items select text_op') && gate.release();
+    const ctx = { db: B2.db, store: new Pending(storage, 'p6'), me: 'ed2', fresh: reseeded(B2.db) };
+    const out = await reconcile(ctx, landedIn(B2), asked).finally(() => gate.release());
     assert.equal(out.merged.length, 1, JSON.stringify(out));
+    assert.equal(B2.refused.length, 1, 'merged over the server\'s stamp: nothing more refused');
     assert.equal((await row(c.key)).body, 'omega beta gamma epsilon');
   });
 
@@ -627,5 +632,138 @@ describe('board', () => {
     assert.equal(await wrote, 1);
     await until(async () => (await A.db.from('items').where('board', 'b24').count()) === 6001, 'the replica whole, the write kept');
     assert.equal((await R.rows("get items select id where board = 'b24'")).length, 6001);
+  });
+
+  test('25. turns: an edit over someone else\'s, after one of mine landed, lands as written; so does one over my other tab\'s', async () => {
+    await board(R, 'b25');
+    const A = await rep('ed1');
+    const A2 = await rep('ed1');
+    const B = await rep('ed2');
+    const c = await card(A, 'b25', { body: 'alpha beta gamma' }, A2, B);
+    const sa = pending('a25');
+    const r1 = await edit(ctxOf(A, sa), await local(A, c.key), 'alpha beta gamma delta');
+    assert.equal(r1.landed, true);
+    await until(async () => (await local(B, c.key))?.text_op === r1.op, 'B has A\'s edit');
+    const r2 = await edit(ctxOf(B, pending('b25')), await local(B, c.key), 'alpha BETA gamma delta');
+    assert.equal(r2.landed, true);
+    await until(async () => (await local(A, c.key))?.text_op === r2.op, 'A has B\'s edit');
+    // A changes the word B just changed, over B's text: nobody between, so no merge and no note.
+    const r3 = await edit(ctxOf(A, sa), await local(A, c.key), 'alpha BETAS gamma delta');
+    assert.deepEqual(r3, { landed: true, op: (await row(c.key)).text_op });
+    // My other tab edits next; this tab's next edit is over that newer stamp of mine, not a rollback.
+    await until(async () => (await local(A2, c.key))?.text_op === r3.op, 'the other tab has it');
+    const r4 = await edit(ctxOf(A2, pending('a25b')), await local(A2, c.key), 'alpha BETAS gamma epsilon');
+    assert.equal(r4.landed, true);
+    await until(async () => (await local(A, c.key))?.text_op === r4.op, 'this tab has the other\'s');
+    const r5 = await edit(ctxOf(A, sa), await local(A, c.key), 'alpha BETA gamma epsilon');
+    assert.deepEqual(r5, { landed: true, op: (await row(c.key)).text_op });
+    assert.equal((await row(c.key)).body, 'alpha BETA gamma epsilon');
+  });
+
+  test('26. G20: an edit made while an older echo of mine has rolled the row back waits for its own echo, then lands over it', async () => {
+    await board(R, 'b26');
+    const gate = new Gate();
+    const A = await rep('ed1', { fetch: gate.fetch });
+    const s = pending('a26');
+    const c = await card(A, 'b26', { body: 'v1' });
+    gate.held = true;
+    const e1 = await edit(ctxOf(A, s), await local(A, c.key), 'v2');
+    const e2 = await edit(ctxOf(A, s), await local(A, c.key), 'v3');
+    assert.equal(e1.landed && e2.landed, true, 'both answered before either echo');
+    // e1's echo alone: the stream's row overwrites the one e2 answered.
+    gate.release((event) => event.includes(e1.op));
+    const back = await until(async () => {
+      const r = await local(A, c.key);
+      return r?.text_op === e1.op && r;
+    }, 'the row rolled back to v2');
+    assert.equal(back.body, 'v2');
+    let settled = false;
+    const p3 = edit(ctxOf(A, s), back, 'v4').finally(() => (settled = true));
+    await until(() => settled || s.echoing.has(c.key), 'the edit waiting for its echo');
+    gate.release();
+    assert.deepEqual(await p3, { landed: true, op: (await row(c.key)).text_op });
+    const hist = await R.rows("get activity select body, was where item = $1 and verb = 'edited' order at desc", [c.key]);
+    assert.deepEqual(hist, [{ body: 'v4', was: 'v3' }, { body: 'v3', was: 'v2' }, { body: 'v2', was: 'v1' }]);
+  });
+
+  test('27. a draft written offline and edited twice: both land in order, and the reconcile raises no note', async () => {
+    await board(R, 'b27');
+    const A = await rep('ed1');
+    const store = pending('a27');
+    const ctx = ctxOf(A, store);
+    A.db.setOnline(false);
+    const d = item('ed1', 'b27', 'card', { hidden: true, body: '' });
+    const ins = insertCard(ctx, d);
+    const e1 = edit(ctx, await local(A, d.key), 'standups run long');
+    await until(async () => (await local(A, d.key))?.body === 'standups run long', 'the first edit in the replica');
+    const e2 = edit(ctx, await local(A, d.key), 'standups run long on Mondays');
+    A.db.setOnline(true);
+    assert.deepEqual(await ins, { key: d.key });
+    assert.deepEqual([(await e1).sent, (await e2).sent], [true, true], 'unguarded: the insert was unanswered (G8)');
+    await A.db.pushed();
+    assert.equal((await row(d.key)).body, 'standups run long on Mondays');
+    assert.equal(store.list().length, 2, 'an unguarded edit waits for the reconcile');
+    // A draft's edits write no feed line: the second, on the row, decides the first it chained on.
+    const out = await reconcile(ctx, landedIn(A));
+    assert.deepEqual([out.landed.length, out.notes.length, out.merged.length], [2, 0, 0], JSON.stringify(out));
+    assert.deepEqual(store.list(), []);
+    assert.equal((await row(d.key)).body, 'standups run long on Mondays');
+  });
+
+  test('28. a card placed before the board is heard is a draft; met by the reveal, it goes up face up with the text typed into it', async () => {
+    await board(R, 'b28');
+    const A = await rep('ed1');
+    const store = pending('a28');
+    const ctx = ctxOf(A, store);
+    // The page has heard no board yet (opened offline, or before its first poll).
+    const early = item('ed1', 'b28', 'card', { hidden: faceDown(null), body: '' });
+    assert.deepEqual(await insertCard(ctx, early), { key: early.key });
+    await edit(ctx, await local(A, early.key), 'written before the board was heard');
+    await A.db.pushed();
+    assert.equal((await row(early.key)).hidden, true, 'face down in Gather');
+    assert.deepEqual(await R.rows('get activity select verb, body where item = $1', [early.key]), [{ verb: 'drafted', body: null }]);
+    // Offline: a draft placed and its text typed while the lead reveals.
+    A.db.setOnline(false);
+    const d = item('ed1', 'b28', 'card', { hidden: faceDown(null), body: '' });
+    const ins = insertCard(ctx, d);
+    const typed = edit(ctx, await local(A, d.key), 'my idea, typed offline');
+    assert.equal((await R.call(R.tok('lead'), 'reveal', { board: 'b28' })).status, 200);
+    A.db.setOnline(true);
+    assert.deepEqual(await ins, { key: `${d.key}.up`, up: true });
+    await typed;
+    await A.db.pushed();
+    const up = await row(`${d.key}.up`);
+    assert.deepEqual({ body: up.body, hidden: up.hidden }, { body: 'my idea, typed offline', hidden: false });
+    assert.equal(await row(d.key), undefined);
+    assert.deepEqual(store.list().filter((e) => e.key !== early.key), [], 'the text went up with the card');
+    // An edit begun on the old key follows the card.
+    await edit(ctx, d, 'my idea, finished');
+    await A.db.pushed();
+    assert.equal((await row(`${d.key}.up`)).body, 'my idea, finished');
+  });
+
+  test('29. after a reload, a draft the reveal refused goes up face up from the pending store', async () => {
+    await board(R, 'b29');
+    const key = `rookery:dune:ed1:${Math.random()}`;
+    const storage = new MemoryStorage();
+    const A = await replica(R, 'ed1', { persist: key });
+    A.db.setOnline(false);
+    const d = item('ed1', 'b29', 'card', { hidden: true, body: '' });
+    const ctx = { db: A.db, store: new Pending(storage, 'p29'), me: 'ed1' };
+    void insertCard(ctx, d);
+    edit(ctx, await local(A, d.key), 'pre-work, typed offline').catch(() => {});
+    await until(async () => (await local(A, d.key))?.body === 'pre-work, typed offline', 'the text in the replica');
+    await A.db.close();
+    assert.equal((await R.call(R.tok('lead'), 'reveal', { board: 'b29' })).status, 200);
+    const A2 = await rep('ed1', { persist: key });
+    const asked = Date.now();
+    await A2.db.pushed();
+    assert.deepEqual(A2.refused.map((e: any) => e.reason), [REVEALED], 'the refusal names no card (G11)');
+    const ctx2 = { db: A2.db, store: new Pending(storage, 'p29'), me: 'ed1', fresh: reseeded(A2.db) };
+    const out = await reconcile(ctx2, landedIn(A2), asked);
+    assert.deepEqual(out.up.map((u: any) => u.up), [`${d.key}.up`], JSON.stringify(out));
+    const up = await row(`${d.key}.up`);
+    assert.deepEqual({ body: up.body, hidden: up.hidden }, { body: 'pre-work, typed offline', hidden: false });
+    assert.deepEqual(ctx2.store.list(), []);
   });
 });
