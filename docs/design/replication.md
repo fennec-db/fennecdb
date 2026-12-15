@@ -3912,6 +3912,53 @@ of twenty, once `late_delete_finds_nothing_needed` waited for the live
 generation's first renewal before its prune rather than assuming it, and
 twenty of twenty again with the review's fixes and their tests.
 
+**Its layout across releases** (`tests/bucket_layout.rs`, `make
+bucket-layout-golden`). The tests above hold what a line does; a key or a
+record's field renamed on both the writing and the reading side passes
+every one of them, and every later 1.x reads a line a 1.x wrote
+([compatibility.md](compatibility.md), its rows on a line and a node's
+root). So the layout is held from both sides. The writing side: a scripted
+line -- generation 1 a server's, its image, segments and a rollup, a
+renewal, an archiver's want and the holder's `.end`; generation 2 the
+archiver's, its `.start` naming 1 `after`, then silent; generation 3 a
+server's, which took the slot after the newest it saw for 3 and whose
+`.start` names 2, after which the archiver's late segment lands past where
+3 began -- and a scripted node's root (*A node's tenants in a bucket*,
+below), each plain and sealed, written into `mem::MemObjects` by the calls
+the archivers make, and every key, in byte order, with each record's
+text, an image's or a segment's magic, a history's bytes and what a sealed
+object's seal binds it to -- its role by the byte its head holds -- held
+to `tests/bucket_layout.golden`. The fence's records are put as the fence
+puts them, `fence::take` of `Name`'s key and the record's encoding, each
+form once, and `after` and a later generation's start are read off the
+line as a holder reads them (`View::below`, `read::line_end`); every id is
+given and every time is the script's clock, 2100-01-01 on, so no image's
+name moves with the machine's clock (the test writes the layout twice and
+compares the two). A line of the golden changed or gone is a break; a line
+added is a form the layout gained, written by `make bucket-layout-golden`.
+The reading side: `tests/bucket-v1/`, those four stores as this tree wrote
+them before 1.0 -- no release had written a line, so 1.0's layout is this
+one -- a file a key, loaded into a store by every later build and read:
+each line verified, and restored to the end and to eight moments (before
+the first image, at it, inside each generation, at a moment the node said
+a tenant gone, past the late put), each answer -- the change it stands at,
+the image it started from, its rows, or a refusal, not in its words --
+held to the `<store>.answers` written with it, the sealed stores opened
+with the `key` beside them and with no other. A root's every line's
+record and every generation's manifest are read besides, as a create's
+conflict and a takeover read them, each field said one by one: verify
+and restore read neither, so a field of either renamed on both sides
+passed the fixture while it read only those, and a field a later build
+adds moves no answer. Each store is written once, where it is not there,
+and never again. Under the claim's key renamed on both sides (`.claim` to
+`.clam`), and under `.start`'s `after` renamed on both sides, both tests
+fail. A run of the fence's own threads, the ids and times the
+clock gave it written over in the golden, was rejected: a holder renews on
+its own clock, so the slots it leaves are the clock's to number, and a
+golden that drops them holds no slot's key; the fence's lag thread sleeps a
+tenth of a renewal between its looks, so timings long enough to leave no
+renewal make every stop wait that long.
+
 **The shell's generations** (`bucket_line/follow.rs`, `fennec archive
 <primary> s3://…`). The archiver is a standby generation: its fence claims
 the line once the newest generation is over or its holder was silent 1.1
@@ -4180,6 +4227,22 @@ number in a key has a fixed width, so newest first is the listing reversed,
 each run of equal numbers put back (`read::newest_first`, held to the
 stable sort by `read::tests`) -- 3 136 more: 5 600 020 at main, 5 619 988
 with T1, 5 614 292 now.
+
+*Layout.* The root's keys and records -- `.node/`'s fence, its `.start`s
+naming their predecessor `after`, `.node/lines/`, `.node/ends/`, a
+tenant's first line and a later one, their `presence-` notes -- are held
+by the line's golden and fixture (*Its layout across releases*, above):
+two generations of the root's archiver, the first holding `acme`'s line,
+which the node said gone then back, `beta`'s, `beta`'s second, begun on
+a history that does not lead from its first, and `gamma`'s, which the
+node said gone and never back, a manifest -- its lines' words `back`,
+`none` and `gone`, each a form of the record -- and the root's `.end` at
+its clean stop; the second renewing once and going on with `acme`'s
+line. Restored to a moment, `beta` comes from its first line before its
+second began and from its second after, and `acme` at the moment the
+node said it gone is passed over, as `gamma` is from then on. Under
+`.node/lines/`' `made` renamed on both sides, and under the manifest's
+`gone` spelled otherwise on both sides, both tests fail.
 
 *Rejected.* A fence a line with a lease of minutes still grows with
 tenants and leaves every tenant unarchived for minutes after a crash; a

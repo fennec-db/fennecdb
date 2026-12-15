@@ -598,3 +598,114 @@ fn a_release_s_backup_and_archives_restore_and_answer_as_it_did() {
         found.join("\n")
     );
 }
+
+/// The walk's reading of `<file>.times` (`walk::times`), which reads a
+/// release's set by its layout, held to the times a server of this build
+/// keeps beside its file -- the first release whose set holds them is
+/// v0.2.0's next, so no set of the tree holds one yet: a served file
+/// written in three lives, every byte walked and the walk's times the same
+/// as this build's reading of them (`times::read_bytes`) from every
+/// entry's write; then the file cut back to its second life and opened
+/// again, its third life's entries counting no more; an entry's word flipped, its slot
+/// failing its check; and a file another than the one the head names.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[test]
+fn the_walk_reads_the_times_a_server_keeps() {
+    use fennec_core::engine::Database;
+    let scratch = Scratch::new("times-walk");
+    let path = scratch.0.join("served.fennec");
+    let p = path.to_str().unwrap();
+    let times = fennec_core::times::path_for(&path);
+    let write = |db: &mut Database, q: &str| {
+        db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+        db.sync().unwrap();
+    };
+    let life = |from: usize, to: usize| {
+        let (mut db, _feed) = fennec_http::replication::open_serving(p, 1 << 20, false).unwrap();
+        if from == 0 {
+            write(&mut db, "create collection c (n int)");
+        }
+        for i in from..to {
+            write(&mut db, &format!("put c {{n: {i}}}"));
+        }
+    };
+    let walked = |file: &[u8], label: &str| {
+        let bytes = std::fs::read(&times).unwrap();
+        let mut seen = Seen::default();
+        let t = walk::times(file, &bytes, label, &mut seen);
+        for since in std::iter::once(0).chain(t.lasts()) {
+            assert_eq!(
+                fennec_core::times::read_bytes(&bytes, file, since),
+                t.after(file, since),
+                "{label}: the times after write {since}"
+            );
+        }
+        (t, seen.shapes)
+    };
+
+    // A life's entries an open keeps are one with its own where their
+    // epochs are: three opens leave a life before the head's.
+    life(0, 4);
+    life(4, 8);
+    let second = std::fs::read(&path).unwrap();
+    life(8, 10);
+    let file = std::fs::read(&path).unwrap();
+    let (t, shapes) = walked(&file, "three lives");
+    for shape in [
+        "times: lives before its own",
+        "times: a slot never written",
+        "times: an entry that counts",
+    ] {
+        assert!(
+            shapes.contains(shape),
+            "three lives: no `{shape}` in {shapes:?}"
+        );
+    }
+    // Every write after the first open's has its time.
+    let timed = t.after(&file, 0).unwrap();
+    assert_eq!(timed.len(), 12, "writes 0 to 11: {timed:?}");
+    assert!(timed[2..].iter().all(Option::is_some), "{timed:?}");
+    // Each entry asked from once, a write each, synced alone: a set's
+    // walk asks from 64 of them, spread over every entry rather than over
+    // the slots.
+    let lasts = t.lasts();
+    assert!(
+        lasts.windows(2).all(|w| w[0] < w[1]) && (2..12).all(|w| lasts.contains(&w)),
+        "three lives: the entries' lasts {lasts:?}"
+    );
+
+    // Cut back to the second life's end, as a power cut leaves a file
+    // whose later writes never reached the disk, and opened again: the
+    // third life's entries are past what it holds, and count no more.
+    std::fs::write(&path, &second).unwrap();
+    life(8, 8);
+    let file = std::fs::read(&path).unwrap();
+    let (_, shapes) = walked(&file, "cut back");
+    assert!(
+        shapes.contains("times: an entry that counts no more"),
+        "{shapes:?}"
+    );
+
+    // A word of an entry flipped: its slot fails its check.
+    let mut bytes = std::fs::read(&times).unwrap();
+    let newest = (4096..bytes.len())
+        .step_by(56)
+        .max_by_key(|&at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()))
+        .unwrap();
+    bytes[newest + 16] ^= 1;
+    std::fs::write(&times, &bytes).unwrap();
+    let (_, shapes) = walked(&file, "flipped");
+    assert!(
+        shapes.contains("times: a slot failing its check"),
+        "{shapes:?}"
+    );
+
+    // Beside another file than the head names: no time taken from it.
+    let mut other = file.clone();
+    other[0] ^= 1;
+    let (_, shapes) = walked(&other, "another file");
+    assert!(
+        shapes.contains("times: a head naming another file"),
+        "{shapes:?}"
+    );
+}

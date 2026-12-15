@@ -292,6 +292,44 @@ BIG_ID = 5_000_000_000
 CODED = 2100
 
 
+# The last release that keeps no times beside a served file: from the one
+# after it on, a server fed for replicas (`--replication-token`) keeps
+# `<file>.times` (`FENECTIM`, version 1; docs/design/compatibility.md),
+# which its set holds beside the file, as the walk reads it
+# (crates/fennec-core/tests/compat/walk.rs, `times`).
+NO_TIMES_THROUGH = (0, 2, 0)
+# The set's files written by a server fed for replicas.
+FED = ("server", "replica")
+
+
+def tag_version(tag):
+    m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+    if not m:
+        die(f"{tag}: not a release's tag")
+    return tuple(int(n) for n in m.groups())
+
+
+def times_kept(stage, tag):
+    """The times a set holds beside its files, held to its release: each
+    beside its database file; beside each fed server's file from the
+    release after v0.2.0 on, none before it -- so a set of a release that
+    keeps them holds them, and a later build's walk reads them. Their
+    names."""
+    found = sorted(p.name for p in stage.glob("*.times"))
+    for name in found:
+        if not name.endswith(".fennec.times") or not (stage / name[: -len(".times")]).is_file():
+            die(f"{name}: times beside no database file")
+    if tag_version(tag) <= NO_TIMES_THROUGH:
+        if found:
+            die(f"{tag} keeps no times beside a file: {', '.join(found)} are no file of its")
+        return found
+    missing = [f"{f}.fennec.times" for f in FED if f"{f}.fennec.times" not in found]
+    if missing:
+        die(f"{', '.join(missing)}: not there, where {tag}'s server fed for replicas keeps the times "
+            "beside its file -- a set of it holds them")
+    return found
+
+
 def die(msg):
     sys.exit(f"compat_fixtures: {msg}")
 
@@ -1215,6 +1253,9 @@ def write(bins, out):
         # part of a database.
         for lock in stage.glob("*.lock"):
             lock.unlink()
+        # The times beside a fed server's file, as it left them: walked by
+        # the release's layout and read by every later build.
+        times_kept(stage, tag)
         # The answers, each file read as it lies -- the sync log beside the
         # file it names, its inode -- a sealed one restored first.
         lists = {"server": "server", "replica": "replica", "promoted": "replica", "shell": "shell", "graph": "graph",

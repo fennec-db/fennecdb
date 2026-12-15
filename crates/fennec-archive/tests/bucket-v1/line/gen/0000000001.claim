@@ -1,0 +1,5 @@
+holder a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+kind server
+host server-a
+lease-ms 30000
+version 1.0.0

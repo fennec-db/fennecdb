@@ -1,0 +1,5 @@
+holder b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+kind archiver
+host archiver-b
+lease-ms 30000
+version 1.0.0
