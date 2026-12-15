@@ -3334,12 +3334,20 @@ fn forget(restored: &mut Vec<(String, String, usize)>, name: &str, keep: &dyn Fn
 }
 
 /// Whether `ix` is due a record of its own in a file `appended` bytes long,
-/// by `(changes, growth)` ([`Database::save_graphs`]).
-fn graph_due(ix: &VectorIndex, appended: u64, (changes, growth): (u64, u64)) -> bool {
-    if ix.unlinked() > 0 || ix.is_empty() {
+/// by `(changes, growth)` ([`Database::save_graphs`]); with no bounds,
+/// whether it changed at all since it last reached the file, nodes waiting
+/// to be linked or not ([`Database::keep_graphs`]).
+fn graph_due(ix: &VectorIndex, appended: u64, bounds: Option<(u64, u64)>) -> bool {
+    if ix.is_empty() {
         return false;
     }
     let p = ix.persisted();
+    let Some((changes, growth)) = bounds else {
+        return ix.changes() > p.changes.load(Relaxed);
+    };
+    if ix.unlinked() > 0 {
+        return false;
+    }
     let node_bytes = match p.node_bytes.load(Relaxed) {
         0 => GRAPH_NODE_BYTES,
         b => b,
@@ -8384,7 +8392,7 @@ impl Database {
         self.collections.values().any(|c| {
             c.vectors
                 .values()
-                .any(|ix| graph_due(ix, appended, self.graph_saves))
+                .any(|ix| graph_due(ix, appended, Some(self.graph_saves)))
         })
     }
 
@@ -8425,11 +8433,26 @@ impl Database {
         if self.failed.is_some() {
             return Ok((0, None));
         }
+        let n = self.append_graphs(Some(self.graph_saves))?;
+        if n == 0 {
+            return Ok((0, None));
+        }
+        let durable = self
+            .sink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush()?;
+        Ok((n, durable))
+    }
+
+    /// Appends each graph `graph_due` finds due by `bounds`, as a record of
+    /// its own, to the sink's buffer; returns how many.
+    fn append_graphs(&self, bounds: Option<(u64, u64)>) -> Result<usize> {
         let mut n = 0;
         for name in &self.order {
             let c = &self.collections[name];
             for (field, ix) in &c.vectors {
-                if !graph_due(ix, self.appended.load(Relaxed), self.graph_saves) {
+                if !graph_due(ix, self.appended.load(Relaxed), bounds) {
                     continue;
                 }
                 // Written where it goes out, its head into room left before
@@ -8465,15 +8488,37 @@ impl Database {
                 n += 1;
             }
         }
-        if n == 0 {
-            return Ok((0, None));
+        Ok(n)
+    }
+
+    /// Appends to the file each graph that changed since it last reached
+    /// it, whatever [`Self::save_graphs`]' bounds, its nodes still waiting
+    /// to be linked written as waiting, and syncs it; returns how many. What
+    /// a server's stop and a node's close of a tenant keep the graphs with,
+    /// in place of a [`Self::checkpoint`]: the checkpoint's image held the
+    /// graphs, and took from the file every record after its last image,
+    /// so a replica or an archive behind the stop -- whatever times
+    /// `<file>.times` kept -- was sent a whole image at the next start
+    /// rather than those records (`fennec_http::replication`'s
+    /// `Feed::file_tail`). Appended, the next open restores each graph from
+    /// its record with nothing after it to link, as from the image, and the
+    /// records stay. Like [`Self::save_graphs`]' record it is no write: the
+    /// counter does not move and no replica is sent it. Refused in a block,
+    /// whose undo would take back nodes the record holds.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn keep_graphs(&mut self) -> Result<usize> {
+        self.refuse_if_failed()?;
+        if self.in_block() {
+            return Err(Error::Query(
+                "a block of writes is open: the graphs are kept once it ends".into(),
+            ));
         }
-        let durable = self
-            .sink
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .flush()?;
-        Ok((n, durable))
+        let r = self.append_graphs(None);
+        let n = self.storage(r)?;
+        if n > 0 {
+            self.sync()?;
+        }
+        Ok(n)
     }
 
     /// The vectors a load left out of the graphs and [`Self::link_pending`]

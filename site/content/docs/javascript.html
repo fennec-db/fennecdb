@@ -410,7 +410,8 @@ const bytes = file.bytes();                        // what fennec and fennec-ser
 <p><code>openFile</code> keeps the database in a file of the origin private
 file system, byte for byte the file <code>fennec-server</code> keeps on disk:
 download it and <code>fennec notes.fennec</code> opens it, and a server's file
-handed to a page loads there. <code>run</code> appends each statement's
+handed to a page loads there, each HNSW graph the server kept in it
+restored rather than built again. <code>run</code> appends each statement's
 writes to it and flushes the file before it answers. It needs a dedicated
 worker, the one place a page gets synchronous access to a file, and it takes
 the file for itself: a second worker or tab that opens the file is refused,

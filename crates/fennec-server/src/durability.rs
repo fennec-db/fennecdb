@@ -5,7 +5,8 @@
 //!   exclusive lock, so readers are not held up by the disk.
 //! - On `SIGINT`, `SIGTERM` or `SIGHUP`, or a Windows console's event, a
 //!   final `sync` runs, then -- when there is a vector index -- a
-//!   checkpoint: else every restart would link the HNSW graph again.
+//!   checkpoint, each graph that changed appended to the file: else every
+//!   restart would link the HNSW graph again.
 //! - Under `--exit-on-stdin-close` the end of stdin starts that same
 //!   shutdown ([`exit_on_stdin_close`]), and so does a failure of what runs
 //!   beside the database ([`stop_with`]): every way a server stops sets
@@ -190,13 +191,15 @@ pub fn served() -> bool {
 }
 
 /// Whether the shutdown writes a checkpoint: only after the server served,
-/// and only when it stops as asked, exit code 0. A checkpoint rewrites the
-/// whole file. A start that failed after the open rewrote a file of 100 000
-/// vectors at each try a supervisor's restarts made, 26.4 MB growing to
-/// 29.3 over three, each graph a part of one; and a `--follow` server whose
-/// PostgreSQL refused it at the start served first, so it rewrote its file
-/// at each try too. The graphs `link::keep` appends as they change keep the
-/// next open's linking short without one.
+/// and only when it stops as asked, exit code 0. A checkpoint rewrote the
+/// whole file then: a start that failed after the open rewrote a file of
+/// 100 000 vectors at each try a supervisor's restarts made, 26.4 MB
+/// growing to 29.3 over three, each graph a part of one; and a `--follow`
+/// server whose PostgreSQL refused it at the start served first, so it
+/// rewrote its file at each try too. It appends each graph that changed
+/// now, the whole graph a record, which such tries would add up as well.
+/// The graphs `link::keep` appends as they change keep the next open's
+/// linking short without one.
 pub fn checkpoints() -> bool {
     served() && exit_code() == Code::Ok
 }
@@ -379,12 +382,16 @@ fn shutdown(db: &Arc<RwLock<Database>>, checkpoint: bool) -> ! {
     );
 
     // The checkpoint comes *after* the `sync` and only buys anything when
-    // there is a vector index. Since the whole image is built in memory,
-    // peak memory is ~3x the file and shutdown takes longer on a large
-    // database; if we are killed meanwhile (docker stop timeout, cgroup
-    // OOM) the data is already on disk and only the graph is lost, to be
-    // rebuilt on open. Because `rewrite` writes to a side file and renames,
-    // a half-written checkpoint cannot corrupt the file.
+    // there is a vector index: each graph that changed since it last
+    // reached the file is appended to it (`keep_graphs`), and the next open
+    // restores it from there. It rewrote the file as an image once, which
+    // took every record after the last image out of it: a replica or an
+    // archive behind the stop was sent a whole image at the next start,
+    // whatever times `<file>.times` kept, where the records it lacked go
+    // out as records now. If we are killed meanwhile (docker stop timeout,
+    // cgroup OOM) the data is already on disk and only the graph is lost,
+    // its last record restored on open and the vectors after it linked;
+    // a record cut short is cut off the file.
     // A start that never served writes none, nor a failure ([`checkpoints`]).
     if checkpoint && g.stats().iter().any(|s| !s.vector_indexes.is_empty()) {
         if !checkpoints() {
@@ -397,8 +404,11 @@ fn shutdown(db: &Arc<RwLock<Database>>, checkpoint: bool) -> ! {
                 }
             );
         } else {
-            match g.checkpoint() {
-                Ok(()) => fennec_http::log!("checkpoint written: the HNSW graph is persisted"),
+            match g.keep_graphs() {
+                Ok(0) => fennec_http::log!("checkpoint written: every HNSW graph was in the file"),
+                Ok(n) => {
+                    fennec_http::log!("checkpoint written: {n} HNSW graph(s) appended to the file")
+                }
                 Err(e) => fennec_http::log!("could not write the checkpoint: {e}"),
             }
         }

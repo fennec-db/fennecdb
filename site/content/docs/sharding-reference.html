@@ -59,8 +59,10 @@ while its reads go on.</p>
     has not been created is 404 — a request never brings one into being, or a
     typo would make an empty database.</li>
   <li><b>Closed when idle.</b> <code>--idle-close &lt;s&gt;</code> (default 300)
-    syncs, checkpoints when there is a vector index, and closes a tenant nothing
-    has touched for that long. One with an open request or subscription is never
+    syncs, checkpoints when there is a vector index — each graph that
+    changed appended to the tenant's file, nothing rewritten, so a standby
+    or an archive behind the close goes on by records — and closes a tenant
+    nothing has touched for that long. One with an open request or subscription is never
     closed.</li>
   <li><b><code>--max-memory</code> covers the open tenants together.</b>
     Opening one more over the ceiling first closes idle tenants, least recently
@@ -76,7 +78,7 @@ while its reads go on.</p>
     node's lease does not name is not opened for one, and a tenant installed
     or moved in is first looked at a minute after its install.</li>
   <li><b>Shutdown</b> syncs every open tenant and checkpoints the ones with a
-    graph, holding their write locks until exit; the marks of scheduled
+    graph, as an idle close does, holding their write locks until exit; the marks of scheduled
     runs that wrote nothing are kept in <code>schedules.hint</code>.</li>
 </ul>
 

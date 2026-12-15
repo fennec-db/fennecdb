@@ -366,8 +366,15 @@ def read_log(text, target):
 def cleared(root, rev):
     """The ledger at `rev`: {(job id, target): how it was accounted for}."""
     r = git(root, "show", f"{rev}:{CLEARED}", ok=(0, 128))
+    return ledger(r.stdout if r.returncode == 0 else "")
+
+
+def ledger(text):
+    """A ledger's lines read: {(job id, target): how it was accounted for}.
+    Its own function so the repository's test reads the file as it stands,
+    before its line is committed."""
     out = {}
-    for n, line in enumerate(r.stdout.splitlines() if r.returncode == 0 else [], 1):
+    for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         m = LEDGER_LINE.fullmatch(line.strip())

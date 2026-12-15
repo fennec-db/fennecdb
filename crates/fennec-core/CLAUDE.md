@@ -96,8 +96,8 @@ each beside its walk.
 
 **[A server keeps its graphs in its
 file.](../../docs/design/hnsw.md#graphs-in-the-tail)** `link::keep` appends a
-changed graph (kind 4) under the read lock (`Database::save_graphs`),
-moving no counter, sent to no replica.
+changed graph (kind 4) under the read lock (`save_graphs`), a stop each
+(`keep_graphs`), moving no counter, sent to no replica.
 
 **[A vector written again is one node.](../../docs/design/hnsw.md#aliases)**
 Every insert, batch and deferral goes through `VectorIndex::place`: a

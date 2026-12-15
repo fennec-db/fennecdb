@@ -71,7 +71,10 @@ one pointer beside the ring (`Feed::file`), never in the `Ring` nor inline
 in the feed. A change to what the feed holds owes
 `push_stays_within_128_bytes_of_the_ring_lock`,
 `the_times_stay_out_of_the_feed` and a run paired with main's under
-`--sync 250`.
+`--sync 250`. A stop rewrites no file: a server's checkpoint and a node's
+close of a tenant append each changed graph (`Database::keep_graphs`),
+where an image took the records out and cost every reader behind the stop
+an image (fennec-server's `tests/replica.rs`).
 
 **[A node's tenants are archived over one stream](../../../../docs/design/replication.md#a-nodes-archive)**
 (`fennec_http::node_stream`), a sender on each open tenant's feed:
