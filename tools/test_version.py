@@ -771,12 +771,31 @@ def the_sites_build_takes_a_candidate():
     try:
         for v in ("1.0.0-rc.1", "12.34.56-rc.10", "9.8.7"):
             build.workspace_version = lambda v=v: v
+            app = build.APP_RELEASE
+            build.APP_RELEASE = v if "-rc." not in v else app  # a release's app is its own
             said = build.filled("fennec-server:{{version}}")
             assert said == f"fennec-server:{v}", f"at {v} a page names {said}"
             now = unread()
             assert now == as_it_is, f"at {v} a claim no longer reads its page: {[p for p in now if p not in as_it_is]}"
+            page = build.filled((HERE.parent / "site/content/download.html").read_text(encoding="utf-8"), "download")
+            apps = re.findall(r"releases/download/v[^/]+/fennec-studio-v[^\"<>\s]*", page)
+            assert len(apps) >= 6, apps
+            if "-rc." in v:
+                # No candidate carries the app: every link, the scene's
+                # version and the words name the release that does.
+                assert all(a.startswith(f"releases/download/v{build.APP_RELEASE}/fennec-studio-v{build.APP_RELEASE}-")
+                           for a in apps), apps
+                assert f"releases/tag/v{build.APP_RELEASE}" in page
+                assert 'data-scenes="app" data-version="%s"' % build.APP_RELEASE in page
+                assert f"fennec studio is from release {build.APP_RELEASE}" in page, "a candidate's page says so"
+                assert f"fennec-v{v}-aarch64-apple-darwin.tar.gz" in page, "the server's files name the candidate"
+                assert f"/v{build.APP_RELEASE}/SHA256SUMS" not in page and f"v{v}/SHA256SUMS" in page
+            else:
+                assert all(a.startswith(f"releases/download/v{v}/fennec-studio-v{v}-") for a in apps) and "fennec studio is from release" not in page, apps
+            build.APP_RELEASE = app
     finally:
         build.workspace_version = workspace
+        build.APP_RELEASE = app
 
 
 def sh(script, *args, shell="sh", **env):

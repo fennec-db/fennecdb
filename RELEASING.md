@@ -1153,10 +1153,12 @@ a page is the candidate's, and a visitor reads:
 - on the download page, `release 1.0.0-rc.N` as its heading, and links to
   the candidate's own binaries, `.deb` and `.rpm`, `SHA256SUMS` and image
   tag, which are there once the candidate is published (step 4);
-- the same page's links to the app asking for five
-  `fennec-studio-v1.0.0-rc.N-*` files, which no candidate has (step 5):
-  its first button is a 404 until the release's version lands and its app
-  is attached;
+- the same page's links to the app, and its sizes, naming the newest
+  release that carries it (`APP_RELEASE` in `site/build.py`, 0.2.0), since
+  no candidate has one (step 5), with a line saying so under the heading:
+  the app's buttons are that release's files, and the server's below them
+  the candidate's. The pull request that writes a release's version moves
+  `APP_RELEASE` to it, or the build refuses;
 - on the install page, that its commands install release `1.0.0-rc.N`,
   where `install.sh` and `install.ps1` install GitHub's Latest, the
   release before it (step 4), and Homebrew that release too;

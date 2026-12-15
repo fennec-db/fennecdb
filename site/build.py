@@ -585,7 +585,14 @@ def filled(raw, page=None):
                   .replace("{{moved}}", moved_map(page)))
     if "{{measured:" in raw:
         raw = re.sub(r"\{\{measured: *([\w, ]+?) *\}\}", lambda m: measured_note(m.group(1)), raw)
-    return (raw.replace("{{version}}", workspace_version())
+    app, candidate = app_release(), is_candidate(workspace_version())
+    note = ('<p class="dl-note">fennec studio is from release %s: the app comes with the release, not with its '
+            'candidates. The server and the shell below are the %s candidate\'s.</p>' % (app, workspace_version())
+            ) if candidate else ""
+    sums = f" (in release {app}'s, not the candidate's)" if candidate else ""
+    return (raw.replace("{{app_note}}", note).replace("{{app_sums}}", sums)
+               .replace("{{app_version}}", app)
+               .replace("{{version}}", workspace_version())
                .replace("{{docs_map}}", docs_map()))
 
 
@@ -1493,6 +1500,36 @@ def workspace_version():
     """`version` under [workspace.package] in the root Cargo.toml."""
     body = open(os.path.join(REPO, "Cargo.toml"), encoding="utf-8").read()
     return re.search(r'^version = "([^"]+)"', body, re.MULTILINE).group(1)
+
+
+# The newest release whose files carry fennec studio's app. A candidate's
+# release has none (RELEASING.md, step 5: the app comes with the release), so
+# while the workspace's version is a candidate's the download page links the
+# app of this release, and at a full release of the workspace's own. A
+# constant, not a git tag: the site job checks out no tags, and the network is
+# no input of a build. `app_release` holds it: at a full release it must be
+# that release, so the pull request writing its version moves it.
+APP_RELEASE = "0.2.0"
+
+
+def is_candidate(version):
+    return re.fullmatch(r"\d+\.\d+\.\d+", version) is None
+
+
+def app_release():
+    """The release the download page's app links name: the workspace's own
+    version, or at a candidate `APP_RELEASE`, which must be a release before
+    it."""
+    v = workspace_version()
+    if not is_candidate(v):
+        if v != APP_RELEASE:
+            raise SystemExit(f"site/build.py: the workspace is at release {v}, which carries the app: "
+                             f"move APP_RELEASE ({APP_RELEASE}) to it")
+        return v
+    core = tuple(int(n) for n in v.partition("-")[0].split("."))
+    if is_candidate(APP_RELEASE) or tuple(int(n) for n in APP_RELEASE.split(".")) >= core:
+        raise SystemExit(f"site/build.py: APP_RELEASE {APP_RELEASE} is no release before the candidate {v}")
+    return APP_RELEASE
 
 
 BUDGETS = os.path.join(REPO, "tools", "size-budgets.json")
