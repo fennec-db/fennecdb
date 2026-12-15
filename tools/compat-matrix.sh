@@ -68,6 +68,10 @@
 #       tenant's set kept by an old node, the router and node upgraded;
 #   g1-g2  a node serving HTTPS, recorded at https:// by a router of the
 #       other release;
+#   g3-g4  the old replica of a new primary serving HTTPS (RELEASING.md's
+#       HTTPS paragraph, whose binaries from before refuse to follow one): a
+#       file's, `--replica-of https://`, and a tenant's on an old node, its
+#       primary a new node recorded at https://, each through the history;
 #   h1-h4  a field dropped and a compact, at which every release up to
 #       0.2.0 took the field's places out of the documents and told no
 #       copy, and this tree keeps them (compatibility.md, "A 0.2.0 node and
@@ -86,7 +90,14 @@
 #       old server (RELEASING.md's archiver and server lines; a2 holds its
 #       replica's); and `<file>.times`, which the old server leaves as it was
 #       over a write of its own, the new primary then sending its replica,
-#       behind that write, an image rather than the write with no time.
+#       behind that write, an image rather than the write with no time;
+#   j1-j4  the release's nodes under a new router beside new nodes, the
+#       mixed state of the order: an old node pair's standby and an old
+#       tenant replica following a new primary node; a tenant's hook set
+#       copied by the router's `hook-secrets` onto its old replica and onto
+#       the old node a move puts it on, which answers the hook; and a
+#       tenant's schema declaring a schedule placed on an old node directly,
+#       a slot of it run there by that node's clock.
 #
 # Every part is a row of compatibility.md's table of the matrix, and every
 # row a part (the self-test holds the two to one list).
@@ -659,6 +670,60 @@ history() {
 }
 SNAP=()
 PSEQ=()
+
+# written URL: every write of HISTORY sent to URL, in order, with no state
+# read between: the copies that follow it are held at its end.
+written() {
+    local h
+    for h in "${HISTORY[@]}"; do w "$1" "$h"; done
+}
+
+# until_held URL NEW [SECONDS]: waits for URL's state, an older release's,
+# to be held by NEW, a state of this tree's (`state_holds`).
+until_held() {
+    local tries=$((${3:-60} * 10))
+    for _ in $(seq 1 "$tries"); do
+        state_holds "$(state "$1")" "$2" && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+# caught_up COPY PRIMARY WHAT: waits, bounded, for COPY's replication status
+# to say it is connected, `behind` 0 and at PRIMARY's change counter --
+# RELEASING.md's condition, the counter beside it so a copy that stopped
+# short says so; the case's failure where it does not in 30 s.
+caught_up() {
+    local s= p=
+    for _ in $(seq 1 600); do
+        s=$(status "$1" 2>/dev/null || true)
+        p=$(seq_of "$2" 2>/dev/null || true)
+        if [ -n "$p" ] &&
+            echo "$s" | jq -e --argjson p "$p" '.connected == true and .behind == 0 and .seq == $p' >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    fail "$3 is not connected, \`behind\` 0, at its primary's counter (${p:-none said}) after 30 s: its status $(echo "$s" | cut -c1-200)"
+}
+
+# tls_addr LOG PID: waits, bounded, for the server PID serving HTTPS to say
+# where it listens, and gives it as https://localhost:PORT, the name the
+# tests' certificate is for; the case's failure where it exits or says none.
+# awk, not a pipe of greps: no line is no failure of a pipeline.
+tls_addr() {
+    local log=$1 pid=$2 a=
+    for _ in $(seq 1 600); do
+        a=$(awk '/listening on: https:\/\//{ match($0, /https:\/\/[^ ]*/); print substr($0, RSTART, RLENGTH); exit }' "$log" 2>/dev/null || true)
+        if [ -n "$a" ]; then
+            echo "https://localhost:${a##*:}"
+            return 0
+        fi
+        kill -0 "$pid" 2>/dev/null || fail "$(basename "$log" .log) exited before it listened: $(tail -2 "$log" | tr '\n' ' ' | bare)"
+        sleep 0.05
+    done
+    fail "$(basename "$log" .log) said no https:// address in 30 s"
+}
 
 # opened NAME BIN_DIR FILE: FILE opened by BIN_DIR's server, its state in
 # OPENED; a replica's file is opened as a copy, promoted.
@@ -1454,11 +1519,13 @@ router_case() {
 case_d1() { router_case d1 "$OLD" "$NEW"; }
 case_d2() { router_case d2 "$NEW" "$OLD"; }
 
-# The schema d3 and d4 create a tenant with: collections, and a statement of
-# each kind RELEASING.md's upgrade list names -- one bound to a collection's
-# writes (kind 13's op 3), one run by the clock (op 4) and one taking a
-# hook's events (op 6) -- which a router reads as it creates the tenant and
-# its node applies as one block.
+# The schema d3 and d4 create a tenant with, and j4 too: collections, and a
+# statement of each kind RELEASING.md's upgrade list names -- one bound to a
+# collection's writes (kind 13's op 3), one run by the clock (op 4) and one
+# taking a hook's events (op 6) -- which a router reads as it creates the
+# tenant and its node applies as one block. Each statement is the write
+# FORMAT gives its op, and each op a definition of HISTORY makes is one of
+# them (`tenant_ops`, run with the tables).
 TENANT_SCHEMA="create collection notes (title text nocase @hash @text, kind text @hash, n int @sorted)
 create collection ledger (o int)
 create statement titles() as get notes select title order n
@@ -1859,24 +1926,14 @@ case_f() {
 # https_case NAME ROUTER_BIN NODE_BIN: a node serving HTTPS, recorded at its
 # https:// address by a router of the other release, which dials it over TLS.
 https_case() {
-    local name=$1 rbin=$2 nbin=$3 certs=$ROOT/crates/fennec-http/tests/certs port code insecure
+    local name=$1 rbin=$2 nbin=$3 certs=$ROOT/crates/fennec-http/tests/certs url code insecure
     insecure=$(insecure_under "$rbin" "$nbin")
     spawn "$C/node.log" "$nbin/fennec-server" --dir "$C/node" --http 127.0.0.1:0 --admin-token atls \
         --tls-cert "$certs/server.pem" --tls-key "$certs/server.key" ${insecure:+"$insecure"}
-    local np=$SPAWNED
-    for _ in $(seq 1 600); do
-        grep -q 'listening on: https://' "$C/node.log" && break
-        kill -0 "$np" 2>/dev/null || fail "the node serving HTTPS exited: $(tail -2 "$C/node.log")"
-        sleep 0.05
-    done
-    # awk, not a pipe of greps: no line is no failure of the pipeline, so the
-    # message below is reached.
-    port=$(awk '/listening on: https:\/\//{ match($0, /https:\/\/[^ ]*/); print substr($0, RSTART, RLENGTH); exit }' "$C/node.log")
-    port=${port##*:}
-    [ -n "$port" ] || fail "the node serving HTTPS said no address"
+    url=$(tls_addr "$C/node.log" "$SPAWNED") || exit 1
     router router "$rbin" --directory "$C/router.fennec" --token root --tls-ca "$certs/ca.pem"
     local rt=$ADDR
-    code=$(admin "$rt" PUT /_shard/nodes/t1 "{\"addr\":\"https://localhost:$port\",\"token\":\"atls\"}")
+    code=$(admin "$rt" PUT /_shard/nodes/t1 "{\"addr\":\"$url\",\"token\":\"atls\"}")
     case $code in 2??) ;; *) fail "the router took no https:// node ($code): $(cat "$C/admin.out")" ;; esac
     code=$(admin "$rt" PUT /_shard/tenants/secure '{"node":"t1"}')
     case $code in 2??) ;; *) fail "no tenant on the https:// node ($code): $(cat "$C/admin.out")" ;; esac
@@ -1892,6 +1949,66 @@ https_case() {
 
 case_g1() { https_case g1 "$OLD" "$NEW"; }
 case_g2() { https_case g2 "$NEW" "$OLD"; }
+
+# g3: RELEASING.md's HTTPS paragraph, whose last line is a replica's: a
+# server from before that dialing refuses to follow an https:// primary and
+# takes nothing (upgrade-order.sh drives it against its base), and the last
+# release, which dials HTTPS, must follow one. This tree's file server
+# serving HTTPS alone (`--tls-cert`), the release's started on it beside
+# (`--replica-of https://localhost:PORT`, the tests' CA its `--tls-ca`)
+# before the history, which reaches it as records over TLS: its reads held
+# by the primary's, connected, `behind` 0, at the primary's counter.
+case_g3() {
+    local certs=$ROOT/crates/fennec-http/tests/certs P R want
+    # The primary answers HTTPS alone, so every curl of the case trusts the
+    # tests' CA, as the replica is told to by --tls-ca.
+    export CURL_CA_BUNDLE=$certs/ca.pem
+    spawn "$C/primary.log" "$NEW/fennec-server" --file "$C/p.fennec" --http 127.0.0.1:0 --http-token t \
+        --replication-token r --tls-cert "$certs/server.pem" --tls-key "$certs/server.key"
+    P=$(tls_addr "$C/primary.log" "$SPAWNED") || exit 1
+    server replica "$OLD" --file "$C/r.fennec" --http-token t --replication-token r --replica-of "$P" \
+        --tls-ca "$certs/ca.pem"
+    R=$ADDR
+    written "$P"
+    want=$(state "$P")
+    answered "the https:// primary's reads of its own history" "$want"
+    until_held "$R" "$want" ||
+        fail "the old replica of the https:// primary does not hold its reads: $(first_difference "$want" "$(state "$R")"); its log: $(grep -i 'could not\|refus\|certif\|handshake\|error' "$C/replica.log" | tail -1 | bare)"
+    caught_up "$R" "$P" "the old replica of the https:// primary"
+    held g3 "the old replica followed a new primary serving HTTPS alone, at https://localhost (--replica-of, the tests' CA its --tls-ca), through all ${#HISTORY[@]} writes: its reads held by the primary's, connected, \`behind\` 0, at the primary's counter ($(seq_of "$P"))"
+}
+
+# g4: the same line for a node's tenant: this tree's router (`--replicas`)
+# and node serving HTTPS, recorded at https://, the tenant's replica placed
+# on a node of the release in the clear, which dials its primary's address
+# as the router hands it over, the tests' CA its `--tls-ca`.
+case_g4() {
+    local certs=$ROOT/crates/fennec-http/tests/certs url rt code rep want
+    export CURL_CA_BUNDLE=$certs/ca.pem
+    spawn "$C/p.log" "$NEW/fennec-server" --dir "$C/p" --http 127.0.0.1:0 --admin-token ap --replication-token r \
+        --tls-cert "$certs/server.pem" --tls-key "$certs/server.key"
+    url=$(tls_addr "$C/p.log" "$SPAWNED") || exit 1
+    server c "$OLD" --dir "$C/c" --admin-token ac --replication-token r --tls-ca "$certs/ca.pem"
+    echo "$ADDR" >"$C/c.addr"
+    router router "$NEW" --directory "$C/router.fennec" --token root --replicas --tls-ca "$certs/ca.pem"
+    rt=$ADDR
+    code=$(admin "$rt" PUT /_shard/nodes/p "{\"addr\":\"$url\",\"token\":\"ap\"}")
+    case $code in 2??) ;; *) fail "the router took no https:// node ($code): $(cat "$C/admin.out")" ;; esac
+    code=$(admin "$rt" PUT /_shard/nodes/c "{\"addr\":\"$(node_at c | sed 's|^http://||')\",\"token\":\"ac\"}")
+    case $code in 2??) ;; *) fail "the router took no node c ($code): $(cat "$C/admin.out")" ;; esac
+    code=$(admin "$rt" PUT /_shard/tenants/secure '{"node":"p"}')
+    case $code in 2??) ;; *) fail "no tenant on the https:// node ($code): $(cat "$C/admin.out")" ;; esac
+    admin "$rt" GET /_shard/tenants/secure >/dev/null
+    rep=$(jq -r '.replica // .replica_on // empty' "$C/admin.out")
+    [ "$rep" = c ] || fail "the tenant's replica is on '$rep', not on the old node c: $(cat "$C/admin.out")"
+    written "$rt/t/secure"
+    want=$(state "$rt/t/secure")
+    answered "the https:// node's reads of its tenant" "$want"
+    until_held "$(node_at c)/t/secure" "$want" ||
+        fail "the old node's replica of the tenant on the https:// node does not hold its reads: $(first_difference "$want" "$(state "$(node_at c)/t/secure")"); its log: $(grep -i 'could not\|refus\|certif\|handshake\|error' "$C/c.log" | tail -1 | bare)"
+    caught_up "$(node_at c)/t/secure" "$url/t/secure" "the old node's replica of the tenant on the https:// node"
+    held g4 "a tenant's replica placed by this tree's router on a node of the release, its primary a node of this tree's recorded at https://: followed over TLS (the tests' CA its --tls-ca) through all ${#HISTORY[@]} writes, its reads held by the primary's, connected, \`behind\` 0, at its counter"
+}
 
 # --- h: a dropped field across a compact -----------------------------------------
 
@@ -2305,6 +2422,132 @@ case_i() {
     fi
 }
 
+# --- j: the release's nodes under this tree's router and primaries --------------
+
+# The schema j4 creates a tenant with on a node of the release: TENANT_SCHEMA,
+# whose schedule runs once a day, and one more the node's clock runs within
+# the case -- a minute, `named::MIN_PERIOD`, the shortest a schedule takes --
+# into a collection of its own, so no other read of the tenant moves with it.
+SCHED_SCHEMA="$TENANT_SCHEMA
+create collection ticks (n int)
+create statement tick every 1m as insert ticks {n: 1}"
+# How long j4 waits for the tick's first run after its definition: the next
+# minute's slot, the scheduler's look a minute at most after it, and room.
+TICK_WAIT=150
+
+# RELEASING.md's lines a node of the last release reads rather than stops
+# at, each met in the order's mixed state -- every router upgraded, a node
+# of the release beside this tree's: a node pair's standby of the release
+# following this tree's primary node, and a tenant's replica (`--replicas`)
+# on one (j1, j2: the checksums' paragraph, whose followers from before
+# keep following, and d1's and d2's nodes are of one release each); the
+# router's `hook-secrets` copying a tenant's hook set onto that replica and
+# onto the release's node a move puts the tenant on, which then answers the
+# hook (j3: op 6's line, d3 setting none); and a tenant's schema declaring a
+# schedule placed on the release's node directly, run there by its clock
+# (j4: op 4's line, d3 moving such a tenant, never placing one). p1 and p2
+# are this tree's, s, c and m the release's: s p1's standby, and a tenant on
+# p2 takes its replica on c or m, the only nodes in no pair besides p2.
+case_j() {
+    local rt code n rep to want out sched_at took
+    server p1 "$NEW" --dir "$C/p1" --admin-token ap1 --replication-token r
+    echo "$ADDR" >"$C/p1.addr"
+    server s "$OLD" --dir "$C/s" --admin-token as --replication-token r --replica-of "$(node_at p1)"
+    echo "$ADDR" >"$C/s.addr"
+    for n in p2 c m; do
+        if [ "$n" = p2 ]; then server "$n" "$NEW" --dir "$C/$n" --admin-token "a$n" --replication-token r; else
+            server "$n" "$OLD" --dir "$C/$n" --admin-token "a$n" --replication-token r; fi
+        echo "$ADDR" >"$C/$n.addr"
+    done
+    router router "$NEW" --directory "$C/router.fennec" --token root --replicas
+    rt=$ADDR
+    for n in s p1 p2 c m; do
+        if [ "$n" = p1 ]; then
+            code=$(admin "$rt" PUT /_shard/nodes/p1 "{\"addr\":\"$(node_at p1 | sed 's|^http://||')\",\"token\":\"ap1\",\"standby\":\"s\"}")
+        else
+            code=$(admin "$rt" PUT "/_shard/nodes/$n" "{\"addr\":\"$(node_at "$n" | sed 's|^http://||')\",\"token\":\"a$n\"}")
+        fi
+        case $code in 2??) ;; *) fail "the router took no node $n ($code): $(cat "$C/admin.out")" ;; esac
+    done
+
+    # j4's tenant first, so the minute its tick waits for passes under j1 to j3.
+    code=$(admin "$rt" PUT /_shard/tenants/sched "$(jq -cn --arg s "$SCHED_SCHEMA" '{node: "c", schema: $s}')")
+    case $code in
+    2??) ;;
+    *) fail "the router's create of a tenant declaring a schedule on the old node was refused ($code): $(head -c 300 "$C/admin.out")" ;;
+    esac
+    jq -e '.schema.applied == true' "$C/admin.out" >/dev/null ||
+        fail "the tenant's schema declaring a schedule was not applied on the old node: $(head -c 300 "$C/admin.out")"
+    sched_at=$(date +%s)
+
+    # j1: the pair's standby.
+    code=$(admin "$rt" PUT /_shard/tenants/pair '{"node":"p1"}')
+    case $code in 2??) ;; *) fail "the create on the new node with the old standby was refused ($code): $(cat "$C/admin.out")" ;; esac
+    written "$rt/t/pair"
+    want=$(state "$rt/t/pair")
+    answered "the new primary's reads of the tenant its old standby follows" "$want"
+    until_held "$(node_at s)/t/pair" "$want" ||
+        fail "the old standby does not hold the new primary's reads: $(first_difference "$want" "$(state "$(node_at s)/t/pair")"); its log: $(grep -m1 -i 'could not\|refus' "$C/s.log" | bare)"
+    caught_up "$(node_at s)/t/pair" "$(node_at p1)/t/pair" "the old standby"
+    held j1 "a node pair's standby of the release, following this tree's primary node: a tenant created there by this tree's router, all ${#HISTORY[@]} writes of the history, the standby's reads held by the primary's, connected, \`behind\` 0, at its counter"
+
+    # j2: a tenant's replica, placed by --replicas on a node of the release.
+    code=$(admin "$rt" PUT /_shard/tenants/acme '{"node":"p2"}')
+    case $code in 2??) ;; *) fail "the create on the new node in no pair was refused ($code): $(cat "$C/admin.out")" ;; esac
+    admin "$rt" GET /_shard/tenants/acme >/dev/null
+    rep=$(jq -r '.replica // .replica_on // empty' "$C/admin.out")
+    case $rep in
+    c | m) ;;
+    *) fail "the tenant's replica is on '$rep', not on c or m, the old nodes in no pair: $(cat "$C/admin.out")" ;;
+    esac
+    written "$rt/t/acme"
+    want=$(state "$rt/t/acme")
+    answered "the new primary's reads of the tenant its old replica follows" "$want"
+    until_held "$(node_at "$rep")/t/acme" "$want" ||
+        fail "the old replica on $rep does not hold the new primary's reads: $(first_difference "$want" "$(state "$(node_at "$rep")/t/acme")"); its log: $(grep -m1 -i 'could not\|refus' "$C/$rep.log" | bare)"
+    caught_up "$(node_at "$rep")/t/acme" "$(node_at p2)/t/acme" "the old replica on $rep"
+    held j2 "a tenant's replica placed by --replicas on a node of the release, following this tree's primary node: all ${#HISTORY[@]} writes, the replica's reads held by the primary's, connected, \`behind\` 0, at its counter"
+
+    # j3: the tenant's hook set, relayed onto its new primary and copied by
+    # `hook-secrets` onto its old replica, then onto the old node a move
+    # puts it on, which answers the hook.
+    code=$(admin "$rt" PUT /_shard/tenants/acme/hooks/gh "{\"scheme\":\"github\",\"secrets\":[\"$GH_SECRET\"]}")
+    case $code in 2??) ;; *) fail "the router refused the tenant's hook ($code): $(cat "$C/admin.out")" ;; esac
+    out=$(event "$rt/t/acme/_hooks/gh" '{"after":"aaa","ref":"refs/heads/main"}' j3-new || true)
+    case $out in *' 200') ;; *) fail "the new primary did not take a verified event: $out" ;; esac
+    for _ in $(seq 1 600); do
+        out=$(curl -sS --max-time 30 -H "Authorization: Bearer a$rep" "$(node_at "$rep")/_admin/tenants/acme/hooks" || true)
+        echo "$out" | jq -e '[.hooks[].name] == ["gh"]' >/dev/null 2>&1 && break
+        sleep 0.05
+    done
+    echo "$out" | jq -e '[.hooks[].name] == ["gh"]' >/dev/null 2>&1 ||
+        fail "the old replica's node on $rep holds no hook gh 30 s after the router set it: $out"
+    to=c
+    if [ "$rep" = c ]; then to=m; fi
+    code=$(admin "$rt" POST /_shard/tenants/acme/move "{\"to\":\"$to\"}")
+    case $code in 2??) ;; *) fail "the move onto the old node $to was refused ($code): $(head -c 300 "$C/admin.out")" ;; esac
+    admin "$rt" GET /_shard/tenants/acme >/dev/null
+    jq -e --arg to "$to" '.node == $to' "$C/admin.out" >/dev/null ||
+        fail "the tenant is not on $to after its move: $(cat "$C/admin.out")"
+    out=$(event "$rt/t/acme/_hooks/gh" '{"after":"bbb","ref":"refs/heads/main"}' j3-old || true)
+    case $out in *' 200') ;; *) fail "the old node the tenant moved onto did not take a verified event: $out; its log: $(grep -m1 -i 'hook' "$C/$to.log" | bare)" ;; esac
+    out=$(q "$rt/t/acme" "get ledger where o = 7 count")
+    jq -e '. == [{"count": 2}]' <<<"$out" >/dev/null 2>&1 || fail "the hook's statement did not run once an event: \`get ledger where o = 7 count\` is $out"
+    held j3 "a tenant's hook set by this tree's router: copied by \`hook-secrets\` onto its replica on the old node $rep, and onto the old node $to the move put it on, which took a verified event (200), its statement writing the row"
+
+    # j4: the tick on the old node, run by its clock.
+    for _ in $(seq 1 $((TICK_WAIT * 2))); do
+        out=$(q "$rt/t/sched" "get ticks count")
+        jq -e '. == [{"count": 0}]' <<<"$out" >/dev/null 2>&1 || break
+        [ $(($(date +%s) - sched_at)) -lt "$TICK_WAIT" ] || break
+        sleep 0.5
+    done
+    took=$(($(date +%s) - sched_at))
+    jq -e '.[0].count >= 1' <<<"$out" >/dev/null 2>&1 ||
+        fail "the old node ran no slot of a schedule declared by the tenant's schema in $took s: \`get ticks count\` is $out; its log: $(grep -m1 -i 'schedul\|tick' "$C/c.log" | bare)"
+    held j4 "a tenant created by this tree's router on the old node with a schema declaring a bound, a scheduled and a hook's statement and a schedule of a minute: applied, and the minute's run made by the old node's clock $took s after the definition"
+}
+
 # --- The run -----------------------------------------------------------------------
 
 # Every case, and the parts it owes: each prints exactly one line a part,
@@ -2325,11 +2568,14 @@ CASES=(
     "f:f1 f2"
     "g1:g1"
     "g2:g2"
+    "g3:g3"
+    "g4:g4"
     "h1:h1"
     "h2:h2"
     "h3:h3"
     "h4:h4"
     "i:i1 i2"
+    "j:j1 j2 j3 j4"
 )
 
 # The cases of CASES, in its order, and every part they owe, one a line.
@@ -2517,6 +2763,47 @@ check_tables() {
             bad=1
         fi
     done
+    tenant_ops || bad=1
+    return $bad
+}
+
+# tenant_ops: TENANT_SCHEMA tied to the ops HISTORY's definitions make, both
+# ways. Each OP_* line of FORMAT whose write is a `create statement` -- an
+# op a definition makes, which a declared schema may hold -- begins a
+# statement of TENANT_SCHEMA, and each statement of TENANT_SCHEMA begins as
+# one of those writes: an op a later release adds to HISTORY and FORMAT
+# reaches d3's and d4's router and nodes, and j4's, without a second list
+# to forget it in. Says what is wrong; 1 where anything is.
+tenant_ops() {
+    local entry how line found bad=0 starts=
+    for entry in "${FORMAT[@]}"; do
+        how=${entry#*|}
+        case ${entry%%|*} in OP_*) ;; *) continue ;; esac
+        case $how in 'create statement '*) ;; *) continue ;; esac
+        starts="$starts$how
+"
+        found=
+        while IFS= read -r line; do
+            case $line in "$how"*) found=1 ;; esac
+        done <<<"$TENANT_SCHEMA"
+        if [ -z "$found" ]; then
+            echo "compat-matrix: TENANT_SCHEMA declares no statement beginning \`$how\`, the write FORMAT gives ${entry%%|*}: d3, d4 and j4 would not hold a router and a node to that op"
+            bad=1
+        fi
+    done
+    while IFS= read -r line; do
+        case $line in 'create statement '*) ;; *) continue ;; esac
+        found=
+        while IFS= read -r how; do
+            if [ -n "$how" ]; then
+                case $line in "$how"*) found=1 ;; esac
+            fi
+        done <<<"$starts"
+        if [ -z "$found" ]; then
+            echo "compat-matrix: TENANT_SCHEMA's \`$line\` begins as no write FORMAT gives an op"
+            bad=1
+        fi
+    done <<<"$TENANT_SCHEMA"
     return $bad
 }
 
@@ -2847,6 +3134,24 @@ self_test() {
             bad=1
         fi
     done
+    # TENANT_SCHEMA held to the ops HISTORY's definitions make: without the
+    # statement of one, and with a statement of a form FORMAT gives no op,
+    # each failing by name.
+    if out=$(TENANT_SCHEMA=$(grep -v ' every ' <<<"$TENANT_SCHEMA") && tenant_ops) ||
+        ! grep -qF 'no statement beginning `create statement tidy every 1d`, the write FORMAT gives OP_SCHEDULED' <<<"$out"; then
+        echo "compat-matrix self-test FAILED: TENANT_SCHEMA without its schedule passed, or failed in other words: $out"
+        bad=1
+    else
+        echo "compat-matrix self-test ok: TENANT_SCHEMA without the statement of an op a definition of HISTORY makes fails, naming the op"
+    fi
+    if out=$(TENANT_SCHEMA="$TENANT_SCHEMA
+create statement odd() as get notes count" && tenant_ops) ||
+        ! grep -qF '`create statement odd() as get notes count` begins as no write FORMAT gives an op' <<<"$out"; then
+        echo "compat-matrix self-test FAILED: a statement of TENANT_SCHEMA of no op's form passed, or failed in other words: $out"
+        bad=1
+    else
+        echo "compat-matrix self-test ok: a statement of TENANT_SCHEMA beginning as no op's write fails, naming it"
+    fi
     return $bad
 }
 
