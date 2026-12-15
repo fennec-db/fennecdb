@@ -99,7 +99,11 @@
 # (b's archivers follow a primary, not a replica of the other release); a
 # replica's follow record synced before the follow is answered is e's only
 # as far as a graceful restart reads the copy's role the old node wrote,
-# its durability under a kill being the power-cut rig's; OP_MARK, REC_SPILL
+# its durability under a kill being the power-cut rig's; a page's store
+# sealed as version 2, which the release's web client refuses, is the
+# browser module's, not in the machine's tarball; a record the old server
+# makes again at a place a kill left, beside this tree's `<file>.times`, is
+# the power-cut rig's (i2 stops each server gracefully); OP_MARK, REC_SPILL
 # and REC_LAND as FORMAT says.
 #
 # FORMAT holds every record kind, type tag and op of the tree (every

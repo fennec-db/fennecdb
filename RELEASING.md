@@ -1115,8 +1115,9 @@ version 3 in those words, writing no file and changing none, and opening
 what it sealed itself; its archiver started again on such an archive
 stopping in them, nothing changed; its `fennec backup` into one adding an
 image sealed as version 1, which this tree's `verify` and `restore` refuse
-in the words above until it is moved out; a hooks file's `key delivery` refused at the start, exit 2; and a
-tenant's set kept with it by a 0.2.0 node, its verified event answered 409
+in the words above until it is moved out; a hooks file's `key delivery`
+refused at the start, exit 2; and a tenant's set kept with it by a 0.2.0
+node, its verified event answered 409
 once the router and the node are upgraded, nothing written, until it is
 set again with `key body`.
 
