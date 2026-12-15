@@ -44,12 +44,13 @@ export interface MadeTest {
   last: number;
 }
 
-export async function harness(o: { nodes?: number; requestRate?: number } = {}): Promise<Harness> {
+export async function harness(o: { nodes?: number; requestRate?: number; policy?: string } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'wickfen-'));
   const cluster = new Cluster({
     dir,
     nodes: o.nodes ?? 1,
     requestRate: o.requestRate,
+    policy: o.policy,
     operatorToken: OPERATOR,
     routerToken: ROUTER,
   });

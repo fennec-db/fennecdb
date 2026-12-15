@@ -44,6 +44,8 @@ export interface ClusterOptions {
   requestRate?: number;
   /** --sync: `always`, or the ms between syncs. */
   sync?: string;
+  /** The policy file: policy.txt unless given. */
+  policy?: string;
   operatorToken: string;
   routerToken: string;
   nodeFlags?: string[];
@@ -125,7 +127,7 @@ export class Cluster {
       '--admin-token', this.adminToken(name),
       '--replication-token', 'wickfen-dev-replication-0123456789',
       '--jwt-keys', jwksPath(join(this.opts.dir, 'keys')),
-      '--policy', POLICY_FILE,
+      '--policy', this.opts.policy ?? POLICY_FILE,
       '--sync', this.opts.sync ?? '250',
       '--max-connections', '4096',
       ...(this.opts.requestRate ? ['--request-rate', String(this.opts.requestRate)] : []),
