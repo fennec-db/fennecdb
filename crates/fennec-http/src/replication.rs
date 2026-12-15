@@ -6917,6 +6917,13 @@ mod tests {
     /// 1.5 s as its primary writes on: the lag reads the load before a
     /// write is read -- with the hello's clock read once the image was
     /// loaded, its load taken for the clocks' difference, it read 0.
+    ///
+    /// Each phase waits for the writes it needs, never for the writer's
+    /// pace, which is its disk's: on a Windows runner whose fsyncs took
+    /// hundreds of milliseconds the writer made under 10 writes in the
+    /// 4.3 s held, and the slow read's first look, which asserted 10
+    /// waiting, failed with the copy reading a write 4.2 s old (CI run
+    /// 49431001930, 2026-12-15).
     #[test]
     fn a_lag_in_the_sockets_shows_in_the_copys_lag() {
         let dir = std::env::temp_dir().join(format!(
@@ -7022,9 +7029,14 @@ mod tests {
             within(&st);
             std::thread::sleep(Duration::from_millis(10));
         }
+        // Caught up to where its primary stood as the reads were let go,
+        // which a primary writing on does not move: the two equal needed a
+        // look between a write the copy took and the next the primary
+        // made, the writer's 10 ms sleep less the copy's apply.
         *lock(&f.reads) = (false, None);
+        let stood = db.read().unwrap().change_seq();
         let within = bound("the copy never caught up");
-        while ahead() > 0 || field(&look().0, "behind") > 0 {
+        while copy.read().unwrap().change_seq() < stood || field(&look().0, "behind") > 0 {
             within(&look().0);
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -7032,13 +7044,16 @@ mod tests {
         // Held: nothing is read, the writes wait in the sockets, and past
         // `OVERDUE` the lag is the quiet's, counted from what the copy
         // holds -- the quiet less the time it took the last write it read
-        // to come, under a second here.
+        // to come, under a second here. Held until 20 writes wait as well,
+        // however slow the writer's disk: the slow read below finds 10 of
+        // them still waiting for ten reads, 2.5 s of its looks, where 4 s
+        // held left a writer of one write in 400 ms under 10 to find.
         *lock(&f.reads) = (true, None);
-        let within = bound("held, the copy's lag never read the quiet");
+        let within = bound("held, the copy's lag never read the quiet, 20 writes waiting");
         loop {
             let (st, metric) = look();
             let quiet = field(&st, "last_contact_ms");
-            if quiet > OVERDUE.as_millis() as i64 + 1000 {
+            if quiet > OVERDUE.as_millis() as i64 + 1000 && ahead() >= 20 {
                 let lag = field(&st, "lag_ms");
                 assert!(
                     lag >= quiet - 1000 && metric * 1000.0 >= (quiet - 1000) as f64,
@@ -7047,28 +7062,27 @@ mod tests {
                 assert!(field(&st, "behind") <= 1, "{st}");
                 break;
             }
-            within(&st);
+            within(&format!("{} writes waiting, {st}", ahead()));
             std::thread::sleep(Duration::from_millis(20));
         }
 
-        // Read a write each 250 ms, slower than they come: the copy hears
+        // Read a write each 250 ms, behind the writes held: the copy hears
         // from its primary all along, its `behind` 0 -- the stream, keeping
         // up with its disk into the sockets, tells it nothing -- and each
-        // write it reads seconds old.
+        // write it reads seconds old, 10 or more still waiting.
         *lock(&f.reads) = (false, Some(Duration::from_millis(250)));
-        let within = bound("read slowly, the copy's lag never read the writes' age");
+        let within = bound("read slowly, the copy's lag never read the writes' age, 10 waiting");
         loop {
             let (st, metric) = look();
             let heard = field(&st, "last_contact_ms");
-            if heard < 1000 && field(&st, "lag_ms") >= 1000 && metric >= 1.0 {
-                assert!(ahead() >= 10, "the copy is behind, {st}");
+            if heard < 1000 && field(&st, "lag_ms") >= 1000 && metric >= 1.0 && ahead() >= 10 {
                 assert!(
                     field(&st, "behind") <= 1,
                     "the stream told the copy of writes in its sockets: {st}"
                 );
                 break;
             }
-            within(&st);
+            within(&format!("{} writes waiting, {st}", ahead()));
             std::thread::sleep(Duration::from_millis(20));
         }
 
