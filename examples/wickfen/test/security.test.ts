@@ -189,10 +189,11 @@ describe('the role matrix', { timeout: 180_000 }, () => {
     try {
       await b.ready();
       const seen = (bit: string) => events.filter((e) => e.path.includes(`/${bit}/`)).length;
-      const [board0, keepers0] = [seen('board'), seen('keepers')];
+      const [board0, keepers0, orders0] = [seen('board'), seen('keepers'), seen('orders')];
       const [src] = m.fen.starts;
       const dst = neighbour(m, src);
-      await h.as(m.name, h.cluster.tokens.keeper('k1', 'A', m.name, 3600)).run(ORDER, [randomUUID(), 'k1', 1, src, dst]);
+      const key = randomUUID();
+      const ordered = (await h.as(m.name, h.cluster.tokens.keeper('k1', 'A', m.name, 3600)).run(ORDER, [key, 'k1', 1, src, dst])) as { seq: number };
       // The ready mark: the public part, at once.
       await new Promise<void>((resolve) => {
         const stop = b.live("get keepers select ordered where sub = 'k1'", (rows: { ordered: number }[]) => {
@@ -202,7 +203,7 @@ describe('the role matrix', { timeout: 180_000 }, () => {
         });
       });
       assert.equal(seen('keepers'), keepers0 + 1);
-      const boardAtMark = seen('board');
+      const [boardAtMark, ordersAtMark] = [seen('board'), seen('orders')];
       // The bell; the board stream's next event is the bell's change, with nothing before it.
       await h.op(m.name).run("set match {ends_at: now()} where phase = 'play'");
       await h.op(m.name).call('bell');
@@ -223,6 +224,15 @@ describe('the role matrix', { timeout: 180_000 }, () => {
       assert.equal(boardAtMark, board0, 'no board event between the order and the bell');
       assert.equal(seen('board'), board0 + 1, "one board event: the bell's");
       assert.ok(events.filter((e) => e.path.includes('/board/')).at(-1)!.data.includes('"lit"'));
+      // The orders stream: nothing by the ready mark, and the one event that
+      // tells k1's order is a change past the order's own -- the bell's --
+      // however late an event the order's write sent would have come.
+      assert.equal(ordersAtMark, orders0, 'no orders event by the ready mark');
+      const told = events.filter((e) => e.path.includes('/orders/') && e.data.includes(key));
+      assert.equal(told.length, 1, "k1's order told to k2 once");
+      const seq = Number(/"seq":(\d+)/.exec(told[0].data)?.[1]);
+      assert.ok(Number.isSafeInteger(ordered.seq), 'the order was answered with its change');
+      assert.ok(seq > ordered.seq, `told at change ${seq}, the order's own ${ordered.seq}: before the bell`);
     } finally {
       b.close();
     }
