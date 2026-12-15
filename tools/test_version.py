@@ -611,10 +611,12 @@ def a_candidate_is_written_everywhere_and_over(tree=HERE.parent):
             a_candidate_is_written_everywhere_and_over(repo)
 
 
-def every_crate_is_written(tool=None, v="1.0.0-rc.1"):
+def every_crate_is_written(tool=None):
     """`tool` -- tools/version.py's text, this tree's where not given --
-    run as `make version V=1.0.0-rc.1` runs it, on a scratch copy of this
-    tree whose `[workspace.dependencies]` holds one crate more than this
+    run as `make version V=1.0.0-rc.1` runs it (`-rc.2` where this tree
+    holds the first: a run to the version a tree has moves nothing, and
+    the tree holds that version once its pull request lands), on a
+    scratch copy of this tree whose `[workspace.dependencies]` holds one crate more than this
     tree's: `fennec-later`, its `path` before its `version`, which no list
     in version.py could have named. Every `fennec-*` entry there holding a
     version, the copy's reading of the real Cargo.toml by TOML's reader,
@@ -630,6 +632,7 @@ def every_crate_is_written(tool=None, v="1.0.0-rc.1"):
         cargo = repo / "Cargo.toml"
         text = cargo.read_text(encoding="utf-8")
         old = version.current_version(repo)
+        v = "1.0.0-rc.2" if old == "1.0.0-rc.1" else "1.0.0-rc.1"
         head = "\n[workspace.dependencies]\n"
         assert text.count(head) == 1, "Cargo.toml: no one [workspace.dependencies]"
         later = f'fennec-later = {{ path = "crates/fennec-later", version = "{old}" }}\n'
