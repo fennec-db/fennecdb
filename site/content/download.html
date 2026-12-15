@@ -13,7 +13,7 @@ description: Download fennec studio, the app (beta) for Mac, Windows and Linux t
       database on your Mac, Windows or Linux machine with the server inside it.
       Or the two programs for
       the command line, <code>fennec-server</code> and <code>fennec</code>,
-      and a package for each language that reaches them.</p>
+      and a package for each language that reaches them.</p>{{app_note}}
 
     <div class="dl-hero">
       <script>(function () {
@@ -32,13 +32,13 @@ description: Download fennec studio, the app (beta) for Mac, Windows and Linux t
           <span class="dl-app-icon" aria-hidden="true">{{mark}}</span>
           <div>
             <p class="dl-app-name">fennec studio<span class="dl-beta">BETA</span></p>
-            <p class="dl-app-kind">for <span class="dl-sys-mac">Mac · Apple silicon</span><span class="dl-sys-win">Windows · x64 and arm64</span><span class="dl-sys-lin">Linux · x64 and arm64</span> · release {{version}}</p>
+            <p class="dl-app-kind">for <span class="dl-sys-mac">Mac · Apple silicon</span><span class="dl-sys-win">Windows · x64 and arm64</span><span class="dl-sys-lin">Linux · x64 and arm64</span> · release {{app_version}}</p>
           </div>
         </div>
 
         <div class="dl-app-mac">
           <p class="dl-app-say">Make a database, open one, serve it to your apps, back it up, or connect to a server, with no server of your own to start.</p>
-          <a class="dl-get" href="https://github.com/fennec-db/fennecdb/releases/download/v{{version}}/fennec-studio-v{{version}}-macos-arm64.dmg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span><b>Download for Mac</b><small>.dmg · 24 MB · Apple silicon</small></span></a>
+          <a class="dl-get" href="https://github.com/fennec-db/fennecdb/releases/download/v{{app_version}}/fennec-studio-v{{app_version}}-macos-arm64.dmg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span><b>Download for Mac</b><small>.dmg · 24 MB · Apple silicon</small></span></a>
           <ul class="dl-ticks">
             <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>fennec-server and fennec inside</li>
             <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>In SHA256SUMS</li>
@@ -47,13 +47,13 @@ description: Download fennec studio, the app (beta) for Mac, Windows and Linux t
           <p class="dl-first"><strong>Not signed by Apple.</strong> The first time you open it, macOS says &ldquo;Not Opened&rdquo;: press <strong>Done</strong>, not Move to Trash, which deletes the app. Then in System Settings › Privacy &amp; Security click <strong>Open Anyway</strong> and confirm with your password. After that it opens as any app does.</p>
           <p class="dl-app-line">Or in one line, with nothing to click through:</p>
           <div class="dl-one"><pre data-lang="bash">curl -fsSL https://fennecdb.com/install.sh | sh -s -- --app</pre></div>
-          <p class="dl-else">For Windows, <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{version}}/fennec-studio-v{{version}}-windows-x64.zip">the .zip</a>, and Linux, <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{version}}/fennec-studio-v{{version}}-linux-x64.tar.xz">the .tar.xz</a> (x64; arm64 on the <a href="https://github.com/fennec-db/fennecdb/releases/tag/v{{version}}">release</a>). On an Intel Mac the same studio comes in the server, <code>fennec-server --studio</code>, and runs in your browser on the <a href="playground.html">Playground</a>.</p>
+          <p class="dl-else">For Windows, <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{app_version}}/fennec-studio-v{{app_version}}-windows-x64.zip">the .zip</a>, and Linux, <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{app_version}}/fennec-studio-v{{app_version}}-linux-x64.tar.xz">the .tar.xz</a> (x64; arm64 on the <a href="https://github.com/fennec-db/fennecdb/releases/tag/v{{app_version}}">release</a>). On an Intel Mac the same studio comes in the server, <code>fennec-server --studio</code>, and runs in your browser on the <a href="playground.html">Playground</a>.</p>
         </div>
 
         <div class="dl-app-other">
           <p class="dl-app-say">Make a database, open one, serve it to your apps, back it up, or connect to a server, with no server of your own to start.</p>
           <div class="dl-for-win">
-            <a class="dl-get" href="https://github.com/fennec-db/fennecdb/releases/download/v{{version}}/fennec-studio-v{{version}}-windows-x64.zip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span><b>Download for Windows</b><small>.zip · 49 MB · x64</small></span></a>
+            <a class="dl-get" href="https://github.com/fennec-db/fennecdb/releases/download/v{{app_version}}/fennec-studio-v{{app_version}}-windows-x64.zip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span><b>Download for Windows</b><small>.zip · 49 MB · x64</small></span></a>
             <ul class="dl-ticks">
               <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>fennec-server and fennec inside</li>
               <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>In SHA256SUMS</li>
@@ -62,10 +62,10 @@ description: Download fennec studio, the app (beta) for Mac, Windows and Linux t
             <p class="dl-first"><strong>Not signed.</strong> Unzip it and start <code>fennec-studio\bin\launcher.exe</code>. The first time, SmartScreen stops it once: <strong>More info</strong>, then <strong>Run anyway</strong>. Where Smart App Control is on, it refuses unsigned programs outright: use the line below.</p>
             <p class="dl-app-line">Or in PowerShell, with nothing to click through and a Start-menu shortcut:</p>
             <div class="dl-one"><pre data-lang="powershell">&amp; ([scriptblock]::Create((irm https://fennecdb.com/install.ps1))) -App</pre></div>
-            <p class="dl-else">Windows 10 and 11. On an arm64 machine, <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{version}}/fennec-studio-v{{version}}-windows-arm64.zip">the arm64 zip</a>; the line above takes your processor's. Or with nothing installed: the <a href="playground.html">Playground</a>, or <a href="#studio-anywhere"><code>fennec-server --studio</code></a>.</p>
+            <p class="dl-else">Windows 10 and 11. On an arm64 machine, <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{app_version}}/fennec-studio-v{{app_version}}-windows-arm64.zip">the arm64 zip</a>; the line above takes your processor's. Or with nothing installed: the <a href="playground.html">Playground</a>, or <a href="#studio-anywhere"><code>fennec-server --studio</code></a>.</p>
           </div>
           <div class="dl-for-lin">
-            <a class="dl-get" href="https://github.com/fennec-db/fennecdb/releases/download/v{{version}}/fennec-studio-v{{version}}-linux-x64.tar.xz"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span><b>Download for Linux</b><small>.tar.xz · 37 MB · x64</small></span></a>
+            <a class="dl-get" href="https://github.com/fennec-db/fennecdb/releases/download/v{{app_version}}/fennec-studio-v{{app_version}}-linux-x64.tar.xz"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span><b>Download for Linux</b><small>.tar.xz · 37 MB · x64</small></span></a>
             <ul class="dl-ticks">
               <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>fennec-server and fennec inside</li>
               <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>In SHA256SUMS</li>
@@ -74,9 +74,9 @@ description: Download fennec studio, the app (beta) for Mac, Windows and Linux t
             <p class="dl-first"><strong>Needs glibc 2.38 and WebKitGTK 4.1:</strong> Ubuntu 24.04, Debian 13, Fedora 39 and later; not Ubuntu 22.04 or Debian 12. Unpack it and start <code>fennec-studio/bin/launcher</code>.</p>
             <p class="dl-app-line">Or in one line, which asks for what the app needs first and adds it to your applications menu:</p>
             <div class="dl-one"><pre data-lang="bash">curl -fsSL https://fennecdb.com/install.sh | sh -s -- --app</pre></div>
-            <p class="dl-else">On an arm64 machine, <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{version}}/fennec-studio-v{{version}}-linux-arm64.tar.xz">the arm64 tarball</a>; the line above takes your processor's. Or with nothing installed: the <a href="playground.html">Playground</a>, or <a href="#studio-anywhere"><code>fennec-server --studio</code></a>.</p>
+            <p class="dl-else">On an arm64 machine, <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{app_version}}/fennec-studio-v{{app_version}}-linux-arm64.tar.xz">the arm64 tarball</a>; the line above takes your processor's. Or with nothing installed: the <a href="playground.html">Playground</a>, or <a href="#studio-anywhere"><code>fennec-server --studio</code></a>.</p>
           </div>
-          <p class="dl-else">On a Mac with Apple silicon: <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{version}}/fennec-studio-v{{version}}-macos-arm64.dmg">fennec studio's .dmg</a>, 24 MB.</p>
+          <p class="dl-else">On a Mac with Apple silicon: <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{app_version}}/fennec-studio-v{{app_version}}-macos-arm64.dmg">fennec studio's .dmg</a>, 24 MB.</p>
         </div>
       </div>
 
@@ -209,7 +209,7 @@ href="docs/server.html#containers">Run it in a container</a> has the rest.</p>
       the studio does in a browser. Nothing of a database is written by the
       app itself.</p>
 
-    <figure class="motion rise" data-scenes="app" data-version="{{version}}">
+    <figure class="motion rise" data-scenes="app" data-version="{{app_version}}">
       <canvas role="img" aria-label="fennec studio is dragged from its disk image into Applications. A file, orders.fennec, is opened: the app starts the fennec-server it carries on that file, with --file, --http 127.0.0.1:0, --sync 250, --studio and --exit-on-stdin-close, and the server says where it is listening, on a port the system picks. A window opens on that server's own studio, its collections on the left and the rows filling the grid."></canvas>
       <figcaption class="motion-cap">The flags are the ones the app starts a
         window's server with, in their order; <code>--sync</code> is the
@@ -481,7 +481,7 @@ shasum -a 256 -c --ignore-missing SHA256SUMS
           the <a href="https://github.com/fennec-db/fennecdb/releases/tag/v{{version}}">release page</a>
           lists the files.</p>
         <h3 class="dl-later">The app</h3>
-        <p>Its .dmg is in <code>SHA256SUMS</code> too, so the same two lines
+        <p>Its .dmg is in <code>SHA256SUMS</code> too{{app_sums}}, so the same two lines
           check it, and the one-line install checks it before it copies
           anything. It is signed ad hoc, not by Apple: macOS stops it
           once when it first opens (press Done, never Move to Trash, then
