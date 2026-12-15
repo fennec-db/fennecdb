@@ -11,8 +11,9 @@
 //! targets and runs one; `make fuzz-smoke` runs each for a count of runs its
 //! own, about 30 s, built with AddressSanitizer and LLVM's coverage counters on
 //! a nightly compiler pinned to a date -- CI's `fuzz-smoke` job -- and `fuzz.yml`
-//! each week for half an hour and 10 million runs at least. A build without them (`cargo test`) runs every
-//! target over its seeds and a few hundred of their mutations.
+//! each week for half an hour and 10 million runs at least. A build without
+//! them (`cargo test`) runs every target over its seeds and a few hundred of
+//! their mutations.
 
 // No unsafe code but where a module or an item allows it, saying what for.
 #![deny(unsafe_code)]
@@ -153,8 +154,8 @@ impl Drop for Stops {
 /// What `fennec-fuzz` says of how it is run, after a flag that does not
 /// read.
 pub const USAGE: &str = "usage: fennec-fuzz list | names | run <target> [--seconds N] [--runs N] \
-    [--min-runs N] [--smoke] [--seed N] [--corpus DIR|none] [--crashes DIR] [--timeout-ms N] [--max-alloc-mb N] [--quiet] \
-    [--private] | replay <target> <file>... | reproduce <target> --seed N --start HASH \
+    [--min-runs N] [--smoke] [--seed N] [--corpus DIR|none] [--crashes DIR] [--timeout-ms N] \
+    [--max-alloc-mb N] [--quiet] [--private] | replay <target> <file>... | reproduce <target> --seed N --start HASH \
     [--corpus DIR] --run N --fnv HASH --kept RUNS [--out FILE]";
 
 /// The options `fennec-fuzz run <target> <args>` fuzzes `target` with, or

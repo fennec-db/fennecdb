@@ -1028,25 +1028,25 @@ near 20, ended each target on the same line.
 request and push (ci.yml's `fuzz-smoke`, `make fuzz-smoke`), about 30 s
 each on its runner, and for 30 minutes each on Sundays (`fuzz.yml`), by
 the clock and on until 10 million runs (`--min-runs`, below), from a seed
-of each week's own (the run's number), to look where the smoke does not. The repository is public, and so are a job's
-log and its artifacts for 90 days, while SECURITY.md asks a finding be
-reported privately. The smoke's inputs are its commit's, which anyone
-makes again with `make fuzz-smoke`: it says a panic's message and where
-it was raised, and ASan's report, and keeps no input and no corpus. The
-weekly run's are its week's: it keeps no input and no corpus, and says no
-message and no backtrace (`--private`; ASan's report goes into a file of
-the runner's, `ASAN_OPTIONS=log_path`), only the recipe and the commit,
-from which a maintainer makes the input again on a machine of their own.
-The first version kept a finding's input and backtrace as the job's
-artifact, and carried the weekly corpus from week to week in the Actions
-cache: inputs no maintainer holds, which no recipe could make again. And
-it gave the smoke 30 s, so its inputs were its runner's. Each week starts
-from the repository's seeds instead, its seed the run's number, so each
-week's mutations are its own. Not yet fuzzed, after 1.0: a sealed archive's
-and a backup's frames (`seal.rs`), an archive's segments, PostgreSQL's
-messages and `pgoutput` (`fennec-wire`), a JWT and a JWKS (`access`), the
-sync's messages through the native library and the browser module, and
-IndexedDB's chunks.
+of each week's own (the run's number), to look where the smoke does not.
+The repository is public, and so are a job's log and its artifacts for 90
+days, while SECURITY.md asks a finding be reported privately. The smoke's
+inputs are its commit's, which anyone makes again with `make fuzz-smoke`:
+it says a panic's message and where it was raised, and ASan's report, and
+keeps no input and no corpus. The weekly run's are its week's: it keeps no
+input and no corpus, and says no message and no backtrace (`--private`;
+ASan's report goes into a file of the runner's, `ASAN_OPTIONS=log_path`),
+only the recipe and the commit, from which a maintainer makes the input
+again on a machine of their own. The first version kept a finding's input
+and backtrace as the job's artifact, and carried the weekly corpus from
+week to week in the Actions cache: inputs no maintainer holds, which no
+recipe could make again. And it gave the smoke 30 s, so its inputs were
+its runner's. Each week starts from the repository's seeds instead, its
+seed the run's number, so each week's mutations are its own. Not yet
+fuzzed, after 1.0: a sealed archive's and a backup's frames (`seal.rs`),
+an archive's segments, PostgreSQL's messages and `pgoutput`
+(`fennec-wire`), a JWT and a JWKS (`access`), the sync's messages through
+the native library and the browser module, and IndexedDB's chunks.
 
 *Each target's runs are counted since its code last changed*, 10 million
 and no finding open being the 1.0 plan's G5. Half an hour left eight
