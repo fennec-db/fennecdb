@@ -706,7 +706,24 @@ which it no longer sends; its seed of 10 000 rows 3.92 -> 5.03-5.24 ms,
 0.12 us a row. A live query's stream 574 -> 1 947-1 951 ns a turn and its
 seed 0.66 -> 3.65-3.83 ms, its rows read whole and masked where they were
 ids -- against the query each event has its client send again, 26-28 us
-a row by id over HTTP (above), and sent no more for a withheld write. Unchanged: the server's `select`
+a row by id over HTTP (above), and sent no more for a withheld write.
+That cost grows with the bytes a row shows, where a `select`'s does not
+(the same bench, a shown `note` of 100 or 2 000 bytes added): a live
+query's seed of 10 000 rows 0.68-0.70 -> 5.07-5.09 ms at 100 bytes and
+13.24-13.31 at 2 000, a turn 570-594 -> 2 193-2 196 and 2 927-2 944 ns for
+a shown write and 1 936-1 939 and 2 674-2 675 for a withheld one -- about
+0.4 us a row for each KB it is shown, a seed's row and a write's alike.
+Over HTTP (main's release `fennec-server` against this one's, a keeper's
+open to its last seed part, 9 rounds a side in turns) its seed of 10 000
+rows took 3.51, 7.25, 11.24 and 19.64 ms with a shown text of 100, 1 000,
+2 000 and 4 000 bytes, against main's 1.13-1.22. So a live query a
+fielded token opens over long texts or embeddings it is shown pays that
+for each row in reach; a keeper's whole rows paid more on main already
+(18.69-18.72 ms a seed at 2 000 bytes, read, masked, digested and sent).
+A `select` leaving the wide field out stayed at 5.14-5.24 ms a seed and
+1 773-1 840 ns a turn whatever the width, its digest over what it sends,
+and over HTTP one naming it sends it too, the digest lost beside that
+(4 000 bytes: 91.17 against 91.80 ms). Unchanged: the server's `select`
 (1 589-1 603 ns either way) and a keeper's whole rows (2 157-2 193), whose
 mask kept the digests already. The perf gate counts none of it: no
 workload opens a subscription (`repl-send` is a replica's stream), and its
