@@ -2224,6 +2224,24 @@ replica took a 1.05 GB image after 15 of 15 restarts at 80% of the load
 and about 9 of 15 at 50%: 19-20 s with no apply, the replica 10-15 s
 behind after it, reads through it 504.
 
+*A stop that rewrote the file.* The records are what the file holds after
+its last image, and a primary holding an `@hnsw` graph wrote an image at
+every clean stop: its checkpoint rewrote the file. Every replica and
+archive behind the stop was then sent a whole image whatever its times, as
+one behind a compaction is, where a primary holding no graph sent the
+records and a kill, which writes no checkpoint, kept them. Behind the stop
+is no rare place: one stopped or cut off first, and under `--sync <ms>`
+one connected to the end, which stands at the last sync before the stop
+-- the primary stopped as its last write was answered, under the default
+250 ms, the copy stood at 21 where the primary stopped at 26, and took an
+image. A stop now appends each changed
+graph rather than rewrite the file (`Database::keep_graphs`, a server's
+and a node's close of a tenant alike; [hnsw.md](hnsw.md#graphs-in-the-tail),
+which has the figures), and the records stay: that copy took the five
+records, no image. Held by fennec-server's
+`replica::a_replica_behind_a_primary_stopped_holding_a_graph_is_sent_its_writes`,
+which counts 1 image with the checkpoint back.
+
 *The records* are the file's, after its image (`engine::tail_find`,
 `tail_read`): the walk starts at the image's end, which its counter header
 names, and counts each record's writes as the load does (`writes_of`,

@@ -273,8 +273,13 @@ version 6, whose layout is version 5's; a binary that does not know 6
 rebuilds the graph rather than restore it against the documents the whole
 file left, which a vector rewritten after the record would not match. It
 is not a write: the change counter does not move, no replica is sent it,
-and a record cut short is cut off the file like any other. The next
-checkpoint leaves the ones before it out. The record is made in memory once,
+and a record cut short is cut off the file like any other. The server's
+checkpoint on its way down appends the same record for each graph that
+changed since it last reached the file, whatever it changed by, its nodes
+waiting to be linked marked as waiting, and rewrites nothing else: the
+records after the file's image stay, for a replica behind the stop to be
+sent. A compaction, or the shell's checkpoint, leaves the ones before it
+out. The record is made in memory once,
 to its length, and handed to the file's writer as it is, never copied, so
 saving a graph holds its record once, as a compact writing it does: at
 100 000 × 128 a save of a 6.7 MB record peaks at 17.5 MB of heap, where it
@@ -523,7 +528,7 @@ written.</p>
 <thead><tr><th>Operation</th><th>What it does</th><th>Peak memory</th></tr></thead>
 <tbody>
 <tr><td><code>snapshot</code></td><td>Builds the image in memory: what the browser persists, and what a tenant's move and a replica's first stream send</td><td class="n">≈ 1× the file</td></tr>
-<tr><td><code>checkpoint</code></td><td>Lands the graph in the file so the next open does not rebuild it; written into the new file as it is produced</td><td class="n">the indexes</td></tr>
+<tr><td><code>checkpoint</code></td><td>Lands the graph in the file so the next open does not rebuild it; written into the new file as it is produced. A server's at shutdown appends each changed graph instead</td><td class="n">the indexes</td></tr>
 <tr><td><code>compact</code></td><td>Drops the dead records, keeping every index but a graph holding tombstones: the documents are the same ones</td><td class="n">the indexes</td></tr>
 <tr><td>open</td><td>Maps the file and builds the indexes from the documents</td><td class="n">the indexes</td></tr>
 </tbody>

@@ -276,7 +276,9 @@ time at the next open, never data.</p>
     0.90 s every open at 20 000 × 32, against 0.01 s with it.</li>
   <li>Who writes a checkpoint: the <code>fennec</code> shell when leaving an
     interactive or piped session, and <code>fennec-server</code> on the shutdown
-    signal — both only if a vector index exists.
+    signal — both only if a vector index exists. The shell's rewrites the
+    file; the server's appends each graph that changed and rewrites nothing,
+    so a replica behind the stop is sent the writes it missed.
     <b>A one-shot <code>fennec file.fennec -c '...'</code> does not.</b> Neither
     does <code>kill -9</code> or a cgroup OOM. The next open then restores the
     graph the last checkpoint wrote and applies the writes since it, so what

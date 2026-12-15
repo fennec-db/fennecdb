@@ -101,7 +101,11 @@ by write from there.</p>
 
 <p>A primary that restarts — after a crash too — sends a replica behind it
 the writes its file holds after its last compaction as records, each with
-the time it was appended. The file holds no times, so the primary keeps
+the time it was appended. A clean stop is no compaction: a primary holding
+a vector index appends its graphs to the file as it stops and rewrites
+nothing else, so a replica behind the stop — one stopped first, or one
+still connected under <code>--sync</code>'s interval, which stands at the
+last sync before the stop — goes on by records too. The file holds no times, so the primary keeps
 them beside it in <code>&lt;file&gt;.times</code> as it writes: a small
 write before each write to the file, made after the database's lock as
 that write is (a sync or a compaction makes both under it), and no fsync

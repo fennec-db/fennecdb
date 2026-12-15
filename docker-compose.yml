@@ -52,8 +52,9 @@ services:
     restart: unless-stopped
 
     # The shutdown signal is caught: first sync, then -- if a vector index
-    # exists -- a checkpoint. On a timeout the data is still on disk, only
-    # the graph is lost (--no-checkpoint turns it off).
+    # exists -- a checkpoint, each changed graph appended to the file. On a
+    # timeout the data is still on disk, only the graph is lost
+    # (--no-checkpoint turns it off).
     stop_grace_period: 30s
 
 volumes:
