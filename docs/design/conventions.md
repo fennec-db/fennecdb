@@ -319,7 +319,8 @@ repository holds both, up to 7.4 GiB with main's 3.36 GiB: under the 10 GB.
 
 Which `ci.yml` jobs are required checks is a repository setting (classic
 branch protection on main, not the merge queue's ruleset). All of them are
--- 38 checks since 2026-11-21 -- but `size (against the base)` (`size
+-- 33 checks since 2026-12-15, 38 from 2026-11-21 -- but the Mac jobs
+([below](#the-mac-jobs)), `size (against the base)` (`size
 (browser module)` until it weighed the binaries too,
 [benchmarks.md](benchmarks.md#a-pull-requests-bytes)), which only
 runs on a pull request and so would never report in the merge queue, and
@@ -340,7 +341,7 @@ until it has passed on main: a new job
 until the merge group that brought it has. `perf (instructions)` was left
 out until the gate's holdout had a green run on main, and is required since
 2026-11-21 ([benchmarks.md](benchmarks.md#the-gate)). A job skipped by an `if:` reports success
-and can be required (the Rosetta job is one, skipped on a pull request); a
+and can be required (the Rosetta job was one, skipped on a pull request); a
 whole workflow skipped by a path or branch filter reports nothing, its checks
 stay pending, and a required check of one blocks a merge it should not, so
 `ci.yml`'s `pull_request` and `merge_group` triggers take no filter (its
@@ -359,6 +360,20 @@ it, a flaky one's too, so the queue builds two groups at a time and waits
 `check_response_timeout_minutes`): the account runs 20 jobs at once, a run
 is about 35, and a group timed out at 60 behind other pull requests' runs
 (#605 and #645 on 2026-11-14).
+
+<a id="the-mac-jobs"></a>**The Mac jobs are no required checks**, since
+15 December (the owner's choice): `test (macos-latest)`, `test (macos
+x86_64, Rosetta)`, `browsers (safari)`, `mobile (Swift, iOS,
+XCFramework)` and `mobile (the Flutter plugin as pub.dev gets it)`.
+GitHub's macOS arm64 runners were short for days at a time in December
+(the annotation "not acquired by Runner ... capacity constraints"), and a
+required Mac job that never got a runner dropped every group it was in:
+#887 left the queue twice on 15 December for no failure of its own. Each
+still runs on every pull request, in every merge group that keeps it, and
+in main's scheduled runs, so a Mac-only failure -- an Apple slice past its
+ceiling, the Flutter plugin's archive, Safari -- is still seen; it is read
+on the pull request before the change is queued, as a red optional job
+merges silently otherwise.
 
 A merge group runs three Mac jobs of six, since 14 December: the account
 gets five macOS runners at once and a group asked for six, and #871 left
