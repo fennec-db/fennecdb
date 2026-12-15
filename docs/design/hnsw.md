@@ -481,10 +481,36 @@ all before the close's mark (`close_log`), so the stop still reads clean
 restores each graph from that record with nothing after it to link, as
 from the image; a graph that did not change since it reached the file --
 restored at the open, or saved by the keeper since -- is not appended
-again. What the image did besides -- a file of its live
-records alone -- the file's own compaction does once half of it is dead
+again. At 100 000 x 128 under `--sync always`, a replica 1 000 writes
+behind (two puts of 500) when the primary stopped -- three rounds a side,
+the release `fennec-server`s of the base and of this change in turns, each
+begun under a load of 2.5 on the 8-core M1 (a scratch script of the case
+above) -- took the writes as records, its file grown by 525 020 bytes,
+where it was sent an image, its 59.6 MB file replaced by a 60.2 MB one,
+and caught up in 0.136-0.150 s against 0.091-0.096: over loopback with the
+file in the page cache the image is the quicker, as it arrives linked and
+the records' 1 000 vectors are linked on the replica, but its bytes are the
+whole file's, sent, written and fsynced, which a network and a disk pay
+and which grow with the file (the P6 soak's 1.05 GB image was 19-20 s of
+no apply, [replication.md](replication.md#a-reopened-primarys-records)).
+The primary's stop took 0.082-0.160 s against 0.095-0.162, and left its
+file at 64.7-67.4 MB against the image's 60.2 MB, its records and the
+keeper's and the stop's graph records in it. Its next open pays for the
+records: `fs::open_serving` of the two files, one build, 6.1 ms against
+13.1 (medians of 30, the file's pages cached as a stop leaves them) and
+169 against 279 ms with its pages read from the disk (20 copies, each
+flushed with `F_FULLFSYNC` first), `Store::replay_mapped` most of the
+difference as `sample` shows it -- the open of a file's tail, frame by
+frame, where an image's index is taken whole; the server's start to its
+`listening on` line 0.033-0.034 s against 0.034-0.042 in the rounds above.
+That is what every server whose file holds no graph has always paid at
+its start, and what the image did besides -- a file of its live records
+alone -- the file's own compaction does once half of it is dead
 ([storage.md](storage.md#compaction)), every graph record in the tail
-counted dead there (`Garbage`). Rejected: the checkpoint kept, and said
+counted dead there (`Garbage`). It cost the release `fennec-server` 448
+bytes of `__text` on aarch64 macOS, its `__TEXT` the pages it was; the
+browser module, which saves no graph, is 878 187 bytes either way.
+Rejected: the checkpoint kept, and said
 -- every deploy of a primary holding vectors would cost each replica and
 archive behind it a whole image, the cost a reopened primary's records
 were made to take away; a checkpoint only where nothing replicates -- a
