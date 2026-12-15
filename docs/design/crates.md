@@ -151,9 +151,8 @@ over connections kept alive and bounded in time, the retry rule, a
 multipart writer, ListObjectsV2, the probe of a store's conditional writes,
 and `fennec_http::objects::Objects` for a `Bucket` -- with a stand-in S3
 server behind its `stand-in` feature, for the tests of what writes and
-reads a bucket. No binary links it yet, and no code of fennec-http calls
-the `Objects` trait yet: the archive's writer and its restore take them in
-later changes, so a server's requests and writes run no line of it today.
+reads a bucket. `fennec-server` has linked it since 13 December, for the archive's moves
+to buckets (`--archive-to s3://`).
 
 **What it takes.** fennec-http alone -- `crypto` for SHA-256, HMAC and the
 wiped `Secret`, `dial` for a name looked up within a bound and HTTPS by its
