@@ -193,6 +193,7 @@ writes-00000000000000000008.g0000000003.log
     fennec ends 1
     acme 1 5 4102444803000 1 1 2 back 0001efcdab896745230100
     beta 2 3 4102444804000 1 1 0 none 00011032547698badcfe00
+    gamma 1 3 4102444802200 1 1 1 gone 0001efcdab896745230100
 .node/fennec-line
     fennec line 1
     archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
@@ -241,6 +242,11 @@ writes-00000000000000000008.g0000000003.log
     made 4102444803500
     gen 1
     history fedcba9876543210
+.node/lines/gamma.000001
+    tenant gamma
+    made 4102444800000
+    gen 1
+    history 0123456789abcdef
 acme/began
     4102444800000
 acme/fennec-line
@@ -332,6 +338,32 @@ beta/image-00000000000000000002-4102444800000.g0000000001.fennec
     a database's image: FENECDB\x01
 beta/writes-00000000000000000003.g0000000001.log
     an archive's writes: FENECLG\x01
+gamma/began
+    4102444800000
+gamma/fennec-line
+    fennec line 1
+    archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d
+    created 4102444800000
+    sealed no
+    kind tenant
+    tenant gamma
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+gamma/gen/0000000001.end
+    change 3
+    time 4102444802200
+gamma/gen/0000000001.start
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+gamma/history.g0000000001.000001
+    bytes 0001efcdab896745230100
+gamma/image-00000000000000000002-4102444800000.g0000000001.fennec
+    a database's image: FENECDB\x01
+gamma/presence-0000000001.g0000000001
+    gone 4102444804500
+gamma/writes-00000000000000000003.g0000000001.log
+    an archive's writes: FENECLG\x01
 
 ## root-sealed
 
@@ -340,6 +372,7 @@ beta/writes-00000000000000000003.g0000000001.log
     fennec ends 1
     acme 1 5 4102444803000 1 1 2 back 0001efcdab896745230100
     beta 2 3 4102444804000 1 1 0 none 00011032547698badcfe00
+    gamma 1 3 4102444802200 1 1 1 gone 0001efcdab896745230100
 .node/fennec-line
     fennec line 1
     archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
@@ -394,6 +427,12 @@ beta/writes-00000000000000000003.g0000000001.log
     made 4102444803500
     gen 1
     history fedcba9876543210
+.node/lines/gamma.000001
+    sealed whole as history (3), archive 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b, change 1, time 0, began 0, tenant `gamma`
+    tenant gamma
+    made 4102444800000
+    gen 1
+    history 0123456789abcdef
 acme/began
     4102444800000
 acme/fennec-line
@@ -507,4 +546,36 @@ beta/image-00000000000000000002-4102444800000.g0000000001.fennec
     a database's image: FENECDB\x01
 beta/writes-00000000000000000003.g0000000001.log
     sealed appended as segment (1), archive 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b, change 3, time 0, began 0, tenant `beta`
+    an archive's writes: FENECLG\x01
+gamma/began
+    4102444800000
+gamma/fennec-line
+    fennec line 1
+    archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d
+    created 4102444800000
+    sealed yes
+    kind tenant
+    tenant gamma
+    node 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b
+gamma/gen/0000000001.end
+    sealed whole as history (3), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 1, time 0, began 0, tenant `gamma`
+    change 3
+    time 4102444802200
+gamma/gen/0000000001.start
+    sealed whole as history (3), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 1, time 0, began 0, tenant `gamma`
+    change 0
+    time 4102444800000
+    history 0123456789abcdef
+    after 0
+gamma/history.g0000000001.000001
+    sealed whole as history (3), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 0, time 0, began 0, tenant `gamma`
+    bytes 0001efcdab896745230100
+gamma/image-00000000000000000002-4102444800000.g0000000001.fennec
+    sealed whole as image (2), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 2, time 4102444800000, began 4102444800000, tenant `gamma`
+    a database's image: FENECDB\x01
+gamma/presence-0000000001.g0000000001
+    sealed whole as presence (4), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 1, time 1, began 0, tenant `gamma`
+    gone 4102444804500
+gamma/writes-00000000000000000003.g0000000001.log
+    sealed appended as segment (1), archive 1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d, change 3, time 0, began 0, tenant `gamma`
     an archive's writes: FENECLG\x01

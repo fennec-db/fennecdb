@@ -6,14 +6,16 @@
 //! Two halves. The writing side: a scripted line -- three generations, a
 //! handover asked for and a silent takeover, a passed-over holder's late
 //! put after the next generation began -- and a scripted node's root --
-//! two generations, three lines of two tenants, the presence notes, a
-//! manifest -- each plain and sealed, written into the stand-in store by
+//! two generations, four lines of three tenants, the presence notes, a
+//! manifest whose lines say each word a tenant's last note may -- each
+//! plain and sealed, written into the stand-in store by
 //! the calls the archivers make, every key and record listed and held to
 //! `tests/bucket_layout.golden` (`make bucket-layout-golden` writes it
 //! again; a change to it that is not an addition is a break). The reading
 //! side: `tests/bucket-v1/`, those four stores as this tree wrote them
 //! before 1.0, read by every later build -- verified, restored to the end
-//! and to moments, answering as `answers` says -- and never written again.
+//! and to moments, a root's every line's record and every generation's
+//! manifest read, answering as `answers` says -- and never written again.
 //!
 //! The fence's records are put as the fence puts them (`fence::take` of a
 //! `Name`'s key and the record's encoding), each form once, not by its
@@ -344,8 +346,9 @@ fn begin_tenant(
 /// A node's root, two generations of its archiver: the first holds
 /// `acme`'s line -- the node said it gone, then back -- `beta`'s and
 /// `beta`'s second, begun once its copy no longer led from its first,
-/// and stops clean, its manifest before its end; the second goes on with
-/// `acme`'s line.
+/// and `gamma`'s, which the node said gone, and stops clean, its manifest
+/// -- `back`, `none` and `gone` its lines' words -- before its end; the
+/// second goes on with `acme`'s line.
 fn script_root(objects: Arc<dyn Objects>, key: Option<Key>) {
     let root = given_randomness([0x0b; 32], || Root::open_or_make(objects, key, T0).unwrap());
     let node = "http://127.0.0.1:7000";
@@ -416,12 +419,30 @@ fn script_root(objects: Arc<dyn Objects>, key: Option<Key>) {
     );
     put(&mut beta2.w, &mut beta2.src, "put notes {n: 21}", T0 + 4000);
     beta2.w.flush().unwrap();
+    // `gamma`, said gone before the stop and never back: the manifest's
+    // line for it says `gone`.
+    let mut gamma = begin_tenant(
+        &root,
+        1,
+        ("gamma", 1),
+        T0,
+        0x1d,
+        Source::new(&["create collection notes (n int)", "put notes {n: 30}"]),
+    );
+    put(&mut gamma.w, &mut gamma.src, "put notes {n: 31}", T0 + 2200);
+    gamma.w.flush().unwrap();
+    let gone = Note {
+        gone: true,
+        at: T0 + 4500,
+    };
+    root::put_note(&gamma.line, 1, 1, gone).unwrap();
 
     // A clean stop: each line's end, the manifest, then the root's end.
     let mut lines = Vec::new();
     for (t, word, note, time) in [
         (&acme, Word::Back, 2, T0 + 3000),
         (&beta2, Word::None, 0, T0 + 4000),
+        (&gamma, Word::Gone, 1, T0 + 2200),
     ] {
         let e = End {
             change: t.src.at(),
@@ -519,6 +540,15 @@ fn role(r: Role) -> &'static str {
         Role::History => "history (3)",
         Role::Presence => "presence (4)",
         Role::Backup => "backup (5)",
+    }
+}
+
+/// A manifest's word, as its record spells it.
+fn word(w: Word) -> &'static str {
+    match w {
+        Word::None => "none",
+        Word::Gone => "gone",
+        Word::Back => "back",
     }
 }
 
@@ -715,7 +745,8 @@ const MOMENTS: [u64; 8] = [
 
 /// What this build reads of a store, as `answers` holds it: each line
 /// verified, and restored to its end and to each of [`MOMENTS`] -- the
-/// change it stands at and its rows, or the refusal.
+/// change it stands at and its rows, or the refusal; a root's every
+/// generation's manifest and every line's record besides, each field.
 fn answers(m: &MemObjects, name: &str, key: Option<Key>) -> String {
     let scratch = Scratch::new(name);
     let mut out = String::new();
@@ -732,6 +763,56 @@ fn answers(m: &MemObjects, name: &str, key: Option<Key>) -> String {
                 }
             }
             Err(_) => out.push_str("verify: refused\n"),
+        }
+        // Each generation's manifest, as a takeover reads it, and each
+        // line's record: the fields a later build reads, one by one, so a
+        // field it adds moves no answer.
+        let newest = View::read(&root.line).unwrap().newest().unwrap_or(0);
+        for g in 1..=newest {
+            match root.ends(g) {
+                Ok(Some(ends)) => {
+                    for e in &ends.lines {
+                        let _ = writeln!(
+                            out,
+                            "manifest {g}: `{}` line {}, end {} at {}, image {}, head {}, note {} \
+                             {}, history {}",
+                            e.tenant,
+                            e.n,
+                            e.end,
+                            e.time,
+                            e.image,
+                            e.head,
+                            e.note,
+                            word(e.word),
+                            hex(&e.history)
+                        );
+                    }
+                }
+                Ok(None) => {
+                    let _ = writeln!(out, "manifest {g}: none");
+                }
+                Err(_) => {
+                    let _ = writeln!(out, "manifest {g}: refused");
+                }
+            }
+        }
+        match root.lines() {
+            Ok(lines) => {
+                for (tenant, ats) in lines {
+                    for at in ats {
+                        let said = match root.record(&tenant, at.n) {
+                            Ok(Some(r)) => format!(
+                                "tenant `{}`, made {}, generation {}, history {:016x}",
+                                r.tenant, r.made, r.gen, r.history
+                            ),
+                            Ok(None) => "none".to_string(),
+                            Err(_) => "refused".to_string(),
+                        };
+                        let _ = writeln!(out, "record {}: {said}", at.label);
+                    }
+                }
+            }
+            Err(_) => out.push_str("lines: refused\n"),
         }
         for (k, to) in targets.iter().enumerate() {
             let dir = scratch.0.join(format!("to-{k}"));
@@ -791,14 +872,19 @@ fn a_line_and_a_root_write_the_golden_layout() {
     assert_eq!(made, golden_text(), "the scripts wrote two layouts");
     if writing() {
         std::fs::write(&golden, &made).unwrap();
+        // Each store of the fixture where it is not there: one written is
+        // never written again.
         let dir = fixture();
-        if !dir.exists() {
-            for (name, sealed) in STORES {
-                let m = scripted(name, sealed);
-                dump(&m, &dir.join(name));
-                let said = answers(&m, name, sealed.then(key));
-                std::fs::write(dir.join(format!("{name}.answers")), said).unwrap();
+        for (name, sealed) in STORES {
+            if dir.join(name).exists() {
+                continue;
             }
+            let m = scripted(name, sealed);
+            dump(&m, &dir.join(name));
+            let said = answers(&m, name, sealed.then(key));
+            std::fs::write(dir.join(format!("{name}.answers")), said).unwrap();
+        }
+        if !dir.join("key").exists() {
             std::fs::write(dir.join("key"), format!("{KEY_HEX}\n")).unwrap();
         }
         return;

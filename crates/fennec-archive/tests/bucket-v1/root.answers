@@ -1,21 +1,39 @@
 verify acme: images 1, segments 3, first 2 at 4102444800000, last 6 at Some(4102444806000), torn 0, gaps [], tenant None
 verify beta: images 1, segments 1, first 2 at 4102444800000, last 3 at Some(4102444801500), torn 0, gaps [], tenant None
 verify beta.000002: images 1, segments 1, first 2 at 4102444803500, last 3 at Some(4102444804000), torn 0, gaps [], tenant None
+verify gamma: images 1, segments 1, first 2 at 4102444800000, last 3 at Some(4102444802200), torn 0, gaps [], tenant None
+manifest 1: `acme` line 1, end 5 at 4102444803000, image true, head 1, note 2 back, history 0001efcdab896745230100
+manifest 1: `beta` line 2, end 3 at 4102444804000, image true, head 1, note 0 none, history 00011032547698badcfe00
+manifest 1: `gamma` line 1, end 3 at 4102444802200, image true, head 1, note 1 gone, history 0001efcdab896745230100
+manifest 2: none
+record acme: tenant `acme`, made 4102444800000, generation 1, history 0123456789abcdef
+record beta: tenant `beta`, made 4102444800000, generation 1, history 0123456789abcdef
+record beta.000002: tenant `beta`, made 4102444803500, generation 1, history fedcba9876543210
+record gamma: tenant `gamma`, made 4102444800000, generation 1, history 0123456789abcdef
 restore to the end acme: change 6 from acme, notes [1, 2, 3, 4, 5]
 restore to the end beta: change 3 from beta.000002, notes [20, 21]
+restore to the end gamma: gone since 4102444804500
 restore to time 4102444799999 acme: not archived yet
 restore to time 4102444799999 beta: not archived yet
+restore to time 4102444799999 gamma: not archived yet
 restore to time 4102444800000 acme: change 2 from acme, notes [1]
 restore to time 4102444800000 beta: change 2 from beta, notes [10]
+restore to time 4102444800000 gamma: change 2 from gamma, notes [30]
 restore to time 4102444802000 acme: change 4 from acme, notes [1, 2, 3]
 restore to time 4102444802000 beta: change 3 from beta, notes [10, 11]
+restore to time 4102444802000 gamma: change 2 from gamma, notes [30]
 restore to time 4102444802550 acme: gone since 4102444802500
 restore to time 4102444802550 beta: change 3 from beta, notes [10, 11]
+restore to time 4102444802550 gamma: change 3 from gamma, notes [30, 31]
 restore to time 4102444803000 acme: change 5 from acme, notes [1, 2, 3, 4]
 restore to time 4102444803000 beta: change 3 from beta, notes [10, 11]
+restore to time 4102444803000 gamma: change 3 from gamma, notes [30, 31]
 restore to time 4102444805000 acme: change 5 from acme, notes [1, 2, 3, 4]
 restore to time 4102444805000 beta: change 3 from beta.000002, notes [20, 21]
+restore to time 4102444805000 gamma: gone since 4102444804500
 restore to time 4102444806000 acme: change 6 from acme, notes [1, 2, 3, 4, 5]
 restore to time 4102444806000 beta: change 3 from beta.000002, notes [20, 21]
+restore to time 4102444806000 gamma: gone since 4102444804500
 restore to time 4102444807000 acme: change 6 from acme, notes [1, 2, 3, 4, 5]
 restore to time 4102444807000 beta: change 3 from beta.000002, notes [20, 21]
+restore to time 4102444807000 gamma: gone since 4102444804500

@@ -3944,10 +3944,15 @@ the first image, at it, inside each generation, at a moment the node said
 a tenant gone, past the late put), each answer -- the change it stands at,
 the image it started from, its rows, or a refusal, not in its words --
 held to the `<store>.answers` written with it, the sealed stores opened
-with the `key` beside them and with no other. It is written once, where it
-is not there, and never again. Under the claim's key renamed on both sides
-(`.claim` to `.clam`), and under `.start`'s `after` renamed on both sides,
-both tests fail. A run of the fence's own threads, the ids and times the
+with the `key` beside them and with no other. A root's every line's
+record and every generation's manifest are read besides, as a create's
+conflict and a takeover read them, each field said one by one: verify
+and restore read neither, so a field of either renamed on both sides
+passed the fixture while it read only those, and a field a later build
+adds moves no answer. Each store is written once, where it is not there,
+and never again. Under the claim's key renamed on both sides (`.claim` to
+`.clam`), and under `.start`'s `after` renamed on both sides, both tests
+fail. A run of the fence's own threads, the ids and times the
 clock gave it written over in the golden, was rejected: a holder renews on
 its own clock, so the slots it leaves are the clock's to number, and a
 golden that drops them holds no slot's key; the fence's lag thread sleeps a
@@ -4228,12 +4233,16 @@ naming their predecessor `after`, `.node/lines/`, `.node/ends/`, a
 tenant's first line and a later one, their `presence-` notes -- are held
 by the line's golden and fixture (*Its layout across releases*, above):
 two generations of the root's archiver, the first holding `acme`'s line,
-which the node said gone then back, `beta`'s, and `beta`'s second, begun on
-a history that does not lead from its first, a manifest and the root's
-`.end` at its clean stop; the second renewing once and going on with
-`acme`'s line. Restored to a moment, `beta` comes from its first line
-before its second began and from its second after, and `acme` at the
-moment the node said it gone is passed over.
+which the node said gone then back, `beta`'s, `beta`'s second, begun on
+a history that does not lead from its first, and `gamma`'s, which the
+node said gone and never back, a manifest -- its lines' words `back`,
+`none` and `gone`, each a form of the record -- and the root's `.end` at
+its clean stop; the second renewing once and going on with `acme`'s
+line. Restored to a moment, `beta` comes from its first line before its
+second began and from its second after, and `acme` at the moment the
+node said it gone is passed over, as `gamma` is from then on. Under
+`.node/lines/`' `made` renamed on both sides, and under the manifest's
+`gone` spelled otherwise on both sides, both tests fail.
 
 *Rejected.* A fence a line with a lease of minutes still grows with
 tenants and leaves every tenant unarchived for minutes after a crash; a
