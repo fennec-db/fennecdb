@@ -52,6 +52,10 @@
 #       tenant created, written, copied to its replica, moved and deleted;
 #       the new nodes under the old router, asking no token, run
 #       `--insecure` (`insecure_under`), as g1's;
+#   d3-d4  RELEASING.md's router and move lines: a tenant created with a
+#       schema declaring the newest kinds of statement, by a new router on a
+#       new node and moved onto an old one, and by an old router on a new
+#       node and moved onto another;
 #   e   a rolling upgrade under durable writes: a router and two `--dir`
 #       nodes, one the other's standby, all of the release, upgraded in
 #       RELEASING.md's and deploy/RUNBOOK.md's order -- the router, the
@@ -1434,6 +1438,103 @@ router_case() {
 case_d1() { router_case d1 "$OLD" "$NEW"; }
 case_d2() { router_case d2 "$NEW" "$OLD"; }
 
+# The schema d3 and d4 create a tenant with: collections, and a statement of
+# each kind RELEASING.md's upgrade list names -- one bound to a collection's
+# writes (kind 13's op 3), one run by the clock (op 4) and one taking a
+# hook's events (op 6) -- which a router reads as it creates the tenant and
+# its node applies as one block.
+TENANT_SCHEMA="create collection notes (title text nocase @hash @text, kind text @hash, n int @sorted)
+create collection ledger (o int)
+create statement titles() as get notes select title order n
+create statement paid after set notes where new.kind = 'paid' as insert ledger {o: new.id}
+create statement tidy every 1d as del notes where kind = 'gone'
+create statement pushed(\$sha text from event.after) on hook gh where hook.event = 'push' as insert ledger {o: 7}"
+TENANT_READS=("get notes order id" "get ledger order id" "call titles" "statements")
+
+# A tenant's reads of TENANT_READS at URL, one normalized answer a line, as
+# `state` normalizes READS'.
+tenant_state() {
+    local r
+    for r in "${TENANT_READS[@]}"; do
+        q "$1" "$r" |
+            jq -S -c 'if type == "object" and has("error") then "error" else . end
+                | walk(if type == "object" then del(._score, .next, .last) else . end)' 2>/dev/null ||
+            echo "no answer to $r"
+    done
+}
+
+# release_of BIN_DIR: `old` or `new`, the release BIN_DIR is.
+release_of() {
+    if [ "$1" = "$OLD" ]; then echo old; else echo new; fi
+}
+
+# schema_case NAME ROUTER_BIN SOURCE_BIN TARGET_BIN: RELEASING.md's router
+# and move lines. ROUTER_BIN's router creates a tenant on SOURCE_BIN's node
+# with TENANT_SCHEMA -- a router reads a tenant's schema as it creates it,
+# and one from before a statement's kind refuses it (400), nothing placed --
+# the tenant is written, a bound statement runs, and the tenant is moved
+# onto TARGET_BIN's node -- a node from before a kind or op fails a move at
+# its install, the tenant left on its source -- which answers it as its
+# source did and takes a write after. Against 0.2.0 nothing in the schema
+# is a kind it does not read, so each works; while UNKNOWN_TO_OLD names a
+# write the part fails saying so, until its stop is written here.
+schema_case() {
+    local name=$1 rbin=$2 sbin=$3 tbin=$4 code want after
+    if [ -n "${UNKNOWN_TO_OLD[*]+x}" ]; then
+        differs "$name" "UNKNOWN_TO_OLD names a write the old release does not read: this part holds the old router and node to a schema of the tree's newest statements, and is given that write's stop before it can hold them"
+        return 0
+    fi
+    server src "$sbin" --dir "$C/src" --admin-token asrc --replication-token r $(insecure_under "$rbin" "$sbin")
+    echo "$ADDR" >"$C/src.addr"
+    server dst "$tbin" --dir "$C/dst" --admin-token adst --replication-token r $(insecure_under "$rbin" "$tbin")
+    echo "$ADDR" >"$C/dst.addr"
+    router router "$rbin" --directory "$C/router.fennec" --token root
+    local RT=$ADDR n
+    for n in src dst; do
+        code=$(admin "$RT" PUT "/_shard/nodes/$n" "{\"addr\":\"$(node_at "$n" | sed "s|^http://||")\",\"token\":\"a$n\"}")
+        case $code in
+        2??) ;;
+        *) fail "the router took no node $n ($code): $(cat "$C/admin.out")" ;;
+        esac
+    done
+    code=$(admin "$RT" PUT /_shard/tenants/acme "$(jq -cn --arg s "$TENANT_SCHEMA" '{node: "src", schema: $s}')")
+    case $code in
+    2??) ;;
+    *) fail "the router refused the tenant's schema ($code): $(head -c 300 "$C/admin.out")" ;;
+    esac
+    jq -e '.schema.applied == true' "$C/admin.out" >/dev/null ||
+        fail "the tenant's schema was not applied: $(head -c 300 "$C/admin.out")"
+    w "$RT/t/acme" "put notes [{title: 'Hello', kind: 'open', n: 1}, {title: 'two', kind: 'open', n: 2}]"
+    w "$RT/t/acme" "set notes {kind: 'paid'} where title = 'HELLO'"
+    want=$(tenant_state "$RT/t/acme")
+    answered "the tenant's reads on its source" "$want"
+    q "$RT/t/acme" "get ledger count" | jq -e '. == [{"count": 1}]' >/dev/null ||
+        fail "the bound statement did not run on the source: $(q "$RT/t/acme" "get ledger order id")"
+    code=$(admin "$RT" POST /_shard/tenants/acme/move '{"to":"dst"}')
+    case $code in
+    2??) ;;
+    *) fail "the move onto $(basename "$tbin") of the other release was refused ($code): $(head -c 300 "$C/admin.out")" ;;
+    esac
+    admin "$RT" GET /_shard/tenants/acme >/dev/null
+    jq -e '.node == "dst"' "$C/admin.out" >/dev/null || fail "the tenant is not on dst after its move: $(cat "$C/admin.out")"
+    # Read on dst itself, which asks no data token: its answers, held to the
+    # source's by the older release's (`state_holds`).
+    after=$(tenant_state "$(node_at dst)/t/acme")
+    answered "the moved tenant's reads on dst" "$after"
+    if [ "$tbin" = "$OLD" ]; then
+        state_holds "$after" "$want"
+    else
+        state_holds "$want" "$after"
+    fi || fail "the moved tenant's reads on dst: $(first_difference "$want" "$after")"
+    w "$RT/t/acme" "set notes {kind: 'paid'} where title = 'two'"
+    q "$RT/t/acme" "get ledger count" | jq -e '. == [{"count": 2}]' >/dev/null ||
+        fail "the bound statement did not run on dst after the move: $(q "$RT/t/acme" "get ledger order id")"
+    held "$name" "the $(release_of "$rbin") router created a tenant with a schema declaring a bound, a scheduled and a hook's statement on the $(release_of "$sbin") release's node, written there, its bound statement run; moved onto the $(release_of "$tbin") release's node, which answers it as its source did and runs the statement on a write after"
+}
+
+case_d3() { schema_case d3 "$NEW" "$NEW" "$OLD"; }
+case_d4() { schema_case d4 "$OLD" "$NEW" "$NEW"; }
+
 # --- e: a rolling upgrade under writes ---------------------------------------------
 
 # New acknowledgements each step waits for before the next, so every step
@@ -2202,6 +2303,8 @@ CASES=(
     "c:c1 c2 c3"
     "d1:d1"
     "d2:d2"
+    "d3:d3"
+    "d4:d4"
     "e:e"
     "f:f1 f2"
     "g1:g1"
