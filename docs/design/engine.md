@@ -81,6 +81,34 @@ until the reader is gone ([conventions.md](conventions.md#unsafe-code)). The she
 write there before the engine sees it: handed over, the read-only sink's
 refusal was a storage error, after which every write said so.
 
+**A test's look, and the open that takes no lock.** fennec-server's tests
+look at a file a server they started may still be writing as those tools
+do: `support::documents`, which `interval_sync_flushes_in_background` polls
+while its server writes, opens with `fs::open_read_only`. Until 2026-12-15
+it opened with `fs::open`, a second writer of the served file holding no
+lock. A running server has not marked its file closed, so a look wrote a
+fork of the history into it, and a look that met a record half appended
+took it for a crash's torn tail and cut it. Windows refuses that cut while
+the server maps the file (`ERROR_USER_MAPPED_FILE`, os error 1224), which
+failed that test on a `windows (server) arm` runner (run 49495860286, on a
+pull request that changed only the site); Linux and macOS take it. Measured
+on arm64 Linux in `docker run --cpus=3` beside three busy loops, a server
+under `--sync 50` taking 400 puts of 16 KB rows one after another while
+the test opened its file in a loop: opened to write, in 5 runs of 5 the
+looks met a torn tail 1 to 4 times and wrote 2 or 3 forks, the server's
+next sync failed (`io error: failed to fill whole buffer`), it refused
+every write after (500, *writes are refused after a storage error*)
+having answered 25 to 53, and its file read none of them once it stopped;
+opened read-only, in 30 runs of 30 the server took all 400 and its file
+read all 400, the 5 726 looks of 20 of them meeting a torn tail 28 times.
+`a_look_at_a_live_servers_file_leaves_it_as_it_was` holds the look to the
+file's bytes as they were and the server's next write to landing whole.
+The lock is never `fs::open`'s own: fennec-core takes none, its callers
+take it (`fennec_abi::lock::hold`), so a Rust program embedding
+fennec-core that opens with `fs::open` (`examples/rust`, the Rust tab of
+`languages.html`) takes none either, and beside a served file it writes it
+as those looks did. That is open, named here and not closed.
+
 **A node's tenants, the router's directory, and links.** A `--dir` node
 took no lock, so `fennec T/acme.fennec -c 'put ...'` beside it printed
 `1 records`, and the node's next two writes left the file unreadable
