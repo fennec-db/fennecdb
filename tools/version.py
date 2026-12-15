@@ -137,9 +137,13 @@ def fennec_entries(text, table, key):
         at = at.get(part, {})
     out = {}
     for name, spec in at.items():
-        if name.startswith("fennec-") and isinstance(spec, dict) and key in spec:
+        # A crate taken under another key names itself in `package`
+        # (`core = { package = "fennec-core", ... }`): a fennec crate too.
+        ours = name.startswith("fennec-") or (
+            isinstance(spec, dict) and str(spec.get("package", "")).startswith("fennec-"))
+        if ours and isinstance(spec, dict) and key in spec:
             out[name] = spec[key]
-        elif name.startswith("fennec-") and isinstance(spec, str) and key == "version":
+        elif ours and isinstance(spec, str) and key == "version":
             out[name] = spec
     return out
 
@@ -161,7 +165,9 @@ def write_entries(path, table, key, value, root=ROOT):
     text = p.read_text(encoding="utf-8")
     header = ".".join(table)
     names = fennec_entries(text, table, key)
-    head = re.search(rf"^[ \t]*\[{re.escape(header)}\][ \t]*(?:#.*)?$", text, flags=re.M)
+    # TOML lets a header space its brackets and dots: `[ workspace . dependencies ]`.
+    spaced = r"[ \t]*\.[ \t]*".join(re.escape(part) for part in table)
+    head = re.search(rf"^[ \t]*\[[ \t]*{spaced}[ \t]*\][ \t]*(?:#.*)?$", text, flags=re.M)
     if not names or not head:
         sys.exit(f"{path}: no fennec-* entry of [{header}] holds a `{key}`")
     end = re.search(r"^[ \t]*\[", text[head.end():], flags=re.M)

@@ -726,6 +726,26 @@ def each_shape_is_written_or_named():
             assert cargo.read_text() == text, f"{name or 'no entry'}: the file written"
 
 
+def a_renamed_crate_and_a_spaced_header_are_written():
+    """A fennec crate taken under another key (`package = "fennec-..."`) is
+    one of the crates `write_entries` writes, and a header spaced as TOML
+    allows (`[ workspace . dependencies ]`) is the table: neither stops the
+    run under the wrong reason or leaves a crate at the old version."""
+    for header in ("[workspace.dependencies]", "[ workspace . dependencies ]"):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            cargo = root / "Cargo.toml"
+            body = ('core = { package = "fennec-core", version = "0.2.0", path = "c" }\n'
+                    'fennec-ql = { version = "0.2.0", path = "q" }\nother = { package = "x", version = "0.2.0" }\n')
+            cargo.write_text(f"[workspace]\nmembers = []\n\n{header}\n{body}")
+            n = version.write_entries("Cargo.toml", ("workspace", "dependencies"), "version", "1.0.0-rc.1", root)
+            got = cargo.read_text()
+            assert n == 2, (header, got)
+            assert 'core = { package = "fennec-core", version = "1.0.0-rc.1"' in got, got
+            assert 'fennec-ql = { version = "1.0.0-rc.1"' in got, got
+            assert 'other = { package = "x", version = "0.2.0" }' in got, got
+
+
 def a_member_with_its_own_version_is_named():
     """`own_versions` names a member whose manifest says a version of its
     own and one with no manifest, and none of this tree's."""
@@ -897,6 +917,9 @@ class VersionGate(unittest.TestCase):
     def test_each_shape_is_written_or_named(self):
         each_shape_is_written_or_named()
 
+    def test_a_renamed_crate_and_a_spaced_header_are_written(self):
+        a_renamed_crate_and_a_spaced_header_are_written()
+
     def test_a_member_with_its_own_version_is_named(self):
         a_member_with_its_own_version_is_named()
 
@@ -921,6 +944,7 @@ def main():
     every_crate_is_written()
     the_old_list_fails_it()
     each_shape_is_written_or_named()
+    a_renamed_crate_and_a_spaced_header_are_written()
     a_member_with_its_own_version_is_named()
     the_sites_build_takes_a_candidate()
     the_scripts_take_a_candidate()
