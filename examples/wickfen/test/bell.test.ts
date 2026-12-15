@@ -94,7 +94,8 @@ describe('the bell', { timeout: 180_000 }, () => {
         buf += d.toString();
         for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) log.push(JSON.parse(buf.slice(0, i)) as BellEvent);
       });
-      return { name, p, exited: new Promise((r) => p.on('exit', r)) };
+      // 'close', not 'exit': by then every line the process wrote has been read.
+      return { name, p, exited: new Promise((r) => p.on('close', r)) };
     });
     try {
       await log.until((es) => es.some((e) => e.match === m.name && e.kind === 'rang' && e.round === 8));
