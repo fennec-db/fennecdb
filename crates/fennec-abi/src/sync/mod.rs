@@ -130,6 +130,7 @@ const STATE: &[&str] = &[
     "create collection if not exists _sync_queue (path text, body text, key text, undo text, label text)",
     "create collection if not exists _sync_temps (collection text, key text, op int, until int)",
     "create collection if not exists _sync_seed (collection text, part int, rows text)",
+    "create collection if not exists _sync_history (collection text, history text)",
 ];
 const PUT_SHAPE: usize = 0;
 const PUT_OP: usize = 1;
@@ -139,6 +140,7 @@ const DEL_TEMP: usize = 4;
 const PUT_PART: usize = 5;
 const GET_PART: usize = 6;
 const DEL_PARTS: usize = 7;
+const PUT_HISTORY: usize = 8;
 const STATEMENTS: &[&str] = &[
     "put _sync_shapes {id: $1, collection: $2, shape: $3, cursor: $4, seeded: $5}",
     "put _sync_queue {id: $1, path: $2, body: $3, key: $4, undo: $5, label: $6}",
@@ -148,12 +150,16 @@ const STATEMENTS: &[&str] = &[
     "put _sync_seed {id: $1, collection: $2, part: $3, rows: $4}",
     "get _sync_seed where id = $1 select rows",
     "del _sync_seed where collection = $1",
+    "put _sync_history {id: $1, collection: $2, history: $3}",
 ];
 
 /// Whether a collection is the sync's own.
 fn own(name: &str) -> bool {
-    use fennec_core::declared::{SYNC_QUEUE, SYNC_SEED, SYNC_SHAPES, SYNC_TEMPS};
-    matches!(name, SYNC_SHAPES | SYNC_QUEUE | SYNC_TEMPS | SYNC_SEED)
+    use fennec_core::declared::{SYNC_HISTORY, SYNC_QUEUE, SYNC_SEED, SYNC_SHAPES, SYNC_TEMPS};
+    matches!(
+        name,
+        SYNC_SHAPES | SYNC_QUEUE | SYNC_TEMPS | SYNC_SEED | SYNC_HISTORY
+    )
 }
 
 /// `t` as a JSON text, or `null`.
@@ -171,6 +177,13 @@ struct Shape {
     fingerprint: String,
     row: i64,
     cursor: u64,
+    /// The history `cursor` is of, as the last seed named it (`"history"`,
+    /// none for the root's), kept in `_sync_history`: a stream resumed
+    /// names it (`Fennec-History`), and the server seeds it again where it
+    /// no longer holds the cursor on it -- a server back from a power loss
+    /// at an older change, its next writes numbered with changes the
+    /// stream already had.
+    history: Option<String>,
     seeded: bool,
     stream: Option<u64>,
     /// The token the stream was opened with ([`Sync::carried`]).
@@ -910,6 +923,7 @@ impl Sync {
                     fingerprint: fp,
                     row: 0,
                     cursor: 0,
+                    history: None,
                     seeded: false,
                     stream: None,
                     carried: None,
@@ -1019,6 +1033,14 @@ impl Sync {
             if s.row == 0 {
                 top += 1;
                 s.row = top;
+            }
+        }
+        // The history of each cursor kept: its shape's row, the same shape.
+        let rs = Self::rows(db, "get _sync_history select history")?;
+        for r in &rs.rows {
+            if let Some(s) = self.shapes.iter_mut().find(|s| s.row == r.id as i64) {
+                let h = text_of(&r.values[0]);
+                s.history = (s.seeded && !h.is_empty()).then_some(h);
             }
         }
         let rs = Self::rows(db, "get _sync_queue select path, body, key, undo, label")?;
@@ -1419,10 +1441,13 @@ impl Sync {
             q.push(p);
         }
         // Seeded once, it goes on from where it stopped: the server seeds
-        // it again itself when the cursor is past its ring.
-        if s.seeded && !s.fresh {
+        // it again itself when the cursor is past its ring, or on no
+        // history it holds -- the one named here, as the seed named it.
+        let resumed = s.seeded && !s.fresh;
+        if resumed {
             q.push(format!("since={}", s.cursor));
         }
+        let history = s.history.clone().filter(|_| resumed);
         if !q.is_empty() {
             url.push('?');
             url.push_str(&q.join("&"));
@@ -1431,7 +1456,11 @@ impl Sync {
         let mut a = format!("{{\"do\":\"stream\",\"id\":{id},\"url\":");
         json::escape_into(&mut a, &url);
         a.push_str(",\"headers\":");
-        a.push_str(&self.headers(&[("accept", "text/event-stream")]));
+        let accept = ("accept", "text/event-stream");
+        a.push_str(&match &history {
+            Some(h) => self.headers(&[accept, ("fennec-history", h)]),
+            None => self.headers(&[accept]),
+        });
         a.push('}');
         self.outbox.push(a);
         let carried = self.carried();
@@ -1896,10 +1925,16 @@ impl Sync {
                 let Some((_, mine)) = touched.iter().find(|(k, _)| k == c) else {
                     continue;
                 };
-                let both: Vec<DocId> = ids.iter().copied().filter(|id| mine.contains(id)).collect();
+                let mut both: Vec<DocId> =
+                    ids.iter().copied().filter(|id| mine.contains(id)).collect();
                 if both.is_empty() {
                     continue;
                 }
+                // `ids` is a std set, its order its random keys': the step
+                // `_sync_queue` keeps would list the rows gone in another
+                // order in each process, as H1's reseed did
+                // (docs/design/simulation.md, H2).
+                both.sort_unstable();
                 for id in &both {
                     ids.remove(id);
                 }
@@ -2244,6 +2279,11 @@ impl Sync {
         let part: u64 = field(&m, "part").and_then(|s| s.parse().ok()).unwrap_or(0);
         let more = field(&m, "more") == Some("true");
         let rows = field(&m, "rows").unwrap_or("[]");
+        // Named by the last part, after its rows, where it is not the
+        // root's: a text of digits, a dash and hex digits, no escape in it.
+        let history = field(&m, "history")
+            .and_then(|v| v.strip_prefix('"')?.strip_suffix('"'))
+            .filter(|h| !h.contains('\\'));
         let c = self.shapes[i].spec.collection.clone();
         if part == 0 {
             let shape = &mut self.shapes[i];
@@ -2259,7 +2299,7 @@ impl Sync {
             )));
         }
         if !more {
-            return self.land(db, i, seq, rows);
+            return self.land(db, i, (seq, history), rows);
         }
         let id = (self.shapes[i].row << 32) + part as i64;
         let params = [
@@ -2283,7 +2323,13 @@ impl Sync {
     /// (and the block, which spills past 16 MB). A part naming a field the
     /// replica has not got puts the block back, and the collection is made
     /// again before the shape is seeded again whole ([`Self::refresh`]).
-    fn land(&mut self, db: &mut Database, i: usize, seq: u64, last: &str) -> Result<()> {
+    fn land(
+        &mut self,
+        db: &mut Database,
+        i: usize,
+        (seq, history): (u64, Option<&str>),
+        last: &str,
+    ) -> Result<()> {
         let c = self.shapes[i].spec.collection.clone();
         let fields = json_fields(db, &c);
         let names: Vec<&str> = fields.iter().map(|s| s.as_str()).collect();
@@ -2365,7 +2411,15 @@ impl Sync {
             self.shapes[i].cursor = seq;
             self.shapes[i].seeded = true;
             self.shapes[i].fresh = false;
-            self.save_shape(db, i).map(|_| true)
+            self.shapes[i].history = history.map(str::to_string);
+            self.save_shape(db, i)?;
+            let s = &self.shapes[i];
+            let p = [
+                Value::Int(s.row),
+                Value::Text(s.spec.collection.clone()),
+                Value::Text(s.history.clone().unwrap_or_default()),
+            ];
+            self.exec(db, PUT_HISTORY, &p).map(|_| true)
         })();
         match r {
             Ok(false) => {
@@ -3242,6 +3296,65 @@ mod tests {
             _ => Vec::new(),
         };
         assert_eq!(kept, (1..=N).collect::<Vec<_>>(), "{undo}");
+    }
+
+    /// H2 (docs/design/simulation.md): a refused write's rows, gone once
+    /// its undo ran, reach the next write over them as a step of its undo
+    /// (`rebase`) that lists them ascending, not in the order the refused
+    /// write's std set holds them. Thirty-two rows an insert made, as H1's
+    /// test holds 32.
+    #[test]
+    fn a_refused_writes_rows_reach_the_next_ascending() {
+        const N: usize = 32;
+        let mut db = Database::new();
+        let mut sync = Sync::start(&mut db, CONFIG).unwrap();
+        let s = drive(&mut sync, &mut db).expect("a stream");
+        let empty = "event: seed\ndata: {\"seq\":3,\"rows\":[]}\n\n";
+        sync.bytes(&mut db, s, empty.as_bytes());
+        drive(&mut sync, &mut db);
+        let write = |sync: &mut Sync, db: &mut Database, sql: &str| {
+            let p = crate::prepare(sql, "", &[]).unwrap();
+            assert!(sync.claims(&p.stmts).unwrap());
+            sync.write(db, &p, sql).unwrap();
+        };
+        // Thirty-two rows under temporary ids, sent and left unanswered.
+        let docs: Vec<String> = (0..N)
+            .map(|i| format!(r#"{{title: "t{i}", status: "open"}}"#))
+            .collect();
+        write(
+            &mut sync,
+            &mut db,
+            &format!("put tasks [{}]", docs.join(", ")),
+        );
+        let Ok(Value::List(acts)) = json::parse_json(&sync.actions()) else {
+            panic!("actions are a list")
+        };
+        let sent = acts
+            .iter()
+            .find(|a| matches!(shape::member(a, "method"), Some(Value::Text(m)) if m == "POST"))
+            .and_then(|a| shape::member(a, "id"))
+            .map_or(0, int_of) as u64;
+        assert!(sent > 0, "the insert is sent: {acts:?}");
+        // A write over every one of them, queued behind it.
+        write(
+            &mut sync,
+            &mut db,
+            r#"set tasks {title: "x"} where status = "open""#,
+        );
+        // The insert refused: its rows go, and the set's undo is told so.
+        sync.response(&mut db, sent, 409, 0, r#"{"error":"taken"}"#);
+        drive(&mut sync, &mut db);
+        let get = crate::prepare("get _sync_queue select undo", "", &[]).unwrap();
+        let undo = match db.query(&get.stmts[0], &[]).unwrap() {
+            Response::Rows(rs) => text_of(&rs.rows[0].values[0]),
+            _ => panic!("the queue reads"),
+        };
+        let gone: Vec<DocId> = match json::parse_json(&undo).unwrap() {
+            Value::List(steps) => id_list(&steps[0], "del"),
+            _ => Vec::new(),
+        };
+        assert_eq!(gone.len(), N, "{undo}");
+        assert!(gone.windows(2).all(|w| w[0] < w[1]), "{undo}");
     }
 
     #[test]

@@ -10,10 +10,12 @@
    "-h": "switch"
   },
   "fennec archive": {
+   "--archive-every": "value",
    "--help": "switch",
    "--image-every": "value",
    "--keep": "value",
    "--key-file": "value",
+   "--node-moved": "switch",
    "--s3-endpoint": "value",
    "--tenants": "switch",
    "--tls-ca": "value",

@@ -825,9 +825,8 @@ fennec restore /backups/sealed before.fennec --to-change 41873 --key-file archiv
 is archived by one process over one connection: an archive a tenant under a
 root, each the archive above, which <code>fennec restore</code>,
 <code>verify</code> and <code>prune</code> read as they read any. The root
-is a directory: <code>--tenants</code> does not take <code>s3://</code> in
-this version, and a node's archives reach a bucket by a sync tool
-(<a href="#object-storage">With a sync tool instead</a>).</p>
+is a directory, or a prefix in a bucket (<a href="#node-archive-bucket">Into
+a bucket</a>).</p>
 
 <pre data-lang="bash"># every tenant of the node into /backups/n1/&lt;tenant&gt;/, until interrupted
 fennec archive --tenants http://n1:8081 /backups/n1 --token "$REPL" --image-every 1h --keep 7d
@@ -858,6 +857,21 @@ fennec-server --dir /data/n1 --replication-token "$REPL" ...
     tenant is archived on.</li>
   <li><b><code>--key-file</code>, <code>--image-every</code> and
     <code>--keep</code></b> apply to each tenant's archive.</li>
+  <li><b>A root follows one node.</b> An archiver given another address
+    than the one the root's archiver followed archives nothing and exits 2,
+    naming both: another node's tenant of a name the root holds, further on
+    than its archive, would be taken as that archive going on, two
+    databases in one line. Where the node itself now answers at another
+    address — moved to another machine, a new name or IP, a load balancer
+    in front — stop every archiver of the node, give each the new address,
+    and start one of them with <code>--node-moved</code> until it says
+    <code>holding generation</code>; then start the others without it.
+    Never where the address is simply wrong. Every archiver of a root, its standbys too,
+    names the node by the same host and port:
+    <code>http://10.1.0.11:8081</code> and <code>http://n1:8081</code> are
+    two addresses. A directory's root keeps its node in
+    <code>&lt;root&gt;/archiving.node</code>, a bucket's in each holder's
+    claim.</li>
   <li><b>Under load the archive trails the node.</b> Under <code>--sync
     always</code> a write is answered once the stream has sent it, as a
     replica's stream would, but only while the stream keeps up: while it is
@@ -868,6 +882,106 @@ fennec-server --dir /data/n1 --replication-token "$REPL" ...
     inside an image. Under <code>--sync 250</code> it trails anyway, as a
     replica does.</li>
 </ul>
+
+<h3 id="node-archive-bucket">Into a bucket</h3>
+
+<p>Name a bucket's prefix as the root, and the archiver writes every tenant
+of the node into it itself, under one lease for the whole node: each
+tenant's archive is a line of its own, as <a href="#object-storage">one
+database's archive in a bucket</a> is, which <code>restore</code>,
+<code>verify</code> and <code>prune</code> read alone.</p>
+
+<pre data-lang="bash">export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
+R2=https://&lt;account&gt;.r2.cloudflarestorage.com
+# every tenant of the node into the root s3://backups/n1, until interrupted
+fennec archive --tenants http://n1:8081 s3://backups/n1 --token "$REPL" \
+  --s3-endpoint $R2 --key-file /secrets/archive.key --image-every 1h --keep 7d
+
+# every tenant's lines read as a restore would; exits 1 if any cannot
+fennec verify --tenants s3://backups/n1 --s3-endpoint $R2 --key-file /secrets/archive.key
+
+# the node's directory as it stood at a moment, or one tenant alone
+fennec restore --tenants s3://backups/n1 /data/n1 --to 2026-09-22T10:14:59Z \
+  --s3-endpoint $R2 --key-file /secrets/archive.key
+fennec restore s3://backups/n1/acme acme.fennec --s3-endpoint $R2 --key-file /secrets/archive.key
+
+# what no restore within the week needs, on every line
+fennec prune --tenants s3://backups/n1 --keep 7d --s3-endpoint $R2 --key-file /secrets/archive.key</pre>
+
+<ul>
+  <li><b>The prefix is the node's root.</b> <code>s3://backups/n1/acme</code>
+    is tenant <code>acme</code>'s line; a later one — the tenant restored to
+    an earlier moment on the node, or made again under its name — begins
+    beside it as <code>acme.000002</code>, and on, since a bucket renames
+    nothing. A tenant's newest line is the highest-numbered that began, and
+    <code>restore --tenants</code> to a moment takes the one that began last
+    by then. A restore of a line that is not its tenant's newest says so,
+    and goes on. The root's own keys are under <code>.node/</code>.</li>
+  <li><b>One archiver holds the root at a time</b>, as one holds a line: a
+    second waits as a standby, asking nothing and not connecting to the
+    node, and takes the root 33 s after the holder went silent, or at once
+    after it stopped. Its only steady requests are the root's renewals,
+    about 34 a minute however many tenants the node holds: an idle tenant
+    costs no request.</li>
+  <li><b><code>--archive-every</code></b> (1 s unless given): a tenant's
+    writes go out as one object that often while they come, 32 puts out at
+    once and a tenant's one at a time, rolled up every ten minutes. Images
+    of each tenant's end, every <code>--image-every</code>, are taken from
+    the node one tenant at a time beside the stream.</li>
+  <li><b>Disk:</b> an image the node sends on the stream waits in the
+    system's temporary directory (<code>$TMPDIR</code>) for its put, those
+    waiting held to 4 GiB: give it 4 GiB and the largest tenant's image, on
+    a disk rather than a <code>tmpfs</code>. Nothing else is kept on the
+    archiver's machine.</li>
+  <li><b>A crash or a stop.</b> After a crash the next holder reads each
+    line's end (12 requests a tenant: 12 013 for 1 001 tenants) and asks
+    the node from there; after a stop it reads the manifest its predecessor
+    put, one request. 160 s after it took the root it lists every line
+    again (two requests a tenant) and answers what the generation before it
+    still landed: a late start of a line, or a note that a tenant left or
+    came back.</li>
+</ul>
+
+<p>A busy tenant costs what one database's archive costs: one object a
+second it is written. Written every second all month, at S3's request
+prices and R2's past its free tier:</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>A tenant written every second</th><th class="n">S3, a month</th><th class="n">R2, a month</th></tr></thead>
+<tbody>
+<tr><td><code>--archive-every 1s</code></td><td class="n">$13.01</td><td class="n">$11.71</td></tr>
+<tr><td><code>--archive-every 10s</code></td><td class="n">$1.34</td><td class="n">$1.21</td></tr>
+<tr><td>idle</td><td class="n">$0</td><td class="n">$0</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>A tenant is charged for the seconds it is written in, about $0.018 an
+hour of writes on S3; the root's renewals are $1.81 a month on S3 and inside
+R2's free tier. With many tenants written every second the 32 puts out at
+once, not the tenants, set the rate — 160 to 320 objects a second on S3 in
+its region, about 105 on R2 from far away — so 1 001 tenants written all
+month cost about $2 100–4 200 on S3 and $1 260 on R2, rather than 1 001
+times a tenant. The archive then trails the node by more than
+<code>--archive-every</code>, a round of puts, estimated from each store's
+latency for a small object:</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Tenants written every second</th><th class="n">S3 in its region (100–200 ms a put)</th><th class="n">R2 from far away (305 ms)</th></tr></thead>
+<tbody>
+<tr><td>1</td><td class="n">1.1–1.2 s</td><td class="n">1.3 s</td></tr>
+<tr><td>100</td><td class="n">1.1–1.2 s</td><td class="n">1.3–1.5 s</td></tr>
+<tr><td>1 001</td><td class="n">3.2–6.5 s</td><td class="n">about 10 s</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>The node answers its writes whatever the archiver does, so this is said,
+not enforced: every 10 s the archiver's log says the writes it took and the
+age of the oldest not yet in the bucket. Measure it from where your archiver
+runs before you count on it.</p>
 
 <details class="deep"><summary>How one stream archives every tenant</summary>
 <p>A tenant's own stream (<code>/t/&lt;tenant&gt;/_replication</code>) is a
@@ -1037,9 +1151,8 @@ under it that no line wrote is refused by its key where a listing meets
 it, and one whose key begins with a line's stops the line's listing on R2,
 which lists it out of order. AWS S3, Cloudflare R2, MinIO, SeaweedFS and other
 S3-compatible stores; <code>--s3-endpoint</code> names one that is not
-AWS's. A node's tenants are archived into a directory alone
-(<code>--tenants</code> refuses <code>s3://</code> in this version), and
-copied to a bucket by a sync tool, as below.</p>
+AWS's. A node's tenants go into a bucket too, a line each under one root
+(<a href="#node-archive-bucket">Into a bucket</a>).</p>
 
 <pre data-lang="bash">export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
 R2=https://&lt;account&gt;.r2.cloudflarestorage.com
@@ -1088,9 +1201,13 @@ key is there — is refused before anything is written to it.
 once the writer before it ended or was silent 33 s, and while another holds
 it — a second archiver, or a server archiving itself — it waits, asking
 nothing. Interrupted, it puts what it took and ends its hold, so the next
-writer takes the line at once. Its writes are put every second, one object
+writer takes the line at once. Its writes are put every
+<code>--archive-every</code> (1 s unless given; a busy database's PUT a
+second is about $13 a month on S3, $1.34 at <code>10s</code>), one object
 each, and every ten minutes again as one, so a restore of a day fetches a
-few hundred objects, 32 at a time. An object is never written over: a
+few hundred objects, 32 at a time. <code>--archive-every</code> is a
+bucket's: an archive into a directory syncs its writes every 250 ms, and
+refuses the flag. An object is never written over: a
 backup into a name there already fails, and <code>--force</code> is refused
 for a bucket. <code>verify</code> fetches the line's oldest image, its
 newest, and every write after the oldest, into the system's temporary
@@ -1143,10 +1260,10 @@ two writers never both win one.</p>
 </details>
 
 <details class="deep"><summary>With a sync tool instead</summary>
-<p>A store that speaks no S3, a copy kept by a tool already in place, or
-a node's tenants (<code>fennec archive --tenants</code>, whose root is a
-directory) takes a directory archive the way any directory goes: a sync
-tool beside the archiver.</p>
+<p>A store that speaks no S3 (Azure Blob, Google Cloud Storage's own API),
+or a copy kept by a tool already in place, takes a directory archive the way
+any directory goes, a node's root among them: a sync tool beside the
+archiver.</p>
 
 <pre data-lang="bash">rclone sync --local-no-check-updated /backups/archive r2:backups/archive   # every few minutes
 aws s3 sync /backups/archive s3://backups/archive --delete
@@ -1174,8 +1291,7 @@ over to the copy; without it the copy keeps everything. rclone needs
 <code>--local-no-check-updated</code>: by default it refuses a file that
 changed while it read it (<code>can't copy - source file is being
 updated</code>), which the segment being written does for as long as its
-database is busy, so that segment never reaches the bucket; the
-<code>deploy/</code> kit's sync runs with it for the same reason.</p>
+database is busy, so that segment never reaches the bucket.</p>
 
 <p>An image the archive takes of its own is put together in
 <code>consolidating-&lt;change&gt;.fennec</code>, a file of that round's
@@ -1472,7 +1588,32 @@ happen, both ways round:</p>
     can have one: nodes that take its lease stop writing when they lose it,
     and are failed over after (<a href="/docs/sharding-failover#automatic-failover">Automatic
     failover</a>).</li>
-  <li><b>No object-storage client.</b> An archive is a directory; a sync
-    tool carries it to S3, R2 or GCS (<a href="#object-storage">In object
-    storage</a>).</li>
+  <li><b>No store but S3's API.</b> An archive goes to S3, R2, MinIO,
+    SeaweedFS and other S3-compatible stores itself; Azure Blob or Google
+    Cloud Storage's own API take a directory and a sync tool
+    (<a href="#object-storage">In object storage</a>).</li>
+  <li><b>A node's archive in a bucket does not bound an idle tenant's
+    line by the next holder.</b> A generation that lost the root may still
+    land an object in a line the next holder has not written to. It is
+    read, since it holds the node's own writes on the line's history, and
+    the next holder that writes to the line bounds it; a late start of a
+    line, or a note that a tenant left or came back, is answered 160 s
+    after the next holder took the root — once a put sent before it could
+    no longer land, which assumes a store applies a request as it answers
+    it, or drops it, within the client's 120 s and 30 s more. One database's
+    line keeps the stricter rule.</li>
+  <li><b>A bucket can hide what a seal cannot.</b> Sealed, a node's root
+    still lets whoever can write the bucket hide a record of a tenant's
+    later line, so <code>restore --tenants</code> takes an earlier one, or
+    a note that a tenant left, so it reads as there; as with one line, a
+    seal proves bytes, not freshness.</li>
+  <li><b>One prefix, one kind of writer.</b> A server's home or one
+    database's archive refuses a prefix holding a node's root, and the
+    node's archiver refuses one holding a database's line, creating
+    nothing. Two started at one prefix within moments of each other may
+    both leave their record and both refuse at every start after: remove
+    by hand the record of the one not meant for it —
+    <code>aws s3 rm s3://b/P/.node/fennec-line</code> for the node's root,
+    <code>aws s3 rm s3://b/P/fennec-line</code> for a database's line — and
+    start the one writer.</li>
 </ul>

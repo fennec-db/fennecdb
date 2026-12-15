@@ -356,6 +356,32 @@ fn listed(line: &Line, prefix: &str, after: &str) -> io::Result<Vec<(Name, Strin
     }
 }
 
+/// The numbers listed objects are taken newest first by: an image's change
+/// and time, a history's generation and number.
+fn order(n: &Name) -> (u64, u64) {
+    match *n {
+        Name::Image { seq, time, .. } => (seq, time),
+        Name::History { gen, n } => (gen, n),
+        _ => (0, 0),
+    }
+}
+
+/// `listed` newest first, as a stable sort by [`order`] descending would
+/// leave it: a listing is ascending by its keys' bytes (`Objects::list`,
+/// a store's other order refused before it is seen), and an image's and a
+/// history's numbers are written in fixed widths, so the listing is
+/// ascending by [`order`] already, and reversed is newest first -- each
+/// run of equal numbers (images of one change and time, generations
+/// apart) put back in its listed order, as the stable sort kept it. A sort
+/// was a stable sort's copy of its own for the triples, 3.4 KB of a
+/// server's arm64 `__text` (two, before they were one).
+fn newest_first(listed: &mut [(Name, String, u64)]) {
+    listed.reverse();
+    for run in listed.chunk_by_mut(|a, b| order(&a.0) == order(&b.0)) {
+        run.reverse();
+    }
+}
+
 /// What a restore to `to` fetches from the line `view` reads: the newest
 /// image at or before it whose generation's range holds its change, the
 /// rollups lying wholly in their generation's range and the segments whose
@@ -385,10 +411,7 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
             images.push((n, key, size));
         }
     }
-    images.sort_by_key(|(n, _, _)| match *n {
-        Name::Image { seq, time, .. } => std::cmp::Reverse((seq, time)),
-        _ => std::cmp::Reverse((0, 0)),
-    });
+    newest_first(&mut images);
     let mut image: Option<Pick> = None;
     for (n, key, size) in images {
         let Name::Image { seq, gen, .. } = n else {
@@ -547,7 +570,7 @@ fn select_in(line: &Line, view: &View, to: Target, scope: Scope) -> io::Result<S
     }
     // The newest history of a generation on the chain, and `began`.
     let mut histories = listed(line, names::HISTORIES, "")?;
-    histories.sort_by_key(|(n, _, _)| std::cmp::Reverse(*n));
+    newest_first(&mut histories);
     let mut history = None;
     for (name, key, size) in histories {
         if view.range(name.gen().unwrap_or(0))?.is_some() {
@@ -1031,4 +1054,40 @@ pub fn restore(line: &Line, out: &Path, to: Target, scratch: &Path) -> io::Resul
     })();
     let _ = fs::remove_dir_all(scratch);
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A listing in key order taken newest first as the stable sort by
+    /// [`order`] descending took it: images of one change and time from
+    /// two generations among them, each run of equal numbers in its listed
+    /// order. Mutations: the runs not put back (the tie's generations
+    /// swapped); the listing taken as it came.
+    #[test]
+    fn newest_first_is_the_stable_sort_of_a_listing() {
+        let image = |seq, time, gen| Name::Image { seq, time, gen };
+        let history = |gen, n| Name::History { gen, n };
+        for names in [
+            vec![
+                image(5, 100, 1),
+                image(5, 100, 3),
+                image(7, 90, 2),
+                image(7, 120, 2),
+                image(9, 1, 4),
+            ],
+            vec![history(1, 1), history(1, 2), history(3, 1), history(4, 9)],
+            vec![],
+            vec![image(1, 1, 1)],
+        ] {
+            let mut listed: Vec<(Name, String, u64)> =
+                names.iter().map(|n| (*n, n.key(), 0)).collect();
+            listed.sort_by(|a, b| a.1.cmp(&b.1));
+            let mut sorted = listed.clone();
+            sorted.sort_by_key(|(n, _, _)| std::cmp::Reverse(order(n)));
+            newest_first(&mut listed);
+            assert_eq!(listed, sorted);
+        }
+    }
 }

@@ -562,12 +562,15 @@ shape's cursor, so a crash leaves the two agreeing. A change saying the
 server's schema changed, or rows with a field the replica has not got, has
 the collection made again from <code>GET /collections</code> -- its rows kept
 in the fields that are left -- and the whole shape sent again.</p>
-<p>The file holds four collections of the sync's own beside the
+<p>The file holds five collections of the sync's own beside the
 replica's: <code>_sync_shapes</code> (each shape's cursor),
 <code>_sync_queue</code> (the writes not yet answered),
 <code>_sync_temps</code> (rows an insert made under a temporary id, until
-the server's copy) and <code>_sync_seed</code> (the parts of a seed that
-came in parts, until the last). A collection with no shape is the app's own, written
+the server's copy), <code>_sync_seed</code> (the parts of a seed that
+came in parts, until the last) and <code>_sync_history</code> (the history
+each cursor is of, as its seed named it: the stream resumes naming it, and
+is seeded again where a server's power loss took changes it had, <a
+href="sync.html#power-loss">after a server's power loss</a>). A collection with no shape is the app's own, written
 and read as in a file of its own; a synced collection's schema is the
 server's, and <code>create index</code> or <code>drop</code> over it is
 refused. A change of one row costs the replica 18.4 µs against 7.1 for the
@@ -584,7 +587,7 @@ when the replica opens again, and the next stream seeds from its start.</p>
 <p>The browser's <code>sync</code> (<a href="sync.html">Sync</a>) is
 written apart -- this core in the browser module was 21 KB brotli more --
 and the two are held to one script: <code>integrations/sync-scenarios.json</code>,
-119 scenarios of shapes, writes, answers and server events, each step's
+120 scenarios of shapes, writes, answers and server events, each step's
 replica, queue and requests stated once and run against both. What is left
 between them is the platforms':</p>
 <ul>
@@ -892,8 +895,8 @@ whole open.</p>
 <table>
 <thead><tr><th>the native library, stripped</th><th class="n">size</th></tr></thead>
 <tbody>
-<tr><td>macOS, Apple silicon</td><td class="n">3.20 MB</td></tr>
-<tr><td>macOS, Intel</td><td class="n">3.48 MB</td></tr>
+<tr><td>macOS, Apple silicon</td><td class="n">3.22 MB</td></tr>
+<tr><td>macOS, Intel</td><td class="n">3.51 MB</td></tr>
 <tr><td>Linux x86-64, with the JNI functions</td><td class="n">3.70 MB</td></tr>
 </tbody>
 </table>

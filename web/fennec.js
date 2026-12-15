@@ -2161,10 +2161,24 @@ const SYNC_STATE = [
   'create collection if not exists _sync_shapes (collection text, shape text, cursor int, seeded bool)',
   'create collection if not exists _sync_queue (path text, body text, key text, undo text, label text)',
   'create collection if not exists _sync_temps (collection text, key text, op int, until int)',
+  'create collection if not exists _sync_history (collection text, history text)',
 ];
 const PUT_SHAPE = 'put _sync_shapes {id: $1, collection: $2, shape: $3, cursor: $4, seeded: $5}';
 const PUT_OP = 'put _sync_queue {id: $1, path: $2, body: $3, key: $4, undo: $5, label: $6}';
 const PUT_TEMP = 'put _sync_temps {id: $1, collection: $2, key: $3, op: $4, until: $5}';
+/**
+ * The history a shape's cursor is of, as its last seed named it after the
+ * last part's rows (`"history":"<term>-<id>"`, none for the root's): a
+ * stream resumed names it (`Fennec-History`), and the server seeds it
+ * again where it no longer holds the cursor on it -- a server back from a
+ * power loss at an older change, its next writes numbered with changes the
+ * stream already had. Written by a seed alone, never by a change.
+ */
+const PUT_HISTORY = 'put _sync_history {id: $1, collection: $2, history: $3}';
+/** The history the last part of a seed names after its rows. */
+function seedHistory(last) {
+  return /,"history":"([^"\\]*)"\}$/.exec(last)?.[1] ?? null;
+}
 /**
  * The server's rows a statement writes into the replica (`#putRows`), as
  * `put <c> $1`'s one parameter or as the builder's text. A chunk bounds
@@ -3416,6 +3430,7 @@ export class FennecSync {
       break;
     }
     s.cursor = seq;
+    s.history = seedHistory(texts.at(-1));
     s.seeded = true;
     s.fresh = false;
     this.#afterApply(s, true);
@@ -3467,6 +3482,7 @@ export class FennecSync {
       // deleted is not held, so a seed lacking it names it too.
       if (this.#queue.length) this.#heard(c, null, keep);
       this.#local.run(PUT_SHAPE, [s.row, c, s.fingerprint, seq, true]);
+      this.#local.run(PUT_HISTORY, [s.row, c, seedHistory(texts.at(-1)) ?? '']);
       return true;
     } catch (e) {
       if (begun && !inBlock) this.#emptyShape(s);
@@ -3752,6 +3768,11 @@ export class FennecSync {
       if (r.cursor === LANDING) s.cut = true;
     }
     for (const s of this.#shapes.values()) if (!s.row) s.row = ++top;
+    // The history of each cursor kept: its shape's row, the same shape.
+    for (const r of this.#local.run('get _sync_history').rows ?? []) {
+      const s = [...this.#shapes.values()].find((x) => x.row === r.id);
+      if (s) s.history = s.seeded && r.history ? r.history : null;
+    }
     this.#queue = (this.#local.run('get _sync_queue').rows ?? []).sort((a, b) => a.id - b.id).map((r) => ({
       n: r.id,
       path: r.path,
@@ -3981,7 +4002,9 @@ export class FennecSync {
     let refusal = { status: 0, quota: null, retryMs: 0 };
     const carried = this.#carried();
     try {
-      const res = await this.#fetch(this.#streamUrl(s), { headers: this.#headers(), signal: ctl.signal });
+      const headers = this.#headers();
+      if (s.seeded && !s.fresh && s.history) headers['fennec-history'] = s.history;
+      const res = await this.#fetch(this.#streamUrl(s), { headers, signal: ctl.signal });
       if (s.stream !== ctl) return;
       this.#answered(res.status, carried);
       if (res.status === 401) {
@@ -4053,7 +4076,8 @@ export class FennecSync {
     for (const [k, v] of s.params) p.append(k, v);
     if (s.select) p.set('select', s.select.join(','));
     // Seeded once, it goes on from where it stopped: the server seeds it
-    // again itself when the cursor is past its ring.
+    // again itself when the cursor is past its ring, or on no history it
+    // holds -- the one named in `#headers`, as the seed named it.
     if (s.seeded && !s.fresh) p.set('since', String(s.cursor));
     const qs = p.toString();
     return `${this.#url}/${encodeURIComponent(s.collection)}/changes${qs ? `?${qs}` : ''}`;
@@ -4094,7 +4118,7 @@ export class FennecSync {
           for (let part = 0, after = -1; ; part++) {
             const rows = this.#local.run(get, [after, TEMP_BASE, HELLO_ROWS]).rows ?? [];
             const more = rows.length === HELLO_ROWS;
-            const data = JSON.stringify({ seq: s.cursor, ...(part && { part }), rows, ...(more && { more }) });
+            const data = JSON.stringify({ seq: s.cursor, ...(part && { part }), rows, ...(more ? { more } : s.history && { history: s.history }) });
             this.#chan.postMessage({ t: 'seed', c: s.collection, data });
             if (!more) break;
             after = rows.at(-1).id;
@@ -4319,6 +4343,8 @@ function normalizeShape(raw, url) {
     fingerprint: `${url}|${params.map(([k, v]) => `${k}=${v}&`).join('')}${select ? `|${select.join(',')}` : ''}`,
     row: 0,
     cursor: 0,
+    // The history `cursor` is of, as the last seed named it (`PUT_HISTORY`).
+    history: null,
     seeded: false,
     connected: false,
     error: null,

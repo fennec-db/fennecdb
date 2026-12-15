@@ -2,3 +2,4 @@
 # pull request that pinned it>`, a line each. A seed that failed is pinned
 # by the pull request that fixed it, and runs in every `make sim` and every
 # pull request's `sim` job from then on (crates/fennec-sim/CLAUDE.md).
+364 3000 sim-model-draw: the lost-row injection took an alter's record, leaving the copy another schema than its primary's

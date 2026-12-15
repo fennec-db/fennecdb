@@ -70,15 +70,11 @@ COPY --from=chaos-build /built-chaos/fennec-server /usr/local/bin/fennec-server
 
 # --------------------------------------------------------------- systemd
 # Debian, since systemd: python3 is the checks' HTTP client, procps their
-# `ps`, rclone the bucket sync's own (its stand-in passed a run real rclone
-# failed: a segment growing as it read it), node_exporter what reads the
-# sync's success (a file it could not read passed a check made as root),
-# acl the runbook's setfacl.
+# `ps`. The archivers' bucket is SeaweedFS, a container of its own.
 FROM python:3.13.18-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS systemd
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends systemd systemd-sysv procps rclone \
-        prometheus-node-exporter acl && \
+    apt-get install -y --no-install-recommends systemd systemd-sysv procps && \
     rm -rf /var/lib/apt/lists/* && \
     # Nothing a container boots needs these, and some wait for hardware.
     systemctl mask systemd-udevd.service systemd-udevd-kernel.socket \

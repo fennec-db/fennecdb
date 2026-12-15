@@ -43,6 +43,18 @@
 //! before it -- and the one without `more` ends it: a client holds the
 //! parts aside and lands the seed once the last came, so nothing reads a
 //! shape half seeded.
+//!
+//! The last part of a seed names the history its `seq` is of after its
+//! rows, `"history":"<term>-<id>"` as `Fennec-History` writes it, where that
+//! is not the root's: `{"seq":42,"rows":[...],"history":"2-..."}`. The head
+//! a client reads a part by and the end that says `more` are as they were.
+//! A client resuming with `since=<cursor>` names it back -- after the
+//! cursor, `since=<cursor>@<history>`, or in `Fennec-History` where it
+//! sends no `Fennec-After`, whose history that header is -- and is seeded
+//! again where the server no longer holds its cursor on it ([`resumes`]):
+//! a server back from a power loss at an older change forks its history
+//! there, its next writes numbered with changes the stream may already
+//! have had.
 
 use crate::access::{Mask, Scope, Who};
 use crate::api;
@@ -495,6 +507,37 @@ impl Clocks for ServerClocks {
     }
 }
 
+/// Whether a stream resumed at change `since` goes on from it: the history
+/// its request names, as the stream's seed named it (`Part`), holds that
+/// change as it was ([`History::holds`]). A server that came back from a
+/// power loss at an older change forked its history there
+/// (`Database::fork_if_unclean`), and numbered its next writes with
+/// changes its streams may already have had: resumed from the ring past
+/// such a cursor, a stream was never told of them. Named after the cursor,
+/// `since=<seq>@<history>`, or in `Fennec-History` beside no
+/// `Fennec-After` -- beside one, the header names that change's history:
+/// Go's and .NET's clients send both on a stream near, and name the
+/// cursor's after it. Named by neither, the cursor is the root's, held up
+/// to where the first history forked -- a client from before, or of a
+/// server that never forked, resumes as it did. One the server cannot
+/// read names nothing it holds.
+///
+/// [`History::holds`]: fennec_core::history::History::holds
+fn resumes(db: &Database, req: &Request, since: u64) -> bool {
+    let after = req.query.iter().rev().find(|(k, _)| k == "since");
+    let named = match after.and_then(|(_, v)| v.split_once('@')) {
+        Some((_, h)) => Some(h),
+        None if req.header("fennec-after").is_none() => req.header("fennec-history"),
+        None => None,
+    };
+    let id = match named.map(crate::http::parse_history) {
+        Some(Some(f)) => f.id.get(),
+        Some(None) => return false,
+        None => 0,
+    };
+    db.history().holds(id, since, db.change_seq())
+}
+
 /// A subscription read off its request, before its head: its shape, as
 /// its token holds it, and where the database stood as it was read
 /// ([`Opened::open`]). [`Opened::start`] seeds it, or resumes it at its
@@ -603,10 +646,17 @@ impl Opened {
         // replica, while the stream stays home -- sends them after that
         // history, which a seq alone does not name across a failover. Read
         // here, it costs the stream no lock of its own.
+        //
+        // A stream resumed at `since` goes on from it only where the
+        // history the request names still holds that change, judged under
+        // the same lock ([`resumes`]); else it is seeded as a new one is.
         let (sub, at) = {
             let guard = crate::held::read(db);
             let at = crate::At::of(&guard);
             let sub = api::subscription(&guard, req).and_then(|mut sub| {
+                if sub.since.is_some_and(|n| !resumes(&guard, req, n)) {
+                    sub.since = None;
+                }
                 let mut quiet = false;
                 let mut view = None;
                 let mut own = None;
@@ -1893,7 +1943,7 @@ fn seed(
             (&mut pin, &mut kept, &mut reaches, whole),
             clocks,
         );
-        let (source, hold, adopted) = match picked {
+        let (source, hold, adopted, history) = match picked {
             Ok(p) => p,
             Err(e) => {
                 event(out, "error", &error_json(&e))?;
@@ -1901,7 +1951,7 @@ fn seed(
             }
         };
         let seq = hold.seq();
-        match send_seed(out, db, source, (seq, adopted), view, seen, quiet)? {
+        match send_seed(out, db, source, (seq, adopted, history), view, seen, quiet)? {
             Sent::Done => {}
             Sent::Again { whole: w } => {
                 (pin, whole) = (false, whole || w);
@@ -1920,7 +1970,8 @@ fn seed(
 }
 
 /// What a seed reads its rows from, picked under the lock ([`seed`]), with
-/// the change it is at, held, and the images adopted by then.
+/// the change it is at, held, the images adopted by then, and the history
+/// the change is of, which the seed names (`Part`).
 #[allow(clippy::type_complexity)]
 fn pick(
     db: &Arc<RwLock<Database>>,
@@ -1933,11 +1984,12 @@ fn pick(
     seen: &mut Option<Seen>,
     (pin, kept, reaches, whole): (&mut bool, &mut Option<Kept>, &mut Option<i64>, bool),
     clocks: &impl Clocks,
-) -> fennec_core::error::Result<(Source, Hold, u64)> {
+) -> fennec_core::error::Result<(Source, Hold, u64, Option<crate::http::Fork>)> {
     loop {
         let guard = crate::held::read(db);
         let now = clocks.at_ms() as i64;
         let (hold, adopted) = (guard.hold_changes(), guard.adoptions());
+        let history = crate::http::history_of(&guard);
         // The rules bound under the lock; the inner `get`s answered below.
         // Kept, the lists are due by the time from when they were answered.
         let (ruled, at) = match (reach.as_mut(), kept.take()) {
@@ -1973,7 +2025,12 @@ fn pick(
                 }
                 None => sel,
             };
-            return Ok((locked(&guard, sel, view, seen, whole)?, hold, adopted));
+            return Ok((
+                locked(&guard, sel, view, seen, whole)?,
+                hold,
+                adopted,
+                history,
+            ));
         };
         drop(guard);
         let (sel, answer, ended) = match ruled {
@@ -2025,7 +2082,7 @@ fn pick(
             first: Some(first),
             checked: true,
         };
-        return Ok((source, hold, adopted));
+        return Ok((source, hold, adopted, history));
     }
 }
 
@@ -2152,15 +2209,21 @@ fn shown(
 struct Part {
     text: String,
     seq: u64,
+    /// The history `seq` is of, named by the last part where it is not the
+    /// root's: a client resumes the stream naming it (`Fennec-History`), and
+    /// is seeded again where the server no longer holds its cursor on it
+    /// ([`resumes`]).
+    history: Option<crate::http::Fork>,
     n: u64,
     rows: usize,
 }
 
 impl Part {
-    fn new(seq: u64) -> Part {
+    fn new(seq: u64, history: Option<crate::http::Fork>) -> Part {
         let mut p = Part {
             text: String::with_capacity(SEED_PART + SEED_PART / 8),
             seq,
+            history,
             n: 0,
             rows: 0,
         };
@@ -2193,11 +2256,18 @@ impl Part {
         self.text.len() >= SEED_PART
     }
 
-    /// The part sent: the last, or one with `more` after it.
+    /// The part sent: the last, the history after its rows, or one with
+    /// `more` after it. After the rows, the head a client reads a part's
+    /// `seq` and `part` from without its rows is as it was, and so is a
+    /// part's end that says `more`.
     fn send(&mut self, out: &mut impl Out, more: bool) -> std::io::Result<()> {
         self.text.push(']');
         if more {
             self.text.push_str(",\"more\":true");
+        } else if let Some(h) = self.history {
+            self.text.push_str(",\"history\":\"");
+            crate::http::push_history(&mut self.text, h);
+            self.text.push('"');
         }
         self.text.push_str("}\n\n");
         out.send(self.text.as_bytes())?;
@@ -2213,18 +2283,20 @@ impl Part {
 /// always was. A client lands it once its last part came, and lets go of
 /// the parts it holds where a part without `part` comes: the seed begun
 /// again. `seq` is the change the rows are at, `adopted` the images the
-/// database had adopted then; a pinned shape's last part waits for the
-/// lock to say the ring still reaches back to it and no image came.
+/// database had adopted then, `history` the history `seq` is of, which
+/// the last part names after its rows where it is not the root's; a pinned
+/// shape's last part waits for the lock to say the ring still reaches back
+/// to it and no image came.
 fn send_seed(
     out: &mut impl Out,
     db: &Arc<RwLock<Database>>,
     source: Source,
-    (seq, adopted): (u64, u64),
+    (seq, adopted, history): (u64, u64, Option<crate::http::Fork>),
     view: &Option<View>,
     seen: &mut Option<Seen>,
     quiet: bool,
 ) -> std::io::Result<Sent> {
-    let mut part = Part::new(seq);
+    let mut part = Part::new(seq, history);
     let (pin, sel, mut next, checked) = match source {
         Source::Whole(rs) => {
             if !quiet {
@@ -2704,6 +2776,123 @@ mod tests {
             Turn::End
         ));
         assert!(text(&mut out).contains("the tenant was closed on this node"));
+    }
+
+    /// A stream resumed at `since` goes on from it only where the history
+    /// its request names still holds that change ([`resumes`]): a server
+    /// back from a power loss at change 3 forked there
+    /// (`replication::settle_run`), and its 4 to 6 are not the ones a
+    /// stream from before was sent. Resumed from the ring at 5, that stream
+    /// was never told of the new 4 and 5 (F3, docs/design/simulation.md).
+    /// The seed names the history its change is of, for the client to
+    /// resume on.
+    #[test]
+    fn a_stream_resumed_past_a_lost_tail_is_seeded_again() {
+        let mut db = Database::new();
+        let run = |db: &mut Database, q: &str| {
+            db.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+        };
+        run(&mut db, "create collection t (n int)");
+        run(&mut db, "put t {n: 1}");
+        let at = db.change_seq();
+        db.fork(0xfeed_0000_0000_0001).unwrap();
+        for q in ["put t {n: 2}", "put t {n: 3}", "put t {n: 4}"] {
+            run(&mut db, q);
+        }
+        let now = db.change_seq();
+        let mut fork = String::new();
+        crate::http::push_history(&mut fork, crate::http::history_of(&db).unwrap());
+        let db = Arc::new(RwLock::new(db));
+        // What the stream's start sent: a seed, or nothing where it resumed.
+        let opened = |since: Option<u64>, headers: &[(&str, &str)]| {
+            let req = Request {
+                method: crate::http::Method::Get,
+                target: "/t/changes".into(),
+                path: "/t/changes".into(),
+                query: since
+                    .map(|n| vec![("since".to_string(), n.to_string())])
+                    .unwrap_or_default(),
+                headers: headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                body: Vec::new(),
+                keep_alive: true,
+            };
+            let mut out = Vec::new();
+            let o = Opened::open(&db, &req, &Who::Full).ok().expect("it opens");
+            o.start(&db, &mut out, &ServerClocks).expect("it starts");
+            String::from_utf8(out).unwrap()
+        };
+        let seeded = |since, headers: &[(&str, &str)]| {
+            opened(Some(since), headers).starts_with("event: seed\n")
+        };
+        let seed = opened(None, &[]);
+        assert!(
+            seed.starts_with(&format!("event: seed\ndata: {{\"seq\":{now},\"rows\":["))
+                && seed.ends_with(&format!("],\"history\":\"{fork}\"}}\n\n")),
+            "{seed}"
+        );
+        assert!(
+            seeded(now - 1, &[]),
+            "a cursor past the fork, named by no history, resumed"
+        );
+        assert!(!seeded(at, &[]), "the root's own cursor seeded again");
+        assert!(
+            !seeded(now - 1, &[("fennec-history", &fork)]),
+            "the fork's cursor seeded again"
+        );
+        assert!(
+            seeded(now - 1, &[("fennec-after", "1"), ("fennec-history", &fork)]),
+            "beside Fennec-After, the header was read as since's history"
+        );
+        // Named after the cursor, beside Fennec-After too: Go's and .NET's.
+        let after = |since: String, headers: &[(&str, &str)]| {
+            let req = Request {
+                method: crate::http::Method::Get,
+                target: "/t/changes".into(),
+                path: "/t/changes".into(),
+                query: vec![("since".to_string(), since)],
+                headers: headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                body: Vec::new(),
+                keep_alive: true,
+            };
+            let mut out = Vec::new();
+            let o = Opened::open(&db, &req, &Who::Full).ok().expect("it opens");
+            o.start(&db, &mut out, &ServerClocks).expect("it starts");
+            String::from_utf8(out).unwrap().starts_with("event: seed\n")
+        };
+        let ahead = format!("{}@{fork}", now - 1);
+        assert!(
+            !after(
+                ahead.clone(),
+                &[("fennec-after", "1"), ("fennec-history", "1-1")]
+            ),
+            "the fork's cursor named after it, beside Fennec-After, seeded again"
+        );
+        assert!(
+            !after(ahead, &[]),
+            "the fork's cursor named after it seeded again"
+        );
+        assert!(
+            after(format!("{}@{fork}", now - 1).replace('@', "@x"), &[]),
+            "a history after the cursor the server cannot read resumed"
+        );
+        assert!(
+            after(format!("{}", now - 1), &[("fennec-after", "1")]),
+            "a cursor past the fork, named by no history beside Fennec-After, resumed"
+        );
+        assert!(
+            seeded(at, &[("fennec-history", "1-")]),
+            "a history the server cannot read resumed"
+        );
+        assert!(
+            seeded(now + 1, &[("fennec-history", &fork)]),
+            "a cursor ahead of the server resumed"
+        );
     }
 
     /// A replica that takes an image can land on a lower change than it

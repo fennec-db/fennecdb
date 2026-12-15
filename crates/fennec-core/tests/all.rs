@@ -103,3 +103,34 @@ mod within;
 mod writes;
 #[cfg(feature = "analytics")]
 mod zones;
+
+/// `file`, as an open that writes it left it, without the history the open
+/// forked where the file did not stop clean (`Database::forked_on_open`)
+/// where it holds `want` and then that fork alone: its record, after the
+/// cut's mark or at the file's end, and the close's mark after it. What a
+/// test holding an open to the bytes it left compares, the fork's id drawn
+/// at random; anything else after `want` is left for the test to see.
+#[cfg(feature = "std-fs")]
+pub fn unforked(file: Vec<u8>, want: &[u8]) -> Vec<u8> {
+    let Some(rest) = file.strip_prefix(want) else {
+        return file;
+    };
+    let forked = fennec_core::engine::record_body(rest, fennec_core::history::RECORD)
+        .and_then(|b| fennec_core::history::History::decode(b).ok())
+        .map(|h| h.record())
+        .filter(|r| rest.starts_with(r));
+    let mark = fennec_core::engine::record_claiming(14, 0, &[], 4096, 4096);
+    match forked {
+        Some(r) if rest[r.len()..].is_empty() || rest[r.len()..] == mark[..] => want.to_vec(),
+        _ => file,
+    }
+}
+
+/// [`unforked`] of the file at `path`, held to its first `at` bytes: the
+/// length an open that writes it left it at, less its fork.
+#[cfg(feature = "std-fs")]
+pub fn unforked_len(path: &std::path::Path, at: u64) -> u64 {
+    let file = std::fs::read(path).unwrap();
+    let want = file[..(at as usize).min(file.len())].to_vec();
+    unforked(file, &want).len() as u64
+}

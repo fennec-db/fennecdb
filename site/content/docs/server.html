@@ -512,6 +512,17 @@ scheme says so; <code>http://</code> works as it did.</p>
 </table>
 </div>
 
+<p>A change stream is sent a write before it is on disk: under
+<code>250</code> and <code>off</code> by design, under <code>always</code> in
+the moment before its <code>fsync</code>. A power loss can take changes a
+stream already had, and the server, back at an older change, numbers its
+next writes with them. So a server that opens a file it did not stop cleanly
+starts a new history where the file came back (its log says so), as anything
+that opens the file to write it first does, a shell or an import; and a
+stream resumed past that change is seeded again, as a synced replica's
+is (<a href="/docs/sync#power-loss">After a server's power loss</a>). A clean
+stop keeps the history.</p>
+
 <details class="deep"><summary>What each --sync policy costs, and how the server shuts down</summary>
 <p>Writes accumulate in a 1 MB buffer. Under <code>always</code> every write
 waits for an <code>fsync</code>, about 3.7 ms on macOS for a write alone, and
@@ -548,7 +559,8 @@ exit, so no write can be accepted between the sync and the exit and no write is
 left that looked successful to the client but never reached the disk. On
 Linux the file is then synced and its sync log (<code>&lt;file&gt;.sync</code>,
 <a href="/docs/file-format">File format</a>) removed, each open tenant's on
-a node too, so a stopped server leaves its file and
+a node too, the file ended with a close's mark that tells the next open the
+server stopped cleanly, so a stopped server leaves its file and
 <code>&lt;file&gt;.lock</code> and no log — and, with a replication token,
 <code>--cdc</code> or <code>--archive-to</code>, <code>&lt;file&gt;.times</code>, the times of its
 writes (<a href="/docs/file-format">File format</a>). Under <code>kill -9</code> you get

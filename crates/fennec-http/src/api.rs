@@ -1176,7 +1176,10 @@ pub struct Subscription {
     pub collection: String,
     pub filter: Option<Expr>,
     pub project: Option<Vec<String>>,
-    /// Absent: seed from scratch. Present: continue from this point.
+    /// Absent: seed from scratch. Present: continue from this point, where
+    /// the history the request names still holds it (`sse::resumes`):
+    /// `since=<seq>@<history>`, or `Fennec-History` beside no
+    /// `Fennec-After`.
     pub since: Option<u64>,
 }
 
@@ -1192,8 +1195,11 @@ pub fn subscription(db: &Database, req: &Request) -> Result<Subscription> {
     for (k, v) in &req.query {
         match k.as_str() {
             "since" => {
+                // The history after `@` is the stream's to judge
+                // (`sse::resumes`).
+                let n = v.split_once('@').map_or(v.as_str(), |(n, _)| n);
                 since =
-                    Some(v.trim().parse::<u64>().map_err(|_| {
+                    Some(n.trim().parse::<u64>().map_err(|_| {
                         Error::Query(format!("`since` expects a number, got `{v}`"))
                     })?)
             }

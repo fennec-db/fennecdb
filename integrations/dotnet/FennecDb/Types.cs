@@ -134,6 +134,13 @@ public sealed record Event(
     /// <summary>More parts of the seed follow.</summary>
     public bool More { get; init; }
 
+    /// <summary>The history <see cref="Seq"/> is of, which a seed's last part names where it is not the root's
+    /// (<c>null</c> then): resume with <c>("since", "&lt;seq&gt;@&lt;History&gt;")</c>. A server back from a power
+    /// loss at an older change forks its history there, and a stream resumed past that change -- with
+    /// <c>since</c> alone, read as the root's -- is seeded again rather than answered from changes it was sent
+    /// under other numbers.</summary>
+    public string? History { get; init; }
+
     internal static Event Failed(string error) => new("error", 0, [], [], [], false, error);
 
     internal static Event Of(string name, string data)
@@ -160,6 +167,8 @@ public sealed record Event(
             {
                 Part = d.TryGetProperty("part", out var p) && p.TryGetInt32(out var part) ? part : 0,
                 More = d.TryGetProperty("more", out var m) && m.ValueKind == JsonValueKind.True,
+                History = d.TryGetProperty("history", out var h) && h.ValueKind == JsonValueKind.String
+                    ? h.GetString() : null,
             };
         }
         catch (JsonException e)

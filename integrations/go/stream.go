@@ -32,14 +32,23 @@ type Event struct {
 	Puts   []Row
 	Dels   []int64
 	Schema bool // the collection's schema changed
-	Err    error
+	// History is the history Seq is of, which a seed's last part names
+	// where it is not the root's ("" then): resume with
+	// since=<seq>@<History>. A server back from a power loss at an older
+	// change forks its history there, and a stream resumed past that
+	// change -- with since=<seq> alone, read as the root's -- is seeded
+	// again rather than answered from changes it was sent under other
+	// numbers.
+	History string
+	Err     error
 }
 
 // Subscribe streams a collection's rows that match filter, and every change
 // to them, over server-sent events (GET /<collection>/changes): a seed
 // first, then each change as it lands. filter is the REST surface's query
 // string -- year=gte.2024, where=<a FennecQL condition>, select=title,year,
-// since=<a seq> to resume -- and takes no parameters. The channel closes
+// since=<a seq> to resume, since=<a seq>@<History> where the last seed named
+// a History -- and takes no parameters. The channel closes
 // when ctx is done or the stream ends; a stream that ends for any other
 // reason sends an "error" event first.
 func (c *Client) Subscribe(ctx context.Context, collection string, filter url.Values) (<-chan Event, error) {
@@ -118,15 +127,16 @@ func (c *Client) Subscribe(ctx context.Context, collection string, filter url.Va
 
 func eventOf(name string, data []byte) Event {
 	var body struct {
-		Seq    uint64  `json:"seq"`
-		Rows   []Row   `json:"rows"`
-		Part   int     `json:"part"`
-		More   bool    `json:"more"`
-		Puts   []Row   `json:"puts"`
-		Dels   []int64 `json:"dels"`
-		Schema bool    `json:"schema"`
-		Error  string  `json:"error"`
-		Status int     `json:"status"`
+		Seq     uint64  `json:"seq"`
+		Rows    []Row   `json:"rows"`
+		Part    int     `json:"part"`
+		More    bool    `json:"more"`
+		Puts    []Row   `json:"puts"`
+		Dels    []int64 `json:"dels"`
+		Schema  bool    `json:"schema"`
+		History string  `json:"history"`
+		Error   string  `json:"error"`
+		Status  int     `json:"status"`
 	}
 	if err := json.Unmarshal(data, &body); err != nil {
 		return Event{Type: "error", Err: fmt.Errorf("fennecdb: an event of the subscription: %w", err)}
@@ -140,7 +150,7 @@ func eventOf(name string, data []byte) Event {
 		}
 		return Event{Type: "error", Err: errors.New("fennecdb: " + body.Error)}
 	}
-	return Event{Type: name, Seq: body.Seq, Rows: body.Rows, Part: body.Part, More: body.More, Puts: body.Puts, Dels: body.Dels, Schema: body.Schema}
+	return Event{Type: name, Seq: body.Seq, Rows: body.Rows, Part: body.Part, More: body.More, Puts: body.Puts, Dels: body.Dels, Schema: body.Schema, History: body.History}
 }
 
 // Change is one write on the server's disk.

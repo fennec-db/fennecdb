@@ -65,7 +65,7 @@ use std::net::{Shutdown, TcpStream};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub mod compare;
 mod standing;
@@ -187,27 +187,10 @@ impl Clocks for SystemClocks {
     }
 }
 
-/// The id of a history forked from `history` -- a promotion, a restore:
-/// `fresh`'s bottom half under the top half of the first history it took,
-/// which names its lineage, the database it was made as; a history begun
-/// from the root takes `fresh` whole, a lineage of its own. A client
-/// orders positions by their term within a lineage alone: a tenant
-/// deleted and made again under its name starts again at term 1, below
-/// the old one's, and a client that held the old position refused home's
-/// new one as a fenced primary's word on another branch, every read near
-/// waiting its whole wait for good. Never an id the lineage holds.
+/// The id of a history forked from `history` -- a promotion, a restore
+/// ([`fennec_core::history::History::fork_id`]).
 pub fn fork_id(history: &fennec_core::history::History, fresh: u64) -> u64 {
-    let Some(&(first, _)) = history.lineage.first() else {
-        return fresh;
-    };
-    let mut low = (fresh & 0xffff_ffff).max(1);
-    loop {
-        let id = (first & !0xffff_ffff) | low;
-        if history.lineage.iter().all(|&(held, _)| held != id) {
-            return id;
-        }
-        low = (low % 0xffff_ffff) + 1;
-    }
+    history.fork_id(fresh)
 }
 
 /// The lineage of a history: the top half of its first id, which every
@@ -238,15 +221,7 @@ pub fn fresh_id() -> u64 {
     if let Some(id) = sim::drawn_id() {
         return id;
     }
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-    );
-    h.write_u32(std::process::id());
-    h.finish().max(1)
+    fennec_core::history::fresh_id()
 }
 
 /// Where a stream's reader stands, judged against the database and the
@@ -2114,6 +2089,15 @@ impl Sink for Tee {
         self.feed.mark_durable(upto);
         Ok(())
     }
+    /// [`Self::sync`] by the file's own fsync: a server's open marking its
+    /// run (`Database::note_run`).
+    fn sync_direct(&mut self) -> fennec_core::error::Result<()> {
+        let upto = self.feed.seq();
+        self.note_now();
+        self.file.sync_direct()?;
+        self.feed.mark_durable(upto);
+        Ok(())
+    }
     fn flush(&mut self) -> fennec_core::error::Result<Option<Durability>> {
         let upto = self.feed.seq();
         let noted = self.feed.note(self.mark());
@@ -2275,6 +2259,10 @@ fn open_as(
 /// it has replicas -- the root history is every database's. `role` is what
 /// a replica's file is to the server ("a replica's file", "a standby's
 /// directory"), `takes` what a primary takes ("writes").
+///
+/// A primary's run is settled after ([`settle_run`]) where `runs` says its
+/// file is streamed -- a database server's, not the router's directory,
+/// which only routers follow, by replication.
 pub fn settle_history(
     db: &mut Database,
     path: &str,
@@ -2282,18 +2270,20 @@ pub fn settle_history(
     replicating: bool,
     follows: bool,
     promote: bool,
+    runs: bool,
 ) -> std::result::Result<(), String> {
     let following = db.history().following;
     let result = if follows {
-        let lineage = db.history().lineage.clone();
-        db.follow(lineage)
-    } else if promote {
-        if !following {
-            crate::log!("--promote: {path} is not {role}; it opens as it is");
-            return Ok(());
-        }
+        // The lineage as the file had it, before a fork the open made
+        // where it did not stop clean: one no primary holds.
+        db.follow(db.history_found().lineage)
+    } else if promote && following {
         let id = fork_id(db.history(), fresh_id());
-        let r = db.fork(id).and_then(|_| db.sync());
+        // Its run noted on the new history, a server's file's.
+        let r =
+            db.fork(id)
+                .and_then(|_| db.sync())
+                .and_then(|_| if runs { db.note_run() } else { Ok(()) });
         if r.is_ok() {
             crate::log!(
                 "promoted: {path} takes {takes} from change {} on, history {id:016x}",
@@ -2306,12 +2296,69 @@ pub fn settle_history(
             "{path} is {role}. Start it with --replica-of <primary> to go on following, \
              or with --promote to take {takes} -- its history forks there"
         ));
-    } else if replicating && db.history().lineage.is_empty() {
-        db.fork(fresh_id()).and_then(|_| db.sync())
     } else {
-        Ok(())
+        if promote {
+            crate::log!("--promote: {path} is not {role}; it opens as it is");
+        }
+        match runs {
+            true => settle_run(db, replicating).map(|forked| {
+                if let Some(id) = forked.filter(|_| !db.stopped_clean()) {
+                    crate::log!("{}", unclean_fork(path, db.change_seq(), id));
+                }
+            }),
+            false if promote => Ok(()),
+            false if replicating && db.history().lineage.is_empty() => {
+                db.fork(fresh_id()).and_then(|_| db.sync())
+            }
+            false => Ok(()),
+        }
     };
     result.map_err(|e| format!("could not settle {path}'s history: {e}"))
+}
+
+/// A primary's run, settled as a server opens its file to write it: a
+/// history of its own where the file did not stop clean
+/// (`Database::stopped_clean`) -- the open forked it already, before
+/// anything it wrote (`Database::forked_on_open`), and a sink that is no
+/// file's, a simulation's, forks here -- or where it is to have its first
+/// replica and is on the root's, every database's; then the run noted
+/// (`Database::note_run`), on disk before anything is served, its note
+/// written again after each rewrite's image. The id of the history it
+/// forked, where it forked.
+///
+/// A change stream is sent a write before its fsync -- under `--sync <ms>`
+/// and `off` by design, under `always` in the moment between the append and
+/// the fsync -- and a server that comes back from a power loss at an older
+/// change numbers its next writes with the changes its streams already
+/// had. Forked where the file came back, every change past it is another
+/// history's, and a stream resumed past it is seeded again
+/// (`sse::Opened::open`, `History::holds`); one at or before it resumes, as
+/// a replica does across a promotion. The note keeps the file from ending
+/// with the last stop's mark while this run writes it: a power loss that
+/// takes all this run wrote then still leaves a file that did not stop
+/// clean.
+pub fn settle_run(db: &mut Database, replicating: bool) -> fennec_core::error::Result<Option<u64>> {
+    if let Some(id) = db.forked_on_open() {
+        db.note_run()?;
+        return Ok(Some(id));
+    }
+    let forked = (!db.stopped_clean() || (replicating && db.history().lineage.is_empty()))
+        .then(|| fork_id(db.history(), fresh_id()));
+    if let Some(id) = forked {
+        db.fork(id)?;
+    }
+    // The fork's record on disk with the note, by its one fsync.
+    db.note_run()?;
+    Ok(forked)
+}
+
+/// What a server says as it forks the history of a file that did not stop
+/// clean.
+pub fn unclean_fork(path: &str, seq: u64, id: u64) -> String {
+    format!(
+        "{path} did not stop clean: its history forks at change {seq} (history {id:016x}), \
+         and a change stream resumed past it is seeded again"
+    )
 }
 
 // ------------------------------------------------------------- the primary
@@ -4945,6 +4992,9 @@ impl Follower {
         let id = fork_id(g.history(), fresh);
         g.fork(id)?;
         g.sync()?;
+        // A primary's run from here (`settle_run`): its note after each
+        // rewrite's image.
+        g.note_run()?;
         Ok((g.change_seq(), id))
     }
 
@@ -5441,6 +5491,85 @@ mod tests {
         );
         // 0's bottom half is 1, which the first history holds.
         assert_eq!(fork_id(&again, 0), 0xaaaa_bbbb_0000_0002);
+    }
+
+    /// A server's run (`settle_run`): its file stopped clean -- new, or a
+    /// stop's `close_log` -- keeps its history and is noted; one a crash
+    /// left forks at the change it came back at, so a stream resumed past
+    /// it is seeded again; and a primary with replicas gets a history of
+    /// its own from the root's either way.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn a_run_forks_only_where_its_file_did_not_stop_clean() {
+        let (d, path) = scratch("run");
+        let open = || fennec_core::fs::open_serving(&path, true, Box::new(Ok)).unwrap();
+        // A server's stop: synced, marked, the process gone.
+        let stop = |mut db: Database| {
+            db.close_log();
+            std::mem::forget(db);
+        };
+        let mut db = open();
+        assert_eq!(settle_run(&mut db, false).unwrap(), None, "a new file");
+        run(&mut db, "create collection t (n int)");
+        run(&mut db, "put t {n: 1}");
+        stop(db);
+        let mut db = open();
+        assert_eq!(settle_run(&mut db, false).unwrap(), None, "a clean stop");
+        assert!(db.history().lineage.is_empty(), "a clean stop's history");
+        run(&mut db, "put t {n: 2}");
+        db.write_out().unwrap();
+        // Killed: what it wrote past its last fsync may be gone.
+        std::mem::forget(db);
+        let mut db = open();
+        let at = db.change_seq();
+        let id = settle_run(&mut db, false).unwrap().expect("a crash forks");
+        assert_eq!(db.history().lineage, vec![(id, at)]);
+        stop(db);
+        let mut db = open();
+        assert_eq!(settle_run(&mut db, true).unwrap(), None, "kept to its stop");
+        assert_eq!(db.history().lineage, vec![(id, at)]);
+        stop(db);
+        let _ = std::fs::remove_dir_all(&d);
+        // The root's, replicated: a history of its own from a clean stop.
+        let (d, path) = scratch("run-replicated");
+        let mut db = fennec_core::fs::open_serving(&path, true, Box::new(Ok)).unwrap();
+        assert!(settle_run(&mut db, true).unwrap().is_some());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+        // A power loss tore the run's last write, and a start cut it and
+        // was killed before it settled its run -- an address not yet bound,
+        // `exit::now` -- then a tool opened the file and closed it: the next
+        // start still holds no stream's cursor past where the file came
+        // back, its fork the first open's (`Database::forked_on_open`).
+        let (d, path) = scratch("run-unsettled");
+        let open = || fennec_core::fs::open_serving(&path, true, Box::new(Ok)).unwrap();
+        let mut db = open();
+        settle_run(&mut db, false).unwrap();
+        run(&mut db, "create collection t (n int)");
+        run(&mut db, "put t {n: 1}");
+        db.write_out().unwrap();
+        let at = db.change_seq();
+        run(&mut db, "put t {n: 2}");
+        db.write_out().unwrap();
+        std::mem::forget(db);
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(f.metadata().unwrap().len() - 3).unwrap();
+        drop(f);
+        let db = open();
+        assert!(db.cut_on_open().is_some(), "the torn write was not cut");
+        assert_eq!(db.forked_on_open(), Some(db.history().current()));
+        std::mem::forget(db);
+        drop(fennec_core::fs::open(&path).unwrap());
+        let mut db = open();
+        settle_run(&mut db, false).unwrap();
+        assert!(
+            !db.history().holds(0, at + 1, db.change_seq() + 1),
+            "a stream past where the file came back resumes: {:?}",
+            db.history()
+        );
+        assert_eq!(db.history().lineage.first().map(|e| e.1), Some(at));
+        stop(db);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// What every write's `Feed::push` touches under the ring's lock -- its
@@ -6082,7 +6211,17 @@ mod tests {
                 .unwrap();
 
             let (mut db, feed) = open(&path, 1 << 20).unwrap();
-            let cut = std::fs::metadata(&path).unwrap().len();
+            // Killed, the file did not stop clean: the history the open
+            // forked follows the cut's mark (`Database::fork_if_unclean`).
+            let forked = db
+                .forked_on_open()
+                .map_or(0, |_| db.history().record().len() as u64);
+            let cut = std::fs::metadata(&path).unwrap().len() - forked;
+            assert_eq!(
+                forked > 0,
+                killed,
+                "a fork where the file stopped clean, or none where not"
+            );
             assert!(
                 (whole..whole + torn.len() as u64).contains(&cut),
                 "the torn record was not cut: {whole} bytes whole, {cut} after the open"

@@ -1349,10 +1349,13 @@ grafana-check:
 ## by `systemd-analyze verify`, started and used -- a region, two nodes and
 ## a tenant made through the global router, its tokens on no command line
 ## and no environment readable by another role, its limits and sandbox in
-## force, a stop that syncs, a sealed archive copied to a bucket by real
-## rclone while written and the copy's success read off a real
-## node_exporter, a new disk's archive refused over the bucket's, the
-## standby router promoted by the units -- then both removed
+## force, a stop that syncs, a node's sealed root written into SeaweedFS by
+## its archiver while its tenant is written and restored row for row, a
+## standby archiver taking the root, another address of the node refused,
+## the node moved by the runbook's lines (both archivers stopped, one
+## started with --node-moved until it holds, the other its standby taking
+## the root after it without), the standby router promoted by the units --
+## then all removed
 PROMTOOL = docker run --rm -v "$(CURDIR)/deploy/alerts:/a:ro" -w /a --entrypoint promtool prom/prometheus:v3.15.0
 deploy-check:
 	$(PROMTOOL) check rules fennecdb.rules.yml

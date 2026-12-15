@@ -2201,18 +2201,19 @@ certain, it frees nothing on macOS, and there it is kept.
 **`deploy/` is the kit for running regions, held to the binaries by two
 checks** (`deploy/RUNBOOK.md`). systemd units for a tenant node, a region's
 router and its standby, the global router and its standby, a node's
-archiver (`fennec-archive@<node>`) and its rclone copy to a bucket, and
-cloudflared; their environment files (`deploy/env/`), alert rules for
-Prometheus and Grafana (`deploy/alerts/`) and the runbook. A token goes in
-an environment file systemd reads as root (`EnvironmentFile=`, 0600), the
-archive key and the tunnel's and rclone's credentials through
-`LoadCredential=`, and never on a command line, which `ps` shows every user
-(every token has a variable, and an empty one is none: An empty token is
-no token, above). Each role runs as a user of its own (`fennec-node`,
-`fennec-router`, `fennec-archive`, `fennec-sync`): a process reads
-`/proc/<pid>/environ` of its own user's processes, which `ProtectProc=`
-hides only from other users, so one `fennec` user let rclone read the
-archiver's replication token. No `ProcSubset=pid`: it hid `/proc/meminfo`,
+archiver (`fennec-archive@<node>`), which writes the node's root into a
+bucket itself, and cloudflared; their environment files (`deploy/env/`),
+alert rules for Prometheus and Grafana (`deploy/alerts/`) and the runbook.
+A token goes in an environment file systemd reads as root
+(`EnvironmentFile=`, 0600), the bucket's key pair too (`archive-s3.env`:
+fennec reads `AWS_*` from the environment alone), the archive key and the
+tunnel's credentials through `LoadCredential=`, and never on a command
+line, which `ps` shows every user (every token has a variable, and an
+empty one is none: An empty token is no token, above). Each role runs as a
+user of its own (`fennec-node`, `fennec-router`, `fennec-archive`): a
+process reads `/proc/<pid>/environ` of its own user's processes, which
+`ProtectProc=` hides only from other users, so one `fennec` user let the
+bucket sync read the archiver's replication token. No `ProcSubset=pid`: it hid `/proc/meminfo`,
 and with it `cache::room`, the compact before a file outgrows the page
 cache. The tunnel's hostname is public, so `cloudflared/config.yml` sends a
 tenant's paths alone to the router and answers 404 to the rest -- a
@@ -2225,33 +2226,23 @@ in front says who: the entry sends a service token
 (`ACCESS_CLIENT_ID`/`ACCESS_CLIENT_SECRET`, both or neither) and the router
 drops `CF-Access-Client-*` before a node (`forwarded_headers`, which
 `forward` now shares with `forward_near`: its own copy of the filter kept
-the token once only the shared one dropped it). The bucket copy is
-`deploy/bin/fennec-archive-sync`, `rclone copy` (never `sync`: a lost
-archive takes nothing from the bucket, whose lifecycle rule expires what
-`--keep` let go of) with `--local-no-check-updated` -- rclone refused a
-segment growing as it read it, so a busy tenant's newest segment never
-reached the bucket, every run failing in the test -- and `--fast-list`,
-of the files the archiver's group may read: fennecdb makes every file 0600
-whatever the archiver's `UMask`, so each run first gives the group read of
-the archive as root (`ExecStartPre=+chmod -R g+rX`), and lists what the
-group then reads (`--files-from-raw`), since a busy tenant's 64 MB segment
-made between that step and rclone's listing failed the run. A directory
-the group cannot read that is older than the run -- its change time before
-`began`, which the unit touches before the chmod -- is one the chmod never
-reached (its `-` lets a failure or a missing `+` pass, and the root's own
-`StateDirectoryMode=0750` passed the script's first look), so the run
-fails: passed over, a tenant was left out of the bucket while every run
-wrote its success and `FennecArchiveSyncStale` never fired (G14's review,
-F5; `make deploy-check` runs the sync with the chmod taken out). It
-refuses a first copy from an archive it has not copied before (the
-directory's filesystem and inode, noted in its state directory) where the
-bucket holds a file the disk does not, since a rebuilt machine's new
-archive rewrote the bucket's `history`, `began` and `presence` within the
-timer's first five minutes; and writes each success into node_exporter's
-textfile collector 0644 -- under the unit's `UMask` it was 0600,
-node_exporter read nothing and `FennecArchiveSyncStale` could never fire,
-so the test scrapes a real node_exporter (`FennecTextfileUnread`,
-`FennecArchiveSyncUnreported` over the absent case). Access outside strict
+the token once only the shared one dropped it). The node's
+archive goes into its bucket from the archiver itself (`fennec archive
+--tenants <node> s3://${FENNEC_ARCHIVE_BUCKET}/<node>`), under one lease
+for the node, so the same unit on a second machine is a standby; until T2
+of the node archive it wrote a directory that `deploy/bin/fennec-archive-sync`
+copied every five minutes with `rclone copy` -- never `sync`, so a lost
+archive took nothing from the bucket -- its own state for a new disk's
+first copy, a chmod for the group's read, and a textfile metric for
+node_exporter, each a check of its own, all gone with it: a fenced writer
+in the bucket needs none of them. Its images that come on the stream wait
+in `TMPDIR`, set to the unit's state directory since `PrivateTmp=`'s `/tmp`
+is a tmpfs on many distributions; a refusal (exit 2) -- another node's
+address than the root's -- stops the unit (`RestartPreventExitStatus=2`)
+rather than restarting into it, and `FENNEC_ARCHIVE_FLAGS=--node-moved` in
+the node's file, once, lets it follow a node that moved. A store with no
+S3 API takes a directory archive and a sync tool, `rclone copy` with
+`--local-no-check-updated` (the runbook's note). Access outside strict
 service token authentication answers a service token's request with a
 `CF_Authorization` cookie for the hostname, so the entry drops `Set-Cookie`
 from every answer (no router or node sets one), the router drops every
@@ -2267,8 +2258,7 @@ marks its node). The rules read
 Prometheus's `up` by job for processes that export nothing because they
 are down, a router's role (primary, standby) taken from its last
 `fennec_router_following`; `tests/datadog.rs` passes over `job` and
-`instance` matchers, holds the jobs to the rules' scrape config and the
-textfile metric to the unit writing it. A standby router's
+`instance` matchers and holds the jobs to the rules' scrape config. A standby router's
 unit carries its primary's flags and the same directory file and conflicts
 with the primary's, and a promotion is `POST /_replication/promote` and the
 switch of units at once: `--replica-of` makes any file follow again
@@ -2279,10 +2269,16 @@ systemd in two privileged containers (`deploy/Dockerfile`'s `systemd`, whose
 boot script makes `/` shared first: systemd in a container leaves it
 private, and `LoadCredential=` then hands a service an empty directory) and
 installs, verifies, starts and uses every unit (`deploy/test/units.py`:
-real rclone into a `local` remote while a tenant takes 64 KB rows as fast
-as it can, the copy verified as an archive; every role's user refused
-every other role's environment; `/proc/meminfo` read in the node's mount
-namespace);
+the archiver writing its node's sealed root into SeaweedFS, a container
+on the run's network, while a tenant takes 64 KB rows as fast as it can,
+the root restored row for row, a standby on the other machine taking it,
+another address of the node refused and the unit left stopped, then both
+machines' archivers on the root's address and the node moved by the
+runbook's lines -- both stopped, the holder last, one started with
+`--node-moved` until its start says `holding generation`, the other its
+standby, which takes the moved root without the flag; every role's user
+refused every other role's environment; `/proc/meminfo` read in the node's
+mount namespace);
 fennec-shard's `tests/datadog.rs` holds every metric and label value the
 rules read to a scrape of every kind of process, a leasing router and a
 replicated node among them, and Grafana's rules to Prometheus's. `make
@@ -2828,7 +2824,7 @@ What was measured, and where. The ten archives of the binaries are 0.2.0's own (
 | Maven `fennecdb`, the jar | 328 961 | 336 285, scaled | 370 000 |
 | Maven `fennecdb-android`, the AAR | 5 068 169 | 5 331 266 (`library`) | 5 865 000 |
 | pub.dev `fennecdb` | 98 212 | 102 807 | 120 000 |
-| pub.dev `fennecdb_flutter` | 34 514 079 | 13 809 812 | 14 000 000, its own check's |
+| pub.dev `fennecdb_flutter` | 34 514 079 | 13 809 812 | 14 200 000, its own check's |
 
 0.2.0's columns are the release's assets, `packages.yml`'s artifacts of its run (42960475885: the wheel, the sdist, npm's four, the `.nupkg`) and the registries' own answers for the rest (`repo1.maven.org`'s `Content-Length`, pub.dev's archive). The Flutter plugin keeps the one ceiling it had, `tools/flutter_archive_check.py`'s `LIMIT_PACKED`, which CI's Flutter job holds on every change with the archive's layout: its entry names that figure (`ceiling`, `held`), and `tools/test_size_check.py` holds the two to each other, so the plugin has not two ceilings to raise.
 
@@ -2923,6 +2919,15 @@ ABI: 13 111 191 bytes packed and 24 596 463 unpacked, each Mach-O once
 `tools/flutter_archive_check.py` holds the archive to, 14 MB packed and 26
 MB unpacked, are the 1.0 plan's: the libraries once, with room for them to
 grow by about the 5% the plan gives a native library.
+
+By 15 December they had: main's archive was 13 932 251 bytes packed and
+25 998 341 unpacked, 1 659 under the ceiling. A stream's history (F3, pull
+request #873) grew each Apple slice by about 8 KB and each Android library
+by about 5.5 KB -- the run's note at a writing open, the history kept per
+shape and sent on a resume -- to 13 962 055 and 26 064 821, and the
+ceilings rose to 14.2 MB and 26.4 MB: that and about 1% room, rounded up to
+a hundred thousand bytes, so the next growth is a pull request stating its
+cost again.
 
 macOS takes a dylib, the owner's choice over a framework: a framework
 without versions is iOS's layout, which code signing on macOS refuses.

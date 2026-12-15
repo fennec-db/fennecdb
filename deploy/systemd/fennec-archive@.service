@@ -1,17 +1,21 @@
 # A node's archive: every write of every tenant of the node, kept with the
-# time it was made, over one connection however many tenants it holds
-# (fennec archive --tenants). One instance a node, named after it, on a
-# machine apart from the node's -- an archive on the node's own disk is lost
-# with it:
+# time it was made, over one connection however many tenants it holds, put
+# straight into a bucket (fennec archive --tenants <node> s3://...): the
+# node's root at s3://${FENNEC_ARCHIVE_BUCKET}/<node>, a line a tenant, under
+# one lease for the node. One instance a node, named after it, on a machine
+# apart from the node's; the same unit on a second machine waits as a
+# standby, asking nothing, and takes the root once the first is gone:
 #
 #   install -m 0644 fennec-archive@.service /etc/systemd/system/
 #   install -m 0600 ../env/archive.env /etc/fennecdb/archive.env         # the token
+#   install -m 0600 ../env/archive-s3.env /etc/fennecdb/archive-s3.env   # the bucket and its keys
 #   install -m 0644 ../env/archive-node.env /etc/fennecdb/archive-eu-a.env # the node
-#   fennec key /etc/fennecdb/archive.key    # once; keep a copy apart from the archive
+#   fennec key /etc/fennecdb/archive.key    # once; keep a copy apart from the bucket
 #   systemctl enable --now fennec-archive@eu-a
 #
-# The archive goes to a bucket with fennec-archive-sync@.service; a restore
-# reads it back (deploy/RUNBOOK.md, "Archives and restores").
+# A restore reads the bucket back (deploy/RUNBOOK.md, "Archives and
+# restores"); a store with no S3 API takes a directory archive and a sync
+# tool instead (the runbook's note).
 
 [Unit]
 Description=fennecdb archive of node %i (fennec archive --tenants)
@@ -24,41 +28,53 @@ Type=exec
 User=fennec-archive
 Group=fennec-archive
 EnvironmentFile=/etc/fennecdb/archive.env
+# The bucket, its store and its key pair (AWS_ACCESS_KEY_ID and
+# AWS_SECRET_ACCESS_KEY): fennec reads them from the environment alone,
+# never a flag, which `ps` shows. 0600, root's, as every secret's file.
+EnvironmentFile=/etc/fennecdb/archive-s3.env
 EnvironmentFile=/etc/fennecdb/archive-%i.env
-# The archive is sealed (ChaCha20-Poly1305): a copy in a bucket is out of
-# reach of the disk's encryption. The key is handed over as a credential,
+# The archive is sealed (ChaCha20-Poly1305): a bucket is out of reach of
+# the disk's encryption. The key is handed over as a credential,
 # readable by this service alone, for as long as it runs; FENNEC_KEY_FILE
 # names where. Take both lines out for an archive kept in the clear.
 LoadCredential=archive.key:/etc/fennecdb/archive.key
 Environment=FENNEC_KEY_FILE=%d/archive.key
-# An image of each tenant's end every hour, so a restore replays an hour of
-# writes at most; what no restore within a week needs is let go of. The
-# replication token is FENNEC_REPLICATION_TOKEN, from archive.env.
+# Each tenant's writes put every second while they come (--archive-every
+# 1s, the default; 10s puts a tenth of the objects), an image of each
+# tenant's end every hour, so a restore replays an hour of writes at most;
+# what no restore within a week needs is let go of. The replication token
+# is FENNEC_REPLICATION_TOKEN, from archive.env. FENNEC_ARCHIVE_FLAGS, in
+# the node's file and unset there, takes --node-moved once after the
+# node's address changed (the runbook).
 ExecStart=/usr/local/bin/fennec archive --tenants ${FENNEC_NODE_URL} \
-    /var/lib/fennecdb/archive/%i --image-every 1h --keep 7d
+    s3://${FENNEC_ARCHIVE_BUCKET}/%i --image-every 1h --keep 7d $FENNEC_ARCHIVE_FLAGS
+# Images the node sends on the stream wait here for their puts, 4 GiB at
+# most and one image: on the state directory's disk, where PrivateTmp='s
+# /tmp would be the host's, a tmpfs -- memory -- on many distributions.
+Environment=TMPDIR=%S/fennecdb/archive/%i
 # It reconnects on its own (5 s apart at most) while the node is away; it
-# ends only on a stop, or on an archive it cannot read.
+# ends only on a stop, or on a root it cannot read. Exit 2 is a refusal a
+# restart meets again -- another node's address than the root's, a flag
+# or an address malformed -- and stops the unit, said in its journal.
 Restart=on-failure
 RestartSec=5s
+RestartPreventExitStatus=2
 
-# SIGTERM: the segment being written is closed and synced, every archive
-# left where a restore reads it to the end.
+# SIGTERM: every write taken is put, then each tenant's line ends, then the
+# root, so the next holder takes it at once, reading one manifest. Past
+# TimeoutStopSec the stop is a crash: the next holder waits 33 s and reads
+# each line's end (the runbook says when to give it longer).
 KillSignal=SIGTERM
 TimeoutStopSec=30s
 
-# A segment file is open only while its tenant writes; with room for many.
 LimitNOFILE=4096
 LimitCORE=0
 
-# Group-readable, so the bucket sync (fennec-sync, in this group) reads the
-# archive and nothing else of this service's: sealed with the key, its
-# files say nothing without it. fennec makes each file 0600 and each
-# directory 0700 whatever the UMask; the sync's run gives the group read
-# of them first (fennec-archive-sync@.service's ExecStartPre=).
+# The images' scratch alone: the archive is in the bucket.
 StateDirectory=fennecdb/archive/%i
-StateDirectoryMode=0750
+StateDirectoryMode=0700
 ReadWritePaths=/var/lib/fennecdb/archive/%i
-UMask=0027
+UMask=0077
 
 NoNewPrivileges=yes
 CapabilityBoundingSet=
