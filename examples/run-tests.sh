@@ -168,6 +168,18 @@ run_dispatch() {
         FENNEC_SHARD="${DISPATCH_FENNEC_SHARD:-$root/target/debug/fennec-shard}" sh scripts/ci.sh)
 }
 
+# Rookery (examples/collab/scripts/ci.sh): lint, and its board and security
+# tests, each file over a cluster of its own -- two tenant nodes and
+# fennec-shard -- and browser replicas run in Node on this checkout's
+# fennec.wasm.
+run_collab() {
+    has node || { missing node "collab"; return; }
+    w=$(npm_example collab)
+    [ -x "${COLLAB_FENNEC_SHARD:-$root/target/debug/fennec-shard}" ] || "$cargo" build -q -p fennec-shard --manifest-path "$root/Cargo.toml"
+    (cd "$w" && FENNEC_SERVER="${COLLAB_FENNEC_SERVER:-$root/target/debug/fennec-server}" \
+        FENNEC_SHARD="${COLLAB_FENNEC_SHARD:-$root/target/debug/fennec-shard}" sh scripts/ci.sh)
+}
+
 # The recipes (examples/recipes/ci.sh): auth.sh, the files demo against an
 # S3-compatible store in Docker and the functions demo, each against this
 # checkout's server and web/, and their outputs held to golden/*.txt and the
@@ -231,7 +243,7 @@ run_flutter() {
     (cd "$here/flutter" && ./run-tests.sh)
 }
 
-all="node-server web-local react shop ledger saas analytics dispatch recipes python go dotnet rust swift kotlin-android flutter"
+all="node-server web-local react shop ledger saas analytics dispatch collab recipes python go dotnet rust swift kotlin-android flutter"
 "$cargo" build -q -p fennec-server --manifest-path "$root/Cargo.toml"
 for e in ${*:-$all}; do
     echo "== $e"
@@ -244,6 +256,7 @@ for e in ${*:-$all}; do
         saas) run_saas ;;
         analytics) run_analytics ;;
         dispatch) run_dispatch ;;
+        collab) run_collab ;;
         recipes) run_recipes ;;
         python) run_python ;;
         go) run_go ;;

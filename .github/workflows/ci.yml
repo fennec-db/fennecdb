@@ -2763,6 +2763,60 @@ jobs:
             target/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
+  # examples/collab: Rookery, a live workshop wall, over release
+  # fennec-server tenant nodes and fennec-shard -- its board tests (browser
+  # replicas in Node: optimistic offline writes, refusals merged, dots
+  # spent by a bound statement, drafts revealed by one call) and its
+  # security matrix by six identities. A job of its own, like the saas
+  # one's: release binaries, and a cluster a test file.
+  collab:
+    name: examples (collab)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned toolchain
+        run: rustup show
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: v2-ubuntu-latest-collab-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: v2-ubuntu-latest-collab-${{ hashFiles('rust-toolchain.toml') }}-
+
+      - name: Rookery
+        run: |
+          make wasm
+          cargo build --release -p fennec-server -p fennec-shard
+          COLLAB_FENNEC_SERVER="$PWD/target/release/fennec-server" COLLAB_FENNEC_SHARD="$PWD/target/release/fennec-shard" \
+            examples/run-tests.sh collab
+
+      - name: Prune target/ to the crates from outside the workspace (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: sh tools/ci_prune_target.sh
+
+      - name: Save the cache (main only)
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   # examples/analytics: Kestrel, product analytics over a release
   # fennec-server tenant node -- 40 days of history folded by the rollup
   # worker, its correctness tests against brute force (rollups, funnel,
