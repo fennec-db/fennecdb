@@ -743,47 +743,60 @@ fn an_image_uploading_holds_no_segment() {
     image.open();
 }
 
-/// Writes faster than the bucket takes them, past the file's ring: the
-/// archive's stream falls behind it and is sent the database whole, put as
-/// an image past the bucket's end; the server goes on answering, the bucket
-/// reaches every write, and the next server holds them all. Mutation: the
-/// stream's image refused as a stream starting past the bucket's end (the
-/// server stopped, exit 1).
+/// The flags of a server whose writes [`outrun`] the bucket: a ring of one
+/// mebibyte, and each write on disk as it is answered, so an image of them
+/// goes out at once.
+const OUTRUN: [&str; 4] = ["--replication-buffer", "1", "--sync", "always"];
+
+/// Writes four times the ring's mebibyte past the change the bucket ends
+/// at, while it refuses the segment's put: the stream asked again once the
+/// put goes through is asked from a change the ring let go of, and is sent
+/// the database in its place. A refused put cuts the stream, and the
+/// writer, keeping the segment, lets none be asked again until it is put,
+/// so no stream takes a write meanwhile. The put is refused, not held: a
+/// stream behind a held put falls behind the ring only once the held put,
+/// the put's worth waiting and the loopback pair between them are full,
+/// which the writer's pace and each system's sizes for the pair settle (on
+/// Windows the 40 MiB written fit, and the stream kept its place). Four
+/// rows written over and over, so the image is of four rows.
+/// The last write's `n`, which row 1 holds; the refusal is left to lift.
+fn outrun(s: &StandIn, c: &mut Client) -> u64 {
+    // Not retried by the client, as a 5xx is: the writer's own put fails.
+    s.fault(Fault {
+        when: When::method("PUT").key("app/writes-"),
+        act: Act::Status(403, "AccessDenied"),
+        times: None,
+    });
+    let text = "x".repeat(64 << 10);
+    let last = 64;
+    for n in 1..=last {
+        let q = format!("put t {{id: {}, n: {n}, s: '{text}'}}", n % 4 + 1);
+        let (status, body) = c.query(&q, &[]);
+        assert_eq!(status, 200, "{body}");
+        if n == 1 {
+            until(SPARE, "a segment's put refused", || {
+                c.metric("fennec_archive_put_errors_total")
+                    .is_some_and(|e| e > 0)
+            });
+        }
+    }
+    last
+}
+
+/// Writes past the file's ring while the bucket takes none of them
+/// ([`outrun`]): the archive's stream, asked again from where the bucket
+/// ends, is sent the database whole, put as an image past the bucket's end;
+/// the server goes on answering, the bucket reaches every write, and the
+/// next server holds them all. Mutation: the stream's image refused as a
+/// stream starting past the bucket's end (the server stopped, exit 1).
 #[test]
 fn writes_outrunning_the_bucket_go_as_an_image() {
     let s = stand_in();
-    let path = file("bh-outrun", "a");
-    let mut args = args_of(&s, &path);
-    // Each write on disk as it is answered, so the ring holds only what the
-    // stream has not sent: a stream that keeps up never falls behind it.
-    args.extend(["--replication-buffer", "1", "--sync", "always"].map(String::from));
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let env = env_of("AKIDA");
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let a = start_env(&args, &env);
+    let a = home_with(&s, &file("bh-outrun", "a"), "AKIDA", &OUTRUN);
     let mut c = Client::of(&a);
     made(&mut c);
-    let held = Gate::new();
-    s.fault(Fault {
-        when: When::method("PUT").key("app/writes-"),
-        act: Act::Hold(held.clone()),
-        times: Some(1),
-    });
-    // A segment's put held while a put's worth (16 MiB) waits behind it
-    // and 24 MiB more pass the ring's one: the stream backs up past what
-    // the ring keeps. Four rows written over and over, so the image sent
-    // in their place is of four rows, not of the 40 MiB: put in a debug
-    // build's time, under load.
-    let text = "x".repeat(64 << 10);
-    let last = 640;
-    for n in 1..=last {
-        let id = n % 4 + 1;
-        let (status, body) = c.query(&format!("put t {{id: {id}, n: {n}, s: '{text}'}}"), &[]);
-        assert_eq!(status, 200, "{body}");
-    }
-    assert!(held.reached(1, SPARE), "no segment's put was begun");
+    let last = outrun(&s, &mut c);
     s.clear();
-    held.open();
     assert!(
         a.logged("the writes outran the bucket", SPARE),
         "the stream behind the ring was not put as an image: {}",
@@ -814,32 +827,18 @@ fn writes_outrunning_the_bucket_go_as_an_image() {
 #[test]
 fn a_stop_with_the_bucket_behind_ends_at_what_it_holds() {
     let s = stand_in();
-    let more = ["--replication-buffer", "1", "--sync", "always"];
-    let a = home_with(&s, &file("bh-behind", "a"), "AKIDA", &more);
+    let a = home_with(&s, &file("bh-behind", "a"), "AKIDA", &OUTRUN);
     let mut c = Client::of(&a);
     made(&mut c);
-    let held = Gate::new();
-    s.fault(Fault {
-        when: When::method("PUT").key("app/writes-"),
-        act: Act::Hold(held.clone()),
-        times: Some(1),
-    });
     let image = Gate::new();
     s.fault(Fault {
         when: When::method("PUT").key("app/image-"),
         act: Act::Hang(image.clone()),
         times: None,
     });
-    // As `writes_outrunning_the_bucket_go_as_an_image` does: the stream
-    // backs up past the ring, and is sent an image in its place.
-    let text = "x".repeat(64 << 10);
-    for n in 1..=640 {
-        let id = n % 4 + 1;
-        let (status, body) = c.query(&format!("put t {{id: {id}, n: {n}, s: '{text}'}}"), &[]);
-        assert_eq!(status, 200, "{body}");
-    }
-    assert!(held.reached(1, SPARE), "no segment's put was begun");
-    held.open();
+    // The stream past the ring is sent an image in its place, which hangs.
+    outrun(&s, &mut c);
+    s.lift("app/writes-");
     assert!(image.reached(1, SPARE), "no image was begun");
     let target = c.metric("fennec_change_sequence").unwrap();
     let (code, log) = a.terminate();

@@ -38,7 +38,9 @@ fn sigterm_flushes_pending_writes() {
 }
 
 /// `--sync <ms>`: the syncer pushes what was written to disk within its
-/// interval, with no shutdown and no further write.
+/// interval, with no shutdown and no further write. Read as a looking tool
+/// reads a file, writing nothing to it ([`documents`]): a look may meet the
+/// write half appended, and passes it over until it is whole.
 #[test]
 fn interval_sync_flushes_in_background() {
     let path = tmp("shutdown", "interval.fennec");
@@ -56,6 +58,34 @@ fn interval_sync_flushes_in_background() {
         1,
         "the periodic syncer did not push the write to disk"
     );
+}
+
+/// A look at a live server's file leaves it as it was, byte for byte, and
+/// the server goes on writing it whole: what the polls above hold
+/// [`documents`] to. Opened to write, every look wrote a fork of the
+/// history into the file -- a running server has not marked it closed --
+/// and one meeting a record half appended cut it.
+#[test]
+fn a_look_at_a_live_servers_file_leaves_it_as_it_was() {
+    let path = tmp("shutdown", "looked.fennec");
+    let server = start(&["--file", path.to_str().unwrap(), "--sync", "always"]);
+    let mut c = server.http();
+    c.run("create collection t (name text)");
+    c.run(r#"put t {name: "one"}"#);
+    // Answered under `--sync always`, the write is in the file, and nothing
+    // writes the file again until the next request.
+    let before = std::fs::read(&path).unwrap();
+    for _ in 0..3 {
+        assert_eq!(documents(&path, "t"), 1);
+    }
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "a look wrote to the file the server serves"
+    );
+    c.run(r#"put t {name: "two"}"#);
+    let (code, log) = server.terminate();
+    assert_eq!(code, 0, "expected a clean exit\n{log}");
+    assert_eq!(documents(&path, "t"), 2, "a write was lost\n{log}");
 }
 
 /// `--sync <ms>` on a node: each tenant is synced on a thread of its own
