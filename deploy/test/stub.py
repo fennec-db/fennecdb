@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Stands in for cloudflared and rclone in the units' test, installed as
-/usr/bin/cloudflared and /usr/bin/rclone: the test holds the units -- their
-credentials, sandbox and the way systemd starts them -- not those programs,
-which a test machine has no account or bucket for.
+"""Stands in for cloudflared in the units' test, installed as
+/usr/bin/cloudflared: the test holds the unit -- its credentials, sandbox
+and the way systemd starts it -- not that program, which a test machine has
+no account for. (It stood in for rclone too until the kit's archive wrote
+its bucket itself.)
 
 It says what it was given, reads every file its arguments name that it
 should be able to read under the unit's sandbox, and exits 1 when one does
-not read. As cloudflared (Type=notify) it then tells systemd it is up and
-stays; as rclone it exits.
+not read. Then, cloudflared being Type=notify, it tells systemd it is up and
+stays.
 """
 
 import os
@@ -50,10 +51,5 @@ if name == "cloudflared":
     print("cloudflared stub: ready", flush=True)
     while True:
         time.sleep(3600)
-elif name == "rclone":
-    # rclone sync --config <file> --cache-dir <dir> <source> <remote>
-    source = args[-2]
-    ok = readable(after("--config")) and readable(source)
-    sys.exit(0 if ok else 1)
 else:
     sys.exit(f"stub.py does not stand in for {name}")
