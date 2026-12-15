@@ -514,23 +514,23 @@ bytes of `__text` on aarch64 macOS, its `__TEXT` the pages it was.
 holds no node waiting, built every graph record in a tail again, so a
 server's file handed to a page -- restored from its image while the stop
 wrote one -- had its whole graph linked there once the stop appended it: a
-5 000 x 128 file a server stopped loaded (`db.load`) in 906 ms against 3.6
-for its image, 30 000 x 64 in 806 against 24.3. The module reads a flat
+5 000 x 128 file a server stopped loaded (`db.load`) in 917 ms against 3.6
+for its image, 30 000 x 64 in 5 983 against 14.3. The module reads a flat
 record a server kept (versions 8 and 10) as the image's, and builds it
-again only where a node waits (`Read::flag`), as it does an image's:
-those files load in 5.6 and 29.9 ms, the tail's records replayed beside
-the image's index taken whole, and the 30 000 x 64 one stopped three
-times, 10 000 vectors each run, in 49.9 -- the module has no survey to
-find a graph's last record (`last`, `durable`), so it restores each record
-it meets: one for each stop that changed the graph, until a compaction
-drops them. Medians of 5, each file loaded into a fresh module
-under Node, begun under a load of 4-6 on the 8-core M1; the image figures
-moved by 1.1 ms at most between the two modules. The module is 14 bytes
-larger (878 201), its gzip 3 and its brotli 189 -- inside the 0.3 KB the
-layout of its bytes alone moves it; reading every kept version so,
-version 6 too, was 22, 32 and 79. Held by
-`vector::tests::a_graph_kept_in_a_tail_restores_in_the_module`, which reads
-a record as the module does (`restore_graph_as::<false>`): with the
+again only where a node waits (`Read::flag`), as it does an image's: those
+files load in 5.7 and 20.3 ms, the tail's records replayed beside the
+image's index taken whole, and the 30 000 x 64 one stopped three times,
+10 000 vectors each run, in 33.8. The module has no `survey` to find a
+graph's last record, so it restores each record it meets: one for each
+stop that changed the graph, until a compaction drops them. Medians of 5,
+each file loaded into a fresh module under Node, the vectors distinct,
+begun under a load of 4.1 on the 8-core M1; the image figures moved by 0.3
+ms at most between the two modules. The module is 14 bytes larger (878
+201), its gzip 3 and its brotli 189 -- inside the 0.3 KB the layout of its
+bytes alone moves it; reading every kept version so, version 6 too, was
+22, 32 and 79. Held by
+`vector::tests::a_graph_kept_in_a_tail_restores_in_the_module`, which
+reads a record as the module does (`restore_graph_as::<false>`): with the
 module's refusal of a kept record back, it fails on version 10 built
 again.
 

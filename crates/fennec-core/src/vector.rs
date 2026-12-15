@@ -6248,8 +6248,8 @@ impl VectorIndex {
         // image's: it holds no node waiting, and builds either again where
         // a node waits (`Read::flag`). It built every kept one again, and a
         // server's stop keeps its graphs so (`Database::keep_graphs`): a
-        // page took 906 ms to load a 5 000 x 128 file a server stopped, and
-        // takes 5.6, 3.6 from an image.
+        // page took 917 ms to load a 5 000 x 128 file a server stopped, and
+        // takes 5.7, 3.6 from an image.
         let plain = matches!(
             version,
             GRAPH_VERSION | GRAPH_VERSION_QUANT | GRAPH_VERSION_FLAT | GRAPH_VERSION_ALIASED
