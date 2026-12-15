@@ -66,7 +66,11 @@ segment is judged by its bytes read back (`writer`). The transitions are
 pure and tested inline (`fence::Lease`, `Watch`, `Lag`), the guarantees
 against `mem::MemObjects` and its faults in `tests/bucket_line.rs`; a
 change to a key, a record or a transition changes them and the design
-file together.
+file together. Every key and record a scripted line writes, plain and
+sealed, is held to `tests/bucket_layout.golden` (`make
+bucket-layout-golden`), a line of it changed or gone a break; and
+`tests/bucket-v1/`, written once before 1.0, is read by every later build
+as it was written and never written again.
 
 **[A node's tenants in a bucket are fenced by the root's one generation, each tenant's line a line alone.](../../docs/design/replication.md#a-nodes-tenants-in-a-bucket)**
 A node's archiver into a bucket (`node_archive::bucket`) holds the fence
@@ -92,6 +96,6 @@ node in its claim (`host_with_node`) puts nothing, ends its generation and
 refuses naming both (`NodeMoved`, the shell's exit 2), unless told the
 node moved (`--node-moved`); a directory's root keeps its node in
 `archiving.node`, held so (`NodeArchive::bind_node`). The guarantees
-are held in `tests/node_bucket.rs` against `mem::MemObjects`; a change
-to the root's keys, records or session changes them and the design file
-together.
+are held in `tests/node_bucket.rs` against `mem::MemObjects`, its layout
+by the line's golden and fixture; a change to the root's keys, records or
+session changes them and the design file together.
