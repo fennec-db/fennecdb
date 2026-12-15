@@ -36,7 +36,17 @@ XCFramework's bundle carries its three numbers, and packages.sh spells
 PyPI's as version.py does. And the site's build takes one: every
 `{{version}}` of a page is the tree's version, a candidate's as a
 release's, and each claim on such a page reads it as it does at a
-release's."""
+release's.
+
+And every crate takes the version: each `fennec-*` entry of the root
+Cargo.toml's `[workspace.dependencies]` holding a `version`, read by TOML's
+reader from this tree's file, reads the new one after a run on a scratch
+copy -- one more crate added to the copy among them, which no list could
+name -- the version.py that held seven names until fennec-bucket and
+fennec-archive came failing that check, as a mutation; the Rust example's
+crates take its tag the same way; an entry of a shape it cannot write, or
+read back wrong, stops the run with the file untouched; and a member saying
+a version of its own is refused before any file is written."""
 
 import ast
 import hashlib
@@ -48,6 +58,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -136,7 +147,8 @@ def version_py_refuses_as_a_process():
         repo = pathlib.Path(d)
         (repo / "tools").mkdir()
         shutil.copyfile(HERE / "version.py", repo / "tools" / "version.py")
-        cargo = '[workspace.package]\nversion = "0.2.0"\n'
+        cargo = ('[workspace.package]\nversion = "0.2.0"\n\n[workspace.dependencies]\n'
+                 'fennec-core = { version = "0.2.0", path = "crates/fennec-core" }\n')
         (repo / "Cargo.toml").write_text(cargo)
         git(repo, "init", "-q")
         git(repo, "add", ".")
@@ -371,8 +383,9 @@ def forms(v, py, peer):
     notes = [f"## {v}\n\nThe release notes: https://github.com/fennec-db/fennecdb/releases/tag/v{v}\n\n"]
     web = said(r'"@fennecdb/web": "(>=[^"]+)"', peer)
     return {
-        "Cargo.toml": [f'\nversion = "{v}"\n'] + [f'\nfennec-{c} = {{ version = "{v}", path = ' for c in
-                                                  ("core", "ql", "abi", "http", "wire", "import", "tls")],
+        # Its crates and the Rust example's are read by TOML's reader
+        # instead ([`CRATES`]).
+        "Cargo.toml": [f'\nversion = "{v}"\n'],
         "integrations/python/pyproject.toml": [f'\nversion = "{py}"\n'],
         "web/package.json": [f'\n  "version": "{v}",\n'],
         "integrations/react/package.json": [f'\n  "version": "{v}",\n'],
@@ -402,8 +415,7 @@ def forms(v, py, peer):
         "examples/python/requirements.txt": [said(r"^fennecdb==(\S+)$", py)],
         "examples/go/go.mod": [f"\nrequire github.com/fennec-db/fennecdb/integrations/go v{v}\n"],
         "examples/dotnet/Notes.csproj": [f'<PackageReference Include="FennecDb" Version="{v}" />'],
-        "examples/rust/Cargo.toml": [f'\n{c} = {{ git = "https://github.com/fennec-db/fennecdb", tag = "v{v}"'
-                                     for c in ("fennec-core", "fennec-ql", "fennec-abi")],
+        "examples/rust/Cargo.toml": [],
         "examples/swift/Package.swift": [f'.package(url: "https://github.com/fennec-db/fennecdb", from: "{v}")'],
         "examples/kotlin-android/gradle.properties": [f"\nfennecVersion={v}\n"],
         "examples/flutter/pubspec.yaml": [f"\nversion: {v}\n", f"\n  fennecdb: ^{v}\n", f"\n  fennecdb_flutter: ^{v}\n"],
@@ -412,6 +424,74 @@ def forms(v, py, peer):
 
 CHANGELOGS = ("integrations/dart/fennecdb/CHANGELOG.md", "integrations/dart/fennecdb_flutter/CHANGELOG.md")
 PATHS = tuple(forms("", "", ""))
+
+
+def versioned_crates(cargo):
+    """Each `fennec-*` entry of `[workspace.dependencies]` in the Cargo.toml
+    text `cargo` that holds a version, by name: that version. The test's
+    own reading, by TOML's reader, not version.py's."""
+    deps = tomllib.loads(cargo).get("workspace", {}).get("dependencies", {})
+    return {name: spec if isinstance(spec, str) else spec["version"] for name, spec in deps.items()
+            if name.startswith("fennec-") and (isinstance(spec, str) or "version" in spec)}
+
+
+def tagged_crates(cargo):
+    """Each `fennec-*` dependency the Rust example's Cargo.toml text takes
+    by a tag, by name: that tag."""
+    deps = tomllib.loads(cargo).get("dependencies", {})
+    return {name: spec["tag"] for name, spec in deps.items()
+            if name.startswith("fennec-") and isinstance(spec, dict) and "tag" in spec}
+
+
+# The manifests whose crates take the version, each with its reading and
+# what each crate there says `v` by.
+CRATES = (("Cargo.toml", versioned_crates, lambda v: v),
+          ("examples/rust/Cargo.toml", tagged_crates, lambda v: f"v{v}"))
+
+
+def members(tree):
+    """Each member's manifest of `tree`'s workspace, by its path from the
+    root."""
+    workspace = tomllib.loads((tree / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+    return tuple(f"{m}/Cargo.toml" for m in workspace["members"])
+
+
+def scratch_tree(repo, tree=HERE.parent, tool=None):
+    """`repo` made a repository holding every file a version goes into and
+    every member's manifest, as `tree` has them, tools/version.py (`tool`,
+    its text, in its place where given) and api_compat.py, the API
+    baselines unfrozen, and what moving on from `tree`'s version asks: its
+    set and its tag where it is a release's, and v0.2.0's, which every tree
+    names. The versions it holds sets of."""
+    for path in PATHS + members(tree):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(tree / path, repo / path)
+    (repo / "tools").mkdir()
+    shutil.copyfile(HERE / "api_compat.py", repo / "tools" / "api_compat.py")
+    (repo / "tools" / "version.py").write_text(tool or (HERE / "version.py").read_text(encoding="utf-8"),
+                                               encoding="utf-8")
+    frozen = repo / "integrations" / "api-golden" / "frozen.json"
+    frozen.parent.mkdir(parents=True)
+    frozen.write_text('{\n "frozen": null\n}\n')
+    at = version.parsed(version.current_version(repo))
+    held = ["0.2.0"] + ([".".join(map(str, at[:3]))] if at and at[3] is None and at[:3] > (0, 2, 0) else [])
+    sets = (repo / version.WALK).parent
+    for v in held:
+        write_set(sets / f"v{v}", {"README.md": b"# set\n", "server.fennec": b"FENECDB\x01", "server.answers": b"{}\n"})
+    write_walk(repo, [(f"v{v}", f"v{v}", sums_of(sets / f"v{v}")) for v in held])
+    git(repo, "init", "-q")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "a release")
+    for v in held:
+        git(repo, "tag", f"v{v}")
+    return held
+
+
+def run_version(repo, *args):
+    """`repo`'s tools/version.py run as `make version` runs it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run([sys.executable, str(repo / "tools" / "version.py"), *args],
+                          capture_output=True, text=True, env=env)
 
 
 def a_candidate_is_written_everywhere_and_over(tree=HERE.parent):
@@ -428,34 +508,12 @@ def a_candidate_is_written_everywhere_and_over(tree=HERE.parent):
     fails every pull request for as long as main holds it."""
     with tempfile.TemporaryDirectory() as d:
         repo = pathlib.Path(d)
-        for path in PATHS:
-            (repo / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(tree / path, repo / path)
-        (repo / "tools").mkdir()
-        for tool in ("version.py", "api_compat.py"):
-            shutil.copyfile(HERE / tool, repo / "tools" / tool)
+        held = scratch_tree(repo, tree)
         frozen = repo / "integrations" / "api-golden" / "frozen.json"
-        frozen.parent.mkdir(parents=True)
-        frozen.write_text('{\n "frozen": null\n}\n')
-        # What moving on from this tree's own version asks: its set and its
-        # tag where it is a release's, and v0.2.0's, which every tree names.
-        at = version.parsed(version.current_version(repo))
-        held = ["0.2.0"] + ([".".join(map(str, at[:3]))] if at and at[3] is None and at[:3] > (0, 2, 0) else [])
-        sets = (repo / version.WALK).parent
-        for v in held:
-            write_set(sets / f"v{v}", {"README.md": b"# set\n", "server.fennec": b"FENECDB\x01", "server.answers": b"{}\n"})
-        write_walk(repo, [(f"v{v}", f"v{v}", sums_of(sets / f"v{v}")) for v in held])
-        git(repo, "init", "-q")
-        git(repo, "add", ".")
-        git(repo, "commit", "-q", "-m", "a release")
-        for v in held:
-            git(repo, "tag", f"v{v}")
         floor = re.search(r'"@fennecdb/web": "(>=[0-9.]+)', (repo / "integrations/cloudflare/package.json").read_text()).group(1)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
         def run(*args):
-            return subprocess.run([sys.executable, str(repo / "tools" / "version.py"), *args],
-                                  capture_output=True, text=True, env=env)
+            return run_version(repo, *args)
 
         def texts():
             return {path: (repo / path).read_text(encoding="utf-8") for path in PATHS}
@@ -472,6 +530,9 @@ def a_candidate_is_written_everywhere_and_over(tree=HERE.parent):
                         assert found == [want[1]], f"{path}: /{want[0]}/ reads {found}, not [{want[1]!r}]"
                     else:
                         assert want in text, f"{path}: no {want!r}"
+            for path, read, says in CRATES:
+                crates = read((repo / path).read_text(encoding="utf-8"))
+                assert crates and all(x == says(v) for x in crates.values()), f"{path}: {crates}, not each {says(v)}"
 
         def gone(*olds):
             for path, text in texts().items():
@@ -548,6 +609,136 @@ def a_candidate_is_written_everywhere_and_over(tree=HERE.parent):
             f"1.0.0 with no tag of its own let through: {r.stderr}"
         if tree == HERE.parent:
             a_candidate_is_written_everywhere_and_over(repo)
+
+
+def every_crate_is_written(tool=None):
+    """`tool` -- tools/version.py's text, this tree's where not given --
+    run as `make version V=1.0.0-rc.1` runs it (`-rc.2` where this tree
+    holds the first: a run to the version a tree has moves nothing, and
+    the tree holds that version once its pull request lands), on a
+    scratch copy of this tree whose `[workspace.dependencies]` holds one crate more than this
+    tree's: `fennec-later`, its `path` before its `version`, which no list
+    in version.py could have named. Every `fennec-*` entry there holding a
+    version, the copy's reading of the real Cargo.toml by TOML's reader,
+    reads the candidate after the run, the one added among them: left at
+    the old number, as fennec-bucket and fennec-archive were by the seven
+    names version.py held until #846 and #861 added them, cargo resolves
+    `^0.2.0` against a crate at the candidate and `cargo metadata` exits
+    101. And the run writes nothing where a member takes a version of its
+    own: the number would never reach it."""
+    with tempfile.TemporaryDirectory() as d:
+        repo = pathlib.Path(d)
+        scratch_tree(repo, tool=tool)
+        cargo = repo / "Cargo.toml"
+        text = cargo.read_text(encoding="utf-8")
+        old = version.current_version(repo)
+        v = "1.0.0-rc.2" if old == "1.0.0-rc.1" else "1.0.0-rc.1"
+        head = "\n[workspace.dependencies]\n"
+        assert text.count(head) == 1, "Cargo.toml: no one [workspace.dependencies]"
+        later = f'fennec-later = {{ path = "crates/fennec-later", version = "{old}" }}\n'
+        cargo.write_text(text.replace(head, head + later), encoding="utf-8")
+        before = versioned_crates(cargo.read_text(encoding="utf-8"))
+        assert len(before) > len(SEVEN) and "fennec-later" in before, f"the copy names {sorted(before)}"
+
+        # A member saying its own version: refused before a file is written.
+        member = repo / members(repo)[0]
+        manifest = member.read_text(encoding="utf-8")
+        assert manifest.count("\nversion.workspace = true\n") == 1, f"{member}: its version line"
+        member.write_text(manifest.replace("\nversion.workspace = true\n", f'\nversion = "{old}"\n'), encoding="utf-8")
+        files = {path: (repo / path).read_bytes() for path in PATHS}
+        r = run_version(repo, v)
+        assert r.returncode != 0 and f"{members(repo)[0]}: a version of its own" in r.stderr, \
+            f"a member with a version of its own let through: {r.stderr}"
+        assert {path: (repo / path).read_bytes() for path in PATHS} == files, "a refused run wrote a file"
+        member.write_text(manifest, encoding="utf-8")
+
+        r = run_version(repo, v)
+        after = versioned_crates(cargo.read_text(encoding="utf-8"))
+        left = {name: held for name, held in after.items() if held != v}
+        assert r.returncode == 0, f"make version V={v} refused: {r.stderr}"
+        assert after.keys() == before.keys() and not left, \
+            f"make version V={v} left {sorted(left)} of [workspace.dependencies] at {sorted(set(left.values()))}"
+        assert f"Cargo.toml (the workspace and {len(before)} crates)" in r.stdout, r.stdout
+
+
+# The crates version.py wrote by name until a reading of Cargo.toml took
+# their place, and the lines that wrote them: the mutation below puts them
+# back where `main` writes the crates now.
+SEVEN = ("core", "ql", "abi", "http", "wire", "import", "tls")
+WRITES_THE_CRATES = '    crates = write_entries("Cargo.toml", ("workspace", "dependencies"), "version", v)\n'
+WROTE_SEVEN = (f"    crates = 0\n    for crate in {SEVEN!r}:\n"
+               """        sub("Cargo.toml", rf'^(fennec-{crate} = \\{{ version = )"[^"]+"', rf'\\g<1>"{v}"')\n"""
+               "        crates += 1\n")
+
+
+def the_old_list_fails_it():
+    """[`every_crate_is_written`] fails version.py as it stood before: the
+    seven names in place of the reading of Cargo.toml, the run clean and
+    every crate past them -- fennec-bucket's, fennec-archive's and the one
+    added -- left at the old number, each named."""
+    text = (HERE / "version.py").read_text(encoding="utf-8")
+    assert text.count(WRITES_THE_CRATES) == 1, "version.py: no one line writing the crates, for the mutation"
+    real = versioned_crates((HERE.parent / "Cargo.toml").read_text(encoding="utf-8"))
+    past = sorted({name for name in real if name.removeprefix("fennec-") not in SEVEN} | {"fennec-later"})
+    try:
+        every_crate_is_written(text.replace(WRITES_THE_CRATES, WROTE_SEVEN))
+    except AssertionError as e:
+        said = str(e)
+        assert f"left {past} of [workspace.dependencies]" in said, f"the old list failed it otherwise: {said}"
+    else:
+        raise AssertionError("every_crate_is_written passed version.py with its old seven names")
+
+
+def each_shape_is_written_or_named():
+    """`write_entries` writes a crate's `version` wherever its inline table
+    puts it, and nothing else of the table -- a crate of another name, one
+    with a `path` alone; and stops naming an entry it cannot write -- a bare
+    version, a table of its own -- or a table with none, the file
+    untouched; so does one its line is misread in, a table nested in it
+    naming a `version` before its own, by TOML's reading after the write."""
+    head = '[workspace]\nmembers = []\n\n[workspace.dependencies]\n# fennec-c = { version = "0.2.0" }\n'
+    written = ('fennec-a = { version = "0.2.0", path = "crates/fennec-a", default-features = false }\n'
+               'fennec-b = {path="crates/fennec-b",version="0.2.0"}\n')
+    kept = 'fennec-p = { path = "crates/fennec-p" }\nother = { version = "0.2.0" }\n'
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        cargo = root / "Cargo.toml"
+        cargo.write_text(head + written + kept + "\n[profile.release]\nversion = 1\n")
+        n = version.write_entries("Cargo.toml", ("workspace", "dependencies"), "version", "1.0.0-rc.1", root)
+        want = head + written.replace('"0.2.0"', '"1.0.0-rc.1"') + kept + "\n[profile.release]\nversion = 1\n"
+        assert n == 2 and cargo.read_text() == want, cargo.read_text()
+        line = lambda name: f"{name} is not one line's inline table"
+        table = '\n[workspace.dependencies.fennec-w]\nversion = "0.2.0"\n'
+        for entry, name, why in (('fennec-z = "0.2.0"\n', "fennec-z", line("fennec-z")),
+                                 (table, "fennec-w", line("fennec-w")),
+                                 ('fennec-n = { x = { y = 1, version = "9" }, version = "0.2.0" }\n', "fennec-n",
+                                  "[workspace.dependencies] reads {'fennec-n': '0.2.0'} after writing"),
+                                 ("", None, "no fennec-* entry of [workspace.dependencies]")):
+            text = head + (written + entry if name else kept)
+            cargo.write_text(text)
+            try:
+                version.write_entries("Cargo.toml", ("workspace", "dependencies"), "version", "1.0.0-rc.1", root)
+            except SystemExit as e:
+                said = str(e.code)
+            else:
+                said = ""
+            assert why in said, f"{name or 'no entry'}: {said!r}"
+            assert cargo.read_text() == text, f"{name or 'no entry'}: the file written"
+
+
+def a_member_with_its_own_version_is_named():
+    """`own_versions` names a member whose manifest says a version of its
+    own and one with no manifest, and none of this tree's."""
+    assert version.own_versions(HERE.parent) == [], version.own_versions(HERE.parent)
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/a", "crates/b", "crates/c"]\n')
+        for name, line in (("a", "version.workspace = true"), ("b", 'version = "0.2.0"')):
+            (root / "crates" / name).mkdir(parents=True)
+            (root / "crates" / name / "Cargo.toml").write_text(f'[package]\nname = "{name}"\n{line}\n')
+        assert version.own_versions(root) == [
+            "crates/b/Cargo.toml: a version of its own, not `version.workspace = true`",
+            "crates/c/Cargo.toml: missing"], version.own_versions(root)
 
 
 def the_sites_build_takes_a_candidate():
@@ -673,6 +864,18 @@ class VersionGate(unittest.TestCase):
     def test_a_candidate_is_written_everywhere_and_over(self):
         a_candidate_is_written_everywhere_and_over()
 
+    def test_every_crate_is_written(self):
+        every_crate_is_written()
+
+    def test_the_old_list_fails_it(self):
+        the_old_list_fails_it()
+
+    def test_each_shape_is_written_or_named(self):
+        each_shape_is_written_or_named()
+
+    def test_a_member_with_its_own_version_is_named(self):
+        a_member_with_its_own_version_is_named()
+
     def test_the_sites_build_takes_a_candidate(self):
         the_sites_build_takes_a_candidate()
 
@@ -691,10 +894,16 @@ def main():
     each_ecosystems_spelling()
     a_candidate_asks_for_no_set()
     a_candidate_is_written_everywhere_and_over()
+    every_crate_is_written()
+    the_old_list_fails_it()
+    each_shape_is_written_or_named()
+    a_member_with_its_own_version_is_named()
     the_sites_build_takes_a_candidate()
     the_scripts_take_a_candidate()
     print("version.py: a release after one with no whole fixture set, or with no tag in this clone, is refused, "
-          "its main run as a process; every set the tree names is whole; a candidate's version is written in "
+          "its main run as a process; every set the tree names is whole; every crate Cargo.toml names with a "
+          "version is written, read from the file, the old seven names failing it, and no member keeps its own; "
+          "a candidate's version is written in "
           "each ecosystem's spelling and over, asks for no set, and goes past the freeze 1.0.0 waits for; the "
           "site's build reads its pages at a candidate's version")
 
