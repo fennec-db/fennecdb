@@ -199,8 +199,12 @@ jobs:
       # sides: every workload of its list is the base's too, but those the
       # pair names as its base's cannot-run, by the words of the base's
       # error -- a base run that crashed fails here rather than passing as
-      # new. The pair's words reach the shell as variables, never as its
-      # text: the base's error is quoted with backticks.
+      # new. Since #852 neither commit builds it whole -- `repl-land` and
+      # `repl-send` count replication steps both lack -- so `run` builds it
+      # without them on both sides (`--cfg fennec_gate_old_base`), and the
+      # check holds those to nothing, named as not at the base. The pair's
+      # words reach the shell as variables, never as its text: the base's
+      # error is quoted with backticks.
       - name: Replay the pair with this tree's program, and judge it
         env:
           PAIR: "${{ matrix.name }} (`${{ matrix.base }}` → `${{ matrix.head }}`)"

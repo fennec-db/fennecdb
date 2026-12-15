@@ -55,7 +55,10 @@ unsafe_op_in_unsafe_fn = "deny"
 # it, so feature unification never carries it into a release, and every
 # crate that ships refuses to build under it (`compile_error!` at its
 # root). Declared here so rustc knows the name.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fennec_sim)'] }
+# `--cfg fennec_gate_old_base` is the perf gate's program built for a base
+# older than some of its workloads (crates/fennec-http/examples/gate.rs),
+# passed by `cargo rustc` to that example alone, never to a crate that ships.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fennec_sim)', 'cfg(fennec_gate_old_base)'] }
 
 # The internal crates carry a version as well as a path: cargo refuses to
 # publish a dependency that has only a path, and keeping them here means a

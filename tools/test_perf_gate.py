@@ -43,6 +43,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -2528,6 +2529,241 @@ class MemoryBuilds(unittest.TestCase):
         v, failed = memory_verdicts(res, base_names={"x": 100_000})
         self.assertTrue(failed)
         self.assertEqual(v["x"], "FAILED: the base's build did not run it")
+
+
+class OldBase(unittest.TestCase):
+    """A base with no program of its own that builds this tree's only
+    without the workloads whose loops need what it lacks -- v0.2.0 against
+    `repl-land` and `repl-send` -- is counted with this tree's program
+    built without them (OLD_BASE_CFG) on both sides, by `cargo rustc` for
+    the example alone, those named as not at the base and held to nothing;
+    so is a replayed pair from before the program, the holdout's, whose
+    head does not build it whole either. A base with a program of its own
+    falls back to it and never to that, a base building the program whole
+    -- a pull request's -- builds nothing more, a head that is this tree,
+    has its own copy or stands beside such a base stops where it does not
+    build whole, and a base that builds neither counts nothing and says
+    why."""
+
+    setUp = Reading.setUp
+    write = Reading.write
+    run_check = Reading.run_check
+
+    # This tree's list, read as `run` reads it: the source's, cfg'd
+    # entries and all.
+    with open(os.path.join(gate.ROOT, gate.PROGRAM), encoding="utf-8") as f:
+        WHOLE = gate.workload_names(f.read())
+    LACKED = ("repl-land", "repl-send")
+
+    def run_gate(self, base_builds, head_builds=("whole", "old"), own=False, replay=False, head_own=False):
+        """`run` against a base whose program builds as `base_builds` says
+        -- `whole` (this tree's), `own` (its own copy, where `own` gives it
+        one) and `old` (this tree's under OLD_BASE_CFG) -- and a head, this
+        tree or a replayed commit (`replay`, with a copy of its own where
+        `head_own` gives it one), as `head_builds` does: its exit, its
+        results, the binaries each count was handed, the builds it asked
+        for and its log."""
+        builds, handed, state = [], {}, {"own": False}
+
+        def worktree(ref, where):
+            # Made anew, as `worktree` makes it: no copy a run before left.
+            shutil.rmtree(where, ignore_errors=True)
+            os.makedirs(os.path.join(where, os.path.dirname(gate.PROGRAM)))
+            if own if os.path.basename(where) == "base" else head_own:
+                with open(os.path.join(where, gate.PROGRAM), "w", encoding="utf-8") as f:
+                    f.write(GATE_RS)
+            return "b" * 40
+
+        def git(*args, cwd=None):
+            # The one git call `run` makes once its trees are made: the
+            # base's own program checked out over this tree's copy.
+            self.assertEqual(args, ("checkout", "--", gate.PROGRAM))
+            state["own"] = True
+            return ""
+
+        def build_side(tree, target, target_dir, cargo, log, memory, old_base=False):
+            side = "head" if target_dir.endswith("head-target") else "base"
+            kind = "old" if old_base else "own" if side == "base" and state["own"] else "whole"
+            builds.append((side, kind))
+            if kind not in (head_builds if side == "head" else base_builds):
+                log(f"the {side}'s {kind} program did not build")
+                return None, None
+            path = os.path.join(target_dir, f"gate-{kind}")
+            return path, path + "-memory" if memory else None
+
+        def listed(binary):
+            # Only the program built without them is listed: the whole
+            # program's list is the source's, and the cfg'd build writes
+            # over the whole binary's path (`build`).
+            self.assertTrue(binary.endswith("gate-old"), binary)
+            return [(n, ops) for n, ops in self.WHOLE.items() if n not in self.LACKED]
+
+        def measure_bins(base_bin, head_bin, *a, **k):
+            handed["instructions"] = (base_bin, head_bin)
+            return results()
+
+        def measure_memory(base_bin, head_bin, *a, **k):
+            handed["memory"] = (base_bin, head_bin)
+            return memory_results()
+
+        work, out = os.path.join(self.dir.name, "work"), os.path.join(self.dir.name, "results.json")
+        if os.path.exists(out):
+            os.unlink(out)
+        stand_ins = dict(counting=lambda: True, worktree=worktree, git=git, build_side=build_side, listed=listed,
+                         measure_bins=measure_bins, measure_memory=measure_memory)
+        said = io.StringIO()
+        with mock.patch.multiple(gate, **stand_ins), contextlib.redirect_stdout(said):
+            code = gate.main(["run", "--base", "HEAD", *(["--head", "HEAD"] if replay else []), "--work", work,
+                              "--out", out, "--no-check", "--keep"])
+        got = None
+        if os.path.exists(out):
+            with open(out, encoding="utf-8") as f:
+                got = json.load(f)
+        return code, got, handed, sorted(builds), said.getvalue()
+
+    def binaries(self, kind):
+        side = lambda s, name: os.path.join(self.dir.name, "work", f"{s}-target", name)
+        return ((side("base", f"gate-{kind}"), side("head", f"gate-{kind}")),
+                (side("base", f"gate-{kind}-memory"), side("head", f"gate-{kind}-memory")))
+
+    def test_a_base_from_before_the_program_is_held_without_what_it_lacks(self):
+        code, res, handed, builds, said = self.run_gate(base_builds=("old",))
+        self.assertEqual(code, 0, said)
+        self.assertEqual(res["not_at_base"], {"repl-land": 1_000, "repl-send": 1_000})
+        self.assertEqual(res["programs"], "this tree's")
+        # Both sides built without them, and both counted so: the head's
+        # whole program is never held to the base's reduced one.
+        self.assertEqual(builds, [("base", "old"), ("base", "whole"), ("head", "old"), ("head", "whole")])
+        counted, read = self.binaries("old")
+        self.assertEqual(handed, {"instructions": counted, "memory": read})
+        self.assertIn("not at the base, held to nothing: repl-land, repl-send", said)
+
+    def test_a_base_with_a_program_of_its_own_falls_back_to_it_and_never_to_less(self):
+        code, res, handed, builds, _ = self.run_gate(base_builds=("own", "old"), own=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(res["programs"], "each tree's own")
+        self.assertNotIn("not_at_base", res)
+        self.assertEqual(builds, [("base", "own"), ("base", "whole"), ("head", "whole")])
+        self.assertEqual(handed["instructions"][0], self.binaries("own")[0][0])
+        # Its own failing too, the base holds the head to nothing: no
+        # workload of a program the base has is left out this way.
+        code, res, handed, builds, said = self.run_gate(base_builds=("old",), own=True)
+        self.assertEqual((code, res, handed), (1, None, {}))
+        self.assertEqual(builds, [("base", "own"), ("base", "whole"), ("head", "whole")])
+        self.assertIn("neither with this tree's nor its own: nothing to hold the head to", said)
+
+    def test_a_base_building_the_program_whole_builds_nothing_more(self):
+        code, res, handed, builds, _ = self.run_gate(base_builds=("whole", "old"))
+        self.assertEqual(code, 0)
+        self.assertNotIn("not_at_base", res)
+        self.assertEqual(builds, [("base", "whole"), ("head", "whole")])
+        counted, read = self.binaries("whole")
+        self.assertEqual(handed, {"instructions": counted, "memory": read})
+
+    def test_a_base_that_builds_neither_counts_nothing_and_says_why(self):
+        code, res, handed, builds, said = self.run_gate(base_builds=())
+        self.assertEqual((code, res, handed), (1, None, {}))
+        self.assertEqual(builds, [("base", "old"), ("base", "whole"), ("head", "old"), ("head", "whole")])
+        self.assertIn(
+            "the base builds no gate program, neither with this tree's whole nor without the workloads an old "
+            f"base lacks (--cfg {gate.OLD_BASE_CFG}), and has none of its own: nothing to hold the head to", said)
+
+    def test_a_head_that_does_not_build_without_them_counts_nothing(self):
+        code, res, handed, _, said = self.run_gate(base_builds=("old",), head_builds=("whole",))
+        self.assertEqual((code, res, handed), (1, None, {}))
+        self.assertIn("an item only a left-out workload uses lacks the cfg", said)
+
+    def test_a_replayed_pair_from_before_the_program_is_held_without_what_both_lack(self):
+        # perf-holdout.yml's pairs: neither commit builds this tree's
+        # program whole since #852, and both build it without them.
+        code, res, handed, builds, said = self.run_gate(base_builds=("old",), head_builds=("old",), replay=True)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(res["not_at_base"], {"repl-land": 1_000, "repl-send": 1_000})
+        self.assertEqual(builds, [("base", "old"), ("base", "whole"), ("head", "old"), ("head", "whole")])
+        counted, read = self.binaries("old")
+        self.assertEqual(handed, {"instructions": counted, "memory": read})
+        # One that builds it neither way lacks more than they need.
+        code, res, handed, _, said = self.run_gate(base_builds=("old",), head_builds=(), replay=True)
+        self.assertEqual((code, res, handed), (1, None, {}))
+        self.assertIn("a replayed head that builds it neither whole nor so lacks more than they need", said)
+
+    def test_a_head_that_does_not_build_whole_stops_but_beside_a_base_as_old(self):
+        stopped = "the gate program does not build at the head"
+        # This tree; a replayed head with a program of its own; a replayed
+        # head beside a base that builds the program whole, or has its own:
+        # none is built without them, whatever it would build so.
+        for case in (dict(base_builds=("old",)), dict(base_builds=("old",), replay=True, head_own=True),
+                     dict(base_builds=("whole", "old"), replay=True),
+                     dict(base_builds=("own", "old"), own=True, replay=True)):
+            code, res, handed, builds, said = self.run_gate(head_builds=("old",), **case)
+            self.assertEqual((code, res, handed), (1, None, {}), case)
+            self.assertEqual(builds, [("base", "whole"), ("head", "whole")], case)
+            self.assertIn(stopped, said, case)
+
+    def test_the_check_holds_what_is_not_at_the_base_to_nothing_and_names_it(self):
+        # perf-release.yml holds a tag without a program to this tree's list.
+        listing = GATE_RS.replace('("gone", 20, core_gone),', '("repl-land", 1_000, repl_land),')
+        program = self.write("this_gate.rs", listing)
+        res = results()
+        code, summary = self.run_check(res, [], [], ["--base-program", program])
+        self.assertEqual(code, 1)
+        self.assertIn("| repl-land | 1000 | - | - | - | - | - | - | - | - | FAILED: dropped", summary)
+        res["not_at_base"] = {"repl-land": 1_000}
+        code, summary = self.run_check(res, [], [], ["--base-program", program])
+        self.assertEqual(code, 0, summary)
+        self.assertIn(f"| repl-land | 1000 | - | - | - | - | - | - | - | - | {gate.NOT_AT_BASE} |", summary)
+        self.assertIn("**Not at the base: `repl-land`.** The base has no program of its own", summary)
+        self.assertIn(f"built without it (`--cfg {gate.OLD_BASE_CFG}`)", summary)
+        # A holdout pair's expectation, held to this tree's list too.
+        code, summary = self.run_check(res, [], [], ["--base-program", program, "--expect", "pass"])
+        self.assertEqual(code, 0, summary)
+        # `run`'s own check reads the tag's empty program, and an entry
+        # added since the tag naming the workload is no unknown name.
+        empty = self.write("tag_gate.rs", "")
+        code, summary = self.run_check(res, [entry(workload="repl-land")], [], ["--base-program", empty])
+        self.assertEqual(code, 0, summary)
+        res["workloads"]["repl-land"] = res["workloads"]["a"]
+        code, summary = self.run_check(res, [], [], ["--base-program", program])
+        self.assertEqual(code, 1)
+        self.assertIn("refused its input", summary)
+        self.assertIn("repl-land: named as not at the base and counted on both sides", summary)
+
+    def cargo(self):
+        """A cargo that "builds" the program as a file of its arguments and
+        what MEMORY_ENV held."""
+        path = os.path.join(self.dir.name, "cargo")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(textwrap.dedent(f"""\
+                #!/bin/sh
+                out="$CARGO_TARGET_DIR/release/examples"
+                mkdir -p "$out"
+                echo "memory=${{{gate.MEMORY_ENV}:-}} $*" > "$out/gate"
+                """))
+        os.chmod(path, 0o755)
+        return path
+
+    def test_the_old_base_program_is_the_example_alone_built_again(self):
+        cargo, target = self.cargo(), os.path.join(self.dir.name, "target")
+        quiet = lambda m: None
+        common = f"--locked --release -p fennec-http --example gate --features {gate.FEATURES}"
+        cfg = f"-- --cfg {gate.OLD_BASE_CFG} --check-cfg cfg({gate.OLD_BASE_CFG})"
+        counted, read = gate.build_side(self.dir.name, None, target, cargo, quiet, True, old_base=True)
+        for path, said in ((read, f"memory=1 rustc {common} {cfg}"), (counted, f"memory= rustc {common} {cfg}")):
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), said, path)
+        # The whole program's build, every pull request's, as it was.
+        whole = gate.build(self.dir.name, None, target, cargo, quiet)
+        with open(whole, encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), f"memory= build {common}")
+
+    def test_a_table_whose_entries_carry_the_cfg_is_read_whole(self):
+        lines = GATE_RS.replace('    ("gone"', f'    #[cfg(not({gate.OLD_BASE_CFG}))]\n    ("gone"')
+        self.assertEqual(gate.workload_names(lines), Names.NAMES)
+        # This tree's program, read as a base's checker reads it: the
+        # workloads under the cfg are listed with the rest.
+        with open(os.path.join(gate.ROOT, gate.PROGRAM), encoding="utf-8") as f:
+            names = gate.workload_names(f.read())
+        self.assertLessEqual({"repl-land", "repl-send", "core-put"}, set(names))
 
 
 class Controls(unittest.TestCase):
