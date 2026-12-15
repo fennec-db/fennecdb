@@ -1177,5 +1177,14 @@ class ReplicaHistory(unittest.TestCase):
         self.assertTrue(has(bad, "is no later fork of it"), bad)
 
 
+    def test_a_node_naming_the_same_term_of_the_lineage_fails(self):
+        # It holds the change and names its lineage, but at the standby's
+        # own term with another id: a sibling, never a later fork. The
+        # term's half of the check (`>`, not `>=`) is what refuses it.
+        sibling = 0x85415F5900000042
+        c = self.cut([(BEFORE, 0), (sibling, 1000)], 1000)
+        bad = c(lambda: c.check.replica_history(1000, f"1-{BEFORE:016x}", f"1-{sibling:016x}"))
+        self.assertTrue(has(bad, "is no later fork of it"), bad)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
