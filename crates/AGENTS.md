@@ -24,8 +24,12 @@ tests, which judge its long runs, in the clippy job.
 **[Every parser of untrusted bytes is fuzzed](../docs/design/conventions.md#fuzzing)**
 by `crates/fennec-fuzz`, the repository's own mutator under ASan (`make
 fuzz` lists the targets; CI's `fuzz-smoke` runs each by count, `fuzz.yml`
-weekly): a new parser owes its target and `fuzz.yml`'s matrix line, a
-finding a regression test in its own crate. `fennecql` and `http` hold
+weekly for half an hour and on to 10 million runs, `--min-runs`, which
+`tools/fuzz_state.py` adds up for a release by the code each target
+reaches, found from `targets.rs`, never listed): a new parser owes its
+target and `fuzz.yml`'s matrix line, a finding a regression test in its
+own crate, and a job failing in its fuzz step, at any code, a line of
+`fennec-fuzz/cleared.txt`, open till then. `fennecql` and `http` hold
 every expression tree a statement holds to the limit, its places found by
 `targets::roots`, which takes every variant and field of `Statement` and
 what it holds apart, as fennec-core's walks of a select take it

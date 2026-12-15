@@ -1,12 +1,30 @@
 name: fuzz
 
-# Each target of the fuzzer for half an hour a week, built with
-# AddressSanitizer and LLVM's coverage counters: the long run beside ci.yml's
-# `fuzz-smoke`, which gives each a count of runs of its own on every pull
-# request, the same inputs for the same commit; this one goes by the clock,
-# from a seed of each week's own, to look where the smoke never does
-# (docs/design/conventions.md#fuzzing). The matrix names every target
-# `fennec-fuzz names` lists, held to it by crates/fennec-fuzz's tests.
+# Each target of the fuzzer for half an hour a week and on until it has made
+# 10 million runs, built with AddressSanitizer and LLVM's coverage counters:
+# the long run beside ci.yml's `fuzz-smoke`, which gives each a count of runs
+# of its own on every pull request, the same inputs for the same commit; this
+# one goes by the clock, from a seed of each week's own, to look where the
+# smoke never does (docs/design/conventions.md#fuzzing). The matrix names
+# every target `fennec-fuzz names` lists, held to it by crates/fennec-fuzz's
+# tests.
+#
+# 10 million is the 1.0 plan's count of runs a target has made since its
+# code last changed, which `tools/fuzz_state.py` reads off these jobs' logs
+# for a release (RELEASING.md's 1.0 check 8). Half an hour left eight short of
+# it on 13 December (run 49144170041: image 2.29 million, stream 2.96, http
+# 3.45, json 3.58, fennecql 3.73, sqlite 4.19, codec 4.34, bucket_xml 7.83),
+# and their code changes every week, so a week's runs are all a target has:
+# `--min-runs` holds each run past its half hour until its count, by the
+# count, never a guess of its speed. At the rates of those runs' last five
+# minutes the eight take 40 (bucket_xml) to 137 minutes (image), 191 at two
+# thirds of that rate; the other nine stay at half an hour. About 1 000
+# runner minutes a week where half an hour each was 540, inside a job's six
+# hours with the timeout below to spare. Of the account's 20 job slots it
+# holds 17 for the first half hour, then the eight, freed from minute 40 to
+# 137 (191), on a Sunday afternoon or evening UTC (its five runs began at
+# 11:13 to 18:01, the cron's 03:23 queued), beside the merge queue; a
+# release's dispatch holds as many.
 #
 # The repository is public, and so are a run's log and its artifacts, for
 # 90 days: a finding keeps no input and says neither its message nor its
@@ -31,9 +49,11 @@ env:
 
 jobs:
   fuzz:
-    name: fuzz (${{ matrix.target }}, 30 min under ASan)
+    name: fuzz (${{ matrix.target }}, 30 min and 10 million runs under ASan)
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # image's 137 minutes at its last rate, past half as long again; under
+    # the six hours a hosted runner gives a job.
+    timeout-minutes: 300
     permissions:
       contents: read
     strategy:
@@ -51,12 +71,12 @@ jobs:
       - name: Install the fuzzer's nightly, pinned to a date
         run: make fuzz-toolchain
 
-      - name: Fuzz ${{ matrix.target }} for 30 minutes
+      - name: Fuzz ${{ matrix.target }} for 30 minutes and 10 million runs
         env:
           ASAN_OPTIONS: log_path=${{ runner.temp }}/asan
         run: >-
           make fuzz ASAN=1 TARGET=${{ matrix.target }} FUZZ_SECONDS=1800
-          FUZZ_FLAGS="--private --corpus none --seed ${{ github.run_number }}"
+          FUZZ_FLAGS="--private --corpus none --seed ${{ github.run_number }} --min-runs 10000000"
 
       - name: Say how to make what it found again
         if: failure()

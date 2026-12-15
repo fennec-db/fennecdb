@@ -224,6 +224,14 @@ jobs:
       - name: tools/ci_flakes.py counts a failed job in a cancelled run
         run: python3 tools/test_ci_flakes.py
 
+      # docs/design/conventions.md#fuzzing: a release reads each fuzz
+      # target's runs since its code last changed off fuzz.yml's logs
+      # (RELEASING.md's 1.0 check 8); held over a repository of the test's
+      # own and recorded `gh` answers, and the reach of every target this
+      # tree's targets.rs holds read as fuzz.yml's matrix names them.
+      - name: tools/fuzz_state.py counts a target's runs at the code it reaches alone
+        run: python3 tools/test_fuzz_state.py
+
       # docs/design/durability.md#where-each-guarantee-is-held: the weekly
       # s3-compat.yml runs against SeaweedFS each bucket test taking
       # `store()`, read from the files; held here so a test it would no
@@ -3229,22 +3237,22 @@ jobs:
   # is why it says a panic's message and an ASan report here, where
   # fuzz.yml's runs, each week's own, say only the recipe. The test job runs
   # the same targets over their seeds in a plain build; fuzz.yml gives each
-  # half an hour a week. Each target is capped at six minutes of CPU time
-  # (`SMOKE_CAP`), and the first past its cap ends the job, named. The
-  # eleven -- `tail`, `times` and `tz` came after the eight -- took 148 to
-  # 261 s together, the build 62 to 93 (main's runs at b530e60e and
-  # 76cb0fd7, ten of them; #829's at 27059df1, all eleven, `fennecql` the
-  # longest at 44 s); `collate`, after them, takes about `tz`'s 12 s (its
-  # 200 000 runs 16.7 s of a Mac's CPU where `tz`'s took 16.0), and so do
-  # `bucket_answer` and `bucket_xml`, the S3 client's (19.6 and 19.8 s of
-  # a Mac's CPU where `tz`'s took 20.0), and `bucket_records` and
-  # `bucket_names`, a line in a bucket's (17.3 and 16.8 s where `tz`'s took
-  # 16.7), and `bucket_credentials`, the container's credentials (15.5 and
-  # 15.1 s where `tz`'s took 18.3 and 17.2: about 10 s here). So a commit
-  # slowing every run alike meets `fennecql`'s cap at 8.2 times that, the
-  # seventeen 45 minutes at most and the build, inside this timeout. Nine
-  # just under their caps fit in it, 54 minutes and the build; seventeen
-  # are 102, which this timeout ends with no target named.
+  # half an hour a week and 10 million runs at least. Each target is capped
+  # at six minutes of CPU time (`SMOKE_CAP`), and the first past its cap
+  # ends the job, named. The eleven -- `tail`, `times` and `tz` came after
+  # the eight -- took 148 to 261 s together, the build 62 to 93 (main's runs
+  # at b530e60e and 76cb0fd7, ten of them; #829's at 27059df1, all eleven,
+  # `fennecql` the longest at 44 s); `collate`, after them, takes about
+  # `tz`'s 12 s (its 200 000 runs 16.7 s of a Mac's CPU where `tz`'s took
+  # 16.0), and so do `bucket_answer` and `bucket_xml`, the S3 client's (19.6
+  # and 19.8 s of a Mac's CPU where `tz`'s took 20.0), and `bucket_records`
+  # and `bucket_names`, a line in a bucket's (17.3 and 16.8 s where `tz`'s
+  # took 16.7), and `bucket_credentials`, the container's credentials (15.5
+  # and 15.1 s where `tz`'s took 18.3 and 17.2: about 10 s here). So a
+  # commit slowing every run alike meets `fennecql`'s cap at 8.2 times that,
+  # the seventeen 45 minutes at most and the build, inside this timeout.
+  # Nine just under their caps fit in it, 54 minutes and the build;
+  # seventeen are 102, which this timeout ends with no target named.
   fuzz-smoke:
     name: fuzz-smoke (each target a count of runs under ASan)
     runs-on: ubuntu-latest
