@@ -1067,19 +1067,36 @@ to 137 minutes (`image`), 191 at two thirds of it, inside the job's
 300-minute timeout and a hosted job's six hours: about 1 000 runner
 minutes a week where half an hour each was some 540 (fourteen jobs took
 31.4 to 32.2 minutes, 446 in all). `tools/fuzz_state.py` says each
-target's count for a commit (RELEASING.md's 1.0 check 8): it reads
-`fuzz.yml`'s last completed runs, keeps the jobs of runs whose commit is
+target's count for a commit (RELEASING.md's 1.0 check 8): it reads every
+completed run of `fuzz.yml` and every attempt of each (`filter=all`: by
+default GitHub lists a run's last attempt alone, and a job run again would
+hide what the one before found), keeps the jobs of runs whose commit is
 that one or behind it and whose target's code there is that commit's, and
-adds up the runs each said, a seed's once; each finding it lists is open
-at that code, or at earlier code to be made again on the commit from its
-recipe -- the first weekly run's `image` finding (run 43707916592, 15
-November) among them. A target's code is found, never listed by hand,
+adds up the runs each said, a seed's once. A job that failed in its fuzz
+step is open, at any code and however many runs came after, until a line
+of `crates/fennec-fuzz/cleared.txt` at the commit names it: a finding at
+earlier code, which nothing says the change since fixed -- the first
+weekly run's `image` finding (run 43707916592, 15 November) is one -- and
+a failure saying no finding, a process killed past its memory (a leak
+grows unreported, `detect_leaks=0`) or a runner lost, alike. A maintainer
+makes a finding's input at the commit its run tested (`fennec-fuzz
+reproduce` refuses another commit's seeds or mutator), replays it on the
+one to be tagged (`fennec-fuzz replay`), reads a silent failure's log, and
+names the job in the ledger, saying how. The first version read the last
+12 runs and only listed a finding at earlier code: three months on it was
+out of that window, its log GitHub's for 90 days, and a release could pass
+with a finding nobody had made again; nor did a silent failure at the
+commit's own code fail it, which runs three to six times longer make
+likelier. A job that failed before its fuzzer ran (the toolchain's step)
+counts nothing and is not open. A target's code is found, never listed by hand,
 which a target calling another crate would leave stale: the items of
 `targets.rs` its registry entry reaches, name by name with comments and
 literals blanked, the crates their paths name and fennec-core, whose
 prelude the file takes whole; each such crate's manifest, `build.rs` and
 `src/`, and those of every workspace crate it depends on, optional ones
-too; a file a `#[path]` module compiles; and the fuzzer's own sources --
+too; a file a `#[path]` module compiles; the workspace's manifest, whose
+`[workspace.dependencies]` say the features each crate is built with, and
+the fuzzer's profile; and the fuzzer's own sources --
 its hash at a commit `git ls-tree`'s over those paths there. A name an
 item shares with a local only takes more in, and a line at column 0 the
 reading cannot place is refused, so it errs only toward more code. At
@@ -1089,8 +1106,7 @@ reading cannot place is refused, so it errs only toward more code. At
 archive (`stream`, `bucket_records`, `bucket_names`) and the S3 client
 (`bucket_answer`, `bucket_xml`, `bucket_credentials`), so a change to the
 server leaves `image`'s count standing. Seeds, tests and docs are not
-code, nor are the toolchain and the profile: a release's own run is on its
-commit. Read at run 49144170041's commit it gives that run's counts back;
+code, nor is the toolchain: a release's own run is on its commit. Read at run 49144170041's commit it gives that run's counts back;
 at 413a7c26 every target is at 0, the code of each having changed on 14
 December. `tools/test_fuzz_state.py` holds it, in CI's fmt job.
 

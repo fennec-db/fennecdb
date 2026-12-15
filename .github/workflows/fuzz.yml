@@ -20,7 +20,11 @@ name: fuzz
 # minutes the eight take 40 (bucket_xml) to 137 minutes (image), 191 at two
 # thirds of that rate; the other nine stay at half an hour. About 1 000
 # runner minutes a week where half an hour each was 540, inside a job's six
-# hours with the timeout below to spare.
+# hours with the timeout below to spare. Of the account's 20 job slots it
+# holds 17 for the first half hour, then the eight, freed from minute 40 to
+# 137 (191), on a Sunday afternoon or evening UTC (its five runs began at
+# 11:13 to 18:01, the cron's 03:23 queued), beside the merge queue; a
+# release's dispatch holds as many.
 #
 # The repository is public, and so are a run's log and its artifacts, for
 # 90 days: a finding keeps no input and says neither its message nor its
