@@ -142,7 +142,15 @@ nothing reaches a registry before the notes have had a read.
    live bytes within 672 of the tag's. The first run to read an index's
    memory was 47577046712, green as well, dispatched on #759's branch at
    25eecb7a, the tree `main` took; a release still dispatches its own,
-   on the tree it tags.
+   on the tree it tags. Against v0.2.0, `repl-land` and `repl-send` are
+   not at the base: they count replication steps v0.2.0 does not have
+   (#852), so both sides run the gate's program built without them
+   (`--cfg fennec_gate_old_base`), and the summary and the table name
+   them as held to nothing; every other workload is held to the tag as
+   before. From #852 until that change (2026-12-13 to 12-15) the job
+   built no program at v0.2.0 and counted nothing
+   (docs/design/benchmarks.md#the-gate, *A tag older than a workload's
+   seams*).
    A failure is the release's own change over the bar, the sum of
    pull requests each under it: win the workload back in a pull request
    and run it again. A `PERF_ACCEPTED` entry added since the tag is the
