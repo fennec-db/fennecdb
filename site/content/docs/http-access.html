@@ -702,8 +702,9 @@ messages   read,insert  where room in (get members select room where user = $jwt
     so the ids other users write never reach it — rows leaving as a rule
     that reads another collection moves among them. Where a rule names the
     fields it shows, a row written again that shows what it showed is not
-    sent: a write to a field the subscriber does not see would tell it
-    when.</li>
+    sent, whatever the subscription's own <code>select</code> names, and a
+    live query's stream (<code>where=false</code>) is not woken by it: a
+    write to a field the subscriber does not see would tell it when.</li>
   <li><b>Tokens</b> are HS256, or RS256 and ES256 with <code>--jwt-keys</code> (below).
     The algorithm is the key's, not the token's, so <code>alg: none</code> is
     refused. Every token is checked against <code>exp</code> and <code>nbf</code>,

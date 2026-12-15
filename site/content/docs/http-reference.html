@@ -980,9 +980,10 @@ polls (below).</p>
 (<code>where=false</code>) is told of the writes to rows the token may
 read, and of nothing else: the server follows the token's own filter, keeps
 the ids it selects and sends none, and a write to one of them, or one of
-them leaving the token's rows, is a <code>change</code> holding no rows.
-ANDed with the token's filter, the shape matched nothing and
-<code>FennecHttp.live</code> never ran again; told of every write, the
+them leaving the token's rows, is a <code>change</code> holding no rows;
+where a rule names the fields the token is shown, a write that changes
+none of them is not one. ANDed with the token's filter, the shape matched
+nothing and <code>FennecHttp.live</code> never ran again; told of every write, the
 stream would hand the token the moments of other users' writes.</p>
 </details>
 

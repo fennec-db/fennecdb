@@ -652,6 +652,66 @@ a test of `tests/fields.rs` (and `mcp.rs`), every one failing with its
 part of the holding taken out. Native only: the browser module is the
 same to the byte.
 
+**A stream's own `select` opens nothing a rule withholds**
+(`Scope::withholds`, `sse::Seen`). The digests were kept only where a
+stream's rows were masked (`digests: shows(&view).is_some()`), and a mask
+is made only for a column some row may not show: a `select` naming fields
+every read rule grants leaves none, so such a stream kept no digest and
+was sent every write to a row it read -- one changing only withheld
+fields among them, whose arrival, its time and its `seq`, told the token
+when they changed. Wickfen's spike found it on 2026-12-15 (F1): a
+keeper's replica shaping `board` as a `select` of its public fields was
+sent hex 1 again 4 ms after another keeper's order kindled it, its `heat`
+and `by` withheld and every field it showed the same, and so knew where
+they kindled before the bell; the same stream with no `select`, which the
+mask held, heard nothing till then. A live query's stream (`where=false`,
+`select=id`, what `FennecHttp.live` opens) leaked alike, every write to a
+row in reach waking it. The condition is now the rules': digests wherever
+a read rule of the token over the collection names the fields it shows,
+whatever the `select` -- per collection, not the scope's `fielded`, which
+a field list over another collection sets -- and a live query's stream
+reads its rows whole, masked, to digest them, sending none of them; with
+ids alone, every digest an id's, it would never be woken again. Narrower
+was weighed: "a field outside the list may be withheld" is this answer
+wherever a rule names fields, since its list withholds every field it
+leaves out, those an `alter` adds later among them, and asking the schema
+for a rule that happens to list every field saves a hash on a policy no
+one writes. The digest is of the row as sent, so a write to a field the
+token is shown and the `select` leaves out is not sent either: the client
+chose not to hear it. A stream whose token is withheld nothing of the
+collection -- the server's, or a scope with no field list over it -- keeps
+no digest and is sent every write to its rows, as before: it chose its
+fields and may read the rest. A row entering or leaving what the rules let
+a stream read is told as before: one leaving drops its digest
+(`Seen::left`), so it is sent again when it comes back showing what it
+showed, and through another collection (`sse::Reach`) every row the shape
+holds again is offered and only those whose digest moved are sent
+(`enter_and_leave`). Every other way a scoped token reads a stream takes
+this path or none: `/_changes` refuses one (403), a replica's shape
+stream is `/<collection>/changes` as any client's (`fennec_abi::sync`,
+`web/fennec.js`), and the router passes `Authorization` through, the node
+judging the token. Held by `a_streams_own_select_opens_nothing_a_rule_withholds`
+-- in `sse::tests` turn by turn, the withheld write looked at alone (a
+select, whole rows, a live query, the server's select and a token
+fielded over another collection), and over HTTP in `tests/fields.rs`,
+with `a_row_entering_and_leaving_reach_is_told_through_a_select` -- and
+by `web/fennec.sync.test.js`'s replica of a select of shown fields; each
+fails with the old condition back, the live query's with its ids alone
+again. Its cost, in process (a scratch bench driving `Opened::start` and
+`Stream::turn`, 20 000 turns a side, 9 rounds in turns, two passes against
+the old condition built alike; Wickfen's eight shown fields of ten): a
+keeper's `select` stream 1 656-1 662 -> 1 794-1 796 ns a turn sending a
+shown write, the digest, and 1 645-1 655 -> 1 278-1 284 for a withheld one,
+which it no longer sends; its seed of 10 000 rows 3.92 -> 5.03-5.24 ms,
+0.12 us a row. A live query's stream 574 -> 1 947-1 951 ns a turn and its
+seed 0.66 -> 3.65-3.83 ms, its rows read whole and masked where they were
+ids -- against the query each event has its client send again, 26-28 us
+a row by id over HTTP (above), and sent no more for a withheld write. Unchanged: the server's `select`
+(1 589-1 603 ns either way) and a keeper's whole rows (2 157-2 193), whose
+mask kept the digests already. The perf gate counts none of it: no
+workload opens a subscription (`repl-send` is a replica's stream), and its
+scoped ones hold no field list. Native only.
+
 ## Rules reading another collection
 
 **A rule may read another collection, answered before each statement**
