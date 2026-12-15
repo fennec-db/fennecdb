@@ -236,7 +236,7 @@ package's `fennec.wasm`, `persist` over `fake-indexeddb`):
 | 23 | `match` on the replica finds a card written offline, with its offsets |
 | 24 | 6 000 items reseed a replica in parts, the write it held kept |
 
-`test/security.test.ts` (19): a matrix of 39 operations by six identities
+`test/security.test.ts` (21): a matrix of 39 operations by six identities
 (the facilitator, an editor, a viewer, a room member not on the board,
 another room's person, no token), each refused write checked with the
 operator's token to have written nothing; forged tokens; the draft-leak
@@ -245,8 +245,9 @@ pinned to 0; the settings rules; `--call-rate`; a token expiring under a
 stream and a replica; removal while offline; one account per replica; no
 HTML sink in the page and its CSP; join codes; the app's token kept to
 `people`; a role change at the next statement; dots never restored, moved
-or taken back by another; a viewer's refused writes put back; another room
-reached by no route.
+or taken back by another; a viewer's refused writes put back; the
+scheduled `end_votes` run by the operator alone; a cursor's name tag and
+colour fixed at its insert; another room reached by no route.
 
 Each test was run against a mutation it must catch; the pull request lists
 them. Real browsers, a tenant moved and a node killed under replicas, and

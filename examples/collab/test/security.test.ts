@@ -417,6 +417,27 @@ describe('security', () => {
     await until(async () => (await A.db.from('items').where('key', F.key).first() as any).x === before[0].x, 'put back');
   });
 
+  test('the scheduled end_votes is the server\'s: a person cannot run it, the operator can', async () => {
+    await board(R, 's19');
+    await R.call(R.tok('lead'), 'reveal', { board: 's19' });
+    await R.call(R.tok('lead'), 'open_vote', { board: 's19', dots: 3, ends: new Date(Date.now() - 1000).toISOString() });
+    for (const who of ['lead', 'ed2']) assert.equal((await R.q(R.tok(who), 'call end_votes')).status, 404, who);
+    assert.equal((await R.rows("get boards select phase where key = 's19'"))[0].phase, 'vote');
+    assert.equal((await R.op('call end_votes')).status, 200);
+    assert.equal((await R.rows("get boards select phase where key = 's19'"))[0].phase, 'decide');
+  });
+
+  test('a cursor\'s beat changes its position alone: a name tag or colour is set once, at the insert', async () => {
+    const put = (set: string) =>
+      q(R.tok('ed2'), `put cursors {member: 'ed2', board: 'sb', name: 'ed2', color: '#123', x: 1, y: 1, drag: null, dx: 0, dy: 0, drafts: 0, seen: now()} if absent else set {${set}}`);
+    assert.equal((await put('x: 5, seen: now()')).status, 200, 'the first beat inserts');
+    assert.equal((await put('x: 5, seen: now()')).status, 200, 'the next sets');
+    assert.equal((await put("name: 'lead'")).status, 403);
+    assert.equal((await put("color: '#fff'")).status, 403);
+    assert.equal((await put("member: 'lead'")).status, 403);
+    assert.deepEqual(await R.rows("get cursors select name, color, x where member = 'ed2' and board = 'sb'"), [{ name: 'ed2', color: '#123', x: 5 }]);
+  });
+
   test('a person in one room reaches nothing of another, by any route', async () => {
     const t = O.tok('stranger');
     const routes = await Promise.all([
