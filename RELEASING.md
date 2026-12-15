@@ -872,11 +872,11 @@ kept. Three things that order cannot say alone:
 
 `compat.yml` (`make compat-check`) drives the order with the last
 published release's server and `fennec` and its tag's router, weekly and
-on every release tag, and most cases below against those binaries
+on every release tag, and every case below against those binaries
 (`tools/compat-matrix.sh`; docs/design/compatibility.md says which part
-holds which, and which lines none drives yet); `make upgrade-check` drives
-them by hand against the commits before a kind, an op or the checksums,
-readers from before 0.2.0. More than one release back is not driven in CI.
+holds which); `make upgrade-check` drives them by hand against the commits
+before a kind, an op or the checksums, readers from before 0.2.0. More
+than one release back is not driven in CI.
 
 **A release whose first use moves the format says so in its notes.** The
 first release with named statements is one: installing it changes nothing
@@ -976,7 +976,10 @@ its `fennec restore` refuses the archive this tree's restores; the server
 refuses to open the file that restore wrote. `make upgrade-check` drives
 each against `OP4_BASE`, a schedule defined over `/query` by this tree's
 primary, beside the server, a replica and `fennec types` refusing
-fennec-core's `tests/statements.fennec`.
+fennec-core's `tests/statements.fennec`; `compat.yml` drives the last
+release's node, which runs them, taking a tenant's schema declaring one
+from this tree's router directly and running its slot by its own clock
+(j4).
 
 **A webhook consumer moves it once more.** From the release whose server
 takes webhook events (`docs/design/named-statements.md`, F4's slice 3), a
@@ -1001,7 +1004,10 @@ and its `fennec restore` refuses the archive this tree's restores; the
 server refuses to open the file that restore wrote. `make upgrade-check`
 drives each against `OP6_BASE`, a hook's statement defined over `/query` by
 this tree's primary, beside the server, a replica and `fennec types`
-refusing fennec-core's `tests/statements.fennec`.
+refusing fennec-core's `tests/statements.fennec`; `compat.yml` drives the
+last release's nodes, which take them, beside this tree's router and
+primary: a tenant's set copied by `hook-secrets` onto its replica there
+and onto the node a move puts it on, which answers the hook (j3).
 
 **Record checksums move a file at its first write; followers keep
 following.** From the release whose records carry a claim and a checksum
@@ -1039,7 +1045,10 @@ and this tree's replica of an old primary, its file whole by `fennec
 verify`, and this tree's server writing to the old primary's file; and it
 drives the cases above with `CK_BASE`'s binaries in this tree's place,
 since a binary from before them refuses a file this tree wrote at its first
-record, before the kind or op the case is about.
+record, before the kind or op the case is about. `compat.yml` drives the
+last release's, which has them, following this tree's primary: a file's
+replica (a2), a node pair's standby and a tenant's replica on its node
+(j1, j2).
 
 **A node recorded at `https://` waits for every router and node.** From
 the release that dials HTTPS (TLS slice 3), a node serving HTTPS
@@ -1060,7 +1069,11 @@ in plain HTTP -- relays nothing to it and grants it no lease, so the
 node's lease lapses and, where it has a standby, its tenants are failed
 over; and a node from before refuses to follow an `https://` primary and
 takes nothing. `make upgrade-check` drives both against the binaries of
-its base, beside this tree's router dialing the same node over TLS.
+its base, beside this tree's router dialing the same node over TLS;
+`compat.yml` drives the last release's, which dials HTTPS: its router
+over this tree's node and this tree's over its node (g1, g2), and its
+replica following this tree's `https://` primary, a file's and a tenant's
+on its node (g3, g4).
 
 An older router *reading* such a record -- a standby following the
 directory, a binary rolled back over its file -- is not driven: it holds
@@ -1246,16 +1259,17 @@ Before a 1.x tag, check:
    replica, an archiver, `fennec`, a router and a node of either release
    beside the other's, each working or stopping in words, never reading
    wrong, and a rolling upgrade under writes losing no acknowledged one --
-   the lines of *Every reader upgrades before any primary* the matrix has
-   parts for driven against the previous release's binaries: its replica
-   and archiver following this tree's primary, its `fennec` and server
-   reading what they kept, its router reading a tenant's schema and its
-   node taking a tenant moved onto it, each reading what it knows and
-   stopping in words, changing nothing, at what it does not (a sealed file
-   of a later version), and this tree naming what that release writes into
-   an archive it cannot read; the lines no part drives yet are named in
-   docs/design/compatibility.md's *Replication and archives* row. `make
-   upgrade-check` (by hand) still passes against the commits
+   every line of *Every reader upgrades before any primary* driven against
+   the previous release's binaries: its replica, of an `https://` primary
+   too, its node's standby and tenant replica and its archiver following
+   this tree's primary, its `fennec` and server reading what they kept, its
+   router reading a tenant's schema and its node taking a tenant moved onto
+   it or placed on it, running its schedule and answering its hook from the
+   secrets the router copied, each reading what it knows and stopping in
+   words, changing nothing, at what it does not (a sealed file of a later
+   version), and this tree naming what that release writes into an archive
+   it cannot read. `make upgrade-check` (by hand) still passes against the
+   commits
    before kind 13, its ops and the checksums: what only a reader from
    before 0.2.0 shows, an older replica stopping by name on a record kind
    or tag it does not know. The notes name any feature whose first use

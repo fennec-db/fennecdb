@@ -1743,10 +1743,9 @@ packaging-test:
 ## OP3_BASE -- b73ce4ca, the last before op 3 -- OP4_BASE -- cd907d6c, the
 ## last before op 4 -- OP6_BASE -- 6fb28002, the last before op 6 -- and
 ## CK_BASE -- f29a44a7, the last before checksums -- in scratch worktrees:
-## minutes. Not in CI: compat-check drives its lines against the last
-## release, which reads every kind, op and the checksums, but one (an old
-## replica of an https:// primary); this keeps what only a reader from
-## before 0.2.0 shows.
+## minutes. Not in CI: compat-check drives each line against the last
+## release, which reads every kind, op and the checksums, and follows an
+## https:// primary; this keeps what only a reader from before 0.2.0 shows.
 upgrade-check:
 	$(CARGO) build -p fennec-server -p fennec-cli -p fennec-shard
 	CARGO=$(CARGO) bash tools/upgrade-order.sh $(CURDIR)/target/debug $(or $(BASE),12d6f8db^)
@@ -1759,12 +1758,15 @@ upgrade-check:
 ## and sealed, the values 0.2.0 wrote that this tree does not read whole, a
 ## router over nodes of the other release, a rolling upgrade of a router
 ## and a node pair under durable writes, each write classed and read back,
-## a dropped field across a compact both ways round, and the lines of
-## RELEASING.md's upgrade list it has parts for: the old archiver, `fennec`
-## and server reading what a new primary wrote, a tenant's schema of the
-## newest statements read by the old router and the tenant moved onto an
-## old node, a sealed file of this tree refused in words with every file as
-## it was, the old `fennec backup` into one named by this tree, and
+## a dropped field across a compact both ways round, and every line of
+## RELEASING.md's upgrade list: the old archiver, `fennec` and server
+## reading what a new primary wrote, the old replica of an https:// primary,
+## a file's and a node's, the old node pair's standby and tenant replica of
+## a new primary node, a tenant's schema of the newest statements read by
+## the old router, moved onto an old node and placed on one, its schedule
+## run there, the router's hook secrets copied onto old nodes, the hook
+## answered there, a sealed file of this tree refused in words with every
+## file as it was, the old `fennec backup` into one named by this tree, and
 ## `<file>.times` left as it was
 ## (docs/design/compatibility.md#the-compatibility-matrix). The harness's
 ## own tests run first. The release's fennec-server and fennec come from its
