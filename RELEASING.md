@@ -6,7 +6,9 @@ nothing reaches a registry before the notes have had a read.
 
 ## A release
 
-1. `make version V=X.Y.Z` refuses while the release it moves on from has
+1. `make version V=X.Y.Z` (it does not move `APP_RELEASE` in
+   `site/build.py`: move it to X.Y.Z by hand, a release's own, or the site's
+   build refuses) refuses while the release it moves on from has
    no whole fixture set in the working tree: the workspace's version, from
    v0.2.0 on, needs `crates/fennec-core/tests/compat/v<that version>/`
    (step 7 writes it), every file the bytes its `SHA256SUMS` names and the
@@ -1156,9 +1158,13 @@ a page is the candidate's, and a visitor reads:
 - the same page's links to the app, and its sizes, naming the newest
   release that carries it (`APP_RELEASE` in `site/build.py`, 0.2.0), since
   no candidate has one (step 5), with a line saying so under the heading:
-  the app's buttons are that release's files, and the server's below them
-  the candidate's. The pull request that writes a release's version moves
-  `APP_RELEASE` to it, or the build refuses;
+  the app's buttons are that release's files, and the tarballs, packages
+  and image tag below them the candidate's (the page's install commands and
+  Homebrew give Latest, that release). The app's checksum is that release's
+  `SHA256SUMS`, which the page names. The install and studio pages' app file
+  names are that release's too. The pull request that writes a release's
+  version moves `APP_RELEASE` to it by hand (`make version` does not), or
+  the build refuses;
 - on the install page, that its commands install release `1.0.0-rc.N`,
   where `install.sh` and `install.ps1` install GitHub's Latest, the
   release before it (step 4), and Homebrew that release too;

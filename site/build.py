@@ -587,9 +587,11 @@ def filled(raw, page=None):
         raw = re.sub(r"\{\{measured: *([\w, ]+?) *\}\}", lambda m: measured_note(m.group(1)), raw)
     app, candidate = app_release(), is_candidate(workspace_version())
     note = ('<p class="dl-note">fennec studio is from release %s: the app comes with the release, not with its '
-            'candidates. The server and the shell below are the %s candidate\'s.</p>' % (app, workspace_version())
+            'candidates. The tarballs, the .deb and .rpm packages and the image tag below are the %s candidate\'s; '
+            'the install commands and Homebrew give release %s, GitHub\'s Latest.</p>' % (app, workspace_version(), app)
             ) if candidate else ""
-    sums = f" (in release {app}'s, not the candidate's)" if candidate else ""
+    sums = (f" (in release {app}'s, not the candidate's: the first line takes "
+            f"<code>https://github.com/fennec-db/fennecdb/releases/download/v{app}/SHA256SUMS</code>)") if candidate else ""
     return (raw.replace("{{app_note}}", note).replace("{{app_sums}}", sums)
                .replace("{{app_version}}", app)
                .replace("{{version}}", workspace_version())
