@@ -7,6 +7,7 @@
 # never a diff shown. Its statements and answers are text, LF everywhere.
 crates/fennec-core/tests/compat/*/*.fennec binary
 crates/fennec-core/tests/compat/*/*.sync binary
+crates/fennec-core/tests/compat/*/*.times binary
 crates/fennec-core/tests/compat/*/*.sealed binary
 crates/fennec-core/tests/compat/*/archive/** binary
 crates/fennec-core/tests/compat/*/archive-plain/** binary

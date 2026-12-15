@@ -24,7 +24,7 @@ use fennec_core::schema::{IndexKind, Metric, Quant};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
-use walk::{sealed_only, writes_of, FieldFacts, Seen, ALTERNATIVES, RELEASES};
+use walk::{predates, sealed_only, writes_of, FieldFacts, Seen, ALTERNATIVES, RELEASES};
 
 /// The set's database files: `<name>.fennec` beside `<name>.answers`, but
 /// those this build reads otherwise on purpose ([`ON_PURPOSE`]), which a
@@ -238,6 +238,35 @@ fn read(set: &Path, file: &str, scratch: &Path, seen: &mut Seen) -> Vec<u8> {
     applied
 }
 
+/// The times beside `name`'s file (`<file>.times`), every byte walked by
+/// the release's layout against `file`, its bytes as an open reads them;
+/// and this build's reading of them, but for the head's naming of the file
+/// by device and inode -- the release's machine's -- held to the walk's,
+/// from the first write and from each of up to 64 entries' last: the same
+/// time for every write, or none where the walk takes none.
+fn walk_times(set: &Path, name: &str, file: &[u8], seen: &mut Seen) {
+    let path = set.join(format!("{name}.fennec.times"));
+    if !path.is_file() {
+        return;
+    }
+    let label = format!("{}/{name}.fennec.times", set_name(set));
+    let bytes = std::fs::read(&path).unwrap();
+    let walked = walk::times(file, &bytes, &label, seen);
+    let lasts = walked.lasts();
+    let every = lasts.len().div_ceil(64).max(1);
+    for since in std::iter::once(0).chain(lasts.into_iter().step_by(every)) {
+        let theirs = walked.after(file, since);
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        assert_eq!(
+            fennec_core::times::read_bytes(&bytes, file, since),
+            theirs,
+            "{label}: this build reads the times after write {since} otherwise than the walk"
+        );
+        #[cfg(not(all(unix, target_pointer_width = "64")))]
+        let _ = theirs;
+    }
+}
+
 /// Every format file of `set` walked, each by its kind; what each held.
 fn walked(set: &Path) -> Vec<(String, Seen)> {
     let name = set_name(set);
@@ -261,6 +290,7 @@ fn walked(set: &Path) -> Vec<(String, Seen)> {
             let scratch = Scratch::new(&format!("walk-{name}-{stem}"));
             let bytes = read(set, stem, &scratch.0, &mut seen);
             walk::database(&bytes, &format!("{name}/{entry}"), &mut seen);
+            walk_times(set, stem, &bytes, &mut seen);
             seen.finish();
         } else if entry.ends_with(".fennec~") {
             // The copy a page's rewrite flushed beside its file before it
@@ -271,6 +301,13 @@ fn walked(set: &Path) -> Vec<(String, Seen)> {
             seen.shape("page: a rewrite's copy beside its file");
         } else if entry.ends_with(".fennec.sync") {
             // Read with its file, above.
+            continue;
+        } else if let Some(file) = entry.strip_suffix(".times") {
+            // Read with its file, above.
+            assert!(
+                file.ends_with(".fennec") && set.join(file).is_file(),
+                "{name}/{entry}: times beside no database file"
+            );
             continue;
         } else if entry.starts_with("page-idb") && entry.ends_with(".json") {
             let text = std::fs::read_to_string(&path).unwrap();
@@ -316,7 +353,9 @@ fn both_ways<T: Ord + std::fmt::Debug + Copy>(
 /// answers above a check of each. Every alternative the walk tells apart
 /// is placed by the newest release's sets: in a file of one, or absent from
 /// it with why, which its README names -- a further set of the same tag
-/// holding what the first was found to miss.
+/// holding what the first was found to miss -- but those of a file beside
+/// the database that release keeps none of (`walk::LATER_FILES`), which
+/// no line of a release before the file names.
 #[test]
 fn every_kind_and_shape_a_release_writes_is_in_its_set() {
     let newest = RELEASES.last().unwrap().tag;
@@ -370,6 +409,12 @@ fn every_kind_and_shape_a_release_writes_is_in_its_set() {
             "{name}: {:?} are no alternative the walk knows",
             named.difference(&every).collect::<Vec<_>>()
         );
+        let before: Vec<&&str> = named.iter().filter(|s| predates(writes.tag, s)).collect();
+        assert!(
+            before.is_empty(),
+            "{name}: {before:?} are of a file {} keeps none of",
+            writes.tag
+        );
         if writes.tag == newest {
             placed_newest.extend(placed.iter().copied());
             absent_newest.extend(absent.iter().copied());
@@ -419,8 +464,14 @@ fn every_kind_and_shape_a_release_writes_is_in_its_set() {
     }
     // A form a later set of the tag holds was absent from an earlier one:
     // it is named either way.
+    // But those of a file the newest release keeps none of: its sets
+    // place them once one keeps it.
     let named: BTreeSet<&str> = placed_newest.union(&absent_newest).copied().collect();
-    let every: BTreeSet<&str> = ALTERNATIVES.iter().copied().collect();
+    let every: BTreeSet<&str> = ALTERNATIVES
+        .iter()
+        .copied()
+        .filter(|s| !predates(newest, s))
+        .collect();
     assert!(
         named == every,
         "{newest}: alternatives {:?} are neither in a file of its sets nor absent with why",

@@ -11,7 +11,9 @@ set of it (`<tag>+<n>`, n from 2). Run against a repository of its own
 holding a tag, so it needs no tag of this clone's (CI checks out none).
 `build`'s cargo home, its own beside the tree, is filled with copies of
 the locked crates alone; and every set of the tree is held as `write`
-holds a manifest: no home directory, `build`'s own cargo home and tree."""
+holds a manifest: no home directory, `build`'s own cargo home and tree.
+A set holds the times beside each fed server's file from the release that
+keeps them on, and none before it."""
 
 import hashlib
 import importlib.util
@@ -331,6 +333,42 @@ impl<'a> Cur<'a> {
         held, absent, numbers = cf.forms("v0.2.0")
         self.assertGreater(held, 0)
         self.assertGreater(numbers, 0)
+
+
+class Times(unittest.TestCase):
+    """A set holds the times beside each file of a server fed for
+    replicas from the release after v0.2.0 on, and none before it: each
+    beside its database file (`times_kept`, which `write` asks before the
+    set is summed)."""
+
+    def stage(self, *names):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        stage = pathlib.Path(d.name)
+        for n in names:
+            (stage / n).write_bytes(b"x")
+        return stage
+
+    def test_a_release_keeping_times_holds_its_fed_servers(self):
+        files = ["server.fennec", "replica.fennec", "promoted.fennec"]
+        stage = self.stage(*files, "server.fennec.times", "replica.fennec.times")
+        self.assertEqual(cf.times_kept(stage, "v1.0.0"), ["replica.fennec.times", "server.fennec.times"])
+        for gone in ("server", "replica"):
+            with self.subTest(gone):
+                stage = self.stage(*files, f"{'replica' if gone == 'server' else 'server'}.fennec.times")
+                why = refused(cf.times_kept, stage, "v1.0.0")
+                self.assertIn(f"{gone}.fennec.times: not there", why or "")
+
+    def test_a_release_before_them_holds_none(self):
+        self.assertEqual(cf.times_kept(self.stage("server.fennec", "replica.fennec"), "v0.2.0"), [])
+        why = refused(cf.times_kept, self.stage("server.fennec", "server.fennec.times"), "v0.2.0")
+        self.assertIn("v0.2.0 keeps no times", why or "")
+
+    def test_times_beside_no_database_file_are_refused(self):
+        for names in (["server.fennec.times"], ["server.fennec", "server.times"]):
+            with self.subTest(names):
+                why = refused(cf.times_kept, self.stage(*names), "v1.0.0")
+                self.assertIn("times beside no database file", why or "")
 
 
 if __name__ == "__main__":
