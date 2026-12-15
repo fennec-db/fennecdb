@@ -1,0 +1,10 @@
+-- The app's own tenant, `rookery`: the rooms it made, each a tenant of its
+-- own (`r-<slug>`, room.fennecql). A join code is kept as its SHA-256, so
+-- a copy of this file lets nobody into a room.
+create collection rooms (
+  slug       text @unique,
+  name       text,
+  code_hash  text,
+  plan       text,
+  created    timestamp
+)
