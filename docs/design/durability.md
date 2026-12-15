@@ -1496,22 +1496,26 @@ code wins where they differ, and says so here:
   bucket holds once it is put, rather than a batch cut at a record, which
   would take a reader of records' lengths the server does not link.
 - *Writes faster than the bucket takes them.* The stream backs up behind
-  one put's worth waiting (16 MiB), and past the file's ring
-  (`--replication-buffer`, 64 MiB) it is sent the database whole: put as an
-  image past the bucket's end and the writer moved to it
+  one put's worth waiting (16 MiB, `Shipping::push`), and past the file's
+  ring (`--replication-buffer`, 64 MiB) it is sent the database whole: put
+  as an image past the bucket's end and the writer moved to it
   (`LineWriter::imaged`), the writes between left to the image, as a
   directory archive leaves a gap. The first version took that image for a
   stream starting in the wrong place and stopped the server: a bulk load of
   180 MB into the stand-in at 17 MB/s did it in three seconds. Each stream
   is asked from the writer's place with what waited dropped, under the
   writer's lock, so a stream sent again never lands a write twice.
-  Between the put's worth waiting and the ring lies the loopback pair the
-  stream runs over, whose buffers each system sizes on its own, so how far
-  the writes run ahead before the stream falls behind the ring is the
-  system's too. On Windows (run 49495860286) the pair took the 40 MiB that
-  `writes_outrunning_the_bucket_go_as_an_image` wrote behind a held put:
-  the stream kept its place, its writes went as segments, and the only
-  image was the one taken beside them. In a Linux container (`--cpus=3`
+  Between a put held and the ring lie that put's own batch (what came in
+  its first `--archive-every`, up to a put's worth), the put's worth
+  waiting, the stream's buffered writer and reader (a mebibyte each) and
+  the loopback pair the stream runs over, whose buffers each system sizes
+  on its own, so how far the writes run ahead before the stream falls
+  behind the ring is the writer's pace's and the system's. On Windows (run
+  49495860286) they held the 40 MiB that
+  `writes_outrunning_the_bucket_go_as_an_image` wrote behind a held put
+  (which of them held how much, the log does not say): the stream kept its
+  place, its writes went as segments, and the only image was the one taken
+  beside them. In a Linux container (`--cpus=3`
   beside three busy loops) whose loopback may grow to 32 MiB (`--sysctl
   net.ipv4.tcp_rmem=4096 131072 33554432`, `tcp_wmem` alike) that test
   failed so in 12 runs of 20, and
@@ -1519,7 +1523,8 @@ code wins where they differ, and says so here:
   way, in 1 of 10; with the system's own sizes the first failed in none of
   20, and with each fsync 20 ms late (an `LD_PRELOAD` stand-in for a slow
   disk) in none of 20, nor with both at once: a slow disk is not what
-  fails it. Both
+  fails it, a fast writer beside a large pair is, the held put carrying
+  more of the first second's writes. Both
   tests now refuse the segment's put instead of holding it (`outrun` in
   `tests/bucket_home.rs`): the refusal cuts the stream, the writer keeps
   the segment and lets no stream be asked until it is put, and the four
@@ -1528,7 +1533,12 @@ code wins where they differ, and says so here:
   in none of 20 runs under each of the four conditions, the second in none
   of 10 at 32 MiB, and the whole `bucket_home` set in none of 5 at either
   size; the first takes 5 s where it took 37 (the median of 20 runs at the
-  system's sizes, the test binary's whole run).
+  system's sizes, the test binary's whole run). Neither fills a batch any
+  more, so the put's worth the stream backs up behind is held by an inline
+  test of `Shipping` (`a_push_waits_while_a_puts_worth_does` in
+  `src/bucket_home.rs`): a push past a put's worth waits until a take makes
+  room. With `push` never waiting it fails at once, where the whole
+  `bucket_home` set of the servers' tests passes 14 of 14.
 - *A file the start restored* is not held to the newest generation's
   history: a restore takes the image's lineage (a directory archive's
   restore takes no `history` file either), and a generation begun on a

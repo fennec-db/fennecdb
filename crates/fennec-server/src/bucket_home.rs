@@ -1342,7 +1342,10 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(60);
         while s.waits.load(Ordering::SeqCst) == 0 {
             assert!(!pusher.is_finished(), "a push past a put's worth went in");
-            assert!(Instant::now() < until, "the push neither waited nor went in");
+            assert!(
+                Instant::now() < until,
+                "the push neither waited nor went in"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         // Not due by its time: taken as a put's worth.

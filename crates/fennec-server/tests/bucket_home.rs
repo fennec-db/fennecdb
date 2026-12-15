@@ -754,10 +754,11 @@ const OUTRUN: [&str; 4] = ["--replication-buffer", "1", "--sync", "always"];
 /// the database in its place. A refused put cuts the stream, and the
 /// writer, keeping the segment, lets none be asked again until it is put,
 /// so no stream takes a write meanwhile. The put is refused, not held: a
-/// stream behind a held put falls behind the ring only once the loopback
-/// pair between them is full, and each system sizes that pair's buffers on
-/// its own (on Windows it took the 40 MiB written and the stream kept its
-/// place). Four rows written over and over, so the image is of four rows.
+/// stream behind a held put falls behind the ring only once the held put,
+/// the put's worth waiting and the loopback pair between them are full,
+/// which the writer's pace and each system's sizes for the pair settle (on
+/// Windows the 40 MiB written fit, and the stream kept its place). Four
+/// rows written over and over, so the image is of four rows.
 /// The last write's `n`, which row 1 holds; the refusal is left to lift.
 fn outrun(s: &StandIn, c: &mut Client) -> u64 {
     // Not retried by the client, as a 5xx is: the writer's own put fails.
