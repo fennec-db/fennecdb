@@ -597,10 +597,18 @@ pub fn command_env(args: &[&str], env: &[(&str, &str)]) -> Child {
         .expect("could not start fennec-server")
 }
 
-/// Documents in `collection` of the file at `path`, opened on its own as
-/// after a crash.
+/// Documents in `collection` of the file at `path`, read as a tool that only
+/// looks reads it (`fs::open_read_only`): a record the server is in the
+/// middle of appending is passed over as a torn tail, and nothing is cut,
+/// forked or written. A poll calls it while the server still writes the
+/// file. Opened to write, as it was, the open of a live file was a second
+/// writer: every one wrote a fork of the history into the server's file,
+/// one that read a half-written record cut it off -- on Linux and macOS the
+/// server's write gone and its next append past the cut, on Windows refused
+/// while the server maps the file (`os error 1224`, which failed
+/// `interval_sync_flushes_in_background` on a runner).
 pub fn documents(path: &std::path::Path, collection: &str) -> usize {
-    let db = fennec_core::fs::open(path).expect("could not reopen the file");
+    let db = fennec_core::fs::open_read_only(path).expect("could not read the file");
     db.stats()
         .iter()
         .find(|s| s.name == collection)
