@@ -30,7 +30,11 @@ card in the demo is made up.
   `localStorage` before its write. Refused, its words are merged word by
   word into the winner's (`public/merge.js`, over `node-diff3`) and sent
   again; where both changed the same words, a note keeps both. After a
-  reload each entry is decided by its own stamp (`public/pending.js`).
+  reload each entry is decided by its own stamp (`public/pending.js`). A
+  draft the reveal refused goes up face up with the text typed into it,
+  in the session or after a reload, and a card placed before the page has
+  heard the board's phase is a draft, so its text never reaches the feed
+  during Gather.
 - **Drafts masked by a field read grant** and turned face up by one call,
   on every path: a read, a stream, a count, the feed, a card's history, the
   export. A draft its author withdrew stays face down.
@@ -123,7 +127,8 @@ facilitator, puts each newcomer on the board within two seconds. `?lab`
 on a board's address shows the offline switch, the queue and the pending
 store. `npm run cluster`, `npm run setup` and `npm start` run the database,
 the demo room and the app apart; `npm run bots` adds the bots to a running
-one.
+one. Deployed, `ROOKERY_ORIGIN` names the page's origin; on https the seat
+cookie is `Secure` (`ROOKERY_INSECURE_COOKIES=1` or `0` says otherwise).
 
 ```sh
 npm test         # every test file starts a cluster of its own, on ports the system picks
@@ -200,6 +205,10 @@ admits from every replica and no other change of `plus`.
   `SameSite=Strict` cookie MAC'd by the app.
 - **Join codes** are kept as SHA-256 and compared in constant time; ten
   wrong ones a minute from one address, then 429.
+- **New rooms** need no account here: five an hour from one address, then
+  429. Each is a tenant on the workshop plan, placed with the router's
+  token, so a deployment open to everyone puts `POST /api/rooms` behind
+  its own sign-in.
 - **Accepted**: `--sync 250` may lose a quarter second of a whiteboard at a
   power cut. Someone taken off a board keeps what their device held until
   it next connects; the persisted store is sealed by `cryptoKey` where the
@@ -208,7 +217,7 @@ admits from every replica and no other change of `plus`.
 
 ## Test matrix
 
-`test/board.test.ts` (24), over browser replicas in Node (`sync()` on the
+`test/board.test.ts` (29), over browser replicas in Node (`sync()` on the
 package's `fennec.wasm`, `persist` over `fake-indexeddb`):
 
 | # | Holds |
@@ -217,7 +226,7 @@ package's `fennec.wasm`, `persist` over `fake-indexeddb`):
 | 2 | two drops of one card: every replica and the server at the later-answered one |
 | 3 | eight edits from one stamp: 1 lands, 7 refused, each replica equal to the server |
 | 4, 5 | two offline edits merged word by word, 2 feed lines; an overlapping one a note with mine, theirs and base |
-| 6 | an edit refused after a reload, merged by the reconcile at `pushed()` |
+| 6 | an edit refused after a reload, merged by the reconcile at `pushed()` over the server's stamp: the reseed held until the page's `fresh` asks, nothing more refused |
 | 7 | undo, refused undo, group undo all or none, redo, a removal undone |
 | 8 | history: each edit's text before and after; a restore; no line of a draft's text |
 | 9, 10 | 16 dots on an allowance of 5: 5 land, 11 refused; 30 people: 150 dots, every allowance 0 |
@@ -235,15 +244,22 @@ package's `fennec.wasm`, `persist` over `fake-indexeddb`):
 | 22 | two beats, one cursor row; it leaves 15 s after its last beat, told to the stream |
 | 23 | `match` on the replica finds a card written offline, with its offsets |
 | 24 | 6 000 items reseed a replica in parts, the write it held kept |
+| 25 | turns: an edit over another's, after one of mine landed, lands as written, no note; so does one over my other tab's newer stamp |
+| 26 | G20, the stream held: an older echo of mine rolls the row back; the next edit waits for its own echo, then lands; three feed lines |
+| 27 | a draft written offline and edited twice: both land in order, the reconcile raises no note |
+| 28 | a card placed before the board is heard lands face down; met by the reveal offline, it goes up face up with its text; an edit on the old key follows |
+| 29 | after a reload, a draft the reveal refused goes up face up from the pending store |
 
-`test/security.test.ts` (21): a matrix of 39 operations by six identities
+`test/security.test.ts` (23): a matrix of 39 operations by six identities
 (the facilitator, an editor, a viewer, a room member not on the board,
 another room's person, no token), each refused write checked with the
 operator's token to have written nothing; forged tokens; the draft-leak
 checks by every path; no binding's name told to a scoped token; `plus`
 pinned to 0; the settings rules; `--call-rate`; a token expiring under a
 stream and a replica; removal while offline; one account per replica; no
-HTML sink in the page and its CSP; join codes; the app's token kept to
+HTML sink in the page and its CSP; a style set through CSSOM, never an
+attribute the CSP refuses; join codes; five new rooms an hour from one
+address; the app's token kept to
 `people`; a role change at the next statement; dots never restored, moved
 or taken back by another; a viewer's refused writes put back; the
 scheduled `end_votes` run by the operator alone; a cursor's name tag and
@@ -289,12 +305,14 @@ Each names what shows it and what the example does instead.
    echo of the first overwrites the row in the replica, and a third edit
    chained on the second's stamp is refused by the replica itself. Here:
    an edit waits for its own echo (`echoed()` in `public/pending.js`;
-   board test 8 fails without it). Lacking: the replica keeping an answered
+   board test 26 holds the stream to make the rollback and fails without
+   it). Lacking: the replica keeping an answered
    write's row until the change it was answered at.
 9. **A replica's shapes are fixed at `sync()`** (G9), and a scoped one
    cannot be `board in (get members ...)`. Here: the shape is the room.
 10. **A refusal after a reload carries no values** (G11). Here: the
-    pending store, decided by stamp; test 6.
+    pending store, decided by stamp (test 6); a draft the reveal refused is
+    known by its missing row and sent face up from its entry (test 29).
 11. **The queue sends one write at a time** (G12): ten writes whose
     answers were lost took 5 s to resend (test 14).
 12. **A stream row overrides a pending write whole** (G13). Here: the
@@ -339,7 +357,7 @@ src/main.ts              `npm start`
 scripts/                 cluster, setup, dev, bots, ci.sh
 public/app.js            the room picker, the lobby and the board
 public/canvas.js         the SVG wall
-public/pending.js        the pending store, the edit path and its reconcile
+public/pending.js        the pending store, the edit path, the reveal's resend and the reconcile
 public/merge.js          the word-level three-way merge
 public/history.js        the feed and a card's history
 public/export.js         JSON, SVG and Markdown

@@ -689,12 +689,13 @@ href="http-reference.html">HTTP reference</a>; this is what it leaves out.</p>
     <code>count</code>, <code>where</code>) cannot be filtered from the query
     string. <code>POST /query</code> and <code>fennec-server</code> are
     unaffected.</li>
-  <li>Conditional requests are a row's alone: <code>GET
-    /&lt;name&gt;/&lt;id&gt;</code> answers its <code>ETag</code> (a
+  <li>Conditional requests are a row's, and a polled live query's:
+    <code>GET /&lt;name&gt;/&lt;id&gt;</code> answers its <code>ETag</code> (a
     <code>304</code> under <code>If-None-Match</code>), and a
     <code>PATCH</code>, <code>PUT</code> or <code>DELETE</code> of it under
-    <code>If-Match</code> writes only over the row that tag names, else
-    <code>412</code> (<a href="/docs/http-reference#conditional">Writing over
+    <code>If-Match</code> writes only over the row that tag names, a
+    <code>PUT</code> under <code>If-None-Match: *</code> only where there is
+    none, else <code>412</code> (<a href="/docs/http-reference#conditional">Writing over
     the row you read</a>); a polled live query is answered <code>304</code>
     while nothing changed. There is no <code>Last-Modified</code>, and no
     other answer is marked cacheable.</li>

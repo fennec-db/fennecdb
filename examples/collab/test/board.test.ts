@@ -636,9 +636,10 @@ describe('board', () => {
 
   test('25. turns: an edit over someone else\'s, after one of mine landed, lands as written; so does one over my other tab\'s', async () => {
     await board(R, 'b25');
-    const A = await rep('ed1');
-    const A2 = await rep('ed1');
-    const B = await rep('ed2');
+    // B's sub sorts before A's, as a stamp of A's own older one would.
+    const A = await rep('ed2');
+    const A2 = await rep('ed2');
+    const B = await rep('ed1');
     const c = await card(A, 'b25', { body: 'alpha beta gamma' }, A2, B);
     const sa = pending('a25');
     const r1 = await edit(ctxOf(A, sa), await local(A, c.key), 'alpha beta gamma delta');
