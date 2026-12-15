@@ -2519,7 +2519,9 @@ impl Times {
 /// by no walk.
 pub fn times(file: &[u8], bytes: &[u8], name: &str, seen: &mut Seen) -> Times {
     let fail = |at: usize, what: &str| -> ! { Cur::new(name, bytes, at).fail(what) };
-    if bytes.len() < TIMES_HEAD + TIMES_SLOT || (bytes.len() - TIMES_HEAD) % TIMES_SLOT != 0 {
+    if bytes.len() < TIMES_HEAD + TIMES_SLOT
+        || !(bytes.len() - TIMES_HEAD).is_multiple_of(TIMES_SLOT)
+    {
         fail(
             0,
             &format!("{} bytes: no head and whole slots", bytes.len()),
