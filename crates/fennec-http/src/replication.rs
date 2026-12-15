@@ -6919,11 +6919,10 @@ mod tests {
     /// loaded, its load taken for the clocks' difference, it read 0.
     ///
     /// Each phase waits for the writes it needs, never for the writer's
-    /// pace, which is its disk's: on a Windows runner whose fsyncs took
-    /// hundreds of milliseconds the writer made under 10 writes in the
-    /// 4.3 s held, and the slow read's first look, which asserted 10
-    /// waiting, failed with the copy reading a write 4.2 s old (CI run
-    /// 49431001930, 2026-12-15).
+    /// pace, which is its disk's: on Windows CI (run 49431001930,
+    /// 2026-12-15) the writer made under 10 writes in the 4.3 s held, and
+    /// the slow read's first look, which asserted 10 waiting, found the
+    /// copy at write 34, 4.2 s old, its primary short of 44.
     #[test]
     fn a_lag_in_the_sockets_shows_in_the_copys_lag() {
         let dir = std::env::temp_dir().join(format!(

@@ -1225,6 +1225,36 @@ newest write read, the batch's; with a keep-alive short of the disk
 noting no `owed`, the short keep-alive's last write's; with the named
 write met before a guessed time is replaced, the first write's.
 
+The socket test's phases each wait for the writes they need, never for
+the writer's pace, which is its disk's, each write durable before the
+next: the copy caught up to where its primary stood as its reads were
+let go (the two equal at a look needed one between a write the copy took
+and the next the primary made, the writer's 10 ms sleep less the copy's
+apply), held past `OVERDUE` until 20 writes wait in its sockets, and
+read slowly until a write it reads is over a second old with 10 still
+waiting, its `behind` at most 1 there. The 10 were asserted at the slow
+read's first look, 4.3 s into the hold whatever the writer had made, and
+failed once in Windows CI's `windows (http)` (run 49431001930,
+2026-12-15): the copy at write 34, 4.2 s old, its `behind` 0, its
+primary short of 44 -- under 10 writes in the hold, on a runner whose
+system disk, where `%TEMP%` and so the test's file is, stalls fsyncs for
+seconds ([the desktop app's probe](integrations.md#studio-desktop)). In
+`docker run --cpus=3` beside three busy loops, each write held a uniform
+0 to 900 ms before its fsync (a stand-in in the writer, for the
+reproduction alone), main's test failed 21 of 30 runs as CI's did (4.0 s
+held, 5 to 9 writes waiting at the slow read's first look, the lag 4.25
+to 4.28 s, `behind` 0), this one none of 30 (held 6.7 to 11.1 s for its
+20, 10 to 15 s a run), and none of 10 with 0 to 2 000 ms (held 14.6 to
+22.9 s, 21 to 28 s a run); unslowed, `replication::` passed 30 of 30
+runs on each side, 6 to 7 s a run, the hold's 4.0 s finding 296 to 348
+writes waiting, so its 20 add nothing there. The slow read's event
+alone, the hold as it was, failed 7 of 10 at its bound: read four a
+second, a backlog under 10 drains faster than such a writer adds to it
+(1 or 2 writes waiting after 60 s, the lag 245 to 601 ms). With only the
+quiet counted the slow read waits out its bound (3 of 3, 4 722 to 4 772
+writes waiting, last heard 110 to 180 ms before, its `behind` and lag
+0).
+
 The deploy kit alerts on both figures, `FennecReplicaLagging`
 (`fennec_replica_lag_seconds`, a standby router or a file's replica) and
 `FennecTenantCopiesLagging` (`fennec_copies_lag_seconds`), each past 5 s
