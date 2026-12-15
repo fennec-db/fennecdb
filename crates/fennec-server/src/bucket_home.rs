@@ -649,6 +649,10 @@ struct Shipping {
     put_errors: AtomicU64,
     images: AtomicU64,
     putter: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The times a push waited for room: what a test waits for before it
+    /// makes room, the wait itself being nothing else can see.
+    #[cfg(test)]
+    waits: AtomicU64,
 }
 
 impl Shipping {
@@ -668,6 +672,8 @@ impl Shipping {
             put_errors: AtomicU64::new(0),
             images: AtomicU64::new(0),
             putter: Mutex::new(None),
+            #[cfg(test)]
+            waits: AtomicU64::new(0),
         }
     }
 
@@ -684,6 +690,8 @@ impl Shipping {
             if b.records.len() < PLAIN_MOST {
                 break;
             }
+            #[cfg(test)]
+            self.waits.fetch_add(1, Ordering::SeqCst);
             b = self
                 .moved
                 .wait_timeout(b, Duration::from_millis(100))
@@ -1303,5 +1311,53 @@ fn stop_home(th: &Threads, began: Instant) {
         Err(e) => fennec_http::log!(
             "{url}: the generation's end record: {e}; the next start waits out its lease"
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream behind a slow bucket backs up behind one put's worth: a
+    /// push past it waits until a take makes room, so what waits in memory
+    /// is a put's worth and the one message that crossed it, never every
+    /// write behind a held put (docs/design/durability.md, *Writes faster
+    /// than the bucket takes them*). The servers' tests refuse the put
+    /// rather than hold it, and fill no batch. Mutation: `push` never waits
+    /// (`if true || b.records.len() < PLAIN_MOST`): no push waits, and the
+    /// take is of all three messages.
+    #[test]
+    fn a_push_waits_while_a_puts_worth_does() {
+        let s = Arc::new(Shipping::new(0));
+        let session = s.session();
+        // One short of a put's worth, and the message crossing it: both in.
+        assert!(s.push(session, 1, vec![1], vec![0; PLAIN_MOST - 1]));
+        assert!(s.push(session, 2, vec![2], vec![1; 2]));
+        let pusher = {
+            let s = Arc::clone(&s);
+            std::thread::spawn(move || s.push(session, 3, vec![3], vec![2; 3]))
+        };
+        // Nothing takes, so the push ends only by going in: it waits, or
+        // it went in past a put's worth. Bounds only a wait that must end.
+        let until = Instant::now() + Duration::from_secs(60);
+        while s.waits.load(Ordering::SeqCst) == 0 {
+            assert!(!pusher.is_finished(), "a push past a put's worth went in");
+            assert!(Instant::now() < until, "the push neither waited nor went in");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Not due by its time: taken as a put's worth.
+        let taken = s
+            .take(Duration::from_secs(3600))
+            .expect("a put's worth was not due");
+        assert_eq!(
+            (taken.first, taken.times, taken.records.len()),
+            (1, vec![1, 2], PLAIN_MOST + 1)
+        );
+        assert!(pusher.join().unwrap(), "the push was dropped");
+        let next = s.take(Duration::ZERO).expect("the push did not go in");
+        assert_eq!(
+            (next.first, next.times, next.records),
+            (3, vec![3], vec![2; 3])
+        );
     }
 }
