@@ -10,10 +10,19 @@ tickets       update(state)                where player = $jwt.sub and state = "
 queue         call                                                                                for player
 leave         call                                                                                for player
 matches       read                                                                                for player
+live          read                                                                                for player
+ratings       read                                                                                for player
+results       read                                                                                for player
+results       append-only
 tickets       read,update(state, match)                                                           for gate
 matches       read                                                                                for gate
 matches       insert                       where phase = "playing"                                for gate
+matches       update(phase)                where phase = "settled" and new.phase = "deleted"      for gate
+live          read,write                                                                          for gate
 matches       read                                                                                for settle
+matches       update(phase, ended)         where phase = "playing" and new.phase = "settled"      for settle
+ratings       read,insert,update(points, wins, played)                                            for settle
+results       read,insert                                                                         for settle
 tickets       read                         where state = "waiting"                                for bots
 
 # ---- a match
@@ -33,6 +42,8 @@ orders        read                         where round in (get rounds select n) 
 rounds        read                                                                                for spectator
 standings     call                                                                                for spectator
 match         read                                                                                for bell
+match         update(settled_seq, settled_history)  where phase = "over"                          for bell
+keepers       read(sub, name, seat)                                                               for bell
 bell          call                                                                                for bell
 ring          wake                                                                                for bell
 standings     call                                                                                for bell

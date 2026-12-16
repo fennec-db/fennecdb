@@ -14,7 +14,14 @@
 // past what this bellhouse knew by the other's ring, and the `set` writes
 // nothing. An answer with no row is no ring: the bellhouse reads the match
 // unheld before it holds again, and stops once it is over.
+//
+// A match over is settled by the bellhouse that finds it so (src/settle.ts):
+// its places and points into the lobby's season in one keyed block, then
+// the change that block landed at into the match row, for the result
+// screen. Both bellhouses settle each match; the key makes it once.
 import { connect, type FennecHttp } from '@fennecdb/web/client';
+import type { Mode } from './maps.ts';
+import { placed, settle } from './settle.ts';
 import type { Tokens } from './tokens.ts';
 
 export interface MatchRow {
@@ -27,8 +34,16 @@ export interface MatchRow {
 export interface BellEvent {
   holder: string;
   match: string;
-  /** `rang`: this call rang the bell, answered the row it wrote. `waited`: its wait ran out with this call ringing nothing. `read`: an unheld read. `done`: over, or gone. */
-  kind: 'rang' | 'waited' | 'read' | 'done' | 'error';
+  /**
+   * `rang`: this call rang the bell, answered the row it wrote. `waited`:
+   * its wait ran out with this call ringing nothing. `read`: an unheld
+   * read. `settled`: the match's points are in the lobby, and the match row
+   * names the change they landed at (`seq`; `replayed` where the other
+   * bellhouse's send was answered again). `done`: over and settled, or gone.
+   */
+  kind: 'rang' | 'waited' | 'read' | 'settled' | 'done' | 'error';
+  seq?: number;
+  replayed?: boolean;
   phase?: string;
   round?: number;
   /** When the answer arrived (this machine's clock, ms). */
@@ -103,6 +118,29 @@ export class Bellhouse {
     return (rows[0] as MatchRow | undefined) ?? null;
   }
 
+  /**
+   * The match's points into the lobby, once, and the change they landed at
+   * into the match row: done already where the row names one.
+   */
+  async #settle(match: string): Promise<void> {
+    const db = this.#db(match);
+    const [m] = (await db.rows('get match select phase, mode, ends_at, settled_seq')) as {
+      phase: string;
+      mode: Mode;
+      ends_at: string;
+      settled_seq: number | null;
+    }[];
+    if (!m || m.phase !== 'over' || (m.settled_seq !== null && m.settled_seq !== undefined)) return;
+    const keepers = (await db.rows('get keepers select sub, name order seat')) as { sub: string; name: string }[];
+    const standings = (await db.call('standings')).rows as { owner: string; score: number }[];
+    // The season is the month of the last bell on the server's clock, so
+    // that both bellhouses send the same batch under the one key.
+    const rows = placed(m.mode, keepers, standings);
+    const s = await settle(`${this.opts.router}/t/lobby`, this.opts.tokens.settle(), match, m.ends_at.slice(0, 7), rows, this.#stop.signal);
+    await db.run("set match {settled_seq: $1, settled_history: $2} where phase = 'over'", [s.position.seq, s.position.history]);
+    this.#emit({ match, kind: 'settled', seq: s.position.seq, replayed: s.replayed });
+  }
+
   async #loop(match: string): Promise<void> {
     const signal = this.#stop.signal;
     let known: MatchRow | null = null;
@@ -114,7 +152,10 @@ export class Bellhouse {
           if (!known) break;
           this.#emit({ match, kind: 'read', phase: known.phase, round: known.round });
         }
-        if (known.phase === 'over') break;
+        if (known.phase === 'over') {
+          await this.#settle(match);
+          break;
+        }
         const answer = await this.#db(match).call('bell', null, { wait: this.opts.wait ?? 10_000, signal });
         // The row this call's `set` wrote, or none.
         const row = (answer.rows as MatchRow[])[0];
@@ -138,5 +179,7 @@ export class Bellhouse {
       }
     }
     if (!signal.aborted) this.#emit({ match, kind: 'done', phase: known?.phase, round: known?.round });
+    // Asked again, a match settled is read, found settled, and let be.
+    this.#matches.delete(match);
   }
 }

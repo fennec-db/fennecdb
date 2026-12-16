@@ -13,10 +13,29 @@ create collection tickets (
 create collection matches (
   name text @unique,           -- 'm-<id>', the tenant
   mode text, map text,
-  phase text @hash,            -- 'playing' from the gate's insert
+  phase text @hash,            -- 'playing' from the gate's insert, 'settled' by the
+                               -- settle, 'deleted' once the gate deleted its tenant
   keepers [text],
-  started timestamp @sorted
+  started timestamp @sorted,
+  ended timestamp              -- the settle's now(): the tenant goes an hour after
 )
+
+-- Live now: the gate's cache of one query across every match tenant
+-- (`/_shard/query`), the twenty matches nearest their last bell, replaced
+-- every two seconds in one block.
+create collection live (
+  name text @unique, mode text, round int, last int, left int @sorted, at timestamp
+)
+
+-- Seasons: a month each. The settle adds a match's points to each keeper's
+-- row, `points + n` under the lock, so two matches settling at once both land.
+create collection ratings (player text, name text, season text, points int, wins int, played int)
+create index on ratings (player, season) @unique
+create index on ratings (season, points desc) @sorted     -- the leaderboard is a walk of this
+
+-- Every keeper's place in every match, for good: append-only to every token.
+create collection results (match text, player text, place int, score int, points int, at timestamp)
+create index on results (player, at desc) @sorted          -- a keeper's history
 
 -- A ticket is made only here, stamped with the server's clock: a player
 -- cannot backdate it to jump the queue. The caller's ticket of a match they
