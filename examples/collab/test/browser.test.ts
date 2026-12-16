@@ -161,7 +161,7 @@ async function tab(p: Person, b: string, query = 'lab', window = false): Promise
 }
 
 async function ready(page: Page) {
-  await page.waitForFunction(() => (globalThis as any).rookery?.db && document.querySelector('.stage svg'), { timeout: 30_000 });
+  await page.waitForFunction(() => (globalThis as any).rookery?.db && document.querySelector('.stage svg'), { timeout: 30_000, polling: 50 });
 }
 
 /** A face-up card on `b`, written by the operator. */
@@ -191,9 +191,12 @@ async function drag(page: Page, key: string, dx: number, dy: number, hold = fals
   if (!hold) await page.mouse.up();
 }
 
-const rectX = (page: Page, key: string) => page.$eval(box(key), (el) => Number(el.getAttribute('x')));
+async function rectX(page: Page, key: string): Promise<number> {
+  await page.waitForSelector(box(key), { timeout: 15_000 });
+  return page.$eval(box(key), (el) => Number(el.getAttribute('x')));
+}
 const waitChip = (page: Page, text: string, timeout = 20_000) =>
-  page.waitForFunction((t: string) => document.querySelector('.chip')?.textContent === t, { timeout }, text);
+  page.waitForFunction((t: string) => document.querySelector('.chip')?.textContent === t, { timeout, polling: 50 }, text);
 const pushed = (page: Page) => page.evaluate(() => (globalThis as any).rookery.db.pushed());
 const toasts = (page: Page): Promise<string[]> => page.evaluate(() => (globalThis as any).toasts);
 const status = (page: Page) => page.evaluate(() => (globalThis as any).rookery.db.status()[0]);
@@ -228,14 +231,14 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
         const n = document.querySelector(`[data-key="${k}"]`);
         return n?.getAttribute('transform') === t && n.classList.contains('dragged') && document.querySelector('.cursor');
       },
-      { timeout: 15_000 },
+      { timeout: 15_000, polling: 50 },
       c.key,
       live!,
     );
     await A.mouse.up();
-    await B.waitForFunction((k: string, x: number) => Number(document.querySelector(`[data-key="${k}"] .card-box`)?.getAttribute('x')) === x, { timeout: 15_000 }, c.key, x0 + 120);
+    await B.waitForFunction((k: string, x: number) => Number(document.querySelector(`[data-key="${k}"] .card-box`)?.getAttribute('x')) === x, { timeout: 15_000, polling: 50 }, c.key, x0 + 120);
     assert.equal(await rectX(A, c.key), x0 + 120);
-    await B.waitForFunction((k: string) => !document.querySelector(`[data-key="${k}"]`)?.getAttribute('transform'), { timeout: 15_000 }, c.key);
+    await B.waitForFunction((k: string) => !document.querySelector(`[data-key="${k}"]`)?.getAttribute('transform'), { timeout: 15_000, polling: 50 }, c.key);
     const [row] = await R.rows('get items select x, y where key = $1', [c.key]);
     assert.deepEqual([row.x, row.y], [x0 + 120, 160 + 60]);
     assert.equal((await lines(c.key)).length, 1);
@@ -250,7 +253,7 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     await A.setOfflineMode(true);
     for (let i = 1; i <= 20; i++) {
       await drag(A, c.key, 5, 0);
-      await A.waitForFunction((k: string, x: number) => Number(document.querySelector(`[data-key="${k}"] .card-box`)?.getAttribute('x')) === x, {}, c.key, x0 + 5 * i);
+      await A.waitForFunction((k: string, x: number) => Number(document.querySelector(`[data-key="${k}"] .card-box`)?.getAttribute('x')) === x, { polling: 50 }, c.key, x0 + 5 * i);
     }
     await waitChip(A, 'Offline · 20 changes waiting');
     assert.equal((await lines(c.key)).length, 0, 'nothing reached the server');
@@ -271,10 +274,10 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     await drag(A, c.key, 10, 0);
     const lost = await l.lost;
     for (let i = 0; i < 9; i++) await drag(A, c.key, 10, 0);
-    await A.waitForFunction(() => (globalThis as any).rookery.db.status()[0].pending === 10, { timeout: 15_000 });
+    await A.waitForFunction(() => (globalThis as any).rookery.db.status()[0].pending === 10, { timeout: 15_000, polling: 50 });
     // Mid-queue, once the queue is stored: a tick of the page's with nothing left to write to IndexedDB.
     await tick(A);
-    await A.waitForFunction(() => (globalThis as any).idbOpen === 0, { timeout: 15_000 });
+    await A.waitForFunction(() => (globalThis as any).idbOpen === 0, { timeout: 15_000, polling: 50 });
     const answers: { key: string; status: number; replayed: boolean }[] = [];
     relay.on('answer', (s: Seen, st: number, h: Record<string, string>) => {
       if (writes(c.key)(s)) answers.push({ key: String(s.headers['idempotency-key']), status: st, replayed: h['idempotent-replayed'] === 'true' });
@@ -301,7 +304,14 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     const c = await card('b4');
     const P = await person('b4', 'Eli');
     const A = await tab(P, 'b4');
-    await A.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 15_000 });
+    // The service worker active, its shell cached: the reload below is a
+    // navigation it answers. (Whether it claimed this page as well races
+    // with the navigation that loaded it, and is not what is tested.)
+    const active = await Promise.race([
+      A.evaluate(() => navigator.serviceWorker.ready.then((r) => r.active?.state ?? 'none')),
+      new Promise<string>((r) => setTimeout(() => r('none in 30 s'), 30_000)),
+    ]);
+    assert.equal(active, 'activated');
     const x0 = await rectX(A, c.key);
     // The network goes: the service worker reaches the app no more, and
     // the page the router no more (the relay cuts every connection).
@@ -313,11 +323,11 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     relay.down = true;
     for (let i = 1; i <= 5; i++) {
       await drag(A, c.key, 8, 0);
-      await A.waitForFunction((k: string, x: number) => Number(document.querySelector(`[data-key="${k}"] .card-box`)?.getAttribute('x')) === x, {}, c.key, x0 + 8 * i);
+      await A.waitForFunction((k: string, x: number) => Number(document.querySelector(`[data-key="${k}"] .card-box`)?.getAttribute('x')) === x, { polling: 50 }, c.key, x0 + 8 * i);
     }
     await waitChip(A, 'Offline · 5 changes waiting');
     await tick(A);
-    await A.waitForFunction(() => (globalThis as any).idbOpen === 0, { timeout: 15_000 }).catch((e) => {
+    await A.waitForFunction(() => (globalThis as any).idbOpen === 0, { timeout: 15_000, polling: 50 }).catch((e) => {
       throw new Error(`IndexedDB never went quiet: ${e.message}`);
     });
     const shell = await A.reload({ waitUntil: 'domcontentloaded' });
@@ -326,7 +336,7 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     await waitChip(A, 'Offline · 5 changes waiting').catch(async (e) => {
       throw new Error(`after the reload the chip says ${await A.$eval('.chip', (el) => el.textContent)}: ${e.message}`);
     });
-    await A.waitForFunction((k: string, x: number) => Number(document.querySelector(`[data-key="${k}"] .card-box`)?.getAttribute('x')) === x, { timeout: 15_000 }, c.key, x0 + 40);
+    await A.waitForFunction((k: string, x: number) => Number(document.querySelector(`[data-key="${k}"] .card-box`)?.getAttribute('x')) === x, { timeout: 15_000, polling: 50 }, c.key, x0 + 40);
     assert.equal((await lines(c.key)).length, 0);
     await net(false);
     relay.down = false;
@@ -380,7 +390,7 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     relay.on('request', onAsk);
     relay.on('stream closed', onEnd);
     await drag(wins[2], c.key, 10, 0);
-    await wins[2].waitForFunction(() => (globalThis as any).rookery.db.status()[0].pending === 1);
+    await wins[2].waitForFunction(() => (globalThis as any).rookery.db.status()[0].pending === 1, { polling: 50 });
     // Held in the browser, not by the server: one of the page's own ticks
     // passes with it pending, and without the budget it would have gone.
     await wins[2].evaluate(() => new Promise<void>((r) => new MutationObserver((_, o) => (o.disconnect(), r())).observe(document.querySelector('.chip')!, { childList: true, characterData: true, subtree: true })));
@@ -446,15 +456,15 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     // The allowances are dealt to the board's members as the vote opens.
     await voting('b8', 1);
     const A = await tab(P, 'b8');
-    await A.waitForFunction(() => document.querySelector('.stepper .on')?.textContent?.startsWith('Vote'), { timeout: 15_000 });
+    await A.waitForFunction(() => document.querySelector('.stepper .on')?.textContent?.startsWith('Vote'), { timeout: 15_000, polling: 50 });
     await A.keyboard.press('d');
     const at = await centre(A, c.key);
     await A.mouse.click(at.x, at.y);
     await A.waitForSelector(`[data-key="${c.key}"] [data-dot]`);
     await A.mouse.click(at.x + 30, at.y);
-    await A.waitForFunction(() => (globalThis as any).toasts.some((t: string) => t.startsWith('no dots left')), { timeout: 15_000 });
+    await A.waitForFunction(() => (globalThis as any).toasts.some((t: string) => t.startsWith('no dots left')), { timeout: 15_000, polling: 50 });
     await pushed(A);
-    await A.waitForFunction((k: string) => document.querySelectorAll(`[data-key="${k}"] [data-dot]`).length === 1, { timeout: 15_000 }, c.key);
+    await A.waitForFunction((k: string) => document.querySelectorAll(`[data-key="${k}"] [data-dot]`).length === 1, { timeout: 15_000, polling: 50 }, c.key);
     const local = await A.evaluate((k: string) => (globalThis as any).rookery.db.from('items').where('parent', k).where('kind', 'dot').count(), c.key);
     assert.equal(local, 1);
     assert.equal((await R.rows("get items where parent = $1 and kind = 'dot'", [c.key])).length, 1);
