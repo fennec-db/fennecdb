@@ -5,7 +5,7 @@
 // so a failure ends.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { edit, EDITED, faceDown, insertCard, Pending, reconcile, reseeded, REVEALED, stamp } from '../public/pending.js';
+import { echoed, edit, EDITED, faceDown, insertCard, Pending, reconcile, reseeded, REVEALED, stamp } from '../public/pending.js';
 import { insertMany, poster } from '../src/seed.ts';
 import {
   board, expr, Gate, inc, item, MemoryStorage, recorder, replica, room, settle, start, Stream, until,
@@ -209,12 +209,20 @@ describe('board', () => {
     const B = await rep('ed2');
     const c = await card(A, 'b7', { x: 10, y: 10 }, B);
     const items = (r: Replica) => r.db.from('items');
+    // Each undo and redo first waits until the replica holds the stamp it is
+    // guarded on, as the page's `back` does (`echoed`, G20): an older echo of
+    // mine, come down the stream after a newer write was answered, rolls the
+    // row back in the replica, whose own check then refuses the `require` --
+    // the redo under load, "unmet: moved since", nothing sent.
+    const mine = (k: string, field: string, op: string) => echoed(A.db, k, field, op, 'ed1');
     const op1 = stamp('ed1');
     await items(A).where('key', c.key).update({ x: 300, y: 300, pos_op: op1, pos_by: 'ed1' });
+    await mine(c.key, 'pos_op', op1);
     const op2 = stamp('ed1');
     assert.equal(await items(A).where('key', c.key).where('pos_op', op1).update({ x: 10, y: 10, pos_op: op2, pos_by: 'ed1' }, { require: 1, reason: 'moved since' }), 1);
     assert.equal((await row(c.key)).x, 10);
     // Redo: the undo's own stamp guards it.
+    await mine(c.key, 'pos_op', op2);
     const op3 = stamp('ed1');
     assert.equal(await items(A).where('key', c.key).where('pos_op', op2).update({ x: 300, y: 300, pos_op: op3, pos_by: 'ed1' }, { require: 1, reason: 'moved since' }), 1);
     // Another's move in between: the undo is refused, the card stays theirs.
@@ -240,6 +248,7 @@ describe('board', () => {
     const g1 = stamp('ed1');
     await items(A).where('key', c.key).update({ gone_at: new Date(), gone_op: g1, gone_by: 'ed1' });
     assert.ok((await row(c.key)).gone_at);
+    await mine(c.key, 'gone_op', g1);
     assert.equal(await items(A).where('key', c.key).where('gone_op', g1).update({ gone_at: null, gone_op: stamp('ed1'), gone_by: 'ed1' }, { require: 1, reason: 'restored or removed since' }), 1);
     assert.equal((await row(c.key)).gone_at, null);
     assert.deepEqual((await R.rows("get activity select verb where item = $1 and verb in ['removed', 'restored'] order at", [c.key])).map((r: any) => r.verb), ['removed', 'restored']);
