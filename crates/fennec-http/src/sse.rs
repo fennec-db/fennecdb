@@ -1189,8 +1189,10 @@ struct View {
 /// compared by, its digest of the fields its token is shown on it
 /// ([`Scope::stored_rows`], [`Seen::digest`]). Read whole and masked as
 /// they were, every text and vector they show copied out and encoded again
-/// to be hashed, a live query's rows cost 1 947 ns a write where their ids
-/// had cost 574, and about 0.4 us more a row for each KB shown.
+/// to be hashed, a live query's rows cost 1 921 ns a shown write where
+/// their ids alone had cost 583, and about 0.45 us more for each KB shown;
+/// digested off the stored bytes, 724 ns, and 60 more a KB
+/// (docs/design/access.md#field-lists).
 fn show(
     view: &mut Option<View>,
     db: &Database,
@@ -1914,9 +1916,9 @@ fn mum(a: u64, b: u64) -> u64 {
 /// a writer chooses without the keys can zero a multiply and lose what
 /// came before. A live query's digest folds every byte a row shows, and
 /// the SipHash it had (std's, keyed 0) took 0.29 ns a byte against this
-/// one's 0.036: 1 157 ns against 144 for a row showing 4 KB, nearly all of
-/// what it cost (a probe, 5 runs of 20 million bytes each a length, the
-/// best taken).
+/// one's 0.036: 1 157 ns against 144 for a row showing 4 KB, most of the
+/// 0.45 us each KB shown had cost it (a probe folding one buffer of each
+/// length in a loop, the best of 5 runs).
 fn fold(seed: u64, bytes: &[u8], keys: &[u64; 4]) -> u64 {
     let len = bytes.len();
     let word = |at: usize| {

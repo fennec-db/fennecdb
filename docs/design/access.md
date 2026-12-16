@@ -678,7 +678,7 @@ row in reach waking it. The condition is now the rules': digests wherever
 a read rule of the token over the collection names the fields it shows,
 whatever the `select` -- per collection, not the scope's `fielded`, which
 a field list over another collection sets -- and a live query's stream
-reads its rows whole, masked, to digest them, sending none of them; with
+digests its rows as the token is shown them, sending none of them; with
 ids alone, every digest an id's, it would never be woken again. Narrower
 was weighed: "a field outside the list may be withheld" is this answer
 wherever a rule names fields, since its list withholds every field it
@@ -705,37 +705,91 @@ fielded over another collection), and over HTTP in `tests/fields.rs`,
 with `a_row_entering_and_leaving_reach_is_told_through_a_select` -- and
 by `web/fennec.sync.test.js`'s replica of a select of shown fields; each
 fails with the old condition back, the live query's with its ids alone
-again. Its cost, in process (a scratch bench driving `Opened::start` and
-`Stream::turn`, 20 000 turns a side, 9 rounds in turns, two passes against
-the old condition built alike; Wickfen's eight shown fields of ten): a
-keeper's `select` stream 1 656-1 662 -> 1 794-1 796 ns a turn sending a
-shown write, the digest, and 1 645-1 655 -> 1 278-1 284 for a withheld one,
-which it no longer sends; its seed of 10 000 rows 3.92 -> 5.03-5.24 ms,
-0.12 us a row. A live query's stream 574 -> 1 947-1 951 ns a turn and its
-seed 0.66 -> 3.65-3.83 ms, its rows read whole and masked where they were
-ids -- against the query each event has its client send again, 26-28 us
-a row by id over HTTP (above), and sent no more for a withheld write.
-That cost grows with the bytes a row shows, where a `select`'s does not
-(the same bench, a shown `note` of 100 or 2 000 bytes added): a live
-query's seed of 10 000 rows 0.68-0.70 -> 5.07-5.09 ms at 100 bytes and
-13.24-13.31 at 2 000, a turn 570-594 -> 2 193-2 196 and 2 927-2 944 ns for
-a shown write and 1 936-1 939 and 2 674-2 675 for a withheld one -- about
-0.4 us a row for each KB it is shown, a seed's row and a write's alike.
-Over HTTP (main's release `fennec-server` against this one's, a keeper's
-open to its last seed part, 9 rounds a side in turns) its seed of 10 000
-rows took 3.51, 7.25, 11.24 and 19.64 ms with a shown text of 100, 1 000,
-2 000 and 4 000 bytes, against main's 1.13-1.22. So a live query a
-fielded token opens over long texts or embeddings it is shown pays that
-for each row in reach; a keeper's whole rows paid more on main already
-(18.69-18.72 ms a seed at 2 000 bytes, read, masked, digested and sent).
-A `select` leaving the wide field out stayed at 5.14-5.24 ms a seed and
-1 773-1 840 ns a turn whatever the width, its digest over what it sends,
-and over HTTP one naming it sends it too, the digest lost beside that
-(4 000 bytes: 91.17 against 91.80 ms). Unchanged: the server's `select`
-(1 589-1 603 ns either way) and a keeper's whole rows (2 157-2 193), whose
-mask kept the digests already. The perf gate counts none of it: no
-workload opens a subscription (`repl-send` is a replica's stream), and its
-scoped ones hold no field list. Native only.
+again.
+
+**A live query's digest is of the stored bytes it is shown**
+(`Scope::stored_rows`, `Store::field_bytes`). As the leak above was closed,
+a live query's stream read its rows whole and masked them to digest them,
+every text and vector a row shows copied out, encoded again and hashed by
+std's SipHash (keyed 0); the owner took that cost on 16 December on the
+condition that a follow-up brought it down. The stream now reads its rows'
+ids, as before, and stamps each where it is read -- under the lock, or on
+the pin a seed's pages are read from -- with the digest of the stored bytes
+of the fields its token is shown, no value decoded: every field a read rule
+grants, in the schema's order, and a `null`'s byte for one no rule
+admitting the row lists, by the test a masked row takes (`fields::admitted`),
+so the digest moves exactly where the masked row would. A field its payload
+ends before, added since the row was written, is a `null`'s byte too, what
+a write of it now holds there (as `engine::digest::canonical_into` lays a
+row out), so a withheld write rewriting an old row moves nothing. The rules
+are asked of a row only where one shows a field another does not, reading
+the fields their filters name; the places are worked out once a schema,
+held by its `Arc`, which a change copies, so a field added while the
+stream stands is digested from then on -- and the first write to each row
+after it moves that row's digest, a field more, whatever it wrote, as a
+row read whole anew did: told the schema changed, the stream is told once
+more of each row written. Every digest -- a `select`'s and
+whole rows' too -- is folded by rapidhash's construction under keys drawn
+at random once a process (`sse::fold`): SipHash took 0.29 ns a byte, this
+0.036, 1 157 against 144 ns at 4 KB. Weighed and left: a `select` of the
+shown fields, decoded, which still copies each value out and needs the
+mask where rules differ; a write's own changed fields, which no write
+keeps -- the change ring holds ids, and a field set there would cost every
+write for a stream's sake -- and a digest kept by the engine a row, which
+every write would pay too. Held by
+`a_live_query_digests_what_its_token_is_shown_off_the_stored_bytes`
+(`sse::tests`: a keeper shown five fields, a courier three and more on a
+row it owns by a rule listing them, an owner two and the whole of a row it
+owns, a 5 000-byte note changed a byte in its lanes and in its last word, a
+field added before the streams opened and one while they stood, a thousand
+rows more seeding each by pages of a pin), `a_digest_folds_every_byte` and
+`Store::field_bytes`'s case in `a_payload_ends_early_and_a_dropped_place_is_passed_over`;
+each fails with its part taken out: a field the payload ends before read as
+nothing, a field never hidden, every one hidden, a rule listing none not
+showing all, the lanes skipped, the ids alone digested, a `select`'s first
+value alone, the places kept across a schema.
+
+Its cost, in process (a scratch bench driving `Opened::start` and
+`Stream::turn`, 20 000 turns a side, 9 rounds; main's condition, the leak's
+fix and this one built alike and run in turns, two passes, load 3.3-4.9 of
+others' work on the 8-core Mac; Wickfen's eight shown fields of ten, then
+with a shown note of 1 000 or 4 000 bytes; the courier's two rules, one
+showing all of a row it owns, here none). Ns a turn after a shown write /
+after a withheld one, and ms a seed of 10 000 rows:
+
+| | main (leaks) | the leak's fix | now |
+| --- | --- | --- | --- |
+| keeper live query, 8 fields | 583-585 / 575-580 / 0.65-0.69 | 1 921-1 929 / 1 657-1 705 / 3.65-3.71 | 724-730 / 468-477 / 1.42-1.44 |
+| the same, 1 KB shown more | 581-612 / 577-598 / 0.68 | 2 591-2 608 / 2 330-2 473 / 8.78-11.23 | 814-853 / 561-563 / 2.17-2.22 |
+| the same, 4 KB shown more | 589-598 / 588-597 / 0.69-0.70 | 3 696-3 739 / 3 418-3 443 / 20.66-20.86 | 951-978 / 690-691 / 3.54 |
+| courier live query, 8 fields | 582-584 / 575-583 / 0.65-0.66 | 2 148-2 182 / 1 875-1 952 / 4.84-4.93 | 947-960 / 683-697 / 3.05-3.06 |
+| the same, 4 KB shown more | 585-599 / 590-601 / 0.65-0.67 | 3 991-4 003 / 3 701-3 718 / 21.85-21.86 | 1 157-1 169 / 893-905 / 5.11-5.12 |
+| keeper `select` of 8 fields | 1 725-1 731 / 1 703-1 710 / 3.90-3.94 | 1 780-1 798 / 1 254-1 292 / 5.05-5.12 | 1 727-1 761 / 1 213-1 235 / 4.33-4.34 |
+| keeper whole rows, 4 KB shown more | 5 094-5 106 / 3 580-3 590 / 31.39-32.10 | 5 004-5 055 / 3 431-3 433 / 31.32-31.35 | 3 813-3 955 / 2 255-2 265 / 19.61-19.64 |
+| server's `select` (untouched) | 1 661-1 701 / 1 654-1 666 / 3.60-3.65 | 1 598-1 607 / 1 563-1 597 / 3.60-3.67 | 1 609-1 644 / 1 600-1 632 / 3.60-3.61 |
+
+Main's live query is woken by the withheld write, the leak; the others are
+not. A live query's shown write costs about 140 ns more than main's -- the
+row's payload looked up and its fields' bytes folded -- and 60 more for each
+KB shown, where the fix's cost 1 340 and 450; its withheld write no longer
+sends the event main's did, and costs less. Its seed is about 75 ns a row
+more than main's, and 50-80 more for each KB, where the fix's was 300 and
+430. The fix's second pass at 1 KB met a burst of load: its seeds there are
+high (11.23 against 8.78). A `select`'s turn is back
+at main's, and its seed 40 ns a row over it where the fix's was 115: what
+its digest still costs, sound only as a hash of the row it sends. Over HTTP
+(main's release `fennec-server` at ddaaa694, the fix's and this one's, a
+keeper's open to its last seed part, 9 rounds in turns, two passes, load
+3.7-4.9) a live query's seed of 10 000 rows took 1.45-1.50, 2.10-2.13 and
+3.47-3.50 ms with a shown text of 100, 1 000 and 4 000 bytes, against the
+fix's 3.46-3.48, 7.10-7.24 and 18.55-18.81 and main's 1.05-1.18;
+`select=hex,state` 2.84-3.88 against 3.14-4.23 and 2.68-3.68.
+fennec-server's `__text` grew 5 824 bytes over the fix's (5 622 612 ->
+5 628 436, aarch64 macOS release), its file 32: the reader, the fold and
+the stored row's rule test. The perf gate counts none of it: no workload
+opens a subscription (`repl-send` is a replica's stream), and its scoped
+ones hold no field list. Native only: the browser module has no streams,
+and `Store::field_bytes` is not built for it.
 
 ## Rules reading another collection
 
