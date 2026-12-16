@@ -1,7 +1,9 @@
 // Wickfen in the page: the lobby over HTTP (`connect`), and a match as a
 // replica (`sync`) of its tenant -- four shapes, an order an optimistic
-// insert drawn at once, the server's rules the only judge. No build step:
-// the modules are served from @fennecdb/web as they are written.
+// insert drawn at once, the server's rules the only judge. A spectator
+// reads the match over HTTP, near: through /east/, its reads are answered
+// by the match's read replica in east. No build step: the modules are
+// served from @fennecdb/web as they are written.
 import { sync } from '/vendor/fennec/fennec.js';
 import { connect } from '/vendor/fennec/client.js';
 
@@ -10,6 +12,9 @@ const SVG = 'http://www.w3.org/2000/svg';
 const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
 const JOIN = "set tickets {state: 'joined'} where player = $1 and state = 'ready' returning match";
 const db = `${location.origin}/db/t`;
+// `?near=east`: this page stands in east, as a visitor abroad would -- its
+// reads of the season go through router E, to the lobby's read replica.
+const NEAR = new URLSearchParams(location.search).get('near') === 'east' ? 'east' : null;
 
 let me = null;
 
@@ -36,6 +41,9 @@ function toast(text) {
 // ---------------------------------------------------------------- lobby
 
 async function start() {
+  // `#watch=m-<id>`: a spectator's link, which needs no name.
+  const watching = /^#watch=(m-[0-9a-f]{12})$/.exec(location.hash)?.[1];
+  if (watching) return watch(watching, NEAR);
   const res = await fetch('/api/session');
   if (res.ok) {
     me = await res.json();
@@ -55,12 +63,58 @@ $('name-form').addEventListener('submit', async (e) => {
 });
 
 let queued = null;
+let lobbyStops = [];
 
 function lobby() {
   $('me').textContent = me.name;
   $('waiting').hidden = true;
   for (const b of document.querySelectorAll('[data-mode]')) b.disabled = false;
   show('lobby');
+  watchLobby().catch((err) => toast(err.message));
+}
+
+/**
+ * Live now -- the gate's cache of one query across every match, refreshed
+ * every two seconds -- and this season's leaderboard, each a live query
+ * of the lobby.
+ */
+async function watchLobby() {
+  for (const s of lobbyStops) s();
+  const { token } = await post('/api/token');
+  const lobbyDb = connect(`${db}/lobby`, { token });
+  lobbyStops = [
+    lobbyDb.live('get live select name, mode, round, last, left order left limit 20', (rows) => {
+      $('live-none').hidden = rows.length > 0;
+      $('live').replaceChildren(
+        ...rows.map((r) => {
+          const li = document.createElement('li');
+          const b = document.createElement('button');
+          b.className = 'quiet';
+          b.textContent = 'Watch';
+          b.addEventListener('click', () => {
+            location.hash = `watch=${r.name}`;
+            watch(r.name, $('from-east').checked ? 'east' : NEAR).catch((err) => toast(err.message));
+          });
+          li.append(text(`${r.mode === 'fen' ? 'Fen' : 'Duel'} · round ${r.round} of ${r.last}`), b);
+          return li;
+        }),
+      );
+    }, { collections: ['live'], onError: () => {} }),
+    lobbyDb.live(['get ratings select player, name, points, played where season = $1 order points desc limit 10', [season()]], (rows) => {
+      $('leaders-none').hidden = rows.length > 0;
+      $('leaders').replaceChildren(...rows.map((r) => leader(r)));
+    }, { collections: ['ratings'], onError: () => {} }),
+  ];
+}
+
+/** This month, the season: the settle names it by the last bell's month on the server's clock. */
+const season = () => new Date().toISOString().slice(0, 7);
+
+function leader(r) {
+  const li = document.createElement('li');
+  li.append(text(r.name), text(`${r.points} pts · ${r.played} played`, 'score'));
+  if (r.player === me?.sub) li.className = 'me';
+  return li;
 }
 
 for (const b of document.querySelectorAll('[data-mode]')) {
@@ -109,13 +163,22 @@ $('leave').addEventListener('click', async () => {
 
 // ---------------------------------------------------------------- a match
 
-const state = { match: [], board: [], keepers: [], orders: [], replica: null, name: null, leave: null };
+const state = { match: [], board: [], keepers: [], orders: [], rounds: [], replica: null, name: null, leave: null, spectator: null, settled: null };
+
+function enter(name) {
+  for (const s of lobbyStops) s();
+  lobbyStops = [];
+  state.name = name;
+  state.settled = null;
+  show('match');
+  $('result').hidden = true;
+  $('points').hidden = true;
+  $('season-board').hidden = true;
+}
 
 async function play(name) {
   const { token } = await post('/api/token', { match: name });
-  state.name = name;
-  show('match');
-  $('result').hidden = true;
+  enter(name);
   const replica = await sync({
     url: `${db}/${name}`,
     token,
@@ -151,12 +214,58 @@ async function play(name) {
     replica.close();
     state.replica = null;
   };
+  state.live = true;
+  requestAnimationFrame(tick);
+}
+
+/**
+ * A spectator: the match read over HTTP with a spectator's token, the
+ * public board alone, orders only once their bell has rung. From east the
+ * reads go through router E to the match's read replica there, placed on
+ * the first spectator's visit; each live query's stream stays home, and
+ * each run is a read near, after the furthest change the streams named.
+ */
+async function watch(name, near) {
+  const w = await post('/api/watch', { match: name, near });
+  enter(name);
+  state.spectator = w;
+  const remote = connect(`${location.origin}${w.db}`, { token: w.token, reads: 'nearest' });
+  const badge = $('watching');
+  badge.hidden = false;
+  badge.textContent = w.near ? `watching from ${w.near}` : 'watching';
+  const watchQ = (q, key, collections, then) => remote.live(q, (rows) => {
+    state[key] = rows;
+    then?.(rows);
+    render();
+  }, { collections, onError: () => {} });
+  const stops = [
+    watchQ('get match', 'match', ['match']),
+    watchQ('get board', 'board', ['board']),
+    watchQ('get keepers order seat', 'keepers', ['keepers']),
+    // The rule shows a round's orders once `rounds` holds it: a ring wakes this.
+    watchQ('get orders', 'orders', ['orders', 'rounds']),
+    watchQ('get rounds select n, at order n', 'rounds', ['rounds'], (rows) => {
+      // How far behind the bell this page is: when it saw the last bell,
+      // against the moment the server rang it (one clock in development).
+      const last = rows.at(-1);
+      if (last) badge.textContent = `${w.near ? `watching from ${w.near}` : 'watching'} · ${Math.max(0, Date.now() - Date.parse(last.at))} ms behind`;
+    }),
+  ];
+  state.leave = () => {
+    for (const s of stops) s();
+    badge.hidden = true;
+    state.spectator = null;
+    state.live = false;
+  };
+  state.live = true;
   requestAnimationFrame(tick);
 }
 
 $('again').addEventListener('click', () => {
   state.leave?.();
-  lobby();
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  if (me) lobby();
+  else start().catch((err) => toast(err.message));
 });
 
 function showPill() {
@@ -175,12 +284,12 @@ function showPill() {
 /** The clock's ring drains towards the bell, read off the match row's `ends_at`. */
 function tick() {
   const m = state.match[0];
-  if (state.replica && m) {
+  if (state.live && m) {
     const left = m.phase === 'play' || m.phase === 'gather' ? Math.max(0, Date.parse(m.ends_at) - Date.now()) : 0;
     const whole = m.phase === 'gather' ? 8000 : m.len;
     $('clock-ring').style.strokeDashoffset = String(100.5 * (1 - Math.min(1, left / whole)));
   }
-  if (state.replica) requestAnimationFrame(tick);
+  if (state.live) requestAnimationFrame(tick);
 }
 
 function render() {
@@ -190,8 +299,9 @@ function render() {
   const at = new Map(state.board.map((c) => [`${c.q},${c.r}`, c]));
   const near = (c) => DIRS.map(([dq, dr]) => at.get(`${c.q + dq},${c.r + dr}`)).filter(Boolean);
   const color = new Map(state.keepers.map((k) => [k.sub, k.color]));
-  const mine = m.phase === 'play' ? state.orders.find((o) => o.keeper === me.sub && o.round === m.round) : undefined;
-  const canOrder = m.phase === 'play' && !mine;
+  const mySub = state.spectator ? null : me?.sub;
+  const mine = m.phase === 'play' ? state.orders.find((o) => o.keeper === mySub && o.round === m.round) : undefined;
+  const canOrder = !state.spectator && m.phase === 'play' && !mine;
   // The last rung round: its orders were revealed at its bell, and drawn as trails.
   const rung = m.phase === 'over' ? m.round : m.round - 1;
 
@@ -209,7 +319,7 @@ function render() {
       const ready = m.phase === 'play' && k.ordered === m.round;
       li.append(
         dot(present ? 'present' : 'absent'),
-        text(k.sub === me.sub ? `${k.name} (you)` : k.name),
+        text(k.sub === mySub ? `${k.name} (you)` : k.name),
         text(String(scores.get(k.sub) ?? 0), 'score'),
         text(ready ? '✦' : '', 'ready'),
       );
@@ -236,7 +346,7 @@ function render() {
     g.append(poly);
     if (c.kind === 'wisp' && c.state !== 'lit') g.append(circle(0, 0, 4, 'mote'));
     if (c.state === 'lit') g.append(circle(0, 0, 6, 'flame'));
-    const myLanterns = near(c).filter((n) => n.state === 'lit' && n.owner === me.sub);
+    const myLanterns = canOrder ? near(c).filter((n) => n.state === 'lit' && n.owner === mySub) : [];
     if (canOrder && c.state === 'open' && myLanterns.length) {
       g.classList.add('reach');
       g.addEventListener('click', () => kindle(m.round, myLanterns[0].hex, c.hex));
@@ -260,7 +370,7 @@ function render() {
     .filter(Boolean);
   board.replaceChildren(...hexes, ...trails);
 
-  if (m.phase === 'over') finish(scores);
+  if (m.phase === 'over') finish(scores, m);
 }
 
 async function kindle(round, src, dst) {
@@ -269,21 +379,67 @@ async function kindle(round, src, dst) {
   state.replica.from('orders').insertNew({ keeper: me.sub, round, src, dst }).catch(() => {});
 }
 
-function finish(scores) {
+function finish(scores, m) {
   const ranked = [...scores].sort((a, b) => b[1] - a[1]);
   const place = (s) => 1 + ranked.filter(([, t]) => t > s).length;
   const names = new Map(state.keepers.map((k) => [k.sub, k.name]));
-  const mine = place(scores.get(me.sub) ?? 0);
-  $('result-title').textContent = mine === 1 ? 'Your lanterns burn brightest.' : `You place ${ordinal(mine)}.`;
+  if (state.spectator) {
+    $('result-title').textContent = 'The last bell has rung.';
+  } else {
+    const mine = place(scores.get(me.sub) ?? 0);
+    $('result-title').textContent = mine === 1 ? 'Your lanterns burn brightest.' : `You place ${ordinal(mine)}.`;
+  }
   $('places').replaceChildren(
     ...ranked.map(([sub, s]) => {
       const li = document.createElement('li');
-      li.textContent = `${ordinal(place(s))}: ${names.get(sub)}, ${s}`;
-      if (sub === me.sub) li.className = 'me';
+      li.textContent = `${ordinal(place(s))}: ${names.get(sub) ?? 'a keeper'}, ${s}`;
+      if (sub === me?.sub && !state.spectator) li.className = 'me';
       return li;
     }),
   );
   $('result').hidden = false;
+  // The settle names the lobby's change its points landed at, in the match
+  // row: the season is read after it, never from before this match.
+  if (!state.spectator && m.settled_seq != null && state.settled !== m.settled_seq) {
+    state.settled = m.settled_seq;
+    seasonAfter(m).catch((err) => toast(err.message));
+  }
+}
+
+/**
+ * This player's points from the match and the season's leaderboard, read
+ * after the settle's change (`Fennec-After`, `Fennec-History`): through
+ * router E from east, marked for the lobby's read replica, which answers
+ * once it holds that change -- or home, where a replica cannot in time.
+ * The client keeps its own position and names no one else's, so the read
+ * is a `fetch` of its own.
+ */
+async function seasonAfter(m) {
+  const { token } = await post('/api/token');
+  const read = async (query, params) => {
+    const res = await fetch(`/${NEAR ? 'east' : 'db'}/t/lobby/query`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        'fennec-read': 'replica',
+        'fennec-after': String(m.settled_seq),
+        ...(m.settled_history ? { 'fennec-history': m.settled_history } : {}),
+      },
+      body: JSON.stringify({ query, params }),
+    });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error ?? res.statusText);
+    return Array.isArray(out) ? out : out.rows;
+  };
+  const [mine] = await read('get results select place, points where match = $1 and player = $2', [state.name, me.sub]);
+  const board = await read('get ratings select player, name, points, played where season = $1 order points desc limit 10', [m.ends_at.slice(0, 7)]);
+  if (mine) {
+    $('points').textContent = `+${mine.points} ${mine.points === 1 ? 'point' : 'points'} this season`;
+    $('points').hidden = false;
+  }
+  $('season-board').replaceChildren(...board.map((r) => leader(r)));
+  $('season-board').hidden = false;
 }
 
 const ordinal = (n) => `${n}${n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;

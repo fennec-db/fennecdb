@@ -149,8 +149,11 @@ export class Cluster {
 
   /**
    * A read replica of `tenant` in east (`PUT .../read-replicas/east`, 201
-   * placed, 200 there already), and router E told of it: its copy of the
-   * directory follows router W's, so it is asked until it lists it.
+   * placed, 200 there already), router E told of it -- its copy of the
+   * directory follows router W's, so it is asked until it lists it -- and
+   * caught up: a replica sends a marked read home until its image has come
+   * and its primary has said hello, so marked reads go until router E
+   * counts one the replica answered.
    */
   async placeEast(tenant: string): Promise<void> {
     const res = await this.shard('PUT', `/_shard/tenants/${tenant}/read-replicas/east`);
@@ -161,10 +164,38 @@ export class Cluster {
         headers: { authorization: `Bearer ${this.opts.routerToken}` },
       });
       const body = got.ok ? ((await got.json()) as { read_replicas?: { region: string }[] }) : null;
-      if (body?.read_replicas?.some((r) => r.region === 'east')) return;
+      if (body?.read_replicas?.some((r) => r.region === 'east')) break;
       if (i > 200) throw new Error(`router E never listed ${tenant}'s read replica`);
       await new Promise((r) => setTimeout(r, 25));
     }
+    const probe = tenant === 'lobby' ? 'get matches limit 1' : 'get match limit 1';
+    for (let i = 0, was = await this.answeredNear(); ; i++) {
+      const res = await fetch(`${this.eastUrl}/t/${tenant}/query`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${this.opts.operatorToken}`, 'content-type': 'application/json', 'fennec-read': 'replica' },
+        body: JSON.stringify({ query: probe }),
+      });
+      await res.body?.cancel();
+      const now = await this.answeredNear();
+      if (now > was) return;
+      was = now;
+      if (i > 400) throw new Error(`${tenant}'s read replica in east never answered`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+
+  /** Router E's count of marked reads, by where they were answered: `replica` its region's read replica, `fallback` home in its place. */
+  async nearReads(): Promise<{ replica: number; fallback: number; home: number }> {
+    const text = await (await fetch(`${this.eastUrl}/_metrics`, { headers: { authorization: `Bearer ${this.opts.routerToken}` } })).text();
+    const count = (o: string) => {
+      const line = text.split('\n').find((l) => l.startsWith(`fennec_router_replica_reads_total{outcome="${o}"}`));
+      return line ? Number(line.split(' ').pop()) : 0;
+    };
+    return { replica: count('replica'), fallback: count('fallback'), home: count('home') };
+  }
+
+  async answeredNear(): Promise<number> {
+    return (await this.nearReads()).replica;
   }
 
   /** A request to the router's own API, under its token. */

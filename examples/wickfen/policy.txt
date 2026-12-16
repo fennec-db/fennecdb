@@ -37,7 +37,7 @@ kindle        wake                                                              
 standings     call                                                                                for keeper
 match         read                                                                                for spectator
 board         read(hex, q, r, kind, value, state, owner, changed_in)                              for spectator
-keepers       read(name, color, seat, ordered)                                                    for spectator
+keepers       read(sub, name, color, seat, ordered)                                               for spectator
 orders        read                         where round in (get rounds select n)                   for spectator
 rounds        read                                                                                for spectator
 standings     call                                                                                for spectator
