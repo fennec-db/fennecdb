@@ -568,7 +568,9 @@ curl -si -X PATCH http://127.0.0.1:8080/orders/42 \
 a statement whose body sets or deletes, and while it would write nothing the
 server holds it, answering the moment it writes —
 or at the end of the wait, 30 seconds at most, as it would have answered
-at once. A job queue's claim waits for a job that way (<a
+at once then: where anything was written since it last ran, it runs once
+more as the wait ends, so what it reads beside its write is never older
+than the wait. A job queue's claim waits for a job that way (<a
 href="/docs/queues#wait">Waiting for a job</a>).</p>
 
 <pre data-lang="bash">curl -X POST http://127.0.0.1:8080/query -H 'Fennec-Wait: 30000' \

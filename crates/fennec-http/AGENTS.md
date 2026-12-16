@@ -244,7 +244,10 @@ but as a field against `now()` plus or minus integers or parameters, is
 refused (`holdable`). A call is held by its body, an `insert` refused, and
 whether it wrote is asked of the database (`waits::Mark`), never its last
 statement's answer; a binding's unmet `require` (`Database::woken`) is
-answered at once, never held. Its answer at its wait's end, or a
+answered at once, never held. At its wait's end it runs once more where
+a write landed or its moment came since its last run (`waits::Ran`,
+`Next::Due`), so it never answers what the database no longer holds; a
+shutdown answers its last. Its answer at its wait's end, or a
 shutdown's, waits for the disk as a refusal does (`held_answered`), its
 runs for none (`waits::plan`). The builders refuse `wait` on a database in
 the page (`LOCAL_WAIT`).

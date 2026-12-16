@@ -462,6 +462,51 @@ fn the_wait_ends_on_time_with_no_row_having_run_nothing() {
     assert_eq!(a.status, 412, "{}", a.body);
 }
 
+/// A wait that runs out after a write landed since its last run runs once
+/// more, so its answer is the database as the wait ended: a held batch
+/// reading the round beside its claim answered the round it read when it
+/// was held, a wait old, with nothing to say so (the Wickfen spike's
+/// loser read `phase: 'play'` after the game was over). One with no write
+/// since is not run again. Mutation: the wait's end answering its last
+/// run's always.
+#[test]
+fn a_wait_that_runs_out_answers_the_database_as_it_ends() {
+    let node = start();
+    let port = node.port;
+    let mut c = Conn::open(port);
+    for q in [
+        "create collection rounds (phase text)",
+        "put rounds {phase: \"play\"}",
+    ] {
+        let a = c.query(q, "[]");
+        assert_eq!(a.status, 200, "{q}: {}", a.body);
+    }
+    let batch = format!(
+        "{}\n{}\n",
+        line(CLAIM, "[\"w\"]"),
+        line("get rounds select phase", "[]")
+    );
+    let wait = [("Fennec-Wait", "300")];
+    let b = batch.clone();
+    let held = std::thread::spawn(move || Conn::open(port).post("/batch", &b, &wait));
+    until_held(&node, 1);
+    // A write its claim does not read: no look, no run, until its end.
+    let a = c.query("set rounds {phase: \"over\"} where phase = \"play\"", "[]");
+    assert_eq!(a.status, 200, "{}", a.body);
+    let a = held.join().unwrap();
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert!(
+        a.body.contains("\"phase\":\"over\"") && !a.body.contains("play"),
+        "{}",
+        a.body
+    );
+    assert_eq!(node.server.waits().held, 0);
+    // Nothing written since: answered as it ran, the same round.
+    let a = Conn::open(port).post("/batch", &batch, &wait);
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert!(a.body.contains("\"phase\":\"over\""), "{}", a.body);
+}
+
 /// A `require` unmet by a statement bound to the write is the binding's
 /// refusal, never the writer's: its guard reads what no write to the
 /// writer's collection wakes a look for, so it is answered at once, its

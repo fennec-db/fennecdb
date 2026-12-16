@@ -330,8 +330,11 @@ struct Turn {
 /// What a held request is run again for, and how it ends.
 pub enum Next {
     Run,
-    /// The wait passed, or the server is going down: answered with what it
-    /// answered last.
+    /// The wait passed: run once more where its last run's answer may have
+    /// gone stale ([`Ran::moved`]), and answered with that run's, else with
+    /// what it answered last.
+    Due,
+    /// The server is going down: answered with what it answered last.
     End,
     /// The tenant was closed here: 503, come back.
     Closed,
@@ -354,6 +357,33 @@ thread_local! {
 /// none when that run wrote, failed or was not held.
 pub fn planned() -> Option<Plan> {
     PLANNED.with(|p| p.borrow_mut().take())
+}
+
+impl Plan {
+    /// Where its run left the database ([`Ran`]).
+    pub fn ran(&self) -> Ran {
+        Ran {
+            seq: self.seq,
+            at: self.at,
+        }
+    }
+}
+
+/// Where a held request's last run left the database: the change it read
+/// at, and the moment its answer next changes with no write.
+#[derive(Clone, Copy)]
+pub struct Ran {
+    seq: u64,
+    at: Option<i64>,
+}
+
+impl Ran {
+    /// Whether that run's answer may be stale in `db`: a write landed
+    /// since -- to any collection, since a call's body or a `/batch` reads
+    /// what its `set`s and `del`s do not -- or its moment came.
+    pub fn moved(&self, db: &Database) -> bool {
+        db.change_seq() != self.seq || self.at.is_some_and(|at| at <= now_ms())
+    }
 }
 
 /// Held requests across the process, until each is answered and written:
@@ -959,7 +989,7 @@ impl<'h> Ticket<'h> {
             let now = Instant::now();
             if now >= until {
                 resign(&mut st, &self.turn);
-                return Next::End;
+                return Next::Due;
             }
             let mut wait = until - now;
             let leads = match &st.leader {

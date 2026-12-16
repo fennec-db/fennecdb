@@ -1956,6 +1956,7 @@ fn respond(
     let until = held + wait;
     let waiting = trace::span("fennec.wait_for_rows");
     let answering = waits::Answering::begin();
+    let mut last = plan.ran();
     let ticket = waits::Ticket::join(hub, plan);
     let mut ran = Duration::ZERO;
     loop {
@@ -1988,14 +1989,38 @@ fn respond(
                 }
                 resp = answer;
                 match waits::planned() {
-                    Some(plan) => ticket.again(plan),
+                    Some(plan) => {
+                        last = plan.ran();
+                        ticket.again(plan);
+                    }
                     None => {
                         ticket.leave(resp.status < 300);
                         break;
                     }
                 }
             }
-            waits::Next::End => {
+            // The wait ran out with a write landed, or its moment come,
+            // since its last run, and its client still there: run once
+            // more, out of its group, and answered as that run is -- the
+            // database as the wait ended. Answered its last run's, a call
+            // whose body read beside its claim answered what it read as it
+            // was held, a wait old, with nothing to say so. A run that
+            // holds keeps its answer back as every held run does, so it
+            // goes out as at a wait's end; one that wrote or was refused
+            // is answered as it ran, its durability its own.
+            waits::Next::Due if !gone() && stale(db, last) => {
+                ticket.leave(false);
+                let t = std::time::Instant::now();
+                statements::clear();
+                let answer = rate::again(&run);
+                resp = match waits::planned() {
+                    Some(_) => held_answered(db, (durable, home), answer),
+                    None => answer,
+                };
+                ran += t.elapsed();
+                break;
+            }
+            waits::Next::Due | waits::Next::End => {
                 ticket.leave(false);
                 // Out of the group, which it holds up no longer. The
                 // request's own time, as a write's fsync is: up to an fsync
@@ -2023,8 +2048,16 @@ fn respond(
     (resp, held.elapsed().saturating_sub(ran), Some(answering))
 }
 
-/// A held write's answer as its wait ends: its last run's, kept back while
-/// the run was held -- `affected 0`, a `require`'s 412 -- and read from
+/// Whether a held request's last run (`last`) may answer what `db` no
+/// longer holds ([`waits::Ran::moved`]), asked under a read lock let go
+/// at once.
+fn stale(db: &RwLock<Database>, last: waits::Ran) -> bool {
+    last.moved(&held::read(db))
+}
+
+/// A held write's answer as its wait ends: its last run's -- the one at
+/// its end where the database moved since -- kept back while the run was
+/// held -- `affected 0`, a `require`'s 412 -- and read from
 /// what other writes left as that run saw it. Under `--sync always` it goes
 /// out once those are durable, as a write's refusal does
 /// ([`refusal_durability`]): a keyed run and a `/batch` that wrote nothing
