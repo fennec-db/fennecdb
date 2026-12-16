@@ -215,7 +215,8 @@ describe('matchmaking', { timeout: 180_000 }, () => {
       assert.equal(bots.bots.filter((b) => b.state !== 'idle').length, 1);
       for (let round = 1; round <= last; round++) {
         await ordered(m.name, bot.sub, round);
-        await h.op(m.name).run("set match {ends_at: now()} where phase = 'play' and round = $1", [round]);
+        const ended = await h.op(m.name).run("set match {ends_at: now()} where phase = 'play' and round = $1", [round]);
+        assert.equal(ended.count, 1, `round ${round} in play, ended by the server's clock`);
       }
       await new Promise<void>((r) => {
         over = () => bells.some((e) => e.kind === 'done' && e.match === m.name) && r();

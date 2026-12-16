@@ -214,7 +214,8 @@ describe('board', () => {
     // mine, come down the stream after a newer write was answered, rolls the
     // row back in the replica, whose own check then refuses the `require` --
     // the redo under load, "unmet: moved since", nothing sent.
-    const mine = (k: string, field: string, op: string) => echoed(A.db, k, field, op, 'ed1');
+    const mine = async (k: string, field: string, op: string) =>
+      assert.equal((await echoed(A.db, k, field, op, 'ed1', 15_000))?.[field], op, `A holds ${field} ${op}`);
     const op1 = stamp('ed1');
     await items(A).where('key', c.key).update({ x: 300, y: 300, pos_op: op1, pos_by: 'ed1' });
     await mine(c.key, 'pos_op', op1);
