@@ -467,8 +467,8 @@ fn the_wait_ends_on_time_with_no_row_having_run_nothing() {
 /// reading the round beside its claim answered the round it read when it
 /// was held, a wait old, with nothing to say so (the Wickfen spike's
 /// loser read `phase: 'play'` after the game was over). One with no write
-/// since is not run again. Mutation: the wait's end answering its last
-/// run's always.
+/// since is not run again: what keeps the end cheap. Mutations: the wait's
+/// end answering its last run's always; running again always.
 #[test]
 fn a_wait_that_runs_out_answers_the_database_as_it_ends() {
     let node = start();
@@ -486,10 +486,13 @@ fn a_wait_that_runs_out_answers_the_database_as_it_ends() {
         line(CLAIM, "[\"w\"]"),
         line("get rounds select phase", "[]")
     );
-    let wait = [("Fennec-Wait", "300")];
+    // The write below must land inside this wait: seconds to spare past a
+    // stalled runner, where 300 ms raced it.
     let b = batch.clone();
-    let held = std::thread::spawn(move || Conn::open(port).post("/batch", &b, &wait));
+    let held =
+        std::thread::spawn(move || Conn::open(port).post("/batch", &b, &[("Fennec-Wait", "5000")]));
     until_held(&node, 1);
+    let before = node.server.waits();
     // A write its claim does not read: no look, no run, until its end.
     let a = c.query("set rounds {phase: \"over\"} where phase = \"play\"", "[]");
     assert_eq!(a.status, 200, "{}", a.body);
@@ -500,11 +503,16 @@ fn a_wait_that_runs_out_answers_the_database_as_it_ends() {
         "{}",
         a.body
     );
-    assert_eq!(node.server.waits().held, 0);
-    // Nothing written since: answered as it ran, the same round.
-    let a = Conn::open(port).post("/batch", &batch, &wait);
+    let after = node.server.waits();
+    assert_eq!(after.held, 0);
+    assert_eq!(after.runs - before.runs, 1, "{before:?} -> {after:?}");
+    // Nothing written since: answered as it ran, the same round, and run
+    // no more than its first time. Nothing races this wait, so it is short.
+    let a = Conn::open(port).post("/batch", &batch, &[("Fennec-Wait", "300")]);
     assert_eq!(a.status, 200, "{}", a.body);
     assert!(a.body.contains("\"phase\":\"over\""), "{}", a.body);
+    let s = node.server.waits();
+    assert_eq!((s.held, s.runs), (0, after.runs), "{after:?} -> {s:?}");
 }
 
 /// A `require` unmet by a statement bound to the write is the binding's

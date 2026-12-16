@@ -749,7 +749,7 @@ fn render(
     out.family(
         "fennec_held_runs_total",
         "counter",
-        "Held writes run again after a look found a row for them.",
+        "Held writes run again after a look found a row for them, or at their wait's end after a write landed since their last run.",
     );
     out.sample("fennec_held_runs_total", &[], held.runs);
     crate::schedule::metrics(&mut out);

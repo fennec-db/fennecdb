@@ -2009,7 +2009,7 @@ fn respond(
             // goes out as at a wait's end; one that wrote or was refused
             // is answered as it ran, its durability its own.
             waits::Next::Due if !gone() && stale(db, last) => {
-                ticket.leave(false);
+                ticket.leave_to_run();
                 let t = std::time::Instant::now();
                 statements::clear();
                 let answer = rate::again(&run);

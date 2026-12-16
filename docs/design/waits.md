@@ -168,9 +168,12 @@ unheld 0.010 ms on a warm connection: the thread is cold after its
 wait. A wait that ends with nothing written pays a read lock and a
 comparison. The wait's own end is the timer's: those requests were
 answered 6.6 to 7.5 ms past their 20 ms on macOS either way.
+The end's run is counted among the held runs (`Ticket::leave_to_run`,
+`fennec_held_runs_total`), so that last claim is seen:
 `waits.rs`'s `a_wait_that_runs_out_answers_the_database_as_it_ends`
-holds it: a held batch's read answered `over`, the round written while it
-waited, where its last run read `play`.
+holds a held batch's read to `over`, the round written while it waited
+5 s, where its last run read `play`, with one run at its end, and a batch
+held again with nothing written since to no run at all.
 
 ## Waking held writes
 

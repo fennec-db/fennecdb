@@ -124,8 +124,10 @@ pub struct Waits {
     /// Requests held here: what a write asks before taking the mutex, so a
     /// database holding none pays a load a write.
     held: AtomicUsize,
-    /// Groups' looks under the read lock, and held requests run again:
-    /// what a write cost the requests held beside it.
+    /// Groups' looks under the read lock, and held requests run again --
+    /// for a row a look found, or at a wait's end a write outdated
+    /// ([`Ticket::leave_to_run`]): what a write cost the requests held
+    /// beside it.
     looks: AtomicU64,
     runs: AtomicU64,
     /// Looks that ran a group's whole pick, not its test among the rows
@@ -1059,6 +1061,15 @@ impl<'h> Ticket<'h> {
         kick(&st);
     }
 
+    /// Its wait ran out where its last answer may be stale ([`Next::Due`]):
+    /// it leaves its group to run once more out of it, a run counted among
+    /// the held ones, so a wait that ends with nothing written since is
+    /// seen to run nothing.
+    pub fn leave_to_run(self) {
+        ran(self.hub.waits());
+        self.leave(false);
+    }
+
     /// Answered: it leaves its group. One that wrote -- or whose client
     /// went away as a row was there for it -- hands the turn to the next
     /// at once, since more may be ready.
@@ -1166,9 +1177,13 @@ impl Drop for Ticket<'_> {
 }
 
 fn run(waits: &Waits) -> Next {
+    ran(waits);
+    Next::Run
+}
+
+fn ran(waits: &Waits) {
     waits.runs.fetch_add(1, Ordering::Relaxed);
     RUNS.fetch_add(1, Ordering::Relaxed);
-    Next::Run
 }
 
 /// Groups' looks and held requests run again, across the process: what
