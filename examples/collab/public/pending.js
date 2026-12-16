@@ -105,7 +105,7 @@ export async function edit(ctx, card, text) {
     base = last.body;
     seen = last.op;
   }
-  const entry = { key: card.key, base, mine: text, op: stamp(ctx.me), seen, t: Date.now() };
+  const entry = { key: card.key, base, mine: text, op: stamp(ctx.me), seen, t: Date.now(), ...(ctx.tab ? { tab: ctx.tab } : {}) };
   // A draft keeps its place, so that one whose insert the reveal refused
   // can go again face up after a reload, when only the entry is left.
   if (card.hidden) entry.draft = place(card);
@@ -280,7 +280,10 @@ export async function choose(ctx, note, text) {
 export async function reconcile(ctx, landed, before = Date.now()) {
   const out = { landed: [], merged: [], notes: [], removed: [], up: [], lost: [], refused: [] };
   const list = ctx.store.list();
-  const todo = list.filter((e) => !(e.note || e.removed || e.lost || e.t > before || ctx.store.inflight.has(e.op)));
+  // Another tab's entry is that tab's to decide while it lives (G14): its
+  // own write's promise tells it. Once the tab is gone, it is this one's.
+  const others = (e) => e.tab && e.tab !== ctx.tab && ctx.alive?.(e.tab);
+  const todo = list.filter((e) => !(e.note || e.removed || e.lost || e.t > before || ctx.store.inflight.has(e.op) || others(e)));
   // Newest first: an entry landed if the row carries its stamp or the feed
   // holds it, and so did each earlier one of mine it chained on, since its
   // filter found that stamp on the server. A draft's edits write no feed

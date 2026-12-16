@@ -35,6 +35,10 @@ export class Canvas {
   #cursors = new Map();
   #view = { x: 0, y: 0, k: 1 };
   #drag = null;
+  // Pointer gestures in a row that moved nothing: a double click opens a
+  // card only when both its clicks were still, so two quick drags -- which
+  // the browser counts as a double click too -- never open the editor.
+  #still = 0;
   #pan = null;
   items = new Map();
   selected = new Set();
@@ -53,7 +57,10 @@ export class Canvas {
     this.#svg.addEventListener('pointermove', (e) => this.#move(e));
     this.#svg.addEventListener('pointerup', (e) => this.#up(e));
     this.#svg.addEventListener('dblclick', (e) => {
-      const key = this.#keyAt(e);
+      if (this.#still < 2) return;
+      // The pointer is captured on the svg from its pointerdown, so a double
+      // click's target is the svg itself: the item is the one under it.
+      const key = this.#keyAt(e) ?? document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-key]')?.dataset.key ?? null;
       if (key) this.on.open?.(key);
     });
     this.#svg.addEventListener('wheel', (e) => this.#wheel(e), { passive: false });
@@ -154,8 +161,13 @@ export class Canvas {
       return this.on.place?.(Math.min(d.x, d.x0), Math.min(d.y, d.y0), w, h, e);
     }
     for (const k of d.keys) this.#nodes.get(k)?.removeAttribute('transform');
-    if (Math.abs(d.dx) + Math.abs(d.dy) > 2) this.on.drop?.(d.keys, Math.round(d.dx), Math.round(d.dy), d.lead);
-    else this.on.drag?.(null, 0, 0);
+    if (Math.abs(d.dx) + Math.abs(d.dy) > 2) {
+      this.#still = 0;
+      this.on.drop?.(d.keys, Math.round(d.dx), Math.round(d.dy), d.lead);
+    } else {
+      this.#still++;
+      this.on.drag?.(null, 0, 0);
+    }
   }
 
   select(keys) {

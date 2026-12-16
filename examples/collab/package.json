@@ -9,6 +9,8 @@
     "start": "tsx src/main.ts",
     "dev": "tsx scripts/dev.ts",
     "bots": "tsx scripts/bots.ts",
+    "bench": "tsx scripts/bench.ts",
+    "shots": "tsx scripts/shots.ts",
     "lint": "tsc --noEmit && eslint . --max-warnings 0",
     "test": "node --import tsx --test --test-reporter=spec --test-concurrency=1 test/*.test.ts",
     "ci": "sh scripts/ci.sh"
@@ -22,6 +24,7 @@
     "@types/node": "26.6.4",
     "eslint": "9.39.5",
     "fake-indexeddb": "6.2.8",
+    "puppeteer-core": "25.16.0",
     "tsx": "4.23.15",
     "typescript": "6.0.3",
     "typescript-eslint": "8.71.0"

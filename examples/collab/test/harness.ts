@@ -8,6 +8,7 @@
 // bounded only so a failure ends; `Stream` hands over each event a scoped
 // subscription is sent.
 import 'fake-indexeddb/auto';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { type AddressInfo } from 'node:net';
@@ -40,6 +41,12 @@ export interface StartOptions {
   sync?: string;
   plan?: Partial<Quota>;
   lease?: number;
+  /** Tenant nodes: 2, or 3 for a move to a node holding no copy. */
+  nodes?: number;
+  /** A policy file other than policy.txt. */
+  policy?: string;
+  /** The router as the page reaches it, given the router's own address: a relay in front of it (test/proxy.ts). */
+  front?: (router: string) => Promise<string>;
 }
 
 export async function start(o: StartOptions = {}): Promise<Env> {
@@ -51,6 +58,8 @@ export async function start(o: StartOptions = {}): Promise<Env> {
   const cluster = new Cluster({
     dir,
     lease: o.lease ?? 0,
+    nodes: o.nodes,
+    policy: o.policy,
     cors: origin,
     jwtSecret: base.jwtSecret,
     operatorToken: base.operatorToken,
@@ -59,7 +68,8 @@ export async function start(o: StartOptions = {}): Promise<Env> {
     nodeFlags: o.nodeFlags,
   });
   await cluster.start();
-  const cfg: Config = { ...base, routerUrl: cluster.routerUrl, publicRouterUrl: cluster.routerUrl, plan: { ...base.plan, ...o.plan } };
+  const publicRouterUrl = o.front ? await o.front(cluster.routerUrl) : cluster.routerUrl;
+  const cfg: Config = { ...base, routerUrl: cluster.routerUrl, publicRouterUrl, plan: { ...base.plan, ...o.plan } };
   const { rooms, server } = await startApp(cfg, appServer);
   return {
     cfg,
@@ -295,6 +305,8 @@ export interface Sent {
   status: number;
   key: string | null;
   replayed: boolean;
+  /** The answer's `Retry-After`, in seconds, where it had one. */
+  retryAfter: number | null;
 }
 
 /** A replica's fetch that notes each write's answer: its `Fennec-Seq`, status and key. */
@@ -308,11 +320,26 @@ export function recorder(): { fetch: typeof fetch; writes: Sent[] } {
         status: res.status,
         key: new Headers(init?.headers).get('idempotency-key'),
         replayed: res.headers.get('idempotent-replayed') === 'true',
+        retryAfter: res.headers.has('retry-after') ? Number(res.headers.get('retry-after')) : null,
       });
     }
     return res;
   };
   return { fetch: f, writes };
+}
+
+/** A digest of item rows as both sides hold them: key, place, text, stamps and +1s, by key. */
+export function digest(rows: any[]): string {
+  const keep = rows
+    .map((r) => [r.key, r.x, r.y, r.body ?? null, r.pos_op, r.text_op, r.plus, r.gone_at ? 1 : 0])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  return createHash('sha256').update(JSON.stringify(keep)).digest('hex');
+}
+
+/** Where the router has placed a tenant, and its standby. */
+export async function placement(env: Env, tenant: string): Promise<{ name: string; node: string; replica?: string; state: string }> {
+  const r = await http(`${env.router}/_shard/tenants`, { token: env.cfg.shardToken });
+  return (r.body as any[]).find((t) => t.name === tenant);
 }
 
 /** localStorage for a replica in Node: the pending store's place. */

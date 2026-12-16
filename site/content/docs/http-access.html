@@ -195,6 +195,23 @@ count the tenant's changes, the ones it cannot see among them (a plain
 <code>/query</code> read carries none). The game makes the fact public
 instead: a mark beside a keeper's name once they have ordered.</p>
 
+<p>A live wall on these rules, every person's board a replica, is
+<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a>. A draft card's text is read by its author alone (<a
+href="#field-grants">Fields a read shows</a>) until one call turns every
+draft face up with its own authority (<a href="#calls">Calling a named
+statement</a>); a dot's insert wakes the statement that spends it or
+refuses the write (<a href="#wakes">Waking a bound statement</a>); and a
++1 may only add one: <code>new.plus = plus + 1</code>.</p>
+
+<p id="pin-the-actor"><b>A bound statement's actor, pinned by a
+transition.</b> A statement bound to writes runs with its definer's
+authority, so it cannot read its writer's claims: a feed line naming who
+moved a card reads the row instead (<code>actor: new.pos_by</code>). The
+row must then name its writer, and a transition makes it:
+<code>new.pos_by = $jwt.sub</code> on the rule granting
+<code>update(x, y, pos_op, pos_by)</code>. Each write names its own writer,
+and no line the statement writes from it can name another.</p>
+
 <details class="deep"><summary>Every rule of a scoped token</summary>
 <p><code>--http-token</code> is everything or nothing. With
 <code>--jwt-secret</code> the endpoint also takes HS256 JSON Web Tokens, each

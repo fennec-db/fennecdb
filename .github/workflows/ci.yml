@@ -2820,13 +2820,16 @@ jobs:
   # examples/collab: Rookery, a live workshop wall, over release
   # fennec-server tenant nodes and fennec-shard -- its board tests (browser
   # replicas in Node: optimistic offline writes, refusals merged, dots
-  # spent by a bound statement, drafts revealed by one call) and its
-  # security matrix by six identities. A job of its own, like the saas
-  # one's: release binaries, and a cluster a test file.
+  # spent by a bound statement, drafts revealed by one call), its
+  # security matrix by six identities, a room moved and a node killed
+  # under replicas, a load test of twenty people, and the board in the
+  # runner's Chrome (CHROME_PATH; the test reads Chrome's files before
+  # it starts it). A job of its own, like the saas one's: release
+  # binaries, and a cluster a test file.
   collab:
     name: examples (collab)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -2853,7 +2856,7 @@ jobs:
           make wasm
           cargo build --release -p fennec-server -p fennec-shard
           COLLAB_FENNEC_SERVER="$PWD/target/release/fennec-server" COLLAB_FENNEC_SHARD="$PWD/target/release/fennec-shard" \
-            examples/run-tests.sh collab
+            CHROME_PATH="$(command -v google-chrome)" examples/run-tests.sh collab
 
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
