@@ -1805,14 +1805,9 @@ fn enter_and_leave(b: &mut ChangeBatch, now: ResultSet, seen: &Seen) {
     if b.puts.rows.is_empty() {
         b.puts.columns = now.columns;
     }
-    b.puts.rows.extend(
-        now.rows
-            .into_iter()
-            .filter(|r| {
-                !put.contains(&r.id)
-                    && (seen.digests != Digests::Off || !seen.ids.contains_key(&r.id))
-            }),
-    );
+    b.puts.rows.extend(now.rows.into_iter().filter(|r| {
+        !put.contains(&r.id) && (seen.digests != Digests::Off || !seen.ids.contains_key(&r.id))
+    }));
     for id in seen.ids.keys() {
         if !held.contains(id) && !b.dels.contains(id) {
             b.dels.push(*id);
@@ -1974,7 +1969,10 @@ fn fold(seed: u64, bytes: &[u8], keys: &[u64; 4]) -> u64 {
         (word(len - 16), word(len - 8))
     };
     let m = ((a ^ keys[1]) as u128).wrapping_mul((b ^ s) as u128);
-    mum((m as u64) ^ keys[3] ^ len as u64, ((m >> 64) as u64) ^ keys[1])
+    mum(
+        (m as u64) ^ keys[3] ^ len as u64,
+        ((m >> 64) as u64) ^ keys[1],
+    )
 }
 
 /// A change of the rows `dels` reaching their time, at the change the
@@ -2299,7 +2297,13 @@ fn locked(
         })
     };
     if whole {
-        return Ok(Source::Whole(shown(db, rows(sel, None)?, view, seen, true)?));
+        return Ok(Source::Whole(shown(
+            db,
+            rows(sel, None)?,
+            view,
+            seen,
+            true,
+        )?));
     }
     let first = rows(sel.clone(), Some(SEED_PAGE + 1))?;
     if first.rows.len() <= SEED_PAGE {
@@ -2326,7 +2330,13 @@ fn locked(
             first: None,
             checked: false,
         }),
-        None => Ok(Source::Whole(shown(db, rows(sel, None)?, view, seen, true)?)),
+        None => Ok(Source::Whole(shown(
+            db,
+            rows(sel, None)?,
+            view,
+            seen,
+            true,
+        )?)),
     }
 }
 
@@ -3197,14 +3207,15 @@ mod tests {
     /// the whole of a row it owns. The rows hold a 5 000-byte note, a
     /// change of one byte of it in the lanes or the last word heard; a
     /// field added after they were written, which a write of one then
-    /// holds as a `null` where its payload ended, moves nothing; and a
-    /// thousand more rows seed every stream by pages of a pin. A `select`
-    /// of the wide field, which digests the rows it sends, alike.
+    /// holds as a `null` where its payload ended, moves nothing; one added
+    /// while the streams stand is heard; and a thousand more rows seed
+    /// every stream by pages of a pin. A `select` of the wide field, which
+    /// digests the rows it sends, alike.
     #[test]
     fn a_live_query_digests_what_its_token_is_shown_off_the_stored_bytes() {
         let access = crate::access::Access::new(
             b"thirty-two bytes and a few more, for HS256",
-            "board read(hex, state, note, later) for keeper\n\
+            "board read(hex, state, note, later, extra) for keeper\n\
              board read(hex, state, note) for courier\n\
              board read where owner = $jwt.sub for courier\n",
         )
@@ -3263,7 +3274,10 @@ mod tests {
         let mut streams = [
             ("a keeper's live query", open(&keeper, &live)),
             ("a courier's live query", open(&courier, &live)),
-            ("a keeper's select of the note", open(&keeper, &[("select", "hex,note")])),
+            (
+                "a keeper's select of the note",
+                open(&keeper, &[("select", "hex,note")]),
+            ),
         ];
         let turn = |s: &mut Stream| {
             let mut out = Vec::new();
@@ -3288,7 +3302,11 @@ mod tests {
         write("set board {heat: 1} where hex = 1002");
         heard(&mut streams, [false; 3], "a heat withheld, seeded by a pin");
         write("set board {heat: 1} where hex = 1");
-        heard(&mut streams, [false, true, false], "the courier's own row's heat");
+        heard(
+            &mut streams,
+            [false, true, false],
+            "the courier's own row's heat",
+        );
         let mut changed = note.clone().into_bytes();
         changed[2_500] = b'm';
         let middle = String::from_utf8(changed.clone()).unwrap();
@@ -3303,6 +3321,16 @@ mod tests {
         heard(&mut streams, [true, false, false], "the field added since");
         write(r#"set board {later: "now"} where hex = 1"#);
         heard(&mut streams, [true, true, false], "the field added, owned");
+        // A field the keeper is shown added while the streams stand: its
+        // writes are heard once the places are worked out for the schema
+        // it is in. Its first write moves every row's digest, a field
+        // more, as a whole row read anew did.
+        write("alter collection board add field extra text");
+        heard(&mut streams, [true; 3], "the schema");
+        write(r#"set board {extra: "a"} where hex = 1"#);
+        heard(&mut streams, [true, true, false], "a field added while they stood");
+        write(r#"set board {extra: "b"} where hex = 1"#);
+        heard(&mut streams, [true, true, false], "it written again");
     }
 
     /// A digest's fold reads every byte of what it is handed: a byte
