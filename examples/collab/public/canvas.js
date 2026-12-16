@@ -53,7 +53,9 @@ export class Canvas {
     this.#svg.addEventListener('pointermove', (e) => this.#move(e));
     this.#svg.addEventListener('pointerup', (e) => this.#up(e));
     this.#svg.addEventListener('dblclick', (e) => {
-      const key = this.#keyAt(e);
+      // The pointer is captured on the svg from its pointerdown, so a double
+      // click's target is the svg itself: the item is the one under it.
+      const key = this.#keyAt(e) ?? document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-key]')?.dataset.key ?? null;
       if (key) this.on.open?.(key);
     });
     this.#svg.addEventListener('wheel', (e) => this.#wheel(e), { passive: false });

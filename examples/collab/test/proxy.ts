@@ -40,6 +40,16 @@ export class Relay extends EventEmitter {
   url = '';
   /** Milliseconds added to each round trip: half before a request goes on, half before each piece of its answer comes back. */
   delay = 0;
+  /** The network down: while set, every request's connection is cut as it comes, and the streams open are cut. */
+  get down(): boolean {
+    return this.#down;
+  }
+  set down(v: boolean) {
+    this.#down = v;
+    if (v) for (const s of this.#open) s.destroy();
+  }
+  #down = false;
+  #open = new Set<ServerResponse>();
   /** Requests answered through it, by status: 0 for one whose answer was lost. */
   readonly statuses = new Map<number, number>();
   #server: Server;
@@ -115,6 +125,7 @@ export class Relay extends EventEmitter {
   }
 
   async #serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (this.#down) return void req.socket.destroy();
     const parts: Buffer[] = [];
     for await (const c of req) parts.push(c as Buffer);
     const seen: Seen = { method: req.method ?? 'GET', path: req.url ?? '/', headers: req.headers, body: Buffer.concat(parts).toString() };
@@ -124,6 +135,8 @@ export class Relay extends EventEmitter {
       const h = this.#holds.splice(hold, 1)[0];
       h.arrived(seen);
       await h.gate;
+      // A client gone meanwhile (a tab closed, a page reloaded) sent nothing.
+      if (res.destroyed || req.socket.destroyed) return;
     }
     const dropAt = this.#drops.findIndex((d) => d.pick(seen));
     const drop = dropAt >= 0 ? this.#drops.splice(dropAt, 1)[0] : null;
@@ -147,9 +160,15 @@ export class Relay extends EventEmitter {
           return;
         }
         this.statuses.set(status, (this.statuses.get(status) ?? 0) + 1);
+        this.emit('answer', seen, status, answer.headers);
         if (stream && status === 200) {
           this.#streams.add(seen);
-          res.on('close', () => this.#streams.delete(seen));
+          this.#open.add(res);
+          res.on('close', () => {
+            this.#streams.delete(seen);
+            this.#open.delete(res);
+            this.emit('stream closed', seen);
+          });
         }
         // Each piece held half a round trip, in the order it came.
         let chain = half ? wait(half) : Promise.resolve();

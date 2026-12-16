@@ -101,12 +101,22 @@ async function main() {
     tokenProvider,
     shapes: [{ collection: 'items', key: 'key' }],
     persist: `rookery:${slug}:${seat.sub}`,
+    // `?lab&leader=off`: every tab its own stream, to see the connection budget (G1).
+    ...(params.has('lab') && params.get('leader') === 'off' ? { leader: false } : {}),
     onRefused: (e) => toast(`Refused: ${e.reason ?? e.message}`, 'warn'),
     onError: (e) => console.warn(e),
   });
   await db.ready();
+  // G14: a write a tab hands the leader and closes before its answer is
+  // told to no tab. Each tab holds a lock for its life and marks its
+  // pending entries with it; another tab's entry is decided here only once
+  // that lock is free, when the tab has gone.
+  const tab = crypto.randomUUID();
+  const lockOf = (t) => `rookery-tab-${t}`;
+  navigator.locks?.request(lockOf(tab), () => new Promise(() => {}));
+  let held = new Set();
   const ctx = {
-    db, store: pending, me: seat.sub,
+    db, store: pending, me: seat.sub, tab, alive: (t) => held.has(lockOf(t)),
     // F7: after a reload the shape reseeds after pushed(); read "theirs" once the replica holds the server's stamp.
     fresh: reseeded(db),
   };
@@ -114,11 +124,26 @@ async function main() {
   const settleAll = async () => {
     const before = Date.now();
     await db.pushed();
+    held = new Set(((await navigator.locks?.query())?.held ?? []).map((l) => l.name));
     const out = await reconcile(ctx, landed, before).catch(() => null);
     if (out?.merged.length) toast(`${out.merged.length} edit(s) refused while away were merged and sent again`);
     if (out?.up.length) toast(`The cards were revealed: ${out.up.length} draft(s) written before went up face up`);
     for (const n of [...(out?.notes ?? []), ...(out?.lost ?? [])]) showNote(n);
   };
+  // Another tab's entries, settled here once that tab's lock is let go.
+  const watching = new Set();
+  const watch = () => {
+    for (const e of navigator.locks ? pending.list() : []) {
+      if (!e.tab || e.tab === tab || watching.has(e.tab)) continue;
+      watching.add(e.tab);
+      navigator.locks.request(lockOf(e.tab), () => {}).then(() => {
+        watching.delete(e.tab);
+        settleAll();
+      });
+    }
+  };
+  addEventListener('storage', (e) => e.key === pending.name && watch());
+  watch();
   const room = { slug, seat, db, ctx, settleAll, token: () => token };
   if (route[2]) await boardView(room, route[2]);
   else lobby(room);
@@ -523,6 +548,8 @@ async function boardView(room, key) {
   // The lab drawer (?lab): the offline switch, the queue, the store.
   const lab = params.has('lab') ? h('div', { class: 'lab-body' }) : null;
   if (lab) {
+    // The replica and the pending store, for the console and the browser tests.
+    globalThis.rookery = { db, pending, me, board: key };
     let online = true;
     app.append(h('aside', { class: 'lab' }, h('h3', {}, 'Lab'), h('button', { onclick: (e) => {
       online = !online;

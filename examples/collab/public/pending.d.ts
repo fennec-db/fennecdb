@@ -20,6 +20,8 @@ export interface Ctx {
   me: string;
   fresh?: (key: string) => Promise<void>;
   guard?: boolean;
+  tab?: string;
+  alive?: (tab: string) => boolean;
 }
 export function edit(ctx: Ctx, card: Record<string, any>, text: string): Promise<any>;
 export function resolve(ctx: Ctx, entry: any, tries?: number): Promise<any>;
