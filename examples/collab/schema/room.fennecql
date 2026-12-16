@@ -1,0 +1,198 @@
+-- Who joined the room. Written by the app at join, with its own token.
+create collection people (
+  sub     text @unique,
+  name    text,
+  color   text,
+  joined  timestamp
+)
+
+-- A board and its phase. Settings change through REST with If-Match;
+-- the phase only through the named statements.
+create collection boards (
+  key        text @unique,
+  title      text,
+  about      text,
+  palette    [text],
+  phase      text @hash,          -- gather | sort | vote | decide
+  dots       int,                 -- the allowance the vote opened with
+  vote_ends  timestamp,
+  locked     bool,
+  created    timestamp
+)
+
+-- Who is on which board, as what. Every read rule's inner get reads it,
+-- so only joining and leaving write it: a write here re-answers every
+-- scoped items stream's rules.
+create collection members (
+  board   text @hash,
+  member  text @hash,
+  role    text,                   -- lead | editor | viewer
+  added   timestamp,
+  @unique(board, member)
+)
+
+-- Dots left per person per board, apart from members: a vote wakes no
+-- stream's rules.
+create collection allowances (
+  board   text @hash,
+  member  text,
+  dots    int,
+  @unique(board, member)
+)
+
+-- Everything on a canvas: cards, frames, arrows, dots. One collection,
+-- so the replica holds one shape and one stream (G1).
+create collection items (
+  key      text @unique,          -- made by the page: <sub>.<n>.<random>; the shape's key
+  board    text @hash,
+  kind     text,                  -- card | frame | arrow | dot
+  parent   text @hash,            -- a card's frame, a dot's card, an arrow's tail
+  target   text,                  -- an arrow's head
+  x float, y float, w float, h float, z float,
+  body     text @text,            -- "find on board" runs on the replica, offline
+  color    text,
+  author   text,
+  hidden   bool,                  -- a draft, face down until the reveal
+  plus     int,
+  pos_op   text @hash,  pos_by  text,   -- the stamp of the last move, and its mover
+  text_op  text,        text_by text,   -- the stamp of the last edit, and its editor
+  gone_op  text,        gone_by text,
+  gone_at  timestamp @ttl(1d),    -- removed: drawn nowhere, restorable for a day, then out of every read
+  made     timestamp
+)
+
+-- The feed and each card's history. Written only by bindings and the
+-- facilitator's statements.
+create collection activity (
+  board  text,
+  item   text,
+  actor  text,
+  verb   text,                    -- added | drafted | moved | edited | removed | restored | voted | took back a dot | revealed | opened the vote | closed
+  op     text,
+  kind   text,
+  body   text,                    -- the text after; never a draft's
+  was    text,                    -- the text before, on an edit of a face-up card
+  ox float, oy float, nx float, ny float,
+  at     timestamp @ttl(30d),
+  @sorted(board, at desc),
+  @sorted(item, at desc)
+)
+
+-- Presence and pointers: one row per person per board, gone 15 s after
+-- its last beat.
+create collection cursors (
+  member text,
+  board  text @hash,
+  name   text,
+  color  text,
+  x float, y float,
+  drag   text,                    -- the key of the item being dragged, or null
+  dx float, dy float,             -- its live offset, so others see the drag
+  drafts int,                     -- "writing 3" during gather
+  seen   timestamp @ttl(15s),
+  @unique(member, board)
+)
+
+-- The facilitator's API. Each is granted `call` to every person
+-- (policy.txt), and checks the caller's role inside its body, so a
+-- non-facilitator is told why (412) rather than told nothing (404). A body
+-- runs with its own authority: `reveal` flips drafts nobody calling it may
+-- read.
+create statement new_board($key text, $title text) claims (sub text) as begin
+  insert boards {key: $key, title: $title, phase: 'gather', dots: 5, locked: false, created: now()};
+  insert members {board: $key, member: $jwt.sub, role: 'lead', added: now()};
+  insert allowances {board: $key, member: $jwt.sub, dots: 0}
+end
+
+create statement add_member($board text, $member text, $role text) claims (sub text)
+  check $role in ['lead', 'editor', 'viewer'] as begin
+  get members select id where board = $board and member = $jwt.sub and role = 'lead' limit 1 require 1 else 'only a facilitator changes who is on the board';
+  get people select id where sub = $member limit 1 require 1 else 'no such person in this room';
+  insert members {board: $board, member: $member, role: $role, added: now()} if absent;
+  insert allowances {board: $board, member: $member, dots: 0} if absent;
+  set members {role: $role} where board = $board and member = $member
+end
+
+create statement remove_member($board text, $member text) claims (sub text) as begin
+  get members select id where board = $board and member = $jwt.sub and role = 'lead' limit 1 require 1 else 'only a facilitator changes who is on the board';
+  del members where board = $board and member = $member and member != $jwt.sub require 1 else 'not on the board';
+  del allowances where board = $board and member = $member
+end
+
+create statement reveal($board text) claims (sub text) as begin
+  get members select id where board = $board and member = $jwt.sub and role = 'lead' limit 1 require 1 else 'only a facilitator reveals';
+  set boards {phase: 'sort'} where key = $board and phase = 'gather' require 1 else 'already revealed';
+  set items {hidden: false} where board = $board and hidden = true and gone_at is null;
+  insert activity {board: $board, actor: $jwt.sub, verb: 'revealed', at: now()}
+end
+
+create statement open_vote($board text, $dots int, $ends timestamp) claims (sub text)
+  check $dots >= 1 and $dots <= 20 as begin
+  get members select id where board = $board and member = $jwt.sub and role = 'lead' limit 1 require 1 else 'only a facilitator opens the vote';
+  set boards {phase: 'vote', dots: $dots, vote_ends: $ends} where key = $board and phase = 'sort' require 1 else 'the board is not sorting';
+  set allowances {dots: $dots} where board = $board;
+  insert activity {board: $board, actor: $jwt.sub, verb: 'opened the vote', at: now()}
+end
+
+create statement close_board($board text) claims (sub text) as begin
+  get members select id where board = $board and member = $jwt.sub and role = 'lead' limit 1 require 1 else 'only a facilitator closes the board';
+  set boards {phase: 'decide', locked: true} where key = $board and locked = false require 1 else 'already closed';
+  insert activity {board: $board, actor: $jwt.sub, verb: 'closed', at: now()}
+end
+
+-- The vote's cutoff is the bindings' own now(); this only relabels the
+-- phase once a minute on the primary. The operator may run it at once
+-- (`call end_votes`), which is how the tests run it.
+create statement end_votes every 1m as
+  set boards {phase: 'decide'} where phase = 'vote' and vote_ends <= now()
+
+-- Bound to `items`: eight of the sixteen a collection takes, with
+-- disjoint conditions, so a row wakes one. Each writes only `activity` and
+-- `allowances`, which nothing is bound to. A binding cannot read the
+-- writer's claims, so the feed's actor is the row's own `pos_by`, `text_by`
+-- or `gone_by`, each pinned to the writer by policy.txt's transitions.
+create statement spend_dot after insert items where new.kind = 'dot' as begin
+  get boards select id where key = new.board and phase = 'vote' and (vote_ends is null or vote_ends > now()) limit 1 require 1 else 'voting is closed';
+  get items select id where key = new.parent and kind = 'card' and gone_at is null limit 1 require 1 else 'that card is gone';
+  set allowances {dots: dots - 1} where board = new.board and member = new.author and dots > 0 require 1 else 'no dots left';
+  insert activity {board: new.board, item: new.parent, actor: new.author, verb: 'voted', at: now()}
+end
+
+create statement refund_dot after set items
+  where new.kind = 'dot' and old.gone_at is null and new.gone_at is not null as begin
+  get boards select id where key = new.board and phase = 'vote' and (vote_ends is null or vote_ends > now()) limit 1 require 1 else 'voting is closed';
+  set allowances {dots: dots + 1} where board = new.board and member = new.author;
+  insert activity {board: new.board, item: new.parent, actor: new.author, verb: 'took back a dot', at: now()}
+end
+
+create statement log_add after insert items where new.kind != 'dot' and new.hidden = false as begin
+  get boards select id where key = new.board and locked = false limit 1 require 1 else 'the board is closed';
+  insert activity {board: new.board, item: new.key, actor: new.author, verb: 'added', kind: new.kind, body: new.body, op: new.pos_op, at: now()}
+end
+
+create statement log_draft after insert items where new.kind != 'dot' and new.hidden = true as begin
+  get boards select id where key = new.board and phase = 'gather' limit 1 require 1 else 'the cards were revealed';
+  insert activity {board: new.board, item: new.key, actor: new.author, verb: 'drafted', kind: new.kind, at: now()}
+end
+
+create statement log_move after set items where new.kind != 'dot' and new.pos_op != old.pos_op as begin
+  get boards select id where key = new.board and locked = false limit 1 require 1 else 'the board is closed';
+  insert activity {board: new.board, item: new.key, actor: new.pos_by, verb: 'moved', op: new.pos_op, ox: old.x, oy: old.y, nx: new.x, ny: new.y, at: now()}
+end
+
+create statement log_edit after set items where new.text_op != old.text_op and new.hidden = false as begin
+  get boards select id where key = new.board and locked = false limit 1 require 1 else 'the board is closed';
+  insert activity {board: new.board, item: new.key, actor: new.text_by, verb: 'edited', op: new.text_op, body: new.body, was: old.body, at: now()}
+end
+
+create statement log_gone after set items
+  where new.kind != 'dot' and old.gone_at is null and new.gone_at is not null as begin
+  get boards select id where key = new.board and locked = false limit 1 require 1 else 'the board is closed';
+  insert activity {board: new.board, item: new.key, actor: new.gone_by, verb: 'removed', op: new.gone_op, at: now()}
+end
+
+create statement log_restore after set items
+  where new.kind != 'dot' and old.gone_at is not null and new.gone_at is null as begin
+  get boards select id where key = new.board and locked = false limit 1 require 1 else 'the board is closed';
+  insert activity {board: new.board, item: new.key, actor: new.gone_by, verb: 'restored', op: new.gone_op, at: now()}
+end

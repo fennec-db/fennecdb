@@ -1,0 +1,31 @@
+# Rookery's access rules, the same file on every node (--policy). A person's
+# token: {sub, tenant: "r-<room>", role: "person", name, exp}, minted by the
+# app (src/tokens.ts); the app's own: role "app". A token reaches only the
+# tenant it names, so one room's people never reach another's.
+# Board access is `members` rows, read at every statement: a change counts at
+# once, with no token to rotate. No rule's inner `get` reads the collection it
+# guards, and the busy writes (dots, cursors) stay out of `members`, which
+# every rule reads (a write there re-answers every scoped stream's rules).
+# collection   access                                        rows                                                                                                   role
+people         read
+people         read,insert,update(name, color)                                                                                                                      for app
+members        read
+allowances     read
+boards         read                                          where key in (get members select board where member = $jwt.sub)
+boards         update(title, about, palette)                 where key in (get members select board where member = $jwt.sub and role = "lead")
+items          read                                          where board in (get members select board where member = $jwt.sub) and (hidden = false or author = $jwt.sub)
+items          read(key, board, kind, parent, target, x, y, w, h, z, color, author, hidden, plus, pos_op, pos_by, gone_op, gone_by, gone_at, made)   where board in (get members select board where member = $jwt.sub) and hidden = true
+items          insert                                        where board in (get members select board where member = $jwt.sub and role != "viewer") and author = $jwt.sub and kind in ["card", "frame", "arrow", "dot"] and (hidden = false or kind = "card") and plus = 0 and gone_at is null
+items          update(x, y, w, h, z, parent, target, pos_op, pos_by)   where board in (get members select board where member = $jwt.sub and role != "viewer") and kind != "dot" and (hidden = false or author = $jwt.sub) and new.pos_by = $jwt.sub
+items          update(body, color, text_op, text_by)         where board in (get members select board where member = $jwt.sub and role != "viewer") and kind = "card" and (hidden = false or author = $jwt.sub) and new.text_by = $jwt.sub
+items          update(plus)                                  where board in (get members select board where member = $jwt.sub) and hidden = false and new.plus = plus + 1
+items          update(gone_at, gone_op, gone_by)             where board in (get members select board where member = $jwt.sub and role != "viewer") and kind != "dot" and (hidden = false or author = $jwt.sub) and new.gone_by = $jwt.sub
+items          update(gone_at, gone_op, gone_by)             where board in (get members select board where member = $jwt.sub) and kind = "dot" and author = $jwt.sub and gone_at is null and new.gone_at is not null and new.gone_by = $jwt.sub
+activity       read                                          where board in (get members select board where member = $jwt.sub)
+activity       append-only
+cursors        read
+cursors        insert,update(x, y, drag, dx, dy, drafts, seen)   where member = $jwt.sub
+new_board, add_member, remove_member, reveal, open_vote, close_board                        call   for person
+spend_dot, refund_dot, log_add, log_draft, log_move, log_edit, log_gone, log_restore        wake   for person
+# The app's own tenant (`rookery`): the rooms it made.
+rooms          read,insert                                                                                                                                          for app
