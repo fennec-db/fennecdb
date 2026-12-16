@@ -296,7 +296,9 @@ describe('the role matrix', { timeout: 180_000 }, () => {
     const t0 = Date.now();
     const r = await bell.call('bell', null, { wait: 300 });
     assert.ok(Date.now() - t0 >= 300, 'held for its wait');
-    assert.deepEqual((r.rows as { phase: string; round: number }[]).map((x) => [x.phase, x.round]), [['play', 1]]);
+    // `bell` answers the row it wrote: none.
+    assert.deepEqual(r.rows, []);
+    assert.deepEqual((await bell.rows('get match select phase, round')).map((x: { phase: string; round: number }) => [x.phase, x.round]), [['play', 1]]);
     assert.equal((await h.op(m1.name).rows('get rounds')).length, 0);
   });
 

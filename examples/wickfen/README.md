@@ -33,7 +33,7 @@ and measurements come next, and runs in real browsers after (see
 | | Where in Wickfen |
 | --- | --- |
 | **Statements bound to writes** as a game's rules | `kindle` (after `insert orders`) judges a move in the order's block, each guard's `else '...'` the reason the player sees; `ring` (after `set match`) resolves a round in the block of the bell that ends it |
-| **A held call woken by the clock** as a sub-second tick | a bellhouse holds `call bell` with `Fennec-Wait`; its `set`s compare `ends_at` (`@sorted`) with `now()`, so the server's clock wakes it. Two bellhouses hold the same call: one group, one run, each bell rung once |
+| **A held call woken by the clock** as a sub-second tick | a bellhouse holds `call bell` with `Fennec-Wait`; its `set` compares `ends_at` (`@sorted`) with `now()`, so the server's clock wakes it, and answers the row it wrote (`returning`). Two bellhouses hold the same call: one group, one run, each bell rung once and told to the one whose call rang it |
 | **Fog of war by policy, on live streams** | `heat` and `by` are withheld from every token, so a write that changed only them is told to no stream; an order is its keeper's alone until a rule reading `rounds` lets it into every stream at the bell |
 | **A replica as prediction** | the page and the bots `sync()` the match; an order is `insertNew`, local before the server answers, a refusal told to `onRefused` with `e.reason` and put back, a lost answer sent again under its key and replayed |
 | **A held quorum claim** | the gate holds `set tickets ... order at limit 4 require 4` until four keepers wait, and takes the four the server stamped first |
@@ -143,20 +143,20 @@ every other and to the lobby:
 
 ## The lines that matter
 
-The clock is one statement (`schema/match.fennecql`). While none of its
-`set`s writes, `Fennec-Wait` holds the call; the server's clock reaching
-`ends_at` wakes it, and only then can it ring:
+The clock is one statement (`schema/match.fennecql`). While its `set`
+writes nothing, `Fennec-Wait` holds the call; the server's clock reaching
+`ends_at` wakes it, and only then can it ring. Each `case` reads the row as
+it was, so one `set` makes every step -- the gather to round 1, a round to
+the next, the last to over:
 
 ```
-create statement bell() public scans comment 'the round bell' as begin
-  set match {phase: 'play', round: 1, ends_at: now() + len}
-    where phase = 'gather' and ends_at <= now();
-  set match {phase: 'over'}
-    where phase = 'play' and round >= last and ends_at <= now();
-  set match {round: round + 1, ends_at: now() + len}
-    where phase = 'play' and round < last and ends_at <= now();
-  get match select phase, round, ends_at, last
-end
+create statement bell() public scans comment 'the round bell' as
+  set match {
+    phase:   case when phase = 'play' and round >= last then 'over' else 'play' end,
+    round:   case when phase = 'gather' then 1 when round < last then round + 1 else round end,
+    ends_at: case when phase = 'play' and round >= last then ends_at else now() + len end
+  } where phase != 'over' and ends_at <= now()
+  returning phase, round, ends_at, last
 ```
 
 A move is judged in the block of its insert, and recorded where no other
@@ -193,10 +193,13 @@ shapes: [{ collection: 'match' }, { collection: 'board' }, { collection: 'keeper
 state.replica.from('orders').insertNew({ keeper: me.sub, round, src, dst });
 ```
 
-A held answer may be stale: answered at its wait's end, it carries what its
-last run answered, seconds old. So `src/bell.ts` takes an answer for a ring
-only when it moves the match past what that bellhouse knew, and otherwise
-reads the match unheld before it holds again.
+A bellhouse tells its ring by what its call wrote, never by the match
+moving on: `bell` answers the row its `set` wrote, or none. The bellhouse
+that lost the last bell is held to its wait's end, when the server runs it
+once more and it finds the match over: a read beside the write would answer
+`over`, past what that bellhouse knew, by the other's ring. An answer with
+no row is no ring; `src/bell.ts` reads the match unheld before it holds
+again.
 
 ## How concurrent writes are settled
 
@@ -231,7 +234,7 @@ for a time. Each was run against a change that breaks what it holds:
 | File | What it holds | Fails when |
 | --- | --- | --- |
 | `test/rules.test.ts` | 300 seeded games over the six maps, 70% legal orders and 30% each guard's refusal: every order answered as `src/model.ts` judges it (status and reason), the board, the ready marks and one `rounds` row a bell equal to the model's after every bell, `standings` equal to its scores; smoke from four keepers on one hex, closed a round and lifted after; a keeper boxed in; tied places; `abandon` resolving the round in play | `kindle` judges only `round <= 2` (the policy admits the rest unjudged); any guard's reason changed |
-| `test/bell.test.ts` | two bellhouses on 6 matches of 20 rounds of 150 ms: rounds 1..20 rung once each, 21 rings each told to exactly one bellhouse, no answer before its `ends_at`, each bellhouse's rounds only rising, the loser of each last bell answered stale and not taking it; a bellhouse killed with SIGKILL at round 8 and the other ringing to the end | a stale answer taken for a ring (22 or 23 rings a match); the third `set` ringing 100 ms early |
+| `test/bell.test.ts` | two bellhouses on 6 matches of 20 rounds of 150 ms: rounds 1..20 rung once each, 21 rings each told to exactly one bellhouse, no answer before its `ends_at`, each bellhouse's rounds only rising, the loser of each last bell answered at its wait's end with no row and reading the match instead; a bellhouse killed with SIGKILL at round 8 and the other ringing to the end | a ring told by the match moving on, not by the row the call wrote (22 rings a match, with #903's answer at a wait's end); the `set` ringing 100 ms early |
 | `test/replica.test.ts` | real `sync()` replicas in Node: an order local while its write is held from the server, then the server's the same; each guard's refusal in `onRefused` with its reason and the replica ending where the server is, withheld fields never in it; a second order a 409 put back, and the other keeper's replica told the mark and not the order; an answer lost after the server wrote, replayed (`Idempotent-Replayed: true`) and `heat` 1 | the resend without its key (a 409, refused) |
 | `test/security.test.ts` | the role matrix: 36 reads and writes by keepers of two matches, a spectator, the bell, the gate, a player, a lapsed token and none, every refused write checked to have written nothing; another keeper's order nothing by `get`, `count` or `group` before the bell; `heat` and `by` absent and refused by name; **the side channel on a replica's streams**: one board event between an order and the bell, the bell's, and no orders event by the ready mark, the order told at a change past its own; key squatting; 45 kinds of order all judged; a held bell before its moment answered at its wait having written nothing; a flood answered 429 while the other keeper orders; with `kindle wake` taken out, an order is a 403 | `orders insert` without `where keeper = $jwt.sub`; the board shaped with a `select` of the public fields (F1); `orders read` for every keeper |
 | `test/match.test.ts` | four `fen` tickets make one match, seated in the order the server stamped them, each held join answered, the fifth waiting; a second ticket a 409, a bad mode a 400, a leave after the claim 412 `already matched`; a leave racing the claim landing whole; `expire` and the re-queue; a gate stopped between claim and `ready`, finished by the next and twice over, each ticket in one match; a visitor alone seated beside a bot, which orders in every round, each held open until its order is in; a bot whose ticket a match left `ready` joining that match, the visitor seated all the same; a refused bot trying again a second later | the seats read `order at desc`; a bot's 409 answered by `queue` again (it never queues, the visitor waits unseated); no pause after a bot's error (tries 114 and 206 ms apart) |
@@ -265,7 +268,7 @@ found:
 | # | Finding | Status |
 | --- | --- | --- |
 | F1 | A scoped stream whose own `select` names only shown fields is told of writes that changed only withheld fields: with the board shaped as a `select`, every keeper learned which hex another kindled, 4 ms after. | Fixed in fennecdb #900, which landed in the same train as this example. Wickfen still shapes the board with no `select`, which never leaked |
-| F2 | A held request answered at its wait's end gives its last run's answer, stale by up to the wait, marked by nothing: the bellhouse that lost the last bell is told `play` after the match is over. (A held write with no `require` answers `200` with no rows there; the claim, with one, `412`.) | Filed for the owner's queue. `src/bell.ts` takes no answer that did not move the match on, held by `test/bell.test.ts` |
+| F2 | A held request answered at its wait's end gives its last run's answer, stale by up to the wait, marked by nothing: the bellhouse that lost the last bell is told `play` after the match is over. (A held write with no `require` answers `200` with no rows there; the claim, with one, `412`.) | Fixed in fennecdb #903, in the same train: a wait that runs out after a write runs the request once more, and answers the database as the wait ends. That answer moved the match on for the bellhouse that lost the last bell, so `bell` answers the row its own `set` wrote and `src/bell.ts` tells a ring by that alone, held by `test/bell.test.ts` |
 | F3 | A deleted tenant leaves `<t>.fennec.lock` on every node that held it: a tenant per match leaves one file per match | Filed. This pull request deletes no match yet; PR 2 will, and will show it |
 | F4 | A tenant made with its schema logs each statement its policy names as missing, at its creation: 8 lines a match | Filed (log noise) |
 | F5 | The router's 400 for a schema a node refused is JSON inside a JSON string | Filed |

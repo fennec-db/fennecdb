@@ -49,20 +49,24 @@ create index on orders (keeper, round) @unique  -- one order a keeper a round, w
 create collection rounds (n int @unique, at timestamp)   -- a row a bell: what reveals that round's orders
 
 -- The clock's only way in. Held by the bellhouse with Fennec-Wait: while
--- none of the three sets writes, the server holds it, and the server's clock
--- reaching ends_at wakes it. now() is the server's, so no holder can ring
--- early. At most one set matches at any moment: each moves ends_at past
--- now(). `public`: it reads no claim, and only the bell token's policy line
--- may call it. `scans`: its last `get` reads the one-row `match` whole.
-create statement bell() public scans comment 'the round bell' as begin
-  set match {phase: 'play', round: 1, ends_at: now() + len}
-    where phase = 'gather' and ends_at <= now();
-  set match {phase: 'over'}
-    where phase = 'play' and round >= last and ends_at <= now();
-  set match {round: round + 1, ends_at: now() + len}
-    where phase = 'play' and round < last and ends_at <= now();
-  get match select phase, round, ends_at, last
-end
+-- it writes nothing, the server holds it, and the server's clock reaching
+-- ends_at wakes it. now() is the server's, so no holder can ring early.
+-- One `set` makes each step -- the gather to round 1, a round to the next,
+-- the last to over (its ends_at kept) -- every `case` reading the row as
+-- it was, and answers the row it wrote: none where this call rang nothing.
+-- Two bellhouses hold the same call, and the answer is how each tells its
+-- own ring from the other's: a `get` after the `set` answered the match,
+-- which at a wait's end, where the call runs once more (fennecdb #903),
+-- the other's ring has moved on.
+-- `public`: it reads no claim, and only the bell token's policy line may
+-- call it. `scans`: `match` is one row, read whole.
+create statement bell() public scans comment 'the round bell' as
+  set match {
+    phase:   case when phase = 'play' and round >= last then 'over' else 'play' end,
+    round:   case when phase = 'gather' then 1 when round < last then round + 1 else round end,
+    ends_at: case when phase = 'play' and round >= last then ends_at else now() + len end
+  } where phase != 'over' and ends_at <= now()
+  returning phase, round, ends_at, last
 
 -- A move, checked and recorded hidden in the block of the order's insert.
 -- Each guard's reason reaches the keeper's replica as e.reason. The ready
