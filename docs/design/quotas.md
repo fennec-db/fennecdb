@@ -65,7 +65,11 @@ and held write is a connection and its thread, `--http-max-streams` counts
 a database's own -- each tenant's on a node, not all of theirs together --
 and nothing counted a tenant's held writes, so a hundred workers of one
 tenant took every connection of a default node and its neighbours were
-answered 503. Every refusal carries `Fennec-Quota`
+answered 503. A tenant's stream its quota counts is held to the quota
+alone, not to `--http-max-streams` too, which bounds a tenant whose quota
+bounds no stream ([http.md](http.md#connections-without-a-thread)): a
+quota of 160 above the hub's 64 was taken and could not be reached.
+Every refusal carries `Fennec-Quota`
 and `"quota"` (with `"retry_after"`, a rate's `"retry_after_ms"` too, which
 SDKs reading no header take),
 and `quota::noted` counts it by quota (`fennec_quota_refused_total`, never

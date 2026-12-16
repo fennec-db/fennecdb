@@ -43,6 +43,9 @@ once `--http-max-streams` gave the stream its own place: both held for an
 instant, never neither, a connection always under one ceiling. At
 `--http-max-streams 0`, which bounds nothing, and on a tenant node a
 stream keeps its `Slot`, `--max-connections` the one bound on its thread.
+A tenant's stream its quota of streams counts is held to that quota
+alone, `--http-max-streams` bounding a tenant whose quota bounds none
+(`serve_connection`'s `ceiling`).
 
 **[A request is read in time, and an answer written in
 time.](../../../../docs/design/http.md#slow-clients)** A served connection's

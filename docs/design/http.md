@@ -2359,6 +2359,35 @@ request pays nothing: the slot moves at a connection's start and a
 stream's, outside the loop a request runs. `fennec-server`'s `__text` grew
 320 bytes (aarch64-apple-darwin), its file not at all.
 
+**A tenant's stream is held to its quota of streams, not to
+`--http-max-streams` besides.** On a node `--http-max-streams` is each
+tenant's hub's, and a tenant's stream was held to it after its quota: a
+plan's quota of 160 streams, the router's `PUT /_shard/tenants/<t>/quota`,
+was taken and could not be reached, the 65th stream refused 503 `too many
+subscriptions`, the node's, rather than the quota's 429 (the Rookery and
+Wickfen spikes, a room of 60 people at two streams each). The quota is the
+bound a node's tenants are sized by -- its own, else
+`--tenant-max-streams`, else a quarter of `--max-connections`
+([quotas.md](quotas.md#tenant-quotas)) -- and a tenant's stream keeps its
+place under `--max-connections`, the bound on every tenant's threads: the
+hub's 64 bounded no thread those two did not, and only ever cut a quota
+above it. So `serve_connection` hands `sse::serve` the hub's `ceiling`:
+none where the tenant's quota slot counts the stream (`quota::Slot::
+counts`), `--http-max-streams` where its quota bounds no stream -- set to 0
+for it, or a node with `--max-connections 0` and no `--tenant-max-streams`
+-- as on a file's server. Refusing such a quota at placement instead,
+naming the node's flag, would have had an operator raise
+`--http-max-streams` on every node to sell a plan, and lifted the bound of
+every tenant without one with it. On a default node nothing changes: a
+quarter of 100 connections is 25 streams, under the hub's 64; a node with
+`--max-connections` past 256 and no `--tenant-max-streams` lets a tenant
+reach its quarter, which the quota's own rule meant it to. The choice is
+made once a stream, as it opens, not on a request's path.
+`quotas.rs`'s `a_tenant_s_quota_of_streams_is_reached_past_the_node_s_max_streams`
+holds it: four streams at a quota of four under a hub of two, the fifth
+the quota's 429, and a tenant with no quota refused the hub's 503 at its
+third.
+
 ## A body's ceiling
 
 **A body is held to the ceiling its head earns** (`body_ceiling`,

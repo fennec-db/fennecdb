@@ -584,6 +584,14 @@ pub fn limit(held: &Arc<Held>) -> Option<Limit> {
 /// stream -- given back as it is dropped. `Slot(None)` holds nothing.
 pub struct Slot(Option<(Arc<Held>, Kind)>);
 
+impl Slot {
+    /// Whether the quota counts what it holds: one bounded it as it was
+    /// taken.
+    pub fn counts(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
         if let Some((held, kind)) = &self.0 {

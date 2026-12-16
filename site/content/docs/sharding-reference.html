@@ -516,6 +516,21 @@ Fennec-Quota: rows
     half; a node serving a fleet raises <code>--max-connections</code>
     (each is 71 KB of memory, <a href="server.html#connection-memory">measured</a>)
     and sets its plans' quotas.</li>
+  <li><b>A tenant's streams meet three ceilings.</b> Each stream -- a
+    subscription, a <code>/_changes</code> wait, a <code>Fennec-After</code>
+    wait -- holds one of the node's connections and its thread for as long
+    as it lasts. <code>--max-connections</code> holds every tenant's
+    connections together: past it, 503 <code>too many connections</code>
+    as the connection is taken. The tenant's quota of <code>streams</code>
+    holds its own: its quota, else <code>--tenant-max-streams</code>, else a
+    quarter of <code>--max-connections</code>; past it, 429 naming
+    <code>streams</code>. And <code>--http-max-streams</code> (64) holds only a
+    tenant whose quota bounds no stream (a quota of 0, or a node with
+    <code>--max-connections 0</code>); past it, 503 <code>too many
+    subscriptions</code>. A plan of 160 streams is reached on a node whose
+    <code>--max-connections</code> holds every tenant's streams at once
+    besides its requests: 60 people at two streams each are 120
+    connections of one tenant.</li>
   <li><b>Deletes always land.</b> A write that only takes away — a
     <code>del</code>, a <code>drop</code> — is never refused, and neither is
     a <code>compact</code>, which gives bytes back. A tenant at its quota

@@ -1721,7 +1721,7 @@ fn serve_connection(
             }
             // Held for as long as the stream lasts: past the tenant's
             // quota of streams, refused before its head.
-            let _slot = match admit(&tenant, true) {
+            let quoted = match admit(&tenant, true) {
                 Ok(slot) => slot,
                 Err(refused) => {
                     if let Some(t) = &tenant {
@@ -1750,7 +1750,19 @@ fn serve_connection(
                 Backend::Single { .. } if cfg.max_streams > 0 => slot.take(),
                 Backend::Single { .. } | Backend::Tenants(_) | Backend::Metrics { .. } => None,
             };
-            sse::serve(&mut out, db, cfg, hub, &req, &who, apart);
+            // A tenant whose quota of streams holds this one is held to
+            // that quota alone, not to `--http-max-streams` beside it: the
+            // quota is a plan's, sized by the operator, and a stream of a
+            // tenant keeps its place under `--max-connections` above,
+            // which bounds every tenant's threads. Held to both, a plan's
+            // 160 streams were refused 503 past the hub's 64, a ceiling
+            // the tenant could not reach. A tenant whose quota bounds no
+            // stream is held to `--http-max-streams`, as a file's server.
+            let ceiling = match &quoted {
+                Some(held) if held.counts() => 0,
+                _ => cfg.max_streams,
+            };
+            sse::serve(&mut out, db, cfg, hub, &req, &who, apart, ceiling);
             return;
         }
         // Reading one's own write on a replica: the request waits until the

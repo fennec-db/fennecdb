@@ -466,6 +466,31 @@ fn a_tenant_at_its_streams_quota_leaves_the_others_answered() {
     drop((back, theirs));
 }
 
+/// A tenant whose quota of streams is above `--http-max-streams` reaches
+/// it, and past it is told its quota (429 `streams`), never the hub's 503:
+/// held to both, a plan's 160 streams were refused `too many
+/// subscriptions` at a node's 64, a quota no tenant could reach. A tenant
+/// whose quota bounds no stream is held to `--http-max-streams`, as a
+/// file's server is. Mutation: every stream held to the hub's ceiling.
+#[test]
+fn a_tenant_s_quota_of_streams_is_reached_past_the_node_s_max_streams() {
+    let cfg = Config {
+        max_streams: 2,
+        ..Config::default()
+    };
+    let n = start_with("streams-above", Quota::default(), cfg);
+    create(n.port, "acme", Some("{\"streams\": 4}"));
+    create(n.port, "beta", None);
+    let held: Vec<TcpStream> = (0..4).map(|_| subscribe(n.port, "acme")).collect();
+    let r = call(n.port, "GET", "/t/acme/notes/changes", "", &[]);
+    assert_eq!((r.status, r.quota()), (429, Some("streams")), "{}", r.body);
+    let theirs = [subscribe(n.port, "beta"), subscribe(n.port, "beta")];
+    let r = call(n.port, "GET", "/t/beta/notes/changes", "", &[]);
+    assert_eq!((r.status, r.quota()), (503, None), "{}", r.body);
+    assert!(r.body.contains("too many subscriptions"), "{}", r.body);
+    drop((held, theirs));
+}
+
 /// A tenant at its quota of streams still answers a read sent after a
 /// write it holds: the stream a `Fennec-After` wait counts is taken only
 /// once it must wait. Taken for every request sent with the header, a
