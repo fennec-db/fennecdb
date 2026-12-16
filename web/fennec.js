@@ -1297,6 +1297,11 @@ const LET_GO_MS = 5000;
 /** Per key, the replicas of this page letting go of it: settled once each has (`#letGo`). */
 const letting = new Map();
 
+/** Waits for `letting`, again where one closed on `key` as it waited. */
+const letGone = async (key) => {
+  for (let w; w !== (w = letting.get(key)); ) await w;
+};
+
 /** IndexedDB's own failures reading a store or claiming it, not a store that does not open: tried again, it may (`#takeStore`). */
 const unread = new WeakSet();
 
@@ -1344,7 +1349,7 @@ export async function unpersist(key, opts = {}) {
     });
   const locks = opts.locks ?? globalThis.navigator?.locks;
   // A closed replica's persist first, with a lock manager or none.
-  await letting.get(key);
+  await letGone(key);
   if (!locks) return drop();
   return locks.request(storeLock(key), { ifAvailable: true }, (lock) => {
     if (lock === null) throw new FennecError(`${key} is kept by a replica that runs in this browser (sync's persist): close it first`);
@@ -3706,11 +3711,12 @@ export class FennecSync {
       // A tab with no election takes its key's lock before it reads the
       // store, as it stands, and claims the store; one an election may make
       // leader does so then. With no lock manager each tab claims it, the
-      // last one storing there, once those this page closed on it let go
-      // (`letting`): claimed under their persist, their writes were lost.
+      // last one storing there, once those this page closed on it let go,
+      // one closed as it waits too (`letGone`): claimed under their
+      // persist, their writes were lost.
       if (this.#stores()) {
         if (!this.#locks) {
-          await letting.get(this.#persistKey);
+          await letGone(this.#persistKey);
           this.#holding = true;
           this.#storeAsk = new Promise((r) => (this.#releaseStore = r));
         } else if (this.#single()) await this.#tryStore();
@@ -3898,12 +3904,11 @@ export class FennecSync {
     });
   }
 
-  /** The key's lock as it stands, once a replica of this page that closed has let go of it. */
+  /** The key's lock as it stands, once every replica of this page that closed has let go of it. */
   async #tryStore() {
-    const free = letting.get(this.#persistKey);
-    if (free) {
+    if (letting.has(this.#persistKey)) {
       this.#unkeptBy(this.#elsewhere());
-      await free;
+      await letGone(this.#persistKey);
     }
     const held = await this.#lockStore(false);
     if (held) this.#unkeptBy(null);

@@ -1703,6 +1703,72 @@ test('with no lock manager a replica started on a key waits for every replica of
   }
 });
 
+// A replica of the page closed on the key while the next one waited for
+// another: read once, `letting` was the first close's, and the next replica
+// claimed the store once that one let go, under the persist the second had
+// out -- the one storing the key, started last -- which then stored
+// nothing, its offline write lost (the review's probe; main lost it too).
+// The next replica waits again while `letting` has moved on (`letGone`).
+test('with no lock manager a replica started on a key waits for one of the page closed on it as it waited', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  await s.run('put tasks $1', [filler]);
+  const shown = withoutLocks();
+  const cryptoKey = await aes();
+  const xErrors = [];
+  const errors = [];
+  const x = await open(s.url, { persist: 'moved', cryptoKey, onError: (e) => xErrors.push(e) });
+  const local = await Fennec.open(wasm);
+  let first = null;
+  let second = null;
+  let a = null;
+  let c = null;
+  try {
+    await x.ready();
+    await until(() => idb.records.has('moved'), 'the first stored its replica');
+    a = await open(s.url, { persist: 'moved', cryptoKey, onError: (e) => errors.push(e) });
+    await a.ready();
+    await until(() => restoresAs('moved', cryptoKey, a), "the store restores as the last started's copy");
+    const claimed = claimOf(idb, 'moved');
+    // X closes with a persist out; C starts, and waits for it.
+    x.setOnline(false);
+    first = holdSeal();
+    x.from('tasks').where('key', 'a').update({ title: 'X' }).catch(() => {});
+    await first.hit;
+    closeHeld(x);
+    const opening = sync({ url: s.url, local, persist: 'moved', cryptoKey, shapes: TASKS });
+    await turn();
+    // A, which stores the key, writes offline and closes as C waits.
+    a.setOnline(false);
+    second = holdSeal();
+    a.from('tasks').where('key', 'b').update({ title: 'B' }).catch(() => {});
+    await second.hit;
+    closeHeld(a);
+    // X's persist settles, storing nothing (A claimed the store after it),
+    // and X lets go: C waits on, for A.
+    first.release();
+    await until(() => xErrors.length, "X's persist settled");
+    assert.match(xErrors.map((e) => e.message).join('\n'), /another replica claimed the store since/);
+    await turn();
+    assert.equal(claimOf(idb, 'moved'), claimed, "nothing claims the store while A's persist is out");
+    second.release();
+    c = await opening;
+    await until(async () => (await s.run('get tasks where key = "b" select title'))[0].title === 'B', "the next replica sent A's write");
+    assert.deepEqual(errors.filter((e) => /not stored/.test(e.message)), []);
+    await until(() => restoresAs('moved', cryptoKey, c), "the store restores as the next replica's copy");
+  } finally {
+    first?.release();
+    second?.release();
+    second?.undo();
+    x.close();
+    a?.close();
+    c?.close();
+    shown();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
 // `unpersist` with no lock manager deleted the store under the persist a
 // closed replica had out: the store went all the same, and that replica's
 // `onError` told of writes lost. It waits for the persist, as with one.
