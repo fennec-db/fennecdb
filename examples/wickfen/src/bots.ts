@@ -136,12 +136,9 @@ class Bot {
           // The wait ended unseated (a held write that wrote nothing answers
           // no rows): still waiting, unless the ticket went -- or it was
           // joined by a join whose answer never came.
-          const t = (await this.#lobby().rows('get tickets select state, match where player = $1', [this.sub])) as {
-            state: string;
-            match: string;
-          }[];
-          if (!t.length) break;
-          if (t[0].state === 'joined') match = t[0].match;
+          const t = await this.#ticket(unseat.signal);
+          if (!t) break;
+          if (t.state === 'joined') match = t.match;
         }
       }
       if (match) {
@@ -158,6 +155,28 @@ class Bot {
       this.state = 'idle';
       this.mode = null;
       this.house.rebalance();
+    }
+  }
+
+  /**
+   * The bot's ticket, read again for as long as its answer is lost. A read
+   * runs twice harmlessly, and the client resends none it was handed as
+   * text: given up, the error would reach `queue`'s catch, whose next
+   * `queue` deletes a ticket the join had seated -- the match played a
+   * keeper short, its bot never over.
+   */
+  async #ticket(unseat: AbortSignal): Promise<{ state: string; match: string } | null> {
+    for (;;) {
+      try {
+        const t = (await this.#lobby().rows('get tickets select state, match where player = $1', [this.sub])) as {
+          state: string;
+          match: string;
+        }[];
+        return t[0] ?? null;
+      } catch (e) {
+        if ((e as { status?: number }).status !== undefined || unseat.aborted || this.house.stopped) throw e;
+        await new Promise((r) => setTimeout(r, 200));
+      }
     }
   }
 
@@ -303,6 +322,10 @@ export class BotHouse {
 
   constructor(readonly opts: BotOptions) {
     this.bots = Array.from({ length: opts.count ?? 3 }, (_, i) => new Bot(`bot-${i + 1}`, NAMES[i % NAMES.length], this));
+  }
+
+  get stopped(): boolean {
+    return this.#stopped;
   }
 
   event(bot: Bot, kind: string, extra: { match?: string; mode?: Mode; detail?: unknown } = {}): void {

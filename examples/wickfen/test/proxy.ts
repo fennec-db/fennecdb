@@ -5,7 +5,8 @@
 // replicas -- and each must come out the same as with none: a keyed write
 // sent again is the first one's answer replayed, a lost claim's tickets are
 // finished by the gate's recovery, a lost ring is read back. A stream is
-// never cut: its loss is not this test's.
+// never cut: its loss is not this test's. Given `cut`, a test loses the
+// answers it names, by the request's body and the answer's, and no other.
 import { createServer, request, Agent, type Server } from 'node:http';
 
 export class DroppingProxy {
@@ -18,10 +19,13 @@ export class DroppingProxy {
   constructor(
     readonly target: string,
     readonly share = 0.05,
+    readonly cut?: (sent: string, answer: string) => boolean,
   ) {
     const to = new URL(target);
     this.#server = createServer((req, res) => {
       let answered = false;
+      const sent: Buffer[] = [];
+      req.on('data', (d: Buffer) => sent.push(d));
       const up = request(
         { host: to.hostname, port: to.port, method: req.method, path: req.url, headers: { ...req.headers, host: to.host }, agent: this.#agent },
         (r) => {
@@ -36,7 +40,8 @@ export class DroppingProxy {
           r.on('end', () => {
             answered = true;
             // Answered by the node, whole: lost here, or passed on.
-            if (Math.random() < this.share) {
+            const lose = this.cut ? this.cut(Buffer.concat(sent).toString(), Buffer.concat(parts).toString()) : Math.random() < this.share;
+            if (lose) {
               this.dropped++;
               req.socket.destroy();
               return;
