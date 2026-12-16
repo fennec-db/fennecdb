@@ -411,8 +411,9 @@ end
     does <code>* call</code>, since a statement defined later would be
     granted by a line no one reads again. A line naming a statement the
     database does not hold is logged as the server starts, as each tenant of
-    a <code>--dir</code> node opens -- a tenant just made, once the schema it
-    was made with landed -- and after a <code>drop</code> takes one
+    a <code>--dir</code> node opens -- a tenant just made, as each schema
+    applied to it lands, so one made with none says nothing until it next
+    opens -- and after a <code>drop</code> takes one
     away: a typo grants nothing, silently, otherwise. A statement a token is
     not granted is the same 404 a statement the database lacks gets, so a
     name tried says nothing. On a tenant node the lines are the node's and
