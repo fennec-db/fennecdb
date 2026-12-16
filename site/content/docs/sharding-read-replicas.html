@@ -57,6 +57,18 @@ const mine = await db.from('orders').rows();               // ap's replica, afte
     primary has said hello.</li>
 </ul>
 
+<p><b>Placed when a reader arrives.</b> A read replica costs a copy on a node
+of that region and a feed from home, so place one when the first client
+there needs it rather than for every tenant: <a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a> places a match's
+read replica in east when its first spectator there opens it, and its
+spectators read through router E, marked, every one after that answered
+near. A replica placed a moment ago sends the first reads home until it has
+caught up, so nothing waits on it. The game's settle writes the position its
+points landed at (<code>Fennec-Seq</code>, <code>Fennec-History</code>) into
+the match row, and the result screen reads the season's leaderboard after it
+through the lobby's read replica: never from before the player's own
+points.</p>
+
 <p><b>Behind the global entry</b> (<a href="sharding-entry.html#global-entry">one URL for every
 region</a>) a marked read goes to the region of the client's continent
 first, whatever the tenant's home, and its router answers it from the read

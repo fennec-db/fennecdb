@@ -164,9 +164,21 @@ export class Gate {
     return this.#lobby;
   }
 
-  /** Finishes what a crash left, then holds a claim for each mode. */
+  /**
+   * Finishes what a crash left, then holds a claim for each mode. A read
+   * whose answer the network lost is asked again; a refusal is the caller's.
+   */
   async start(): Promise<void> {
-    await this.recover();
+    for (let wait = 100; ; wait = Math.min(wait * 2, 5000)) {
+      try {
+        await this.recover();
+        break;
+      } catch (e) {
+        if ((e as { status?: number }).status !== undefined) throw e;
+        this.opts.onError?.(e);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
     for (const mode of Object.keys(MODES) as Mode[]) this.#loops.push(this.#claims(mode));
     if ((this.opts.liveEvery ?? 2000) > 0) this.#loops.push(this.#every());
   }

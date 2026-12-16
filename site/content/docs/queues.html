@@ -146,6 +146,14 @@ ends, so what it answers is never older than the wait.</p>
     when its answer changes.</li>
 </ul>
 
+<p>The same hold makes a claim that waits for several:
+<code>set tickets {state: 'matched'} where state = 'waiting' order at limit 4
+require 4</code>, held, takes nothing until four wait — an unmet
+<code>require</code> writes nothing — and takes the four that waited
+longest when the fourth arrives: <a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a>'s matchmaker. A row's moment
+wakes a claim as a write does, so a held claim on <code>ends_at &lt;=
+now()</code> is a timer the server keeps: the game's round bell.</p>
+
 <h3 id="fairness">Who gets the job</h3>
 
 <p>A job every waiting claim would take goes to one claim, by the claim's
