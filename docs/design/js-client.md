@@ -431,8 +431,8 @@ which stored nothing -- the store gone all the same -- and that replica's
 persist is out claims the store first, that persist storing nothing,
 `onError` told; only a lock manager waits across tabs. Nothing is added to
 a write or a persist: the wait is a start's and the join a close's, and
-the client, shipped with its comments, grows by 445 bytes, 140 gzipped and
-103 under brotli (`with no lock manager a replica started on a key a
+the client, shipped with its comments, grows by 449 bytes, 141 gzipped and
+131 under brotli (`with no lock manager a replica started on a key a
 closed one is storing waits, and sends its writes`, `... a replica whose
 persist outlasts its close holds the next one back till the bound`, `... a
 replica started on a key waits for every replica of the page that closed
