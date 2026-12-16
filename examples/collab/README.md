@@ -311,41 +311,55 @@ them.
 
 ## Measured
 
-Not measured yet: the full run needs a quiet machine and comes in a later
-commit. It is one command, from this directory, about 40 minutes:
+Measured on 16 December 2026 on an Apple M1 (8 cores, 8 GiB, macOS,
+darwin 25.6.0), Node 26.7.0, its one-minute load 1.59 at the start and
+2.22 at the end, in 12.7 minutes: this example at 93fca460 against
+release binaries of c520498b. Every node ran `--sync 250` but where a row
+says, the room's plan lifted, so the database is measured and not the
+quota. Each row is a fixed count of operations, p50 and p99 over them. It
+is one command, from this directory:
 
 ```sh
 CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run bench
 ```
 
-It writes `data/bench.json` and `data/bench.md`, each row a fixed count of
-operations with p50 and p99, the machine, its one-minute load at the start
-and the end, and the flags (`--sync 250` but where a row says; the room's
-plan lifted, so the database is measured and not the quota).
-`BENCH=smoke` runs every row at a cut size in a minute or two, to see that
-it works; its figures are not to be quoted.
+It writes `data/bench.json` and `data/bench.md`, the machine, its load
+and the flags with them. `BENCH=smoke` runs every row at a cut size in a
+minute or two, to see that it works; its figures are not to be quoted.
 
 | Row | What | Measured |
 | --- | --- | --- |
-| Drop to visible | a drop's write to the last of N people's streams, and to a replica's live query, at 10, 25, 50 and 100 people beating at the adaptive rate | to come |
-| Cursor to visible | a beat to another's stream, N in 10, 25, 50, 100 by 2, 5, 10 Hz; the node's CPU at that rate (the writer's busy share) | to come |
-| The cursors rule | room-wide `read` against `read where board in (get members ...)`: a beat to the last of 100 scoped streams, and the node's CPU a beat | to come |
-| A write to what the rules read | `members` against `allowances` at 100 scoped streams (G17) | to come |
-| Bindings | a drop (`log_move`) against a +1 (none), and a group move of 50 cards | to come |
-| Storm | 16 replicas editing 4 hot cards: refusals a second, merged and sent again, notes opened, time to converge | to come |
-| Return | 100 and 500 queued drops sent at 0, 50 and 150 ms added round trip (the relay's delay): time to `pushed()` (G12) | to come |
-| Seed and resume | 2 000 items: seed to `ready()`, and a persisted reopen | to come |
-| The page | Chrome's CPU a second and frame times under 50 cursors at 5 Hz and 5 drops a second (with `CHROME_PATH`) | to come |
-| Memory | the node's RSS a scoped stream, read once every stream has seeded | to come |
-| Durability | a cursor beat at `--sync 250` against `always` | to come |
-| Export | the one `/batch` of 2 000 items and 10 000 feed lines | to come |
-| Wire | bytes a change on a stream, with `--http-gzip 256 --http-gzip-local` (every client here is on loopback, which a node compresses nothing for without the second) and with `--http-gzip off` | to come |
-| The keys | `_idempotency`'s bytes a key, extrapolated to 7 days at 5 drops a second (G18) | to come |
+| Drop to visible | a drop's write to the last of N people's streams, and to a replica's live query, 200 drops at each N, cursors beating at the adaptive rate (10 Hz at 10 and 25 people, 5 Hz at 50, 3 Hz at 100) | to the last stream p50 57 ms, p99 99 ms at 10 people; 59 and 99 ms at 25; 142 and 187 ms at 50; 136 and 374 ms at 100. The replica's live query p50 107 ms, p99 150 ms at 10; 109 and 150 ms at 25; 191 and 236 ms at 50; 184 and 419 ms at 100 |
+| Cursor to visible | a beat to another's stream, N in 10, 25, 50, 100 by 2, 5, 10 Hz, 60 beats each; the node's CPU at that rate (the writer's busy share) | the table below |
+| The cursors rule | room-wide `read` against `read where board in (get members ...)`: a beat to the last of 100 scoped streams, 200 beats, and the node's CPU a beat | room-wide p50 501 ms, p99 514 ms, 11.10 ms of CPU a beat; per board p50 501 ms, p99 506 ms, 11.50 ms a beat |
+| A write to what the rules read | `members` against `allowances` at 100 scoped streams (G17), 200 writes | `members` p50 1.18 ms, p99 4.71 ms, 7.45 ms of the node's CPU a write; `allowances` p50 0.43 ms, p99 0.53 ms, 1.55 ms a write |
+| Bindings | a drop (`log_move`) against a +1 (none), and a group move of 50 cards, 500 writes each under one person's token | a drop p50 0.43 ms, p99 1.94 ms; a +1 p50 0.39 ms, p99 1.06 ms; a group move of 50 p50 3.54 ms, p99 3 592 ms |
+| Storm | 16 replicas, 20 edits each on 4 hot cards: refusals a second, merged and sent again, notes opened, time to converge | 930.7 refusals a second; 9 merged and sent again, 229 merge notes; converged in 0.3 s |
+| Return | 100 and 500 queued drops sent at 0, 50 and 150 ms added round trip (the relay's delay): time to `pushed()`, one write at a time (G12) | 100 queued: 0.09 s at +0 ms, 5.73 s at +50, 15.98 s at +150; 500 queued: 0.35 s, 28.66 s and 79.78 s. A write each: 0.9 and 0.7 ms at +0, 57.3 ms at +50, 159.8 and 159.6 ms at +150 |
+| Seed and resume | 2 000 items: seed to `ready()`, and a persisted reopen (Node, `persist` over fake-indexeddb) | seed to `ready()` 59 ms; a persisted reopen 3.65 ms |
+| The page | Chrome's CPU a second and frame times under 50 cursors at 5 Hz and 5 drops a second (with `CHROME_PATH`) | not measured: the row failed in this run, `__name is not defined` in the function the bench hands `page.evaluate` |
+| Memory | the node's RSS a scoped stream, read once every stream has seeded, 200 scoped items streams on one node | 154.6 KB a stream |
+| Durability | a cursor beat at `--sync 250` against `always`, 10 people beating as fast as answered | `--sync 250` p50 1.22 ms, p99 4.01 ms; `always` p50 15 ms, p99 21 ms |
+| Export | the one `/batch` of 2 000 items and 10 000 feed lines | p50 24 ms, p99 26 ms; 3.09 MB of JSON |
+| Wire | bytes a change on a stream over 500 moves of one card, with `--http-gzip 256 --http-gzip-local` (every client here is on loopback, which a node compresses nothing for without the second) and with `--http-gzip off` | 269 B a change with, 450 B without |
+| The keys | `_idempotency`'s bytes a key over 5 000 keyed drops, a key's row as JSON, extrapolated to 7 days at 5 drops a second (G18) | about 234 B a key; about 0.71 GB in 7 days |
+
+A cursor beat to another's stream, p50 and p99, and the node's CPU as a
+share of one core at the beats a second it took:
+
+| People | 2 Hz | 5 Hz | 10 Hz |
+| --- | --- | --- | --- |
+| 10 | 4.78 ms, 493 ms; 3% at 20/s | 6.03 ms, 376 ms; 7% at 49/s | 5.09 ms, 396 ms; 14% at 92/s |
+| 25 | 9.18 ms, 502 ms; 9% at 50/s | 9.11 ms, 297 ms; 23% at 123/s | 7.14 ms, 15 ms; 48% at 246/s |
+| 50 | 10 ms, 38 ms; 24% at 100/s | 9.92 ms, 22 ms; 60% at 248/s | 15 ms, 51 ms; 103% at 489/s |
+| 100 | 15 ms, 55 ms; 63% at 199/s | 12 ms, 51 ms; 133% at 492/s | 11 ms, 40 ms; 270% at 969/s |
 
 The six-connection row is browser test 6: with `leader: false` a third
 window's write waits until a stream closes, however long that is. The
 headline, the largest room in which a drop is visible to everyone within
-100 ms p99 on one node, comes from the first row once it is measured.
+100 ms p99 on one node, is 25 people: p99 99 ms to the last of 25
+streams, cursors at 10 Hz each. At 50, with cursors at 5 Hz, it was
+187 ms. A replica's live query sees the drop later, p99 150 ms at 25.
 
 ## Gaps found
 

@@ -8,6 +8,7 @@
 //
 //   WICKFEN_BENCH_SIZE=smoke   a minute or two, to prove the script works (one --sync)
 //   WICKFEN_BENCH_SYNC=250     one --sync alone
+//   WICKFEN_BENCH_ONLY=M3,M11  those measurements alone (M4 and M5 run together)
 //
 // The clients are bounded: the spectators' polls go through a keep-alive
 // pool of 256 sockets, every other load is a fixed number of requests in
@@ -43,6 +44,10 @@ const SMOKE = process.env.WICKFEN_BENCH_SIZE === 'smoke';
 const size = <T>(smoke: T, full: T): T => (SMOKE ? smoke : full);
 const SYNCS = process.env.WICKFEN_BENCH_SYNC ? [process.env.WICKFEN_BENCH_SYNC] : size(['250'], ['250', 'always']);
 const OUT = fileURLToPath(new URL('../bench-results/', import.meta.url));
+const IDS = ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M10', 'M11', 'M12', 'M13', 'M14'];
+const ONLY = process.env.WICKFEN_BENCH_ONLY?.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+for (const id of ONLY ?? []) if (!IDS.includes(id)) throw new Error(`WICKFEN_BENCH_ONLY: no measurement ${id} (${IDS.join(', ')})`);
+const want = (...ids: string[]) => !ONLY || ids.some((id) => ONLY.includes(id));
 
 type Row = Record<string, string | number>;
 interface Table {
@@ -64,6 +69,10 @@ function pct(xs: number[], p: number): number {
 const stats = (xs: number[]) => ({ n: xs.length, p50: pct(xs, 50), p99: pct(xs, 99), max: ms(Math.max(...xs)) });
 
 function table(id: string, title: string, rows: Row[], note?: string) {
+  // A row that measured nothing is a failed run, never a result: the full
+  // run of 16 December printed M3's rows at 500 and 1 000 streams with n=0.
+  const empty = rows.find((r) => r.n === 0);
+  if (empty) throw new Error(`${id}: the row ${JSON.stringify(empty)} measured nothing`);
   const t = { id, title, rows, load: Math.round(loadavg()[0] * 100) / 100, note };
   tables.push(t);
   console.log(`${id} ${title}`);
@@ -75,7 +84,7 @@ function stream(base: string, t: string, collection: string, token: string) {
   const ctl = new AbortController();
   const events: { at: number; name: string; seq?: number }[] = [];
   const ready = (async () => {
-    const res = await fetch(`${base}/t/${t}/${collection}/changes`, { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' }, signal: ctl.signal });
+    const res = await streamFetch(`${base}/t/${t}/${collection}/changes`, { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' }, signal: ctl.signal });
     if (!res.ok) throw new Error(`stream ${t}/${collection}: ${res.status}`);
     const reader = res.body!.getReader();
     const dec = new TextDecoder();
@@ -127,12 +136,13 @@ function post(url: string, headers: Record<string, string>, body: string): Promi
 
 /** `fetch` over `node:http`'s keep-alive pool, its body streamed: the timed clients' (see above). */
 const keep = new Agent({ keepAlive: true, maxSockets: 512 });
-const httpFetch = ((input: string | URL, init: RequestInit = {}) =>
+/** `fetch` through `node:http` and `agent`. */
+const viaAgent = (agent: Agent) => ((input: string | URL, init: RequestInit = {}) =>
   new Promise<Response>((resolve, reject) => {
     const u = new URL(String(input));
     const headers: Record<string, string> = {};
     new Headers(init.headers).forEach((v, k) => (headers[k] = v));
-    const req = request({ host: u.hostname, port: u.port, path: u.pathname + u.search, method: init.method ?? 'GET', headers, agent: keep }, (res) => {
+    const req = request({ host: u.hostname, port: u.port, path: u.pathname + u.search, method: init.method ?? 'GET', headers, agent }, (res) => {
       const h = new Headers();
       for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) h.set(k, Array.isArray(v) ? v.join(', ') : v);
       const status = res.statusCode ?? 502;
@@ -143,6 +153,56 @@ const httpFetch = ((input: string | URL, init: RequestInit = {}) =>
     init.signal?.addEventListener('abort', () => req.destroy(init.signal!.reason as Error), { once: true });
     req.end(init.body === undefined || init.body === null ? undefined : String(init.body));
   })) as typeof fetch;
+const httpFetch = viaAgent(keep);
+// A stream holds a socket of its own, ended with it. Through the runtime's
+// `fetch`, each stream closed had a new connection dialled to router W in
+// its place, idle four seconds: closing M3's 1 008 streams took the router
+// from 1 015 threads to 2 023, and macOS gives a process 2 048
+// (`kern.num_taskthreads`), so the next measurement's requests were
+// answered 503, no thread for the connection.
+const streamFetch = viaAgent(new Agent({ keepAlive: false }));
+
+/** Open connections of router W, then of each node in `names`, from their `/_metrics`. */
+async function connections(h: Harness, names: string[]): Promise<number[]> {
+  const gauge = async (url: string, token: string, metric: string) => {
+    const text = await (await httpFetch(`${url}/_metrics`, { headers: { authorization: `Bearer ${token}` } })).text();
+    const v = new RegExp(`^${metric} (\\d+)$`, 'm').exec(text)?.[1];
+    if (v === undefined) throw new Error(`${url}/_metrics has no ${metric}`);
+    return Number(v);
+  };
+  return [
+    await gauge(h.router, ROUTER, 'fennec_router_connections'),
+    ...(await Promise.all(names.map((n) => gauge(h.cluster.url(n), h.cluster.adminToken(n), 'fennec_connections')))),
+  ];
+}
+
+/**
+ * Closes `ss` and waits until router W and the nodes `names` have let them
+ * go, to no more than `before` and the few the clients' pools keep alive.
+ * Each held a thread in the router and in its node, and a closed stream's
+ * may go only once a keep-alive (`--http-keepalive`, 20 s) finds its client
+ * gone: of 1 008 closed through the runtime's `fetch`, router W let the last
+ * go about 20 s later and w1 about 60 s. A measurement started before then
+ * runs beside them -- M10's 786 with M11's 1 600 are more threads than
+ * macOS gives router W.
+ */
+async function release(h: Harness, ss: { close(): void }[], names: string[], before: number[]) {
+  for (const s of ss) s.close();
+  const slack = 16;
+  let now = await connections(h, names);
+  for (const t0 = performance.now(); now.some((c, i) => c > before[i] + slack); now = await connections(h, names)) {
+    if (performance.now() - t0 > 120_000) {
+      const held = ['router W', ...names].map((n, i) => `${n} ${now[i]} connections (${before[i]} before)`).join(', ');
+      throw new Error(`${ss.length} streams closed 120 s ago are held still: ${held}`);
+    }
+    await sleep(500);
+  }
+}
+
+/** Closes `agent`'s idle keep-alive sockets: each holds a thread in its router until then. */
+function closeIdle(agent: Agent) {
+  for (const list of Object.values(agent.freeSockets)) for (const s of list ?? []) s.destroy();
+}
 
 /** A timed client on tenant `t`, through router W unless given. */
 const as = (h: Harness, t: string, token: string, base = h.router) => connect(`${base}/t/${t}`, { token, retry: false, fetch: httpFetch });
@@ -213,12 +273,57 @@ async function bench(syncMode: string) {
   const wasm = await wasmModule();
   const tag = (s: string) => `${s} (--sync ${syncMode})`;
   try {
-    // M14 first: its tenants wait for their schedule's slot while the rest runs.
+    // M13 first: Live now's query across tenants, with tenants made and
+    // deleted at the gate's rate. Run after the rest, it found the 213 `m-*`
+    // tenants they left, and its rows at 10 and 100 were rows at 213 (the run
+    // of 16 December). Its own are deleted again, so none of them runs beside
+    // the measurements after it.
+    if (want('M13')) {
+      const rows: Row[] = [];
+      const mine: string[] = [];
+      let have = (await (await h.cluster.shard('GET', '/_shard/tenants')).json() as { name: string }[]).filter((t) => t.name.startsWith('m-')).length;
+      for (const N of size([10, 30], [10, 100, 500])) {
+        while (have < N) {
+          mine.push((await live(h)).name);
+          have++;
+        }
+        for (const churn of [false, true]) {
+          let stop = false;
+          const churner = churn
+            ? (async () => {
+                while (!stop) {
+                  const m = await h.match();
+                  await h.cluster.shard('DELETE', `/_shard/tenants/${m.name}`).then((r) => r.body?.cancel());
+                }
+              })()
+            : Promise.resolve();
+          const t: number[] = [];
+          let partial = 0;
+          let other = 0;
+          for (let i = 0; i < size(30, 300); i++) {
+            const t0 = performance.now();
+            const res = await h.cluster.shard('POST', '/_shard/query', LIVE_QUERY);
+            const body = (await res.json()) as { failed?: Failed[] };
+            t.push(performance.now() - t0);
+            if (body.failed?.length) partial++;
+            if (body.failed?.some((f) => !churned(f))) other++;
+          }
+          stop = true;
+          await churner;
+          rows.push({ tenants: have, churn: churn ? 'yes' : 'no', ...stats(t), 'partial share': ms(partial / t.length), 'other failures share': ms(other / t.length) });
+        }
+      }
+      table('M13', tag('Live now: /_shard/query over m-* merged top 20, ms [docs: 1.35-1.39 over 100 tenants]'), rows,
+        "Q16's criterion: fall back to the bellhouse writing the lobby only if 'other failures share' passes 0.01.");
+      for (const t of mine) await h.cluster.shard('DELETE', `/_shard/tenants/${t}`).then((r) => r.body?.cancel());
+    }
+
+    // M14 next: its tenants wait for their schedule's slot while the rest runs.
     // Half of them have a bell a minute late, which `abandon`'s next run
     // ends: its write wakes `ring`, whose `rounds.at` is the run's moment on
     // the server's clock. The other half it finds nothing in, and writes
     // nothing: their change counter stays.
-    const m14 = await Promise.all(Array.from({ length: size(10, 50) }, () => live(h, { node: 'w3' })));
+    const m14 = !want('M14') ? [] : await Promise.all(Array.from({ length: size(10, 50) }, () => live(h, { node: 'w3' })));
     const m14seq = new Map<string, number>();
     for (const [i, m] of m14.entries()) {
       if (i % 2 === 0) await h.op(m.name).run("set match {ends_at: now() - 120000} where phase = 'play'");
@@ -227,7 +332,7 @@ async function bench(syncMode: string) {
     const m14at = Date.now();
 
     // M1: an order through a replica -- the local apply, then the server's answer -- beside L live matches.
-    {
+    if (want('M1')) {
       const rows: Row[] = [];
       const bg: ReturnType<typeof stream>[] = [];
       let made = 0;
@@ -277,7 +382,7 @@ async function bench(syncMode: string) {
     }
 
     // M2: an order against its own match's streams.
-    {
+    if (want('M2')) {
       const rows: Row[] = [];
       for (const S of size([8, 16], [8, 16, 32, 48])) {
         const m = await live(h, { mode: 'fen' });
@@ -292,9 +397,24 @@ async function bench(syncMode: string) {
     }
 
     // M3: whether tenants stay apart: a quiet match's order while others on its node hold streams.
-    {
+    // Each stream is a connection and a thread on w1 (`--max-connections
+    // 4096`) and on router W (`--max-connections 8192`), and macOS holds a
+    // process to 2 048 threads: at 1 000 others each holds about 1 024.
+    // A duel's board runs out of legal orders (after 52 in the full run of
+    // 16 December, which left its later rows empty), so a row takes its
+    // count from as many fresh quiet matches on w1 as it needs.
+    if (want('M3')) {
       const rows: Row[] = [];
-      const quiet = await live(h, { node: 'w1' });
+      const quietTimes = async (n: number) => {
+        const t: number[] = [];
+        while (t.length < n) {
+          const got = await orderTimes(h, await live(h, { node: 'w1' }), n - t.length);
+          if (!got.length) throw new Error('M3: a fresh quiet match on w1 had no legal order');
+          t.push(...got);
+        }
+        return t;
+      };
+      const before = await connections(h, ['w1']);
       const held: ReturnType<typeof stream>[] = [];
       for (const N of size([0, 64], [0, 500, 1000])) {
         while (held.length < N) {
@@ -302,10 +422,10 @@ async function bench(syncMode: string) {
           held.push(...pageStreams(h, m));
         }
         await Promise.all(held.map((s) => s.ready));
-        const t = await orderTimes(h, quiet, size(20, 100));
-        rows.push({ 'other streams on the node': N, ...stats(t) });
+        const t = await quietTimes(size(20, 100));
+        rows.push({ 'other streams on the node': held.length, ...stats(t) });
       }
-      for (const s of held) s.close();
+      await release(h, held, ['w1'], before);
       table('M3', tag("A quiet match's order while other tenants on its node hold streams, ms (expected flat)"), rows);
     }
 
@@ -313,7 +433,7 @@ async function bench(syncMode: string) {
     // lateness is read off the server's own clock: `ring` stamps each round
     // it resolves (`rounds.at`, now() in the bell's block), and the round
     // it ended was due `len` after the ring before it.
-    {
+    if (want('M4', 'M5')) {
       const rows: Row[] = [];
       const rungIn: string[] = [];
       for (const holders of [1, 2]) {
@@ -353,7 +473,7 @@ async function bench(syncMode: string) {
     }
 
     // M6: what a match costs to make, seed and delete; the directory after many.
-    {
+    if (want('M6')) {
       const N = size(20, 10_000);
       const put: number[] = [];
       const seedT: number[] = [];
@@ -387,7 +507,7 @@ async function bench(syncMode: string) {
     }
 
     // M7: matchmaking: the fourth `queue` call to all four held joins answered.
-    {
+    if (want('M7')) {
       const gate = new Gate({ router: h.router, routerToken: ROUTER, tokens: h.cluster.tokens, schema: MATCH_SCHEMA, liveEvery: 0, wait: 5000 });
       await gate.start();
       const t: number[] = [];
@@ -415,60 +535,76 @@ async function bench(syncMode: string) {
       table('M7', tag('Matchmaking: from the fourth `queue` answered to all four held joins answered, ms'), [stats(t)]);
     }
 
-    // M8: what spectators cost, at home and abroad.
-    {
-      const m = await live(h, { mode: 'fen' });
-      await h.cluster.placeEast(m.name);
-      const keeper = as(h, m.name, h.cluster.tokens.keeper(m.keepers[0], 'k', m.name, 3600));
+    // M8: what spectators cost, at home and abroad. A spectator is a person
+    // with a subject of their own, as `/spectate` mints one (src/server.ts),
+    // so `--request-rate` (1 000 a second a subject, the default) holds each
+    // to their own two reads a second. The run of 16 December gave all of
+    // them one subject, and its keeper's client read home's position before
+    // each of their reads, two a second a spectator: from 500 on, past 1 000
+    // a second, answered 429. Each row takes
+    // a fresh fen match, since one keeper's legal orders run out after 78
+    // (M2) and the rows ask 50 each.
+    if (want('M8')) {
       const rows: Row[] = [];
-      const orderP50 = async () => pct(await orderTimes(h, m, size(10, 50)), 50);
-      rows.push({ where: 'none', spectators: 0, 'order p50 ms': await orderP50() });
-      for (const where of ['home', 'abroad'] as const) {
-        for (const S of size([20], [100, 500, 1000])) {
-          const base = where === 'home' ? h.router : h.cluster.eastUrl;
-          const tok = h.cluster.tokens.spectator('v-bench', m.name);
-          const lat: number[] = [];
-          const lag: number[] = [];
-          let n = 0;
-          let stop = false;
-          const e1 = proc(h, 'e1');
-          const t0 = performance.now();
-          const polls = Array.from({ length: S }, async (_, i) => {
-            await sleep((500 * i) / S);
-            while (!stop) {
-              const next = performance.now() + 500;
-              const homeSeq = where === 'abroad' ? (await keeper.batch([['get match select round', []]] as never)).seq : null;
-              const r = await post(`${base}/t/${m.name}/query`, { authorization: `Bearer ${tok}`, ...(where === 'abroad' ? { 'fennec-read': 'replica' } : {}) }, JSON.stringify({ query: 'get board select hex, state, owner' }));
-              n++;
+      const runs: ['none' | 'home' | 'abroad', number][] = [['none', 0]];
+      for (const where of ['home', 'abroad'] as const) for (const S of size([20], [100, 500, 1000])) runs.push([where, S]);
+      for (const [where, S] of runs) {
+        const m = await live(h, { mode: 'fen' });
+        if (where === 'abroad') await h.cluster.placeEast(m.name);
+        const base = where === 'abroad' ? h.cluster.eastUrl : h.router;
+        const toks = Array.from({ length: S }, (_, i) => h.cluster.tokens.spectator(`v-${i}`, m.name));
+        // Abroad, each reads home's position first, under their own subject.
+        const home = toks.map((t) => as(h, m.name, t));
+        const lat: number[] = [];
+        const lag: number[] = [];
+        const refused = new Map<number, number>();
+        let stop = false;
+        const e1 = proc(h, 'e1');
+        const t0 = performance.now();
+        const polls = toks.map(async (tok, i) => {
+          await sleep((500 * i) / S);
+          while (!stop) {
+            const next = performance.now() + 500;
+            const homeSeq = where === 'abroad' ? (await home[i].batch([['get match select round', []]] as never)).seq : null;
+            const r = await post(`${base}/t/${m.name}/query`, { authorization: `Bearer ${tok}`, ...(where === 'abroad' ? { 'fennec-read': 'replica' } : {}) }, JSON.stringify({ query: 'get board select hex, state, owner' }));
+            if (r.status !== 200) refused.set(r.status, (refused.get(r.status) ?? 0) + 1);
+            else {
               lat.push(r.ms);
-              if (homeSeq !== null && Number.isFinite(r.seq)) lag.push(homeSeq! - r.seq);
-              await sleep(Math.max(0, next - performance.now()));
+              if (homeSeq != null && Number.isFinite(r.seq)) lag.push(homeSeq - r.seq);
             }
-          });
-          // Orders go on while they poll.
-          const p50 = await orderP50();
-          await sleep(size(3000, 30_000));
-          stop = true;
-          await Promise.all(polls);
-          const secs = (performance.now() - t0) / 1000;
-          const e1b = proc(h, 'e1');
-          rows.push({
-            where,
-            spectators: S,
-            'reads/s': Math.round(n / secs),
-            'read p50 ms': pct(lat, 50),
-            'read p99': pct(lat, 99),
-            'order p50 ms': p50,
-            ...(where === 'abroad' ? { 'lag p50 (changes)': pct(lag, 50), 'lag p99': pct(lag, 99), 'e1 cpu s/s': ms((e1b.cpu - e1.cpu) / secs) } : {}),
-          });
-        }
+            await sleep(Math.max(0, next - performance.now()));
+          }
+        });
+        // Orders go on while they poll.
+        const orders = await orderTimes(h, m, size(10, 50));
+        if (!orders.length) throw new Error(`M8: a fresh fen match had no legal order (${where}, ${S})`);
+        if (S) await sleep(size(3000, 30_000));
+        stop = true;
+        await Promise.all(polls);
+        const secs = (performance.now() - t0) / 1000;
+        const e1b = proc(h, 'e1');
+        if (refused.size) console.log(`    M8 ${where} ${S}: refused ${JSON.stringify(Object.fromEntries(refused))}`);
+        rows.push({
+          where,
+          spectators: S,
+          ...(S ? { n: lat.length, 'reads/s': Math.round(lat.length / secs), 'read p50 ms': pct(lat, 50), 'read p99': pct(lat, 99), refused: [...refused.values()].reduce((a, b) => a + b, 0) } : {}),
+          orders: orders.length,
+          'order p50 ms': pct(orders, 50),
+          ...(where === 'abroad' ? { 'lag p50 (changes)': pct(lag, 50), 'lag p99': pct(lag, 99), 'lag n': lag.length, 'e1 cpu s/s': ms((e1b.cpu - e1.cpu) / secs) } : {}),
+        });
       }
-      table('M8', tag('What spectators cost: each polling the board every 500 ms, at home through router W and abroad through router E'), rows);
+      // Their idle keep-alive sockets hold router W's threads, which M11's
+      // 1 600 streams need.
+      closeIdle(pool);
+      closeIdle(keep);
+      table('M8', tag('What spectators cost: each their own subject, polling the board every 500 ms, at home through router W and abroad through router E; n reads'), rows);
     }
 
     // M10: how far one block's events drift apart on two streams.
-    {
+    if (want('M10')) {
       const rows: Row[] = [];
+      const nodes = ['w1', 'w2', 'w3'];
+      const before = await connections(h, nodes);
       for (const N of size([1, 5], [1, 50])) {
         const ms_ = await Promise.all(Array.from({ length: N }, () => live(h)));
         const tok = h.cluster.tokens.keeper(ms_[0].keepers[0], 'k', ms_[0].name, 3600);
@@ -487,15 +623,19 @@ async function bench(syncMode: string) {
           const b = sb.events.find((x) => x.name === 'change' && x.seq === e.seq);
           if (b) gaps.push(b.at - e.at);
         }
-        for (const s of [sm, sb, ...others]) s.close();
+        // Waited for until let go: M11's 1 600 streams beside these 786 are
+        // more threads than macOS gives router W.
+        await release(h, [sm, sb, ...others], nodes, before);
         rows.push({ matches: N, 'gap (board − match) p50 ms': pct(gaps, 50), p99: pct(gaps, 99), n: gaps.length });
       }
       table('M10', tag("How far one bell's events drift apart: its `board` event's arrival minus its `match` event's, on two streams"), rows);
     }
 
     // M11: matches a node holds: threads, RSS, connections.
-    {
+    if (want('M11')) {
       const rows: Row[] = [];
+      closeIdle(keep);
+      const before = await connections(h, ['w2']);
       const held: ReturnType<typeof stream>[] = [];
       let made = 0;
       for (const N of size([4], [25, 50, 100])) {
@@ -507,12 +647,12 @@ async function bench(syncMode: string) {
         const p = proc(h, 'w2');
         rows.push({ matches: N, streams: held.length, threads: p.threads, 'rss MiB': ms(p.rssKiB / 1024), 'connections held (of 4096)': held.length });
       }
-      for (const s of held) s.close();
+      await release(h, held, ['w2'], before);
       table('M11', tag('Matches per node: four keepers, four streams each, on w2 [docs: a stream is a thread and 45-57 KB]'), rows);
     }
 
     // M12: the late-order window against the network's round trip.
-    {
+    if (want('M12')) {
       const rows: Row[] = [];
       for (const rtt of size([0, 100], [0, 50, 100, 150, 200])) {
         const m = await h.match({ len: 1000, last: size(10, 60), gatherMs: 300, listed: true });
@@ -553,47 +693,8 @@ async function bench(syncMode: string) {
       table('M12', tag("The late-order window: orders sent in a round's last 100 ms, refused at the bell, by round trip"), rows);
     }
 
-    // M13: Live now's query across tenants, with tenants made and deleted at the gate's rate.
-    {
-      const rows: Row[] = [];
-      let have = (await (await h.cluster.shard('GET', '/_shard/tenants')).json() as { name: string }[]).filter((t) => t.name.startsWith('m-')).length;
-      for (const N of size([10, 30], [10, 100, 500])) {
-        while (have < N) {
-          await live(h);
-          have++;
-        }
-        for (const churn of [false, true]) {
-          let stop = false;
-          const churner = churn
-            ? (async () => {
-                while (!stop) {
-                  const m = await h.match();
-                  await h.cluster.shard('DELETE', `/_shard/tenants/${m.name}`).then((r) => r.body?.cancel());
-                }
-              })()
-            : Promise.resolve();
-          const t: number[] = [];
-          let partial = 0;
-          let other = 0;
-          for (let i = 0; i < size(30, 300); i++) {
-            const t0 = performance.now();
-            const res = await h.cluster.shard('POST', '/_shard/query', LIVE_QUERY);
-            const body = (await res.json()) as { failed?: Failed[] };
-            t.push(performance.now() - t0);
-            if (body.failed?.length) partial++;
-            if (body.failed?.some((f) => !churned(f))) other++;
-          }
-          stop = true;
-          await churner;
-          rows.push({ tenants: have, churn: churn ? 'yes' : 'no', ...stats(t), 'partial share': ms(partial / t.length), 'other failures share': ms(other / t.length) });
-        }
-      }
-      table('M13', tag('Live now: /_shard/query over m-* merged top 20, ms [docs: 1.35-1.39 over 100 tenants]'), rows,
-        "Q16's criterion: fall back to the bellhouse writing the lobby only if 'other failures share' passes 0.01.");
-    }
-
     // M14: schedules in many tenants: `abandon`'s last run against its slot.
-    {
+    if (want('M14')) {
       const wait = Math.max(0, m14at + 65_000 - Date.now());
       if (wait) await sleep(wait);
       const lag: number[] = [];

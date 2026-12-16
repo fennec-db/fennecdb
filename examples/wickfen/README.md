@@ -323,30 +323,54 @@ on an M1.
 
 ## Measured
 
+Measured on 16 December 2026 on an Apple M1 (8 cores, 8 GiB, macOS,
+darwin 25.6.0), Node 26.7.0, against release binaries of c520498b, in three
+runs of `npm run bench`, every figure below copied from their logs:
+
+- M1-M7 under `--sync 250` alone, the example at 75372296, from 16:35Z, the
+  one-minute load 1.27 at the start. That run stopped in M8, whose
+  spectators then shared one subject, and its keeper's client read home's
+  position for each of their reads: from 500 spectators on, past the 1 000
+  a second `--request-rate` lets one subject, answered 429;
+- M8 and M10-M14 under `--sync 250`, then `--sync always`
+  (`WICKFEN_BENCH_ONLY`), by the `scripts/bench.ts` committed with these
+  figures but with M13 still after the rest, each spectator now their own
+  subject, from 17:11Z to 17:36Z, the load 2.31 at the start
+  and 2.27 at the end; 9.66 as M10's table under `--sync 250` was written;
+- M13 again, by that script as committed, from 17:36Z to 17:38Z, the load
+  1.76 at the start, first and over tenants of its own: in the run before, after the rest, it found the
+  213 they left, and its rows at 10 and 100 tenants were rows at 213.
+
+The cluster is `src/cluster.ts`'s: `--max-connections 4096` on each node
+and 8192 on each router, `--request-rate` at its default of 1 000 a second
+a subject, a match's quota `{streams: 32, held: 4, writes: 1000}`.
+
 `npm run bench` (`scripts/bench.ts`) runs each measurement over a cluster of
 its own -- three west nodes and router W, `e1` and router E -- reached
 through the routers as the app reaches them, under `--sync 250` and then
 `--sync always`, and writes `bench-results/<time>.json` and a Markdown
 table of each, the one-minute load average beside it.
-`WICKFEN_BENCH_SIZE=smoke npm run bench` runs it small, in about two
-minutes, to prove it works; its figures are no measurement. The full run
-wants a quiet machine; its figures replace the table below once run.
+`WICKFEN_BENCH_SIZE=smoke npm run bench` runs it small, in a few
+minutes, to prove it works; its figures are no measurement.
+`WICKFEN_BENCH_ONLY=M3,M11` runs those measurements alone. The full run
+wants a quiet machine. A row that measured nothing fails the run, naming
+it, and is never printed.
 
 | # | Question | How | Measured |
 | --- | --- | --- | --- |
-| M1 | What an order costs a keeper | the replica's local apply, then the server's answer (insert + `kindle`), beside 1, 10, 50 and 100 live matches of 16 streams | not yet run |
-| M2 | A write against its own match's streams | an order's answer with 8, 16, 32 and 48 streams in the tenant [docs: 0.26 ms with none, 0.94 with 60, 3.1 with 500] | not yet run |
-| M3 | Whether tenants stay apart | a quiet match's order while others on its node hold 0, 500 and 1 000 streams | not yet run |
-| M4 | How punctual the bell is | each ring's lateness past its round's end on the server's clock (`rounds.at`), 1 and 2 holders, 10, 50 and 100 matches of 1 s rounds | not yet run |
-| M5 | What a round costs | `bell` and `ring` in the match tenant's `/_stats/statements` | not yet run |
-| M6 | What a match costs to make | `PUT /_shard/tenants/m-<id>` with its schema, the seed `/batch`, the `DELETE`, the directory after 10 000 | not yet run |
-| M7 | How long matchmaking takes | the fourth `queue` answered to all four held joins answered | not yet run |
-| M8 | What spectators cost | 100, 500 and 1 000 spectators polling the board every 500 ms, home and through router E: reads a second, their latency, the replica's lag and CPU, an order's answer beside them | not yet run |
-| M10 | How far one block's events drift apart | a bell's `board` event against its `match` event, on two streams, at 1 and 50 matches | not yet run |
-| M11 | Matches per node | threads and RSS of a node holding 25, 50 and 100 matches of 16 streams [docs: a stream is a thread and 45-57 KB] | not yet run |
-| M12 | The late-order window | orders sent in a round's last 100 ms refused `the bell has rung`, at round trips of 0 to 200 ms | not yet run |
-| M13 | *Live now*'s query | `/_shard/query` over 10, 100 and 500 tenants, quiet and with tenants made and deleted, the share of answers with a failure listed and with one that is not a tenant coming or going [docs: 1.35-1.39 ms over 100 tenants] | not yet run |
-| M14 | Schedules in many tenants | `abandon` in 25, 50 and 100 match tenants on one node: its run past its minute where it ended a match, and whether a run that found nothing wrote | not yet run |
+| M1 | What an order costs a keeper | the replica's local apply, then the server's answer (insert + `kindle`), beside 1, 10, 50 and 100 live matches of 16 streams | 200 orders a row: local apply p50 0.47 ms, p99 1.3 ms beside 1 live match; 0.44 and 0.98 beside 10; 0.57 and 0.99 beside 50; 0.43 and 0.98 beside 100. The server's answer p50 1.68 ms, p99 4.12 ms beside 1; 1.58 and 3.32 beside 10; 1.83 and 4.14 beside 50; 1.53 and 3.95 beside 100 |
+| M2 | A write against its own match's streams | an order's answer with 8, 16, 32 and 48 streams in the tenant [docs: 0.26 ms with none, 0.94 with 60, 3.1 with 500] | 78 orders a row, a fen match's legal orders for one keeper: p50 0.32 ms, p99 0.95 ms with 8 streams; 0.33 and 1.30 with 16; 0.38 and 1.36 with 32; 0.43 and 1.44 with 48 |
+| M3 | Whether tenants stay apart | a quiet match's order while others on its node hold 0, 500 and 1 000 streams, taken from fresh quiet matches as each runs out of legal orders. Each stream is a connection and a thread on the node (`--max-connections 4096`) and on router W (`--max-connections 8192`); macOS holds a process to 2 048 threads, and at 1 000 each holds about 1 024. Closed, they are waited for until both let them go, a keep-alive (`--http-keepalive`, 20 s) or two later | 100 orders a row: p50 0.30 ms, p99 1.27 ms with no other streams; 0.32 and 2.01 ms beside 512; 0.32 and 0.52 ms beside 1 008 |
+| M4 | How punctual the bell is | each ring's lateness past its round's end on the server's clock (`rounds.at`), 1 and 2 holders, 10, 50 and 100 matches of 1 s rounds | every ring at its round's end on the server's clock: p50 0 ms in every row (190, 950 and 1 900 rings at 10, 50 and 100 matches); p99 0, 2 and 0 ms with one holder, 4, 0 and 1 ms with two; the latest 5 ms. As the one holder heard its answer: p50 1, 1 and 2 ms, p99 3, 10 and 389 ms |
+| M5 | What a round costs | `bell` and `ring` in the match tenant's `/_stats/statements` | in each of 6 matches of 20 rounds: `call bell` 21 or 22 calls, 0.18 to 0.54 ms a call on average; `ring` 20 runs, 0.021 to 0.060 ms a run; no error |
+| M6 | What a match costs to make | `PUT /_shard/tenants/m-<id>` with its schema, the seed `/batch`, the `DELETE`, the directory after 10 000 | 10 000 matches: `PUT` p50 73.6 ms, p99 157 ms; the seed `/batch` (200 of them) p50 5.05 ms, p99 6.68 ms; `DELETE` p50 21.7 ms, p99 64.5 ms; the router's directory 2 773 193 bytes after them |
+| M7 | How long matchmaking takes | the fourth `queue` answered to all four held joins answered | 50 games of four: p50 69 ms, p99 84 ms |
+| M8 | What spectators cost | 100, 500 and 1 000 spectators, each their own subject as `/spectate` mints one, polling the board every 500 ms for 30 s, home and through router E, a fresh fen match a row: reads a second, their latency, the replica's lag and CPU, an order's answer beside them | `--sync 250`, then `always` in brackets. Not one read refused: 197, 983 and 1 967 reads a second. Home: read p50 0.76, 0.93 and 0.92 ms, p99 2.40, 3.62 and 4.58 ms (0.89, 0.80 and 0.95; 2.34, 3.12 and 4.19). Abroad, answered by `e1`: p50 0.55, 0.78 and 1.03 ms, p99 1.87, 4.77 and 5.31 ms (0.64, 0.91 and 1.08; 1.91, 5.21 and 5.10); behind home p50 0 changes, p99 48, 0 and 0 (3, 3 and 3); `e1`'s CPU 0.04, 0.11 and 0.17 s a second (0.04, 0.12 and 0.18). 50 orders a row beside them: p50 0.32 to 0.64 ms, 0.41 with no spectators (4.10 to 6.34 ms, 4.43) |
+| M10 | How far one block's events drift apart | a bell's `board` event against its `match` event, on two streams, at 1 and 50 matches | 50 bells a row: p50 0.05 ms, p99 0.93 ms with one match; 0.02 and 0.53 ms beside 49 others' 784 streams. Under `--sync always` -0.09 and 0.09 ms; -0.05 and 0.22 ms (below zero, the `board` event came first) |
+| M11 | Matches per node | threads and RSS of a node holding 25, 50 and 100 matches of 16 streams [docs: a stream is a thread and 45-57 KB] | `--sync 250`: 428, 828 and 1 628 threads, a thread a stream and 28 more; RSS 72.1, 110.0 and 188.8 MiB, some 1.5 MiB a match (16 streams and its tenant). `--sync always`: 411, 811 and 1 611 threads; 77.3, 115.1 and 193.6 MiB |
+| M12 | The late-order window | orders sent in a round's last 100 ms refused `the bell has rung`, at round trips of 0 to 200 ms | `--sync 250`: 0 of 52 refused at 0 ms; 17 of 60 (0.28) at 50; 36 of 60 (0.60) at 100; 52 of 60 (0.87) at 150; 60 of 60 at 200. `--sync always`: 0 of 52; 13 of 60 (0.22); 27 of 60 (0.45); 50 of 60 (0.83); 60 of 60 |
+| M13 | *Live now*'s query | `/_shard/query` over 10, 100 and 500 tenants, quiet and with tenants made and deleted, the share of answers with a failure listed and with one that is not a tenant coming or going [docs: 1.35-1.39 ms over 100 tenants] | 300 queries a row, `--sync 250`, then `always` in brackets. Quiet: p50 0.51, 1.28 and 4.86 ms, p99 1.49, 3.81 and 8.26 ms (0.39, 1.22 and 4.79; 0.92, 3.63 and 8.73). With tenants coming and going: p50 0.46, 1.48 and 5.39 ms, p99 25.4, 24.6 and 24.3 ms (0.34, 1.26 and 5.12; 18.9, 21.8 and 23.2); a failure listed in 4, 11 and 22% of answers (2, 7 and 16%), each a tenant made or deleted: no other failure in any row, so Q16's fallback is not needed |
+| M14 | Schedules in many tenants | `abandon` in 50 match tenants on `w3`, half of them with a bell a minute late: its run past its minute where it ended a match, and whether a run that found nothing wrote | the 25 it ended: its run p50 5 ms, p99 6 ms past its minute (`--sync always`: 90 and 138 ms); the 25 idle: none written by a run, under either |
 
 M9, the page's connection budget, is measured in real browsers with the
 next pull request.
@@ -356,8 +380,6 @@ next pull request.
 - **In real browsers** (the next pull request): a page reloaded with an
   order queued, two tabs with one leader, the connection pill offline,
   `npm run shots`, and M9, the page's connection budget over HTTP/1.1.
-- **The measurements' figures**: `npm run bench` on a quiet machine fills
-  the table above.
 - **A match ended while every bellhouse was down for over an hour**: the
   bellhouses watch the lobby's matches started in the last hour, so one
   `abandon` ended meanwhile is never settled, nor its tenant deleted; a
