@@ -1160,7 +1160,11 @@ test('a tab taking the lead from a store it cannot restore stores nothing there'
   }
 });
 
-/** Holds the next `crypto.subtle.encrypt` -- a persist sealing its record -- until `release()`. */
+/**
+ * Holds the next `crypto.subtle.encrypt` -- a persist sealing its record --
+ * until `release()`. `hit` fails past 5 s: a persist that never started
+ * hung its test's job until CI's limit, naming nothing.
+ */
 function holdSeal() {
   const subtle = crypto.subtle;
   let release;
@@ -1168,8 +1172,13 @@ function holdSeal() {
   const gate = new Promise((r) => {
     release = r;
   });
-  const hit = new Promise((r) => {
-    reached = r;
+  const hit = new Promise((r, fail) => {
+    const t = setTimeout(() => fail(new assert.AssertionError({ message: 'never happened: a persist sealed its record' })), 5000);
+    t.unref();
+    reached = () => {
+      clearTimeout(t);
+      r();
+    };
   });
   subtle.encrypt = async (...args) => {
     delete subtle.encrypt;
@@ -1709,6 +1718,11 @@ test('with no lock manager a replica started on a key waits for every replica of
 // out -- the one storing the key, started last -- which then stored
 // nothing, its offline write lost (the review's probe; main lost it too).
 // The next replica waits again while `letting` has moved on (`letGone`).
+// X's offline write goes out while X still stores the key, its persist
+// held before A starts: a persist of X's that landed after A's claim -- a
+// seed's last events, late on CI's runner -- told X it stores nothing, its
+// write then started no persist, and the wait for its seal hung the job
+// (hit at once with every seal 30 ms slower).
 test('with no lock manager a replica started on a key waits for one of the page closed on it as it waited', opts, async () => {
   const idb = installIndexedDB();
   const s = await server();
@@ -1726,15 +1740,17 @@ test('with no lock manager a replica started on a key waits for one of the page 
   try {
     await x.ready();
     await until(() => idb.records.has('moved'), 'the first stored its replica');
-    a = await open(s.url, { persist: 'moved', cryptoKey, onError: (e) => errors.push(e) });
-    await a.ready();
-    await until(() => restoresAs('moved', cryptoKey, a), "the store restores as the last started's copy");
-    const claimed = claimOf(idb, 'moved');
-    // X closes with a persist out; C starts, and waits for it.
+    // X writes offline as it stores the key, its persist held; A starts
+    // and claims the store under it.
     x.setOnline(false);
     first = holdSeal();
     x.from('tasks').where('key', 'a').update({ title: 'X' }).catch(() => {});
     await first.hit;
+    a = await open(s.url, { persist: 'moved', cryptoKey, onError: (e) => errors.push(e) });
+    await a.ready();
+    await until(() => restoresAs('moved', cryptoKey, a), "the store restores as the last started's copy");
+    const claimed = claimOf(idb, 'moved');
+    // X closes with its persist out; C starts, and waits for it.
     closeHeld(x);
     const opening = sync({ url: s.url, local, persist: 'moved', cryptoKey, shapes: TASKS });
     await turn();
@@ -1758,6 +1774,7 @@ test('with no lock manager a replica started on a key waits for one of the page 
     await until(() => restoresAs('moved', cryptoKey, c), "the store restores as the next replica's copy");
   } finally {
     first?.release();
+    first?.undo();
     second?.release();
     second?.undo();
     x.close();
