@@ -361,8 +361,10 @@ async function memory() {
   await seated(R, 'b', n);
   const N = await nodeOf(E, R);
   const before = N.rss();
-  const stops = people(R, n).map((p) => p.db.subscribe('items', { board: 'eq.b' }, () => {}, { onError: () => {} }));
-  await wait(1000);
+  // Read once every stream has seeded, so the figure is n streams' and not a time's.
+  let open = 0;
+  const stops = people(R, n).map((p) => p.db.subscribe('items', { board: 'eq.b' }, () => {}, { onError: () => {}, onState: (s: string) => s === 'open' && open++ }));
+  await until(() => open >= n, 'every stream open', 60_000);
   const after = N.rss();
   stops.forEach((s) => s());
   row('memory', `${((after - before) / n).toFixed(1)} KB RSS a stream`, `${n} scoped items streams on one node`, { n, before, after });
@@ -409,9 +411,13 @@ async function exported() {
 }
 
 // 15. The wire: bytes a change on a stream, with and without --http-gzip.
+// A node compresses nothing for a client on this host or a private network
+// unless told to (`--http-gzip-local`): every client here is on loopback,
+// so without it both cases would measure the same uncompressed bytes.
 async function wire() {
+  const per: Record<string, number> = {};
   for (const gz of [false, true]) {
-    const E = await cluster({ nodeFlags: gz ? ['--http-gzip', '256'] : [] });
+    const E = await cluster({ nodeFlags: gz ? ['--http-gzip', '256', '--http-gzip-local'] : ['--http-gzip', 'off'] });
     const R = await room(E, 'wire');
     await seated(R, 'b', 1);
     const relay = await new Relay(E.router).start();
@@ -425,11 +431,12 @@ async function wire() {
     const count = pick(500, 50);
     for (let k = 0; k < count; k++) await R.op('set items {x: $1} where key = $2', [k, c.key]);
     await until(() => n >= count, 'every change heard');
-    const per = (relay.bytes() - b0) / count;
+    const bytes = (per[String(gz)] = (relay.bytes() - b0) / count);
     stop();
     await relay.stop();
-    row(`wire, ${gz ? 'with' : 'without'} --http-gzip`, `${per.toFixed(0)} B a change on the stream`, `${count} moves of one card`, { gz, per });
+    row(`wire, ${gz ? 'with' : 'without'} --http-gzip`, `${bytes.toFixed(0)} B a change on the stream`, `${count} moves of one card`, { gz, per: bytes });
   }
+  if (per.true >= per.false) throw new Error(`the wire row compared nothing: ${per.true} B a change with --http-gzip, ${per.false} B without`);
 }
 
 // 16. The keys: what `_idempotency` keeps a key -- its row as the operator

@@ -251,15 +251,18 @@ describe('load', () => {
     await Promise.all(beaters);
 
     // No typed text lost: each edit's words are in an edit the feed holds, or in a note kept.
+    // Compared as whole words: a token is a prefix of others (`tb01x7` of
+    // `tb01x77`), so a substring would hide the loss of the shorter one.
+    const words = (texts: unknown[]) => new Set(texts.flatMap((t) => String(t ?? '').split(/\s+/)));
     const edited = await R.rows("get activity select body, op where board = 'b1' and verb = 'edited' limit 100000");
-    const feedText = edited.map((e) => String(e.body)).join(' ');
+    const feedWords = words(edited.map((e) => e.body));
     const lost: string[] = [];
     let noted = 0;
     for (const b of bots) {
       const kept = b.store.list().filter((e) => e.note || e.lost || e.removed);
       noted += kept.length;
-      const keptText = kept.map((e) => e.mine).join(' ');
-      for (const t of b.tokens) if (!feedText.includes(t) && !keptText.includes(t)) lost.push(t);
+      const keptWords = words(kept.map((e) => e.mine));
+      for (const t of b.tokens) if (!feedWords.has(t) && !keptWords.has(t)) lost.push(t);
     }
     assert.deepEqual(lost, [], 'no typed text lost');
 

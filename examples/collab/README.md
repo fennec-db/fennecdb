@@ -300,7 +300,8 @@ where `CHROME_PATH` names it; the page reaches the router through a relay
 16 on the HTTP client, two streams each, cursors at 5 Hz, each making 100
 drops, 20 edits (30% on four hot cards), six dots on five and ten +1s,
 offline for 20 to 60 of their operations at a seeded point (`LOAD_SEED`).
-It holds no typed text lost, no key twice, every answered drop in the feed
+It holds no typed text lost (each typed word, whole, in an edit the feed
+holds or in a note kept), no key twice, every answered drop in the feed
 once, one feed line an edit that landed, spent and left dots the allowance,
 the +1s held the +1s landed, every replica equal to the server, every 403,
 409 and 412 the server answered told to the code that wrote it, and no 5xx.
@@ -335,10 +336,10 @@ it works; its figures are not to be quoted.
 | Return | 100 and 500 queued drops sent at 0, 50 and 150 ms added round trip (the relay's delay): time to `pushed()` (G12) | to come |
 | Seed and resume | 2 000 items: seed to `ready()`, and a persisted reopen | to come |
 | The page | Chrome's CPU a second and frame times under 50 cursors at 5 Hz and 5 drops a second (with `CHROME_PATH`) | to come |
-| Memory | the node's RSS a scoped stream | to come |
+| Memory | the node's RSS a scoped stream, read once every stream has seeded | to come |
 | Durability | a cursor beat at `--sync 250` against `always` | to come |
 | Export | the one `/batch` of 2 000 items and 10 000 feed lines | to come |
-| Wire | bytes a change on a stream, with and without `--http-gzip` | to come |
+| Wire | bytes a change on a stream, with `--http-gzip 256 --http-gzip-local` (every client here is on loopback, which a node compresses nothing for without the second) and with `--http-gzip off` | to come |
 | The keys | `_idempotency`'s bytes a key, extrapolated to 7 days at 5 drops a second (G18) | to come |
 
 The six-connection row is browser test 6: with `leader: false` a third
