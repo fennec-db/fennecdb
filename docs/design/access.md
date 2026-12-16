@@ -49,7 +49,15 @@ sync layer asks for a token as expired (a scenario), Go's stream ends with an
 before `exp` delivered a change written four after, while the token's `get`
 was 401. A scoped read's poll tag is a digest of its answer (`content_tag`,
 the query run every time): the change counter's tag, and a 304 answered
-unrun, told it when anyone wrote to what it reads. The algorithm is the key's,
+unrun, told it when anyone wrote to what it reads. The counter itself is
+public, the owner's choice of 16 December: `Fennec-Seq` on a read call's,
+a `/batch`'s and a write's answer, and every stream event's `seq`, count
+every write of the database or tenant, those a scoped token cannot read
+too, so the token learns how many writes landed between two of its answers
+and about when, never which row or field. A count a token of its own was
+rejected: `Fennec-After`, a replica's position and a stream's resume all
+read the one counter, and a gap in it says less than the row it was for,
+which the field rule above holds back. The algorithm is the key's,
 never the token's: `--jwt-keys` reads a JWKS file, `oct` keys for HS256 and
 `RSA` keys (2048 to 8192 bits, counted from the modulus's top bit,
 where v0.1.7 to v0.2.0 counted whole bytes and took 2041;
