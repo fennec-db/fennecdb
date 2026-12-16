@@ -676,6 +676,11 @@ describe('board', () => {
     const c = await card(A, 'b26', { body: 'v1' });
     gate.held = true;
     const e1 = await edit(ctxOf(A, s), await local(A, c.key), 'v2');
+    // e2 is written once the stream sent e1's echo: a stream tells in one
+    // change every write that landed since its last look, so an e2 landing
+    // before the stream's thread had looked at e1 shared its change, and no
+    // echo of e1 alone ever came to roll the row back (as board 15's feed).
+    await until(() => gate.holds((event) => event.includes(e1.op)), 'the stream sent e1\'s echo');
     const e2 = await edit(ctxOf(A, s), await local(A, c.key), 'v3');
     assert.equal(e1.landed && e2.landed, true, 'both answered before either echo');
     // e1's echo alone: the stream's row overwrites the one e2 answered.

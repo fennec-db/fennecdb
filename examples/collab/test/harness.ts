@@ -434,6 +434,11 @@ export class Gate {
     return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
   };
 
+  /** Whether an event kept back is one `pick` picks: the server sent it, and the replica has not had it. */
+  holds(pick: (event: string) => boolean): boolean {
+    return this.#kept.some((k) => pick(k.text));
+  }
+
   /** Lets kept events through: up to and including the first `upTo` picks, or all of them, ending the hold. */
   release(upTo?: (event: string) => boolean): void {
     if (!upTo) this.held = false;
