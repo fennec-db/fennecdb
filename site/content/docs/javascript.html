@@ -133,7 +133,14 @@ live workshop wall
 each board a browser replica with keyed, optimistic, offline writes, cards
 face down until one call reveals them, dots spent by a statement bound to
 the write, undo as compare-and-set, and a refused card edit merged word by
-word from a pending store that outlives a reload.</p>
+word from a pending store that outlives a reload. A fifth is a
+multiplayer game with no game server
+(<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">wickfen</a>): each page a
+<code>sync()</code> replica of its match whose move is an optimistic
+<code>insertNew</code>, the rules statements bound to writes, the round's
+bell a held call the server's clock wakes, and the moves hidden from every
+other token's stream until the bell, with bots that play through the same
+replica in Node.</p>
 
 <h3 id="subscribe">A shape's rows, as they change</h3>
 

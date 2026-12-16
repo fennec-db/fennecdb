@@ -181,6 +181,20 @@ sign-up and sessions owned by the app, a tenant per organisation behind
 boards and search under each person's token, with its threat model and the
 attacks its tests try.</p>
 
+<p>A game's fog of war is these rules on live streams, in
+<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a>. The board's
+<code>heat</code> and <code>by</code>, where this round's orders went, are
+withheld from every token, so a write that changed only them is told to no
+stream that shapes the board with no <code>select</code>; an order is read by
+its keeper alone until a rule reading another collection
+(<code>round in (get rounds select n)</code>) lets it into every stream at
+the bell. What a scoped token still learns is <em>that</em> its tenant was
+written: <code>Fennec-Seq</code> on a write's, a call's and a
+<code>/batch</code>'s answer, and every stream event's <code>seq</code>,
+count the tenant's changes, the ones it cannot see among them (a plain
+<code>/query</code> read carries none). The game makes the fact public
+instead: a mark beside a keeper's name once they have ordered.</p>
+
 <details class="deep"><summary>Every rule of a scoped token</summary>
 <p><code>--http-token</code> is everything or nothing. With
 <code>--jwt-secret</code> the endpoint also takes HS256 JSON Web Tokens, each

@@ -574,6 +574,17 @@ named in the <a href="/docs/monitoring#slow">slow-statement line</a>, given a
 href="/docs/monitoring#audit">audit log</a> when it is defined, dropped or
 refuses a scoped writer.</p>
 
+<p>A game's rules are written this way in
+<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a>: <code>kindle</code>, bound to
+<code>after insert orders</code>, checks a move with
+<code>require 1 else '...'</code> guards and records it where no player's
+token can read it, and <code>ring</code>, bound to <code>after set match</code>
+where the round moves on, resolves the whole round in the block of the bell
+that ends it. The bell itself is a named statement a bellhouse holds with
+<code>Fennec-Wait</code>: its <code>set</code>s compare the match's
+<code>ends_at</code> with <code>now()</code>, so the server's clock wakes it
+and its write wakes <code>ring</code>.</p>
+
 <h3 id="scheduled-statements">Scheduled statements</h3>
 
 <p>A named statement may run by the clock instead of being called: every
@@ -748,6 +759,12 @@ opens its definition as <code>create or replace statement ...</code>; its
 editor colours <code>every</code>, <code>slot</code> and the
 <code>at</code> before a cron text. The shell's <code>.help</code> gives the
 form, which a server defines and runs.</p>
+
+<p>Once a minute is a safety net, never a clock: in
+<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a> each match's
+<code>abandon every 1m</code> ends a match no bell has rung for a minute, and
+its write wakes the binding that resolves the round in play, while a held
+call rings each four-second round.</p>
 
 <h3 id="webhook-consumers">Webhook consumers</h3>
 

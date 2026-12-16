@@ -1,0 +1,42 @@
+# Wickfen's access rules, one file for every node: the lobby's lines and a
+# match's, by role. A token's `tenant` claim binds it to one tenant, so a
+# keeper of m-1 meets these lines in m-1 alone. Reads and writes are on
+# lines of their own: one line's filter would hold both.
+#
+# collection  access                       rows                                                   role
+# ---- the lobby
+tickets       read                         where player = $jwt.sub                                for player
+tickets       update(state)                where player = $jwt.sub and state = "ready" and new.state = "joined"  for player
+queue         call                                                                                for player
+leave         call                                                                                for player
+matches       read                                                                                for player
+tickets       read,update(state, match)                                                           for gate
+matches       read                                                                                for gate
+matches       insert                       where phase = "playing"                                for gate
+matches       read                                                                                for settle
+tickets       read                         where state = "waiting"                                for bots
+
+# ---- a match
+match         read                                                                                for keeper
+board         read(hex, q, r, kind, value, state, owner, changed_in)                              for keeper
+keepers       read                                                                                for keeper
+keepers       update(seen)                 where sub = $jwt.sub                                   for keeper
+orders        read                         where keeper = $jwt.sub or round in (get rounds select n)  for keeper
+orders        insert                       where keeper = $jwt.sub                                for keeper
+rounds        read                                                                                for keeper
+kindle        wake                                                                                for keeper
+standings     call                                                                                for keeper
+match         read                                                                                for spectator
+board         read(hex, q, r, kind, value, state, owner, changed_in)                              for spectator
+keepers       read(name, color, seat, ordered)                                                    for spectator
+orders        read                         where round in (get rounds select n)                   for spectator
+rounds        read                                                                                for spectator
+standings     call                                                                                for spectator
+match         read                                                                                for bell
+bell          call                                                                                for bell
+ring          wake                                                                                for bell
+standings     call                                                                                for bell
+match         insert                                                                              for seed
+board         insert                                                                              for seed
+links         insert                                                                              for seed
+keepers       insert                                                                              for seed

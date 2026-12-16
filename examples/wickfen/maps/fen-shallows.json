@@ -1,0 +1,3 @@
+{ "name": "fen-shallows", "mode": "fen",
+  "pools": [[5, -5], [0, 2], [4, 0]],
+  "wisps": [[1, 1], [2, -1]] }
