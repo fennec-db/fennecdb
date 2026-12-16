@@ -255,7 +255,11 @@ the page (`LOCAL_WAIT`).
 **[A write wakes the held writes reading what it wrote, a row going to the
 group ranking it first](../../docs/design/waits.md#waking-held-writes)**
 (`Waits::wrote`, `waits::settle`). A landing that cannot name its
-collections wakes every group (`None`).
+collections wakes every group (`None`). The order binds held requests
+alone: a run out of every group -- a request's first, or one at its
+wait's end (`Ticket::leave_to_run`) -- takes what it finds as an unheld
+request does, and a head given that row finds nothing and keeps its
+place (`Ticket::again`), never a row lost.
 
 **[One held request looks for every group, and a group finding nothing
 looks among the rows written since](../../docs/design/waits.md#the-leaders-looks)**

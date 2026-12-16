@@ -249,6 +249,19 @@ km further and two runs an order (`held nearest`, in turns) -- the
 price every courier's look, 2-2.8, 14-17 and 160-168 ms of the server's
 CPU an order.
 
+**The order binds held requests alone.** A run out of every group takes
+what it finds under the write lock, as an unheld request does, ahead of
+any bid: a request's first run, before it is held, and since the Wickfen
+spike the run at a wait's end where a write landed since its last
+(*Fennec-Wait* above; `Ticket::leave_to_run`, counted in
+`fennec_held_runs_total`). A head a row was settled to may then find it
+gone: its run writes nothing, and it keeps its place and looks again
+(`Ticket::again`), so the row is never lost, though it went to a request
+that did not rank it first. Bidding the end's run with the rest was
+left: it would hold the end of a wait, which its client was promised,
+behind a round of looks it cannot shorten, where the first run already
+races the bids the same way.
+
 ## The leader's looks
 
 **One held request looks for every group, and a group that found
