@@ -411,10 +411,18 @@ describe('board', () => {
     const feed = stream('activity/changes?board=eq.b15', 'ed1');
     await until(() => feed.of('seed').length, 'the feed seeded');
     const landed: [number, string][] = [];
+    // Each line is waited for on the feed before the next write goes. A
+    // stream tells in one change every write that landed since its last
+    // look, at the counter it read then: a write landing before the
+    // stream's thread had looked at the one before shared its change, and
+    // the feed held one change too few: the vote's opening and its dot in
+    // one, the stream's thread among those of the sixty replicas the tests
+    // before left open, each woken by a write to items.
     const w = async (verb: string, a: Promise<{ status: number; seq: number }>) => {
       const r = await a;
       assert.equal(r.status, 200);
       landed.push([r.seq, verb]);
+      await until(() => feed.of('change').some((c: any) => c.seq >= r.seq), `the feed's line for ${verb}`);
     };
     await w('moved', R.q(ed, 'set items {x: $1, pos_op: $2, pos_by: $3} where key = $4', [70, stamp('ed1'), 'ed1', c1.key]));
     const op = stamp('ed1');
@@ -425,8 +433,7 @@ describe('board', () => {
     await w('revealed', R.call(R.tok('lead'), 'reveal', { board: 'b15' }));
     await w('opened the vote', R.call(R.tok('lead'), 'open_vote', { board: 'b15', dots: 3, ends: new Date(Date.now() + 3_600_000).toISOString() }));
     await w('voted', R.q(ed, 'insert items $1', [item('ed1', 'b15', 'dot', { parent: c1.key })]));
-    const changes = await until(() => (feed.of('change').length >= landed.length ? feed.of('change') : null), 'every line on the feed');
-    assert.deepEqual(changes!.map((e: any) => [e.seq, e.puts.map((r: any) => r.verb).join()]), landed);
+    assert.deepEqual(feed.of('change').map((e: any) => [e.seq, e.puts.map((r: any) => r.verb).join()]), landed);
     assert.equal((await R.rows("get activity where board = 'b15' and body = 'lost'")).length, 0);
   });
 
