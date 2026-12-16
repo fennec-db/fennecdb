@@ -206,7 +206,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
 mod fields;
-pub use fields::Mask;
+pub use fields::{Mask, Stored};
 
 /// Who a request is.
 #[derive(Clone)]

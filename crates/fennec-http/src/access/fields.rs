@@ -731,6 +731,136 @@ enum Col {
     If(usize),
 }
 
+/// Which of `maybe` -- the fields a read rule of `v` withholds -- the row
+/// `at` shows, into `shows`: those a rule admitting it lists. `true` where
+/// one admitting it lists none, showing every field. A rule that would
+/// show nothing more is not asked, and a filter that fails on the row
+/// admits nothing. One answer for a masked row ([`Scope::shown_rows`]) and
+/// a stored one ([`Scope::stored_rows`]), which must show the same.
+#[inline]
+fn admitted(v: &View, maybe: &[String], at: &mut dyn RowAccess, shows: &mut [bool]) -> bool {
+    let ctx = EvalCtx {
+        params: &[],
+        registry: registry(),
+        clock: None,
+    };
+    shows.fill(false);
+    for r in &v.rules {
+        let more = match &r.read_fields {
+            None => true,
+            Some(list) => maybe
+                .iter()
+                .zip(shows.iter())
+                .any(|(f, s)| !s && list.iter().any(|x| x == f)),
+        };
+        if !more {
+            continue;
+        }
+        let admits = r
+            .filter
+            .as_ref()
+            .is_none_or(|f| eval(f, at, &ctx).is_ok_and(|v| truthy(&v)));
+        if !admits {
+            continue;
+        }
+        match &r.read_fields {
+            None => return true,
+            Some(list) => {
+                for (k, f) in maybe.iter().enumerate() {
+                    shows[k] = shows[k] || list.iter().any(|x| x == f);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// A stored row, read as a rule's filter reads a row of an answer
+/// ([`Answered`]): a field, or a path into a `json` one, decoded alone off
+/// the stored bytes, `null` where the schema has no such field, in the
+/// field's collation.
+struct StoredRow<'a> {
+    store: &'a fennec_core::store::Store,
+    schema: &'a Schema,
+    id: DocId,
+}
+
+impl RowAccess for StoredRow<'_> {
+    fn id(&self) -> DocId {
+        self.id
+    }
+    fn field(&mut self, name: &str) -> Result<Value> {
+        let read = match self.schema.path_of(name) {
+            Ok(Some((pos, keys))) => self.store.read_path(self.id, pos, keys)?,
+            _ => match self.schema.field_pos(name) {
+                Some(pos) => self.store.read_field(self.id, pos)?,
+                None => None,
+            },
+        };
+        Ok(read.unwrap_or(Value::Null))
+    }
+    fn text_order(&self, name: &str) -> fennec_core::collate::TextOrder {
+        order_of(self.schema, name)
+    }
+}
+
+/// A collection's rows as a token whose read rules name fields is shown
+/// them, read off the stored bytes ([`Scope::stored_rows`]): the place of
+/// each field some read rule grants, in the schema's order, and whether
+/// every row shows it or it is one of `maybe`, shown on a row where a rule
+/// admitting the row lists it. Worked out for one schema and kept while
+/// the collection holds that one, rather than at each look: what a field
+/// shows by its name is the same for every row.
+#[derive(Debug)]
+pub struct Stored {
+    collection: String,
+    /// The schema the places are of, held: a change to it copies it
+    /// (`Arc::make_mut`), which is then another than this one.
+    schema: Option<fennec_core::schema::SchemaCell>,
+    places: Vec<usize>,
+    /// Each place's field: `None` shown on every row, `Some(k)` the `k`th
+    /// of `maybe`.
+    cols: Vec<Option<usize>>,
+    maybe: Vec<String>,
+}
+
+impl Stored {
+    pub fn new(collection: &str) -> Stored {
+        Stored {
+            collection: collection.to_string(),
+            schema: None,
+            places: Vec::new(),
+            cols: Vec::new(),
+            maybe: Vec::new(),
+        }
+    }
+
+    /// The places of the fields of `schema` that `scope` is shown, each as
+    /// [`Scope::mask_level`] would show its column: a field no rule grants
+    /// left out, as the mask takes its column off.
+    fn lay_out(&mut self, scope: &Scope, schema: &fennec_core::schema::SchemaCell) {
+        self.places.clear();
+        self.cols.clear();
+        self.maybe.clear();
+        let v = View::of(scope, &self.collection);
+        for (i, f) in schema.fields.iter().enumerate() {
+            let col = match &v {
+                // No rule names fields: every field shows.
+                None => None,
+                Some(v) if !v.granted(&f.name) => continue,
+                Some(v) if v.everywhere(&f.name) => None,
+                Some(_) => {
+                    self.maybe.push(f.name.clone());
+                    Some(self.maybe.len() - 1)
+                }
+            };
+            self.places.push(schema.place(i));
+            self.cols.push(col);
+        }
+        self.schema = Some(std::sync::Arc::clone(schema));
+    }
+}
+
 impl Scope {
     /// Whether `condition` -- a statement bound to `collection`'s writes,
     /// reading `new.<field>` and `old.<field>` -- reads a field this token
@@ -785,6 +915,56 @@ impl Scope {
         }
     }
 
+    /// Each of `rows` of the collection `at` is of, read on `db` -- under
+    /// the lock, or on a pin taken under it -- handed to `each` with the
+    /// stored bytes of its fields as this token is shown it, in the
+    /// schema's order ([`fennec_core::store::Store::field_bytes`]): every
+    /// field a read rule grants, a `null`'s byte where no rule admitting
+    /// the row lists it, as [`Self::shown_rows`] makes a whole row of them.
+    /// No value is decoded but those a rule's filter reads, and those only
+    /// where one rule shows a field another does not. What a live query's
+    /// stream digests a row by, which it never sends (`sse::show`): read
+    /// whole, masked and encoded again to be hashed, a row cost it about
+    /// 0.4 us for each KB it shows (docs/design/access.md#field-lists).
+    pub fn stored_rows(
+        &self,
+        at: &mut Stored,
+        db: &Database,
+        rows: &mut [Row],
+        mut each: impl FnMut(&mut Row, &[&[u8]]),
+    ) -> Result<()> {
+        let c = db.collection(&at.collection)?;
+        if !(at.schema.as_ref()).is_some_and(|s| std::sync::Arc::ptr_eq(s, &c.schema)) {
+            at.lay_out(self, &c.schema);
+        }
+        let v = match at.maybe.is_empty() {
+            true => None,
+            false => View::of(self, &at.collection),
+        };
+        let mut shows = vec![false; at.maybe.len()];
+        let mut bytes: Vec<&[u8]> = Vec::with_capacity(at.places.len());
+        for row in rows {
+            bytes.clear();
+            c.store.field_bytes(row.id, &at.places, &mut bytes)?;
+            if let Some(v) = &v {
+                let mut stored = StoredRow {
+                    store: &c.store,
+                    schema: &c.schema,
+                    id: row.id,
+                };
+                if !admitted(v, &at.maybe, &mut stored, &mut shows) {
+                    for (b, col) in bytes.iter_mut().zip(&at.cols) {
+                        if col.is_some_and(|k| !shows[k]) {
+                            *b = &[fennec_core::codec::TAG_NULL];
+                        }
+                    }
+                }
+            }
+            each(row, &bytes);
+        }
+        Ok(())
+    }
+
     fn mask_level(
         &self,
         l: &Level,
@@ -830,54 +1010,15 @@ impl Scope {
             })
             .collect();
         if !maybe.is_empty() {
-            let ctx = EvalCtx {
-                params: &[],
-                registry: registry(),
-                clock: None,
-            };
             let mut shows = vec![false; maybe.len()];
             for row in rows.iter_mut() {
-                shows.fill(false);
-                let mut every = false;
                 let mut at = Answered {
                     columns,
                     values: &row.values,
                     id: row.id,
                     schema,
                 };
-                for r in &v.rules {
-                    // A rule that would show nothing more is not asked.
-                    let more = match &r.read_fields {
-                        None => true,
-                        Some(list) => maybe
-                            .iter()
-                            .zip(&shows)
-                            .any(|(f, s)| !s && list.iter().any(|x| x == f)),
-                    };
-                    if !more {
-                        continue;
-                    }
-                    // A filter that fails on the row admits nothing.
-                    let admits = r
-                        .filter
-                        .as_ref()
-                        .is_none_or(|f| eval(f, &mut at, &ctx).is_ok_and(|v| truthy(&v)));
-                    if !admits {
-                        continue;
-                    }
-                    match &r.read_fields {
-                        None => {
-                            every = true;
-                            break;
-                        }
-                        Some(list) => {
-                            for (k, f) in maybe.iter().enumerate() {
-                                shows[k] = shows[k] || list.iter().any(|x| x == f);
-                            }
-                        }
-                    }
-                }
-                if every {
+                if admitted(&v, &maybe, &mut at, &mut shows) {
                     continue;
                 }
                 for (j, c) in cols.iter().enumerate() {
