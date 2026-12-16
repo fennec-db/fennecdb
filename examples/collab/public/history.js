@@ -21,7 +21,14 @@ export function renderFeed(host, rows, nameOf, titleOf) {
 
 /** A card's earlier texts, newest first, each with Restore (an edit back to it, as any edit). */
 export async function renderHistory(host, db, key, nameOf, restore) {
-  const rows = await db.remote.rows("get activity select actor, verb, body, was, at where item = $1 and verb = 'edited' order at desc limit 50", [key]);
+  // The feed lives on the server: offline, say so rather than leave the
+  // read's rejection unhandled (a browser test saw one per card selected).
+  let rows;
+  try {
+    rows = await db.remote.rows("get activity select actor, verb, body, was, at where item = $1 and verb = 'edited' order at desc limit 50", [key]);
+  } catch {
+    return host.replaceChildren(h('p', { class: 'muted' }, 'The history comes back with the network.'));
+  }
   if (!rows.length) return host.replaceChildren(h('p', { class: 'muted' }, 'No edits yet.'));
   host.replaceChildren(
     ...rows.map((r) =>

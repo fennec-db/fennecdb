@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, test } from 'node:test';
 import { Bellhouse, type BellEvent } from '../src/bell.ts';
+import { Log } from './games.ts';
 import { harness, ROUTER, type Harness } from './harness.ts';
 
 let h: Harness;
@@ -17,37 +18,24 @@ after(async () => {
   await h?.stop();
 });
 
-/** Events as they come, and a wait for the first that passes `pred`. */
-class Log {
-  readonly events: BellEvent[] = [];
-  #waiters: (() => void)[] = [];
-  push = (e: BellEvent) => {
-    this.events.push(e);
-    for (const w of this.#waiters.splice(0)) w();
-  };
-  until(pred: (events: BellEvent[]) => boolean): Promise<void> {
-    return new Promise((resolve) => {
-      const look = () => (pred(this.events) ? resolve() : this.#waiters.push(look));
-      look();
-    });
-  }
-}
-
 async function rungRounds(match: string): Promise<number[]> {
   return (await h.op(match).rows('get rounds select n order n')).map((r: { n: number }) => r.n);
 }
 
 describe('the bell', { timeout: 180_000 }, () => {
-  test('two bellhouses on 6 matches of 20 rounds: each bell rung once, never before its moment, each ring told to the one whose call wrote it', async () => {
+  test('two bellhouses on 6 matches of 20 rounds: each bell rung once, never before its moment, each ring told to the one whose call wrote it', async (t) => {
     const last = 20;
     const made = await Promise.all(Array.from({ length: 6 }, () => h.match({ len: 150, last, gatherMs: 400, listed: true })));
     const names = made.map((m) => m.name);
     const log = new Log();
     const bells = ['a', 'b'].map((name) => new Bellhouse({ router: h.router, tokens: h.cluster.tokens, name, wait: 2000, onEvent: log.push }));
     for (const b of bells) b.start();
-    // Each bellhouse is done with each match: over, read unheld.
-    await log.until((es) => names.every((m) => ['a', 'b'].every((x) => es.some((e) => e.match === m && e.holder === x && e.kind === 'done'))));
-    await Promise.all(bells.map((b) => b.stop()));
+    try {
+      // Each bellhouse is done with each match: over, read unheld.
+      await log.until((es) => names.every((m) => ['a', 'b'].every((x) => es.some((e) => e.match === m && e.holder === x && e.kind === 'done'))), t.signal);
+    } finally {
+      await Promise.all(bells.map((b) => b.stop()));
+    }
 
     for (const m of names) {
       assert.deepEqual(await rungRounds(m), Array.from({ length: last }, (_, i) => i + 1), `${m}: rounds 1..${last}, each once`);
@@ -73,7 +61,7 @@ describe('the bell', { timeout: 180_000 }, () => {
     assert.equal(log.events.filter((e) => e.kind === 'error').length, 0);
   });
 
-  test('a bellhouse killed at round 8 leaves rounds 9..20 to the other', async () => {
+  test('a bellhouse killed at round 8 leaves rounds 9..20 to the other', async (t) => {
     const last = 20;
     const m = await h.match({ len: 150, last, gatherMs: 300, listed: true });
     const script = fileURLToPath(new URL('../scripts/bell.ts', import.meta.url));
@@ -100,12 +88,12 @@ describe('the bell', { timeout: 180_000 }, () => {
       return { name, p, exited: new Promise((r) => p.on('close', r)) };
     });
     try {
-      await log.until((es) => es.some((e) => e.match === m.name && e.kind === 'rang' && e.round === 8));
+      await log.until((es) => es.some((e) => e.match === m.name && e.kind === 'rang' && e.round === 8), t.signal);
       const victim = procs[0];
       victim.p.kill('SIGKILL');
       await victim.exited;
       const killedAt = log.events.length;
-      await log.until((es) => es.some((e) => e.match === m.name && e.holder === 'b' && e.kind === 'done'));
+      await log.until((es) => es.some((e) => e.match === m.name && e.holder === 'b' && e.kind === 'done'), t.signal);
       assert.deepEqual(await rungRounds(m.name), Array.from({ length: last }, (_, i) => i + 1));
       const after = log.events.slice(killedAt).filter((e) => e.kind === 'rang');
       assert.ok(after.every((e) => e.holder === 'b'));

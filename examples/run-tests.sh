@@ -179,10 +179,10 @@ run_dispatch() {
         FENNEC_SHARD="${DISPATCH_FENNEC_SHARD:-$root/target/debug/fennec-shard}" sh scripts/ci.sh)
 }
 
-# Rookery (examples/collab/scripts/ci.sh): lint, and its board and security
-# tests, each file over a cluster of its own -- two tenant nodes and
-# fennec-shard -- and browser replicas run in Node on this checkout's
-# fennec.wasm.
+# Rookery (examples/collab/scripts/ci.sh): lint, and its board, security,
+# operations and load tests, each file over a cluster of its own -- two
+# tenant nodes and fennec-shard -- and browser replicas run in Node on this
+# checkout's fennec.wasm; CHROME_PATH adds its tests in Chrome.
 run_collab() {
     has node || { missing node "collab"; return; }
     w=$(npm_example collab)

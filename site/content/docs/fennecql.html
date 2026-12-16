@@ -323,6 +323,12 @@ checks that its text still reads as the statement it was; a schema change
 taking away a field, a collection or an index one reads is refused naming
 it.</p>
 
+<p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a>, a live workshop wall, is a facilitator's API of named statements:
+<code>reveal</code> turns every draft on a board face up in one block with
+its own authority, though the facilitator cannot read the drafts either,
+and each statement checks the caller's role in its body, so anyone else is
+told why (412) rather than nothing.</p>
+
 <pre data-lang="fennecql">create [or replace] statement &lt;name&gt;($p &lt;type&gt; [= &lt;literal&gt;], ...)
        [claims (&lt;c&gt; &lt;type&gt; [from "&lt;claim&gt;"], ...)] [public] [scans] [comment '&lt;text&gt;'] [check &lt;expr&gt;]
        as &lt;statement&gt; | as begin &lt;statement&gt;; ... end   -- $p and $jwt.&lt;c&gt; in the body
@@ -438,6 +444,11 @@ each row that write made, wrote over or took out, with that row as
 denormalized field kept with the write that made them, in the record that
 holds it. A crash, a <a href="/docs/replication">replica</a> and a
 subscriber see the write and what it woke together, or neither.</p>
+
+<p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a> binds eight to its board's items: a feed line written with each
+move, edit and removal, a dot that spends one of its voter's allowance or
+is refused (<code>'no dots left'</code>), and a guard in each that refuses
+a write to a closed board.</p>
 
 <pre data-lang="fennecql">create [or replace] statement &lt;name&gt;
        after insert | set | del [or ...] &lt;collection&gt; [where &lt;condition&gt;]

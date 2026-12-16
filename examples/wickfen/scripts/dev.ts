@@ -1,5 +1,6 @@
 // `npm run dev`: the whole of Wickfen on one machine -- three tenant nodes
-// and fennec-shard over a new directory under data/, the page on
+// and router W in west, a node and router E in east, over a new directory
+// under data/, the page on
 // 127.0.0.1:3000 (PORT to move it), the gate, two bellhouses and three
 // bots -- so a visitor alone is in a match within seconds. Ctrl-C stops
 // every process it started.
@@ -15,6 +16,7 @@ const dir = mkdtempSync(join(data, 'dev-'));
 const routerToken = 'wickfen-dev-router-0123456789abcdef';
 const cluster = new Cluster({
   dir,
+  east: true,
   replicas: true,
   lease: 3,
   requestRate: 20,
@@ -24,13 +26,14 @@ const cluster = new Cluster({
 await cluster.start();
 const app = await startApp({
   router: cluster.routerUrl,
+  east: cluster.eastUrl,
   routerToken,
   tokens: cluster.tokens,
   listen: `127.0.0.1:${process.env.PORT ?? 3000}`,
   bots: 3,
   log: (l) => console.log(l),
 });
-console.log(`cluster in ${dir}: router ${cluster.routerUrl}, nodes ${cluster.nodeNames.map((n) => cluster.url(n)).join(' ')}`);
+console.log(`cluster in ${dir}: router W ${cluster.routerUrl}, router E ${cluster.eastUrl}, nodes ${cluster.nodeNames.map((n) => cluster.url(n)).join(' ')}`);
 console.log(`Wickfen on ${app.url}`);
 
 let stopping = false;

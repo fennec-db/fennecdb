@@ -8,6 +8,13 @@
 // `connect-src 'self'`, and the router off the public network, as
 // examples/saas does. Accounts are not this example's subject: a name
 // makes a guest session (saas shows sign-up and sessions).
+//
+// /east/ is the same pipe to router E, the router standing in region east:
+// a page watching from abroad reads through it, its marked reads answered
+// by the match's read replica in east, which this server places on the
+// first spectator there (`PUT /_shard/tenants/<m>/read-replicas/east`,
+// under the router's token, for that one call). The match it places is
+// the one the lobby lists under that name, never a name a request made up.
 import { randomBytes } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -25,10 +32,14 @@ const COOKIE = 'wickfen_sid';
 
 /** What a request to the database may carry through /db/, and an answer back. */
 const PASS_UP = ['authorization', 'content-type', 'accept', 'idempotency-key', 'fennec-wait', 'fennec-after', 'fennec-history', 'fennec-read'];
-const PASS_DOWN = ['content-type', 'fennec-seq', 'fennec-history', 'fennec-quota', 'retry-after', 'idempotent-replayed', 'cache-control', 'etag'];
+const PASS_DOWN = ['content-type', 'fennec-read', 'fennec-seq', 'fennec-history', 'fennec-quota', 'retry-after', 'idempotent-replayed', 'cache-control', 'etag'];
 
 export interface ServerOptions {
   router: string;
+  /** Router E, standing in east: spectators abroad read through it at /east/. */
+  east?: string;
+  /** The router's token: placing a match's read replica in east. */
+  routerToken?: string;
   tokens: Tokens;
   /** A round's length and the gather's, in ms: a keeper's token lasts the match and five minutes. */
   len: number;
@@ -42,7 +53,27 @@ interface Guest {
 
 export function wickfenServer(opts: ServerOptions, server: Server = createServer()): Server {
   const sessions = new Map<string, Guest>();
-  const router = new URL(opts.router);
+  const routers: Record<string, URL> = { db: new URL(opts.router), ...(opts.east ? { east: new URL(opts.east) } : {}) };
+  // A match's read replica in east, placed once: the first spectator there
+  // waits for it, every one after is let through at once.
+  const placed = new Map<string, Promise<void>>();
+  const placeEast = (match: string): Promise<void> => {
+    let p = placed.get(match);
+    if (!p) {
+      p = (async () => {
+        const res = await fetch(`${opts.router}/_shard/tenants/${match}/read-replicas/east`, {
+          method: 'PUT',
+          headers: { authorization: `Bearer ${opts.routerToken}` },
+          signal: AbortSignal.timeout(30_000),
+        });
+        await res.body?.cancel();
+        if (res.status !== 201 && res.status !== 200) throw new Error(`read replica of ${match}: ${res.status}`);
+      })();
+      placed.set(match, p);
+      p.catch(() => placed.delete(match));
+    }
+    return p;
+  };
 
   const guest = (req: IncomingMessage): Guest | null => {
     const sid = /(?:^|;\s*)wickfen_sid=([A-Za-z0-9_-]{20,64})/.exec(String(req.headers.cookie ?? ''))?.[1];
@@ -55,7 +86,7 @@ export function wickfenServer(opts: ServerOptions, server: Server = createServer
     const method = req.method ?? 'GET';
     securityHeaders(res);
 
-    if (path.startsWith('/db/')) return proxy(req, res, url);
+    if (path.startsWith('/db/') || path.startsWith('/east/')) return proxy(req, res, url);
     if (method === 'GET' && (path === '/' || path === '/index.html')) return file(res, join(PUBLIC, 'index.html'));
     if (method === 'GET' && path.startsWith('/static/')) {
       const f = normalize(join(PUBLIC, path.slice('/static/'.length)));
@@ -109,17 +140,33 @@ export function wickfenServer(opts: ServerOptions, server: Server = createServer
       return json(res, 200, { token: opts.tokens.keeper(g.sub, g.name, match, ttl), ...g });
     }
 
+    if (path === '/api/watch') {
+      // Any visitor may watch a match the lobby lists: a spectator's token,
+      // and from east the match's read replica there, placed on the first
+      // visit. No session: watching needs no name.
+      const asked = body?.match;
+      if (typeof asked !== 'string' || !/^m-[0-9a-f]{12}$/.test(asked)) return json(res, 400, { error: 'Not a match.' });
+      const lobby = connect(`${opts.router}/t/lobby`, { token: opts.tokens.gate() });
+      const [m] = (await lobby.rows("get matches select name where name = $1 and phase != 'deleted'", [asked])) as { name: string }[];
+      if (!m) return json(res, 404, { error: 'No such match: it may have ended an hour ago.' });
+      const near = body?.near === 'east' && opts.east && opts.routerToken ? 'east' : null;
+      if (near) await placeEast(m.name);
+      const sub = `v-${randomBytes(8).toString('hex')}`;
+      return json(res, 200, { token: opts.tokens.spectator(sub, m.name), sub, match: m.name, near, db: `/${near ? 'east' : 'db'}/t/${m.name}` });
+    }
+
     return json(res, 404, { error: 'Not found.' });
   }
 
   /**
-   * /db/t/<tenant>/... to the router, as it came: the lobby or a match,
-   * the request's own Authorization, the answer streamed back -- a
-   * subscription included.
+   * /db/t/<tenant>/... to router W and /east/t/<tenant>/... to router E,
+   * as it came: the lobby or a match, the request's own Authorization, the
+   * answer streamed back -- a subscription included.
    */
   function proxy(req: IncomingMessage, res: ServerResponse, url: URL) {
-    const m = /^\/db\/t\/(lobby|m-[0-9a-f]{12})(\/[A-Za-z0-9_/]*)$/.exec(url.pathname);
-    if (!m || !['GET', 'POST', 'PATCH', 'DELETE', 'HEAD'].includes(req.method ?? '')) {
+    const m = /^\/(db|east)\/t\/(lobby|m-[0-9a-f]{12})(\/[A-Za-z0-9_/]*)$/.exec(url.pathname);
+    const router = m && routers[m[1]];
+    if (!m || !router || !['GET', 'POST', 'PATCH', 'DELETE', 'HEAD'].includes(req.method ?? '')) {
       return json(res, 404, { error: 'Not found.' });
     }
     const headers: Record<string, string> = {};
@@ -129,7 +176,7 @@ export function wickfenServer(opts: ServerOptions, server: Server = createServer
     }
     if (req.headers['content-length']) headers['content-length'] = String(req.headers['content-length']);
     const up = httpRequest(
-      { host: router.hostname, port: router.port, method: req.method, path: `/t/${m[1]}${m[2]}${url.search}`, headers },
+      { host: router.hostname, port: router.port, method: req.method, path: `/t/${m[2]}${m[3]}${url.search}`, headers },
       (r) => {
         const out: Record<string, string> = {};
         for (const h of PASS_DOWN) {

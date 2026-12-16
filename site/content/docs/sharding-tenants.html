@@ -52,6 +52,18 @@ forwarded as bytes and sent again only under an
 <code>Idempotency-Key</code>; the router's <code>/_metrics</code> counts it
 under the route <code>call</code>, never its name.</p>
 
+<p><b>A tenant that lives minutes.</b> A tenant per game, per room, per
+session is one <code>PUT</code> with its schema when it begins and one
+<code>DELETE</code> when it is done: a write in it wakes only its own
+streams, it has its own write lock and quota, and deleting it takes every
+row with it. <a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a> makes a tenant a match, its five statements
+in its schema, at the rate its matchmaker seats players, and deletes it an
+hour after the match's points went into a long-lived tenant's season; its
+<code>npm run bench</code> measures what a tenant so made, seeded and
+deleted costs (M6). A deleted tenant's lock file stays on each node that
+held a copy, for the name made again: name such tenants afresh, and expect
+one empty file a node for each.</p>
+
 <h2 id="quotas">Quotas</h2>
 
 <p>Tenants share a node: its disk, its memory, its threads. A quota keeps one
@@ -369,6 +381,15 @@ curl -X POST localhost:8090/_shard/query -H 'Authorization: Bearer root' \
     (<a href="/docs/fennecql-writing#require-reason">A reason for the refusal</a>).
     The rows and bytes gathered are bounded, and a query past either is
     refused (413).</li>
+  <li><b>Tenants made and deleted meanwhile.</b> A tenant the directory lists
+    may be deleted before the router reaches it, or listed before its schema
+    landed: each is a failure of its own, a <code>404</code> naming it, and
+    under <code>"partial": true</code> listed beside the others' rows.
+    <a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a>'s <i>Live now</i> is one such query every two seconds over
+    every match tenant, merged by the rounds left and cached in a tenant of
+    its own; under a matchmaker's churn about one answer in fifteen lists a
+    tenant coming or going, which it counts apart from any other failure
+    (M13 in its <code>npm run bench</code>).</li>
   <li><b>Each answer is its tenant's own.</b> Tenants are read at different
     moments: there is no one moment across them.</li>
 </ul>

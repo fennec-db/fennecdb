@@ -91,6 +91,8 @@ svg.wall { width: 100%; height: 100%; display: block; touch-action: none; backgr
 .item.selected .card-box, .item.selected .frame-box { stroke: var(--accent); stroke-width: 2.5; }
 .item.dragged .card-box { stroke: var(--ring); stroke-width: 3; }
 .item { cursor: grab; }
+/* Another's cursor lies over the cards: it takes no pointer, or a card under it could not be grabbed. */
+.cursor { pointer-events: none; }
 .nametag { font: 12px/1 ui-sans-serif, system-ui, sans-serif; }
 .editor { position: absolute; resize: none; font: 14px/18px "Iowan Old Style", Georgia, serif; padding: 18px 12px 8px; border: 2px solid var(--accent); }
 

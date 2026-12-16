@@ -34,6 +34,8 @@ export interface MatchSpec {
   gatherMs?: number;
   /** Also list it in the lobby's `matches`, as the gate does: the bellhouses ring what is listed. */
   listed?: boolean;
+  /** The node it is made on: the router's pick in west unless given. */
+  node?: string;
 }
 
 export interface MadeTest {
@@ -44,13 +46,29 @@ export interface MadeTest {
   last: number;
 }
 
-export async function harness(o: { nodes?: number; requestRate?: number; policy?: string } = {}): Promise<Harness> {
+export interface HarnessOptions {
+  nodes?: number;
+  requestRate?: number;
+  policy?: string;
+  /** Region east: node e1 and router E. */
+  east?: boolean;
+  /** A failover copy of every tenant, and the lease the router fails a node over on. */
+  replicas?: boolean;
+  lease?: number;
+  sync?: string;
+}
+
+export async function harness(o: HarnessOptions = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'wickfen-'));
   const cluster = new Cluster({
     dir,
     nodes: o.nodes ?? 1,
     requestRate: o.requestRate,
     policy: o.policy,
+    east: o.east,
+    replicas: o.replicas,
+    lease: o.lease,
+    sync: o.sync,
     operatorToken: OPERATOR,
     routerToken: ROUTER,
   });
@@ -73,7 +91,7 @@ export async function harness(o: { nodes?: number; requestRate?: number; policy?
       const fen = mapNamed(s.map ?? (mode === 'duel' ? 'duel-eye' : 'fen-cross'));
       const keepers = s.keepers ?? Array.from({ length: MODES[mode].keepers }, (_, i) => `k${i + 1}`);
       const name = newMatchName();
-      const put = await cluster.shard('PUT', `/_shard/tenants/${name}`, { schema: MATCH_SCHEMA, quota: MATCH_QUOTA, region: 'west' });
+      const put = await cluster.shard('PUT', `/_shard/tenants/${name}`, { schema: MATCH_SCHEMA, quota: MATCH_QUOTA, ...(s.node ? { node: s.node } : { region: 'west' }) });
       if (put.status !== 201) throw new Error(`PUT ${name}: ${put.status} ${await put.text()}`);
       const len = s.len ?? 600_000;
       const last = s.last ?? MODES[mode].rounds;

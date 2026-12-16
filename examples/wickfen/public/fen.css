@@ -169,3 +169,14 @@ summary { cursor: pointer; color: var(--ink); }
 @media (max-width: 480px) {
   .modes { grid-template-columns: 1fr; }
 }
+
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 20px 0; }
+.columns h2 { font-size: 1rem; margin: 0 0 6px; color: var(--muted); font-weight: 600; }
+.rows { list-style: none; padding: 0; margin: 0; }
+.rows li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid #1c3048; }
+.rows li.me { color: var(--amber); }
+.rows button { padding: 2px 10px; font-size: 0.85rem; }
+.quiet-text { color: var(--muted); font-size: 0.9rem; margin: 4px 0; }
+.near { display: block; color: var(--muted); font-size: 0.85rem; margin-top: 8px; }
+#watching { border-color: var(--mote); color: var(--mote); }
+#points { color: var(--amber); }

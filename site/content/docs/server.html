@@ -1151,7 +1151,10 @@ gets 503 with <code>Retry-After</code>, its request read off and the
 connection ended after the answer, so a client writing its request as the
 answer comes reads the 503, not a reset (over <a href="#tls">TLS</a> it is told
 an alert instead); <code>--idle-timeout</code> closes
-a quiet connection. A client that sends slowly, or reads nothing, holds its
+a quiet connection. On a tenant node every stream is one of
+<code>--max-connections</code>: size it for the pages that follow its
+tenants, four streams to a page following four collections, as
+<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a> does at 4096 (<a href="/docs/limits">limits</a>). A client that sends slowly, or reads nothing, holds its
 connection no longer than its request's time: within
 <code>--header-timeout</code> of its first byte and a second more for each KiB
 that came, head and body alike, so a client keeping 1 KiB a second -- a

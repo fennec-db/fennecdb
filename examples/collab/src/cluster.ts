@@ -54,6 +54,8 @@ export interface ClusterOptions {
   sync?: string;
   /** Flags after the defaults, for every node: a later one wins. */
   nodeFlags?: string[];
+  /** A policy file other than policy.txt (the bench's variant of a rule). */
+  policy?: string;
 }
 
 interface Proc {
@@ -98,6 +100,13 @@ export class Cluster {
     return `rookery-dev-admin-${name}`;
   }
 
+  /** A process's pid, for the bench's CPU and memory readings. */
+  pid(name: string): number {
+    const pid = this.#procs.get(name)?.child.pid;
+    if (!pid) throw new Error(`${name} is not running`);
+    return pid;
+  }
+
   log(name: string): string {
     return this.#procs.get(name)?.out.join('') ?? '';
   }
@@ -134,7 +143,7 @@ export class Cluster {
       '--admin-token', this.adminToken(name),
       '--replication-token', REPLICATION_TOKEN,
       '--jwt-secret-file', this.secretFile,
-      '--policy', POLICY_FILE,
+      '--policy', this.opts.policy ?? POLICY_FILE,
       '--sync', this.opts.sync ?? '250',
       '--audit', join(this.opts.dir, `${name}-audit.log`),
       ...NODE_FLAGS,
