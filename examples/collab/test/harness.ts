@@ -185,6 +185,60 @@ export interface Replica {
   sub: string;
 }
 
+type Lock = { name: string; mode: 'exclusive' } | null;
+
+/**
+ * Exclusive locks as the Web Locks API grants them -- `ifAvailable` answers
+ * `fn(null)` where the lock is held, a `signal` ends a wait, the lock is
+ * held until `fn`'s promise settles -- for a Node without `navigator.locks`
+ * (22, which CI runs). A page has one: a replica stores its `persist` key
+ * holding the key's lock, and `close()` lets go of it once its last persist
+ * settled, so the replica reopened under the key reads what it stored. With
+ * no lock manager the reopened replica claims the store at once and the
+ * closed one's persist still out stores nothing: under load test 17's ten
+ * offline drafts were not in the store, `pushed()` had nothing to send, and
+ * no 401 asked for a token.
+ */
+class Locks {
+  #held = new Set<string>();
+  #waiting = new Map<string, (() => void)[]>();
+
+  async request<T>(name: string, opts: { ifAvailable?: boolean; signal?: AbortSignal }, fn: (lock: Lock) => T | Promise<T>): Promise<T> {
+    opts.signal?.throwIfAborted();
+    if (!this.#held.has(name)) this.#held.add(name);
+    else if (opts.ifAvailable) return fn(null);
+    else await this.#wait(name, opts.signal);
+    try {
+      return await fn({ name, mode: 'exclusive' });
+    } finally {
+      // Handed to the next in line, held all along, or let go.
+      const next = this.#waiting.get(name)?.shift();
+      if (next) next();
+      else this.#held.delete(name);
+    }
+  }
+
+  #wait(name: string, signal?: AbortSignal): Promise<void> {
+    return new Promise((granted, aborted) => {
+      const line = this.#waiting.get(name) ?? [];
+      this.#waiting.set(name, line);
+      const abort = () => {
+        line.splice(line.indexOf(grant), 1);
+        aborted(signal?.reason);
+      };
+      const grant = () => {
+        signal?.removeEventListener('abort', abort);
+        granted();
+      };
+      line.push(grant);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  }
+}
+
+/** The lock manager every replica of this process shares, as a page's tabs share `navigator.locks`. */
+const LOCKS = (globalThis.navigator as { locks?: unknown } | undefined)?.locks ?? new Locks();
+
 /** A browser's replica of the room's items, as the page opens it. */
 export async function replica(r: Room, sub: string, opts: Record<string, unknown> = {}): Promise<Replica> {
   const refused: any[] = [];
@@ -193,6 +247,7 @@ export async function replica(r: Room, sub: string, opts: Record<string, unknown
     url: r.base,
     local: await Fennec.open(WASM),
     leader: false,
+    locks: LOCKS,
     token: r.tok(sub),
     shapes: [{ collection: 'items', key: 'key' }],
     onRefused: (e: unknown) => refused.push(e),
@@ -378,6 +433,11 @@ export class Gate {
     });
     return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
   };
+
+  /** Whether an event kept back is one `pick` picks: the server sent it, and the replica has not had it. */
+  holds(pick: (event: string) => boolean): boolean {
+    return this.#kept.some((k) => pick(k.text));
+  }
 
   /** Lets kept events through: up to and including the first `upTo` picks, or all of them, ending the hold. */
   release(upTo?: (event: string) => boolean): void {
