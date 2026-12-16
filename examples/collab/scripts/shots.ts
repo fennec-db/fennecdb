@@ -28,7 +28,7 @@ try {
     const a = await visitor('Wren', width);
     await a.goto(`${origin}/`, { waitUntil: 'networkidle0' });
     await a.screenshot({ path: join(out, `home-${width}.png`) });
-    await a.goto(`${origin}/r/${DEMO_ROOM}`, { waitUntil: 'networkidle0' });
+    await a.goto(`${origin}/r/${DEMO_ROOM}`, { waitUntil: 'domcontentloaded' });
     await a.waitForSelector('.tile');
     await a.screenshot({ path: join(out, `lobby-${width}.png`) });
     const b = await visitor('Juno', width);

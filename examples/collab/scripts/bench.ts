@@ -16,7 +16,7 @@
 // offline queue at an added round trip; seed and resume; the page;
 // memory a stream; durability; the export; the wire; the keys' bytes.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg, platform, release, tmpdir, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { connect, type FennecHttp } from '@fennecdb/web';
@@ -66,6 +66,15 @@ async function cluster(o: Parameters<typeof start>[0] = {}): Promise<Env> {
 async function nodeOf(E: Env, R: Room) {
   const node = (await placement(E, R.tenant)).node;
   const pid = E.cluster.pid(node);
+  // Linux from /proc (a slim image has no ps); elsewhere ps.
+  if (platform() === 'linux') {
+    const stat = () => readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ');
+    return {
+      node,
+      cpu: () => (Number(stat()[11]) + Number(stat()[12])) / 100,
+      rss: () => Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1]),
+    };
+  }
   const ps = (f: string) => execFileSync('ps', ['-o', `${f}=`, '-p', String(pid)]).toString().trim();
   const cpu = () => ps('time').split(/[:.]/).map(Number).reduce((a, v, i, all) => (i === all.length - 1 ? a + v / 100 : a * 60 + v), 0);
   return { node, cpu, rss: () => Number(ps('rss')) };
@@ -423,28 +432,22 @@ async function wire() {
   }
 }
 
-// 16. The keys: `_idempotency` bytes a keyed write, extrapolated to 7 days.
+// 16. The keys: what `_idempotency` keeps a key -- its row as the operator
+// reads it, in JSON, a stand-in for the record's bytes (the file grows by
+// whole segments, so its size is no measure) -- extrapolated to 7 days.
 async function keys() {
   const E = await cluster();
   const R = await room(E, 'keys');
   await seated(R, 'b', 1);
   const c = item('lead', 'b', 'card');
   await R.op('insert items $1', [c]);
-  const node = (await placement(E, R.tenant)).node;
-  const dir = join(E.cluster.opts.dir, node);
-  const size = () => readdirSync(dir).filter((f) => f.startsWith(R.tenant)).reduce((a, f) => a + statSync(join(dir, f)).size, 0);
   const db = people(R, 1)[0].db;
   const count = pick(5000, 500);
-  const run = async (keyed: boolean) => {
-    const s0 = size();
-    for (let k = 0; k < count; k++) await (keyed ? db.withIdempotencyKey(`bench-${keyed}-${k}-${process.pid}`) : db).from('items').where('key', c.key).update({ x: k, pos_op: stamp('p000'), pos_by: 'p000' });
-    return (size() - s0) / count;
-  };
-  const plain = await run(false);
-  const keyed = await run(true);
-  const perKey = keyed - plain;
+  for (let k = 0; k < count; k++) await db.withIdempotencyKey(`bench-${k}-${process.pid}`).from('items').where('key', c.key).update({ x: k, pos_op: stamp('p000'), pos_by: 'p000' });
+  const kept = await R.rows('get _idempotency limit 100000');
+  const perKey = JSON.stringify(kept).length / kept.length;
   const week = perKey * 5 * 604_800;
-  row('the keys', `${perKey.toFixed(0)} B a key; at 5 drops/s for 7 days ${(week / 1e9).toFixed(2)} GB of _idempotency`, `${count} writes with a key against ${count} without, the file's growth`, { plain, keyed, perKey, week });
+  row('the keys', `about ${perKey.toFixed(0)} B a key; at 5 drops/s for 7 days about ${(week / 1e9).toFixed(2)} GB of _idempotency`, `${count} keyed drops; a key's row as JSON`, { perKey, keys: kept.length, week });
 }
 
 // 10. The page: Chrome's CPU and frames while the board takes 250 cursor events/s and 5 drops/s.
@@ -512,6 +515,8 @@ async function page() {
 
 const t0 = Date.now();
 const load = loadavg()[0];
+// BENCH_ROWS=keys,wire runs those rows alone.
+const only = (process.env.BENCH_ROWS ?? '').split(',').filter(Boolean);
 for (const [name, f] of [
   ['drop to visible', dropToVisible],
   ['cursors', cursors],
@@ -528,6 +533,7 @@ for (const [name, f] of [
   ['wire', wire],
   ['keys', keys],
 ] as const) {
+  if (only.length && !only.includes(name)) continue;
   await guarded(name, f);
   for (const e of envs.splice(0)) await e.stop();
 }

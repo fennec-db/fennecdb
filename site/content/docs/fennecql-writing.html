@@ -178,6 +178,11 @@ it is refused, and the block it is in — a <code>/batch</code>, a run of
 several in the page, a keyed write — is put back whole, as on any other
 error.</p>
 
+<p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a> makes undo a <code>require</code>: an undo of a move is
+<code>set items {...} where key = $5 and pos_op = $6 require 1 else 'moved
+since'</code>, refused if anyone moved the card since, and a group's
+<code>require n</code> moves all of its cards back or none.</p>
+
 {{builder "docs: an amount taken from a balance that holds it" "docs: a held hold released" "docs: a lock taken or refused"}}
 <pre data-lang="fennecql">set accounts {balance: balance - $1} where name = $2 and balance &gt;= $1 require 1
 del holds where order_ref = $1 and state = "held" require 1

@@ -132,13 +132,18 @@ cookie is `Secure` (`ROOKERY_INSECURE_COOKIES=1` or `0` says otherwise).
 
 ```sh
 npm test         # every test file starts a cluster of its own, on ports the system picks
+CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm test   # with the browser tests
 npm run lint     # tsc and eslint
+npm run bench    # the measurements, on a quiet machine: data/bench.json and data/bench.md
+npm run shots    # screenshots of a running `npm run dev`, into data/shots
 ```
 
 From the repository's root, `examples/run-tests.sh collab` runs
 `scripts/ci.sh` on this checkout's packages and binaries; CI's
 `examples (collab)` job runs it against release builds of `fennec-server`
-and `fennec-shard`.
+and `fennec-shard`, with the runner's Chrome in `CHROME_PATH`. The
+browser tests run only where `CHROME_PATH` names a Chrome, as the shop's
+Lighthouse runs do.
 
 ## What fennecdb does here
 
@@ -267,15 +272,79 @@ or taken back by another; a viewer's refused writes put back; the
 scheduled `end_votes` run by the operator alone; a cursor's name tag and
 colour fixed at its insert; another room reached by no route.
 
-Each test was run against a mutation it must catch; the pull request lists
-them. Real browsers, a tenant moved and a node killed under replicas, and
-load are the next pull request's.
+`test/operations.test.ts` (4), every node at `--sync always`:
+
+| # | Holds |
+| --- | --- |
+| 1 | the room moved to a third node under 8 replicas of 200 drops each: the move's install kept back at a relay until every replica has met the frozen room's 503 and its `Retry-After`; each 503'd write lands under its key, 1 600 feed lines for 1 600 answered drops, 8 rows, every replica equal to the server |
+| 2 | the room's node killed (SIGKILL, a lease of 1 s) under 8 replicas: writes answered again on the promoted standby, no answered drop missing from the feed, none twice, every replica equal to the server |
+| 3 | past `--idempotency-ttl` (2 s), each write's answer lost and its resend held until the server kept no key: a compare-and-set 412 the pending store marks landed, an `insertNew` 409 with one row, a dot 409 with one spent, a +1 counted twice |
+| 4 | a `streams` quota of 2: a third replica waits, told `quota: "streams"`, and connects once a closed stream is let go |
+
+`test/browser.test.ts` (8), real Chrome through `puppeteer-core`, run
+where `CHROME_PATH` names it; the page reaches the router through a relay
+(`test/proxy.ts`) that counts its streams and loses or holds its writes:
+
+| # | Holds |
+| --- | --- |
+| 1 | a drag in one page drawn in another at its live offset with the dragger's cursor; the drop in both, one feed line |
+| 2 | offline (`setOfflineMode`): 20 drops wait, the chip says "Offline · 20 changes waiting"; back online, 20 feed lines |
+| 3 | a reload mid-queue, the first write's answer lost: the reopened page sends the ten under their keys, the lost one replayed, ten feed lines |
+| 4 | a reload with the network gone: the page from the service worker, the replica and its five waiting drops from IndexedDB; back online, five feed lines |
+| 5 | three tabs: one items stream (the leader's) and one cursor stream (the tab shown); the leader closed with a write's answer lost, the next leader sends it under its key: five drops, five lines |
+| 6 | the connection budget: three windows with `leader: false` hold six streams, and a write from the third is sent only after a stream closed; with the default, four streams, and it goes at once |
+| 7 | G14: a write from a tab that closes before its 412 is told to no tab; the tab left opens the merge note, mine and theirs |
+| 8 | a dot past the allowance: the toast names "no dots left", and one dot stays, in the page and on the server |
+
+`test/load.test.ts` (1), sized for CI: 20 people, 4 on full replicas and
+16 on the HTTP client, two streams each, cursors at 5 Hz, each making 100
+drops, 20 edits (30% on four hot cards), six dots on five and ten +1s,
+offline for 20 to 60 of their operations at a seeded point (`LOAD_SEED`).
+It holds no typed text lost, no key twice, every answered drop in the feed
+once, one feed line an edit that landed, spent and left dots the allowance,
+the +1s held the +1s landed, every replica equal to the server, every 403,
+409 and 412 the server answered told to the code that wrote it, and no 5xx.
+
+Each test was run against a mutation it must catch; the pull requests list
+them.
 
 ## Measured
 
-Not yet: the measurements (drop to visible by room size, cursor rates, the
-writer's busy share, a reveal at size, the return of a long offline queue)
-come with the next pull request, on a quiet machine.
+Not measured yet: the full run needs a quiet machine and comes in a later
+commit. It is one command, from this directory, about 40 minutes:
+
+```sh
+CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run bench
+```
+
+It writes `data/bench.json` and `data/bench.md`, each row a fixed count of
+operations with p50 and p99, the machine, its one-minute load at the start
+and the end, and the flags (`--sync 250` but where a row says; the room's
+plan lifted, so the database is measured and not the quota).
+`BENCH=smoke` runs every row at a cut size in a minute or two, to see that
+it works; its figures are not to be quoted.
+
+| Row | What | Measured |
+| --- | --- | --- |
+| Drop to visible | a drop's write to the last of N people's streams, and to a replica's live query, at 10, 25, 50 and 100 people beating at the adaptive rate | to come |
+| Cursor to visible | a beat to another's stream, N in 10, 25, 50, 100 by 2, 5, 10 Hz; the node's CPU at that rate (the writer's busy share) | to come |
+| The cursors rule | room-wide `read` against `read where board in (get members ...)`: a beat to the last of 100 scoped streams, and the node's CPU a beat | to come |
+| A write to what the rules read | `members` against `allowances` at 100 scoped streams (G17) | to come |
+| Bindings | a drop (`log_move`) against a +1 (none), and a group move of 50 cards | to come |
+| Storm | 16 replicas editing 4 hot cards: refusals a second, merged and sent again, notes opened, time to converge | to come |
+| Return | 100 and 500 queued drops sent at 0, 50 and 150 ms added round trip (the relay's delay): time to `pushed()` (G12) | to come |
+| Seed and resume | 2 000 items: seed to `ready()`, and a persisted reopen | to come |
+| The page | Chrome's CPU a second and frame times under 50 cursors at 5 Hz and 5 drops a second (with `CHROME_PATH`) | to come |
+| Memory | the node's RSS a scoped stream | to come |
+| Durability | a cursor beat at `--sync 250` against `always` | to come |
+| Export | the one `/batch` of 2 000 items and 10 000 feed lines | to come |
+| Wire | bytes a change on a stream, with and without `--http-gzip` | to come |
+| The keys | `_idempotency`'s bytes a key, extrapolated to 7 days at 5 drops a second (G18) | to come |
+
+The six-connection row is browser test 6: with `leader: false` a third
+window's write waits until a stream closes, however long that is. The
+headline, the largest room in which a drop is visible to everyone within
+100 ms p99 on one node, comes from the first row once it is measured.
 
 ## Gaps found
 
@@ -316,13 +385,18 @@ Each names what shows it and what the example does instead.
     pending store, decided by stamp (test 6); a draft the reveal refused is
     known by its missing row and sent face up from its entry (test 29).
 11. **The queue sends one write at a time** (G12): ten writes whose
-    answers were lost took 5 s to resend (test 14).
+    answers were lost took 5 s to resend (test 14); the bench's Return row
+    measures it at an added round trip.
 12. **A stream row overrides a pending write whole** (G13). Here: the
     canvas draws a card from the pending store while an edit waits.
-13. **A refusal of a closed tab's write is told to no tab** (G14), read in
-    fennec.js; the next pull request's browser test shows it. The pending
-    store is shared by an account's tabs, so the next tab's reconcile takes
-    it.
+13. **A refusal of a closed tab's write is told to no tab** (G14). Browser
+    test 7 shows it: the leader sends the closed tab's write, the 412
+    comes, and no tab's `onRefused` hears it. Here: each tab holds a Web
+    Lock for its life and marks its pending entries with it; a tab waits
+    for another's lock, and once it is let go reconciles that tab's
+    entries, so the merge note opens in the tab left. Lacking: the client
+    telling the leader's `onRefused`, or every tab's, of a write whose tab
+    is gone.
 14. **The JS client has no row read with its tag and no write with
     `If-Match`** (G15). Here: `fetch` for the settings dialog.
 15. **limits.html said there were no conditional requests** (G16).
@@ -331,7 +405,8 @@ Each names what shows it and what the example does instead.
     rules** (G17): a write to `members` cost 2.7 ms of node CPU at 50
     streams against 0.77 ms for `allowances`. Here: dots in `allowances`.
 17. **Once-only ends at `--idempotency-ttl`** (G18). Here: 7 days, the
-    length of offline pre-work; past it, a resent +1 counts twice.
+    length of offline pre-work; past it, a resent +1 counts twice
+    (operations test 3, at a TTL of 2 s, with the other writes' edges).
 18. **A named statement's body has no branch and no `put`** (G19):
     membership is two writes.
 19. **A room's `streams` quota above the node's `--http-max-streams` is
@@ -342,6 +417,24 @@ Each names what shows it and what the example does instead.
     `PATCH` of the board, a non-author's edit of a draft, a removed
     member's queued move. The replica resolves such a write, and the next
     seed puts the row right.
+21. **A closed stream keeps its place in the `streams` quota until the
+    server next writes to it** (new). A node finds the connection gone at
+    its next keep-alive, 20 s, and through the router the router's write
+    comes first: a stream closed with nothing written left the room's
+    quota full for 61 s, a third replica told `quota: "streams"` meanwhile
+    and backing off to 18.5 s between tries. Here: operations test 4
+    writes until the closed stream is let go (about a second). Lacking: the
+    server noticing a closed connection when it closes.
+22. **A write made just before a reload can be lost** (new). The replica
+    stores its queue in IndexedDB after the write, in the background, and
+    nothing tells the page it is stored: a reload right after the tenth
+    drop's write sent nine after it (browser test 3, before it waited for
+    IndexedDB to go quiet). Lacking: a promise for "stored", or the queue
+    stored before the write's promise is handed back.
+23. **The router has no gauge of a tenant's open streams** (new): the
+    design meant to count the page's streams from `/_metrics`, and nothing
+    there counts them by tenant (`fennec_node_streams` is a node's
+    archivers). Here: the browser tests count them at the relay.
 
 ## Files
 
@@ -357,6 +450,8 @@ src/cluster.ts           two tenant nodes and the router, and why each flag
 src/seed.ts              the demo room; insertMany for big boards
 src/main.ts              `npm start`
 scripts/                 cluster, setup, dev, bots, ci.sh
+scripts/bench.ts         `npm run bench`: the measurements, into data/bench.json and data/bench.md
+scripts/shots.ts         `npm run shots`: screenshots of a running `npm run dev`
 public/app.js            the room picker, the lobby and the board
 public/canvas.js         the SVG wall
 public/pending.js        the pending store, the edit path, the reveal's resend and the reconcile
@@ -367,4 +462,8 @@ public/sw.js             the offline shell
 test/harness.ts          a cluster a file, rooms, replicas in Node, raw streams
 test/board.test.ts       correctness
 test/security.test.ts    the matrix and the rest
+test/operations.test.ts  a room moved and a node killed under replicas, past the keys' TTL, the streams quota
+test/browser.test.ts     real Chrome, where CHROME_PATH names it
+test/load.test.ts        twenty people at once, offline in turns
+test/proxy.ts            the relay: a delay, an answer lost, a request held, the streams open counted
 ```

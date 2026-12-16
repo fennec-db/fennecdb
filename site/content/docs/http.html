@@ -424,6 +424,10 @@ write silently undoes the first. Read the row by its id and it comes with an
 is made only if the row is still the one you read — otherwise
 <code>412</code>, nothing written, and you read it again.</p>
 
+<p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a> uses both kinds: <code>If-Match</code> on its settings dialog's
+row, and a compare-and-set on a stamp the page read for a card's text,
+whose refusal it merges word by word.</p>
+
 <pre data-lang="bash">curl -si http://127.0.0.1:8080/articles/3
 # ETag: "9f2c51e0b7a64d38c1e5a20f3b9d7e64"
 # {"id":3,"title":"newer","year":2026,"tags":null}

@@ -105,7 +105,7 @@ routes.</p>
   <li><a href="http.html">HTTP endpoint</a>
     <p>Start a server and send it FennecQL from curl or any language's standard library: raw statements, batches, writes that are safe to retry and writes held to the row they read (<code>If-Match</code>). The <a href="http-reference.html">reference</a> has every route, status and stream, <a href="http-reference.html#gzip">answers in gzip</a> to clients across the network, and the <a href="http-reference.html#openapi">OpenAPI document</a> a client generator reads, which <a href="http-reference.html#compatibility">only grows</a>, and <a href="http-access.html">security and scoped access</a> the tokens and policies.</p></li>
   <li><a href="sync.html">Sync</a>
-    <p>A local replica that reads without the network and writes optimistically.</p></li>
+    <p>A local replica that reads without the network and writes optimistically; <a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a> is a live wall on it, many people writing at once, offline and in several tabs.</p></li>
   <li><a href="auth.html">Auth with your identity provider</a>
     <p>Tokens from Clerk, Auth0, Supabase Auth, Cognito, Firebase or Cloudflare Access held to a policy down to the rows and fields: what the server checks and what it does not, the keys kept fresh, the issuer and audience that hold a token to your application, claims by name in a rule, and a run.</p></li>
   <li><a href="files.html">Files with S3 and R2</a>

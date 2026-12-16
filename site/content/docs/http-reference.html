@@ -480,6 +480,11 @@ you read; if another write changed it since, the answer is <code>412
 Precondition Failed</code> and nothing is written. HTTP's own headers, as
 RFC 9110 has them: any client, proxy or generated SDK knows them.</p>
 
+<p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a>'s board settings dialog writes the board's row under the tag it
+read, an <code>Idempotency-Key</code> beside it; two facilitators saving at
+once get a 200 and a 412, and the dialog reads the row again (a 412 carries
+no values).</p>
+
 <pre data-lang="bash">curl -si http://127.0.0.1:8080/orders/42
 # HTTP/1.1 200 OK
 # ETag: "5c0e4a91d27b3f6e8a1c2d9b0e7f4a35"
