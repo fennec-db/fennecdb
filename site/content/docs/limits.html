@@ -249,8 +249,15 @@ file of its own, nodes hold many, and a router forwards each request to the
 right one (<a href="/docs/sharding-design#why-tenants-and-not-hash-partitioning">Sharding design</a>). The bound moves
 from "the database fits one machine" to "each tenant does" — a single tenant
 larger than a node is still out of reach. A single file has
-<a href="/docs/replication">read replicas</a>, but a tenant node does not yet,
-so a node that is down takes its tenants with it.</p>
+<a href="/docs/replication">read replicas</a>, and so does a tenant: a router
+with <code>--replicas</code> keeps each tenant's copy on another node, to
+fail over to when its node goes down, by itself under
+<code>--auto-failover</code> (<a
+href="/docs/sharding-failover#replicas-of-their-own">Replicas of their
+own</a>), and a tenant can have read replicas in other regions (<a
+href="/docs/sharding-read-replicas#read-replicas">Read replicas</a>, which
+answer marked reads). Without a copy to fail over to, a node that is down
+takes its tenants' writes with it.</p>
 </details>
 
 <h2 id="index-build-open-and-maintenance">Index build, open and maintenance</h2>
