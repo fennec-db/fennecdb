@@ -824,6 +824,24 @@ fn a_tenant_is_created_with_its_schema_by_the_routers_token_alone() {
     assert_eq!(c.nodes[0].tenants.names(), ["acme"]);
     let list = c.call("GET", "/_shard/tenants", "", Some("rt"));
     assert!(!body(&list).contains("globex"), "{}", list.1);
+
+    // One that reads but the node refuses is answered with the node's
+    // words as the node gave them, `{"error":"..."}` once: passed on
+    // quoted whole, the node's JSON was a string inside the router's
+    // `error`, its quotes escaped twice over.
+    let walks = r#"{"schema":"create collection notes (owner text @hash, title text); create statement retitle() public as set notes {title: 'x'} where title = 'y'"}"#;
+    let r = c.call("PUT", "/_shard/tenants/hooli", walks, Some("rt"));
+    assert_eq!(r.0, 400, "{}", r.1);
+    let said = fennec_core::json::parse_object(body(&r)).unwrap();
+    let error = said.iter().find(|(k, _)| k == "error").map(|(_, v)| v);
+    match error {
+        Some(Value::Text(e)) => {
+            assert!(e.contains("say `scans`"), "{}", r.1);
+            assert!(!e.contains('"') && !e.starts_with('{'), "{}", r.1);
+        }
+        _ => panic!("no error text: {}", r.1),
+    }
+    assert_eq!(c.nodes[0].tenants.names(), ["acme"]);
 }
 
 /// A claim its node holds (`Fennec-Wait`) longer than the router's upstream

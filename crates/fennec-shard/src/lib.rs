@@ -6325,7 +6325,7 @@ impl Router {
                         }
                         self.lease_now(&name);
                         return Err(match other {
-                            Ok((status, body)) => Fail(status, words(&body)),
+                            Ok((status, body)) => Fail(status, refusal(&body)),
                             Err(e) => Fail(502, format!("node `{name}` did not answer: {e}")),
                         });
                     }
@@ -6400,7 +6400,7 @@ impl Router {
             })?;
         // 404 from the node: already gone there, which is what was asked.
         if status != 204 && status != 404 {
-            return Err(Fail(status, words(&body)));
+            return Err(Fail(status, refusal(&body)));
         }
         let standby = self.read_dir().standby(&placement.node).map(str::to_string);
         self.write_dir().remove_tenant(tenant).map_err(internal)?;
@@ -7186,6 +7186,21 @@ fn said(node: &str, answer: &std::io::Result<(u16, Vec<u8>)>) -> String {
 #[cold]
 fn words(body: &[u8]) -> String {
     fennec_http::replication::peer_words_within(body.trim_ascii(), NODE_SHOWN)
+}
+
+/// A node's refusal passed on to the router's caller under the node's
+/// status: the `error` its JSON body says, read once, as the node would
+/// have answered it itself. `words` quotes the body whole, braces and all,
+/// so a schema the node refused at a create reached its caller as the
+/// node's JSON nested in a string inside the router's `error`, its quotes
+/// escaped twice over. A body naming no `error` text, or one longer than a
+/// node's words are shown, is shown as `words` shows any answer.
+#[cold]
+fn refusal(body: &[u8]) -> String {
+    match text_at(&fields_of(body), "error") {
+        Some(e) if e.chars().nth(NODE_SHOWN).is_none() => e.to_owned(),
+        _ => words(body),
+    }
 }
 
 /// The most of a node's answer [`words`] shows: a node's refusal whole, its
