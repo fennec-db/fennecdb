@@ -34,6 +34,8 @@ export interface MatchSpec {
   gatherMs?: number;
   /** Also list it in the lobby's `matches`, as the gate does: the bellhouses ring what is listed. */
   listed?: boolean;
+  /** The node it is made on: the router's pick in west unless given. */
+  node?: string;
 }
 
 export interface MadeTest {
@@ -89,7 +91,7 @@ export async function harness(o: HarnessOptions = {}): Promise<Harness> {
       const fen = mapNamed(s.map ?? (mode === 'duel' ? 'duel-eye' : 'fen-cross'));
       const keepers = s.keepers ?? Array.from({ length: MODES[mode].keepers }, (_, i) => `k${i + 1}`);
       const name = newMatchName();
-      const put = await cluster.shard('PUT', `/_shard/tenants/${name}`, { schema: MATCH_SCHEMA, quota: MATCH_QUOTA, region: 'west' });
+      const put = await cluster.shard('PUT', `/_shard/tenants/${name}`, { schema: MATCH_SCHEMA, quota: MATCH_QUOTA, ...(s.node ? { node: s.node } : { region: 'west' }) });
       if (put.status !== 201) throw new Error(`PUT ${name}: ${put.status} ${await put.text()}`);
       const len = s.len ?? 600_000;
       const last = s.last ?? MODES[mode].rounds;

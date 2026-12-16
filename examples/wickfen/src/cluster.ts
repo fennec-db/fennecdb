@@ -225,6 +225,13 @@ export class Cluster {
     ], { FENNEC_HTTP_TOKEN: this.opts.operatorToken });
   }
 
+  /** The process id of `name`: a node, `router` or `router-east`. */
+  pid(name: string): number {
+    const p = this.#procs.get(name);
+    if (!p?.child.pid) throw new Error(`${name} has not started`);
+    return p.child.pid;
+  }
+
   /** Kills node `name` as a machine lost would be: SIGKILL, and nothing it held let go. */
   async kill(name: string): Promise<void> {
     const p = this.#procs.get(name);
