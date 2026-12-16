@@ -79,13 +79,27 @@ export class Bellhouse {
    * ended itself (`abandon`).
    */
   start(): void {
+    if (this.#stop.signal.aborted) return;
     const lobby = connect(`${this.opts.router}/t/lobby`, { token: this.opts.tokens.settle() });
+    let failed = false;
     this.#unwatch = lobby.live(
       "get matches select name where phase = 'playing' and started >= now() - 3600000",
       (rows: { name: string }[]) => {
         for (const r of rows) this.ring(r.name);
       },
-      { collections: ['matches'], onError: (e: unknown) => this.#emit({ match: '', kind: 'error', error: String(e) }) },
+      {
+        collections: ['matches'],
+        // A run that failed -- its answer lost on the way -- would wait for
+        // the lobby's next change to run again, and a match listed in it be
+        // rung by nobody: the watch is begun again, which runs it at once.
+        onError: (e: unknown) => {
+          this.#emit({ match: '', kind: 'error', error: String(e) });
+          if (failed) return;
+          failed = true;
+          this.#unwatch?.();
+          setTimeout(() => this.start(), 500);
+        },
+      },
     );
   }
 
@@ -130,7 +144,12 @@ export class Bellhouse {
       ends_at: string;
       settled_seq: number | null;
     }[];
-    if (!m || m.phase !== 'over' || (m.settled_seq !== null && m.settled_seq !== undefined)) return;
+    if (!m || m.phase !== 'over') return;
+    if (m.settled_seq !== null && m.settled_seq !== undefined) {
+      // Settled already, by the other bellhouse or by a write of this one's whose answer was lost.
+      this.#emit({ match, kind: 'settled', seq: m.settled_seq, replayed: true });
+      return;
+    }
     const keepers = (await db.rows('get keepers select sub, name order seat')) as { sub: string; name: string }[];
     const standings = (await db.call('standings')).rows as { owner: string; score: number }[];
     // The season is the month of the last bell on the server's clock, so

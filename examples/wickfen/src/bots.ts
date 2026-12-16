@@ -43,9 +43,15 @@ export interface BotOptions {
 const NAMES = ['Moth', 'Heron', 'Newt', 'Rail', 'Teal', 'Snipe', 'Vole', 'Bittern'];
 export const isBot = (sub: string): boolean => sub.startsWith('bot-');
 
-/** What a bot says of a match once it is over: its orders sent, those refused, and its board against the server's. */
+/**
+ * What a bot says of a match once it is over: its orders sent; those the
+ * server answered, and those whose promise failed -- each a refusal told to
+ * `onRefused`, listed -- and its board against the server's.
+ */
 export interface Played {
   sent: number;
+  answered: number;
+  failed: number;
   refused: { status: number; reason?: string }[];
   /** Where `check` was asked: the replica's board equal to the server's. */
   agreed?: boolean;
@@ -172,7 +178,7 @@ class Bot {
     const { opts } = this.house;
     this.house.event(this, 'playing', { match });
     const local = await Fennec.open(opts.wasm);
-    const tally: Played = { sent: 0, refused: [] };
+    const tally: Played = { sent: 0, answered: 0, failed: 0, refused: [] };
     const inFlight = new Set<Promise<void>>();
     let closing = false;
     const db: FennecSync = await sync({
@@ -215,9 +221,10 @@ class Bot {
           const think = Math.max(0, Math.min(left - 200, most * (0.2 + Math.random() * 0.8)));
           setTimeout(() => {
             if (closing) return;
-            const p = this.#order(db, m.round).then(
-              (sent) => void (tally.sent += sent ? 1 : 0),
-              () => {},
+            // An order's promise is the server's answer: kept, or refused and put back.
+            const p = this.#order(db, m.round, tally).then(
+              (sent) => void (tally.answered += sent ? 1 : 0),
+              () => void tally.failed++,
             );
             inFlight.add(p);
             void p.finally(() => inFlight.delete(p));
@@ -241,7 +248,17 @@ class Bot {
   /** Whether the replica's board comes to equal the server's public one, waited for as its board changes, 15 s at most. */
   async #agrees(db: FennecSync): Promise<boolean> {
     const q = 'get board select hex, state, owner, changed_in order hex';
-    const server = JSON.stringify(await db.remote.rows(q));
+    // The server's board, read again where the answer was lost on the way.
+    let server = '';
+    for (let n = 0; ; n++) {
+      try {
+        server = JSON.stringify(await db.remote.rows(q));
+        break;
+      } catch (e) {
+        if (n >= 5 || (e as { status?: number }).status !== undefined) throw e;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
     return new Promise<boolean>((resolve) => {
       let stop = () => {};
       const t = setTimeout(() => (stop(), resolve(false)), 15_000);
@@ -255,7 +272,7 @@ class Bot {
   }
 
   /** The move: a wisp where one is in reach, else open reed no other keeper borders, else any. True once it is sent. */
-  async #order(db: FennecSync, round: number): Promise<boolean> {
+  async #order(db: FennecSync, round: number, tally: Played): Promise<boolean> {
     const board = (await db.from('board').rows()) as unknown as BoardRow[];
     const at = new Map(board.map((c) => [`${c.q},${c.r}`, c]));
     const byHex = new Map(board.map((c) => [c.hex, c]));
@@ -271,7 +288,9 @@ class Bot {
       return byHex.get(dst)!.value * 2 - (contested ? 1 : 0) + Math.random();
     };
     const best = options.reduce((a, b) => (worth(b) > worth(a) ? b : a));
-    await db.from('orders').insertNew({ keeper: this.sub, round, src: best.src, dst: best.dst });
+    const sent = db.from('orders').insertNew({ keeper: this.sub, round, src: best.src, dst: best.dst });
+    tally.sent++;
+    await sent;
     return true;
   }
 }
