@@ -184,8 +184,8 @@ orders  read  where keeper = $jwt.sub or round in (get rounds select n)  for kee
 
 The page's replica (`public/app.js`) shapes the board with **no `select`**:
 the token's rule does the hiding, and a write that changed only withheld
-fields is told to no stream. (A `select` naming only shown fields is told of
-it today: finding F1 below.)
+fields is told to no stream. (A `select` naming only shown fields was told of
+it until fennecdb's #900, which landed with this example: finding F1 below.)
 
 ```js
 shapes: [{ collection: 'match' }, { collection: 'board' }, { collection: 'keepers' }, { collection: 'orders', key: 'key' }],
@@ -264,7 +264,7 @@ found:
 
 | # | Finding | Status |
 | --- | --- | --- |
-| F1 | A scoped stream whose own `select` names only shown fields is told of writes that changed only withheld fields: with the board shaped as a `select`, every keeper learned which hex another kindled, 4 ms after. | Being fixed in fennecdb beside this pull request. Wickfen shapes the board with no `select`, and its side-channel test fails on a `select` shape until the fix lands |
+| F1 | A scoped stream whose own `select` names only shown fields is told of writes that changed only withheld fields: with the board shaped as a `select`, every keeper learned which hex another kindled, 4 ms after. | Fixed in fennecdb #900, which landed in the same train as this example. Wickfen still shapes the board with no `select`, which never leaked |
 | F2 | A held request answered at its wait's end gives its last run's answer, stale by up to the wait, marked by nothing: the bellhouse that lost the last bell is told `play` after the match is over. (A held write with no `require` answers `200` with no rows there; the claim, with one, `412`.) | Filed for the owner's queue. `src/bell.ts` takes no answer that did not move the match on, held by `test/bell.test.ts` |
 | F3 | A deleted tenant leaves `<t>.fennec.lock` on every node that held it: a tenant per match leaves one file per match | Filed. This pull request deletes no match yet; PR 2 will, and will show it |
 | F4 | A tenant made with its schema logs each statement its policy names as missing, at its creation: 8 lines a match | Filed (log noise) |
