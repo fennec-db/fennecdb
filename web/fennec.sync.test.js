@@ -1533,6 +1533,214 @@ test('with no lock manager two tabs on one key leave a store that restores, the 
   }
 });
 
+/**
+ * Hides the runtime's own `navigator.locks` -- Node 26 has one, CI's Node
+ * 22 none -- as a browser without it has none; returns what shows it again.
+ */
+function withoutLocks() {
+  const nav = globalThis.navigator;
+  if (nav) Object.defineProperty(nav, 'locks', { value: undefined, configurable: true });
+  return () => {
+    if (nav) delete nav.locks;
+  };
+}
+
+/** The claim `key`'s store holds (`claim`). */
+const claimOf = (idb, key) => idb.arrays.get(JSON.stringify(['fennecdb/owner', key]));
+
+/**
+ * The next turn of the event loop. A replica started over a database opened
+ * before (`local`) claims the store in microtasks where it waits for
+ * nothing: by this turn, it has.
+ */
+const turn = () => new Promise((r) => setImmediate(r));
+
+const TASKS = [{ collection: 'tasks', where: { status: 'open' }, key: 'key' }];
+
+// With no lock manager a replica closed while its persist was out let go of
+// nothing (`#letGo` had no lock to hold it by): the next replica of the
+// page claimed the store as it started, under that persist, which then
+// stored nothing -- the writes made offline before the close neither stored
+// nor sent, the closed one's `onError` alone saying so (all 10 in 30 of 30
+// reopens on Node 22). The next replica waits for it, as the lock would.
+test('with no lock manager a replica started on a key a closed one is storing waits, and sends its writes', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  await s.run('put tasks $1', [filler]);
+  const shown = withoutLocks();
+  const cryptoKey = await aes();
+  const errors = [];
+  const a = await open(s.url, { persist: 'reopen', cryptoKey, onError: (e) => errors.push(e) });
+  const local = await Fennec.open(wasm);
+  let seal = null;
+  let b = null;
+  try {
+    await a.ready();
+    await until(() => idb.records.has('reopen'), 'the first stored its replica');
+    const claimed = claimOf(idb, 'reopen');
+    a.setOnline(false);
+    seal = holdSeal();
+    a.from('tasks').where('key', 'a').update({ title: 'A1' }).catch(() => {});
+    await seal.hit;
+    // Written while A1's persist is out.
+    a.from('tasks').where('key', 'b').update({ title: 'A2' }).catch(() => {});
+    closeHeld(a);
+    const opening = sync({ url: s.url, local, persist: 'reopen', cryptoKey, shapes: TASKS });
+    await turn();
+    assert.equal(claimOf(idb, 'reopen'), claimed, "nothing claims the store while the closed replica's persist is out");
+    seal.release();
+    b = await opening;
+    const titles = async () => (await s.run('get tasks where key in ["a", "b"] select title order key')).map((r) => r.title).join();
+    await until(async () => (await titles()) === 'A1,A2', 'the next replica sent both writes the closed one stored');
+    assert.deepEqual(errors.filter((e) => /not stored/.test(e.message)), []);
+    await until(() => restoresAs('reopen', cryptoKey, b), "the store restores as the next replica's copy");
+  } finally {
+    seal?.release();
+    seal?.undo();
+    a.close();
+    b?.close();
+    shown();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+// Past the bound a replica closed with no lock manager lets go all the
+// same, as with one: a hung IndexedDB call holds the next replica of the
+// page back 5 s, never for good, and the persist still out stores nothing
+// once that one claimed the store.
+test('with no lock manager a replica whose persist outlasts its close holds the next one back till the bound', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  await s.run('put tasks $1', [filler]);
+  const shown = withoutLocks();
+  const cryptoKey = await aes();
+  const errors = [];
+  const a = await open(s.url, { persist: 'outlast', cryptoKey, onError: (e) => errors.push(e) });
+  const local = await Fennec.open(wasm);
+  let seal = null;
+  let b = null;
+  try {
+    await a.ready();
+    await until(() => idb.records.has('outlast'), 'the first stored its replica');
+    const claimed = claimOf(idb, 'outlast');
+    a.setOnline(false);
+    seal = holdSeal();
+    a.from('tasks').where('key', 'a').update({ title: 'A' }).catch(() => {});
+    await seal.hit;
+    const bound = closeHeld(a);
+    const opening = sync({ url: s.url, local, persist: 'outlast', cryptoKey, shapes: TASKS });
+    await turn();
+    assert.equal(claimOf(idb, 'outlast'), claimed, "nothing claims the store while the closed replica's persist is out");
+    // The 5 s the closed one waits for its persist pass, the persist still out.
+    bound.pass();
+    b = await opening;
+    await b.ready();
+    await b.from('tasks').where('key', 'b').update({ title: 'B' });
+    await b.pushed();
+    await until(() => restoresAs('outlast', cryptoKey, b), "the store restores as the next replica's copy");
+    seal.release();
+    await until(() => errors.length, 'the closed one told what it did not store');
+    assert.match(errors.map((e) => e.message).join('\n'), /outlast: what was written since the last persist is not stored: another replica claimed the store since/);
+    await until(() => restoresAs('outlast', cryptoKey, b), "the store restores as the next replica's copy still");
+  } finally {
+    seal?.release();
+    seal?.undo();
+    a.close();
+    b?.close();
+    shown();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+// With no lock manager two replicas of the page hold one key at once, the
+// last started storing it. Closed together -- a sign-out -- the next
+// replica waits for each: waiting for the last to close alone, it claimed
+// the store under the persist of the one storing it.
+test('with no lock manager a replica started on a key waits for every replica of the page that closed on it', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  await s.run('put tasks $1', [filler]);
+  const shown = withoutLocks();
+  const cryptoKey = await aes();
+  const errors = [];
+  const a = await open(s.url, { persist: 'both', cryptoKey, onError: () => {} });
+  const local = await Fennec.open(wasm);
+  let seal = null;
+  let b = null;
+  let c = null;
+  try {
+    await a.ready();
+    await until(() => idb.records.has('both'), 'the first stored its replica');
+    b = await open(s.url, { persist: 'both', cryptoKey, onError: (e) => errors.push(e) });
+    await b.ready();
+    await until(() => restoresAs('both', cryptoKey, b), "the store restores as the second's copy");
+    const claimed = claimOf(idb, 'both');
+    b.setOnline(false);
+    seal = holdSeal();
+    b.from('tasks').where('key', 'b').update({ title: 'B' }).catch(() => {});
+    await seal.hit;
+    closeHeld(b);
+    a.close();
+    const opening = sync({ url: s.url, local, persist: 'both', cryptoKey, shapes: TASKS });
+    await turn();
+    assert.equal(claimOf(idb, 'both'), claimed, "nothing claims the store while the second's persist is out");
+    seal.release();
+    c = await opening;
+    await until(async () => (await s.run('get tasks where key = "b" select title'))[0].title === 'B', "the next replica sent the second's write");
+    assert.deepEqual(errors.filter((e) => /not stored/.test(e.message)), []);
+    await until(() => restoresAs('both', cryptoKey, c), "the store restores as the next replica's copy");
+  } finally {
+    seal?.release();
+    seal?.undo();
+    a.close();
+    b?.close();
+    c?.close();
+    shown();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+// `unpersist` with no lock manager deleted the store under the persist a
+// closed replica had out: the store went all the same, and that replica's
+// `onError` told of writes lost. It waits for the persist, as with one.
+test('with no lock manager unpersist waits for a replica of the page closed with its persist out', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  await s.run('put tasks $1', [filler]);
+  const shown = withoutLocks();
+  const cryptoKey = await aes();
+  const errors = [];
+  const a = await open(s.url, { persist: 'drop', cryptoKey, onError: (e) => errors.push(e) });
+  let seal = null;
+  try {
+    await a.ready();
+    await until(() => idb.records.has('drop'), 'the replica stored its image');
+    a.setOnline(false);
+    seal = holdSeal();
+    a.from('tasks').where('key', 'a').update({ title: 'A' }).catch(() => {});
+    await seal.hit;
+    closeHeld(a);
+    const deleting = unpersist('drop');
+    await turn();
+    assert.ok(idb.records.has('drop'), "the store is not deleted under the closed replica's persist");
+    seal.release();
+    await deleting;
+    assert.deepEqual([...idb.records.keys()].filter((k) => k.startsWith('drop')), [], 'the key and its chunks gone');
+    assert.equal(claimOf(idb, 'drop'), undefined, "and the replica's claim");
+    assert.deepEqual(errors.filter((e) => /not stored/.test(e.message)), []);
+  } finally {
+    seal?.release();
+    seal?.undo();
+    a.close();
+    shown();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
 // A tab whose read of the store failed as it took the lead -- IndexedDB's
 // own failure, not a store that does not open -- stored nothing there for
 // the rest of the session, and only `onError` said so.

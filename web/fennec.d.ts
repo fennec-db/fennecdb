@@ -1777,8 +1777,9 @@ export function restore(fennec: Fennec<any, any>, key?: string, opts?: PersistOp
  * by nine digits is read as this key's chunk; avoid such names. Refused
  * while a replica (`sync`'s `persist`) keeps the key in this browser,
  * asked of `locks` -- the lock manager the replicas were given -- or
- * `navigator.locks`; one this page closed is waited for. With neither, a
- * replica that keeps the key stores nothing there from then on
+ * `navigator.locks`. One this page closed is waited for, with a lock
+ * manager or none; with none, a replica that keeps the key stores nothing
+ * there from then on
  * (`status()`'s `unkept`). Every database's next `persist` in this page
  * stores its image whole; another page's plain `persist` of the key is
  * not reached, and goes on in chunks its `restore` does not find.
@@ -1929,7 +1930,10 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
    * stores the key, and the others nothing from then on. `close()` stores
    * what was written before it, then lets go of the key; past 5 s it lets
    * go all the same, and its persist out stores nothing once another
-   * replica claimed the store, `onError` told what was not stored.
+   * replica claimed the store, `onError` told what was not stored. With
+   * no lock manager a replica of this page -- this process, in Node --
+   * waits for those closed on the key before it claims the store; a close
+   * in another tab is not seen.
    */
   persist?: string;
   /** Seals the stored image and its chunks with AES-GCM (`persist`). */

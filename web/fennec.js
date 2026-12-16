@@ -1294,7 +1294,11 @@ const storeLock = (key) => `fennecdb/persist:${key}`;
 /** How long a closed replica waits for its persist before it lets go of its key's lock (`#letGo`). */
 const LET_GO_MS = 5000;
 
-/** Per key, a replica of this page letting go of its lock: settled once the lock is free (`#letGo`). */
+/**
+ * Per key, the replicas of this page letting go of it: settled once the
+ * key's lock is free -- with no lock manager, once each has let go -- which
+ * a replica starting on the key and `unpersist` wait for (`#letGo`).
+ */
 const letting = new Map();
 
 /** IndexedDB's own failures reading a store or claiming it, not a store that does not open: tried again, it may (`#takeStore`). */
@@ -1327,9 +1331,10 @@ async function claim(key) {
 /**
  * Deletes what `persist` stored under `key`, its image, its chunks and a
  * replica's claim on it, and nothing else; refused while a replica keeps
- * the key in this browser (with `locks`, the one replicas were given). The
- * connection is let go of: every database's next `persist` in this page
- * stores an image.
+ * the key in this browser (with `locks`, the one replicas were given), once
+ * those of this page that closed on it let go (`letting`). The connection
+ * is let go of: every database's next `persist` in this page stores an
+ * image.
  */
 export async function unpersist(key, opts = {}) {
   const drop = () =>
@@ -1343,8 +1348,11 @@ export async function unpersist(key, opts = {}) {
       };
     });
   const locks = opts.locks ?? globalThis.navigator?.locks;
-  if (!locks) return drop();
+  // A replica of this page that closed stores what was written before its
+  // close first, with a lock manager or none: deleted under that persist,
+  // the store was gone all the same, and its `onError` told of writes lost.
   await letting.get(key);
+  if (!locks) return drop();
   return locks.request(storeLock(key), { ifAvailable: true }, (lock) => {
     if (lock === null) throw new FennecError(`${key} is kept by a replica that runs in this browser (sync's persist): close it first`);
     return drop();
@@ -2406,7 +2414,11 @@ export class FennecSync {
   #unkept = null;
   #unkeptAgain = false;
   #taking = null;
-  /** The key's lock held, or no lock manager to hold one with; its release, and its request. */
+  /**
+   * The key's lock held, or no lock manager to hold one with; its release,
+   * and its request -- with no lock manager, a promise that release settles
+   * (`start`).
+   */
   #holding = false;
   #releaseStore = null;
   #storeAsk = null;
@@ -3705,10 +3717,19 @@ export class FennecSync {
       // A tab with no election takes its key's lock before it reads the
       // store, as it stands, and claims the store; one an election may make
       // leader does so then. With no lock manager each tab claims it, the
-      // last one storing there.
+      // last one storing there -- once the replicas of this page that
+      // closed on the key stored what was written before their close
+      // (`letting`), as the lock would have waited for them: claimed under
+      // that persist, it stored nothing, and the writes, unsent, were lost
+      // (all 10 in 30 of 30 reopens in Node 22, which has no lock manager).
+      // The key is then held by a promise of its own, settled as `#letGo`
+      // lets go of it.
       if (this.#stores()) {
-        if (!this.#locks) this.#holding = true;
-        else if (this.#single()) await this.#tryStore();
+        if (!this.#locks) {
+          await letting.get(this.#persistKey);
+          this.#holding = true;
+          this.#storeAsk = new Promise((r) => (this.#releaseStore = r));
+        } else if (this.#single()) await this.#tryStore();
         if (this.#holding) await this.#claimFirst();
       }
       await this.#loadPersist();
@@ -4219,17 +4240,24 @@ export class FennecSync {
    * read the store replaced a record that tab's chunks were sealed after,
    * and it never restored again. Past `LET_GO_MS` it is let go of all the
    * same: that persist's write stores nothing once the next replica claimed
-   * the store, and none is started after it.
+   * the store, and none is started after it. With no lock manager nothing
+   * else holds the next replica of this page back: it waits for `letting`.
    */
   #letGo() {
     const release = this.#releaseStore;
     if (!release) return;
     this.#releaseStore = null;
     const key = this.#persistKey;
-    const free = this.#storeAsk.then(
+    const mine = this.#storeAsk.then(
       () => {},
       () => {},
     );
+    // And once those of this page that closed before have let go: with no
+    // lock manager several hold the key at once, and the one storing it --
+    // the last started -- may close first. With one, they let go before
+    // this one took the lock.
+    const before = letting.get(key);
+    const free = before ? Promise.all([before, mine]).then(() => {}) : mine;
     letting.set(key, free);
     free.then(() => letting.get(key) === free && letting.delete(key));
     let t = null;
