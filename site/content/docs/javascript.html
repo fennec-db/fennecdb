@@ -94,7 +94,8 @@ a burst of writes runs it once after the run under way, and a stream that
 ends is opened again, its seed running the query, since writes may have
 come between. <code>useLiveQuery</code> takes the endpoint as it takes a
 replica. Under a scoped token the server tells such a stream of the writes
-to rows the token may read, and of no other (<a href="/docs/http-reference#subscriptions">HTTP</a>).
+to rows the token may read, and of no other, nor of one changing only fields
+the token is not shown (<a href="/docs/http-reference#subscriptions">HTTP</a>).
 A token refused, or lapsed under an open stream -- the server ends a stream
 at its token's <code>exp</code> -- is a <code>FennecError</code> of status
 401 to <code>onError</code>, and the live query stops there, for the app to

@@ -2089,6 +2089,70 @@ test('a live query over HTTP follows the writes a scoped token may read, and no 
   }
 });
 
+// A replica of a token whose read rule names the fields it shows, shaped by
+// a select of those fields alone: the server keeps a digest of each row it
+// sent such a stream, so a write changing only a withheld field reaches it
+// as nothing -- sent, its arrival told the token when that field changed
+// (Wickfen's F1) -- and a shown one as the row. Its stream is tapped: the
+// replica's rows read the same either way.
+test("a replica's select of shown fields hears nothing of a withheld write", { skip, concurrency: false }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fennec-sync-withheld-'));
+  const secret = 'web-tests-jwt-secret-of-32-bytes-or-more';
+  const policy = join(dir, 'policy.txt');
+  await writeFile(policy, 'board read(hex, state) for keeper\n');
+  const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 'root', '--jwt-secret', secret, '--policy', policy], 'fennec-http');
+  let db;
+  try {
+    const root = client.connect(s.url, { token: 'root' });
+    await root.run('create collection board (hex int @unique, state text, heat int)');
+    await root.run('put board [{hex: 1, state: "open", heat: 0}, {hex: 2, state: "open", heat: 0}]');
+    const heard = [];
+    db = await sync({
+      url: s.url,
+      token: await jwt(secret, { sub: 'kB', role: 'keeper', exp: Math.floor(Date.now() / 1000) + 600 }),
+      local: await Fennec.open(wasm),
+      leader: false,
+      shapes: [{ collection: 'board', select: ['hex', 'state'] }],
+      fetch: async (u, init) => {
+        const r = await fetch(u, init);
+        if (!new URL(String(u)).pathname.endsWith('/changes') || !r.body) return r;
+        const [mine, theirs] = r.body.tee();
+        (async () => {
+          const dec = new TextDecoder();
+          let buf = '';
+          try {
+            for await (const chunk of mine) {
+              buf += dec.decode(chunk, { stream: true });
+              for (let i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) {
+                const m = buf.slice(0, i).match(/^event: change\ndata: (.*)$/m);
+                if (m) heard.push(m[1]);
+              }
+            }
+          } catch {
+            /* the stream was cancelled */
+          }
+        })();
+        return new Response(theirs, { status: r.status, statusText: r.statusText, headers: r.headers });
+      },
+    });
+    await db.ready();
+    // Another keeper kindles hex 1, its heat alone; then hex 2 is lit. Hex
+    // 2's event comes, and hex 1 rides on no event before it or with it.
+    await root.run('set board {heat: 1} where hex = 1');
+    await root.run('set board {state: "lit"} where hex = 2');
+    await until(() => heard.some((e) => e.includes('"id":2,')), 'hex 2 lit');
+    assert.ok(!heard.some((e) => e.includes('"id":1,')), `the kindling told: ${heard.join('\n')}`);
+    // Hex 1 lit, a shown change: heard and landed.
+    await root.run('set board {state: "lit"} where hex = 1');
+    await until(async () => (await db.from('board').where('hex', 1).first())?.state === 'lit', 'hex 1 lit');
+    assert.ok(heard.some((e) => e.includes('"id":1,')), heard.join('\n'));
+  } finally {
+    db?.close();
+    s.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 // A replica's sync hands its tokenProvider why a token is wanted, against a
 // real server and Node's own fetch: the token's `exp` passed
 // (`token_expired`) -- at the stream's end, and at a stream refused at its
