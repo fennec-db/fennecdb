@@ -1,0 +1,3 @@
+{ "name": "duel-twin-pools", "mode": "duel",
+  "pools": [[0, 1], [3, -2]],
+  "wisps": [[2, -1]] }

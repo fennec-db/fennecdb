@@ -876,6 +876,172 @@ fn listen(s: &mut TcpStream, heard: &mut String, until: &dyn Fn(&str) -> bool, b
     }
 }
 
+/// Wickfen's board: a keeper reads every hex's state, never its heat nor
+/// who kindled it; a watcher the hexes lit, through another collection; a
+/// scout the hexes not shut, through the rule's own filter.
+const BOARD: &str = r#"
+board  read(hex, state)                                      for keeper
+board  read(hex, state)  where hex in (get lit select hex)   for watcher
+lit    read                                                  for watcher
+board  read(hex, state)  where state != "shut"               for scout
+"#;
+
+const BOARD_SETUP: &[&str] = &[
+    "create collection board (hex int @unique, state text, heat int, by text)",
+    "create collection lit (hex int)",
+    r#"put board [{hex: 1, state: "open", heat: 0, by: ""}, {hex: 2, state: "open", heat: 0, by: ""},
+                  {hex: 3, state: "open", heat: 0, by: ""}]"#,
+];
+
+/// A stream opened at `target`, read to its seed.
+fn stream(n: &Node, token: &str, target: &str) -> (TcpStream, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", n.port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    write!(
+        s,
+        "GET {target} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\n\r\n"
+    )
+    .unwrap();
+    let mut heard = String::new();
+    hear(&mut s, &mut heard, &|h| h.contains("event: seed"));
+    (s, heard)
+}
+
+/// Reads the stream into `heard` until `until` holds: what must come.
+fn hear(s: &mut TcpStream, heard: &mut String, until: &dyn Fn(&str) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut buf = [0u8; 4096];
+    while !until(heard) {
+        assert!(Instant::now() < deadline, "never came: {heard}");
+        match s.read(&mut buf) {
+            Ok(0) => panic!("the stream ended: {heard}"),
+            Ok(k) => heard.push_str(&String::from_utf8_lossy(&buf[..k])),
+            Err(_) => {}
+        }
+    }
+}
+
+/// The change events heard, in order, each its data alone.
+fn changes(heard: &str) -> Vec<&str> {
+    heard
+        .split("event: change\ndata: ")
+        .skip(1)
+        .map(|e| e.split("\n\n").next().unwrap_or(""))
+        .collect()
+}
+
+/// A stream's own `select` opens nothing a read rule withholds: a keeper's
+/// stream naming the fields it is shown, which leaves no column to mask,
+/// was sent hex 1 again as another keeper kindled it -- its `heat` and
+/// `by` withheld, its state the same -- 4 ms after the order, and so told
+/// where they kindled before the bell (Wickfen's F1). Now it hears of hex 1
+/// only once its state changes, as the stream with no `select`, which the
+/// mask held, always did. Each hex's write lands before the next is
+/// written: whether a look reads them apart or in one batch, hex 1's
+/// kindling rides on no event.
+#[test]
+fn a_streams_own_select_opens_nothing_a_rule_withholds() {
+    let n = start_with(BOARD, BOARD_SETUP, false);
+    let k = n.token(r#"{"sub":"kB","role":"keeper"}"#);
+    let root = |sql: &str| assert_eq!(n.query(ROOT, sql, "").0, 200, "{sql}");
+    let mut streams = [
+        stream(&n, &k, "/board/changes?select=hex,state"),
+        stream(&n, &k, "/board/changes?select=id,state"),
+        stream(&n, &k, "/board/changes"),
+    ];
+    for (_, seed) in &streams {
+        assert!(
+            !seed.contains("\"heat\":0") && !seed.contains("\"by\":\"\""),
+            "{seed}"
+        );
+    }
+    root(r#"set board {heat: 1, by: "kA"} where hex = 1"#);
+    root(r#"set board {state: "lit"} where hex = 2"#);
+    for (s, heard) in &mut streams {
+        hear(s, heard, &|h| {
+            changes(h).iter().any(|e| e.contains(r#""id":2,"#))
+        });
+        for e in changes(heard) {
+            assert!(
+                !e.contains(r#""id":1,"#) && !e.contains("kA"),
+                "the kindling told: {e}"
+            );
+        }
+    }
+    root(r#"set board {state: "lit"} where hex = 1"#);
+    for (s, heard) in &mut streams {
+        hear(s, heard, &|h| {
+            changes(h).iter().any(|e| e.contains(r#""id":1,"#))
+        });
+        let told = changes(heard)
+            .into_iter()
+            .find(|e| e.contains(r#""id":1,"#));
+        assert!(
+            told.is_some_and(|e| e.contains(r#""state":"lit""#)),
+            "{heard}"
+        );
+    }
+}
+
+/// A row entering and leaving what a rule lets a stream read is told so
+/// through a `select` of shown fields, as without one, and a withheld write
+/// between rides on none of those events: through another collection
+/// (`sse::Reach`, the rows the shape holds again diffed against those sent,
+/// each sent row's digest asked), and through the rule's own filter. A row
+/// that left and comes back showing what it showed is sent again: its
+/// digest went with it.
+#[test]
+fn a_row_entering_and_leaving_reach_is_told_through_a_select() {
+    let n = start_with(BOARD, BOARD_SETUP, false);
+    let root = |sql: &str| assert_eq!(n.query(ROOT, sql, "").0, 200, "{sql}");
+    let w = n.token(r#"{"sub":"w","role":"watcher"}"#);
+    let (mut ws, mut wh) = stream(&n, &w, "/board/changes?select=hex,state");
+    assert!(wh.contains(r#""rows":[]"#), "{wh}");
+    let sc = n.token(r#"{"sub":"s","role":"scout"}"#);
+    let (mut ss, mut sh) = stream(&n, &sc, "/board/changes?select=hex,state");
+
+    // Hex 1 lit: it enters with no write to the board. Its heat moves,
+    // then hex 2 is lit: hex 2 enters, and nothing of hex 1 with it.
+    root("insert lit {hex: 1}");
+    hear(&mut ws, &mut wh, &|h| changes(h).len() == 1);
+    assert!(changes(&wh)[0].contains(r#""id":1,"#), "{wh}");
+    root("set board {heat: 5} where hex = 1");
+    root("insert lit {hex: 2}");
+    hear(&mut ws, &mut wh, &|h| changes(h).len() == 2);
+    let second = changes(&wh)[1];
+    assert!(
+        second.contains(r#""id":2,"#) && !second.contains(r#""id":1,"#),
+        "{wh}"
+    );
+    // Hex 1 put out: a deletion of the row it was sent. Lit again, showing
+    // what it showed, it is sent again.
+    root("del lit where hex = 1");
+    hear(&mut ws, &mut wh, &|h| changes(h).len() == 3);
+    assert!(changes(&wh)[2].contains(r#""dels":[1]"#), "{wh}");
+    root("insert lit {hex: 1}");
+    hear(&mut ws, &mut wh, &|h| changes(h).len() == 4);
+    let back = changes(&wh)[3];
+    assert!(
+        back.contains(r#""id":1,"#) && !back.contains(r#""id":2,"#),
+        "{wh}"
+    );
+
+    // Hex 3 shut leaves the scout's reach; hex 2's heat moves, withheld;
+    // hex 3 opened again enters, and nothing of hex 2 came between.
+    root(r#"set board {state: "shut"} where hex = 3"#);
+    hear(&mut ss, &mut sh, &|h| changes(h).len() == 1);
+    assert!(changes(&sh)[0].contains(r#""dels":[3]"#), "{sh}");
+    root("set board {heat: 8} where hex = 2");
+    root(r#"set board {state: "open"} where hex = 3"#);
+    hear(&mut ss, &mut sh, &|h| changes(h).len() == 2);
+    let open = changes(&sh)[1];
+    assert!(
+        open.contains(r#""id":3,"#) && !open.contains(r#""id":2,"#),
+        "{sh}"
+    );
+}
+
 /// A rule's field list parses as `update`'s, and `read` beside it shows
 /// every field.
 #[test]

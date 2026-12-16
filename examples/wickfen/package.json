@@ -1,0 +1,31 @@
+{
+  "name": "fennecdb-wickfen",
+  "private": true,
+  "type": "module",
+  "description": "Wickfen, a multiplayer game of lanterns in a night fen, held by fennec-server alone: rules as statements bound to writes, a held call as the round's clock, fog of war by policy on live streams, a tenant per match behind fennec-shard, and browser replicas that predict each move",
+  "scripts": {
+    "cluster": "tsx scripts/cluster.ts",
+    "start": "tsx src/main.ts",
+    "dev": "tsx scripts/dev.ts",
+    "bell": "tsx scripts/bell.ts",
+    "lint": "tsc --noEmit && eslint . --max-warnings 0",
+    "test": "node --import tsx --test --test-reporter=spec --test-concurrency=1 test/*.test.ts",
+    "ci": "sh scripts/ci.sh"
+  },
+  "dependencies": {
+    "@fennecdb/web": "0.2.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "26.6.4",
+    "eslint": "9.39.5",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.71.0"
+  },
+  "overrides": {
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "11.0.10"
+    }
+  }
+}

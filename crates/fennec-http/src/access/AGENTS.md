@@ -52,7 +52,13 @@ does.](../../../../docs/design/access.md#field-lists)** `fields::hold` and
 `fields::write` guard or refuse (403) each use of it before the rules are
 ANDed in; it is `null` in a row (`Scope::shown`), absent from every schema
 answer (`Scope::shown_schema`) and refused by name as a missing one, and a
-stream sends no row a write left showing the same (`sse::Seen`).
+stream sends no row a write left showing the same (`sse::Seen`). A
+stream's own `select` opens nothing a rule withholds: its digests are kept
+wherever a read rule of its token names fields of the collection
+(`Scope::withholds`), not only where a column is masked, and a live
+query's stream (`where=false`) digests its rows as shown, sending none
+(`a_streams_own_select_opens_nothing_a_rule_withholds`, in `sse::tests`
+and `tests/fields.rs`).
 
 **[A rule may read another collection, answered before each
 statement.](../../../../docs/design/access.md#rules-reading-another-collection)**

@@ -923,6 +923,18 @@ impl Scope {
         Some(out)
     }
 
+    /// Whether a read rule of this token over `collection` names the
+    /// fields it shows, so a row it reads may hold a field it is not
+    /// shown: [`View::of`]'s answer, asked with nothing built. A stream
+    /// asks it, not its mask, whether to send a row written again that
+    /// shows what it showed (`sse::Seen`): a list naming shown fields alone
+    /// leaves no column to mask, and the row's writes are still everyone's.
+    pub fn withholds(&self, collection: &str) -> bool {
+        self.fielded
+            && (self.rules.iter())
+                .any(|r| r.ops & READ != 0 && r.covers(collection) && r.read_fields.is_some())
+    }
+
     /// A subscription's shape -- its `where` and its list -- as this token
     /// may hold it, before its read rules are ANDed in, and what the rows
     /// it is sent must not show.

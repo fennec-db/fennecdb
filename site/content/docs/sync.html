@@ -149,6 +149,8 @@ this collection", or the cleanup step becomes ambiguous.</p>
 until the server answers: if the server refuses it, the local change is
 undone; if the server cannot be reached, it waits and goes again.</p>
 
+<p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a>, a live workshop wall, keys its one shape (<code>key: 'key'</code>) and writes every drop, card and dot this way: an insert under <code>insertNew</code>, so a resend after the server forgot its key is a 409, never a second dot.</p>
+
 <pre data-lang="ts">const p = db.from('tasks').insert({ title: 'new', status: 'open' });
 await db.from('tasks').where('title', 'new').first();  // already here
 await p;                                               // the server has it
@@ -223,6 +225,8 @@ reached again. Only a refusal puts a write back. Anything else that keeps the
 server from answering keeps the write, and it goes again until the server
 answers it -- once, whatever the network did meanwhile, for as long as the
 server keeps its key: a day by default (below).</p>
+
+<p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a> handles each refusal to the end: a binding's guard, a compare-and-set, a policy 403, a refusal the replica makes itself (a reason and no status, nothing sent), and one after a reload, which carries no values -- its pending store decides those by the write's own stamp, and merges a refused card edit word by word.</p>
 
 <div class="tbl">
 <table>
@@ -429,6 +433,18 @@ wakes in one block, and the derived rows come back through a shape following
 their collection, in the change numbered as the write's own
 <code>Fennec-Seq</code>.</p>
 
+<p>In <a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a> a dot is an insert a bound statement pays for out of the voter's allowance, or refuses with "no dots left"; the dot comes off the card in every replica that showed it.</p>
+
+<p>A game's moves work this way in
+<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a>: a player's order is an
+<code>insertNew</code> the page draws at once, the binding <code>kindle</code>
+judges it in the order's block, and a refused order is put back and told to
+<code>onRefused</code> with the binding's reason as <code>e.reason</code>
+(<code>not beside your lantern</code>). What the binding wrote that the
+player's token may read, the mark that they have ordered, comes back through
+a shape; what it may not, the hex they kindled, never reaches their stream
+or anyone else's.</p>
+
 <pre data-lang="ts">import { sync } from './fennec.js';
 
 const db = await sync({
@@ -530,6 +546,8 @@ come is kept and sent again, whole, as any write is.</p>
 
 <p>Open tabs elect one leader that holds the connection to the server, passes
 changes to the others and sends every tab's writes, one queue for all.</p>
+
+<p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a> keeps it on: its tabs share one stream for the board, and the <a href="#connection-budget">connection budget</a> says what <code>leader: false</code> costs.</p>
 
 <ul>
   <li><b>Turn it off</b> with <code>leader: false</code>; without
@@ -755,6 +773,34 @@ expect.</p>
     defines and takes none, and what an event writes reaches a synced app the
     same way.</li>
 </ul>
+
+<h3 id="connection-budget">The connection budget</h3>
+
+<p>A replica holds one stream for each shape, and the server speaks
+HTTP/1.1, where a browser opens at most six connections to one origin.
+Every stream a page holds -- a shape's, a <code>subscribe</code>, a live
+query's -- keeps one of the six for as long as it is open, and the replica's
+writes, polled lives and calls share what is left. Past six, a request waits
+in the browser for a stream to close.</p>
+
+<ul>
+  <li><b>Fewer shapes, fewer streams.</b> A collection holding several kinds
+    of row is one shape; what changes rarely can be a polled live query
+    (<code>poll</code>), which holds no stream.</li>
+  <li><b>Leave leader election on.</b> With it, the tabs of one browser share
+    the leader's streams; with <code>leader: false</code> each tab holds its
+    own, and three tabs of a page with two streams each fill the six.</li>
+  <li><b>Give the database its own origin.</b> A page reaching
+    <code>fennec-server</code> or <code>fennec-shard</code> on another origin
+    (with <code>--http-cors</code>) has six connections there besides its
+    own site's.</li>
+  <li><b>Or put an HTTP/2 terminator in front</b>, which carries every
+    stream and request of a page over one connection.</li>
+</ul>
+
+<p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a>
+spends its six on one shape, a cursors subscription while the tab is shown,
+and short requests for the rest.</p>
 
 <details class="deep"><summary>What a shape does not guarantee</summary>
 <ul>

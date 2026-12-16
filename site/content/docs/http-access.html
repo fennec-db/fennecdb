@@ -181,6 +181,20 @@ sign-up and sessions owned by the app, a tenant per organisation behind
 boards and search under each person's token, with its threat model and the
 attacks its tests try.</p>
 
+<p>A game's fog of war is these rules on live streams, in
+<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a>. The board's
+<code>heat</code> and <code>by</code>, where this round's orders went, are
+withheld from every token, so a write that changed only them is told to no
+stream of the board, whatever its <code>select</code> names; an order is read by
+its keeper alone until a rule reading another collection
+(<code>round in (get rounds select n)</code>) lets it into every stream at
+the bell. What a scoped token still learns is <em>that</em> its tenant was
+written: <code>Fennec-Seq</code> on a write's, a call's and a
+<code>/batch</code>'s answer, and every stream event's <code>seq</code>,
+count the tenant's changes, the ones it cannot see among them (a plain
+<code>/query</code> read carries none). The game makes the fact public
+instead: a mark beside a keeper's name once they have ordered.</p>
+
 <details class="deep"><summary>Every rule of a scoped token</summary>
 <p><code>--http-token</code> is everything or nothing. With
 <code>--jwt-secret</code> the endpoint also takes HS256 JSON Web Tokens, each
@@ -702,8 +716,18 @@ messages   read,insert  where room in (get members select room where user = $jwt
     so the ids other users write never reach it — rows leaving as a rule
     that reads another collection moves among them. Where a rule names the
     fields it shows, a row written again that shows what it showed is not
-    sent: a write to a field the subscriber does not see would tell it
-    when.</li>
+    sent, whatever the subscription's own <code>select</code> names, and a
+    live query's stream (<code>where=false</code>) is not woken by it: a
+    write to a field the subscriber does not see would tell it when. The
+    row compared is the row as sent, so neither is a write to a field the
+    subscriber may read but left out of its <code>select</code>. The change
+    counter is not hidden: <code>Fennec-Seq</code> on a read call's, a
+    <code>/batch</code>'s and a write's answer, and every event's
+    <code>seq</code>, count every write of the database (or the tenant),
+    those the token cannot read too. A token can tell how many writes landed
+    between two of its answers, and about when, never which row or field
+    they wrote; a count of its own would break <code>Fennec-After</code>
+    and a stream's resume.</li>
   <li><b>Tokens</b> are HS256, or RS256 and ES256 with <code>--jwt-keys</code> (below).
     The algorithm is the key's, not the token's, so <code>alg: none</code> is
     refused. Every token is checked against <code>exp</code> and <code>nbf</code>,

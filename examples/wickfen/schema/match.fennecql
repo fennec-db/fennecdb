@@ -1,0 +1,109 @@
+-- A match of Wickfen: one tenant, made by the gate with this schema
+-- (`PUT /_shard/tenants/m-<id>`) and deleted after. The rules of the game
+-- are the statements at the end; policy.txt says who may do what.
+
+-- Where the match stands: one row. `ends_at` is the bell's moment, @sorted
+-- because a held write is woken by the time only through an ordered index
+-- ("one step of an @sorted index past now()").
+create collection match (
+  phase   text @hash,          -- 'gather' | 'play' | 'over'
+  round   int,                 -- the round being played; 0 while gathering
+  last    int,                 -- rounds in the match: 16 a duel, 18 a fen
+  len     int,                 -- a round's length in ms: 4000; the tests 150-400
+  ends_at timestamp @sorted,   -- the gather deadline, then each round's bell
+  mode    text,                -- 'duel' | 'fen'
+  map     text
+)
+
+create collection board (
+  hex   int @unique,           -- (q+R)*(2R+1) + (r+R): 0..80 a duel (R 4), 0..120 a fen (R 5)
+  q int, r int,                -- axial coordinates
+  kind  text,                  -- 'reed' | 'wisp' | 'pool'
+  value int,                   -- 1, 3, 0
+  state text @hash,            -- 'open' | 'lit' | 'smoke' | 'pool'
+  owner text @hash,            -- the keeper's sub once lit, '' before
+  heat  int @sorted,           -- this round's kindlings: withheld from every token
+  by    text,                  -- the last keeper to kindle it this round: withheld
+  changed_in int               -- the round whose bell last changed it, for the page
+)
+
+create collection links (a int, b int)          -- each hex's neighbours, both ways
+create index on links (a, b) @unique
+
+create collection keepers (
+  sub     text @unique,        -- the token's sub
+  name    text, color text, seat int,
+  ordered int,                 -- the last round this keeper ordered in: public, written by kindle
+  seen    timestamp            -- the last presence beat, every 5 s
+)
+
+create collection orders (
+  key    text @unique,         -- random (the replica's insertNew): never guessable
+  keeper text,
+  round  int,
+  src    int,                  -- the lantern it kindles from
+  dst    int                   -- the hex kindled
+)
+create index on orders (keeper, round) @unique  -- one order a keeper a round, whatever key is sent
+
+create collection rounds (n int @unique, at timestamp)   -- a row a bell: what reveals that round's orders
+
+-- The clock's only way in. Held by the bellhouse with Fennec-Wait: while
+-- none of the three sets writes, the server holds it, and the server's clock
+-- reaching ends_at wakes it. now() is the server's, so no holder can ring
+-- early. At most one set matches at any moment: each moves ends_at past
+-- now(). `public`: it reads no claim, and only the bell token's policy line
+-- may call it. `scans`: its last `get` reads the one-row `match` whole.
+create statement bell() public scans comment 'the round bell' as begin
+  set match {phase: 'play', round: 1, ends_at: now() + len}
+    where phase = 'gather' and ends_at <= now();
+  set match {phase: 'over'}
+    where phase = 'play' and round >= last and ends_at <= now();
+  set match {round: round + 1, ends_at: now() + len}
+    where phase = 'play' and round < last and ends_at <= now();
+  get match select phase, round, ends_at, last
+end
+
+-- A move, checked and recorded hidden in the block of the order's insert.
+-- Each guard's reason reaches the keeper's replica as e.reason. The ready
+-- mark (`ordered`) is public on purpose: the change counter a scoped token
+-- is shown on a write's, a call's, a batch's and a stream event's answer
+-- moves with every order anyway.
+create statement kindle after insert orders as begin
+  get match select phase where phase = 'play' and round = new.round and ends_at > now()
+    limit 1 require 1 else 'the bell has rung';
+  get board select hex where hex = new.src and owner = new.keeper
+    limit 1 require 1 else 'that lantern is not yours';
+  get links select a where a = new.src and b = new.dst
+    limit 1 require 1 else 'not beside your lantern';
+  get board select hex where hex = new.dst and state = 'open'
+    limit 1 require 1 else 'smoke, water or a lantern is there';
+  set board {heat: heat + 1, by: new.keeper} where hex = new.dst;
+  set keepers {ordered: new.round} where sub = new.keeper
+end
+
+-- A round resolved in the block of the bell that ends it: a crash, a
+-- replica and a subscriber see the new round and its board together or not
+-- at all. `owner: by` is a set reading the row it writes. Smoke lifts first,
+-- so a hex smoked at this bell stays closed through the next round.
+create statement ring after set match
+  where old.phase = 'play' and (new.round = old.round + 1 or new.phase = 'over')
+as begin
+  set board {state: 'open', changed_in: old.round} where state = 'smoke';
+  set board {state: 'smoke', heat: 0, by: '', changed_in: old.round} where heat >= 2;
+  set board {state: 'lit', owner: by, heat: 0, by: '', changed_in: old.round} where heat = 1;
+  insert rounds {n: old.round, at: now()}
+end
+
+-- A dead man's switch: with both bellhouses gone a minute, the server ends
+-- the match by itself. Its write wakes `ring`, which resolves the round in
+-- play.
+create statement abandon every 1m comment 'ends a match no bell has rung for a minute' as begin
+  set match {phase: 'over'} where phase = 'play' and ends_at < now() - 60000;
+  set match {phase: 'over'} where phase = 'gather' and ends_at < now() - 60000
+end
+
+-- Scores, read only.
+create statement standings() comment 'the scores' as
+  get board select owner, sum(value) as score, count(*) as lanterns
+    where state = 'lit' group owner order score desc

@@ -1,0 +1,41 @@
+-- Wickfen's lobby: one tenant for the deployment, the queue and the
+-- directory of matches.
+
+create collection tickets (
+  player text @unique,         -- one ticket a player
+  name   text,
+  mode   text,                 -- 'duel' | 'fen'
+  state  text @hash,           -- 'waiting' | 'matched' | 'ready' | 'joined'
+  match  text,                 -- 'm-<id>' once matched
+  at     timestamp @sorted     -- stamped by `queue` with the server's now(): never the client's
+)
+
+create collection matches (
+  name text @unique,           -- 'm-<id>', the tenant
+  mode text, map text,
+  phase text @hash,            -- 'playing' from the gate's insert
+  keepers [text],
+  started timestamp @sorted
+)
+
+-- A ticket is made only here, stamped with the server's clock: a player
+-- cannot backdate it to jump the queue. The caller's ticket of a match they
+-- joined goes first; a second ticket while one waits or is matched is a 409
+-- on @unique.
+create statement queue($mode text) claims (sub text, name text)
+  check $mode = 'duel' or $mode = 'fen'
+as begin
+  del tickets where player = $jwt.sub and state = 'joined';
+  insert tickets {player: $jwt.sub, name: $jwt.name, mode: $mode, state: 'waiting', at: now()};
+  get tickets select mode, state, at where player = $jwt.sub
+end
+
+create statement leave() claims (sub text) as begin
+  del tickets where player = $jwt.sub and state = 'waiting' require 1 else 'already matched';
+  get tickets select state where player = $jwt.sub
+end
+
+-- Tickets a closed page left behind are dropped; a live page whose ticket
+-- went calls `queue` again.
+create statement expire every 1m comment 'drops tickets left waiting three minutes' as
+  del tickets where state = 'waiting' and at < now() - 180000 order at limit 1000

@@ -94,7 +94,8 @@ a burst of writes runs it once after the run under way, and a stream that
 ends is opened again, its seed running the query, since writes may have
 come between. <code>useLiveQuery</code> takes the endpoint as it takes a
 replica. Under a scoped token the server tells such a stream of the writes
-to rows the token may read, and of no other (<a href="/docs/http-reference#subscriptions">HTTP</a>).
+to rows the token may read, and of no other, nor of one changing only fields
+the token is not shown (<a href="/docs/http-reference#subscriptions">HTTP</a>).
 A token refused, or lapsed under an open stream -- the server ends a stream
 at its token's <code>exp</code> -- is a <code>FennecError</code> of status
 401 to <code>onError</code>, and the live query stops there, for the app to
@@ -126,7 +127,20 @@ security tests. A third is courier dispatch in Next.js
 a company a tenant behind <code>fennec-shard</code> with its plan's quota,
 orders claimed by the nearest courier under a lease or held at the server
 until one comes, couriers on a live map, and couriers' and customers'
-tokens held to their own rows, with the gaps it found listed.</p>
+tokens held to their own rows, with the gaps it found listed. A fourth is a
+live workshop wall
+(<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">collab</a>):
+each board a browser replica with keyed, optimistic, offline writes, cards
+face down until one call reveals them, dots spent by a statement bound to
+the write, undo as compare-and-set, and a refused card edit merged word by
+word from a pending store that outlives a reload. A fifth is a
+multiplayer game with no game server
+(<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">wickfen</a>): each page a
+<code>sync()</code> replica of its match whose move is an optimistic
+<code>insertNew</code>, the rules statements bound to writes, the round's
+bell a held call the server's clock wakes, and the moves hidden from every
+other token's stream until the bell, with bots that play through the same
+replica in Node.</p>
 
 <h3 id="subscribe">A shape's rows, as they change</h3>
 
