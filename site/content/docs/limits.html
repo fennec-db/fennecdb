@@ -140,10 +140,10 @@ right; so does going past the nesting depths and the path length.</p>
 <tr><td><code>vector&lt;N&gt;</code> and <code>sparse&lt;N&gt;</code> dimension</td><td class="n">10<sup>9</sup></td><td>pgvector's for <code>sparsevec</code>, and a <code>vector&lt;N&gt;</code>'s <code>f32</code>s still fit a document's 4 GiB; refused past it, never cut, a list's too — <code>[vector&lt;N&gt;]</code>, SQL's <code>vector(n)[]</code> — naming the field and the range, as a file's schema is read back; a sparse vector's weights are <code>f32</code>, finite, and a zero is dropped</td></tr>
 
 <tr><td>change ring</td><td class="n"><b>4096 entries</b></td><td><code>--changes</code>; how far behind a subscriber may fall, 24 bytes each</td></tr>
-<tr><td>concurrent subscriptions</td><td class="n"><b>64</b></td><td><code>--http-max-streams</code>, a database's; each is a connection and a thread, counted apart from <code>--max-connections</code> once it streams, unless the ceiling is 0; on a tenant node, each tenant's own, and one of the <code>--max-connections</code> every tenant shares</td></tr>
+<tr><td>concurrent subscriptions</td><td class="n"><b>64</b></td><td><code>--http-max-streams</code>, a database's; each is a connection and a thread, counted apart from <code>--max-connections</code> once it streams, unless the ceiling is 0; on a tenant node, each tenant's own where its quota bounds no stream, and one of the <code>--max-connections</code> every tenant shares</td></tr>
 <tr><td>a tenant's file (<code>--dir</code>)</td><td class="n">none unless set</td><td><code>--tenant-max-bytes</code>, a tenant's own <code>bytes</code>; a write that would take the file past it is refused (507) before it lands; deletes, drops and <code>compact</code> run</td></tr>
 <tr><td>a tenant's rows</td><td class="n">none unless set</td><td><code>--tenant-max-rows</code>, its <code>rows</code>; its collections together, the server's own (<code>_</code>-named) left out; 507</td></tr>
-<tr><td>a tenant's streams</td><td class="n">a quarter of <code>--max-connections</code> unless set</td><td><code>--tenant-max-streams</code>, its <code>streams</code>: subscriptions, <code>/_changes</code> waits and <code>Fennec-After</code> waits together; 429</td></tr>
+<tr><td>a tenant's streams</td><td class="n">a quarter of <code>--max-connections</code> unless set</td><td><code>--tenant-max-streams</code>, its <code>streams</code>: subscriptions, <code>/_changes</code> waits and <code>Fennec-After</code> waits together; 429; a tenant is held to it alone, above <code>--http-max-streams</code> too, each stream one of the node's <code>--max-connections</code> (<a href="/docs/sharding-reference#quota-bounds">three ceilings</a>)</td></tr>
 <tr><td>a tenant's held writes</td><td class="n">a quarter of <code>--max-connections</code> unless set</td><td><code>--tenant-max-held</code>, its <code>held</code>: writes held until they can write (<code>Fennec-Wait</code>); 429</td></tr>
 <tr><td>a tenant's requests in flight</td><td class="n">none unless set</td><td><code>--tenant-max-requests</code>, its <code>requests</code>; 429</td></tr>
 <tr><td>a tenant's rows written a second</td><td class="n">none unless set</td><td><code>--tenant-writes-per-sec</code>, its <code>writes</code>; charged the rows each write lands, a write of none costing none; 429 while in debt, <code>retry_after_ms</code> to the millisecond</td></tr>
@@ -249,8 +249,15 @@ file of its own, nodes hold many, and a router forwards each request to the
 right one (<a href="/docs/sharding-design#why-tenants-and-not-hash-partitioning">Sharding design</a>). The bound moves
 from "the database fits one machine" to "each tenant does" — a single tenant
 larger than a node is still out of reach. A single file has
-<a href="/docs/replication">read replicas</a>, but a tenant node does not yet,
-so a node that is down takes its tenants with it.</p>
+<a href="/docs/replication">read replicas</a>, and so does a tenant: a router
+with <code>--replicas</code> keeps each tenant's copy on another node, to
+fail over to when its node goes down, by itself under
+<code>--auto-failover</code> (<a
+href="/docs/sharding-failover#replicas-of-their-own">Replicas of their
+own</a>), and a tenant can have read replicas in other regions (<a
+href="/docs/sharding-read-replicas#read-replicas">Read replicas</a>, which
+answer marked reads). Without a copy to fail over to, a node that is down
+takes its tenants' writes with it.</p>
 </details>
 
 <h2 id="index-build-open-and-maintenance">Index build, open and maintenance</h2>

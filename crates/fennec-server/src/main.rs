@@ -296,7 +296,10 @@ usage: fennec-server [options]
                             of --max-connections. On a --dir node each is
                             one of --max-connections too, which every tenant
                             shares: --tenant-max-streams and
-                            --tenant-max-held bound each tenant's share
+                            --tenant-max-held bound each tenant's share, and
+                            a tenant whose quota bounds its streams is held
+                            to that quota alone, this one bounding a tenant
+                            whose quota bounds none
       --http-keepalive <s>  keep-alive interval while a subscription is silent
                             default: 20. Proxies drop silent connections
       --http-gzip <bytes|off>  an answer (JSON, NDJSON, text) this long or

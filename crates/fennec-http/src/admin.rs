@@ -360,6 +360,13 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 Ok(()) => {
                     let body = String::from_utf8_lossy(&req.body);
                     let applied = crate::apply_schema(&tenant.db, cfg, &body);
+                    // The policy's lines naming a statement the tenant still
+                    // does not hold, once the schema landed: a tenant its
+                    // open made says none as it opens (`Tenants::open_as`).
+                    if applied.status == 200 && cfg.access.is_some() {
+                        let db = crate::held::read(&tenant.db);
+                        crate::calls::log_unheld(cfg.access.as_deref(), &db, Some(t));
+                    }
                     crate::answered_under_lease(&tenant, req, applied)
                 }
             }

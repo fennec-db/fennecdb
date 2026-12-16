@@ -324,17 +324,11 @@ pub(crate) fn admitted(rate: u32, db: &Arc<RwLock<Database>>, scope: &Scope) -> 
 #[cold]
 fn too_many(rate: u32, wait_ms: u64) -> Response {
     REFUSED.fetch_add(1, Ordering::Relaxed);
-    let secs = wait_ms.div_ceil(1000).max(1);
     let why = format!(
         "too many requests: this server takes {rate} a second from one caller \
          (--request-rate); ask again in {wait_ms} ms"
     );
-    let mut body = String::from("{\"error\":");
-    fennec_core::json::escape_into(&mut body, &why);
-    body.push_str(&format!(
-        ",\"retry_after\":{secs},\"retry_after_ms\":{wait_ms}}}"
-    ));
-    Response::json(429, body).header("Retry-After", &secs.to_string())
+    Response::retry_after_ms(429, &why, wait_ms)
 }
 
 #[cfg(test)]

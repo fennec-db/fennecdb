@@ -483,6 +483,12 @@ fn a_caller_past_the_rate_waits_and_a_call_past_its_rows_is_put_back() {
     let (head, body) = held.expect("a caller past --call-rate is held");
     assert!(head.contains("Retry-After: "), "{head}");
     assert!(body.contains("\"retry_after\":"), "{body}");
+    // To the millisecond too, the wait its words name.
+    let ms = (body.split_once("call again in "))
+        .and_then(|(_, t)| t.split_once(" ms"))
+        .and_then(|(n, _)| n.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("{body}"));
+    assert!(body.contains(&format!("\"retry_after_ms\":{ms}")), "{body}");
     let (status, body) = node.query(&u1, "call history");
     assert_eq!(status, 200, "{body}");
     // Two entries `history` reads, past one row.

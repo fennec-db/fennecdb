@@ -2103,7 +2103,14 @@ impl Tenants {
         {
             let calls = self.calls.lock().unwrap_or_else(|e| e.into_inner());
             db.set_call_max_rows(calls.0);
-            crate::calls::log_unheld(calls.1.as_deref(), &db, Some(name));
+            // A file this open made holds no statement, and a router's
+            // create sends its schema next: said then, after it landed
+            // (`admin`'s schema), what is still missing. Said here too,
+            // every line naming a statement was logged at every create, a
+            // tenant a match on a node making them a second.
+            if !made {
+                crate::calls::log_unheld(calls.1.as_deref(), &db, Some(name));
+            }
         }
         // The node's scheduler runs its schedules: it takes a definition,
         // entering the hint first, and is told of its slots. A node running

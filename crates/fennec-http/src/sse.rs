@@ -386,6 +386,11 @@ impl Drop for StreamSlot<'_> {
 /// socket closes, which the caller holds. `None` keeps the place where it
 /// is: a tenant's stream is one of the node's `--max-connections`, and so
 /// is a stream no ceiling of its own bounds (`--http-max-streams 0`).
+///
+/// `ceiling` is the subscriptions the database's hub holds at most, 0 for
+/// none: `--http-max-streams`, or none for a tenant whose quota of streams
+/// holds it (`serve_connection`).
+#[allow(clippy::too_many_arguments)]
 pub fn serve(
     out: &mut &crate::conn::Conn,
     db: &Arc<RwLock<Database>>,
@@ -394,10 +399,11 @@ pub fn serve(
     req: &Request,
     who: &Who,
     connection: Option<crate::accept::Slot>,
+    ceiling: usize,
 ) {
     // Said as every 503 says it, to come back in a second: the sync reads
     // the wait from the body, where plain text left it at its own backoff.
-    let Some(_slot) = hub.reserve(cfg.max_streams) else {
+    let Some(_slot) = hub.reserve(ceiling) else {
         let refused = crate::http::Response::retry_after(503, "too many subscriptions", 1);
         let _ = crate::cors(refused, cfg).write(out, false, false);
         return;

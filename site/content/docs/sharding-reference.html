@@ -141,7 +141,7 @@ image:</p>
 <tr><td><code>GET /_admin/tenants</code></td><td>names on disk</td></tr>
 <tr><td><code>GET /_admin/sizes</code></td><td>each tenant's bytes on disk, which the router's <code>GET /_shard/tenants?bytes</code> joins into its list</td></tr>
 <tr><td><code>PUT /_admin/tenants/&lt;t&gt;</code></td><td>create an empty tenant (409 if it exists), answered once its file and its name in the directory are on disk; one the disk would not make durable is taken back (500)</td></tr>
-<tr><td><code>DELETE /_admin/tenants/&lt;t&gt;</code></td><td>end its streams, close it, remove the file</td></tr>
+<tr><td><code>DELETE /_admin/tenants/&lt;t&gt;</code></td><td>end its streams, close it, remove the file. Its lock file, <code>&lt;t&gt;.fennec.lock</code>, a line long, stays, for the name made again: removed as the tenant goes, a process opening it in that moment and the next to make the name would each hold a lock, two writers over one file. So every name a node ever held leaves one: a tenant a game or a session, made and deleted ten thousand times, leaves ten thousand lock files on each node that held it or its copy. Name such tenants from a pool used again (<code>m-1</code> to <code>m-&lt;n&gt;</code>, a slot taken back as its tenant is deleted), which bounds them by the pool; the lock files of names never to be made again can go while the node is stopped and nothing else opens them</td></tr>
 <tr><td><code>POST /_admin/tenants/&lt;t&gt;/schema</code></td><td>a schema description, applied as <code>/_schema/apply</code> applies it: what the router sends for a tenant created with a schema</td></tr>
 <tr><td><code>POST /_admin/tenants/&lt;t&gt;/query</code></td><td>a read, <code>{query, params}</code> as <code>/query</code> takes it, answered as <code>/query</code> answers it; a statement that writes is refused (403). What the router sends each tenant for a <a href="sharding-tenants.html#across-tenants">query across tenants</a></td></tr>
 <tr><td><code>POST /_admin/tenants/&lt;t&gt;/freeze</code></td><td>refuse writes and wait for the ones in flight</td></tr>
@@ -220,7 +220,7 @@ does not return them.</p>
 <tr><td><code>GET /_shard/tenants</code></td><td>name, node, state and region of each tenant; with <code>?bytes</code>, its bytes on disk, asked of each node; with <code>?region=&lt;r&gt;</code>, one region's</td></tr>
 <tr><td><code>GET /_shard/tenants/&lt;t&gt;</code></td><td>one tenant: its node, state, region and zone, and the node holding its copy</td></tr>
 <tr><td><code>PUT /_shard/tenants/&lt;t&gt;</code></td><td>place and create; <code>{region}</code> to place it in a region, <code>{node}</code> to choose the node, otherwise the node with the fewest bytes on disk; <code>{schema}</code>, FennecQL <code>create collection</code> text, applied there before the tenant is answered (<a href="sharding-tenants.html#schema">A tenant with its schema</a>)</td></tr>
-<tr><td><code>DELETE /_shard/tenants/&lt;t&gt;</code></td><td>delete on the node, then forget</td></tr>
+<tr><td><code>DELETE /_shard/tenants/&lt;t&gt;</code></td><td>delete on the node, then forget; each node that held it keeps its lock file (<code>DELETE /_admin/tenants/&lt;t&gt;</code> above)</td></tr>
 <tr><td><code>POST /_shard/tenants/&lt;t&gt;/move</code></td><td><code>{to}</code>, <code>{region}</code> or both; see <a href="sharding-tenants.html#moving-a-tenant">Moving a tenant</a> and <a href="sharding-regions.html#regions">Regions</a></td></tr>
 <tr><td><code>PUT /_shard/tenants/&lt;t&gt;/hooks/&lt;h&gt;</code></td><td>set one of the tenant's webhooks, the node's body; <code>DELETE</code> takes it away. Refused (409) while the tenant moves, across regions too, as its quota's <code>PUT</code> is; its node first, then the set copied to each copy a failover could promote, answered <code>{tenant, hook, version, behind}</code> once each was sent it, a copy that did not take it named in <code>behind</code> (<a href="sharding-tenants.html#webhooks">Webhooks</a>)</td></tr>
 <tr><td><code>GET /_shard/tenants/&lt;t&gt;/hooks</code></td><td>what the node lists, and the copies behind; never a secret</td></tr>
@@ -516,6 +516,21 @@ Fennec-Quota: rows
     half; a node serving a fleet raises <code>--max-connections</code>
     (each is 71 KB of memory, <a href="server.html#connection-memory">measured</a>)
     and sets its plans' quotas.</li>
+  <li><b>A tenant's streams meet three ceilings.</b> Each stream -- a
+    subscription, a <code>/_changes</code> wait, a <code>Fennec-After</code>
+    wait -- holds one of the node's connections and its thread for as long
+    as it lasts. <code>--max-connections</code> holds every tenant's
+    connections together: past it, 503 <code>too many connections</code>
+    as the connection is taken. The tenant's quota of <code>streams</code>
+    holds its own: its quota, else <code>--tenant-max-streams</code>, else a
+    quarter of <code>--max-connections</code>; past it, 429 naming
+    <code>streams</code>. And <code>--http-max-streams</code> (64) holds only a
+    tenant whose quota bounds no stream (a quota of 0, or a node with
+    <code>--max-connections 0</code>); past it, 503 <code>too many
+    subscriptions</code>. A plan of 160 streams is reached on a node whose
+    <code>--max-connections</code> holds every tenant's streams at once
+    besides its requests: 60 people at two streams each are 120
+    connections of one tenant.</li>
   <li><b>Deletes always land.</b> A write that only takes away — a
     <code>del</code>, a <code>drop</code> — is never refused, and neither is
     a <code>compact</code>, which gives bytes back. A tenant at its quota

@@ -98,7 +98,9 @@ set jobs {owner: "w3", run_at: now() + 30000, attempts: attempts + 1} where run_
 with <code>Fennec-Wait</code>, milliseconds, the claim is held at the server
 while it would take nothing, and answered the moment it takes a job — one
 enqueued, a delayed one come due, a lease lapsed — or at the end of the
-wait with no row: Redis's <code>BLPOP</code>, SQS's long poll.</p>
+wait with no row: Redis's <code>BLPOP</code>, SQS's long poll. Where
+anything was written since it last ran, it runs once more as the wait
+ends, so what it answers is never older than the wait.</p>
 
 <pre data-lang="bash">curl -X POST http://127.0.0.1:8080/query -H 'Fennec-Wait: 30000' \
   -d '{"query": "set jobs {owner: $1, run_at: now() + 30000, attempts: attempts + 1} where run_at &lt;= now() order run_at limit 10 returning *", "params": ["w1:1842"]}'

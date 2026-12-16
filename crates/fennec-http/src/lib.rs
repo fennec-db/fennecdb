@@ -1721,7 +1721,7 @@ fn serve_connection(
             }
             // Held for as long as the stream lasts: past the tenant's
             // quota of streams, refused before its head.
-            let _slot = match admit(&tenant, true) {
+            let quoted = match admit(&tenant, true) {
                 Ok(slot) => slot,
                 Err(refused) => {
                     if let Some(t) = &tenant {
@@ -1750,7 +1750,19 @@ fn serve_connection(
                 Backend::Single { .. } if cfg.max_streams > 0 => slot.take(),
                 Backend::Single { .. } | Backend::Tenants(_) | Backend::Metrics { .. } => None,
             };
-            sse::serve(&mut out, db, cfg, hub, &req, &who, apart);
+            // A tenant whose quota of streams holds this one is held to
+            // that quota alone, not to `--http-max-streams` beside it: the
+            // quota is a plan's, sized by the operator, and a stream of a
+            // tenant keeps its place under `--max-connections` above,
+            // which bounds every tenant's threads. Held to both, a plan's
+            // 160 streams were refused 503 past the hub's 64, a ceiling
+            // the tenant could not reach. A tenant whose quota bounds no
+            // stream is held to `--http-max-streams`, as a file's server.
+            let ceiling = match &quoted {
+                Some(held) if held.counts() => 0,
+                _ => cfg.max_streams,
+            };
+            sse::serve(&mut out, db, cfg, hub, &req, &who, apart, ceiling);
             return;
         }
         // Reading one's own write on a replica: the request waits until the
@@ -1944,6 +1956,7 @@ fn respond(
     let until = held + wait;
     let waiting = trace::span("fennec.wait_for_rows");
     let answering = waits::Answering::begin();
+    let mut last = plan.ran();
     let ticket = waits::Ticket::join(hub, plan);
     let mut ran = Duration::ZERO;
     loop {
@@ -1976,14 +1989,38 @@ fn respond(
                 }
                 resp = answer;
                 match waits::planned() {
-                    Some(plan) => ticket.again(plan),
+                    Some(plan) => {
+                        last = plan.ran();
+                        ticket.again(plan);
+                    }
                     None => {
                         ticket.leave(resp.status < 300);
                         break;
                     }
                 }
             }
-            waits::Next::End => {
+            // The wait ran out with a write landed, or its moment come,
+            // since its last run, and its client still there: run once
+            // more, out of its group, and answered as that run is -- the
+            // database as the wait ended. Answered its last run's, a call
+            // whose body read beside its claim answered what it read as it
+            // was held, a wait old, with nothing to say so. A run that
+            // holds keeps its answer back as every held run does, so it
+            // goes out as at a wait's end; one that wrote or was refused
+            // is answered as it ran, its durability its own.
+            waits::Next::Due if !gone() && stale(db, last) => {
+                ticket.leave_to_run();
+                let t = std::time::Instant::now();
+                statements::clear();
+                let answer = rate::again(&run);
+                resp = match waits::planned() {
+                    Some(_) => held_answered(db, (durable, home), answer),
+                    None => answer,
+                };
+                ran += t.elapsed();
+                break;
+            }
+            waits::Next::Due | waits::Next::End => {
                 ticket.leave(false);
                 // Out of the group, which it holds up no longer. The
                 // request's own time, as a write's fsync is: up to an fsync
@@ -2011,8 +2048,16 @@ fn respond(
     (resp, held.elapsed().saturating_sub(ran), Some(answering))
 }
 
-/// A held write's answer as its wait ends: its last run's, kept back while
-/// the run was held -- `affected 0`, a `require`'s 412 -- and read from
+/// Whether a held request's last run (`last`) may answer what `db` no
+/// longer holds ([`waits::Ran::moved`]), asked under a read lock let go
+/// at once.
+fn stale(db: &RwLock<Database>, last: waits::Ran) -> bool {
+    last.moved(&held::read(db))
+}
+
+/// A held write's answer as its wait ends: its last run's -- the one at
+/// its end where the database moved since -- kept back while the run was
+/// held -- `affected 0`, a `require`'s 412 -- and read from
 /// what other writes left as that run saw it. Under `--sync always` it goes
 /// out once those are durable, as a write's refusal does
 /// ([`refusal_durability`]): a keyed run and a `/batch` that wrote nothing
@@ -5427,11 +5472,13 @@ fn batch_stop(stop: api::Stop, completed: usize, at: usize) -> Response {
     // A write's runs past `--call-rate`: when to send the batch again, in
     // the body too, as every wait the server names is.
     if status == 429 {
-        let wait = calls::wait_of(&stop.1);
+        let wait_ms = calls::wait_ms_of(&stop.1);
+        let wait = wait_ms.div_ceil(1000).max(1);
         let mut out = String::from("{\"error\":");
         fennec_core::json::escape_into(&mut out, &stop.1);
         out.push_str(&format!(
-            ",\"completed\":{completed},\"at\":{at},\"retry_after\":{wait}}}"
+            ",\"completed\":{completed},\"at\":{at},\"retry_after\":{wait},\
+             \"retry_after_ms\":{wait_ms}}}"
         ));
         return Response::json(429, out)
             .versioned(fennec_core::VERSION)
@@ -5896,7 +5943,7 @@ fn error_response(e: &Error) -> Response {
     };
     let status = api::status_of(e);
     if status == 429 {
-        return Response::retry_after(429, msg, calls::wait_of(msg));
+        return Response::retry_after_ms(429, msg, calls::wait_ms_of(msg));
     }
     // A `require` that said why: `{"error": ..., "reason": ...}`.
     let Some(reason) = e.reason() else {
@@ -6437,7 +6484,7 @@ mod tests {
         assert_eq!(before.status, 429, "{body}");
         assert_eq!(retry_after_of(&before), Some("2"));
         assert!(
-            body.contains(r#""completed":0,"at":0,"retry_after":2"#),
+            body.contains(r#""completed":0,"at":0,"retry_after":2,"retry_after_ms":1500"#),
             "{body}"
         );
     }
