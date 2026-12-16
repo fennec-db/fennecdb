@@ -218,8 +218,9 @@ admits from every replica and no other change of `plus`.
 ## Test matrix
 
 `test/board.test.ts` (29), over browser replicas in Node (`sync()` on the
-package's `fennec.wasm`, `persist` over `fake-indexeddb`, and a page's Web
-Locks where Node has no `navigator.locks` (22)):
+package's `fennec.wasm`, `persist` over `fake-indexeddb`; Node 22, CI's, has
+no `navigator.locks`, and the client holds a reopened replica back without
+one):
 
 | # | Holds |
 | --- | --- |
