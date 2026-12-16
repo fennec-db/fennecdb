@@ -328,15 +328,17 @@ its own -- three west nodes and router W, `e1` and router E -- reached
 through the routers as the app reaches them, under `--sync 250` and then
 `--sync always`, and writes `bench-results/<time>.json` and a Markdown
 table of each, the one-minute load average beside it.
-`WICKFEN_BENCH_SIZE=smoke npm run bench` runs it small, in about two
-minutes, to prove it works; its figures are no measurement. The full run
-wants a quiet machine; its figures replace the table below once run.
+`WICKFEN_BENCH_SIZE=smoke npm run bench` runs it small, in a few
+minutes, to prove it works; its figures are no measurement.
+`WICKFEN_BENCH_ONLY=M3,M11` runs those measurements alone. The full run
+wants a quiet machine; its figures replace the table below once run. A row
+that measured nothing fails the run, naming it, and is never printed.
 
 | # | Question | How | Measured |
 | --- | --- | --- | --- |
 | M1 | What an order costs a keeper | the replica's local apply, then the server's answer (insert + `kindle`), beside 1, 10, 50 and 100 live matches of 16 streams | not yet run |
 | M2 | A write against its own match's streams | an order's answer with 8, 16, 32 and 48 streams in the tenant [docs: 0.26 ms with none, 0.94 with 60, 3.1 with 500] | not yet run |
-| M3 | Whether tenants stay apart | a quiet match's order while others on its node hold 0, 500 and 1 000 streams | not yet run |
+| M3 | Whether tenants stay apart | a quiet match's order while others on its node hold 0, 500 and 1 000 streams, taken from fresh quiet matches as each runs out of legal orders. Each stream is a connection and a thread on the node (`--max-connections 4096`) and on router W (`--max-connections 8192`); macOS holds a process to 2 048 threads, and at 1 000 each holds about 1 024. Closed, they are waited for until both let them go, a keep-alive (`--http-keepalive`, 20 s) or two later | not yet run |
 | M4 | How punctual the bell is | each ring's lateness past its round's end on the server's clock (`rounds.at`), 1 and 2 holders, 10, 50 and 100 matches of 1 s rounds | not yet run |
 | M5 | What a round costs | `bell` and `ring` in the match tenant's `/_stats/statements` | not yet run |
 | M6 | What a match costs to make | `PUT /_shard/tenants/m-<id>` with its schema, the seed `/batch`, the `DELETE`, the directory after 10 000 | not yet run |
