@@ -12,7 +12,8 @@ import { Bellhouse, type BellEvent } from '../src/bell.ts';
 import { churned, Gate } from '../src/gate.ts';
 import { MATCH_SCHEMA } from '../src/cluster.ts';
 import { wickfenServer } from '../src/server.ts';
-import { after as afterPos, positionOf, type Position } from '../src/position.ts';
+import { after as afterPos, keyedBatch, positionOf, type Position } from '../src/position.ts';
+import { placed, settle, settleLines } from '../src/settle.ts';
 import { harness, ROUTER, type Harness, type MadeTest } from './harness.ts';
 
 let h: Harness;
@@ -212,6 +213,21 @@ describe('seasons', { timeout: 120_000 }, () => {
     assert.deepEqual(
       mine,
       results.map((r) => ({ player: r.player, points: r.points, played: 1 })),
+    );
+    // Settled again, as a bellhouse finding it unsettled would: the key
+    // replays the first answer, and under another key -- the first lapsed --
+    // the guard refuses it. Either way nothing is written twice.
+    const keepers = (await h.op(m.name).rows('get keepers select sub, name order seat')) as { sub: string; name: string }[];
+    const rows = placed('fen', keepers, (await h.op(m.name).call('standings')).rows as { owner: string; score: number }[]);
+    const again = await settle(`${h.router}/t/lobby`, h.cluster.tokens.settle(), m.name, row.ends_at.slice(0, 7), rows);
+    assert.ok(again.replayed || again.already);
+    const lapsed = await keyedBatch(`${h.router}/t/lobby`, h.cluster.tokens.settle(), settleLines(m.name, row.ends_at.slice(0, 7), rows), `settle-${m.name}-again`);
+    assert.equal(lapsed.status, 412);
+    assert.equal((lapsed.body as { reason: string }).reason, 'settled already');
+    assert.equal((await h.op('lobby').rows('get results where match = $1', [m.name])).length, 4, 'one result a keeper');
+    assert.deepEqual(
+      ((await h.op('lobby').rows('get ratings select played where player = $1', [results[0].player])) as { played: number }[]).map((r) => r.played),
+      [1],
     );
     // Over, the bell's token may write the settle's position alone: any other field is refused.
     assert.equal(
