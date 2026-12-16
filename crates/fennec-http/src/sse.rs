@@ -3203,30 +3203,34 @@ mod tests {
     /// and digests each off its stored bytes as the token is shown it
     /// (`Scope::stored_rows`), never read whole and masked: woken by a
     /// write to what a rule admitting the row shows, and by nothing else.
-    /// A keeper is shown four fields of every row; a courier three, and
-    /// the whole of a row it owns. The rows hold a 5 000-byte note, a
-    /// change of one byte of it in the lanes or the last word heard; a
-    /// field added after they were written, which a write of one then
-    /// holds as a `null` where its payload ended, moves nothing; one added
-    /// while the streams stand is heard; and a thousand more rows seed
-    /// every stream by pages of a pin. A `select` of the wide field, which
-    /// digests the rows it sends, alike.
+    /// A keeper is shown five fields of every row; a courier three, and its
+    /// heat and the fields added later on a row it owns, by a rule listing
+    /// them; an owner two, and the whole of a row it owns. The rows hold a
+    /// 5 000-byte note, a change of one byte of it in the lanes or the last
+    /// word heard; a field added after they were written, which a write of
+    /// one then holds as a `null` where its payload ended, moves nothing;
+    /// one added while the streams stand is heard; and a thousand more rows
+    /// seed every stream by pages of a pin. A `select` of the wide field,
+    /// which digests the rows it sends, alike.
     #[test]
     fn a_live_query_digests_what_its_token_is_shown_off_the_stored_bytes() {
         let access = crate::access::Access::new(
             b"thirty-two bytes and a few more, for HS256",
             "board read(hex, state, note, later, extra) for keeper\n\
              board read(hex, state, note) for courier\n\
-             board read where owner = $jwt.sub for courier\n",
+             board read(hex, heat, later, extra) where owner = $jwt.sub for courier\n\
+             board read(hex, state) for owner\n\
+             board read where owner = $jwt.sub for owner\n",
         )
         .unwrap();
         let who = |claims: &str| {
             let token = access.mint(claims).unwrap();
             Who::Scoped(Arc::new(access.scope(&token, 0).unwrap()))
         };
-        let (keeper, courier) = (
+        let (keeper, courier, owner) = (
             who(r#"{"sub":"k","role":"keeper"}"#),
             who(r#"{"sub":"c","role":"courier"}"#),
+            who(r#"{"sub":"c","role":"owner"}"#),
         );
         let note = "n".repeat(5_000);
         let more: Vec<String> = (3..=1_002)
@@ -3274,6 +3278,7 @@ mod tests {
         let mut streams = [
             ("a keeper's live query", open(&keeper, &live)),
             ("a courier's live query", open(&courier, &live)),
+            ("an owner's live query", open(&owner, &live)),
             (
                 "a keeper's select of the note",
                 open(&keeper, &[("select", "hex,note")]),
@@ -3287,7 +3292,7 @@ mod tests {
             ));
             String::from_utf8(out).unwrap()
         };
-        let heard = |streams: &mut [(&str, Stream)], who: [bool; 3], what: &str| {
+        let heard = |streams: &mut [(&str, Stream)], who: [bool; 4], what: &str| {
             for ((name, s), told) in streams.iter_mut().zip(who) {
                 let heard = turn(s);
                 match told {
@@ -3296,41 +3301,48 @@ mod tests {
                 }
             }
         };
-        heard(&mut streams, [false; 3], "nothing written");
+        heard(&mut streams, [false; 4], "nothing written");
         write("set board {heat: 1} where hex = 2");
-        heard(&mut streams, [false; 3], "a heat withheld from all");
+        heard(&mut streams, [false; 4], "a heat withheld from all");
         write("set board {heat: 1} where hex = 1002");
-        heard(&mut streams, [false; 3], "a heat withheld, seeded by a pin");
+        heard(&mut streams, [false; 4], "a heat withheld, seeded by a pin");
         write("set board {heat: 1} where hex = 1");
         heard(
             &mut streams,
-            [false, true, false],
-            "the courier's own row's heat",
+            [false, true, true, false],
+            "an owned row's heat",
         );
         let mut changed = note.clone().into_bytes();
         changed[2_500] = b'm';
         let middle = String::from_utf8(changed.clone()).unwrap();
         write(&format!(r#"set board {{note: "{middle}"}} where hex = 2"#));
-        heard(&mut streams, [true; 3], "a byte in the note's lanes");
+        // The note of a row the owner does not own is not shown it.
+        let lanes = [true, true, false, true];
+        heard(&mut streams, lanes, "a byte in the note's lanes");
         changed[4_999] = b'm';
         let last = String::from_utf8(changed).unwrap();
         write(&format!(r#"set board {{note: "{last}"}} where hex = 2"#));
-        heard(&mut streams, [true; 3], "the note's last byte");
-        // Granted the courier on the rows it owns alone.
+        heard(&mut streams, lanes, "the note's last byte");
+        // Shown the courier and the owner on the rows they own alone.
+        let owned = [true, true, true, false];
         write(r#"set board {later: "now"} where hex = 2"#);
-        heard(&mut streams, [true, false, false], "the field added since");
+        heard(
+            &mut streams,
+            [true, false, false, false],
+            "the field added since",
+        );
         write(r#"set board {later: "now"} where hex = 1"#);
-        heard(&mut streams, [true, true, false], "the field added, owned");
+        heard(&mut streams, owned, "the field added, owned");
         // A field the keeper is shown added while the streams stand: its
         // writes are heard once the places are worked out for the schema
         // it is in. Its first write moves every row's digest, a field
         // more, as a whole row read anew did.
         write("alter collection board add field extra text");
-        heard(&mut streams, [true; 3], "the schema");
+        heard(&mut streams, [true; 4], "the schema");
         write(r#"set board {extra: "a"} where hex = 1"#);
-        heard(&mut streams, [true, true, false], "a field added while they stood");
+        heard(&mut streams, owned, "a field added while they stood");
         write(r#"set board {extra: "b"} where hex = 1"#);
-        heard(&mut streams, [true, true, false], "it written again");
+        heard(&mut streams, owned, "it written again");
     }
 
     /// A digest's fold reads every byte of what it is handed: a byte
