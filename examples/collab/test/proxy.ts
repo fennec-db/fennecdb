@@ -81,6 +81,12 @@ export class Relay extends EventEmitter {
     this.#agent.destroy();
   }
 
+  /** Bytes of answers sent through it so far, as they went on the wire (compressed where they were). */
+  bytes(): number {
+    return this.#bytes;
+  }
+  #bytes = 0;
+
   /** Streams open through the proxy now whose request `pick` picks. */
   streams(pick: Pick = () => true): number {
     return [...this.#streams].filter(pick).length;
@@ -181,6 +187,7 @@ export class Relay extends EventEmitter {
           chain = chain.then(async () => {
             const left = at - Date.now();
             if (left > 0) await wait(left);
+            this.#bytes += c.length;
             res.write(c);
           });
         });

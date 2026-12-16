@@ -43,6 +43,8 @@ export interface StartOptions {
   lease?: number;
   /** Tenant nodes: 2, or 3 for a move to a node holding no copy. */
   nodes?: number;
+  /** A policy file other than policy.txt. */
+  policy?: string;
   /** The router as the page reaches it, given the router's own address: a relay in front of it (test/proxy.ts). */
   front?: (router: string) => Promise<string>;
 }
@@ -57,6 +59,7 @@ export async function start(o: StartOptions = {}): Promise<Env> {
     dir,
     lease: o.lease ?? 0,
     nodes: o.nodes,
+    policy: o.policy,
     cors: origin,
     jwtSecret: base.jwtSecret,
     operatorToken: base.operatorToken,
