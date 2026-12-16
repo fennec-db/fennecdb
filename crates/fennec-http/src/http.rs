@@ -828,6 +828,22 @@ impl Response {
         Response::json(status, body).header("Retry-After", &secs.to_string())
     }
 
+    /// A refusal to come back from in `wait_ms` milliseconds: `Retry-After`
+    /// in whole seconds, rounded up, as HTTP has it, and the body's
+    /// `retry_after` beside `retry_after_ms`, the wait itself, as a quota's
+    /// 429 and `--request-rate`'s say it. A bucket of 400 runs a second
+    /// told a caller 486 ms in its words and a second in its fields, and
+    /// every client, which reads `retry_after_ms` first, waited the second.
+    pub fn retry_after_ms(status: u16, message: &str, wait_ms: u64) -> Response {
+        let secs = wait_ms.div_ceil(1000).max(1);
+        let mut body = String::from("{\"error\":");
+        fennec_core::json::escape_into(&mut body, message);
+        body.push_str(&format!(
+            ",\"retry_after\":{secs},\"retry_after_ms\":{wait_ms}}}"
+        ));
+        Response::json(status, body).header("Retry-After", &secs.to_string())
+    }
+
     pub fn empty(status: u16) -> Response {
         Response {
             status,

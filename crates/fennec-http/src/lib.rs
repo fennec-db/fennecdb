@@ -5427,11 +5427,13 @@ fn batch_stop(stop: api::Stop, completed: usize, at: usize) -> Response {
     // A write's runs past `--call-rate`: when to send the batch again, in
     // the body too, as every wait the server names is.
     if status == 429 {
-        let wait = calls::wait_of(&stop.1);
+        let wait_ms = calls::wait_ms_of(&stop.1);
+        let wait = wait_ms.div_ceil(1000).max(1);
         let mut out = String::from("{\"error\":");
         fennec_core::json::escape_into(&mut out, &stop.1);
         out.push_str(&format!(
-            ",\"completed\":{completed},\"at\":{at},\"retry_after\":{wait}}}"
+            ",\"completed\":{completed},\"at\":{at},\"retry_after\":{wait},\
+             \"retry_after_ms\":{wait_ms}}}"
         ));
         return Response::json(429, out)
             .versioned(fennec_core::VERSION)
@@ -5896,7 +5898,7 @@ fn error_response(e: &Error) -> Response {
     };
     let status = api::status_of(e);
     if status == 429 {
-        return Response::retry_after(429, msg, calls::wait_of(msg));
+        return Response::retry_after_ms(429, msg, calls::wait_ms_of(msg));
     }
     // A `require` that said why: `{"error": ..., "reason": ...}`.
     let Some(reason) = e.reason() else {
@@ -6437,7 +6439,7 @@ mod tests {
         assert_eq!(before.status, 429, "{body}");
         assert_eq!(retry_after_of(&before), Some("2"));
         assert!(
-            body.contains(r#""completed":0,"at":0,"retry_after":2"#),
+            body.contains(r#""completed":0,"at":0,"retry_after":2,"retry_after_ms":1500"#),
             "{body}"
         );
     }

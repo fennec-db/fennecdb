@@ -296,6 +296,25 @@ real node and read it. A page on another origin reads the router's own
 answers -- a standby's 503, a 404, a 502 -- once the router has
 `--http-cors` (below).
 
+**A 429 says its wait to the millisecond.** A quota's and
+`--request-rate`'s did from the first, but `--call-rate`'s two -- a call
+past it (`calls::admitted`) and a write whose runs of statements bound to
+it are past it (`charge_runs`, answered by `error_response` and
+`batch_stop`) -- said `"retry_after": 1` alone while their words said
+"write again in 486 ms": every client reads `retry_after_ms` first, so it
+waited the whole second, and a board's two moves of 300 cards were
+answered in 2.9 and 4.0 s (the Rookery spike). `Response::retry_after_ms`
+writes the three -- the header in whole seconds rounded up, the body's
+`retry_after` and `retry_after_ms` -- for `--request-rate`'s and both of
+`--call-rate`'s; a runs refusal's milliseconds are read back off its words
+(`calls::wait_ms_of`), the one place they are, since an engine `Error`
+carries text alone. A refusal's path only: nothing a request that is let
+through runs changed. `bound.rs`'s
+`a_scoped_writer_s_runs_are_charged_to_its_call_rate`, `named.rs`'s
+`a_caller_past_the_rate_waits_and_a_call_past_its_rows_is_put_back` and
+`a_batch_stopped_after_a_landing_is_never_told_to_come_back` hold each to
+the milliseconds its words name.
+
 **Nothing that landed is told to come back.** A 503, and a 429 naming its
 wait, say nothing ran: the JS and Python clients send such a request again
 whatever it is ([js-client.md](js-client.md#retries)), as a proxy or a

@@ -579,6 +579,14 @@ fn a_scoped_writer_s_runs_are_charged_to_its_call_rate() {
     assert!(a.head.contains("retry-after: 1"), "{}", a.head);
     assert!(a.body.contains(r#""retry_after":1"#), "{}", a.body);
     assert!(a.body.contains("--call-rate"), "{}", a.body);
+    // And to the millisecond, the wait its words name: a second in its
+    // fields alone, every client waited the second.
+    let ms = said_ms(&a.body, "write again in ");
+    assert!(
+        (1..=1000).contains(&ms) && a.body.contains(&format!(r#""retry_after_ms":{ms}"#)),
+        "{}",
+        a.body
+    );
     assert_eq!(ledger(&db), [line_of(1, 10)]);
     // More runs than a full bucket holds: never let through.
     let (status, body) = node.query(&u0, "set orders {status: 'paid'} where id = 4 or id = 5");
@@ -592,6 +600,13 @@ fn a_scoped_writer_s_runs_are_charged_to_its_call_rate() {
     // The server's token is unheld.
     node.ok(ROOT, "set orders {status: 'paid'} where status = 'open'");
     assert_eq!(ledger(&db).len(), 9);
+}
+
+/// The milliseconds a refusal's words name after `before`: `... in N ms`.
+fn said_ms(body: &str, before: &str) -> u64 {
+    let (_, after) = body.split_once(before).unwrap_or_else(|| panic!("{body}"));
+    let (n, _) = after.split_once(" ms").unwrap_or_else(|| panic!("{body}"));
+    n.parse().unwrap_or_else(|_| panic!("{body}"))
 }
 
 /// `/_whoami` lists the bindings a token's writes may wake.

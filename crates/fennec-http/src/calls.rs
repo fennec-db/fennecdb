@@ -53,13 +53,13 @@ pub fn admitted<'a>(
         scope.runs().called.store(true, Ordering::Relaxed);
         return None;
     };
-    Some(Response::retry_after(
+    Some(Response::retry_after_ms(
         429,
         &format!(
             "too many calls: this server takes {rate} a second from one caller (--call-rate); \
              call again in {wait_ms} ms"
         ),
-        wait_ms.div_ceil(1000),
+        wait_ms,
     ))
 }
 
@@ -68,7 +68,7 @@ pub fn admitted<'a>(
 pub const TOO_MANY_RUNS: &str = "too many runs";
 
 /// The words a refusal of a write's runs that waiting lets through starts
-/// with: 429, with `Retry-After` (`api::status_of`, [`wait_of`]).
+/// with: 429, with `Retry-After` (`api::status_of`, [`wait_ms_of`]).
 pub const RUNS_WAIT: &str = "too many runs: ";
 
 /// What a scoped request's runs of statements bound to its writes are
@@ -176,13 +176,14 @@ pub fn charge_runs(caller: Option<&Scope>, rows: usize) -> fennec_core::error::R
     })
 }
 
-/// The seconds a refusal of [`RUNS_WAIT`]'s says to wait: its `Retry-After`.
-pub fn wait_of(message: &str) -> u64 {
-    let ms = (message.rsplit_once(" in "))
+/// The milliseconds a refusal of [`RUNS_WAIT`]'s says to wait: its
+/// `retry_after_ms`, and rounded up to seconds its `Retry-After`
+/// ([`Response::retry_after_ms`]). A second where its words name none.
+pub fn wait_ms_of(message: &str) -> u64 {
+    (message.rsplit_once(" in "))
         .and_then(|(_, t)| t.strip_suffix(" ms"))
         .and_then(|t| t.parse::<u64>().ok())
-        .unwrap_or(1000);
-    ms.div_ceil(1000).max(1)
+        .unwrap_or(1000)
 }
 
 /// Logs each `call` line naming a statement `db` does not hold, or holds

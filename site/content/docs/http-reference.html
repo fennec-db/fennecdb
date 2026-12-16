@@ -759,7 +759,7 @@ tenant's quota names itself (<code>quota</code>, and the
 <code>Fennec-Quota</code> header), and one to come back from says when
 (<code>retry_after</code>, the seconds of its <code>Retry-After</code>
 header: a page on another origin, or an app's replica, reads the body; a
-quota's 429 says it to the millisecond as well, <code>retry_after_ms</code>,
+429 says it to the millisecond as well, <code>retry_after_ms</code>,
 which is the one to wait). A write whose outcome the server cannot know
 says so (<code>"outcome": "unknown"</code>, a 500), with where it left the
 database in the body (<code>seq</code>, <code>history</code>) rather than in
