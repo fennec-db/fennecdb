@@ -190,8 +190,9 @@ pub fn wait_ms_of(message: &str) -> u64 {
 /// bound to writes or run by the clock, which no call of a token's runs,
 /// and each `wake` line naming one it does not hold, or holds callable or
 /// scheduled, which no write wakes: as the server starts, as a tenant
-/// (`tenant`) opens, and after a `drop` took one away. A typo in the
-/// policy grants nothing, and says so.
+/// (`tenant`) opens -- but one its open made, empty, which says so once its
+/// schema landed (`POST /_admin/tenants/<t>/schema`) -- and after a `drop`
+/// took one away. A typo in the policy grants nothing, and says so.
 pub fn log_unheld(access: Option<&Access>, db: &Database, tenant: Option<&str>) {
     use fennec_core::named::Kind;
     let Some(access) = access else {
