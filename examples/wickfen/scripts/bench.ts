@@ -13,8 +13,17 @@
 // pool of 256 sockets, every other load is a fixed number of requests in
 // flight, so a run never opens a socket a request (an unbounded loopback
 // load exhausts the ephemeral ports). The full run wants a quiet machine.
+//
+// Every timed client sends through `node:http` (`httpFetch`), not the
+// runtime's `fetch`: on macOS, Node 26.7's `fetch` held a request on a
+// keep-alive connection idle half a second to four seconds until about four
+// seconds after the one before it -- a read after a 1 s pause took 3 s --
+// where Python's http.client against the same server, and Node 22's `fetch`
+// on Linux, took a millisecond. A measurement that pauses (M12's orders
+// sent near the bell) read the client's wait, not the server's.
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { Agent, request } from 'node:http';
+import { Readable } from 'node:stream';
 import { execFileSync } from 'node:child_process';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';
@@ -116,6 +125,28 @@ function post(url: string, headers: Record<string, string>, body: string): Promi
   });
 }
 
+/** `fetch` over `node:http`'s keep-alive pool, its body streamed: the timed clients' (see above). */
+const keep = new Agent({ keepAlive: true, maxSockets: 512 });
+const httpFetch = ((input: string | URL, init: RequestInit = {}) =>
+  new Promise<Response>((resolve, reject) => {
+    const u = new URL(String(input));
+    const headers: Record<string, string> = {};
+    new Headers(init.headers).forEach((v, k) => (headers[k] = v));
+    const req = request({ host: u.hostname, port: u.port, path: u.pathname + u.search, method: init.method ?? 'GET', headers, agent: keep }, (res) => {
+      const h = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) h.set(k, Array.isArray(v) ? v.join(', ') : v);
+      const status = res.statusCode ?? 502;
+      const body = status === 204 || status === 304 ? null : (Readable.toWeb(res) as ReadableStream);
+      resolve(new Response(body, { status, headers: h }));
+    });
+    req.on('error', reject);
+    init.signal?.addEventListener('abort', () => req.destroy(init.signal!.reason as Error), { once: true });
+    req.end(init.body === undefined || init.body === null ? undefined : String(init.body));
+  })) as typeof fetch;
+
+/** A timed client on tenant `t`, through router W unless given. */
+const as = (h: Harness, t: string, token: string, base = h.router) => connect(`${base}/t/${t}`, { token, retry: false, fetch: httpFetch });
+
 /** Seconds of CPU and the RSS (KiB) and threads of node `name`'s process. */
 function proc(h: Harness, name: string): { cpu: number; rssKiB: number; threads: number } {
   const pid = String(h.cluster.pid(name));
@@ -163,7 +194,7 @@ async function legal(h: Harness, m: MadeTest, k: string): Promise<{ src: number;
 /** Orders by keeper k1 over HTTP, a round each: their answers' times. */
 async function orderTimes(h: Harness, m: MadeTest, n: number): Promise<number[]> {
   const k = m.keepers[0];
-  const db = h.as(m.name, h.cluster.tokens.keeper(k, k, m.name, 3600));
+  const db = as(h, m.name, h.cluster.tokens.keeper(k, k, m.name, 3600));
   const out: number[] = [];
   for (let i = 0; i < n; i++) {
     const [{ round }] = (await h.op(m.name).rows('get match select round')) as { round: number }[];
@@ -215,6 +246,7 @@ async function bench(syncMode: string) {
             url: `${h.router}/t/${m.name}`,
             token: h.cluster.tokens.keeper(k, k, m.name, 3600),
             local: await Fennec.open(wasm),
+            fetch: httpFetch,
             leader: false,
             shapes: [{ collection: 'match' }, { collection: 'board' }, { collection: 'keepers' }, { collection: 'orders', key: 'key' }],
           });
@@ -361,7 +393,7 @@ async function bench(syncMode: string) {
       const t: number[] = [];
       for (let i = 0; i < size(5, 50); i++) {
         const players = Array.from({ length: 4 }, (_, j) => ({ sub: `p-${i}-${j}-${Date.now()}`, name: `P${j}` }));
-        const lobby = players.map((p) => connect(`${h.router}/t/lobby`, { token: h.cluster.tokens.player(p.sub, p.name) }));
+        const lobby = players.map((p) => as(h, 'lobby', h.cluster.tokens.player(p.sub, p.name)));
         const joins: Promise<number>[] = [];
         for (const [j, db] of lobby.entries()) {
           await db.call('queue', { mode: 'fen' });
@@ -387,7 +419,7 @@ async function bench(syncMode: string) {
     {
       const m = await live(h, { mode: 'fen' });
       await h.cluster.placeEast(m.name);
-      const keeper = h.as(m.name, h.cluster.tokens.keeper(m.keepers[0], 'k', m.name, 3600));
+      const keeper = as(h, m.name, h.cluster.tokens.keeper(m.keepers[0], 'k', m.name, 3600));
       const rows: Row[] = [];
       const orderP50 = async () => pct(await orderTimes(h, m, size(10, 50)), 50);
       rows.push({ where: 'none', spectators: 0, 'order p50 ms': await orderP50() });
@@ -487,7 +519,7 @@ async function bench(syncMode: string) {
         const bell = new Bellhouse({ router: h.router, tokens: h.cluster.tokens, wait: 3000 });
         bell.start();
         const k = m.keepers[0];
-        const db = h.as(m.name, h.cluster.tokens.keeper(k, k, m.name, 3600));
+        const db = as(h, m.name, h.cluster.tokens.keeper(k, k, m.name, 3600));
         let sent = 0;
         let late = 0;
         for (;;) {
@@ -585,6 +617,7 @@ async function bench(syncMode: string) {
 
 for (const s of SYNCS) await bench(s);
 pool.destroy();
+keep.destroy();
 mkdirSync(OUT, { recursive: true });
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const file = join(OUT, `${stamp}${SMOKE ? '-smoke' : ''}`);
