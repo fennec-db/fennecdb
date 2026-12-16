@@ -24,7 +24,7 @@ after(async () => {
 });
 
 describe('failover', { timeout: 300_000 }, () => {
-  test('a node killed under 8 live matches: no answered order lost or applied twice, the late rounds rung, every match ended and settled', async () => {
+  test('a node killed under 8 live matches: no answered order lost or applied twice, the late rounds rung, every match ended and settled', async (t) => {
     const MATCHES = 8;
     const ROUNDS = 14;
     const heard = new Heard();
@@ -58,7 +58,7 @@ describe('failover', { timeout: 300_000 }, () => {
       bots.start();
       // Every match in play, its third round rung.
       const third = () => new Set(heard.bells.filter((e) => e.kind === 'rang' && (e.round ?? 0) >= 3).map((e) => e.match));
-      await heard.until(() => third().size === MATCHES);
+      await heard.until(() => third().size === MATCHES, t.signal);
       const names = [...third()];
       const placed = (await (await h.cluster.shard('GET', '/_shard/tenants')).json()) as { name: string; node: string }[];
       const count = (n: string) => placed.filter((t) => names.includes(t.name) && t.node === n).length;
@@ -67,8 +67,8 @@ describe('failover', { timeout: 300_000 }, () => {
       assert.ok(count(victim) > 0);
       await h.cluster.kill(victim);
       // Every bot over, and every match settled and let be by a bellhouse.
-      await heard.until(() => heard.overs.length === MATCHES * 2);
-      await heard.until(() => names.every((m) => heard.bells.some((e) => e.match === m && e.kind === 'done')));
+      await heard.until(() => heard.overs.length === MATCHES * 2, t.signal);
+      await heard.until(() => names.every((m) => heard.bells.some((e) => e.match === m && e.kind === 'done')), t.signal);
       // The killed node's tenants live elsewhere now.
       const now = (await (await h.cluster.shard('GET', '/_shard/tenants')).json()) as { name: string; node: string }[];
       for (const t of moved) assert.notEqual(now.find((x) => x.name === t)?.node, victim, `${t} failed over`);

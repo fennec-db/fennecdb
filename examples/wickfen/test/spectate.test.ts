@@ -8,12 +8,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { after, before, describe, test } from 'node:test';
-import { Bellhouse, type BellEvent } from '../src/bell.ts';
+import { Bellhouse } from '../src/bell.ts';
 import { churned, Gate } from '../src/gate.ts';
 import { MATCH_SCHEMA } from '../src/cluster.ts';
 import { wickfenServer } from '../src/server.ts';
 import { after as afterPos, keyedBatch, positionOf, type Position } from '../src/position.ts';
 import { placed, settle, settleLines } from '../src/settle.ts';
+import { Log } from './games.ts';
 import { harness, ROUTER, type Harness, type MadeTest } from './harness.ts';
 
 let h: Harness;
@@ -68,22 +69,6 @@ async function playing(o: { last?: number } = {}): Promise<MadeTest> {
   const m = await h.match({ listed: true, last: o.last });
   await ringNow(m);
   return m;
-}
-
-/** Events as they come, and a wait for the first that passes `pred`. */
-class Log {
-  readonly events: BellEvent[] = [];
-  #waiters: (() => void)[] = [];
-  push = (e: BellEvent) => {
-    this.events.push(e);
-    for (const w of this.#waiters.splice(0)) w();
-  };
-  until(pred: (events: BellEvent[]) => boolean): Promise<void> {
-    return new Promise((resolve) => {
-      const look = () => (pred(this.events) ? resolve() : this.#waiters.push(look));
-      look();
-    });
-  }
 }
 
 describe('spectators abroad', { timeout: 120_000 }, () => {
@@ -167,13 +152,16 @@ describe('spectators abroad', { timeout: 120_000 }, () => {
 });
 
 describe('seasons', { timeout: 120_000 }, () => {
-  test("two bellhouses settle a match once; the leaderboard read near after the settle's change holds every keeper's points", async () => {
+  test("two bellhouses settle a match once; the leaderboard read near after the settle's change holds every keeper's points", async (t) => {
     const m = await h.match({ mode: 'fen', listed: true, len: 150, last: 4, gatherMs: 200 });
     const log = new Log();
     const bells = ['a', 'b'].map((name) => new Bellhouse({ router: h.router, tokens: h.cluster.tokens, name, wait: 2000, onEvent: log.push }));
     for (const b of bells) b.start();
-    await log.until((es) => ['a', 'b'].every((x) => es.some((e) => e.match === m.name && e.holder === x && e.kind === 'done')));
-    await Promise.all(bells.map((b) => b.stop()));
+    try {
+      await log.until((es) => ['a', 'b'].every((x) => es.some((e) => e.match === m.name && e.holder === x && e.kind === 'done')), t.signal);
+    } finally {
+      await Promise.all(bells.map((b) => b.stop()));
+    }
     assert.equal(log.events.filter((e) => e.kind === 'error').length, 0, JSON.stringify(log.events.filter((e) => e.kind === 'error')));
     const settled = log.events.filter((e) => e.match === m.name && e.kind === 'settled');
     assert.ok(settled.length >= 1);
@@ -236,13 +224,16 @@ describe('seasons', { timeout: 120_000 }, () => {
     );
   });
 
-  test("a settled match's tenant is deleted once its retention passes, and its results stay", async () => {
+  test("a settled match's tenant is deleted once its retention passes, and its results stay", async (t) => {
     const m = await h.match({ listed: true, len: 150, last: 2, gatherMs: 100 });
     const log = new Log();
     const bell = new Bellhouse({ router: h.router, tokens: h.cluster.tokens, name: 'c', wait: 2000, onEvent: log.push });
     bell.start();
-    await log.until((es) => es.some((e) => e.match === m.name && e.kind === 'done'));
-    await bell.stop();
+    try {
+      await log.until((es) => es.some((e) => e.match === m.name && e.kind === 'done'), t.signal);
+    } finally {
+      await bell.stop();
+    }
     const deleted: string[] = [];
     const keep = new Gate({ router: h.router, routerToken: ROUTER, tokens: h.cluster.tokens, schema: MATCH_SCHEMA, retainMs: 3_600_000 });
     assert.deepEqual(await keep.sweep(), [], 'kept within its hour');

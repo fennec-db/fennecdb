@@ -98,6 +98,28 @@ export function bellProcesses(h: Harness, router: string, names: string[], onEve
   });
 }
 
+/**
+ * The first moment `pred` holds, looked at again as each of `waiters` is
+ * called -- or a rejection once the test's `signal` aborts. A test out of
+ * time is let go by node:test while its body still waits, and its `finally`
+ * alone stops the bots, the gate and the bellhouse processes it started:
+ * a wait deaf to the signal kept them running, and the file's process
+ * with them, so that no later file ran.
+ */
+export function until(pred: () => boolean, waiters: (() => void)[], signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const quit = () => reject(signal.reason ?? new Error('the test was let go'));
+    if (signal.aborted) return quit();
+    signal.addEventListener('abort', quit, { once: true });
+    const look = () => {
+      if (!pred()) return void waiters.push(look);
+      signal.removeEventListener('abort', quit);
+      resolve();
+    };
+    look();
+  });
+}
+
 /** Everything heard, and a wait for the first moment `pred` holds. */
 export class Heard {
   bells: BellEvent[] = [];
@@ -109,10 +131,20 @@ export class Heard {
     f();
     for (const w of this.#waiters.splice(0)) w();
   }
-  until(pred: () => boolean): Promise<void> {
-    return new Promise((resolve) => {
-      const look = () => (pred() ? resolve() : this.#waiters.push(look));
-      look();
-    });
+  until(pred: () => boolean, signal: AbortSignal): Promise<void> {
+    return until(pred, this.#waiters, signal);
+  }
+}
+
+/** Bell events as they come, and a wait for the first moment `pred` holds of them. */
+export class Log {
+  readonly events: BellEvent[] = [];
+  #waiters: (() => void)[] = [];
+  push = (e: BellEvent) => {
+    this.events.push(e);
+    for (const w of this.#waiters.splice(0)) w();
+  };
+  until(pred: (events: BellEvent[]) => boolean, signal: AbortSignal): Promise<void> {
+    return until(() => pred(this.events), this.#waiters, signal);
   }
 }

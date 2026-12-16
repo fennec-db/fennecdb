@@ -26,7 +26,7 @@ after(async () => {
 });
 
 describe('load', { timeout: 300_000 }, () => {
-  test('8 matches of 4 replica bots through a proxy losing 5% of answers: every order landed or refused once, every round rung once, every match settled once', async () => {
+  test('8 matches of 4 replica bots through a proxy losing 5% of answers: every order landed or refused once, every round rung once, every match settled once', async (t) => {
     const MATCHES = 8;
     const ROUNDS = 12;
     const heard = new Heard();
@@ -62,14 +62,14 @@ describe('load', { timeout: 300_000 }, () => {
     try {
       bots.start();
       // Round 6 rung anywhere: bellhouse `a` is killed, and `b` rings on alone.
-      await heard.until(() => heard.bells.some((e) => e.kind === 'rang' && e.round === 6));
+      await heard.until(() => heard.bells.some((e) => e.kind === 'rang' && e.round === 6), t.signal);
       bells[0].p.kill('SIGKILL');
       await bells[0].exited;
       // Every bot over (its orders answered, its board compared), every match settled by `b`.
-      await heard.until(() => heard.overs.length === MATCHES * 4);
+      await heard.until(() => heard.overs.length === MATCHES * 4, t.signal);
       const names = [...new Set(heard.overs.map((o) => o.match))];
       assert.equal(names.length, MATCHES);
-      await heard.until(() => names.every((m) => heard.bells.some((e) => e.holder === 'b' && e.match === m && e.kind === 'done')));
+      await heard.until(() => names.every((m) => heard.bells.some((e) => e.holder === 'b' && e.match === m && e.kind === 'done')), t.signal);
       const { orders, refused } = await holdGames(h, names, heard.overs);
       // 96 rounds rung, each once (holdGames: 1..12 a match).
       assert.equal(names.length * ROUNDS, 96);
