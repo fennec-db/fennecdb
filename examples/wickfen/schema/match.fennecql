@@ -12,7 +12,9 @@ create collection match (
   len     int,                 -- a round's length in ms: 4000; the tests 150-400
   ends_at timestamp @sorted,   -- the gather deadline, then each round's bell
   mode    text,                -- 'duel' | 'fen'
-  map     text
+  map     text,
+  settled_seq     int,         -- the lobby's change the settle landed at, and that
+  settled_history text         -- change's history: the result screen reads after it
 )
 
 create collection board (

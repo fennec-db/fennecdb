@@ -9,7 +9,9 @@ import { BotHouse } from '../src/bots.ts';
 import { MATCH_SCHEMA } from '../src/cluster.ts';
 import { Gate, newMatchName, type MadeMatch } from '../src/gate.ts';
 import { Tokens } from '../src/tokens.ts';
+import { until } from './games.ts';
 import { harness, refusal, ROUTER, status, type Harness } from './harness.ts';
+import { DroppingProxy } from './proxy.ts';
 
 let h: Harness;
 before(async () => {
@@ -279,6 +281,63 @@ describe('matchmaking', { timeout: 180_000 }, () => {
     } finally {
       bots.stop();
       await g.stop();
+    }
+  });
+
+  test("a bot whose seating join's answer is lost, and then its ticket read's, plays the match the join seated it in", async (t) => {
+    await clearQueue();
+    const made: MadeMatch[] = [];
+    const { g, next } = gate(made);
+    // The bot alone goes through the proxy, which loses two answers after
+    // the lobby wrote them: the bot's join that seated it, and the read of
+    // its ticket that follows. Given up, that read once sent the bot to
+    // `queue` again, which deleted its joined ticket: the match went on a
+    // keeper short.
+    const lost: string[] = [];
+    const proxy = new DroppingProxy(h.router, 0, (sent, answer) => {
+      const seating = sent.includes("{state: 'joined'}") && /"match":"[^"]/.test(answer);
+      const ticket = lost.includes('join') && sent.includes('get tickets select state, match');
+      const what = seating ? 'join' : ticket ? 'read' : null;
+      if (!what || lost.includes(what)) return false;
+      lost.push(what);
+      return true;
+    });
+    await proxy.start();
+    const events: { bot: string; kind: string; match?: string }[] = [];
+    const waiters: (() => void)[] = [];
+    const bots = new BotHouse({
+      router: proxy.url,
+      tokens: h.cluster.tokens,
+      wasm: await wasmModule(),
+      count: 1,
+      wait: 5000,
+      onEvent: (e) => {
+        events.push(e);
+        for (const w of waiters.splice(0)) w();
+      },
+    });
+    try {
+      await g.start();
+      bots.start();
+      await player('p-y').call('queue', { mode: 'duel' });
+      const seated = (await player('p-y').run(JOIN, ['p-y'], { wait: 20_000 })) as { rows: { match: string }[] };
+      assert.equal(seated.rows.length, 1, 'the visitor was seated');
+      await next(1);
+      const m = made[0];
+      assert.deepEqual(m.keepers.map((k) => k.sub).sort(), ['bot-1', 'p-y']);
+      // The bot's next step either way: it plays, or it errs and queues again.
+      await until(() => events.some((e) => e.kind === 'playing' || e.kind === 'error'), waiters, t.signal);
+      assert.deepEqual(lost, ['join', 'read'], 'both answers were lost');
+      assert.deepEqual(
+        events.filter((e) => e.kind === 'playing' || e.kind === 'error').map((e) => [e.kind, e.match]),
+        [['playing', m.name]],
+      );
+      await h.op(m.name).run("set match {phase: 'over'}");
+      await until(() => events.some((e) => e.kind === 'over' && e.match === m.name), waiters, t.signal);
+    } finally {
+      bots.stop();
+      await g.stop();
+      await proxy.stop();
     }
   });
 

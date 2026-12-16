@@ -10,6 +10,7 @@
 <body>
   <header>
     <h1>Wickfen</h1>
+    <span id="watching" class="pill" hidden></span>
     <span id="pill" class="pill" hidden></span>
   </header>
 
@@ -35,6 +36,19 @@
         <p><span class="wisp-dot"></span> Waiting for keepers&hellip; bots join a fen a person waits in.</p>
         <button id="leave" class="quiet">Leave the queue</button>
       </div>
+      <div class="columns">
+        <section aria-labelledby="live-title">
+          <h2 id="live-title">Live now</h2>
+          <ol id="live" class="rows"></ol>
+          <p id="live-none" class="quiet-text">No fen is lit right now.</p>
+          <label class="near"><input type="checkbox" id="from-east"> watch from east, through its read replica</label>
+        </section>
+        <section aria-labelledby="season-title">
+          <h2 id="season-title">This season</h2>
+          <ol id="leaders" class="rows"></ol>
+          <p id="leaders-none" class="quiet-text">No match settled this month yet.</p>
+        </section>
+      </div>
       <details>
         <summary>How it plays</summary>
         <ul>
@@ -59,6 +73,8 @@
       <div id="result" hidden>
         <h2 id="result-title"></h2>
         <ol id="places"></ol>
+        <p id="points" hidden></p>
+        <ol id="season-board" class="rows" hidden></ol>
         <button id="again">Back to the lobby</button>
       </div>
     </section>

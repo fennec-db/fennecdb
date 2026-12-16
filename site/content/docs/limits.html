@@ -609,6 +609,15 @@ HTTPS itself once it is given a certificate.</p>
     statement on its own.</li>
   <li>A running statement, such as a long <code>compact</code>, is not cut in
     the middle; a client that goes away does not cancel it.</li>
+  <li><b>Sizing a tenant node for live pages.</b> On a tenant node
+    (<code>--dir</code>) every stream holds one of
+    <code>--max-connections</code>, and a tenant may hold a quarter of them
+    unless its quota of <code>streams</code> says otherwise: a page that
+    follows four collections holds four. The default of 100 is a handful of
+    such pages. <a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a>'s match is four players on four streams, 16 a
+    tenant: its nodes run <code>--max-connections 4096</code> and each match
+    a quota of 32 streams, and its <code>npm run bench</code> measures a
+    node's threads and memory at 25, 50 and 100 matches (M11).</li>
   <li><b>A ceiling, not a pool.</b> Every connection is an OS thread.
     <code>--max-connections</code> rejects the excess with 503 rather than
     queueing it -- once a subscription streams it is counted under

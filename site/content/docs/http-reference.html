@@ -595,6 +595,16 @@ href="/docs/queues#wait">Waiting for a job</a>).</p>
     below, and holds no write.</li>
 </ul>
 
+<p>A row's moment is a clock: a call held until <code>ends_at &lt;=
+now()</code> is answered when the server's clock reaches it, no sooner,
+with nobody writing. <a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">examples/wickfen</a> rings each four-second round so — a
+bellhouse holds <code>call bell</code>, whose <code>set</code> moves
+<code>ends_at</code> on, and a statement bound to that write resolves the
+round in the same block. Two holders of the same call are one group with
+one run, so each round is rung once, and the other holder, still held, rings
+the next; its <code>npm run bench</code> measures how late past its moment
+a ring lands (M4).</p>
+
 
 <h2 id="read">Marking a read</h2>
 

@@ -72,9 +72,10 @@ describe('the role matrix', { timeout: 180_000 }, () => {
     assert.equal(await status(h.as(m1.name, T.B).rows('get board where heat = 1')), 403);
     assert.equal(await status(h.as(m1.name, T.B).rows('get board order heat')), 403);
     assert.equal(await status(h.as(m1.name, T.B).rows("get board where by = 'k1'")), 403);
-    // The spectator does not even see the keepers' subs.
+    // The spectator sees whose lantern is whose -- the board's owners name
+    // the keepers' subs anyway -- and never their presence.
     const [k] = await h.as(m1.name, T.spectator).rows('get keepers order seat');
-    assert.equal('sub' in k, false);
+    assert.equal('seen' in k, false);
     assert.equal(k.ordered, 1, 'the ready mark is public');
   });
 
@@ -111,8 +112,12 @@ describe('the role matrix', { timeout: 180_000 }, () => {
       ['spectator', m1.name, "set keepers {seen: now()} where sub = 'k1'", [], 403],
       ['spectator', m1.name, 'call standings', [], 200],
       ['spectator', m1.name, 'call bell', [], 404],
-      // The bell: the clock and the match row, nothing it may write by hand.
-      ['bell', m1.name, 'set match {round: 99}', [], 403],
+      // The bell: the clock and the match row, nothing it may write by hand
+      // but the settle's position into an over match. A match in play is
+      // outside that line's rows, so a `set` there writes nothing (200, no
+      // row: the snapshot below finds the match unchanged); once over, the
+      // field is refused (test/spectate.test.ts).
+      ['bell', m1.name, 'set match {round: 99}', [], 200],
       ['bell', m1.name, "set board {state: 'smoke'} where hex = 0", [], 404],
       ['bell', m2.name, 'get match', [], 403],
       // The gate: the lobby, not a match; a match only as playing.

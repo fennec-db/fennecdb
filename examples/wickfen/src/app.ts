@@ -1,5 +1,6 @@
 // Wickfen's processes beside the database, in one place: the page's server,
-// the gate, two bellhouses and the bots. Each could run on a machine of its
+// the gate (matchmaking, *Live now*, the retention sweep), two bellhouses
+// (the clock and the settle) and the bots. Each could run on a machine of its
 // own (scripts/bell.ts runs a bellhouse alone); `npm run dev` runs them in
 // one process over a cluster of its own.
 import { readFile } from 'node:fs/promises';
@@ -14,6 +15,8 @@ import type { Tokens } from './tokens.ts';
 
 export interface AppOptions {
   router: string;
+  /** Router E, for spectators abroad: /east/ is piped to it. */
+  east?: string;
   routerToken: string;
   tokens: Tokens;
   /** Where the page listens: `127.0.0.1:3000`, or `:0` for a port the system picks. */
@@ -65,7 +68,7 @@ export async function startApp(o: AppOptions): Promise<App> {
     bots = new BotHouse({ router: o.router, tokens: o.tokens, wasm: await wasmModule(), count: o.bots });
     bots.start();
   }
-  const server = wickfenServer({ router: o.router, tokens: o.tokens, len, gatherMs });
+  const server = wickfenServer({ router: o.router, east: o.east, routerToken: o.routerToken, tokens: o.tokens, len, gatherMs });
   const [host, port] = (o.listen ?? '127.0.0.1:3000').split(':');
   await new Promise<void>((r) => server.listen(Number(port), host, r));
   const addr = server.address() as { address: string; port: number };

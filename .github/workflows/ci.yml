@@ -2658,8 +2658,9 @@ jobs:
   # examples/wickfen: Wickfen, the game held by the server alone, over
   # release fennec-server tenant nodes and fennec-shard -- its rules held to
   # a model, the bell, browser replicas in Node (so `make wasm`), the role
-  # matrix and matchmaking. A job of its own, like the Trellis one's:
-  # release binaries, and a cluster a test file.
+  # matrix, matchmaking, spectators in a second region, load behind a proxy
+  # losing answers and a node failed over. A job of its own, like the
+  # Trellis one's: release binaries, and a cluster a test file.
   wickfen:
     name: examples (wickfen)
     runs-on: ubuntu-latest
