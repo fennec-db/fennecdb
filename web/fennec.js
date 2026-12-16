@@ -1294,7 +1294,7 @@ const storeLock = (key) => `fennecdb/persist:${key}`;
 /** How long a closed replica waits for its persist before it lets go of its key's lock (`#letGo`). */
 const LET_GO_MS = 5000;
 
-/** Per key, a replica of this page letting go of its lock: settled once the lock is free (`#letGo`). */
+/** Per key, the replicas of this page letting go of it: settled once each has (`#letGo`). */
 const letting = new Map();
 
 /** IndexedDB's own failures reading a store or claiming it, not a store that does not open: tried again, it may (`#takeStore`). */
@@ -1343,8 +1343,9 @@ export async function unpersist(key, opts = {}) {
       };
     });
   const locks = opts.locks ?? globalThis.navigator?.locks;
-  if (!locks) return drop();
+  // A closed replica's persist first, with a lock manager or none.
   await letting.get(key);
+  if (!locks) return drop();
   return locks.request(storeLock(key), { ifAvailable: true }, (lock) => {
     if (lock === null) throw new FennecError(`${key} is kept by a replica that runs in this browser (sync's persist): close it first`);
     return drop();
@@ -3705,10 +3706,14 @@ export class FennecSync {
       // A tab with no election takes its key's lock before it reads the
       // store, as it stands, and claims the store; one an election may make
       // leader does so then. With no lock manager each tab claims it, the
-      // last one storing there.
+      // last one storing there, once those this page closed on it let go
+      // (`letting`): claimed under their persist, their writes were lost.
       if (this.#stores()) {
-        if (!this.#locks) this.#holding = true;
-        else if (this.#single()) await this.#tryStore();
+        if (!this.#locks) {
+          await letting.get(this.#persistKey);
+          this.#holding = true;
+          this.#storeAsk = new Promise((r) => (this.#releaseStore = r));
+        } else if (this.#single()) await this.#tryStore();
         if (this.#holding) await this.#claimFirst();
       }
       await this.#loadPersist();
@@ -4226,10 +4231,12 @@ export class FennecSync {
     if (!release) return;
     this.#releaseStore = null;
     const key = this.#persistKey;
-    const free = this.#storeAsk.then(
+    const mine = this.#storeAsk.then(
       () => {},
       () => {},
     );
+    // And those before it: with no lock manager several hold the key.
+    const free = Promise.all([letting.get(key), mine]).then(() => {});
     letting.set(key, free);
     free.then(() => letting.get(key) === free && letting.delete(key));
     let t = null;
