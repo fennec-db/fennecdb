@@ -2764,6 +2764,54 @@ impl Store {
         Ok(true)
     }
 
+    /// The stored bytes of the values at `places` -- ascending, each a
+    /// field's place as [`Schema::place`] gives it -- of `id`'s payload,
+    /// appended to `out` one a place with no value decoded: a field the
+    /// payload ends before, added after the document was written, as a
+    /// `null`'s one byte, which a write of it now holds there (as
+    /// `engine::digest::canonical_into` lays a row out). What a scoped
+    /// stream digests a row by as its token is shown it, which it never
+    /// sends (fennec-http's `access::Stored`): decoded, every text and
+    /// vector a row shows was copied out to be hashed and dropped. `false`
+    /// when there is no such document.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[deny(clippy::arithmetic_side_effects)]
+    pub fn field_bytes<'s>(
+        &'s self,
+        id: DocId,
+        places: &[usize],
+        out: &mut Vec<&'s [u8]>,
+    ) -> Result<bool> {
+        let Some(loc) = self.index.get(id) else {
+            return Ok(false);
+        };
+        let buf = self.payload(loc)?;
+        let (mut pos, mut at) = (0usize, 0usize);
+        for &want in places {
+            // Past the payload's end nothing is skipped.
+            while at < want {
+                crate::codec::skip_field(buf, &mut pos)?;
+                // Below `want`, a place asked for.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    at += 1;
+                }
+            }
+            let from = pos;
+            crate::codec::skip_field(buf, &mut pos)?;
+            out.push(match buf.get(from..pos) {
+                Some(value) if !value.is_empty() => value,
+                _ => &[crate::codec::TAG_NULL],
+            });
+            // A place asked for: at most the last.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                at += 1;
+            }
+        }
+        Ok(true)
+    }
+
     /// Decodes a vector field into the given buffer -- with no intermediate
     /// allocation.
     ///
@@ -3797,13 +3845,30 @@ mod tests {
             Some(&Value::Int(3))
         );
         // Read passing a dropped place's `null` by its byte, or its value
-        // where one was written before the drop: the same values.
+        // where one was written before the drop: the same values. Their
+        // stored bytes are those values' encodings, a field the payload
+        // ends before a `null`'s byte as the write of it now holds.
         for id in [1, 2] {
             let (mut plain, mut passing) = (Vec::new(), Vec::new());
             assert!(st.read_fields(id, &places, &mut plain).unwrap());
             assert!(st.read_fields_passing(id, &places, &mut passing).unwrap());
             assert_eq!(plain, passing, "{id}");
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut bytes = Vec::new();
+                assert!(st.field_bytes(id, &places, &mut bytes).unwrap());
+                let encoded: Vec<Vec<u8>> = (plain.iter())
+                    .map(|v| {
+                        let mut b = Vec::new();
+                        crate::codec::encode_value(&mut b, v);
+                        b
+                    })
+                    .collect();
+                assert_eq!(bytes, encoded, "{id}");
+            }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(!st.field_bytes(3, &places, &mut Vec::new()).unwrap());
         assert!(!crate::schema::reclaims(&later.dropped, &payload));
         assert!(crate::schema::reclaims(
             &later.dropped,

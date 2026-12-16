@@ -58,7 +58,11 @@ wherever a read rule of its token names fields of the collection
 (`Scope::withholds`), not only where a column is masked, and a live
 query's stream (`where=false`) digests its rows as shown, sending none
 (`a_streams_own_select_opens_nothing_a_rule_withholds`, in `sse::tests`
-and `tests/fields.rs`).
+and `tests/fields.rs`): their ids alone read, each digested off its
+stored bytes (`Scope::stored_rows`), a field no rule admitting the row
+lists a `null`'s byte by the test a masked row takes (`admitted`), never
+read whole and masked
+(`a_live_query_digests_what_its_token_is_shown_off_the_stored_bytes`).
 
 **[A rule may read another collection, answered before each
 statement.](../../../../docs/design/access.md#rules-reading-another-collection)**
