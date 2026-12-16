@@ -581,9 +581,10 @@ refuses a scoped writer.</p>
 token can read it, and <code>ring</code>, bound to <code>after set match</code>
 where the round moves on, resolves the whole round in the block of the bell
 that ends it. The bell itself is a named statement a bellhouse holds with
-<code>Fennec-Wait</code>: its <code>set</code>s compare the match's
-<code>ends_at</code> with <code>now()</code>, so the server's clock wakes it
-and its write wakes <code>ring</code>.</p>
+<code>Fennec-Wait</code>: its <code>set</code> compares the match's
+<code>ends_at</code> with <code>now()</code>, so the server's clock wakes it,
+its write wakes <code>ring</code>, and its <code>returning</code> tells each
+of two bellhouses holding it whether the bell was its own to ring.</p>
 
 <h3 id="scheduled-statements">Scheduled statements</h3>
 

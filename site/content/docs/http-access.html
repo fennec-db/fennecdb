@@ -425,7 +425,9 @@ end
     does <code>* call</code>, since a statement defined later would be
     granted by a line no one reads again. A line naming a statement the
     database does not hold is logged as the server starts, as each tenant of
-    a <code>--dir</code> node opens and after a <code>drop</code> takes one
+    a <code>--dir</code> node opens -- a tenant just made, as each schema
+    applied to it lands, so one made with none says nothing until it next
+    opens -- and after a <code>drop</code> takes one
     away: a typo grants nothing, silently, otherwise. A statement a token is
     not granted is the same 404 a statement the database lacks gets, so a
     name tried says nothing. On a tenant node the lines are the node's and
@@ -454,8 +456,8 @@ end
     arguments and <code>check</code> (400), <code>append-only</code> (403)
     and a broken statement (409). <code>--call-rate</code> holds a scoped
     token to 100 calls a second for each subject and issuer in each tenant,
-    <code>0</code> for none, and answers 429 with <code>Retry-After</code> past it; the
-    server's token is not held. A call is a request too: it is held to
+    <code>0</code> for none, and answers 429 with <code>Retry-After</code> and the
+    body's <code>retry_after_ms</code> past it; the server's token is not held. A call is a request too: it is held to
     <a href="#request-rate"><code>--request-rate</code></a> first, then to
     <code>--call-rate</code>. <code>--call-max-rows</code> bounds the rows
     one call examines (<a href="/docs/limits#fixed-limits">Limits</a>).</li>
@@ -521,7 +523,8 @@ end
         and the path (<a href="/docs/monitoring#audit">The audit log</a>).</li>
       <li><b>Held to <code>--call-rate</code>.</b> Each run a scoped
         token's write wakes is charged to its subject's calls a second:
-        past them 429 with <code>Retry-After</code>, the write put back; a
+        past them 429 with <code>Retry-After</code> and
+        <code>retry_after_ms</code>, the write put back; a
         request waking more runs than a second's worth at once is 400 and
         would never be let through. The server's token is not held.</li>
       <li><b>Never called.</b> A bound statement is run by the writes it

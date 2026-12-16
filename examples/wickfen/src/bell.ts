@@ -7,12 +7,13 @@
 // one group with one run, so each bell rings once and the other bellhouse,
 // still held, rings the next.
 //
-// A held request answered at its wait's end gets what its last run
-// answered, which may be seconds old: the bellhouse that lost the last bell
-// of a match is told `play` after the match is over. So an answer that does
-// not move the match past what this bellhouse knew is no ring: the
-// bellhouse reads the match unheld before it holds again, and stops once it
-// is over.
+// A ring is told by what the call wrote, never by the match moving on:
+// `bell` answers the row its own `set` wrote, or none. The bellhouse that
+// lost the last bell of a match is held to its wait's end, when the server
+// runs its call once more (fennecdb #903): a read there answers `over`,
+// past what this bellhouse knew by the other's ring, and the `set` writes
+// nothing. An answer with no row is no ring: the bellhouse reads the match
+// unheld before it holds again, and stops once it is over.
 import { connect, type FennecHttp } from '@fennecdb/web/client';
 import type { Tokens } from './tokens.ts';
 
@@ -26,8 +27,8 @@ export interface MatchRow {
 export interface BellEvent {
   holder: string;
   match: string;
-  /** `rang`: a held answer moved the match on. `stale`: it did not. `read`: an unheld read. `done`: over, or gone. */
-  kind: 'rang' | 'stale' | 'read' | 'done' | 'error';
+  /** `rang`: this call rang the bell, answered the row it wrote. `waited`: its wait ran out with this call ringing nothing. `read`: an unheld read. `done`: over, or gone. */
+  kind: 'rang' | 'waited' | 'read' | 'done' | 'error';
   phase?: string;
   round?: number;
   /** When the answer arrived (this machine's clock, ms). */
@@ -46,12 +47,6 @@ export interface BellOptions {
   wait?: number;
   onEvent?: (e: BellEvent) => void;
 }
-
-const RANK = { gather: 0, play: 1, over: 2 };
-
-/** Whether `b` is past `a`: a later phase, or a later round of it. */
-export const advanced = (a: MatchRow, b: MatchRow): boolean =>
-  RANK[b.phase] > RANK[a.phase] || (RANK[b.phase] === RANK[a.phase] && b.round > a.round);
 
 export class Bellhouse {
   readonly name: string;
@@ -121,14 +116,15 @@ export class Bellhouse {
         }
         if (known.phase === 'over') break;
         const answer = await this.#db(match).call('bell', null, { wait: this.opts.wait ?? 10_000, signal });
+        // The row this call's `set` wrote, or none.
         const row = (answer.rows as MatchRow[])[0];
         backoff = 100;
-        if (row && advanced(known, row)) {
+        if (row) {
           this.#emit({ match, kind: 'rang', phase: row.phase, round: row.round, passed: Date.parse(known.ends_at) });
           known = row;
         } else {
-          // Nothing rung by this answer: its row is not taken for the match's.
-          this.#emit({ match, kind: 'stale', phase: row?.phase, round: row?.round });
+          // Rung by the other bellhouse, or not due yet: read the match before holding again.
+          this.#emit({ match, kind: 'waited' });
           known = null;
         }
       } catch (e) {

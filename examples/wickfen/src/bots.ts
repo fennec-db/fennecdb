@@ -18,6 +18,12 @@ export interface BotOptions {
   count?: number;
   /** Fennec-Wait of a bot's held join. */
   wait?: number;
+  /**
+   * The longest a bot thinks before its order, in ms: half the round unless
+   * given. A test that holds its rounds open until the order is in gives 0,
+   * where a share of a round that long would be minutes.
+   */
+  think?: number;
   onEvent?: (e: { bot: string; kind: string; match?: string; mode?: Mode; detail?: unknown }) => void;
 }
 
@@ -165,10 +171,12 @@ class Bot {
           }
           if (m.phase !== 'play' || m.round <= tried) return;
           tried = m.round;
-          // A think between a tenth and a half of the round, so the ready
-          // marks come in one by one, as people's do.
+          // A think between a fifth of `most` and all of it -- a tenth and a
+          // half of the round where `think` is unset -- so the ready marks
+          // come in one by one, as people's do.
           const left = Date.parse(m.ends_at) - Date.now();
-          const think = Math.max(0, Math.min(left - 200, m.len * (0.1 + Math.random() * 0.4)));
+          const most = opts.think ?? m.len / 2;
+          const think = Math.max(0, Math.min(left - 200, most * (0.2 + Math.random() * 0.8)));
           setTimeout(() => this.#order(db, m.round).catch(() => {}), think);
         });
       });

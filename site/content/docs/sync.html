@@ -867,8 +867,9 @@ await unpersist(`tasks:${userId}`);   // refused while a replica keeps it in thi
 
 <p><code>unpersist</code> asks <code>navigator.locks</code> whether a
 replica keeps the key, or the lock manager it is given
-(<code>unpersist(key, { locks })</code>, the one the replicas were given).
-It deletes that key's records alone; its chunks are stored under the key,
+(<code>unpersist(key, { locks })</code>, the one the replicas were given),
+and waits for a replica of this page closed on the key to store what was
+written before its close, with a lock manager or without. It deletes that key's records alone; its chunks are stored under the key,
 <code>#</code> and nine digits, so another key whose name is
 <code>&lt;key&gt;#</code> followed by nine digits is read as this key's
 chunk -- avoid such names. Every database's next
@@ -895,4 +896,9 @@ its writes still sent. <code>close()</code> stores what was written before
 it, then lets go of the store; past 5 s it lets go all the same, its
 persist still out stores nothing once the next replica claimed the store,
 and <code>onError</code> is told what was not stored: the next tab never
-reads a store a closed one is still writing.</p>
+reads a store a closed one is still writing. Without
+<code>navigator.locks</code> that holds within one page, or one Node
+process -- a replica started on a key waits for those closed on it there
+-- but not across tabs: one started in another tab while a closed
+replica's persist is out claims the store first, and the writes that
+persist held are not stored, <code>onError</code> saying so.</p>

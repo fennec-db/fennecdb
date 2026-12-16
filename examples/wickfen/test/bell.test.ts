@@ -38,7 +38,7 @@ async function rungRounds(match: string): Promise<number[]> {
 }
 
 describe('the bell', { timeout: 180_000 }, () => {
-  test('two bellhouses on 6 matches of 20 rounds: each bell rung once, never before its moment, no stale answer taken for a ring', async () => {
+  test('two bellhouses on 6 matches of 20 rounds: each bell rung once, never before its moment, each ring told to the one whose call wrote it', async () => {
     const last = 20;
     const made = await Promise.all(Array.from({ length: 6 }, () => h.match({ len: 150, last, gatherMs: 400, listed: true })));
     const names = made.map((m) => m.name);
@@ -53,7 +53,9 @@ describe('the bell', { timeout: 180_000 }, () => {
       assert.deepEqual(await rungRounds(m), Array.from({ length: last }, (_, i) => i + 1), `${m}: rounds 1..${last}, each once`);
       const rang = log.events.filter((e) => e.match === m && e.kind === 'rang');
       // 21 bells: gather to round 1, 19 rounds on, the last to over -- each
-      // told to exactly one bellhouse. A stale answer taken for a ring
+      // told to exactly one bellhouse, the one whose call wrote it. The
+      // loser of the last bell, run once more as its wait ends, finds the
+      // match over and writes nothing: a ring told by the match moving on
       // would be a 22nd.
       assert.equal(rang.length, last + 1, `${m}: ${rang.map((e) => `${e.holder}:${e.phase}${e.round}`).join(' ')}`);
       assert.deepEqual(rang[0].phase, 'play');
@@ -66,8 +68,8 @@ describe('the bell', { timeout: 180_000 }, () => {
         assert.equal(log.events.find((e) => e.match === m && e.holder === x && e.kind === 'done')!.phase, 'over');
       }
     }
-    // The loser of each last bell was answered stale, at its wait's end, and read the match instead.
-    assert.ok(log.events.filter((e) => e.kind === 'stale').length >= names.length);
+    // The loser of each last bell was answered at its wait's end having rung nothing, and read the match instead.
+    assert.ok(log.events.filter((e) => e.kind === 'waited').length >= names.length);
     assert.equal(log.events.filter((e) => e.kind === 'error').length, 0);
   });
 

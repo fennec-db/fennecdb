@@ -51,6 +51,15 @@ function gate(made: MadeMatch[], extra: Partial<ConstructorParameters<typeof Gat
   return { g, next };
 }
 
+/** Waits for `keeper`'s order of `round` in `match`: an event that must come, bounded so a failure ends. */
+async function ordered(match: string, keeper: string, round: number) {
+  const t0 = Date.now();
+  while (!(await h.op(match).rows('get orders select round where keeper = $1 and round = $2', [keeper, round])).length) {
+    if (Date.now() - t0 > 20_000) throw new Error(`timed out waiting for ${keeper}'s order in round ${round}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 /** Clears the lobby's tickets between tests: each test starts with an empty queue. */
 async function clearQueue() {
   await h.op('lobby').run("del tickets where state = 'waiting' or state = 'matched' or state = 'ready' or state = 'joined'");
@@ -170,7 +179,14 @@ describe('matchmaking', { timeout: 180_000 }, () => {
     await clearQueue();
     const last = 3;
     const made: MadeMatch[] = [];
-    const { g, next } = gate(made, { len: 1000, gatherMs: 500, rounds: { duel: last } });
+    // Each round is held open (the gate's ten minutes) until the bot's order
+    // for it is in, then ended by the server's clock: its `ends_at` moved to
+    // now, which wakes the bellhouse's held bell. Rounds of a second raced
+    // the bot's order -- a think of up to half the round, then its trip --
+    // against the bell, and one after it is refused (`the bell has rung`): a
+    // round with no order of the bot's. Under CI's load the order was in up
+    // to 605 ms after its round's bell.
+    const { g, next } = gate(made, { gatherMs: 500, rounds: { duel: last } });
     const bells: BellEvent[] = [];
     let over = () => {};
     const bellhouse = new Bellhouse({
@@ -182,7 +198,7 @@ describe('matchmaking', { timeout: 180_000 }, () => {
         if (e.kind === 'done') over();
       },
     });
-    const bots = new BotHouse({ router: h.router, tokens: h.cluster.tokens, wasm: await wasmModule(), count: 3 });
+    const bots = new BotHouse({ router: h.router, tokens: h.cluster.tokens, wasm: await wasmModule(), count: 3, think: 0 });
     try {
       await g.start();
       bellhouse.start();
@@ -197,6 +213,11 @@ describe('matchmaking', { timeout: 180_000 }, () => {
       assert.ok(bot, 'a bot took the other seat');
       // Only one bot queued: the other two stayed idle.
       assert.equal(bots.bots.filter((b) => b.state !== 'idle').length, 1);
+      for (let round = 1; round <= last; round++) {
+        await ordered(m.name, bot.sub, round);
+        const ended = await h.op(m.name).run("set match {ends_at: now()} where phase = 'play' and round = $1", [round]);
+        assert.equal(ended.count, 1, `round ${round} in play, ended by the server's clock`);
+      }
       await new Promise<void>((r) => {
         over = () => bells.some((e) => e.kind === 'done' && e.match === m.name) && r();
         over();

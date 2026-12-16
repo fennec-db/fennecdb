@@ -185,7 +185,14 @@ export interface Replica {
   sub: string;
 }
 
-/** A browser's replica of the room's items, as the page opens it. */
+/**
+ * A browser's replica of the room's items, as the page opens it, on the
+ * runtime's own lock manager: Node 26's `navigator.locks`, or none on 22
+ * (CI's), as a page outside a secure context has none. With none the client
+ * itself holds a replica reopened under a `persist` key back until the
+ * closed one stored what was written before its close: where it did not,
+ * test 17's ten offline drafts were lost on Node 22.
+ */
 export async function replica(r: Room, sub: string, opts: Record<string, unknown> = {}): Promise<Replica> {
   const refused: any[] = [];
   const errors: unknown[] = [];
@@ -378,6 +385,11 @@ export class Gate {
     });
     return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
   };
+
+  /** Whether an event kept back is one `pick` picks: the server sent it, and the replica has not had it. */
+  holds(pick: (event: string) => boolean): boolean {
+    return this.#kept.some((k) => pick(k.text));
+  }
 
   /** Lets kept events through: up to and including the first `upTo` picks, or all of them, ending the hold. */
   release(upTo?: (event: string) => boolean): void {

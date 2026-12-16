@@ -402,6 +402,59 @@ a second replica's start until the first lets go
 0.2.0 tab beside this client on one key asks for no lock and reads no
 claim, and can still store over this client's chunks.
 
+Without a lock manager a replica closed with its persist out let go of
+nothing (`#letGo` had no lock to let go of, and set no `letting`): the
+next replica of the page started on the key claimed the store under that
+persist, which then stored nothing, and the writes made before the close
+-- offline, unsent, the close ending its sends -- were neither stored nor
+sent, the closed replica's `onError` alone saying so. The docs said
+`close()` stores what was written before it. Found by the collab example's
+tests under CI's Node 22, which has no lock manager: a replica closed with
+ten writes made offline and one reopened under its key at once held none
+of them in 30 of 30 runs, against `fennec-server` and `fake-indexeddb`; 0
+of 30 under Node 26's `navigator.locks`; Deno 2.8 and Bun 1.4, neither
+with a lock manager, lost them all as Node 22 did, given an IndexedDB
+(none has one of its own). With no lock manager a replica now holds the
+key by a promise of its own, settled as `#letGo` lets go -- its persist
+out stored, or past `LET_GO_MS` -- and one starting on the key waits for
+every replica of the page that closed on it (`letting`), as one with a
+lock manager waits for the lock. Every one, not the last: with no lock
+manager several hold the key at once, and the one storing it, the last
+started, may close first -- a sign-out closing two replicas -- so
+`letting` is each closer's wait joined to those before it. With a lock
+manager a closer took the lock after those before it let go, and the join
+waits for nothing more. A close made while the next replica waits is
+waited for too. Read once, `letting` was the closes made before the start,
+and the review's probe lost a write: X and A open on the key, A started
+last and storing it; X closed with its persist out, and C started and
+waited for it; A wrote offline and closed with its persist held; X's
+persist settled, and C claimed the store under A's, which then stored
+nothing (main lost it too). The start and `unpersist` wait again while
+`letting` has moved on (`letGone`), so every close made before the claim
+is waited for. With a lock manager a closer joins `letting` only holding
+the lock, so a start (`#tryStore`) found it held and stored nothing,
+losing nothing; it waits there too, and then takes the lock. `unpersist`
+waits for `letting` with a lock manager or none: with none it deleted the
+store under the persist out, which stored nothing -- the store gone all
+the same -- and that replica's `onError` told of writes lost. A close in
+another tab is not seen: `letting` is the page's, and one started there
+while the closed one's persist is out claims the store first, that persist
+storing nothing, `onError` told; only a lock manager waits across tabs.
+Nothing is added to a write or a persist: the wait is a start's and the
+join a close's, and the client, shipped with its comments, grows by 646
+bytes, 226 gzipped and 216 under brotli, `letGone` 197, 85 and 85 of them
+(`with no lock manager a replica started on a key a closed one is storing
+waits, and sends its writes`, `... a replica whose persist outlasts its
+close holds the next one back till the bound`, `... a replica started on a
+key waits for every replica of the page that closed on it`, `... a replica
+started on a key waits for one of the page closed on it as it waited`,
+`with no lock manager unpersist waits for a replica of the page closed
+with its persist out`, each with the runtime's `navigator.locks` hidden).
+Where it applies: a page outside a secure context, Safari before 15.4,
+Firefox before 96, Node 22 (CI's), and Deno and Bun with an IndexedDB
+polyfill; a Web Worker has `navigator.locks` where its page would, and a
+Cloudflare Worker has no IndexedDB to persist to.
+
 `#unkept` reached `onError` alone: without one, a leader stored nothing
 for the rest of its session, after a one-off IndexedDB failure too.
 `status()` says it (`unkept`), and a take-over whose read or claim

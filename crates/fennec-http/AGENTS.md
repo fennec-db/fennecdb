@@ -26,7 +26,8 @@ a request, as `authenticate` verifies its token with its database
 
 **[Every 503 says when to come back, in its body
 too.](../../docs/design/quotas.md#retry-after-in-bodies)** Write one with
-`Response::retry_after`. Nothing that landed is told to come back: a
+`Response::retry_after`; a 429 says its wait to the millisecond too
+(`retry_after_ms`, `Response::retry_after_ms`). Nothing that landed is told to come back: a
 `/batch` stopped after a statement was applied is never a 503 nor a 429
 naming its wait (`answered_under_lease`'s `wrote`, `batch_stop`'s 409),
 which a client sends again whole.
@@ -243,7 +244,10 @@ but as a field against `now()` plus or minus integers or parameters, is
 refused (`holdable`). A call is held by its body, an `insert` refused, and
 whether it wrote is asked of the database (`waits::Mark`), never its last
 statement's answer; a binding's unmet `require` (`Database::woken`) is
-answered at once, never held. Its answer at its wait's end, or a
+answered at once, never held. At its wait's end it runs once more where
+a write landed or its moment came since its last run (`waits::Ran`,
+`Next::Due`), so it never answers what the database no longer holds; a
+shutdown answers its last. Its answer at its wait's end, or a
 shutdown's, waits for the disk as a refusal does (`held_answered`), its
 runs for none (`waits::plan`). The builders refuse `wait` on a database in
 the page (`LOCAL_WAIT`).
@@ -251,7 +255,11 @@ the page (`LOCAL_WAIT`).
 **[A write wakes the held writes reading what it wrote, a row going to the
 group ranking it first](../../docs/design/waits.md#waking-held-writes)**
 (`Waits::wrote`, `waits::settle`). A landing that cannot name its
-collections wakes every group (`None`).
+collections wakes every group (`None`). The order binds held requests
+alone: a run out of every group -- a request's first, or one at its
+wait's end (`Ticket::leave_to_run`) -- takes what it finds as an unheld
+request does, and a head given that row finds nothing and keeps its
+place (`Ticket::again`), never a row lost.
 
 **[One held request looks for every group, and a group finding nothing
 looks among the rows written since](../../docs/design/waits.md#the-leaders-looks)**

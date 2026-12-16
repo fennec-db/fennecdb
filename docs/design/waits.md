@@ -67,9 +67,9 @@ at every write they looked 3 400 times and the workers took 142 000. A
 held request runs `handle` whole each time -- its token asked again, a
 tenant's gate entered and let go, so a freeze goes through beside it --
 and its wait is out of the slow log; a tenant closed answers it 503 with
-`Retry-After` and `retry_after`, a wait that ran out answers its last
-answer though a write it has not looked at landed in the moment before
-(its head woken late: the job is the next claim's, never lost) -- under
+`Retry-After` and `retry_after`, a wait that ran out runs once more where
+a write landed or its moment came since its last run (below), else
+answers its last answer -- under
 `--sync always` once what that answer read is durable, as a write's
 refusal waits (`durability.md`, *Storage errors*; `held_answered`), since
 a run that is held keeps its answer back with no durability of its own,
@@ -130,6 +130,50 @@ the next request's), Go `db.Wait(d)` and .NET `WithWait(d)` copies under
 the context or token, Swift `withWait(seconds)`, Kotlin `withWait(ms)` (a
 cancelled coroutine disconnects the `HttpURLConnection`, whose read heeds
 no interrupt) and Dart `withWait(Duration)`.
+
+**A wait that runs out answers the database as it ends.** It answered
+its last run's answer, read when that run was held: a call or a `/batch`
+reading beside its `set` -- a game's `bell`, which sets the round's next
+state where it may and reads the round -- answered the round as it stood
+up to the wait before, with an older `Fennec-Seq` and nothing else to
+say so (the Wickfen spike: the losing player of two holding the same
+call read `phase: 'play'` after the game was over). A look runs nothing
+where its `set`s find no row, and a write to a collection only the reads
+read wakes no look, so nothing else brought that answer up to date. Now
+`Ticket::next` tells the wait's end (`Next::Due`) from a shutdown's
+(`Next::End`), and `respond` runs the request once more at the wait's
+end, out of its group, where the database moved since its last run --
+its change counter, any collection, since what a body reads is not what
+its plan's tests read, or the moment its answer next changes with no
+write (`waits::Ran`, kept from each run's plan) -- and its client is
+still there. That run is answered as any held run is: one that holds
+keeps its answer back, which goes out through `held_answered` with the
+durability of what it read; one that wrote, or was refused, as it ran.
+A wait that ends with nothing written since answers its last answer as
+before, with no run, and a shutdown answers every held request's last at
+once, as `end_all` always did: a run there would hold the shutdown
+behind the write lock. The other choice, a header naming the change the
+answer was read at, left every client to read it and ask again, where
+the server holds the lock and the request already. A run at the end may
+write: a claim whose job landed in the moment before its end, its head
+woken late, takes it -- the job was the next claim's before, never lost
+either way, and now may go to the claim whose wait ran out rather than to
+its group's head. Its cost is one run of the request,
+where a write landed: held 20 ms on an empty queue, a batch of a claim
+and a read cost its request 0.26 and 0.30 ms of its own time with a
+write landing during the wait against 0.18 and 0.16 with none (the
+server's `/_stats/statements` mean over 200 requests a phase, phases
+ABAB, one release binary, the machine at a load of 4.4), one run of it
+unheld 0.010 ms on a warm connection: the thread is cold after its
+wait. A wait that ends with nothing written pays a read lock and a
+comparison. The wait's own end is the timer's: those requests were
+answered 6.6 to 7.5 ms past their 20 ms on macOS either way.
+The end's run is counted among the held runs (`Ticket::leave_to_run`,
+`fennec_held_runs_total`), so that last claim is seen:
+`waits.rs`'s `a_wait_that_runs_out_answers_the_database_as_it_ends`
+holds a held batch's read to `over`, the round written while it waited
+5 s, where its last run read `play`, with one run at its end, and a batch
+held again with nothing written since to no run at all.
 
 ## Waking held writes
 
@@ -204,6 +248,19 @@ from the put, against a raced 0.2-0.4 ms to a courier a median of 3.3-5
 km further and two runs an order (`held nearest`, in turns) -- the
 price every courier's look, 2-2.8, 14-17 and 160-168 ms of the server's
 CPU an order.
+
+**The order binds held requests alone.** A run out of every group takes
+what it finds under the write lock, as an unheld request does, ahead of
+any bid: a request's first run, before it is held, and since the Wickfen
+spike the run at a wait's end where a write landed since its last
+(*Fennec-Wait* above; `Ticket::leave_to_run`, counted in
+`fennec_held_runs_total`). A head a row was settled to may then find it
+gone: its run writes nothing, and it keeps its place and looks again
+(`Ticket::again`), so the row is never lost, though it went to a request
+that did not rank it first. Bidding the end's run with the rest was
+left: it would hold the end of a wait, which its client was promised,
+behind a round of looks it cannot shorten, where the first run already
+races the bids the same way.
 
 ## The leader's looks
 

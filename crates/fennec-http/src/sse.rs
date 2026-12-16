@@ -56,7 +56,7 @@
 //! there, its next writes numbered with changes the stream may already
 //! have had.
 
-use crate::access::{Mask, Scope, Who};
+use crate::access::{Mask, Scope, Stored, Who};
 use crate::api;
 use crate::http::Request;
 use crate::replication::Clocks;
@@ -386,6 +386,11 @@ impl Drop for StreamSlot<'_> {
 /// socket closes, which the caller holds. `None` keeps the place where it
 /// is: a tenant's stream is one of the node's `--max-connections`, and so
 /// is a stream no ceiling of its own bounds (`--http-max-streams 0`).
+///
+/// `ceiling` is the subscriptions the database's hub holds at most, 0 for
+/// none: `--http-max-streams`, or none for a tenant whose quota of streams
+/// holds it (`serve_connection`).
+#[allow(clippy::too_many_arguments)]
 pub fn serve(
     out: &mut &crate::conn::Conn,
     db: &Arc<RwLock<Database>>,
@@ -394,10 +399,11 @@ pub fn serve(
     req: &Request,
     who: &Who,
     connection: Option<crate::accept::Slot>,
+    ceiling: usize,
 ) {
     // Said as every 503 says it, to come back in a second: the sync reads
     // the wait from the body, where plain text left it at its own backoff.
-    let Some(_slot) = hub.reserve(cfg.max_streams) else {
+    let Some(_slot) = hub.reserve(ceiling) else {
         let refused = crate::http::Response::retry_after(503, "too many subscriptions", 1);
         let _ = crate::cors(refused, cfg).write(out, false, false);
         return;
@@ -661,17 +667,19 @@ impl Opened {
                 let mut view = None;
                 let mut own = None;
                 let mut withheld = false;
+                let mut stored = false;
                 if let Who::Scoped(scope) = who {
                     quiet = matches!(sub.filter, Some(Expr::Lit(Value::Bool(false))));
                     let shape = if quiet { None } else { sub.filter.take() };
                     withheld = scope.withholds(&sub.collection);
-                    // A shape that holds nothing reads its rows' ids alone,
-                    // but where its token may be withheld a field: then the
-                    // rows as the token is shown them, masked and digested
-                    // and never sent, so a write to a withheld field alone
-                    // wakes no live query (`Seen`).
+                    // A shape that holds nothing reads its rows' ids alone.
+                    // Where its token may be withheld a field, each is
+                    // digested as the token is shown it off its stored
+                    // bytes as it is read, and never sent, so a write to a
+                    // withheld field alone wakes no live query (`Seen`).
                     if quiet {
-                        sub.project = (!withheld).then(|| vec!["id".to_string()]);
+                        sub.project = Some(vec!["id".to_string()]);
+                        stored = withheld;
                     }
                     if who.reaches_out() {
                         own = Some((shape.clone(), sub.project.clone()));
@@ -680,15 +688,21 @@ impl Opened {
                     view = Some(View {
                         scope: Arc::clone(scope),
                         mask,
+                        stored: stored.then(|| Stored::new(&sub.collection)),
                     });
                     sub.filter = scope.subscribed(&sub.collection, shape)?;
                 }
-                let reach = Reach::of(who, &sub, own);
-                Ok((sub, quiet, view, reach, withheld))
+                let reach = Reach::of(who, &sub, own, stored);
+                let digests = match (withheld, stored) {
+                    (false, _) => Digests::Off,
+                    (true, false) => Digests::Sent,
+                    (true, true) => Digests::Stamped,
+                };
+                Ok((sub, quiet, view, reach, digests))
             });
             (sub, at)
         };
-        let (sub, quiet, view, reach, withheld) = match sub {
+        let (sub, quiet, view, reach, digests) = match sub {
             Ok(s) => s,
             Err(e) => {
                 // Over a collection the token is granted nothing on, the
@@ -724,7 +738,8 @@ impl Opened {
         // withheld (docs/design/access.md#field-lists).
         let seen = (who.scope().is_some() || reach.is_some()).then(|| Seen {
             ids: Default::default(),
-            digests: withheld,
+            digests,
+            buf: Vec::new(),
         });
         // A token is checked as the stream opens, and a stream is held for
         // as long as its client stays: past the token's `exp` it is ended,
@@ -1167,12 +1182,43 @@ impl Expiry {
 struct View {
     scope: Arc<Scope>,
     mask: Option<Mask>,
+    /// A live query's (`where=false`), its token withheld fields of the
+    /// collection: the rows it reads, their ids alone, each stamped where
+    /// it is read with its digest as the token is shown it, made off the
+    /// stored bytes ([`show`]).
+    stored: Option<Stored>,
 }
 
-/// The scope and mask a stream's rows are shown through, where a mask is.
-fn shows(view: &Option<View>) -> Option<(&Scope, &Mask)> {
-    let v = view.as_ref()?;
-    Some((&*v.scope, v.mask.as_ref()?))
+/// `rs`, read on `db` -- under the lock, or on a pin taken under it -- as
+/// the stream's rows are shown through `view`: masked where its rows are,
+/// and a live query's, which it never sends, each made the one value it is
+/// compared by, its digest of the fields its token is shown on it
+/// ([`Scope::stored_rows`], [`Seen::digest`]). Read whole and masked as
+/// they were, every text and vector they show copied out and encoded again
+/// to be hashed, a live query's rows cost 1 921 ns a shown write where
+/// their ids alone had cost 583, and about 0.45 us more for each KB shown;
+/// digested off the stored bytes, 724 ns, and 60 more a KB
+/// (docs/design/access.md#field-lists).
+fn show(
+    view: &mut Option<View>,
+    db: &Database,
+    rs: &mut ResultSet,
+) -> fennec_core::error::Result<()> {
+    let Some(v) = view else {
+        return Ok(());
+    };
+    if let Some(mask) = &v.mask {
+        v.scope.shown_rows(mask, db, rs);
+    }
+    if let Some(at) = &mut v.stored {
+        let keys = keys();
+        v.scope.stored_rows(at, db, &mut rs.rows, |row, fields| {
+            let d = fields.iter().fold(0, |d, f| fold(d, f, keys));
+            row.values.clear();
+            row.values.push(Value::Int(d as i64));
+        })?;
+    }
+    Ok(())
 }
 
 /// A stream whose filter reads other collections: through the token's
@@ -1226,6 +1272,9 @@ struct Reach {
     /// (`Database::wakes_at`), so a `@ttl` given one later -- a write to
     /// it, which answers them again -- is followed.
     next: Option<i64>,
+    /// A live query's of a token withheld fields: each view the rules bind
+    /// digests its rows off their stored bytes ([`View::stored`]).
+    stored: bool,
 }
 
 /// How long lists an inner `get` reading the time makes are taken to hold,
@@ -1251,6 +1300,7 @@ impl Reach {
         who: &Who,
         sub: &api::Subscription,
         own: Option<(Option<Expr>, Option<Vec<String>>)>,
+        stored: bool,
     ) -> Option<Reach> {
         let f = sub.filter.as_ref().filter(|f| f.has_subquery())?;
         let (reads, clock) = crate::access::inner_reads(f);
@@ -1266,6 +1316,7 @@ impl Reach {
             reads,
             clock,
             next: None,
+            stored,
         })
     }
 
@@ -1286,7 +1337,13 @@ impl Reach {
         let mut project = self.project.clone();
         let (shape, mask) = bound.shaped(&self.collection, self.shape.clone(), &mut project)?;
         let filter = bound.subscribed(&self.collection, shape)?;
-        Ok((filter, project, Some(View { scope: bound, mask })))
+        let stored = self.stored.then(|| Stored::new(&self.collection));
+        let view = View {
+            scope: bound,
+            mask,
+            stored,
+        };
+        Ok((filter, project, Some(view)))
     }
 
     /// Whether the lists are to be answered again at a look after `since`:
@@ -1426,8 +1483,8 @@ fn look(
         };
         let Some(r) = reach.as_mut().filter(|r| r.due(&guard, cursor, now)) else {
             let mut step = changes(&guard, cursor, sub, lists.as_mut())?;
-            if let (Changes::Batch(b), Some((scope, mask))) = (&mut step, shows(view)) {
-                scope.shown_rows(mask, &guard, &mut b.puts);
+            if let Changes::Batch(b) = &mut step {
+                show(view, &guard, &mut b.puts)?;
             }
             return Ok(looked(step));
         };
@@ -1619,22 +1676,24 @@ fn judge(
         true => Lists::of(answered.0.as_ref()),
         false => None,
     };
+    let (af, ap, av) = (&answered.0, &answered.1, &mut answered.2);
     let (f, pr, l, vw) = match moved {
         true => (
-            &answered.0,
-            &answered.1,
+            af,
+            ap,
             fresh.as_mut(),
-            answered.2.as_ref().map_or(&*view, |_| &answered.2),
+            if av.is_some() { av } else { &mut *view },
         ),
-        false => (&sub.filter, &sub.project, lists.as_mut(), &*view),
+        false => (&sub.filter, &sub.project, lists.as_mut(), &mut *view),
     };
-    let shown = shows(vw);
     let mut step = match on.changes(&sub.collection, written, (f.as_ref(), pr.as_deref()), l)? {
         Ok(s) => s,
         Err(e) => return Some(Err(e)),
     };
-    if let (Changes::Batch(b), Some((scope, mask))) = (&mut step, shown) {
-        scope.shown_rows(mask, on.database(), &mut b.puts);
+    if let Changes::Batch(b) = &mut step {
+        if let Err(e) = show(vw, on.database(), &mut b.puts) {
+            return Some(Err(e));
+        }
     }
     // The rows the shape holds now, read as the changes were, where the
     // lists moved.
@@ -1643,8 +1702,8 @@ fn judge(
             let stmt = Statement::Select(shape_select(&sub.collection, f, pr));
             match on.query(&stmt)? {
                 Ok(Response::Rows(mut rs)) => {
-                    if let Some((scope, mask)) = shown {
-                        scope.shown_rows(mask, on.database(), &mut rs);
+                    if let Err(e) = show(vw, on.database(), &mut rs) {
+                        return Some(Err(e));
                     }
                     Some(rs)
                 }
@@ -1754,11 +1813,9 @@ fn enter_and_leave(b: &mut ChangeBatch, now: ResultSet, seen: &Seen) {
     if b.puts.rows.is_empty() {
         b.puts.columns = now.columns;
     }
-    b.puts.rows.extend(
-        now.rows
-            .into_iter()
-            .filter(|r| !put.contains(&r.id) && (seen.digests || !seen.ids.contains_key(&r.id))),
-    );
+    b.puts.rows.extend(now.rows.into_iter().filter(|r| {
+        !put.contains(&r.id) && (seen.digests != Digests::Off || !seen.ids.contains_key(&r.id))
+    }));
     for id in seen.ids.keys() {
         if !held.contains(id) && !b.dels.contains(id) {
             b.dels.push(*id);
@@ -1773,7 +1830,23 @@ fn enter_and_leave(b: &mut ChangeBatch, now: ResultSet, seen: &Seen) {
 /// shown.
 struct Seen {
     ids: std::collections::HashMap<DocId, u64>,
-    digests: bool,
+    digests: Digests,
+    /// A row's values encoded, to be hashed ([`Digests::Sent`]): one
+    /// buffer a stream, not one a row.
+    buf: Vec<u8>,
+}
+
+/// What a scoped stream's [`Seen`] keeps of each row it sent.
+#[derive(Clone, Copy, PartialEq)]
+enum Digests {
+    /// Its id alone: every row written is sent.
+    Off,
+    /// A digest of the row as sent, its values' encodings: a `select`'s
+    /// or whole rows'.
+    Sent,
+    /// The digest a live query's row was stamped with where it was read,
+    /// of the stored bytes of its fields its token is shown ([`show`]).
+    Stamped,
 }
 
 impl Seen {
@@ -1792,29 +1865,122 @@ impl Seen {
         self.ids.remove(&id).is_some()
     }
 
-    /// Whether `row`, written, is to be sent: unless it is masked and
-    /// shows what it showed when last sent.
+    /// Whether `row`, written, is to be sent: unless its digests are kept
+    /// and it shows what it showed when last sent.
     fn sent(&mut self, row: &Row) -> bool {
         let d = self.digest(row);
-        self.ids.insert(row.id, d) != Some(d) || !self.digests
+        self.ids.insert(row.id, d) != Some(d) || self.digests == Digests::Off
     }
 
-    /// The row's values as their encodings take them, hashed: `==` takes
-    /// -0.0 for 0.0.
-    fn digest(&self, row: &Row) -> u64 {
-        use std::hash::{Hash, Hasher};
-        if !self.digests {
-            return 0;
+    /// The row's digest: its values as their encodings take them, laid
+    /// end to end and folded ([`fold`]) -- `==` takes -0.0 for 0.0, and
+    /// each encoding says where it ends, so two rows lay out alike only
+    /// where every value is the same -- or the one it was stamped with.
+    /// Each value's encoding hashed apart by SipHash, a fresh buffer a
+    /// row, a `select`'s digest cost its stream some 135 ns a write.
+    fn digest(&mut self, row: &Row) -> u64 {
+        match self.digests {
+            Digests::Off => 0,
+            Digests::Sent => {
+                self.buf.clear();
+                for v in &row.values {
+                    fennec_core::codec::encode_value(&mut self.buf, v);
+                }
+                fold(0, &self.buf, keys())
+            }
+            Digests::Stamped => match row.values.first() {
+                Some(Value::Int(d)) => *d as u64,
+                _ => 0,
+            },
         }
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let mut buf = Vec::new();
-        for v in &row.values {
-            buf.clear();
-            fennec_core::codec::encode_value(&mut buf, v);
-            buf.hash(&mut h);
-        }
-        h.finish()
     }
+}
+
+/// The keys a stream's digests are folded under ([`fold`]), drawn at
+/// random once a process: a digest is compared only with another of its
+/// stream's, never kept or sent, and a writer who knew the keys could
+/// write a row that folds as it did before, its readers' streams not told.
+fn keys() -> &'static [u64; 4] {
+    use std::hash::BuildHasher;
+    static KEYS: std::sync::OnceLock<[u64; 4]> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let r = std::hash::RandomState::new();
+        std::array::from_fn(|i| r.hash_one(i) | 1)
+    })
+}
+
+/// `a` times `b`, its 128 bits' halves folded into one another.
+#[inline(always)]
+fn mum(a: u64, b: u64) -> u64 {
+    let m = (a as u128).wrapping_mul(b as u128);
+    (m as u64) ^ ((m >> 64) as u64)
+}
+
+/// `bytes` folded into `seed` under `keys`: rapidhash's construction
+/// (wyhash's, three lanes), each 16 bytes two words multiplied into 128
+/// bits, a word XORed with a key, the other with the state -- so no input
+/// a writer chooses without the keys can zero a multiply and lose what
+/// came before. A live query's digest folds every byte a row shows, and
+/// the SipHash it had (std's, keyed 0) took 0.29 ns a byte against this
+/// one's 0.036: 1 157 ns against 144 for a row showing 4 KB, most of the
+/// 0.45 us each KB shown had cost it (a probe folding one buffer of each
+/// length in a loop, the best of 5 runs).
+fn fold(seed: u64, bytes: &[u8], keys: &[u64; 4]) -> u64 {
+    let len = bytes.len();
+    let word = |at: usize| {
+        let mut w = [0u8; 8];
+        w.copy_from_slice(&bytes[at..at + 8]);
+        u64::from_le_bytes(w)
+    };
+    let half = |at: usize| {
+        let mut w = [0u8; 4];
+        w.copy_from_slice(&bytes[at..at + 4]);
+        u32::from_le_bytes(w) as u64
+    };
+    let mut s = seed ^ mum(seed ^ keys[0], keys[1]) ^ len as u64;
+    let (a, b) = if len <= 16 {
+        if len >= 4 {
+            // Two reads from each end, overlapping: every byte read.
+            let d = (len & 24) >> (len >> 3);
+            (
+                (half(0) << 32) | half(len - 4),
+                (half(d) << 32) | half(len - 4 - d),
+            )
+        } else if len > 0 {
+            let (first, mid, last) = (bytes[0], bytes[len >> 1], bytes[len - 1]);
+            (
+                ((first as u64) << 56) | ((mid as u64) << 32) | last as u64,
+                0,
+            )
+        } else {
+            (0, 0)
+        }
+    } else {
+        let mut i = 0;
+        if len > 48 {
+            let (mut s1, mut s2) = (s, s);
+            while len - i >= 48 {
+                s = mum(word(i) ^ keys[0], word(i + 8) ^ s);
+                s1 = mum(word(i + 16) ^ keys[1], word(i + 24) ^ s1);
+                s2 = mum(word(i + 32) ^ keys[2], word(i + 40) ^ s2);
+                i += 48;
+            }
+            s ^= s1 ^ s2;
+        }
+        if len - i > 16 {
+            s = mum(word(i) ^ keys[2], word(i + 8) ^ s ^ keys[1]);
+            if len - i > 32 {
+                s = mum(word(i + 16) ^ keys[2], word(i + 24) ^ s);
+            }
+        }
+        // The last 16 bytes, read again where the lanes took them.
+        (word(len - 16), word(len - 8))
+    };
+    let m = ((a ^ keys[1]) as u128).wrapping_mul((b ^ s) as u128);
+    mum(
+        (m as u64) ^ keys[3] ^ len as u64,
+        ((m >> 64) as u64) ^ keys[1],
+    )
 }
 
 /// A change of the rows `dels` reaching their time, at the change the
@@ -2124,7 +2290,7 @@ fn settle(
 fn locked(
     db: &Database,
     sel: Select,
-    view: &Option<View>,
+    view: &mut Option<View>,
     seen: &mut Option<Seen>,
     whole: bool,
 ) -> fennec_core::error::Result<Source> {
@@ -2139,11 +2305,17 @@ fn locked(
         })
     };
     if whole {
-        return Ok(Source::Whole(shown(db, rows(sel, None)?, view, seen, true)));
+        return Ok(Source::Whole(shown(
+            db,
+            rows(sel, None)?,
+            view,
+            seen,
+            true,
+        )?));
     }
     let first = rows(sel.clone(), Some(SEED_PAGE + 1))?;
     if first.rows.len() <= SEED_PAGE {
-        return Ok(Source::Whole(shown(db, first, view, seen, true)));
+        return Ok(Source::Whole(shown(db, first, view, seen, true)?));
     }
     let ids = rows(
         Select {
@@ -2166,7 +2338,13 @@ fn locked(
             first: None,
             checked: false,
         }),
-        None => Ok(Source::Whole(shown(db, rows(sel, None)?, view, seen, true))),
+        None => Ok(Source::Whole(shown(
+            db,
+            rows(sel, None)?,
+            view,
+            seen,
+            true,
+        )?)),
     }
 }
 
@@ -2196,25 +2374,24 @@ fn page_params(after: Option<DocId>, rows: usize) -> [Value; 2] {
 }
 
 /// A page of a seed's rows as its event sends them, read on `db` -- the
-/// database under the lock, or a pin's, whose schemas the mask reads --
-/// and `seen` told of them: anew for a seed's first page.
+/// database under the lock, or a pin's, whose schemas the mask reads and
+/// whose stored bytes a live query digests ([`show`]) -- and `seen` told of
+/// them: anew for a seed's first page.
 fn shown(
     db: &Database,
     mut rs: ResultSet,
-    view: &Option<View>,
+    view: &mut Option<View>,
     seen: &mut Option<Seen>,
     first: bool,
-) -> ResultSet {
-    if let Some((scope, mask)) = shows(view) {
-        scope.shown_rows(mask, db, &mut rs);
-    }
+) -> fennec_core::error::Result<ResultSet> {
+    show(view, db, &mut rs)?;
     if let Some(seen) = seen {
         if first {
             seen.ids.clear();
         }
         seen.add(&rs.rows);
     }
-    rs
+    Ok(rs)
 }
 
 /// A seed's event as it is written: its head -- the change, and past the
@@ -2307,7 +2484,7 @@ fn send_seed(
     db: &Arc<RwLock<Database>>,
     source: Source,
     (seq, adopted, history): (u64, u64, Option<crate::http::Fork>),
-    view: &Option<View>,
+    view: &mut Option<View>,
     seen: &mut Option<Seen>,
     quiet: bool,
 ) -> std::io::Result<Sent> {
@@ -2353,7 +2530,10 @@ fn send_seed(
             after = Some(r.id);
         }
         rows += rs.rows.len();
-        let rs = shown(pin.database(), rs, view, seen, first);
+        let rs = match shown(pin.database(), rs, view, seen, first) {
+            Ok(rs) => rs,
+            Err(e) => return Ok(Sent::Failed(e)),
+        };
         first = false;
         let before = part.text.len();
         if !quiet {
@@ -2602,6 +2782,7 @@ mod tests {
             reads: vec!["notes".into()],
             clock: false,
             next: None,
+            stored: false,
         };
         let kept = |db: &Database, ended: i64| Kept {
             at: db.change_seq(),
@@ -3023,6 +3204,175 @@ mod tests {
                 2 => assert!(heard.contains(r#""puts":[],"dels":[]"#), "{name}: {heard}"),
                 _ => assert!(heard.contains(r#""lit""#), "{name}: {heard}"),
             }
+        }
+    }
+
+    /// A live query's stream of a token withheld fields reads its rows' ids
+    /// and digests each off its stored bytes as the token is shown it
+    /// (`Scope::stored_rows`), never read whole and masked: woken by a
+    /// write to what a rule admitting the row shows, and by nothing else.
+    /// A keeper is shown five fields of every row; a courier three, and its
+    /// heat and the fields added later on a row it owns, by a rule listing
+    /// them; an owner two, and the whole of a row it owns. The rows hold a
+    /// 5 000-byte note, a change of one byte of it in the lanes or the last
+    /// word heard; a field added after they were written, which a write of
+    /// one then holds as a `null` where its payload ended, moves nothing;
+    /// one added while the streams stand is heard; and a thousand more rows
+    /// seed every stream by pages of a pin. A `select` of the wide field,
+    /// which digests the rows it sends, alike.
+    #[test]
+    fn a_live_query_digests_what_its_token_is_shown_off_the_stored_bytes() {
+        let access = crate::access::Access::new(
+            b"thirty-two bytes and a few more, for HS256",
+            "board read(hex, state, note, later, extra) for keeper\n\
+             board read(hex, state, note) for courier\n\
+             board read(hex, heat, later, extra) where owner = $jwt.sub for courier\n\
+             board read(hex, state) for owner\n\
+             board read where owner = $jwt.sub for owner\n",
+        )
+        .unwrap();
+        let who = |claims: &str| {
+            let token = access.mint(claims).unwrap();
+            Who::Scoped(Arc::new(access.scope(&token, 0).unwrap()))
+        };
+        let (keeper, courier, owner) = (
+            who(r#"{"sub":"k","role":"keeper"}"#),
+            who(r#"{"sub":"c","role":"courier"}"#),
+            who(r#"{"sub":"c","role":"owner"}"#),
+        );
+        let note = "n".repeat(5_000);
+        let more: Vec<String> = (3..=1_002)
+            .map(|h| format!(r#"{{hex: {h}, state: "open", heat: 0, owner: "x", note: "s"}}"#))
+            .collect();
+        let mut db = Database::new();
+        for q in [
+            "create collection board (hex int @unique, state text, heat int, owner text, note text)"
+                .to_string(),
+            format!(
+                r#"put board [{{hex: 1, state: "open", heat: 0, owner: "c", note: "{note}"}},
+                              {{hex: 2, state: "open", heat: 0, owner: "x", note: "{note}"}}]"#
+            ),
+            format!("put board [{}]", more.join(", ")),
+            "alter collection board add field later text".to_string(),
+        ] {
+            db.execute(&fennec_ql::parse_one(&q).unwrap()).unwrap();
+        }
+        let db = Arc::new(RwLock::new(db));
+        let write = |q: &str| {
+            let mut g = db.write().unwrap();
+            g.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+        };
+        let (cfg, hub) = (Config::default(), Hub::new());
+        let never = || false;
+        let open = |who: &Who, query: &[(&str, &str)]| {
+            let req = Request {
+                method: crate::http::Method::Get,
+                target: "/board/changes".into(),
+                path: "/board/changes".into(),
+                query: (query.iter())
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                headers: Vec::new(),
+                body: Vec::new(),
+                keep_alive: true,
+            };
+            let mut out = Vec::new();
+            let o = Opened::open(&db, &req, who).ok().expect("it opens");
+            let s = o.start(&db, &mut out, &ServerClocks).expect("it seeds");
+            assert!(out.starts_with(b"event: seed\n"));
+            s
+        };
+        let live = [("select", "id"), ("where", "false")];
+        let mut streams = [
+            ("a keeper's live query", open(&keeper, &live)),
+            ("a courier's live query", open(&courier, &live)),
+            ("an owner's live query", open(&owner, &live)),
+            (
+                "a keeper's select of the note",
+                open(&keeper, &[("select", "hex,note")]),
+            ),
+        ];
+        let turn = |s: &mut Stream| {
+            let mut out = Vec::new();
+            assert!(matches!(
+                s.turn(&db, &cfg, &hub, &mut out, &ServerClocks, never),
+                Turn::Wait { .. }
+            ));
+            String::from_utf8(out).unwrap()
+        };
+        let heard = |streams: &mut [(&str, Stream)], who: [bool; 4], what: &str| {
+            for ((name, s), told) in streams.iter_mut().zip(who) {
+                let heard = turn(s);
+                match told {
+                    true => assert!(heard.starts_with("event: change\n"), "{name}, {what}"),
+                    false => assert_eq!(heard, "", "{name}, {what}"),
+                }
+            }
+        };
+        heard(&mut streams, [false; 4], "nothing written");
+        write("set board {heat: 1} where hex = 2");
+        heard(&mut streams, [false; 4], "a heat withheld from all");
+        write("set board {heat: 1} where hex = 1002");
+        heard(&mut streams, [false; 4], "a heat withheld, seeded by a pin");
+        write("set board {heat: 1} where hex = 1");
+        heard(
+            &mut streams,
+            [false, true, true, false],
+            "an owned row's heat",
+        );
+        let mut changed = note.clone().into_bytes();
+        changed[2_500] = b'm';
+        let middle = String::from_utf8(changed.clone()).unwrap();
+        write(&format!(r#"set board {{note: "{middle}"}} where hex = 2"#));
+        // The note of a row the owner does not own is not shown it.
+        let lanes = [true, true, false, true];
+        heard(&mut streams, lanes, "a byte in the note's lanes");
+        changed[4_999] = b'm';
+        let last = String::from_utf8(changed).unwrap();
+        write(&format!(r#"set board {{note: "{last}"}} where hex = 2"#));
+        heard(&mut streams, lanes, "the note's last byte");
+        // Shown the courier and the owner on the rows they own alone.
+        let owned = [true, true, true, false];
+        write(r#"set board {later: "now"} where hex = 2"#);
+        heard(
+            &mut streams,
+            [true, false, false, false],
+            "the field added since",
+        );
+        write(r#"set board {later: "now"} where hex = 1"#);
+        heard(&mut streams, owned, "the field added, owned");
+        // A field the keeper is shown added while the streams stand: its
+        // writes are heard once the places are worked out for the schema
+        // it is in. Its first write moves every row's digest, a field
+        // more, as a whole row read anew did.
+        write("alter collection board add field extra text");
+        heard(&mut streams, [true; 4], "the schema");
+        write(r#"set board {extra: "a"} where hex = 1"#);
+        heard(&mut streams, owned, "a field added while they stood");
+        write(r#"set board {extra: "b"} where hex = 1"#);
+        heard(&mut streams, owned, "it written again");
+    }
+
+    /// A digest's fold reads every byte of what it is handed: a byte
+    /// changed anywhere in it, at any length a field's bytes take -- the
+    /// short reads, the 16-byte tail, the three lanes of 48 -- folds to
+    /// another digest, and so does a byte more or less.
+    #[test]
+    fn a_digest_folds_every_byte() {
+        let keys = keys();
+        for len in 0..=200usize {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+            let d = fold(0, &bytes, keys);
+            assert_eq!(d, fold(0, &bytes, keys), "{len}");
+            for at in 0..len {
+                let mut b = bytes.clone();
+                b[at] ^= 1;
+                assert_ne!(fold(0, &b, keys), d, "byte {at} of {len}");
+            }
+            let mut longer = bytes.clone();
+            longer.push(0);
+            assert_ne!(fold(0, &longer, keys), d, "{len} and a zero");
+            assert_ne!(fold(1, &bytes, keys), d, "{len} from another seed");
         }
     }
 

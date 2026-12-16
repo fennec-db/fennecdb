@@ -87,6 +87,45 @@ fn a_call_line_naming_no_statement_is_logged() {
     assert!(server.logged(mine, Duration::from_secs(10)));
 }
 
+/// A tenant made with its schema, as a router makes one, is opened empty
+/// first: its open says nothing of the policy's lines, and the schema's
+/// landing says those whose statement is still missing. Said at the open
+/// too, every line naming a statement was logged at every create -- 8 a
+/// match, 400 for 50 matches in the Wickfen spike. Mutation: the open of
+/// a file it made logging as any open does.
+#[test]
+fn a_tenant_made_with_its_schema_logs_only_what_it_still_misses() {
+    let dir = tmp("calls", "made-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (secret, policy) = policy("made", "ring call\nghost call\n");
+    let server = start(&[
+        "--admin-token",
+        "adm",
+        "--dir",
+        dir.to_str().unwrap(),
+        "--jwt-secret-file",
+        &secret,
+        "--policy",
+        &policy,
+    ]);
+    let mut admin = server.http().with_token("adm");
+    assert_eq!(admin.ask("PUT", "/_admin/tenants/acme", "").status, 201);
+    let schema = format!(
+        "{{\"format\":1,\"fennecql\":{}}}",
+        json_string(
+            "create collection notes (owner text @hash, body text); create statement ring() \
+             claims (sub text) as get notes select body where owner = $jwt.sub"
+        )
+    );
+    let a = admin.ask("POST", "/_admin/tenants/acme/schema", &schema);
+    assert_eq!(a.status, 200, "{}", a.body);
+    let ghost = "tenant `acme`: policy line 2 grants calling statement `ghost`";
+    assert!(server.logged(ghost, Duration::from_secs(10)));
+    let log = server.log.lock().unwrap().clone();
+    assert!(!log.contains("statement `ring`"), "{log}");
+    assert_eq!(log.matches(ghost).count(), 1, "{log}");
+}
+
 /// A `call` line naming a scheduled statement is logged, as one naming a
 /// statement bound to writes is: the clock runs it, and no call of a
 /// token's does. So is a `wake` line naming it, which no write wakes, and

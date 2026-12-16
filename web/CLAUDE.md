@@ -105,7 +105,13 @@ last replica started stores the key, and asks nothing of when a lock is
 granted. `close` stores what was written before it -- the persist loop
 ends in the step it last looks for a write waiting (`#persisting`) --
 then lets go of the lock, or after `LET_GO_MS`, past which no persist
-starts and `onError` is told. A key's chunks are `key#` and nine digits
+starts and `onError` is told. A replica starting on the key, and
+`unpersist`, wait for every replica of this page that closed on it to let
+go, one closed while they wait too (`letting`, `letGone`), with a lock
+manager or none: with none, the next one claimed the store under the
+closed one's persist, which stored nothing, and its unsent writes were
+lost; another tab's close is not seen there.
+A key's chunks are `key#` and nine digits
 (`isChunk`): nothing reads or deletes another key's records but one named
 so, which the docs say to avoid. `unpersist` deletes one key's store,
 under its lock (`locks`). `web/fennec.persist.test.js` and
