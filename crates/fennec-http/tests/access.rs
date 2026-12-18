@@ -1387,8 +1387,9 @@ fn balance(n: &Node) -> String {
 /// app's token moves balances and changes nothing else of an account, by
 /// any route -- `set`, REST `PATCH` and `PUT`, `/batch` -- where `update`
 /// on `accounts` reached every field and `set accounts {balance: ...}`
-/// could make money. A write is judged by the fields it changes: one
-/// naming another field with the value it holds changes nothing there.
+/// could make money. A field no update rule names is refused whatever it
+/// is written with; one a rule names is judged by the rows it changes,
+/// the value a row holds changing nothing there.
 #[test]
 fn an_update_grant_names_the_fields_it_may_change() {
     let n = start_with(
@@ -1451,12 +1452,14 @@ fn an_update_grant_names_the_fields_it_may_change() {
         r#"{"status":"frozen"}"#,
     );
     assert_eq!(status, 200, "{body}");
-    // Another field written with the value it holds changes nothing there.
+    // A field no update rule names is refused written with the value it
+    // holds too: the statement names it, as PostgreSQL's column grants
+    // refuse `SET kind = kind`.
     let (status, body) = n.query(
         &app,
         "set accounts {kind: kind, status: \"open\"} where ext = \"a\"",
     );
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 403, "{body}");
     let (status, body) = n.call(
         Some(&app),
         "POST",
@@ -1493,6 +1496,13 @@ fn an_update_grant_names_the_fields_it_may_change() {
         let (status, body) = n.query(&alice, sql);
         assert_eq!(status, 403, "{sql}: {body}");
     }
+    // A field a rule names, written over bob's note with the value it
+    // holds, changes nothing there: the title alone is judged.
+    let (status, body) = n.query(
+        &alice,
+        "set notes {title: \"u\", body: body} where owner = \"bob\"",
+    );
+    assert_eq!(status, 200, "{body}");
     let all = rows("get notes select owner, body order id");
     assert!(all.contains("\"y\"") && all.contains("\"alice\""), "{all}");
 
@@ -1508,6 +1518,67 @@ fn an_update_grant_names_the_fields_it_may_change() {
     ] {
         assert!(Access::new(SECRET, bad).is_err(), "{bad}");
     }
+}
+
+/// A field no update rule of the token names is refused before any row is
+/// read, so the answer is the statement's and never a row's: wickfen's
+/// bell, granted `update(settled_seq, settled_history) where phase =
+/// "over"`, set `round` on a match in play and was answered 200 with
+/// nothing written -- the rule's rows not holding it -- and on an over
+/// match 403. A field the rule names is still judged by the rows: a game
+/// in play is outside them, found by no `set` (200, nothing written, as
+/// PostgreSQL's `UPDATE` passes over a row its `USING` keeps out), and
+/// `require` makes that a refusal.
+#[test]
+fn a_field_no_update_rule_names_is_refused_whatever_the_rows() {
+    let n = start_with(
+        "\
+games  read,insert                                for bell
+games  update(settled)  where phase = \"over\"    for bell
+",
+        &[
+            "create collection games (key text @unique, phase text, round int, settled int)",
+            "put games [{key: \"a\", phase: \"play\", round: 1, settled: 0}, {key: \"b\", phase: \"over\", round: 3, settled: 0}]",
+        ],
+    );
+    let bell = n.token(r#"{"sub":"bell","role":"bell"}"#);
+    for sql in [
+        "set games {round: 9} where phase = \"play\"",
+        "set games {round: 9} where phase = \"over\"",
+        "set games {round: 9} where phase = \"none\"",
+        "set games {round: round} where phase = \"over\"",
+        "set games {settled: 1, round: 9} where phase = \"over\"",
+    ] {
+        let (status, body) = n.query(&bell, sql);
+        assert_eq!(status, 403, "{sql}: {body}");
+        assert!(body.contains("may not change `round` in `games`"), "{body}");
+    }
+    // An upsert's `else set` the same, whether its row is there or not.
+    for key in ["a", "b", "c"] {
+        let (status, body) = n.query(
+            &bell,
+            &format!("put games {{key: \"{key}\", phase: \"over\"}} if absent else set {{round: 9}}"),
+        );
+        assert_eq!(status, 403, "{key}: {body}");
+    }
+    // The field it names: written where the rule's rows hold it, passed
+    // over where they do not, and refused there under `require`.
+    let (status, body) = n.query(&bell, "set games {settled: 7} where phase = \"play\"");
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = n.query(
+        &bell,
+        "set games {settled: 7} where phase = \"play\" require 1",
+    );
+    assert_eq!(status, 412, "{body}");
+    let (status, body) = n.query(&bell, "set games {settled: 7} where phase = \"over\"");
+    assert_eq!(status, 200, "{body}");
+    let all = n.query(ROOT, "get games select key, round, settled order key").1;
+    assert!(
+        all.contains(r#"{"key":"a","round":1,"settled":0}"#)
+            && all.contains(r#"{"key":"b","round":3,"settled":7}"#)
+            && !all.contains("\"c\""),
+        "{all}"
+    );
 }
 
 /// A subscription outlived its token: a stream opened with a token whose

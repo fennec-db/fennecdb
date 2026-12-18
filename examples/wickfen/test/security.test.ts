@@ -113,11 +113,11 @@ describe('the role matrix', { timeout: 180_000 }, () => {
       ['spectator', m1.name, 'call standings', [], 200],
       ['spectator', m1.name, 'call bell', [], 404],
       // The bell: the clock and the match row, nothing it may write by hand
-      // but the settle's position into an over match. A match in play is
-      // outside that line's rows, so a `set` there writes nothing (200, no
-      // row: the snapshot below finds the match unchanged); once over, the
-      // field is refused (test/spectate.test.ts).
-      ['bell', m1.name, 'set match {round: 99}', [], 200],
+      // but the settle's position into an over match. `round` is no field
+      // its update line names, so a `set` of it is refused whatever the
+      // match's phase: in play here, over in test/spectate.test.ts (F11,
+      // where in play it was 200 having written nothing).
+      ['bell', m1.name, 'set match {round: 99}', [], 403],
       ['bell', m1.name, "set board {state: 'smoke'} where hex = 0", [], 404],
       ['bell', m2.name, 'get match', [], 403],
       // The gate: the lobby, not a match; a match only as playing.
