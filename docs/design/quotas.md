@@ -300,6 +300,21 @@ real node and read it. A page on another origin reads the router's own
 answers -- a standby's 503, a 404, a 502 -- once the router has
 `--http-cors` (below).
 
+**A router passes a node's wait on.** The router answered a node's refusal
+of a tenant's delete or of a create's schema as a `Fail`, its words alone
+(`refusal`, the review of #903): a node's 503 at a delete -- the node going
+down, a create of the name under way -- reached the router's caller with no
+`Retry-After` and no `retry_after`, where the node had said a second. Its
+pool hands back a node's body and not its head, so `relayed` reads the
+body: the words as before, and the `code`, the `quota` and the wait
+(`retry_after`, `retry_after_ms`) carried, `Retry-After` and
+`Fennec-Quota` written from them, a 503 naming no wait -- a proxy's -- told
+a second. `fennec-shard`'s
+`a_nodes_refusal_is_relayed_with_its_wait_its_quota_and_its_code` holds it
+through a node that answers a delete 503. A refusal's path alone, read once
+it came: nothing a request that is let through runs changed. A forwarded
+request is relayed with its head whole and was never this path.
+
 **A 429 says its wait to the millisecond.** A quota's and
 `--request-rate`'s did from the first, but `--call-rate`'s two -- a call
 past it (`calls::admitted`) and a write whose runs of statements bound to
