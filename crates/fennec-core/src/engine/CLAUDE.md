@@ -32,6 +32,22 @@ them again pins what they read and the rows written since alone
 
 ### Storage
 
+**[A write past the module's memory is refused, never a
+trap.](../../../../docs/design/browser-module.md#past-the-memory)** The
+browser module's allocator holds a 4 MiB reserve once its memory is 16 MiB
+(fennec-wasm's `Reserve`): an allocation the memory cannot grow for is made
+from it, and the module is short (`room.rs`) until a call into it takes the
+reserve back. Meanwhile each further document of a `put` or a `set`
+(`room_for`) and every block that adds, as it lands (`land`), is refused and
+put back; what only takes away, and the database's own collections, land.
+What doubles past the reserve falls back rather than trap: a segment is
+sealed short (`land_sealed`), the id index and the documents' maps grow by
+what the write needs (`doubled_or_short`) -- a structure that comes to
+double past 4 MiB in the module owes the same. `fennec_alloc` hands out the
+system's memory, never the reserve's, so a text or a seed the memory cannot
+hold is refused before it runs (`roomIn`). `web/fennec.sync.test.js` holds a
+seed and a write past a capped memory.
+
 **[Writes are handed over to the mapped file.](../../../../docs/design/storage.md#handover)**
 Past `HANDOVER_AT` or `HANDOVER_DOCS`, `Database::hand_over` points the
 stores at it, never with a block open, the file the same byte for byte; on
