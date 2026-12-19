@@ -667,6 +667,91 @@ mod tests {
         }
     }
 
+    /// The process's resident memory as another reader of the same counter
+    /// tells it, read between two of ours and within half and twice them:
+    /// the binary's other tests allocate as this one runs. And its cgroup's
+    /// charge, where its group is charged, holds at least half the
+    /// process's own anonymous pages. These reach `resident`'s and
+    /// `charge`'s calls of the system in the sanitized tests (`make
+    /// sanitize`, docs/design/conventions.md#sanitizers), which run no
+    /// test of fennec-http's, whose `tests/resident.rs` holds the gauge.
+    #[test]
+    fn the_resident_memory_is_what_the_system_tells_of_the_process() {
+        /// `/proc/self/status`'s line `key`, in bytes.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        fn status(key: &str) -> u64 {
+            let text = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = text.lines().find_map(|l| l.strip_prefix(key)).unwrap();
+            let kb: u64 = line.split_whitespace().next().unwrap().parse().unwrap();
+            kb * 1024
+        }
+
+        /// What the system's other reader says, in bytes.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        fn told() -> Option<u64> {
+            Some(status("VmRSS:"))
+        }
+        #[cfg(target_os = "macos")]
+        fn told() -> Option<u64> {
+            let pid = std::process::id().to_string();
+            let out = std::process::Command::new("ps")
+                .args(["-o", "rss=", "-p", &pid])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let kb: u64 = String::from_utf8(out.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            Some(kb * 1024)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        fn told() -> Option<u64> {
+            None
+        }
+
+        #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
+        {
+            let before = super::resident().expect("the system says");
+            let other = told();
+            let after = super::resident().expect("the system says");
+            for r in [before, after] {
+                // A test binary's code and threads, and less than a machine.
+                assert!(r > 1 << 20 && r < 1 << 50, "{r}");
+            }
+            if let Some(other) = other {
+                let (lo, hi) = (before.min(after) / 2, before.max(after) * 2);
+                assert!(
+                    (lo..=hi).contains(&other),
+                    "ours {before} and {after}, the system's {other}"
+                );
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+            let charged = own
+                .lines()
+                .find_map(|l| l.strip_prefix("0::"))
+                .is_some_and(|g| {
+                    let dir =
+                        std::path::Path::new("/sys/fs/cgroup").join(g.trim_start_matches('/'));
+                    dir.join("memory.current").exists()
+                });
+            match super::charge() {
+                Some(c) => {
+                    let anon = status("RssAnon:");
+                    assert!(c.bytes >= anon / 2, "{c:?}, the process's own {anon}");
+                }
+                None => assert!(!charged, "{own}: a charged group read as none"),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        assert_eq!(super::charge(), None);
+    }
+
     /// A cgroup v2 tree under `root`: each group's path, its `memory.max`,
     /// `memory.current` and `memory.stat`'s `file`, in MiB.
     fn tree(root: &std::path::Path, groups: &[(&str, Option<u64>, u64, u64)]) {
