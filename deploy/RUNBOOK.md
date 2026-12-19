@@ -208,6 +208,15 @@ tasks against its limit. Prometheus's scrape is a connection too, refused
 the same way while the limit holds: `up` goes to 0, so the target-down
 alerts (`FennecNodeDown`, `FennecPrimaryRouterDown`, ...) are the other sign
 of it, and the count shows once a scrape gets its thread.
+`FennecMemoryNearLimit` fires once a process's cgroup -- a unit's
+`MemoryMax=`, a container's `--memory` -- has been charged more than nine
+tenths of its limit for five minutes, its page cache left out
+(`fennec_cgroup_memory_bytes` against `fennec_cgroup_memory_limit_bytes`):
+the OOM killer is near, and ends the process with no sync and no
+checkpoint. A node's `--max-memory` holds only its tenants' footprint,
+which is less: lower it below what the limit leaves, or raise the limit.
+The kit's units set no `MemoryMax=`, so the rule fires where one is added
+or the process runs in a container.
 
 `TimeoutStopSec` leaves a node 120 s to sync every open tenant and
 checkpoint their graphs on SIGTERM; a kill past it loses no write under
@@ -1480,6 +1489,7 @@ names of the rules' scrape config (`fennecdb-node`, `fennecdb-router`,
 | `FennecScrapeMissing` | warning | a job has no target at all: every rule over it is blind | Alerts |
 | `FennecConnectionsNearCeiling` | warning | a process at four fifths of its `--max-connections` | Installing a machine |
 | `FennecNoThreadForConnection` | critical | a process at its thread limit refused a connection 503 | Installing a machine |
+| `FennecMemoryNearLimit` | warning | a process's cgroup charged past nine tenths of its memory limit, its page cache left out: the OOM killer is near | Installing a machine |
 | `FennecNodeFailedOver` | critical | a node was failed over and has not answered since | A node lost |
 | `FennecAutoFailoverIncomplete` | critical | a node failed over still has tenants placed on it: they take no writes | A node lost, step 1 |
 | `FennecAutoFailover` | warning | a node was failed over | A node lost |
