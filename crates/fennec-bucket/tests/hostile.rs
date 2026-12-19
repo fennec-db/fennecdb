@@ -130,44 +130,87 @@ fn listings(s: &StandIn, what: &str) -> usize {
         .count()
 }
 
-/// Pages that hold nothing and each name a next -- two tokens in turn, so
-/// none names the page it was asked for -- are taken a thousand in a row,
-/// as a versioned bucket's delete markers may make them, and the listing
-/// goes on past them; the thousand and first is refused, where the walk
-/// listed for ever. A listing of uploads alike. Mutation: the count of
-/// pages in a row taken out (`Empty::page` always `Ok`) -- the walk never
-/// returns, which the wait below bounds -- or its bound one higher.
+/// Pages that hold nothing and each name a next past the one asked -- a
+/// versioned bucket's delete markers, a run S3 bounds by nothing but the
+/// markers -- are walked past, three thousand of them, where the walk once
+/// refused the thousand and first; pages of nothing naming one another,
+/// two tokens in turn, are refused at the third, once a name comes back;
+/// and pages of nothing naming a new page for ever are refused past the
+/// walk's bound (here told 50, [`EMPTY_PAGES_MOST`] unless told). A listing
+/// of uploads alike. Mutations: a bound of a thousand in a row again --
+/// the honest run refused; the names not kept (`Pages::page` never
+/// comparing) -- the loop walked to its bound, past the wait below; the
+/// count taken out -- the new names walked for ever; its bound one higher.
 #[test]
 fn pages_of_nothing_that_never_end_are_refused() {
-    let most = EMPTY_PAGES_MOST as usize;
+    let run = 3000u32;
     let s = stand_in(None);
     let b = bucket(&s);
     b.create("a", b"x").unwrap();
-    // A thousand, then the page itself: taken.
-    s.next(
-        When::method("GET").query("list-type"),
-        Act::Listing(Hostile::Empty),
-        EMPTY_PAGES_MOST,
-    );
-    let mut keys = Vec::new();
-    b.list("", "", &mut |k, _| {
-        keys.push(k.to_string());
-        true
-    })
-    .unwrap();
-    assert_eq!(keys, ["a"]);
-    assert_eq!(listings(&s, "list-type"), most + 1);
-    // For ever: refused at the thousand and first, the store asked no more.
-    let (done, ended) = mpsc::channel();
     for (what, uploads) in [("list-type", false), ("uploads", true)] {
+        s.forget();
+        s.next(
+            When::method("GET").query(what),
+            Act::Listing(Hostile::Markers),
+            run,
+        );
+        match uploads {
+            false => {
+                let mut keys = Vec::new();
+                b.list("", "", &mut |k, _| {
+                    keys.push(k.to_string());
+                    true
+                })
+                .unwrap();
+                assert_eq!(keys, ["a"]);
+            }
+            true => assert_eq!(b.abort_uploads("", &|_| true).unwrap(), 0),
+        }
+        assert_eq!(listings(&s, what), run as usize + 1, "{what}");
+    }
+    let (done, ended) = mpsc::channel();
+    for (hostile, most, what, uploads, said, asked) in [
+        (
+            Hostile::Empty,
+            EMPTY_PAGES_MOST,
+            "list-type",
+            false,
+            "one it read before",
+            3,
+        ),
+        (
+            Hostile::Empty,
+            EMPTY_PAGES_MOST,
+            "uploads",
+            true,
+            "one it read before",
+            3,
+        ),
+        (
+            Hostile::Markers,
+            50,
+            "list-type",
+            false,
+            "held nothing 51 times",
+            51,
+        ),
+        (
+            Hostile::Markers,
+            50,
+            "uploads",
+            true,
+            "held nothing 51 times",
+            51,
+        ),
+    ] {
         s.forget();
         s.clear();
         s.fault(Fault {
             when: When::method("GET").query(what),
-            act: Act::Listing(Hostile::Empty),
+            act: Act::Listing(hostile),
             times: None,
         });
-        let walker = bucket(&s);
+        let walker = bucket(&s).empty_pages(most);
         let done = done.clone();
         std::thread::spawn(move || {
             let got = match uploads {
@@ -179,13 +222,10 @@ fn pages_of_nothing_that_never_end_are_refused() {
         // A bound on the wait alone: the refusal is the event.
         let e = ended
             .recv_timeout(Duration::from_secs(120))
-            .unwrap_or_else(|_| panic!("{what}: the listing never ended"))
+            .unwrap_or_else(|_| panic!("{hostile:?} {what}: the listing never ended"))
             .unwrap_err()
             .to_string();
-        assert!(
-            e.contains("held nothing 1001 times in a row"),
-            "{what}: {e}"
-        );
-        assert_eq!(listings(&s, what), most + 1, "{what}");
+        assert!(e.contains(said), "{hostile:?} {what}: {e}");
+        assert_eq!(listings(&s, what), asked, "{hostile:?} {what}");
     }
 }

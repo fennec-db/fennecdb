@@ -67,13 +67,18 @@ pub const BACKOFF_MOST: Duration = Duration::from_secs(30);
 pub const PATIENCE: Duration = Duration::from_secs(120);
 /// The most keys a listing walks: a bucket answering with more is refused.
 pub const LISTED_MOST: u64 = 4 << 20;
-/// The most pages in a row a listing takes that hold no key and say it goes
-/// on. Every key a page holds must come after the one before, so pages that
-/// hold keys end within [`LISTED_MOST`]; a page may hold none where the
-/// store's own entries there are no keys (a versioned bucket's delete
-/// markers), and pages of none naming a next page that is not the last --
-/// two tokens in turn -- were read for ever.
-pub const EMPTY_PAGES_MOST: u32 = 1000;
+/// The most pages a listing walks that hold no key and say it goes on, as
+/// many as the keys it walks. Every key a page holds must come after the
+/// one before, so pages that hold keys end within [`LISTED_MOST`]; a page
+/// holds none where the store's own entries there are no keys -- a
+/// versioned bucket's delete markers, which an archive's prune leaves in a
+/// run at the head of its segments that grows with every prune, and which
+/// S3 walks past some number of a page that it does not document -- so an
+/// honest store's run is bounded by nothing but its markers, each page
+/// moving past one at least. A thousand in a row refused such a run; a
+/// store that names one page it read again is refused at once instead
+/// ([`Pages`]), and only one naming a new page for ever meets this bound.
+pub const EMPTY_PAGES_MOST: u32 = 4 << 20;
 /// The most connections kept alive between requests.
 const IDLE_MOST: usize = 32;
 
@@ -509,6 +514,9 @@ pub struct Bucket {
     patience: Duration,
     /// A request's bound before the bytes it moves.
     bound: Duration,
+    /// The pages of nothing a listing walks: [`EMPTY_PAGES_MOST`] unless
+    /// told.
+    empty_most: u32,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -614,6 +622,7 @@ impl Bucket {
             backoff: (BACKOFF, BACKOFF_MOST),
             patience: PATIENCE,
             bound: wire::REQUEST,
+            empty_most: EMPTY_PAGES_MOST,
             log: Arc::new(|line: &str| fennec_http::log!("{line}")),
         })
     }
@@ -634,6 +643,14 @@ impl Bucket {
     /// more for every 256 KiB it does: 10 s unless told.
     pub fn timeout(mut self, d: Duration) -> Bucket {
         self.bound = d;
+        self
+    }
+
+    /// The most pages a listing walks that hold nothing and name a next:
+    /// [`EMPTY_PAGES_MOST`] unless told -- a test's fewer, which a store
+    /// naming a new page for ever meets in its time.
+    pub fn empty_pages(mut self, most: u32) -> Bucket {
+        self.empty_most = most;
         self
     }
 
@@ -1188,8 +1205,9 @@ impl Bucket {
 
     /// The keys under the archive's `prefix` after `after`, a page of
     /// `page` at a time, each to `each` until it says to stop: held to the
-    /// store's order, the prefix, a continuation that moves, and
-    /// [`LISTED_MOST`] keys.
+    /// store's order, the prefix, a continuation that moves and names no
+    /// page it read ([`Pages`]), [`LISTED_MOST`] keys and the pages of
+    /// nothing it is told.
     fn walk(
         &self,
         prefix: &str,
@@ -1205,7 +1223,7 @@ impl Bucket {
         let mut cont: Option<String> = None;
         let mut last = start.clone();
         let mut walked = 0u64;
-        let mut empty = Empty::default();
+        let mut pages = Pages::new(self.empty_most);
         loop {
             let mut query: Vec<(&str, &str)> =
                 vec![("list-type", "2"), ("prefix", &whole), ("max-keys", page)];
@@ -1221,7 +1239,7 @@ impl Bucket {
                 return Err(self.refused(&c, &a));
             }
             let listed = xml::list_page(&a.body, &whole, &last).map_err(|e| self.failed(&c, e))?;
-            empty.page(listed.keys.is_empty() && listed.next.is_some(), self)?;
+            let none = listed.keys.is_empty();
             for (key, size) in listed.keys {
                 walked = walked.saturating_add(1);
                 if walked > LISTED_MOST {
@@ -1238,28 +1256,68 @@ impl Bucket {
                 Some(next) if cont.as_deref() == Some(next.as_str()) => {
                     return Err(self.named("the listing's next page is the page it read"))
                 }
-                Some(next) => cont = Some(next),
+                Some(next) => {
+                    pages.page(none, &next, self)?;
+                    cont = Some(next)
+                }
             }
         }
     }
 }
 
-/// The pages in a row a listing has read that held nothing and said it
-/// goes on, held to [`EMPTY_PAGES_MOST`].
-#[derive(Default)]
-struct Empty(u32);
+/// The next pages a listing's walk has been named, its continuation tokens
+/// or a listing of uploads' markers: none named twice, and those that held
+/// nothing counted to a bound. An honest store's names move forward with
+/// the listing, so none comes again within one walk; a store naming pages
+/// in a loop -- two tokens in turn -- is refused once a name comes back,
+/// by Brent's cycle finding: one name kept, kept anew each time the names
+/// since it reach a power of two, so a loop is found within three times
+/// the longer of its length and the pages before it, in one name's room
+/// and one comparison a page.
+struct Pages<T> {
+    /// The pages walked that held nothing and named a next.
+    none: u32,
+    most: u32,
+    kept: Option<T>,
+    /// The names since `kept`, and how many it is kept for.
+    since: u32,
+    span: u32,
+}
 
-impl Empty {
-    /// A page read, `none` where it held nothing and named a next.
-    fn page(&mut self, none: bool, b: &Bucket) -> io::Result<()> {
-        self.0 = if none { self.0.saturating_add(1) } else { 0 };
-        match self.0 > EMPTY_PAGES_MOST {
-            true => Err(b.named(&format!(
-                "the listing's pages held nothing {} times in a row, each naming another: one that does not end",
-                self.0
-            ))),
-            false => Ok(()),
+impl<T: Clone + PartialEq> Pages<T> {
+    fn new(most: u32) -> Pages<T> {
+        Pages {
+            none: 0,
+            most,
+            kept: None,
+            since: 0,
+            span: 1,
         }
+    }
+
+    /// A page read that named `next`, `none` where it held nothing.
+    fn page(&mut self, none: bool, next: &T, b: &Bucket) -> io::Result<()> {
+        if none {
+            self.none = self.none.saturating_add(1);
+            if self.none > self.most {
+                return Err(b.named(&format!(
+                    "the listing's pages held nothing {} times, each naming another: one that does not end",
+                    self.none
+                )));
+            }
+        }
+        if self.kept.as_ref() == Some(next) {
+            return Err(
+                b.named("the listing's next page is one it read before: a loop that does not end")
+            );
+        }
+        self.since = self.since.saturating_add(1);
+        if self.since >= self.span {
+            self.kept = Some(next.clone());
+            self.span = self.span.saturating_mul(2);
+            self.since = 0;
+        }
+        Ok(())
     }
 }
 
@@ -1678,7 +1736,7 @@ impl Objects for Bucket {
         let mut resume: Option<(String, String)> = None;
         let mut aborted = 0usize;
         let mut walked = 0u64;
-        let mut empty = Empty::default();
+        let mut pages = Pages::new(self.empty_most);
         loop {
             let mut query: Vec<(&str, &str)> = vec![("uploads", ""), ("prefix", &whole)];
             if let Some((k, u)) = &resume {
@@ -1692,7 +1750,6 @@ impl Objects for Bucket {
                 return Err(self.refused(&c, &a));
             }
             let page = xml::uploads_page(&a.body, &whole).map_err(|e| self.failed(&c, e))?;
-            empty.page(page.uploads.is_empty() && page.next.is_some(), self)?;
             for (key, id) in &page.uploads {
                 walked = walked.saturating_add(1);
                 if walked > LISTED_MOST {
@@ -1709,7 +1766,10 @@ impl Objects for Bucket {
                 Some(next) if resume.as_ref() == Some(&next) => {
                     return Err(self.named("the listing of uploads' next page is the page it read"))
                 }
-                Some(next) => resume = Some(next),
+                Some(next) => {
+                    pages.page(page.uploads.is_empty(), &next, self)?;
+                    resume = Some(next)
+                }
             }
         }
     }

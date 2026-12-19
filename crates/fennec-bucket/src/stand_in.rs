@@ -165,6 +165,17 @@ pub enum Hostile {
     /// (or markers) in turn, so that no page names the one it was asked
     /// for -- a listing that never ends.
     Empty,
+    /// No key or upload, and a next page named past the one asked for: a
+    /// versioned bucket's delete markers as an honest store may list them,
+    /// each page past one, named `0000001`, `0000002` and on, which sort
+    /// before any key a test writes. Never ending where the fault does not.
+    Markers,
+}
+
+/// The marker after the one a [`Hostile::Markers`] page was asked from.
+fn marker_after(asked: &str) -> String {
+    let n = asked.parse::<u64>().unwrap_or(0);
+    format!("{:07}", n.saturating_add(1))
 }
 
 /// What a fault does to a request it falls on.
@@ -1375,6 +1386,11 @@ fn list_objects(state: &State, r: &Request, act: Option<Act>) -> Reply {
                 _ => "t-61".into(),
             });
         }
+        Some(Act::Listing(Hostile::Markers)) => {
+            keys.clear();
+            let k = marker_after(&after);
+            next = Some(k.bytes().map(|b| format!("t-{b:02X}")).collect());
+        }
         _ => {}
     }
     let mut x = format!(
@@ -1433,6 +1449,10 @@ fn list_uploads(state: &State, r: &Request, act: Option<Act>) -> Reply {
         ups = vec![(marker.into(), "1".into())];
         more = true;
     }
+    if matches!(act, Some(Act::Listing(Hostile::Markers))) {
+        ups = vec![(marker_after(&after.0), "1".into())];
+        more = true;
+    }
     let mut x = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListMultipartUploadsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>{}</Bucket><IsTruncated>{more}</IsTruncated>",
         r.bucket
@@ -1444,7 +1464,7 @@ fn list_uploads(state: &State, r: &Request, act: Option<Act>) -> Reply {
             "</NextKeyMarker><NextUploadIdMarker>{id}</NextUploadIdMarker>"
         ));
     }
-    if matches!(act, Some(Act::Listing(Hostile::Empty))) {
+    if matches!(act, Some(Act::Listing(Hostile::Empty | Hostile::Markers))) {
         ups.clear();
     }
     for (k, id) in &ups {
