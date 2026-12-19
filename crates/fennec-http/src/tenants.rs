@@ -171,11 +171,29 @@ pub struct Tenant {
     /// Whether the shutdown synced it and keeps its write lock to the
     /// process's exit ([`Tenants::shutdown`]): its drop then syncs nothing.
     kept_to_exit: AtomicBool,
+    /// Held by a promotion from its judgement of the copy to its
+    /// `.follows` removed, and by a follow of the node the copy follows
+    /// already from its look at what the copy follows to its follower
+    /// started again ([`Self::steer`]). A promotion runs outside the slot,
+    /// which the follow holds: a fork landing between that look and that
+    /// start left a primary with its follower running and its `.follows`
+    /// recorded. One after the other, the last is whole.
+    steering: Mutex<()>,
 }
 
 impl Tenant {
     fn bound(&self) -> Option<instance::Binding> {
         *self.bound.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Its follower, to promote or to start again ([`Self::steering`]).
+    fn steer(&self) -> MutexGuard<'_, ()> {
+        // A test's look at one waiting for another's steer.
+        #[cfg(test)]
+        if self.steering.try_lock().is_err() {
+            syncs::held::pass(&format!("{}#steer", self.name));
+        }
+        self.steering.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The streams it holds open now, as its quota report says them:
@@ -1504,6 +1522,13 @@ impl Tenants {
             }
             t => t?,
         };
+        // A test's hold between the tenant taken and its steer.
+        #[cfg(test)]
+        syncs::held::pass(&format!("{name}#promoting"));
+        // Judged and promoted one at a time with a follow of the node the
+        // copy follows already, which holds the slot this does not: a
+        // follow under way is waited for, and judged after it.
+        let _steering = t.steer();
         // A copy that is not its tenant as the primary has it is refused:
         // promoted, a copy that never took its primary's image was an empty
         // primary, and the tenant's rows, whole on its old primary's node,
@@ -1673,7 +1698,33 @@ impl Tenants {
             let kept = proposed.is_none() || named.is_some() || had == proposed;
             let give = |held: &Held| kept.then(|| self.stamp(name, proposed, held)).flatten();
             if let Held::Open(t) = &*held {
-                if t.read().history().following && self.upstream_of(name) == wanted {
+                // Let go before its lock is asked for, as a release lets go
+                // first: a rebuild of a worn graph that has built it waits
+                // for the write lock to place it, and a reader asking after
+                // it waits behind it on each platform's lock. Looked at
+                // first, the follow waited out the place, and the rebuild,
+                // never told, placed a graph into a database going; where a
+                // read held the lock until the let-go -- a test's -- the
+                // follow and the rebuild waited for good (run 50498927387,
+                // on Windows). Taken back where the tenant stays open,
+                // following that node already or frozen: a rebuild told
+                // meanwhile gives up, as at a release refused, and the next
+                // look begins it again.
+                crate::held::let_go(&t.db);
+                // One at a time with a promotion, which takes the tenant
+                // outside the slot: one forking the copy between the look
+                // below and the follower started again left a primary with
+                // its follower running and its `.follows` recorded.
+                let steering = t.steer();
+                let again = t.read().history().following && self.upstream_of(name) == wanted;
+                let is_frozen = !again && t.is_frozen();
+                if again || is_frozen {
+                    crate::held::taken_back(&t.db);
+                }
+                if again {
+                    // A test's hold between the look and the halt.
+                    #[cfg(test)]
+                    syncs::held::pass(&format!("{name}#again"));
                     // Following that node already: its stream is begun again
                     // and the copy is not ready until the node says hello.
                     // The tenant there may be another than the one it heard
@@ -1708,12 +1759,15 @@ impl Tenants {
                     }
                     return Ok(recorded.map(|_| give(held))?);
                 }
+                // Let go before the release, which waits for the tenant's
+                // holders: a promotion waiting for its steer holds it.
+                drop(steering);
                 // Closed first: one instance over the file, always. What it
                 // served ends -- a primary's file made a replica's feeds a
                 // replica no longer -- and its follower, which holds the
                 // database rather than the tenant, is halted, or it would go
                 // on writing the file under the next instance.
-                if t.is_frozen() {
+                if is_frozen {
                     return Err(frozen(name).into());
                 }
                 self.release(t, name)?;
@@ -2246,6 +2300,7 @@ impl Tenants {
             hooks_compactions: AtomicU64::new(0),
             syncing: AtomicBool::new(false),
             kept_to_exit: AtomicBool::new(false),
+            steering: Mutex::new(()),
         }))
     }
 
@@ -2434,6 +2489,10 @@ impl Tenants {
         if Arc::strong_count(t) > 1 || t.is_frozen() || t.db_in_use() {
             return false;
         }
+        // A test's hold between the look and the let-go, where the
+        // compacter may pick the database up.
+        #[cfg(test)]
+        syncs::held::pass(&format!("{}#looked", t.name));
         // Its follower holds the database rather than the tenant: closed, the
         // tenant would leave it writing the file, and the next open -- a
         // failover's promote -- put a second database over it. A replica
@@ -2445,6 +2504,19 @@ impl Tenants {
         {
             return false;
         }
+        // Let go before its lock is asked for, as a release lets go first,
+        // and looked at again before the tenant goes: the compacter picks
+        // the database up whenever it looks (`held::beside`), and one that
+        // did after the look above ran its compact or its rebuild on, never
+        // told, through the close's syncs and past it, holding the file's
+        // lock -- the next request's open waited `RELEASE_WAIT` for it and
+        // answered 500. Told, it gives up at its next step. Taken back
+        // wherever the tenant stays open.
+        crate::held::let_go(&t.db);
+        let kept_open = || {
+            crate::held::taken_back(&t.db);
+            false
+        };
         // And a copy a failover may promote stays open with no follower
         // running for it -- its database failed, or nothing follows for it:
         // closed, nothing opened it again but a request or that failover,
@@ -2458,7 +2530,7 @@ impl Tenants {
         // every tenant at a start to look was not worth it.
         let following = t.read().history().following;
         if self.promotable(t, following) {
-            return false;
+            return kept_open();
         }
         // The node's stream holds a tenant open until it has sent what the
         // disk holds: the feed goes with the tenant, and writes it had not
@@ -2476,7 +2548,7 @@ impl Tenants {
                 sync_now(t);
             }
             if feed.unsent() {
-                return false;
+                return kept_open();
             }
         }
         if checkpoint {
@@ -2504,6 +2576,14 @@ impl Tenants {
             };
             (node, crate::schedule::closing(&g, synced))
         });
+        // Whatever picked the database up since the look -- a compact told
+        // to stop that has not let it go yet, a sweep, a graph's save --
+        // keeps the tenant open, its feed attached, until the next close:
+        // closed past it, that holder was the database's last, and its
+        // file's lock went only with it.
+        if t.db_in_use() {
+            return kept_open();
+        }
         if let (Some(streams), Some(feed)) = (&self.streams, feed) {
             let g = t.read();
             let place = (g.change_seq(), g.history().clone());
@@ -3007,13 +3087,22 @@ impl Tenants {
                 return Ok(false);
             };
             let refusing = t.opened == opened
-                && t.read().history().following
                 && t.repl
                     .as_ref()
                     .and_then(|r| r.follower())
                     .is_some_and(|f| f.refused())
                 && self.followed(name).0 == Some(expected);
             if !refusing {
+                return Ok(false);
+            }
+            // Let go before the database's lock is asked for, as a follow
+            // lets go before it looks (`follow_as`): asked first, the read
+            // waited behind a rebuild waiting to place a graph it built,
+            // which then placed it, never told, into a copy going. Taken
+            // back where the copy was promoted meanwhile.
+            crate::held::let_go(&t.db);
+            if !t.read().history().following {
+                crate::held::taken_back(&t.db);
                 return Ok(false);
             }
             self.delete_held(name, held).map(|_| true)
@@ -3340,7 +3429,7 @@ impl Tenants {
         // below: one goes on with every core while they run, and waits for
         // the lock kept below for good. A look, not a wait: `open_tenants`
         // passes over a slot busy opening, closing or releasing, and a
-        // release refused meanwhile takes its tenant's let-go back
+        // release or a close refused meanwhile takes its tenant's let-go back
         // (`held::taken_back`). Neither escapes: the loop below takes every
         // slot's lock, and marks its tenant kept to the exit before it
         // takes the write lock, which `held::stops` reads as it reads a
@@ -5739,8 +5828,14 @@ mod tests {
     fn worn_tenant(reg: &Tenants, name: &str, id: Option<u64>) -> Arc<Tenant> {
         keep_apart(reg);
         let (t, _) = reg.create_as(name, id).unwrap();
-        run(&t, "create collection docs (v vector<8> @hnsw(cosine))");
-        let mut db = t.db.write().unwrap();
+        wear(&mut t.db.write().unwrap());
+        t
+    }
+
+    /// [`worn_tenant`]'s collection and writes, made in `db`.
+    fn wear(db: &mut Database) {
+        let docs = "create collection docs (v vector<8> @hnsw(cosine))";
+        db.execute(&fennec_ql::parse_one(docs).unwrap()).unwrap();
         db.set_worn_floor(10);
         for gen in 0..3 {
             let rows: Vec<String> = (1..=300)
@@ -5761,8 +5856,6 @@ mod tests {
             db.execute(&fennec_ql::parse_one(&put).unwrap()).unwrap();
         }
         assert!(db.rebuild_due());
-        drop(db);
-        t
     }
 
     /// A rebuild of `t`'s worn graph under way beside it, and `stop` --
@@ -5774,18 +5867,30 @@ mod tests {
     /// under way and has placed none when it is told. Whether a let-go told
     /// it (`held::let_go`) -- a shutdown's lock kept to the exit
     /// (`held::kept_to_exit`) tells it too, later -- and `stop`'s thread.
+    ///
+    /// `stop` begins once the rebuild has come to its place -- built, and
+    /// waiting for the write lock -- the order a slow Windows runner met
+    /// (run 50498927387): a writer waiting holds back every reader after it
+    /// on each platform's lock, so a stop that asked the database's lock
+    /// before its let-go waited behind the rebuild, which waited behind
+    /// the read lock held here, for good, and the rebuild placed its graph
+    /// once this gave up. Begun mid-build, as it was, it told the rebuild
+    /// in time on every run but a few.
     fn stopping_a_rebuild<R: Send + 'static>(
         t: Arc<Tenant>,
         stop: impl FnOnce() -> R + Send + 'static,
     ) -> (bool, std::thread::JoinHandle<R>) {
-        stopping_beside(t, |db| crate::link::rebuild("worn", db), stop)
+        stopping_beside(t, |db| crate::link::rebuild("worn", db), true, stop)
     }
 
     /// [`stopping_a_rebuild`] of what `run` runs beside the database: a
-    /// rebuild, or the compacter's compact in its graph phase.
+    /// rebuild, or the compacter's compact in its graph phase; `stop` begun
+    /// once `run` waits to place what it built where `placing` says so, as
+    /// soon as it is under way otherwise.
     fn stopping_beside<R: Send + 'static>(
         t: Arc<Tenant>,
         run: fn(&Arc<RwLock<Database>>),
+        placing: bool,
         stop: impl FnOnce() -> R + Send + 'static,
     ) -> (bool, std::thread::JoinHandle<R>) {
         let graph = |db: &Database| {
@@ -5806,6 +5911,12 @@ mod tests {
             })
         };
         until("rebuilt beside", &|| held.maintaining());
+        if placing {
+            // The read lock held here, no writer holds it: a reader is
+            // turned away only behind one waiting, the rebuild placing its
+            // graph, which takes the write lock for nothing else.
+            until("came to place its graph", &|| db.try_read().is_err());
+        }
         let stopping = std::thread::spawn(stop);
         until("told the rebuild to stop", &|| crate::held::stops(&db));
         let let_go = crate::held::beside(&Arc::downgrade(&db)).is_some();
@@ -5852,30 +5963,285 @@ mod tests {
         let t = worn_tenant(&reg, "worn", None);
         let dead = t.db.read().unwrap().garbage().dead();
         assert!(dead > 0);
-        let compacting = |db: &Arc<RwLock<Database>>| {
-            // Due whatever is dead, as a quota's policy is.
-            let policy = fennec_core::engine::CompactPolicy {
-                ratio: f64::MIN_POSITIVE,
-                floor: 1,
-                memory: false,
-            };
-            let memory = fennec_core::engine::Memory {
-                room: None,
-                faulting: false,
-            };
-            crate::link::compact("worn", db, &policy, memory);
-            // Nothing written: its dead records where they were.
-            let dead = db.read().unwrap().garbage().dead();
-            assert!(dead > 0, "the file was compacted");
-        };
         let deleting = {
             let reg = Arc::clone(&reg);
             move || reg.delete("worn")
         };
-        let (let_go, deleting) = stopping_beside(t, compacting, deleting);
+        let (let_go, deleting) = stopping_beside(t, compacting, true, deleting);
         assert!(let_go);
         deleting.join().unwrap().expect("deleted");
         assert!(!dir.join("worn.fennec").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The compacter's compact of `db` (`link::compact`), due whatever is
+    /// dead, as a quota's policy is, and given up in its graph phase:
+    /// nothing written, its dead records where they were.
+    fn compacting(db: &Arc<RwLock<Database>>) {
+        let policy = fennec_core::engine::CompactPolicy {
+            ratio: f64::MIN_POSITIVE,
+            floor: 1,
+            memory: false,
+        };
+        let memory = fennec_core::engine::Memory {
+            room: None,
+            faulting: false,
+        };
+        crate::link::compact("worn", db, &policy, memory);
+        let dead = db.read().unwrap().garbage().dead();
+        assert!(dead > 0, "the file was compacted");
+    }
+
+    /// A follow stops the compacter's compact in its graph phase as a
+    /// delete does, the compact waiting to place what it built, and the
+    /// file is opened again, following. Looked at under the read lock before
+    /// its let-go, the follow waited behind the place, which waited behind
+    /// the read lock held here, until the test gave up.
+    #[test]
+    fn a_follow_stops_the_compacters_compact_in_its_graph_phase() {
+        let dir = scratch("worn-follow-compact");
+        let reg = Arc::new(replicating(&dir));
+        let t = worn_tenant(&reg, "worn", None);
+        let following = {
+            let reg = Arc::clone(&reg);
+            move || reg.follow("worn", Some("http://127.0.0.1:9"))
+        };
+        let (let_go, following) = stopping_beside(t, compacting, true, following);
+        assert!(let_go);
+        following.join().unwrap().expect("following");
+        let t = reg.get("worn").unwrap();
+        assert!(t.read().history().following);
+        if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
+            f.halt();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The compacter picking a tenant's database up after an idle close
+    /// looked at its holders (`Tenant::db_in_use`) -- a compact here, in its
+    /// graph phase and waiting to place what it built -- is told to stop by
+    /// the close's let-go, and the close, looking again before the tenant
+    /// goes, keeps it open while the compacter holds it, its let-go taken
+    /// back; the next close closes it. Closed past it, the compact placed
+    /// its graph and rewrote the closed tenant's file, holding its lock,
+    /// and the next open waited `RELEASE_WAIT` for it and answered 500
+    /// (5.01 s, before the let-go).
+    #[test]
+    fn an_idle_close_stops_a_compact_begun_after_its_look() {
+        let dir = scratch("close-compact");
+        let reg = Arc::new(Tenants::new(&dir).unwrap());
+        // A name of its own: the hold below is the process's.
+        let name = "close-compact";
+        let t = worn_tenant(&reg, name, None);
+        let graph = |db: &Database| {
+            let ix = &db.collection("docs").unwrap().vectors["v"];
+            (ix.len(), ix.dead())
+        };
+        assert_eq!(graph(&t.read()), (300, 600));
+        let weak = Arc::downgrade(&t.db);
+        drop(t);
+        let looked = format!("{name}#looked");
+        syncs::held::hold(&looked);
+        let closing = {
+            let reg = Arc::clone(&reg);
+            std::thread::spawn(move || reg.close_idle(Duration::ZERO))
+        };
+        assert!(
+            syncs::held::waiting(&looked, Duration::from_secs(30)),
+            "never the close looking at the tenant's holders"
+        );
+        // The compacter's pickup after the look (`held::beside`), and its
+        // compact under way, kept from placing its graph by the read lock
+        // held here; its database held, after the compact gave up, as long
+        // as the compacter's look holds it.
+        let db = weak.upgrade().expect("closed before its let-go");
+        let held = db.read().unwrap();
+        let compact = {
+            let db = Arc::clone(&db);
+            std::thread::spawn(move || {
+                compacting(&db);
+                db
+            })
+        };
+        until("compacted beside", &|| held.maintaining());
+        until("came to place its graph", &|| db.try_read().is_err());
+        syncs::held::release(&looked);
+        until("told the compact to stop", &|| crate::held::stops(&db));
+        drop(held);
+        let kept = compact.join().unwrap();
+        assert_eq!(closing.join().unwrap(), 0, "closed past the compact");
+        assert!(!crate::held::stops(&db), "a close refused left its let-go");
+        assert_eq!(graph(&kept.read().unwrap()), (300, 600), "a graph placed");
+        drop((kept, db));
+        assert_eq!(reg.close_idle(Duration::ZERO), 1);
+        reg.get(name).expect("opened again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A follow under way as the node shuts down -- its release has let the
+    /// tenant go and counted no holder but its own -- ends, and the copy it
+    /// opens is kept to the exit with the node's other tenants: the
+    /// shutdown, passing over the slot the follow holds, waits for it once
+    /// it has kept the free ones (`held_at_the_end`), and keeps the copy
+    /// the follow left in it, synced and its write lock held. Not waited
+    /// for, the copy's follower went on writing the file past the
+    /// shutdown's last sync.
+    #[test]
+    fn a_shutdown_keeps_the_copy_a_follow_under_way_opens() {
+        let dir = scratch("follow-shutdown");
+        let reg = Arc::new(replicating(&dir));
+        // A name of its own: the hold below is the process's.
+        let name = "follow-shutdown";
+        let t = reg.create(name).unwrap();
+        run(&t, "create collection n (i int)");
+        drop(t);
+        let other = reg.create("other").unwrap();
+        let counted = format!("{name}#counted");
+        syncs::held::hold(&counted);
+        let following = {
+            let reg = Arc::clone(&reg);
+            std::thread::spawn(move || reg.follow(name, Some("http://127.0.0.1:9")))
+        };
+        assert!(
+            syncs::held::waiting(&counted, Duration::from_secs(30)),
+            "never the follow's release counting one holder"
+        );
+        let shutting = {
+            let reg = Arc::clone(&reg);
+            std::thread::spawn(move || reg.shutdown())
+        };
+        until("the shutdown keeping the free slots", &|| {
+            other.kept_to_exit.load(Ordering::Acquire)
+        });
+        assert!(!shutting.is_finished(), "the shutdown passed the follow by");
+        syncs::held::release(&counted);
+        following.join().unwrap().expect("followed");
+        assert_eq!(shutting.join().unwrap(), 2, "the follow's copy kept");
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A close refused once it has let the database go takes its let-go
+    /// back whatever refused it -- a copy a failover may promote, its
+    /// follower halted, and a tenant whose stream has not sent what its
+    /// disk holds -- as one refused by a holder at its second look does
+    /// (`an_idle_close_stops_a_compact_begun_after_its_look`). Left said,
+    /// each rebuild of the tenant's worn graphs, and each compact's graph
+    /// phase, gave up at its first step for as long as the tenant stayed
+    /// open, looked at again at every close.
+    #[test]
+    fn a_close_refused_after_its_let_go_takes_it_back() {
+        let dir = scratch("close-refused");
+        let reg = replicating(&dir);
+        // A copy a failover may promote, nothing following for it.
+        let t = reg.create("copy").unwrap();
+        run(&t, "create collection n (i int)");
+        drop(t);
+        reg.follow("copy", Some("http://127.0.0.1:9")).unwrap();
+        let t = reg.get("copy").unwrap();
+        if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
+            f.halt();
+        }
+        let copy = Arc::downgrade(&t.db);
+        drop(t);
+        // A tenant whose stream has sent none of its writes.
+        let t = reg.create("fed").unwrap();
+        run(&t, "create collection n (i int)");
+        run(&t, "put n {i: 1}");
+        let feed = Arc::clone(t.repl.as_ref().and_then(|r| r.feed()).unwrap());
+        // On disk, and none of it sent.
+        sync_now(&t);
+        feed.sending(1, 0);
+        assert!(feed.unsent());
+        let fed = Arc::downgrade(&t.db);
+        drop(t);
+        assert_eq!(reg.close_idle(Duration::ZERO), 0, "closed past a refusal");
+        for (what, db) in [("a promotable copy", copy), ("a feed unsent", fed)] {
+            let db = db.upgrade().expect("closed");
+            assert!(
+                !crate::held::stops(&db),
+                "a close refused for {what} left its let-go"
+            );
+        }
+        feed.stopped(1);
+        assert_eq!(reg.close_idle(Duration::ZERO), 1, "kept once sent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A promotion that took the tenant before a follow of the node its
+    /// copy follows already took the slot, let through while that follow
+    /// is under way, waits for the follow's steer (`Tenant::steering`) and
+    /// is judged and run after it: the copy ends a primary, its follower
+    /// halted and its `.follows` gone. Run beside the follow -- the
+    /// promotion works outside the slot -- its fork landed between the
+    /// follow's look at what the copy follows and its follower started
+    /// again: a primary with its follower running and its `.follows`
+    /// recorded, which the next restart made follow its old primary again.
+    #[test]
+    fn a_promotion_crossing_a_follow_waits_for_it_and_wins_whole() {
+        let dir = scratch("promote-follow");
+        let reg = Arc::new(replicating(&dir));
+        // A name of its own: the holds below are the process's.
+        let name = "promote-follow";
+        let url = Some("http://127.0.0.1:9");
+        let t = reg.create(name).unwrap();
+        run(&t, "create collection n (i int)");
+        drop(t);
+        reg.follow(name, url).unwrap();
+        let promoting = format!("{name}#promoting");
+        let again = format!("{name}#again");
+        let steer = format!("{name}#steer");
+        syncs::held::hold(&promoting);
+        let promotion = {
+            let reg = Arc::clone(&reg);
+            let forced = Expected {
+                force: true,
+                ..Expected::default()
+            };
+            std::thread::spawn(move || reg.promote_as(name, &forced))
+        };
+        assert!(
+            syncs::held::waiting(&promoting, Duration::from_secs(30)),
+            "never the promotion taking the tenant"
+        );
+        syncs::held::hold(&again);
+        let following = {
+            let reg = Arc::clone(&reg);
+            std::thread::spawn(move || reg.follow(name, url))
+        };
+        assert!(
+            syncs::held::waiting(&again, Duration::from_secs(30)),
+            "never the follow finding the copy following that node"
+        );
+        // Let through, the promotion waits for the follow's steer -- or,
+        // nothing to wait for, forks the copy under the follow and removes
+        // its `.follows`, then waits for the slot to give it an identity.
+        syncs::held::hold(&steer);
+        syncs::held::release(&promoting);
+        until("the promotion waiting for the follow, or promoted", &|| {
+            syncs::held::waiting(&steer, Duration::ZERO) || !reg.follows_path(name).exists()
+        });
+        syncs::held::release(&steer);
+        syncs::held::release(&again);
+        following.join().unwrap().expect("followed");
+        promotion.join().unwrap().expect("promoted");
+        let t = reg.get(name).unwrap();
+        let follower = t.repl.as_ref().and_then(|r| r.follower());
+        let ends = (
+            t.read().history().following,
+            follower.is_some_and(|f| f.running()),
+            reg.follows_path(name).exists(),
+        );
+        if let Some(f) = follower {
+            f.halt();
+        }
+        assert_eq!(
+            ends,
+            (false, false, false),
+            "the promotion, judged last, not whole: (following, its follower running, \
+             its .follows kept)"
+        );
+        drop(t);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5900,6 +6266,99 @@ mod tests {
         if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
             f.halt();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A follow that keeps its tenant open -- frozen, or following that
+    /// node already -- takes back the let-go it says before it looks
+    /// (`held::taken_back`): left said, each rebuild of the tenant's worn
+    /// graphs, and each compact's graph phase, gave up at its first step
+    /// for as long as the database lived.
+    #[test]
+    fn a_follow_that_keeps_its_tenant_open_takes_its_let_go_back() {
+        let dir = scratch("follow-kept-open");
+        let reg = replicating(&dir);
+        let url = Some("http://127.0.0.1:9");
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection n (i int)");
+        reg.freeze("t").unwrap();
+        assert!(matches!(reg.follow("t", url), Err(Refused(409, _))));
+        assert!(!crate::held::stops(&t.db), "let go by a follow refused");
+        reg.thaw("t").unwrap();
+        drop(t);
+        reg.follow("t", url).unwrap();
+        let t = reg.get("t").unwrap();
+        reg.follow("t", url).unwrap();
+        assert!(Arc::ptr_eq(&t, &reg.get("t").unwrap()), "opened again");
+        assert!(
+            !crate::held::stops(&t.db),
+            "let go by a follow that kept it"
+        );
+        if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
+            f.halt();
+        }
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy that refused a primary of another lineage, deleted by its
+    /// refusal (`delete_refused`), stops a rebuild under way as a delete
+    /// does, and the file goes. It read whether the copy still followed
+    /// under the database's lock before it let the database go: the read
+    /// waited behind the rebuild waiting to place its graph -- for good,
+    /// the read lock held here -- and the rebuild, never told, placed it.
+    /// A copy promoted meanwhile is kept, its let-go taken back.
+    #[test]
+    fn a_refused_copys_delete_stops_a_rebuild_under_way_rather_than_wait_it_out() {
+        let dir = scratch("worn-refused");
+        let reg = Arc::new(replicating(&dir));
+        keep_apart(&reg);
+        drop(reg.create("worn").unwrap());
+        let ours = 0x5eed_0001;
+        reg.follow_lineage("worn", Some("http://127.0.0.1:9"), Some(ours))
+            .unwrap();
+        let t = reg.get("worn").unwrap();
+        let f = Arc::clone(t.repl.as_ref().and_then(|r| r.follower()).unwrap());
+        // Halted first, so that no session of its own begins after the
+        // refusal and clears it.
+        f.halt();
+        let hello = crate::replication::Message::Hello {
+            image: false,
+            seq: 0,
+            durable: 0,
+            time_ms: 1_000,
+            lineage: vec![(u64::from(ours + 1) << 32, 0)],
+        };
+        let clocks = crate::replication::SystemClocks;
+        assert!(f.took_hello(hello, 0, &clocks).is_err());
+        assert!(f.refused());
+        drop(f);
+        let opened = t.opened;
+        // Promoted, as a fork is: its graph worn by writes of its own, as
+        // a copy's wears by its primary's -- the open of a file links its
+        // vectors anew, tombstones none.
+        let lineage = {
+            let mut db = t.db.write().unwrap();
+            let lineage = db.history().lineage.clone();
+            db.fork(0x5eed_0002 << 32).unwrap();
+            wear(&mut db);
+            lineage
+        };
+        let kept = reg.delete_refused("worn", opened, ours);
+        assert_eq!(kept.map_err(|e| e.1), Ok(false), "a promoted copy deleted");
+        assert!(
+            !crate::held::stops(&t.db),
+            "let go by a delete that kept it"
+        );
+        t.db.write().unwrap().follow(lineage).unwrap();
+        let deleting = {
+            let reg = Arc::clone(&reg);
+            move || reg.delete_refused("worn", opened, ours)
+        };
+        let (let_go, deleting) = stopping_a_rebuild(t, deleting);
+        assert!(let_go);
+        assert_eq!(deleting.join().unwrap().map_err(|e| e.1), Ok(true));
+        assert!(!dir.join("worn.fennec").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
