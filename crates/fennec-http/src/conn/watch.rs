@@ -47,6 +47,12 @@ pub struct Watch {
 /// What wakes a watched stream once its socket moved.
 type Wake = Box<dyn Fn() + Send + Sync>;
 
+/// How long a stream ending waits for the `poll` holding its socket to end
+/// before it rings again ([`Watcher::forget`]): a round ends within
+/// microseconds of a ring that went out, and a stream's end held past this
+/// holds its thread and its places for no one.
+const AGAIN: std::time::Duration = std::time::Duration::from_millis(10);
+
 impl Watch {
     /// `socket` watched -- a served connection's own (`Conn::socket`, over
     /// TLS the session's handle): once it moves, the flag is set
@@ -234,7 +240,13 @@ impl Watcher {
 
     /// The entry out of the list, and out of the `poll` under way where
     /// that holds its socket: the stream waits that round out, for its
-    /// socket to close after it.
+    /// socket to close after it, ringing again every [`AGAIN`] till it
+    /// ends. Its ring may not have gone out -- on Windows a datagram
+    /// `send` refused -- and then only another socket's move or another
+    /// stream's ring ended the round: on a quiet server, never, the
+    /// stream's thread and its places held with it. A ring the watcher has
+    /// yet to hear writes nothing, so a round that is merely slow to end
+    /// costs a flag's swap a wait.
     fn forget(&self, id: u64) {
         let mut l = self.lock();
         let Some(i) = l.entries.iter().position(|e| e.id == id) else {
@@ -247,7 +259,14 @@ impl Watcher {
         let round = l.round;
         self.ring();
         while l.round == round && !l.gone {
-            l = self.done.wait(l).unwrap_or_else(|e| e.into_inner());
+            let (next, waited) = self
+                .done
+                .wait_timeout(l, AGAIN)
+                .unwrap_or_else(|e| e.into_inner());
+            l = next;
+            if waited.timed_out() {
+                self.ring();
+            }
         }
     }
 
@@ -737,5 +756,55 @@ mod tests {
             .expect("the watch whose ring failed was never woken");
         assert!(first_watch.moved());
         drop((first_watch, next_watch));
+    }
+
+    /// A watch let go while a `poll` holds its socket, whose own ring does
+    /// not go out, still ends: it rings again, and the round ends. Waiting
+    /// on the round alone, it waited for another socket to move or another
+    /// stream to ring -- here, with nothing else watched, for ever. A
+    /// watcher of the test's own, as above.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        windows
+    ))]
+    #[test]
+    fn a_watch_whose_own_ring_failed_is_let_go() {
+        let w = Watcher::begin().expect("no watcher here");
+        let (conn, client) = pair();
+        let id = w
+            .watch(
+                sys::raw(conn.socket()),
+                Arc::new(AtomicBool::new(false)),
+                Box::new(|| {}),
+            )
+            .expect("the watcher ended");
+        // Its socket in the `poll` under way: the bell that took it in
+        // heard, and nothing else to end the round.
+        let began = std::time::Instant::now();
+        loop {
+            let l = w.lock();
+            let entry = l.entries.iter().find(|e| e.id == id).unwrap();
+            if l.polling && entry.polled == l.round && !w.rung.load(Ordering::SeqCst) {
+                break;
+            }
+            drop(l);
+            assert!(began.elapsed() < BOUND, "the socket was never polled");
+            std::thread::yield_now();
+        }
+        let round = w.lock().round;
+        w.failing.store(true, Ordering::SeqCst);
+        let (tx, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            w.forget(id);
+            let _ = tx.send(());
+        });
+        ended
+            .recv_timeout(BOUND)
+            .expect("a watch whose ring failed waited on a round nothing ended");
+        assert!(!w.failing.load(Ordering::SeqCst), "no ring failed");
+        assert_ne!(w.lock().round, round, "let go inside the round");
+        drop((conn, client));
     }
 }

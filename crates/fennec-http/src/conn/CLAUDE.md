@@ -107,7 +107,8 @@ leave it watched no more, records with no plaintext watch it again
 (`Watch::again`); over TLS the session is read so before the socket is
 first watched, a `close_notify` taken in with the request its end. A socket
 is out of the `poll` before it closes: a `Watch` let go while a `poll`
-holds its descriptor waits that round out, and drops before its
+holds its descriptor waits that round out, ringing again every 10 ms
+(`Watcher::forget`: its own ring may not have gone out), and drops before its
 connection -- its number, reused, was watched in its stead. The router's relay watches
 its client so too (`Answer::relay`), its wake cutting the node's connection
 as a failover's cut does (`Flight::end_stream`), which the node reads as
@@ -121,7 +122,8 @@ and `a_stream_its_client_ends_over_tls_is_let_go_as_it_ends` (a
 one write with it) and fennec-shard's
 `a_stream_closed_through_the_router_gives_its_quota_place_back_as_it_closes`,
 by the next stream admitted with keep-alive lines ten minutes apart; a
-failed ring by `a_ring_that_did_not_go_out_is_tried_again_at_the_next`, a
+failed ring by `a_ring_that_did_not_go_out_is_tried_again_at_the_next`
+and `a_watch_whose_own_ring_failed_is_let_go`, a
 stir by `a_stir_wakes_its_group_and_ends_its_streams_wait_alone`.
 
 **[`--tls-cert` and `--tls-key` make a listener HTTPS
