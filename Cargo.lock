@@ -436,6 +436,7 @@ dependencies = [
  "pgvector",
  "postgres",
  "redis",
+ "ring",
  "rusqlite",
  "tokio",
 ]

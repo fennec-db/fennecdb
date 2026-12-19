@@ -34,7 +34,10 @@ before any row is read (`Scope::assignable`), a `set`'s and an upsert's
 `else set`, so the answer is never a row's; `append-only` binds every scoped token. Scoped, a stream
 tells deletions only of ids it sent, a poll's tag digests its answer
 (`content_tag`) and `match` scores its rows alone (`Match::within`); the
-algorithm is the key's, never the token's. A claim held as `null`, `""` or
+algorithm is the key's, never the token's, and a header naming `crit`,
+whatever it lists, is refused before the signature (`Access::check`, [no
+extension is understood](../../../../docs/design/access.md#a-header-naming-crit)).
+A claim held as `null`, `""` or
 a value its rule cannot compare (`usable`) is one the token lacks: its rule
 does not apply, binding no filter. A claim a rule orders by holds the other
 side to its kind under any number of `not`s (`kind_held`), a row with no
