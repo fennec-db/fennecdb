@@ -155,7 +155,8 @@ export class Bellhouse {
     // The season is the month of the last bell on the server's clock, so
     // that both bellhouses send the same batch under the one key.
     const rows = placed(m.mode, keepers, standings);
-    const s = await settle(`${this.opts.router}/t/lobby`, this.opts.tokens.settle(), match, m.ends_at.slice(0, 7), rows, this.#stop.signal);
+    const lobby = connect(`${this.opts.router}/t/lobby`, { token: this.opts.tokens.settle() });
+    const s = await settle(lobby, match, m.ends_at.slice(0, 7), rows, this.#stop.signal);
     await db.run("set match {settled_seq: $1, settled_history: $2} where phase = 'over'", [s.position.seq, s.position.history]);
     this.#emit({ match, kind: 'settled', seq: s.position.seq, replayed: s.replayed });
   }

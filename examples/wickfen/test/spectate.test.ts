@@ -11,8 +11,8 @@ import { after, before, describe, test } from 'node:test';
 import { Bellhouse } from '../src/bell.ts';
 import { churned, Gate } from '../src/gate.ts';
 import { MATCH_SCHEMA } from '../src/cluster.ts';
+import { connect, type Position } from '@fennecdb/web/client';
 import { wickfenServer } from '../src/server.ts';
-import { after as afterPos, keyedBatch, positionOf, type Position } from '../src/position.ts';
 import { placed, settle, settleLines } from '../src/settle.ts';
 import { Log } from './games.ts';
 import { harness, ROUTER, type Harness, type MadeTest } from './harness.ts';
@@ -32,25 +32,45 @@ after(async () => {
   await h?.stop();
 });
 
-/** A request by hand, for the headers the client keeps to itself; its rows and the position it names. */
-async function ask(base: string, tenant: string, token: string, query: string, params: unknown[] = [], headers: Record<string, string> = {}) {
-  const res = await fetch(`${base}/t/${tenant}/query`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...headers },
-    body: JSON.stringify({ query, params }),
+/**
+ * A client of `tenant` through `base` under `token`, reading near where
+ * `near`, and the headers of each request it sent: what it made of a
+ * position handed it (`{ after }`) is held below, no header made here.
+ */
+function client(base: string, tenant: string, token: string, near = false) {
+  const sent: Record<string, string>[] = [];
+  const db = connect(`${base}/t/${tenant}`, {
+    token,
+    reads: near ? 'nearest' : 'home',
+    fetch: (url, init) => {
+      sent.push({ ...(init?.headers as Record<string, string>) });
+      return fetch(url, init);
+    },
   });
-  const body = (await res.json()) as unknown;
-  const rows = (Array.isArray(body) ? body : (body as { rows?: unknown[] }).rows) as Record<string, unknown>[] | undefined;
-  return { status: res.status, rows: rows ?? [], body, position: positionOf(res.headers) };
+  return { db, sent };
 }
 
 /** The bell rung now by the operator's hand, under the bell's token: the position its answer names. */
 async function ringNow(m: MadeTest): Promise<Position> {
   await h.op(m.name).run("set match {ends_at: now()} where phase != 'over'");
-  const r = await ask(h.router, m.name, h.cluster.tokens.bell(m.name), 'call bell');
-  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const r = await client(h.router, m.name, h.cluster.tokens.bell(m.name)).db.run('call bell');
   assert.equal(r.rows.length, 1, 'the bell rang');
-  return r.position!;
+  assert.ok(Number.isSafeInteger(r.seq), `the bell's answer names its position: ${JSON.stringify(r)}`);
+  return { seq: r.seq, history: r.history };
+}
+
+/**
+ * `query` read through router E, marked for the tenant's read replica there
+ * and sent after `at`: its rows. The client sent the position as it was
+ * handed -- its change, and its history where it names one.
+ */
+async function readAfter(tenant: string, token: string, query: string, at: Position, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+  const { db, sent } = client(h.cluster.eastUrl, tenant, token, true);
+  const { rows } = await db.run(query, params, { read: true, after: at });
+  assert.equal(sent[0]['fennec-read'], 'replica');
+  assert.equal(sent[0]['fennec-after'], String(at.seq));
+  assert.equal(sent[0]['fennec-history'], at.history ?? undefined);
+  return rows;
 }
 
 
@@ -101,13 +121,12 @@ describe('spectators abroad', { timeout: 120_000 }, () => {
     for (let i = 0; i < 6; i++) {
       const at = await ringNow(m);
       const [want] = await h.op(m.name).rows('get match select round, phase');
-      const r = await ask(h.cluster.eastUrl, m.name, spec, 'get match select round, phase', [], afterPos(at, true));
-      assert.equal(r.status, 200, JSON.stringify(r.body));
-      assert.deepEqual(r.rows[0], want, `ring ${i + 1}: the replica's answer is the bell's or later`);
+      const r = await readAfter(m.name, spec, 'get match select round, phase', at);
+      assert.deepEqual(r[0], want, `ring ${i + 1}: the replica's answer is the bell's or later`);
       // And the board with it: every hex the bell lit or smoked is so near.
       const homeBoard = await h.op(m.name).rows('get board select hex, state, owner order hex');
-      const nearBoard = await ask(h.cluster.eastUrl, m.name, spec, 'get board select hex, state, owner order hex', [], afterPos(at, true));
-      assert.deepEqual(nearBoard.rows, homeBoard);
+      const nearBoard = await readAfter(m.name, spec, 'get board select hex, state, owner order hex', at);
+      assert.deepEqual(nearBoard, homeBoard);
     }
     // Each was answered by the replica in east, or -- where it could not reach
     // the bell's change in the wait -- home in its place: never as a tenant
@@ -117,13 +136,15 @@ describe('spectators abroad', { timeout: 120_000 }, () => {
     assert.equal(near1.home, near0.home);
     assert.ok(near1.replica > near0.replica, 'the replica in east answered');
     // A read call too: `standings`, marked, is answered near, and a write so marked is refused.
-    const st = await ask(h.cluster.eastUrl, m.name, spec, 'call standings', [], { 'fennec-read': 'replica' });
-    assert.equal(st.status, 200);
+    const st = await client(h.cluster.eastUrl, m.name, spec, true).db.run('call standings', [], { read: true });
     assert.deepEqual(st.rows, (await h.op(m.name).call('standings')).rows);
     const near2 = await h.cluster.nearReads();
     assert.equal(near2.replica - near1.replica + (near2.fallback - near1.fallback), 1);
-    const bellNear = await ask(h.cluster.eastUrl, m.name, h.cluster.tokens.bell(m.name), 'call bell', [], { 'fennec-read': 'replica' });
-    assert.equal(bellNear.status, 403, 'a write marked for a replica is refused, never landed');
+    await assert.rejects(
+      client(h.cluster.eastUrl, m.name, h.cluster.tokens.bell(m.name), true).db.run('call bell', [], { read: true }),
+      { status: 403 },
+      'a write marked for a replica is refused, never landed',
+    );
   });
 
   test("a spectator abroad sees a round's orders only once its bell has rung", async () => {
@@ -138,16 +159,15 @@ describe('spectators abroad', { timeout: 120_000 }, () => {
       );
     // Each keeper orders in round 1; a batch read at home names the tenant's position after both.
     await order(k1, m.fen.starts[0]);
-    const { seq } = await h.op(m.name).batch([['get orders select key', []]] as never);
-    const beforeBell = await ask(h.cluster.eastUrl, m.name, spec, 'get orders', [], afterPos({ seq: seq!, history: null }, true));
-    assert.equal(beforeBell.status, 200);
-    assert.deepEqual(beforeBell.rows, [], 'no order before the bell, near or not');
+    const { seq, history } = await h.op(m.name).batch([['get orders select key', []]] as never);
+    const beforeBell = await readAfter(m.name, spec, 'get orders', { seq: seq!, history });
+    assert.deepEqual(beforeBell, [], 'no order before the bell, near or not');
     await order(k2, m.fen.starts[1]);
     const rung = await ringNow(m);
-    const afterBell = await ask(h.cluster.eastUrl, m.name, spec, 'get orders select keeper, round order keeper', [], afterPos(rung, true));
-    assert.deepEqual(afterBell.rows, [{ keeper: k1, round: 1 }, { keeper: k2, round: 1 }]);
-    const rounds = await ask(h.cluster.eastUrl, m.name, spec, 'get rounds select n', [], afterPos(rung, true));
-    assert.deepEqual(rounds.rows, [{ n: 1 }]);
+    const afterBell = await readAfter(m.name, spec, 'get orders select keeper, round order keeper', rung);
+    assert.deepEqual(afterBell, [{ keeper: k1, round: 1 }, { keeper: k2, round: 1 }]);
+    const rounds = await readAfter(m.name, spec, 'get rounds select n', rung);
+    assert.deepEqual(rounds, [{ n: 1 }]);
   });
 });
 
@@ -188,16 +208,10 @@ describe('seasons', { timeout: 120_000 }, () => {
     }[];
     assert.ok(row.settled_seq > 0, 'the settle wrote its position into the match row');
     const player = h.cluster.tokens.player(results[0].player, 'K');
-    const near = await ask(
-      h.cluster.eastUrl,
-      'lobby',
-      player,
-      'get ratings select player, points, played where season = $1 order player',
-      [row.ends_at.slice(0, 7)],
-      afterPos({ seq: row.settled_seq, history: row.settled_history }, true),
-    );
-    assert.equal(near.status, 200);
-    const mine = near.rows.filter((r) => results.some((x) => x.player === r.player));
+    const near = await readAfter('lobby', player, 'get ratings select player, points, played where season = $1 order player', { seq: row.settled_seq, history: row.settled_history }, [
+      row.ends_at.slice(0, 7),
+    ]);
+    const mine = near.filter((r) => results.some((x) => x.player === r.player));
     assert.deepEqual(
       mine,
       results.map((r) => ({ player: r.player, points: r.points, played: 1 })),
@@ -207,21 +221,21 @@ describe('seasons', { timeout: 120_000 }, () => {
     // the guard refuses it. Either way nothing is written twice.
     const keepers = (await h.op(m.name).rows('get keepers select sub, name order seat')) as { sub: string; name: string }[];
     const rows = placed('fen', keepers, (await h.op(m.name).call('standings')).rows as { owner: string; score: number }[]);
-    const again = await settle(`${h.router}/t/lobby`, h.cluster.tokens.settle(), m.name, row.ends_at.slice(0, 7), rows);
+    const lobby = connect(`${h.router}/t/lobby`, { token: h.cluster.tokens.settle() });
+    const again = await settle(lobby, m.name, row.ends_at.slice(0, 7), rows);
     assert.ok(again.replayed || again.already);
-    const lapsed = await keyedBatch(`${h.router}/t/lobby`, h.cluster.tokens.settle(), settleLines(m.name, row.ends_at.slice(0, 7), rows), `settle-${m.name}-again`);
-    assert.equal(lapsed.status, 412);
-    assert.equal((lapsed.body as { reason: string }).reason, 'settled already');
+    assert.ok(again.position.seq >= row.settled_seq, "the position it names is the settle's or after it");
+    await assert.rejects(lobby.batch(settleLines(m.name, row.ends_at.slice(0, 7), rows), { idempotencyKey: `settle-${m.name}-again` }), {
+      status: 412,
+      reason: 'settled already',
+    });
     assert.equal((await h.op('lobby').rows('get results where match = $1', [m.name])).length, 4, 'one result a keeper');
     assert.deepEqual(
       ((await h.op('lobby').rows('get ratings select played where player = $1', [results[0].player])) as { played: number }[]).map((r) => r.played),
       [1],
     );
     // Over, the bell's token may write the settle's position alone: any other field is refused.
-    assert.equal(
-      (await ask(h.router, m.name, h.cluster.tokens.bell(m.name), "set match {round: 99} where phase = 'over'")).status,
-      403,
-    );
+    await assert.rejects(client(h.router, m.name, h.cluster.tokens.bell(m.name)).db.run("set match {round: 99} where phase = 'over'"), { status: 403 });
   });
 
   test("a settled match's tenant is deleted once its retention passes, and its results stay", async (t) => {

@@ -8,14 +8,16 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { readdirSync, realpathSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { open as openFile, readdir } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { createServer as tcpServer, connect as tcpConnect, type Server as TcpServer, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import type { Browser, BrowserContext, Page } from 'puppeteer-core';
-import { wickfenServer } from '../src/server.ts';
+import { connect } from '@fennecdb/web/client';
+import { clientLacks, wickfenServer } from '../src/server.ts';
+import { placed, settle } from '../src/settle.ts';
 import { harness, ROUTER, type Harness, type MadeTest, type MatchSpec } from './harness.ts';
 
 const CHROME = process.env.CHROME_PATH;
@@ -296,6 +298,29 @@ const keysUnder = (page: Page, prefix: string) =>
     }
   }, prefix);
 
+// Without Chrome too: every run of the page is held to this first
+// (`wickfenServer`, M9's `chromeAt`), and a page that imports what its
+// client lacks loads nothing and says so only in its console.
+test('the client the page is served exports every name the page imports from it', async () => {
+  assert.deepEqual(await clientLacks(), [], 'this checkout\'s page and the client installed beside it');
+  const page = "import { sync, unpersist, nothing } from '/vendor/fennec/fennec.js';\nimport { connect as open } from '/vendor/fennec/client.js';\n";
+  assert.deepEqual(await clientLacks(page), ['nothing (fennec.js)'], 'a name no module of the client exports');
+  assert.deepEqual(await clientLacks("import { a, b } from '/vendor/fennec/gone.js';\n"), ['a (gone.js)', 'b (gone.js)'], 'a file the client does not ship');
+});
+
+// F12: the client makes `Fennec-After` and `Fennec-History` of `{ after }`,
+// so no request of the game's sets either itself, and no code the README
+// shows does: a reader copies that (its result screen's read still set them
+// after the page had stopped). The page's server only passes them on.
+test('no source of the game and no code its README shows sets a position header by hand', () => {
+  const root = join(import.meta.dirname, '..');
+  const files = ['README.md', ...['public', 'src', 'scripts', 'test'].flatMap((d) => readdirSync(join(root, d)).filter((n) => /\.(ts|js|html)$/.test(n)).map((n) => `${d}/${n}`))];
+  const hand = /['"]fennec-(?:after|history)['"]\s*:|\.(?:set|append)\(\s*['"]fennec-(?:after|history)['"]/i;
+  const found = files.flatMap((f) => readFileSync(join(root, f), 'utf8').split('\n').flatMap((line, i) => (hand.test(line) ? [`${f}:${i + 1}: ${line.trim()}`] : [])));
+  assert.ok(files.length > 30, `${files.length} files read`);
+  assert.deepEqual(found, [], 'a position header set by hand');
+});
+
 describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, () => {
   test('an order given offline survives a reload: the page opened again sends it under its key, once', async () => {
     const P = await person('Ada');
@@ -388,6 +413,39 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     await P.ctx.close();
   });
 
+  test("the result screen reads the season after the settle's position the match row names (`{ after }`), and shows the player's points", async () => {
+    const P = await person('Ash');
+    const m = await seat(P.sub, { last: 1, listed: true });
+    const A = await tab(P, m);
+    const lobbyReads: Record<string, string>[] = [];
+    A.page.on('request', (r) => r.url().endsWith('/t/lobby/query') && lobbyReads.push(r.headers()));
+    await kindle(A.page, P.sub);
+    await ring(m);
+    await A.page.waitForSelector('#result:not([hidden])', { timeout: 15_000 });
+    // The settle as a bellhouse makes it: the lobby's batch under its key,
+    // and the position its answer named written into the match row.
+    const keepers = (await h.op(m.name).rows('get keepers select sub, name order seat')) as { sub: string; name: string }[];
+    const [row] = (await h.op(m.name).rows('get match select ends_at')) as { ends_at: string }[];
+    const rows = placed('duel', keepers, (await h.op(m.name).call('standings')).rows as { owner: string; score: number }[]);
+    const s = await settle(connect(`${h.router}/t/lobby`, { token: h.cluster.tokens.settle() }), m.name, row.ends_at.slice(0, 7), rows);
+    assert.equal(s.already, false, 'the settle landed now');
+    assert.equal(typeof s.position.history, 'string', "the settle's answer names the history its change is of");
+    await h.op(m.name).run("set match {settled_seq: $1, settled_history: $2} where phase = 'over'", [s.position.seq, s.position.history]);
+    const mine = rows.find((r) => r.keeper === P.sub)!;
+    const points = `+${mine.points} ${mine.points === 1 ? 'point' : 'points'} this season`;
+    await shows(A.page, `'${points}'`, (t: string) => document.getElementById('points')?.textContent === t && !document.getElementById('points')!.hidden, points);
+    await shows(A.page, 'the season with this player in it', () => !!document.querySelector('#season-board:not([hidden]) li.me'));
+    // Each read was sent after the settle's position, as the client makes
+    // it of `{ after }`: its change and its history, marked for a replica.
+    assert.equal(lobbyReads.length, 2, 'the points and the leaderboard');
+    for (const hd of lobbyReads) {
+      assert.equal(hd['fennec-after'], String(s.position.seq));
+      assert.equal(hd['fennec-history'], s.position.history ?? undefined);
+      assert.equal(hd['fennec-read'], 'replica');
+    }
+    await P.ctx.close();
+  });
+
   test("a spectator's page from east: who ordered at once, where only once the bell has rung, each read near and none drawn from before its bell", async () => {
     const m = await h.match({ listed: true });
     await h.op(m.name).call('bell');
@@ -418,7 +476,16 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     });
     S.on('response', async (res) => {
       if (res.request().method() !== 'POST' || !res.url().endsWith('/batch')) return;
-      last = await res.text();
+      // The test closes the page with the next bell's batch possibly in
+      // flight: its body is gone then (TargetCloseError, Network.
+      // getResponseBody), and that rejection, unhandled in this listener,
+      // failed the file after every test passed (CI on #920, 19 Dec).
+      // Nothing waits on an answer read after the end, so it is let go.
+      try {
+        last = await res.text();
+      } catch {
+        return;
+      }
       answered++;
     });
     await S.goto(`${app}/?near=east#watch=${m.name}`, { waitUntil: 'domcontentloaded' });

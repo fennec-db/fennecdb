@@ -83,6 +83,12 @@ opens a match as a spectator, and with *watch from east* ticked, through
 router E and the match's read replica there, which that first visit places.
 `http://127.0.0.1:3000/?near=east` is a page standing in east: its result
 screen reads the season from the lobby's read replica there.
+The page is this checkout's and wants this checkout's client: a later `npm
+install` puts the published `@fennecdb/web` back in its place, and the page's
+server then refuses to start, naming what the page imports that the client
+lacks (`clientLacks` in `src/server.ts`; the M9 smoke run of 19 December
+waited 30 s for a board whose module never loaded, as 0.2.0 has no
+`unpersist`). `npm install --no-save ../../web` again puts it right.
 `npm run cluster` and `npm start` run the database and the game apart, and
 `npm run bell` one more bellhouse beside them, its rings one JSON line each.
 `rm -rf data` forgets every match.
@@ -247,12 +253,15 @@ insert results {match: $1, player: $2, place: $3, score: $4, points: $5, at: now
 -- then, in the match: set match {settled_seq: $1, settled_history: $2} where phase = 'over'
 ```
 
-The result screen (`public/app.js`) reads the season after it, marked for a
-read replica, which answers once it holds that change:
+The result screen (`public/app.js`) reads the season after it through the
+client, each read marked for a read replica (`read: true`), which answers
+once it holds that change; the client sends `Fennec-After` and
+`Fennec-History` of `{ after }`:
 
 ```js
-fetch(`/${NEAR ? 'east' : 'db'}/t/lobby/query`, { method: 'POST', headers: {
-  'fennec-read': 'replica', 'fennec-after': String(m.settled_seq), 'fennec-history': m.settled_history, ... } })
+const lobby = connect(`${location.origin}/${NEAR ? 'east' : 'db'}/t/lobby`, { token, reads: 'nearest' });
+const after = { seq: m.settled_seq, history: m.settled_history ?? null };
+const read = async (query, params) => (await lobby.run(query, params, { read: true, after })).rows;
 ```
 
 *Live now* is one query across every match (`src/gate.ts`), merged by the
@@ -326,9 +335,9 @@ for a time. Each was run against a change that breaks what it holds:
 | `test/failover.test.ts` | 8 duels of 14 rounds of 500 ms on three nodes with a copy each, the node holding the most matches killed with SIGKILL once every match rang round 3: its tenants live elsewhere after, and the same holds as under load -- no answered order lost, none twice, every round rung once, every match settled once | the nodes at `--sync 250` (an answered order missing from the copy promoted) |
 | `test/match.test.ts` | four `fen` tickets make one match, seated in the order the server stamped them, each held join answered, the fifth waiting; a second ticket a 409, a bad mode a 400, a leave after the claim 412 `already matched`; a leave racing the claim landing whole; `expire` and the re-queue; a gate stopped between claim and `ready`, finished by the next and twice over, each ticket in one match; a visitor alone seated beside a bot, which orders in every round, each held open until its order is in; a bot whose ticket a match left `ready` joining that match, the visitor seated all the same; a bot whose seating join's answer and then its ticket read's were lost (`proxy.ts` cutting those two) playing the match it was seated in; a refused bot trying again a second later | the seats read `order at desc`; a bot's 409 answered by `queue` again (it never queues, the visitor waits unseated); the ticket read given up on its first lost answer (the bot errs and queues again, deleting its seat: the load test's 300 s hang); no pause after a bot's error (tries 114 and 206 ms apart) |
 | `test/waits.test.ts` | a test out of time (`fixtures/let-go.ts`, one second) whose wait never comes: the wait rejects on the test's signal, its `finally` runs, and its file exits -- as the load, failover, bell and seasons tests' `finally` stop their bots, gate and bellhouse processes | the wait deaf to the signal (the file never exits, and no file after it runs) |
-| `test/browser.test.ts` | the page in Chrome (puppeteer-core, `CHROME_PATH`), its network a relay the test cuts: an order given with the network cut, the pill reading `offline · 1 waiting`, the page reloaded offline and opened again -- one order on the server, the one given offline under its key, sent once, by the page opened again; two tabs of one keeper, the first leading every shape and holding four streams, the second none, and its order landing once and drawn by the leader; the pill `online`, `offline · 1 waiting` with Chrome offline, `online` again with the order landed; the store under the match's key deleted once a match over is left; a spectator's page from east shown K1's mark at once and no trail until the bell, then round 2 and one trail, on two streams, `match` and `keepers`, every read it sent marked near, a bell's reads one batch; the next bell's batch answered with the snapshot from before it, as a replica behind the bell would, read again at home once and round 3 drawn | `persist` taken out (nothing stored before the reload); `leader: false` (both tabs lead); the pill without its count; `unpersist` taken out (the store stays); the spectator's page with a live query a collection again (six streams: nothing drawn); the orders not read again at the bell (no trail); the batch sent unmarked (a read home); the snapshot not held to the bell's match (round 2 stays) |
+| `test/browser.test.ts` | the page in Chrome (puppeteer-core, `CHROME_PATH`), its network a relay the test cuts: an order given with the network cut, the pill reading `offline · 1 waiting`, the page reloaded offline and opened again -- one order on the server, the one given offline under its key, sent once, by the page opened again; two tabs of one keeper, the first leading every shape and holding four streams, the second none, and its order landing once and drawn by the leader; the pill `online`, `offline · 1 waiting` with Chrome offline, `online` again with the order landed; the store under the match's key deleted once a match over is left; a spectator's page from east shown K1's mark at once and no trail until the bell, then round 2 and one trail, on two streams, `match` and `keepers`, every read it sent marked near, a bell's reads one batch; the next bell's batch answered with the snapshot from before it, as a replica behind the bell would, read again at home once and round 3 drawn; the result screen of a match settled as a bellhouse settles it showing the player's points and the season, its two lobby reads sent after the settle's `seq` and `history` (`{ after }`) and marked for a replica; and, without Chrome, the client the page is served exporting every name the page imports from it (`clientLacks`), and no source of the game nor code this README shows setting `Fennec-After` or `Fennec-History` by hand | `persist` taken out (nothing stored before the reload); `leader: false` (both tabs lead); the pill without its count; `unpersist` taken out (the store stays); the spectator's page with a live query a collection again (six streams: nothing drawn); the orders not read again at the bell (no trail); the batch sent unmarked (a read home); the snapshot not held to the bell's match (round 2 stays); `after` dropped from the page's `run`, or its history; `settle()` answering no history; the page importing a name its client lacks, or 0.2.0's client installed (`unpersist (fennec.js)` named); `clientLacks` naming nothing, or failing on a file the client does not ship; the result screen's read above with its headers by hand again (`README.md` named) |
 
-`scripts/ci.sh` runs `npm run lint` and `npm test`: 43 tests in about 85 s
+`scripts/ci.sh` runs `npm run lint` and `npm test`: 46 tests in about 85 s
 on an M1.
 
 ## Measured
@@ -419,7 +428,7 @@ requests found:
 | F9 | A replica's live query opened before its shapes seeded reports `not found: collection` -- to `onError`, or, with none given, as an uncaught error that failed a test here -- and then answers once the shape seeds: an error for what is a wait | Filed (minor). Wickfen awaits `ready()` before its live queries |
 | F10 | A tenant's write quota counts a seed block whole: the spike's `writes: 200` refused every write after a fen's 576-row seed for a second | A sizing note: the match quota is `writes: 1000` |
 | F11 | An update line's fields are checked only against the rows in the line's scope: the bell's token, granted `update(settled_seq, settled_history) where phase = "over"`, sets `round` on a match in play and is answered `200` having written nothing, where on an over match the same `set` is a `403` | Fixed in fennecdb #917: a field no update line of the token names is `403` before any row is read, whatever the match's phase. `test/security.test.ts` holds it; a row no update line admits is still passed over, `200` with nothing written, as http-access says |
-| F12 | No client names a position someone else's write left: `FennecHttp` keeps the furthest position home named to it, and `batch()` answers its `seq` but not the history it is a change of. The settle's position is the bellhouse's, the read after it the player's page's | Fixed in fennecdb #917: `run`, `call` and `batch` answer `history` beside `seq`, and take `{ after: { seq, history } }` for a read after another client's write. `src/position.ts` and the page still send the two headers with a `fetch` of their own |
+| F12 | No client names a position someone else's write left: `FennecHttp` keeps the furthest position home named to it, and `batch()` answers its `seq` but not the history it is a change of. The settle's position is the bellhouse's, the read after it the player's page's | Fixed in fennecdb #917: `run`, `call` and `batch` answer `history` beside `seq`, and take `{ after: { seq, history } }` for a read after another client's write. The settle is the client's `batch` under its key, its answer's `seq` and `history` written into the match row; the result screen and `test/spectate.test.ts` read after them with `{ after }`, and no request of the game's makes either header by hand |
 | F13 | A read replica answers `201` to its `PUT` before it can answer a read: the first marked reads go home (`fallback`) until its image came and its primary said hello -- a few hundred milliseconds | The documented behaviour ("a replica answers nothing before it has caught up"); never a wrong answer. The cluster waits for router E to count a read the replica answered before a test reads near |
 | F14 | Under `--sync 250` a failover can lose an answered write: with the nodes so, `test/failover.test.ts` finds a bot's answered order missing from the copy promoted | The documented trade (`--sync always` "so a failover loses no write the standby was sent"); the failover test runs `--sync always`, the dev cluster `--sync 250` |
 | F15 | *Live now*'s query across tenants under churn lists a tenant being made or deleted in about 7% of answers (the spike's 6%), each a `404` of the two kinds | As the spike's C8 found. Q16's fallback criterion counts only the other failures: none in `test/spectate.test.ts` or the bench's smoke run, so the cache stays one `/_shard/query` |
@@ -435,7 +444,7 @@ requests found:
 - `src/`: `server.ts` (the page, sessions, tokens, the pipes, spectators),
   `gate.ts` (matchmaking, *Live now*, the retention sweep), `bell.ts` (the
   clock and the settle), `settle.ts` (places, points and the settle's
-  batch), `position.ts` (`Fennec-After` by hand), `bots.ts`, `model.ts` (the
+  batch), `bots.ts`, `model.ts` (the
   rules again, for the tests and the bots), `maps.ts`, `cluster.ts`,
   `tokens.ts`, `jwt.ts`, `app.ts`, `main.ts`, `env.ts`.
 - `public/`: the page, plain modules with no build step.
