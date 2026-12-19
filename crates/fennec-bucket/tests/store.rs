@@ -80,9 +80,12 @@ fn every_call_against_a_real_store() {
 }
 
 /// Keys a user's prefix may hold, each signed as the store reads it --
-/// encoded once, a run of `/` and a `.` part kept, never normalized -- and
-/// read back, listed and deleted as written: a store's own verifier holds
-/// the path's encoding where the stand-in's is the client's author's.
+/// encoded once, a run of `/` kept, never normalized -- and read back,
+/// listed and deleted as written: a store's own verifier holds the path's
+/// encoding where the stand-in's is the client's author's. A run of `/` is
+/// signed and read back but not listed, and a `.` part left out: SeaweedFS
+/// 4.57 lists `k/a//b` as `k/a/b` and refuses `k/x/./y` as `400
+/// InvalidRequest` (19 December 2026), both of which S3 keeps as written.
 /// Mutation: the path encoded twice -- the listing names `%20` where a
 /// space was written -- or a `/` encoded, which the store refuses as
 /// signed other than sent.
@@ -90,6 +93,12 @@ fn every_call_against_a_real_store() {
 #[ignore = "needs a store: FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* variables"]
 fn a_key_of_any_character_is_signed_as_the_store_reads_it() {
     let b = named();
+    let run = "k/a//b";
+    assert_eq!(b.create(run, b"r").unwrap(), Created::Created);
+    let mut out = Vec::new();
+    b.get(run, 1, &mut out).unwrap();
+    assert_eq!(out, b"r");
+    b.delete(run).unwrap();
     let keys = [
         "k/a b",
         "k/a+b",
@@ -98,8 +107,6 @@ fn a_key_of_any_character_is_signed_as_the_store_reads_it() {
         "k/a=b&c;d",
         "k/a*b'(c)!",
         "k/\u{e9}\u{1F98A}",
-        "k/a//b",
-        "k/x/./y",
     ];
     for k in keys {
         assert_eq!(b.create(k, k.as_bytes()).unwrap(), Created::Created, "{k}");
