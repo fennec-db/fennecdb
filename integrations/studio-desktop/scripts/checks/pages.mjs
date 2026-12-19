@@ -12,13 +12,15 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BUN, EXE, HERE, LINUX, MAC, REPORT, WIN, assertClean, cmd, data, evalIn, file, lines, quit, startApp, step, until, waitFor, waitNone, waitNotice, waitStudio, webviewWindows, log } from './lib.mjs';
+import { BUN, EXE, HERE, LINUX, MAC, REPORT, WIN, assertClean, cmd, data, evalIn, file, lines, quit, startApp, step, until, waitFor, waitLauncher, waitNone, waitNotice, waitStudio, webviewWindows, log } from './lib.mjs';
 
 assertClean('before');
 
 const app = startApp('pages', { FENNEC_DESKTOP_LAUNCHER: '1' });
 await waitFor((l) => l.what === 'ready', 60000, 'ready');
 await waitFor((l) => l.what === 'page-text' && l.key === 'launcher' && /Open file/.test(l.text), 20000, 'the launcher drawn');
+// Its words come with the main process's answer, which its script asks for once its page loaded.
+await waitLauncher();
 
 step("the main window says what each system calls things: the computer, its file manager, its credential store");
 {
