@@ -15,7 +15,9 @@ import { createServer as tcpServer, connect as tcpConnect, type Server as TcpSer
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import type { Browser, BrowserContext, Page } from 'puppeteer-core';
+import { connect } from '@fennecdb/web/client';
 import { clientLacks, wickfenServer } from '../src/server.ts';
+import { placed, settle } from '../src/settle.ts';
 import { harness, ROUTER, type Harness, type MadeTest, type MatchSpec } from './harness.ts';
 
 const CHROME = process.env.CHROME_PATH;
@@ -394,6 +396,39 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     await A.page.waitForSelector('#lobby:not([hidden])', { timeout: 15_000 });
     assert.equal(await keysUnder(A.page, key), 0, 'nothing under the key once the match was left');
     assert.doesNotMatch(A.page.url(), /#play=/, 'and a reload opens the lobby');
+    await P.ctx.close();
+  });
+
+  test("the result screen reads the season after the settle's position the match row names (`{ after }`), and shows the player's points", async () => {
+    const P = await person('Ash');
+    const m = await seat(P.sub, { last: 1, listed: true });
+    const A = await tab(P, m);
+    const lobbyReads: Record<string, string>[] = [];
+    A.page.on('request', (r) => r.url().endsWith('/t/lobby/query') && lobbyReads.push(r.headers()));
+    await kindle(A.page, P.sub);
+    await ring(m);
+    await A.page.waitForSelector('#result:not([hidden])', { timeout: 15_000 });
+    // The settle as a bellhouse makes it: the lobby's batch under its key,
+    // and the position its answer named written into the match row.
+    const keepers = (await h.op(m.name).rows('get keepers select sub, name order seat')) as { sub: string; name: string }[];
+    const [row] = (await h.op(m.name).rows('get match select ends_at')) as { ends_at: string }[];
+    const rows = placed('duel', keepers, (await h.op(m.name).call('standings')).rows as { owner: string; score: number }[]);
+    const s = await settle(connect(`${h.router}/t/lobby`, { token: h.cluster.tokens.settle() }), m.name, row.ends_at.slice(0, 7), rows);
+    assert.equal(s.already, false, 'the settle landed now');
+    assert.equal(typeof s.position.history, 'string', "the settle's answer names the history its change is of");
+    await h.op(m.name).run("set match {settled_seq: $1, settled_history: $2} where phase = 'over'", [s.position.seq, s.position.history]);
+    const mine = rows.find((r) => r.keeper === P.sub)!;
+    const points = `+${mine.points} ${mine.points === 1 ? 'point' : 'points'} this season`;
+    await shows(A.page, `'${points}'`, (t: string) => document.getElementById('points')?.textContent === t && !document.getElementById('points')!.hidden, points);
+    await shows(A.page, 'the season with this player in it', () => !!document.querySelector('#season-board:not([hidden]) li.me'));
+    // Each read was sent after the settle's position, as the client makes
+    // it of `{ after }`: its change and its history, marked for a replica.
+    assert.equal(lobbyReads.length, 2, 'the points and the leaderboard');
+    for (const hd of lobbyReads) {
+      assert.equal(hd['fennec-after'], String(s.position.seq));
+      assert.equal(hd['fennec-history'], s.position.history ?? undefined);
+      assert.equal(hd['fennec-read'], 'replica');
+    }
     await P.ctx.close();
   });
 
