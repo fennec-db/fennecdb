@@ -18,6 +18,18 @@
 //! deletes its way back, and a sync's own rows (`_sync_shapes`) are
 //! written as a landing cut short empties its shape.
 //!
+//! What reads a statement or its parameters before any document is
+//! written -- fennec-ql's lexer and parser, the JSON reader -- holds as
+//! much as they are again or more, which the reserve does not bound: each
+//! asks [`read_on`] as it goes, and stops where the call gave the reserve
+//! up, the statement refused before it runs. Under a memory capped at 32
+//! MiB, 8 000 rows of 470 bytes -- 0.5 MB of text, 3.4 MB of parameters --
+//! at 24 MiB trapped as the token list doubled to 262 144 places, and
+//! 19 000 rows as 8.8 MB of parameters at 23 trapped in the JSON's values,
+//! made a few bytes at a time from the reserve. A block's frames double as
+//! its documents are written, and grow so only where the memory has room
+//! ([`frames_hold`]).
+//!
 //! Native builds have no reserve and are never short: a server is held to
 //! `--max-memory` before a write (`fennec_http`'s `over_ceiling`) and to a
 //! tenant's quota as it lands.
@@ -29,9 +41,36 @@ use std::sync::atomic::AtomicBool;
 /// back: set and cleared by fennec-wasm's `Reserve` alone.
 static SHORT: AtomicBool = AtomicBool::new(false);
 
+/// Whether the module's allocator gave its reserve up since a call into it
+/// last asked it back ([`asked_back`]): what reads a statement stops there.
+/// Apart from [`SHORT`], which a reserve not taken back leaves set from call
+/// to call: a page short so reads and deletes, which take little, on.
+static SPENT: AtomicBool = AtomicBool::new(false);
+
 /// Says the module spent its reserve (`true`), or took it back.
 pub fn set_short(short: bool) {
     SHORT.store(short, Relaxed);
+    if short {
+        SPENT.store(true, Relaxed);
+    }
+}
+
+/// Says a call into the module asked its reserve back, held or not (fennec-wasm's
+/// `Reserve::take`): what reads its statement reads on until it is given up.
+pub fn asked_back() {
+    SPENT.store(false, Relaxed);
+}
+
+/// What reads a statement or its parameters, asked as it goes: refused --
+/// the statement with it, before it runs -- once the module gave its reserve
+/// up since the call asked it back, where reading on would make the rest
+/// of what it reads from memory the module has no more of.
+#[inline(always)]
+pub fn read_on() -> Result<()> {
+    match SPENT.load(Relaxed) {
+        true => Err(refused()),
+        false => Ok(()),
+    }
 }
 
 /// Whether the module is short of memory: a block that adds is refused.
@@ -67,6 +106,23 @@ pub(crate) fn refused() -> Error {
         "the module's memory, {} MiB, has no room for the write: it is put back",
         pages / 16
     ))
+}
+
+/// A block's frames grown to hold `more` bytes more, and the claim and the
+/// sum [`Block::record`] closes them with in place, as they double -- or the
+/// write refused, put back, where the memory has no room to double them.
+/// Doubled past it, a statement of 12 000 rows of 470 bytes trapped at 39
+/// MiB of a memory capped at 64, its frames going from 4 MiB to 8.
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+pub(super) fn frames_hold(frames: &mut Vec<u8>, more: usize) -> Result<()> {
+    // The claim's four bytes, cut back to its width, then the sum's.
+    #[allow(clippy::arithmetic_side_effects)]
+    let more = more + 4 + SUM;
+    match frames.capacity() - frames.len() >= more || frames.try_reserve(more).is_ok() {
+        true => Ok(()),
+        false => Err(refused()),
+    }
 }
 
 impl Database {

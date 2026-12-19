@@ -58,7 +58,7 @@ mod hooked;
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod maintenance;
 mod room;
-pub use room::set_short;
+pub use room::{asked_back, read_on, set_short};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -9619,6 +9619,8 @@ impl Database {
     fn wal(&mut self, rec: u8, cid: u32, payload: &[u8]) -> Result<()> {
         // In a block, held back: the block lands as one record, or none.
         if let Some(b) = &mut self.block {
+            #[cfg(target_arch = "wasm32")]
+            room::frames_hold(&mut b.frames, payload.len())?;
             b.frames.extend_from_slice(payload);
             b.heads.push((rec, cid, b.frames.len()));
             return Ok(());
@@ -13120,6 +13122,12 @@ impl Database {
                 let waiting = Some((&mut written, prepared));
                 self.let_go_expired(collection, &schema, &doc, cut, hooks, waiting)?;
             }
+            // Short of memory, a document more is not written: what the
+            // statement wrote is put back (`room.rs`). Asked before an id is
+            // handed out: refused after, a collection's first in the block
+            // kept it, with no mark of the block's to hand it out again.
+            #[cfg(target_arch = "wasm32")]
+            room::room_for(collection)?;
             let mut c = self.collections.get_mut(collection).unwrap();
             let mark = c.store.mark();
             // The row an upsert sets rather than the document written.
@@ -13153,10 +13161,6 @@ impl Database {
                 WriteOp::Insert
             };
             if held.is_none() {
-                // Short of memory, a document more is not written: what the
-                // statement wrote is put back (`room.rs`).
-                #[cfg(target_arch = "wasm32")]
-                room::room_for(collection)?;
                 // Remembered before the hooks, which may panic -- the id
                 // handed out above is handed out again with the block's
                 // mark -- and before the row written over leaves the

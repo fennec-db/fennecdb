@@ -282,6 +282,15 @@ const childImports = `
   const wasm = readFileSync(new URL(${JSON.stringify(new URL('./fennec.wasm', import.meta.url).href)}));
   let capped = false;
   try { new WebAssembly.Memory({ initial: 0 }).grow(513); } catch { capped = true; }
+  // The module's memory, as its instance hands it out, for its size in MiB.
+  const instantiate = WebAssembly.instantiate;
+  let memory;
+  WebAssembly.instantiate = async (...a) => {
+    const r = await instantiate(...a);
+    memory = (r.instance ?? r).exports.memory;
+    return r;
+  };
+  const mib = () => memory.buffer.byteLength / 2 ** 20;
   const noWrites = (url, init = {}) => (init.method ?? 'GET') !== 'GET' ? Promise.reject(new TypeError('fetch failed')) : fetch(url, init);
 `;
 
@@ -295,9 +304,11 @@ const childImports = `
 // seed is refused before anything of it lands: its error names the memory,
 // the replica holds its rows, cursor and pending write as they were, the
 // module answers, and the stream waits for `setOnline(true)` rather than
-// fetch the whole shape again. Then the page writes 2 000 rows at a time
-// until one is past the memory: refused, put back whole, and the module
-// answers on, a write that takes away landing and the next that fits too.
+// fetch the whole shape again. Then the page writes 500 rows at a time to
+// 20 MiB, and 8 000 at once: 3.7 MB of text, whose token list, doubling to
+// 6.3 MB, and values, made a few bytes at a time, trapped -- read past the
+// memory, the statement is refused before it runs, and the module answers
+// on, a write that takes away landing and the next that fits too.
 test("a seed or a write past the module's memory is refused, the replica as it was", opts, async () => {
   const s = await server(['--changes', '64']);
   const child = `${childImports}
@@ -340,12 +351,14 @@ test("a seed or a write past the module's memory is refused, the replica as it w
     // A write's promise settles once the server answers, which none is:
     // one the replica refused has settled before the next task.
     const local1 = (p) => Promise.race([p.then(() => null, (e) => e.message), new Promise((res) => setImmediate(() => res(null)))]);
-    let landed = 0, writeRefused = null, beforeWrite;
-    for (let n = 0; !writeRefused; n += 2000) {
-      beforeWrite = state();
-      writeRefused = await local1(db.from('tasks').insert(Array.from({ length: 2000 }, (_, i) => row(n + i))));
-      if (!writeRefused) landed += 2000;
+    let landed = 0, warmRefused = null;
+    while (mib() < 20 && !warmRefused) {
+      warmRefused = await local1(db.from('tasks').insert(Array.from({ length: 500 }, (_, i) => row(landed + i))));
+      if (!warmRefused) landed += 500;
     }
+    const beforeWrite = state();
+    const at = mib();
+    const writeRefused = await local1(db.from('tasks').insert(Array.from({ length: 8000 }, (_, i) => row(landed + i))));
     const afterWrite = state();
     const gone = await local1(db.from('tasks').where('key', '=', 'w0').delete());
     const small = await local1(db.from('tasks').insert({ key: 'q', title: 'q', status: 'open', priority: 1 }));
@@ -354,7 +367,7 @@ test("a seed or a write past the module's memory is refused, the replica as it w
     await new Promise((res) => setTimeout(res, Math.max(0, 1000 - (Date.now() - refusedAt))));
     process.stdout.write(JSON.stringify({
       capped, before, after, error: errors[0], status: status.error, connected: status.connected,
-      opened, landed, writeRefused, beforeWrite, afterWrite, gone, small, last: state(),
+      opened, landed, warmRefused, at, writeRefused, beforeWrite, afterWrite, gone, small, last: state(),
     }) + '\\n');
     db.close();
     process.exit(0);
@@ -378,7 +391,8 @@ test("a seed or a write past the module's memory is refused, the replica as it w
     assert.match(r.status, /the module's memory/);
     assert.equal(r.connected, false);
     assert.equal(r.opened, 2, 'the stream opened at the start and once back online, and not again after the refusal');
-    assert.ok(r.landed >= 4_000 && r.beforeWrite.n === r.landed + 3, `${r.landed} rows landed before the memory ran out`);
+    assert.equal(r.warmRefused, null, `${r.landed} rows landed, the memory at ${r.at} MiB`);
+    assert.ok(r.at >= 20 && r.beforeWrite.n === r.landed + 3, `${r.landed} rows landed, the memory at ${r.at} MiB`);
     assert.match(r.writeRefused, /^quota: the module's memory, \d+ MiB, has no room for the write: it is put back$/);
     assert.deepEqual(r.afterWrite, r.beforeWrite, 'the write past the memory put back whole');
     assert.equal(r.gone, null, 'a write that takes away lands');

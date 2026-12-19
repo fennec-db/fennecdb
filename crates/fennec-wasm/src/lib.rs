@@ -38,7 +38,7 @@ thread_local! {
 fn table() -> &'static mut Vec<Option<Slot>> {
     // Every call reaching a database takes the reserve back first.
     #[cfg(target_arch = "wasm32")]
-    RESERVE.take(core::arch::wasm32::memory_size(0) << 16);
+    RESERVE.take(core::arch::wasm32::memory_size(0));
     // SAFETY: as above -- nothing else holds the table while an export
     // runs, and an export lets go of it before it returns.
     unsafe { &mut *HANDLES.with(UnsafeCell::get) }
@@ -265,13 +265,16 @@ impl<A: GlobalAlloc> Reserve<A> {
         true
     }
 
-    /// Takes the reserve where none is held and the memory, `memory`
-    /// bytes, is at least [`RESERVE_FROM`]: no longer short once one is
+    /// Takes the reserve where none is held and the memory, `pages` of 64
+    /// KiB, is at least [`RESERVE_FROM`]: no longer short once one is
     /// held -- an array the memory could not double for leaves the module
     /// short with its reserve held (`store.rs`'s `doubled_or_short`), and
-    /// the next write that needs it doubled is refused again.
-    fn take(&self, memory: usize) {
-        if self.held.get().is_null() && memory >= RESERVE_FROM {
+    /// the next write that needs it doubled is refused again. Compared in
+    /// pages: at wasm32's 65 536, 4 GiB, the bytes are a `usize`'s 0, and
+    /// a module there never took its reserve back.
+    fn take(&self, pages: usize) {
+        fennec_core::engine::asked_back();
+        if self.held.get().is_null() && pages >= RESERVE_FROM >> 16 {
             // SAFETY: the reserve's layout is not of size 0.
             self.held.set(unsafe { self.inner.alloc(RESERVE_LAYOUT) });
         }
@@ -1078,15 +1081,18 @@ mod tests {
     /// where a `Vec` would have aborted -- a trap that ends the module --
     /// and one past the reserve too is null, never an abort; the reserve is
     /// taken back once what took it is freed, and held only from
-    /// `RESERVE_FROM` on. A reserve never given up (`spend`), or never
-    /// asked again, fails it.
+    /// `RESERVE_FROM` on; a statement being read stops once it is given up
+    /// (`read_on`), and reads on from the next call. A reserve never given
+    /// up (`spend`), never asked again, or a call that does not let the
+    /// reading on, fails it.
     #[test]
     fn an_allocation_past_the_memory_is_made_from_the_reserve() {
         let r = Reserve::new(Budget(Cell::new(RESERVE_LEN + 1024)));
         let held = |r: &Reserve<Budget>| !r.held.get().is_null();
-        r.take(RESERVE_FROM - 1);
+        let from = RESERVE_FROM >> 16;
+        r.take(from - 1);
         assert!(!held(&r), "below RESERVE_FROM no reserve is held");
-        r.take(RESERVE_FROM);
+        r.take(from);
         assert!(held(&r));
         let small = Layout::from_size_align(2048, 8).unwrap();
         // SAFETY: a layout of 2 KiB.
@@ -1096,14 +1102,22 @@ mod tests {
         let big = Layout::from_size_align(RESERVE_LEN, 16).unwrap();
         // SAFETY: a layout of the reserve's size.
         assert!(unsafe { r.alloc(big) }.is_null(), "no reserve left: null");
-        r.take(RESERVE_FROM);
+        assert!(
+            fennec_core::engine::read_on().is_err(),
+            "a statement read on refused once spent"
+        );
+        r.take(from);
+        assert!(
+            fennec_core::engine::read_on().is_ok(),
+            "a call asking it back reads on, held or not"
+        );
         assert!(
             !held(&r),
             "no room to take it back while 2 KiB of it is held"
         );
         // SAFETY: `p` is `r`'s allocation of `small`.
         unsafe { r.dealloc(p, small) };
-        r.take(RESERVE_FROM);
+        r.take(from);
         assert!(held(&r), "taken back once freed");
         // A buffer grown past the memory: the reserve's, its bytes kept.
         let half = Layout::from_size_align(512, 8).unwrap();
