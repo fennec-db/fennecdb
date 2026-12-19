@@ -1250,6 +1250,50 @@ test('two replicas increment offline, and both land: the server holds +2, and bo
   }
 });
 
+// integrations/sync-scenarios.json holds what a replica shows in between,
+// over a scripted server; this holds where a real one and both replicas end.
+test('two replicas write the same rows, one of them offline: the server and both end at the write answered last', opts, async () => {
+  const s = await server();
+  await s.run('put tasks {key: "d", title: "four", status: "open", priority: 7}');
+  const [a, b] = [await open(s.url), await open(s.url)];
+  const shown = async (r) => (await r.from('tasks').select('key', 'title').order('key').rows()).map((x) => `${x.key}=${x.title}`);
+  try {
+    await a.ready();
+    await b.ready();
+    a.setOnline(false);
+    // a, offline: a set, a delete and a set, each shown at once.
+    a.from('tasks').where('key', 'a').update({ title: 'mine' }).catch(() => {});
+    a.from('tasks').where('key', 'b').delete().catch(() => {});
+    a.from('tasks').where('key', 'd').update({ title: 'mine' }).catch(() => {});
+    assert.deepEqual(await shown(a), ['a=mine', 'd=mine']);
+    // b, online, over the same rows: each answered before a's.
+    await b.from('tasks').where('key', 'a').update({ title: 'theirs' });
+    await b.from('tasks').where('key', 'b').update({ title: 'theirs' });
+    await b.from('tasks').where('key', 'd').delete();
+    assert.deepEqual(
+      (await s.run('get tasks where status = "open" select key, title order by key')).map((x) => `${x.key}=${x.title}`),
+      ['a=theirs', 'b=theirs'],
+    );
+    a.setOnline(true);
+    await a.pushed();
+    // a's are answered last: its set over b's set, its delete over b's
+    // set, and its set over the row b deleted, which writes no row.
+    const ends = ['a=mine'];
+    assert.deepEqual(
+      (await s.run('get tasks where status = "open" select key, title order by key')).map((x) => `${x.key}=${x.title}`),
+      ends,
+    );
+    for (const r of [a, b]) {
+      await until(async () => JSON.stringify(await shown(r)) === JSON.stringify(ends), 'the server\'s rows on the replica');
+    }
+    assert.equal(a.status()[0].pending, 0);
+  } finally {
+    a.close();
+    b.close();
+    s.close();
+  }
+});
+
 test("the leader sends a follower's writes, and the follower is told the answer", opts, async () => {
   const s = await server();
   const locks = fakeLocks();
