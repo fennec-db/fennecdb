@@ -142,13 +142,16 @@ describe('the role matrix', { timeout: 180_000 }, () => {
     assert.deepEqual(wrong, []);
     assert.equal(cases.length, 36);
     // A filter a rule adds writes nothing past it: A's beat on B's row, a
-    // player claiming waiting tickets or joining another's seat change nothing.
+    // player joining another's seat change nothing. A player claiming waiting
+    // tickets is refused outright: its update line names `state` alone, and a
+    // field no update line names is a 403 before any row is read (fennecdb
+    // #917, F11).
     assert.equal((await h.as(m1.name, T.A).run("set keepers {seen: now()} where sub = 'k2'")).count, 0);
     await h.as(L, h.cluster.tokens.player('p-2', 'Quin')).call('queue', { mode: 'duel' });
     await h.op(L).run("set tickets {state: 'ready', match: 'm-000000000000'} where player = 'p-2'");
     const tickets = await h.op(L).rows('get tickets order player');
     const P = h.as(L, T.player);
-    assert.equal((await P.run("set tickets {state: 'matched', match: 'm-000000000000'} where state = 'waiting'")).count, 0);
+    assert.equal(await status(P.run("set tickets {state: 'matched', match: 'm-000000000000'} where state = 'waiting'")), 403);
     assert.equal((await P.run("set tickets {state: 'joined'} where player = 'p-2' and state = 'ready'")).count, 0);
     assert.deepEqual(await h.op(L).rows('get tickets order player'), tickets);
     // Every refused write wrote nothing.
