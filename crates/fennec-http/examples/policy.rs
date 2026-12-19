@@ -22,7 +22,9 @@
 //! In process, the statement held to the token (`Scope::rewrite`) and run
 //! under it (`access::within`) with the `Check` hook installed, as a
 //! server runs one, ns a write; over HTTP on loopback, one server a side,
-//! a `POST /query` each in turns over a keep-alive connection, p50 and p99.
+//! a `POST /query` each in turns over a keep-alive connection, p50 and p99
+//! -- a scoped side's 429s (`--request-rate`, a thousand a second) waited
+//! out as their `retry_after_ms` says, sent again and counted.
 //! Every figure is measured in rounds the sides take turns in, which goes
 //! first changing every round, so a machine slowing down -- a fanless
 //! laptop under minutes of load -- slows each alike. A side whose policy
@@ -260,11 +262,19 @@ fn bound_masked(
     (stmt, Who::Scoped(bound), mask)
 }
 
-/// A keep-alive client: one connection, requests one after another.
+/// A keep-alive client: one connection, requests one after another. A
+/// 429 -- a scoped token's subject past `--request-rate`, a thousand a
+/// second, which a side's turns pass on a fast machine -- is waited out as
+/// its `retry_after_ms` says and sent again, and counted: a request's time
+/// is its answered try's, the wait no part of it.
 struct Client {
     reader: BufReader<TcpStream>,
     out: TcpStream,
     token: String,
+    /// The answered try's round trip.
+    took: Duration,
+    /// The 429s waited out.
+    refused: usize,
 }
 
 impl Client {
@@ -275,6 +285,8 @@ impl Client {
             out: s.try_clone().unwrap(),
             reader: BufReader::new(s),
             token,
+            took: Duration::ZERO,
+            refused: 0,
         }
     }
 
@@ -287,6 +299,20 @@ impl Client {
     }
 
     fn post_to(&mut self, path: &str, body: &[u8]) -> u16 {
+        loop {
+            let start = Instant::now();
+            let (status, answer) = self.try_post(path, body);
+            self.took = start.elapsed();
+            if status != 429 {
+                return status;
+            }
+            self.refused += 1;
+            std::thread::sleep(Duration::from_millis(retry_after_ms(&answer)));
+        }
+    }
+
+    /// One try: its status and its body.
+    fn try_post(&mut self, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
         let head = format!(
             "POST {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\
              Content-Length: {}\r\n\r\n",
@@ -315,8 +341,30 @@ impl Client {
         }
         let mut body = vec![0u8; len];
         self.reader.read_exact(&mut body).unwrap();
-        status
+        (status, body)
     }
+}
+
+/// The 429s a side's clients waited out, where there were any: their
+/// CPU is in its figure, their waits in no time.
+fn refused(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        n => format!("   ({n} 429s waited out)"),
+    }
+}
+
+/// A 429's wait, its body's `retry_after_ms`.
+fn retry_after_ms(answer: &[u8]) -> u64 {
+    let text = String::from_utf8_lossy(answer);
+    let at = text
+        .find("\"retry_after_ms\":")
+        .unwrap_or_else(|| panic!("a 429 naming no retry_after_ms: {text}"));
+    let digits = &text[at + "\"retry_after_ms\":".len()..];
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end].parse().unwrap()
 }
 
 fn http(rounds: usize, only: &[String]) {
@@ -351,17 +399,20 @@ fn http(rounds: usize, only: &[String]) {
             let mut body = String::from("{\"query\":");
             fennec_core::json::escape_into(&mut body, &statement(sides[side].3));
             body.push_str(&format!(",\"params\":[{id}]}}"));
-            let start = Instant::now();
             let status = clients[side].post(body.as_bytes());
-            lat[side].push(start.elapsed().as_secs_f64() * 1e6);
+            lat[side].push(clients[side].took.as_secs_f64() * 1e6);
             assert_eq!(status, 200, "{}", sides[side].0);
         }
     }
-    println!("\na `POST /query` of it over HTTP on loopback, {rounds} a side in turns:");
-    println!("                    p50        p99");
+    println!(
+        "\na `POST /query` of it over HTTP on loopback, {rounds} a side in turns (a 429 waited \
+         out and sent again, counted):"
+    );
+    println!("                    p50        p99     429s");
     for (k, s) in sides.iter().enumerate() {
         let (p50, p99) = (pct(&mut lat[k], 0.5), pct(&mut lat[k], 0.99));
-        println!("  {:<14} {p50:>6.1} us  {p99:>6.1} us", s.0);
+        let refused = clients[k].refused;
+        println!("  {:<14} {p50:>6.1} us  {p99:>6.1} us  {refused:>6}", s.0);
     }
 }
 
@@ -545,6 +596,9 @@ fn read_http(rounds: usize, only: &[String]) {
     for (what, sql) in READS {
         let mut lat = vec![Vec::new(); sides.len()];
         let mut id = 0;
+        for c in &mut clients {
+            c.refused = 0;
+        }
         for round in 0..rounds {
             for k in 0..sides.len() {
                 let side = (k + round) % sides.len();
@@ -552,17 +606,20 @@ fn read_http(rounds: usize, only: &[String]) {
                 let mut body = String::from("{\"query\":");
                 fennec_core::json::escape_into(&mut body, sql);
                 body.push_str(&format!(",\"params\":[{id}]}}"));
-                let start = Instant::now();
                 let status = clients[side].post(body.as_bytes());
-                lat[side].push(start.elapsed().as_secs_f64() * 1e6);
+                lat[side].push(clients[side].took.as_secs_f64() * 1e6);
                 assert_eq!(status, 200, "{}", sides[side].0);
             }
         }
-        println!("\n{what} as a `POST /query` over HTTP on loopback, {rounds} a side in turns:");
-        println!("                    p50        p99");
+        println!(
+            "\n{what} as a `POST /query` over HTTP on loopback, {rounds} a side in turns (a 429 \
+             waited out and sent again, counted):"
+        );
+        println!("                    p50        p99     429s");
         for (k, s) in sides.iter().enumerate() {
             let (p50, p99) = (pct(&mut lat[k], 0.5), pct(&mut lat[k], 0.99));
-            println!("  {:<14} {p50:>6.1} us  {p99:>6.1} us", s.0);
+            let refused = clients[k].refused;
+            println!("  {:<14} {p50:>6.1} us  {p99:>6.1} us  {refused:>6}", s.0);
         }
     }
 }
@@ -737,9 +794,8 @@ fn streams(counts: &[usize], rounds: usize) {
                         _ => "set positions {loc: loc + 1} where id = $1",
                     };
                     let body = body(sql, &format!("[{row}]"));
-                    let t = Instant::now();
                     let status = side.1.post(body.as_bytes());
-                    side.3.push(t.elapsed().as_secs_f64() * 1e6);
+                    side.3.push(side.1.took.as_secs_f64() * 1e6);
                     assert_eq!(status, 200);
                 }
                 // The streams' looks after the last write, before the next
@@ -749,12 +805,13 @@ fn streams(counts: &[usize], rounds: usize) {
             }
         }
         println!("  N = {n}:");
-        for (name, _, cpu, lat) in &mut sides {
+        for (name, client, cpu, lat) in &mut sides {
             println!(
-                "    {name:<6} {:>7.1} us CPU   {:>6.1} / {:>6.1} us",
+                "    {name:<6} {:>7.1} us CPU   {:>6.1} / {:>6.1} us{}",
                 pct(cpu, 0.5),
                 pct(lat, 0.5),
-                pct(lat, 0.99)
+                pct(lat, 0.99),
+                refused(client.refused)
             );
         }
     }
@@ -914,9 +971,8 @@ fn beats(counts: &[usize], rounds: usize) {
                         i + 1
                     ));
                     let body = format!("{position}\n{lease}\n");
-                    let t = Instant::now();
                     let status = couriers[i].batch(body.as_bytes());
-                    lat.push(t.elapsed().as_secs_f64() * 1e6);
+                    lat.push(couriers[i].took.as_secs_f64() * 1e6);
                     assert_eq!(status, 200, "{name}");
                 }
                 // The streams' looks after the last beat, before the next
@@ -927,13 +983,14 @@ fn beats(counts: &[usize], rounds: usize) {
             }
         }
         println!("  M = {m}:");
-        for (name, _, _, lat, cpu, bytes) in &mut sides {
+        for (name, couriers, _, lat, cpu, bytes) in &mut sides {
             println!(
-                "    {name:<9} {:>6.1} / {:>6.1} us   {:>6.1} us CPU   {:>6.0} bytes",
+                "    {name:<9} {:>6.1} / {:>6.1} us   {:>6.1} us CPU   {:>6.0} bytes{}",
                 pct(lat, 0.5),
                 pct(lat, 0.99),
                 pct(cpu, 0.5),
-                pct(bytes, 0.5)
+                pct(bytes, 0.5),
+                refused(couriers.iter().map(|c| c.refused).sum())
             );
         }
     }
