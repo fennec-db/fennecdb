@@ -1,24 +1,29 @@
 //! A vector collection written over, and what its graph's tombstones cost:
-//! `cargo run --release -p fennec-core --example churn -- [ROWS] [UPDATES] [DIM] [rebuild|none] [RATE] [LOOK_MS] [QUERIES]`
+//! `cargo run --release -p fennec-core --example churn -- [ROWS] [UPDATES] [DIM] [rebuild|none] [RATE] [LOOK_MS] [QUERIES] [LATENT]`
 //!
 //! ROWS documents of a DIM vector under HNSW -- 20 000 x 16 by default, the
 //! P6 soak's `docs`, whose 20 000 rows carried 490 000 tombstones by its
 //! fifth hour -- then UPDATES `put`s (500 000), each giving a row a new
-//! vector, a row at a time in turn. With `rebuild` a thread beside the
-//! writer looks every LOOK_MS (5 000, a server's keeper's pace) and runs
+//! vector, a row at a time in turn. Past LATENT (16) dimensions a vector is
+//! LATENT hashed numbers spanning DIM ([`Space`]), as an embedding's
+//! neighbours live in fewer dimensions than it has; at LATENT or fewer it
+//! is DIM hashed numbers. With `rebuild` a thread beside the writer looks
+//! every LOOK_MS (5 000, a server's keeper's pace) and runs
 //! `Database::rebuild_worn` where one is due, as the keeper does, timing
 //! each rebuild and its holds of the lock; with `none` nothing rebuilds, as
 //! before it. The writer puts RATE updates a second (0: as fast as it can).
-//! Said at the end, and at the most during the run: the graph's nodes and
-//! tombstones, its heap (`graph_bytes` and `arena_bytes`) and its record's
-//! length (`serialize_graph`) -- never rebuilt, a graph only grows, and its
-//! record is measured at the end alone: at 768 dimensions it reaches about
-//! 1.6 GB, allocated whole at each look beside the arena and the documents'
-//! versions an in-memory store keeps; and of each rebuild, the most the heap grew
-//! by while it ran -- the old graph, the vectors copied out of the
-//! documents and the new graph held at once -- counted by the allocator
-//! below on every thread but the writer's, whose writes grow the old graph
-//! and the store meanwhile.
+//! A rebuild that keeps the graph as it stood -- the writer outran it --
+//! ends the run, exit status 3, its rows up to there standing. Said at the
+//! end, and at the most during the run: the graph's nodes and tombstones,
+//! its heap (`graph_bytes` and `arena_bytes`) and its record's length
+//! (`serialize_graph`) -- never rebuilt, a graph only grows, and its record
+//! is measured at the end alone: at 768 dimensions it reaches about 1.6 GB,
+//! each tombstone's vector in it, allocated whole at each look beside the
+//! arena and the documents' versions an in-memory store keeps; and of each
+//! rebuild, the most the heap grew by while it ran -- the old graph, the
+//! vectors copied out of the documents and the new graph held at once --
+//! counted by the allocator below on every thread but the writer's, whose
+//! writes grow the old graph and the store meanwhile.
 //!
 //! And what they cost a query: freshly loaded, at each look and at the end,
 //! a row (a line starting `|`, a Markdown table's) of the updates done, the
@@ -27,11 +32,12 @@
 //! `exact`, and `near`'s p50 and p99 over them, each asked as a server
 //! reads (`Database::query` under the read lock). The queries are drawn as
 //! the rows are, by the same hash at a generation no update reaches, so
-//! every run asks the same ones. A look stops the writer between two puts
-//! for its sample: the sample reads one state of the database, which the
-//! bench holds to (no update lands meanwhile, and every `near` answers as
-//! many rows as its `exact`), and the time the writer stood is left out of
-//! its rate, its pace and its slowest put.
+//! every run asks the same ones; a graph that answers under 0.9 of them
+//! freshly loaded ends the run, exit status 2. A look stops the writer
+//! between two puts for its sample: the sample reads one state of the
+//! database, which the bench holds to (no update lands meanwhile, and every
+//! `near` answers as many rows as its `exact`), and the time the writer
+//! stood is left out of its rate, its pace and its slowest put.
 
 use fennec_core::prelude::*;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -106,8 +112,8 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// A row's vector, the `gen`th written: a hash of the two, in [-1, 1).
-fn vector(id: u64, gen: u64, dim: usize) -> Vec<f32> {
+/// `dim` numbers in [-1, 1), a hash of `id` and `gen`.
+fn hashed(id: u64, gen: u64, dim: usize) -> Vec<f32> {
     let mut x = id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ gen.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
     (0..dim)
         .map(|_| {
@@ -118,6 +124,57 @@ fn vector(id: u64, gen: u64, dim: usize) -> Vec<f32> {
         })
         .collect()
 }
+
+/// The rows' space: DIM dimensions spanned by LATENT of them. Numbers
+/// hashed uniformly at 128 or 768 dimensions are as far from each other as
+/// from their nearest: a graph freshly loaded with 20 000 of them answered
+/// 0.645 of `exact`'s rows at 128 and 0.285 at 768, rows that would measure
+/// how hard the data is and not what tombstones cost. An embedding's
+/// neighbours live in far fewer dimensions than it has, so a row is LATENT
+/// hashed numbers taken through a fixed DIM x LATENT matrix of hashed ones:
+/// each distance still reads DIM dimensions, and freshly loaded the graph
+/// answers as it does LATENT's.
+struct Space {
+    dim: usize,
+    /// LATENT rows of DIM, empty where DIM is at most LATENT: a row is then
+    /// its hash, as before the matrix.
+    basis: Vec<Vec<f32>>,
+}
+
+impl Space {
+    fn new(dim: usize, latent: usize) -> Space {
+        // At a generation no row or query hashes at: `1 + n / rows` for the
+        // rows, `u64::MAX` for the queries.
+        let basis = if dim > latent {
+            (0..latent as u64)
+                .map(|j| hashed(j, u64::MAX - 1, dim))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Space { dim, basis }
+    }
+
+    /// A row's vector, the `gen`th written.
+    fn vector(&self, id: u64, gen: u64) -> Vec<f32> {
+        if self.basis.is_empty() {
+            return hashed(id, gen, self.dim);
+        }
+        let z = hashed(id, gen, self.basis.len());
+        let mut v = vec![0.0f32; self.dim];
+        for (zj, b) in z.iter().zip(&self.basis) {
+            for (vk, bk) in v.iter_mut().zip(b) {
+                *vk += zj * bk;
+            }
+        }
+        v
+    }
+}
+
+/// The least recall@10 a freshly loaded graph is held to: under it, the
+/// rows would measure how hard the data is, not what tombstones cost, and
+/// the run ends before its first update.
+const LOADED_RECALL: f64 = 0.9;
 
 fn put(id: u64, v: Vec<f32>) -> Statement {
     Statement::Put {
@@ -376,12 +433,14 @@ fn main() {
     let rate = arg(5, 0);
     let every = Duration::from_millis(arg(6, 5_000));
     let queries = arg(7, 200);
+    let latent = arg(8, 16) as usize;
+    let space = Space::new(dim, latent);
     // At a generation no update reaches (`1 + n / rows`): the rows'
     // distribution, none of their vectors.
     let asks: Arc<Vec<(Statement, Statement)>> = Arc::new(
         (0..queries)
             .map(|q| {
-                let v = vector(q, u64::MAX, dim);
+                let v = space.vector(q, u64::MAX);
                 (near(&v, false), near(&v, true))
             })
             .collect(),
@@ -396,10 +455,14 @@ fn main() {
     )
     .expect("create");
     for id in 1..=rows {
-        db.execute(&put(id, vector(id, 0, dim))).expect("put");
+        db.execute(&put(id, space.vector(id, 0))).expect("put");
     }
     println!(
-        "{rows} x {dim}, {updates} updates, {} at {}",
+        "{rows} x {dim} ({}), {updates} updates, {} at {}",
+        match space.basis.len() {
+            0 => "hashed".to_string(),
+            n => format!("spanned by {n}"),
+        },
         if rebuild { "rebuilt" } else { "never rebuilt" },
         match rate {
             0 => "full speed".to_string(),
@@ -410,19 +473,32 @@ fn main() {
     println!("loaded: {}", said(loaded.graph));
     println!("{HEAD}");
     row(&loaded);
+    if let Some((recall, ..)) = loaded.sample {
+        if recall < LOADED_RECALL {
+            println!(
+                "freshly loaded, recall@10 is {recall:.3}, under {LOADED_RECALL}: the rows would \
+                 measure how hard the data is, not what tombstones cost (a lower LATENT)"
+            );
+            std::process::exit(2);
+        }
+    }
     let db = Arc::new(RwLock::new(db));
     let pause = Arc::new(Pause::new());
     let wrote = Arc::new(AtomicU64::new(0));
+    // Set by the keeper once a rebuild kept the graph as it stood: the
+    // writer stops at its next put.
+    let behind = Arc::new(AtomicBool::new(false));
     // The keeper beside the writer, the most the graph held at a look, and
     // the time the looks stood the writer for their samples.
     let rebuilds = Arc::new(Mutex::new(Vec::new()));
     let most = Arc::new(Mutex::new(Graph::default()));
     let sampled = Arc::new(Mutex::new((0usize, Duration::ZERO)));
     let keeper = {
-        let (db, pause, wrote, asks, rebuilds, most, sampled) = (
+        let (db, pause, wrote, behind, asks, rebuilds, most, sampled) = (
             Arc::clone(&db),
             Arc::clone(&pause),
             Arc::clone(&wrote),
+            Arc::clone(&behind),
             Arc::clone(&asks),
             Arc::clone(&rebuilds),
             Arc::clone(&most),
@@ -478,7 +554,18 @@ fn main() {
                         now.heap as f64 / 1e6
                     );
                         println!("    now {}", said(after));
+                        // Kept, the graph is put off for as many writes as
+                        // its tombstones (`worn_due`) and grows as one never
+                        // rebuilt -- at 768 dimensions and 2 000 a second,
+                        // to 119 511 nodes from 20 000 rows, its record
+                        // 314 MB at each look -- so the rows after it would
+                        // be no rebuilt graph's: the run ends here.
+                        let fell = !holds.kept.is_empty();
                         rebuilds.lock().expect("rebuilds").push((took, holds));
+                        if fell {
+                            behind.store(true, Ordering::Relaxed);
+                            break;
+                        }
                     }
                 }
             }
@@ -489,9 +576,12 @@ fn main() {
     let mut slowest = Duration::ZERO;
     WRITER.with(|w| w.set(true));
     for n in 0..updates {
+        if behind.load(Ordering::Relaxed) {
+            break;
+        }
         stood += pause.between();
         let id = 1 + n % rows;
-        let stmt = put(id, vector(id, 1 + n / rows, dim));
+        let stmt = put(id, space.vector(id, 1 + n / rows));
         let t = Instant::now();
         db.write().expect("lock").execute(&stmt).expect("put");
         slowest = slowest.max(t.elapsed());
@@ -514,12 +604,13 @@ fn main() {
     let writing = t0.elapsed().saturating_sub(stood);
     pause.done();
     keeper.join().expect("keeper");
-    let end = look(&db.read().expect("lock"), updates, &asks, true);
+    let done = wrote.load(Ordering::Relaxed);
+    let end = look(&db.read().expect("lock"), done, &asks, true);
     let most = *most.lock().expect("most");
     let rebuilds = rebuilds.lock().expect("rebuilds");
     let (looks, sampling) = *sampled.lock().expect("sampled");
     println!(
-        "{updates} updates in {:.1} s, the slowest {:.2} ms; {looks} looks stood the writer {:.2} s more, {:.2} s of it sampling",
+        "{done} updates in {:.1} s, the slowest {:.2} ms; {looks} looks stood the writer {:.2} s more, {:.2} s of it sampling",
         writing.as_secs_f64(),
         ms(slowest),
         stood.as_secs_f64(),
@@ -547,5 +638,12 @@ fn main() {
             held[held.len() / 2],
             held[held.len() - 1]
         );
+    }
+    if behind.load(Ordering::Relaxed) {
+        println!(
+            "the keeper fell behind the writer at {rate} a second after {done} of {updates} \
+             updates: a rebuild kept the graph as it stood, so the run ended (a lower RATE)"
+        );
+        std::process::exit(3);
     }
 }
