@@ -1306,6 +1306,45 @@ disaster would have it:
    took as long as a real one would.
 4. Remove `/restore`: it holds a tenant's rows.
 
+**Verifying a file on a schedule.** `fennec verify <file>` holds every
+record of a database file to its checksum, the image's and those the file's
+sync log vouches for, which an open reads unchecked. It reads the file once
+and writes nothing, so run it against a file the primary is not serving: a
+nightly `fennec backup` (one read of the primary), or a copy of a replica's
+file made while that replica is stopped. A file a server is writing shows
+its last record cut short, which is no damage. A timer on the machine that
+holds the backups:
+
+```ini
+# /etc/systemd/system/fennec-verify.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'fennec backup http://eu-a.internal:8080 /var/backups/fennec/tonight.fennec --token "$FENNEC_REPLICATION_TOKEN" --force && fennec verify /var/backups/fennec/tonight.fennec'
+EnvironmentFile=/etc/fennecdb/verify.env
+# /etc/systemd/system/fennec-verify.timer
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+The same in cron: `30 3 * * * fennec verify /var/backups/fennec/tonight.fennec || mail -s 'fennec verify failed' ops`.
+`systemctl enable --now fennec-verify.timer`; a failed run shows in `systemctl
+--failed` and its journal says which record.
+
+What the exit code says: **0**, every record is whole (`3 records, each whole
+by its checksum or carrying none`); **1**, the file is damaged or there is
+nothing to restore from (`corrupt: the record at 135 fails its checksum`, or
+`no image: a restore has nothing to start from`); **2**, refused before
+anything ran, a flag or an argument it does not read. On a 1, do not copy the
+file over a good one: take another backup first. If that verifies, the
+damage was in the first copy (its disk, or its transfer) and the primary is
+whole; if it fails too, the primary's file is damaged, so verify the replica's
+file, restore the newest archive that verifies (`fennec verify` on the
+archive, then `fennec restore`, above), and keep the damaged file for
+diagnosis.
+
 `make drill` runs the same restore against writes it recorded, in Docker.
 `FennecArchiverDisconnected` fires when no archiver follows a node; nothing
 exports how far an archive is behind its node (Known gaps) but its journal,
