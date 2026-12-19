@@ -67,8 +67,11 @@ saying what the copy was not sent is lost unless it was connected, nothing
 behind and heard from within two keep-alives (`STALE_MS`). A pair recorded
 sends its standby each tenant's follow under the tenant's claim, which a
 failover promotes under (`set_node`): one another operation holds is named
-`unreplicated`, for the pair recorded again, and one placed elsewhere since
-is sent none, so no follow lands after its copy's promotion. A node's words
+`unreplicated` and followed once let go (`follow_once_free`), and one placed
+elsewhere since is sent none, so no follow answered within
+`--upstream-timeout` lands after its copy's promotion; one not answered in
+time is named `unreplicated` and may, until a node refuses a follow older
+than its promotion. A node's words
 reach the router's log and errors escaped, a refusal whole (`words`). A standby
 router's directory is compared with its primary's at one change
 (`--replica-compare`, `compare::start_one`; fennec-server's rule): its
