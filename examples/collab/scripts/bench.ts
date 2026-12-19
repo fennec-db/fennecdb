@@ -497,18 +497,21 @@ async function page() {
     await cdp.send('Performance.enable');
     const m = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((x: any) => [x.name, x.value]));
     const m0 = await m();
-    const frames = await tab.evaluate((secs: number) => new Promise<number[]>((r) => {
-      const out: number[] = [];
+    // A string, not a function: tsx compiles with esbuild's keepNames, which
+    // wraps the named callback in `__name(...)`, a helper the page lacks
+    // ("__name is not defined" ended the row on 16 December).
+    const frames = (await tab.evaluate(`new Promise((r) => {
+      const out = [];
       let last = performance.now();
-      const end = last + secs * 1000;
-      const f = (t: number) => {
+      const end = last + ${pick(30, 5)} * 1000;
+      const f = (t) => {
         out.push(t - last);
         last = t;
         if (t < end) requestAnimationFrame(f);
         else r(out);
       };
       requestAnimationFrame(f);
-    }), pick(30, 5));
+    })`)) as number[];
     const m1 = await m();
     on = false;
     await Promise.all([...beats, drops]);
