@@ -1091,6 +1091,69 @@ test("a follower's stored() is answered by the next leader where the one it aske
   }
 });
 
+// Tabs of one url and shapes share a leader whatever they persist under. One
+// leading with no store, or another key, answered with its own `stored()`:
+// the follower heard stored, and a reload of its key found no write.
+test("a follower's stored() is refused where the tab that leads stores nothing under its key", opts, async () => {
+  installIndexedDB();
+  const s = await server();
+  const locks = fakeLocks();
+  const a = await open(s.url, { leader: 'auto', locks });
+  await a.ready();
+  const b = await open(s.url, { leader: 'auto', locks, persist: 'mine' });
+  let c;
+  try {
+    await b.ready();
+    a.setOnline(false);
+    assert.equal(b.status()[0].leader, false);
+    b.from('tasks').insert({ title: 'from b', status: 'open' }).catch(() => {});
+    await assert.rejects(b.stored(), /^Error: the tab elected to lead stored nothing under mine$/);
+    a.close();
+    await until(() => b.status()[0].leader, 'b leads');
+    c = await open(s.url, { leader: 'auto', locks, persist: 'theirs' });
+    await c.ready();
+    c.from('tasks').insert({ title: 'from c', status: 'open' }).catch(() => {});
+    await assert.rejects(c.stored(), /stored nothing under theirs/);
+    await b.stored();
+  } finally {
+    a.close();
+    b.close();
+    c?.close();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+// A leader's persist that failed with no message failed: its follower was
+// told stored where it read the empty message as none.
+test("a follower's stored() is refused where the leader's persist failed with no message", opts, async () => {
+  installIndexedDB();
+  const s = await server();
+  const locks = fakeLocks();
+  const cryptoKey = await aes();
+  const a = await open(s.url, { leader: 'auto', locks, persist: 'empty', cryptoKey });
+  await a.ready();
+  const b = await open(s.url, { leader: 'auto', locks, persist: 'empty', cryptoKey });
+  try {
+    await b.ready();
+    await a.stored();
+    a.setOnline(false);
+    crypto.subtle.encrypt = async () => {
+      throw new Error('');
+    };
+    b.from('tasks').insert({ title: 'from b', status: 'open' }).catch(() => {});
+    await assert.rejects(b.stored(), /stored nothing under empty/);
+    delete crypto.subtle.encrypt;
+    await b.stored();
+  } finally {
+    delete crypto.subtle.encrypt;
+    a.close();
+    b.close();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
 const aes = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 /** The store's records as they stand, copied: a store held to them is held byte for byte. */
 const asStored = (idb) => new Map([...idb.records].map(([k, v]) => [k, structuredClone(v)]));

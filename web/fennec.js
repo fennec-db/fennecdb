@@ -2498,7 +2498,7 @@ export class FennecSync {
     if (this.#unkept) throw this.#unkept;
     if (!this.#leader) {
       // The leader stores them: asked after them, on the channel they went by.
-      this.#chan.postMessage({ t: 'stored', id: (this.#asked = newKey()) });
+      this.#chan.postMessage({ t: 'stored', id: (this.#asked = newKey()), k: this.#persistKey });
       return new Promise((...w) => this.#storing.push(w));
     }
     // One out goes on once more, one that failed is tried again; closed, as the last ended.
@@ -4143,9 +4143,11 @@ export class FennecSync {
         this.#adopt(msg.op);
         this.#kick();
       } else if (msg.t === 'stored') {
-        // Posted after the asking tab's ops.
-        const tell = (e) => this.#closed || this.#chan.postMessage({ t: 'kept', id: msg.id, m: e?.message });
-        this.stored().then(tell, tell);
+        // Posted after the asking tab's ops; tabs share a leader whatever they persist under.
+        const tell = (m) => this.#closed || this.#chan.postMessage({ t: 'kept', id: msg.id, m });
+        const none = `the tab elected to lead stored nothing under ${msg.k}`;
+        if (!this.#stores() || msg.k !== this.#persistKey) tell(none);
+        else this.stored().then(() => tell(), (e) => tell(e?.message || none));
       } else if (msg.t === 'hello') {
         // Hand the new tab what we have, its own rows not among it: a
         // temporary id is this replica's alone.
@@ -4171,7 +4173,7 @@ export class FennecSync {
     }
     if (msg.t === 'leader') {
       for (const op of this.#queue) this.#chan.postMessage({ t: 'op', op: wire(op) });
-      if (this.#storing.length) this.#chan.postMessage({ t: 'stored', id: this.#asked });
+      if (this.#storing.length) this.#chan.postMessage({ t: 'stored', id: this.#asked, k: this.#persistKey });
       return;
     }
     if (msg.t === 'kept') {
