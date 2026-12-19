@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { readdirSync, realpathSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { open as openFile, readdir } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { createServer as tcpServer, connect as tcpConnect, type Server as TcpServer, type Socket } from 'node:net';
@@ -305,6 +305,20 @@ test('the client the page is served exports every name the page imports from it'
   assert.deepEqual(await clientLacks(), [], 'this checkout\'s page and the client installed beside it');
   const page = "import { sync, unpersist, nothing } from '/vendor/fennec/fennec.js';\nimport { connect as open } from '/vendor/fennec/client.js';\n";
   assert.deepEqual(await clientLacks(page), ['nothing (fennec.js)'], 'a name no module of the client exports');
+  assert.deepEqual(await clientLacks("import { a, b } from '/vendor/fennec/gone.js';\n"), ['a (gone.js)', 'b (gone.js)'], 'a file the client does not ship');
+});
+
+// F12: the client makes `Fennec-After` and `Fennec-History` of `{ after }`,
+// so no request of the game's sets either itself, and no code the README
+// shows does: a reader copies that (its result screen's read still set them
+// after the page had stopped). The page's server only passes them on.
+test('no source of the game and no code its README shows sets a position header by hand', () => {
+  const root = join(import.meta.dirname, '..');
+  const files = ['README.md', ...['public', 'src', 'scripts', 'test'].flatMap((d) => readdirSync(join(root, d)).filter((n) => /\.(ts|js|html)$/.test(n)).map((n) => `${d}/${n}`))];
+  const hand = /['"]fennec-(?:after|history)['"]\s*:|\.(?:set|append)\(\s*['"]fennec-(?:after|history)['"]/i;
+  const found = files.flatMap((f) => readFileSync(join(root, f), 'utf8').split('\n').flatMap((line, i) => (hand.test(line) ? [`${f}:${i + 1}: ${line.trim()}`] : [])));
+  assert.ok(files.length > 30, `${files.length} files read`);
+  assert.deepEqual(found, [], 'a position header set by hand');
 });
 
 describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, () => {

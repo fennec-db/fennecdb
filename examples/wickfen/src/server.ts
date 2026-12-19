@@ -41,7 +41,7 @@ const COOKIE = 'wickfen_sid';
 export async function clientLacks(page = readFileSync(join(PUBLIC, 'app.js'), 'utf8'), web = FENNEC_WEB): Promise<string[]> {
   const lacks: string[] = [];
   for (const [, names, file] of page.matchAll(/^import\s*\{([^}]*)\}\s*from\s*'\/vendor\/fennec\/([\w.]+\.js)'/gm)) {
-    const served: Record<string, unknown> = await import(pathToFileURL(join(web, file)).href);
+    const served: Record<string, unknown> = await import(pathToFileURL(join(web, file)).href).catch(() => ({}));
     for (const name of names.split(',').map((n) => n.trim().split(/\s+as\s+/)[0])) if (name && !(name in served)) lacks.push(`${name} (${file})`);
   }
   return lacks;
