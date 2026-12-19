@@ -133,17 +133,21 @@ refused.</p>
   <li><b>Offline:</b> a shape kept by a filter that bounds the set, and a local
     live query that orders and limits over it. The filter is the shape's, the
     window is the query's.
-<pre data-lang="ts">const db = await sync({
+<pre data-lang="ts">import { sync } from './fennec.js';
+
+const db = await sync({
   url: 'https://shop.example.com',
   shapes: [{ collection: 'orders', where: { placed: { gte: '2026-11-19' } }, key: 'key' }],
 });
-db.live(db.from('orders').order('placed', 'desc').limit(100), draw);
+db.live(db.from('orders').order('placed', 'desc').limit(100), (rows) => console.log(rows.length));
 </pre></li>
   <li><b>Online:</b> <code>FennecHttp.live</code> runs the query on the
     server after every write to what it reads, with its <code>order</code> and
     <code>limit</code>, and nothing is kept.
-<pre data-lang="ts">const remote = connect('https://shop.example.com', { token });
-remote.live(remote.from('orders').order('placed', 'desc').limit(100), draw);
+<pre data-lang="ts">import { connect } from './fennec.js';
+
+const remote = connect('https://shop.example.com', { token: 'a token' });
+remote.live(remote.from('orders').order('placed', 'desc').limit(100), (rows) => console.log(rows.length));
 </pre></li>
 </ul>
 
