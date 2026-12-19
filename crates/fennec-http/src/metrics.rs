@@ -599,8 +599,8 @@ pub(crate) fn allowed(cfg: &Config, req: &Request, admin: bool) -> bool {
     open || taken
 }
 
-/// The version running and when the process started, which every
-/// exposition begins with, the router's too.
+/// The version running, when the process started and its memory, which
+/// every exposition begins with, the router's too.
 pub fn head(out: &mut Text) {
     out.family(
         "fennec_build_info",
@@ -618,6 +618,43 @@ pub fn head(out: &mut Text) {
         &[],
         *STARTED.get_or_init(now_secs),
     );
+    process_memory(out);
+}
+
+/// The process's memory as the system counts it, asked at the scrape and
+/// never between: its resident set, and in a cgroup v2 the charge, less
+/// its page cache, of the group whose limit binds first, and that limit
+/// (`fennec_core::cache::charge`). What `--max-memory` holds to is the
+/// footprint (`fennec_memory_bytes`); these are what to watch against a
+/// container (docs/design/http.md#memory-as-the-system-counts-it). The
+/// cgroup's families are declared on every machine and sampled where read,
+/// so a rule or a dashboard over them names what every scrape declares.
+fn process_memory(out: &mut Text) {
+    out.family(
+        "fennec_process_resident_memory_bytes",
+        "gauge",
+        "The process's resident memory (RSS; on Windows its working set): what it allocated and touched, and the pages of its mapped files it has read, which the system takes back first. Not what --max-memory counts (fennec_memory_bytes).",
+    );
+    if let Some(bytes) = fennec_core::cache::resident() {
+        out.sample("fennec_process_resident_memory_bytes", &[], bytes);
+    }
+    let charge = fennec_core::cache::charge();
+    out.family(
+        "fennec_cgroup_memory_bytes",
+        "gauge",
+        "What the process's cgroup is charged less its page cache (memory.current less memory.stat's file): what a container's memory limit stands against. The group whose limit binds first, or the process's own where none is set; in a cgroup v2 alone.",
+    );
+    if let Some(c) = charge {
+        out.sample("fennec_cgroup_memory_bytes", &[], c.bytes);
+    }
+    out.family(
+        "fennec_cgroup_memory_limit_bytes",
+        "gauge",
+        "That cgroup's memory limit (memory.max), where one is set: a container's --memory, a unit's MemoryMax=.",
+    );
+    if let Some(limit) = charge.and_then(|c| c.limit) {
+        out.sample("fennec_cgroup_memory_limit_bytes", &[], limit);
+    }
 }
 
 /// The exposition: counters, then what the source holds; `tls` the
