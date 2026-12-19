@@ -11,7 +11,10 @@
 //! before it. The writer puts RATE updates a second (0: as fast as it can).
 //! Said at the end, and at the most during the run: the graph's nodes and
 //! tombstones, its heap (`graph_bytes` and `arena_bytes`) and its record's
-//! length (`serialize_graph`); and of each rebuild, the most the heap grew
+//! length (`serialize_graph`) -- never rebuilt, a graph only grows, and its
+//! record is measured at the end alone: at 768 dimensions it reaches about
+//! 1.7 GB, allocated whole at each look beside the arena and the documents'
+//! versions an in-memory store keeps; and of each rebuild, the most the heap grew
 //! by while it ran -- the old graph, the vectors copied out of the
 //! documents and the new graph held at once -- counted by the allocator
 //! below on every thread but the writer's, whose writes grow the old graph
@@ -207,11 +210,11 @@ fn ids(r: &Response) -> Vec<DocId> {
 }
 
 /// The look at `db` after `updates`: its graph, its record's length with
-/// it, and the sample -- every `near` first, timed, then every `exact`, so
+/// it where `record`, and the sample -- every `near` first, timed, then every `exact`, so
 /// that no walk is timed in a cache a scan of every vector just went
 /// through.
-fn look(db: &Database, updates: u64, asks: &[(Statement, Statement)]) -> Look {
-    let graph = graph(db, true);
+fn look(db: &Database, updates: u64, asks: &[(Statement, Statement)], record: bool) -> Look {
+    let graph = graph(db, record);
     if asks.is_empty() {
         return Look {
             updates,
@@ -403,7 +406,7 @@ fn main() {
             r => format!("{r} a second"),
         }
     );
-    let loaded = look(&db, 0, &asks);
+    let loaded = look(&db, 0, &asks, true);
     println!("loaded: {}", said(loaded.graph));
     println!("{HEAD}");
     row(&loaded);
@@ -434,7 +437,7 @@ fn main() {
                 }
                 let t = Instant::now();
                 let at = wrote.load(Ordering::Relaxed);
-                let seen = look(&db.read().expect("lock"), at, &asks);
+                let seen = look(&db.read().expect("lock"), at, &asks, rebuild);
                 assert_eq!(
                     wrote.load(Ordering::Relaxed),
                     at,
@@ -511,7 +514,7 @@ fn main() {
     let writing = t0.elapsed().saturating_sub(stood);
     pause.done();
     keeper.join().expect("keeper");
-    let end = look(&db.read().expect("lock"), updates, &asks);
+    let end = look(&db.read().expect("lock"), updates, &asks, true);
     let most = *most.lock().expect("most");
     let rebuilds = rebuilds.lock().expect("rebuilds");
     let (looks, sampling) = *sampled.lock().expect("sampled");
@@ -524,7 +527,9 @@ fn main() {
     );
     println!("at the end: {}", said(end.graph));
     row(&end);
-    println!("at the most a look found: {}", said(most));
+    if rebuild {
+        println!("at the most a look found: {}", said(most));
+    }
     if !rebuilds.is_empty() {
         let mut took: Vec<f64> = rebuilds.iter().map(|(t, _)| ms(*t)).collect();
         let mut held: Vec<f64> = rebuilds.iter().map(|(_, h)| ms(h.longest())).collect();
