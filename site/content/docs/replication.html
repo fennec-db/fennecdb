@@ -472,8 +472,9 @@ header, as Python's <code>http.client</code> does, reads one more.</p>
 HTTP listener, or restart it over its file with <code>--promote</code> in
 place of <code>--replica-of</code>. Keeping the old primary from taking more
 writes is up to you. A single file whose owner needs automatic failover runs
-behind a one-node-pair <code>fennec-shard</code>: the node with
-<code>--lease</code>, the router with <code>--replicas</code> and
+behind a one-node-pair <code>fennec-shard</code>: the file becomes a tenant of
+a <code>fennec-server --dir</code> node, the only kind a router fronts, started
+with <code>--lease</code>, the router with <code>--replicas</code> and
 <code>--auto-failover</code> (<a href="sharding-failover.html#automatic-failover">Automatic
 failover</a>).</p>
 

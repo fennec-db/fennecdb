@@ -1319,7 +1319,7 @@ holds the backups:
 # /etc/systemd/system/fennec-verify.service
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'fennec backup http://eu-a.internal:8080 /var/backups/fennec/tonight.fennec --token "$FENNEC_REPLICATION_TOKEN" --force && fennec verify /var/backups/fennec/tonight.fennec'
+ExecStart=/bin/sh -c 'f=/var/backups/fennec/$(date +%%F).fennec && fennec backup http://eu-a.internal:8080 "$f" --token "$FENNEC_REPLICATION_TOKEN" && fennec verify "$f" && find /var/backups/fennec -name "*.fennec" -mtime +14 -delete'
 EnvironmentFile=/etc/fennecdb/verify.env
 # /etc/systemd/system/fennec-verify.timer
 [Timer]
@@ -1329,7 +1329,7 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-The same in cron: `30 3 * * * fennec verify /var/backups/fennec/tonight.fennec || mail -s 'fennec verify failed' ops`.
+A dated name per night, no `--force`: a backup never replaces an earlier file, so a damaged one stays for diagnosis beside the last that verified, and only a run that verified prunes (`%%` is systemd's spelling of `%`; in cron write `\%`). The same in cron: `30 3 * * * f=/var/backups/fennec/$(date +\%F).fennec && fennec backup http://eu-a.internal:8080 "$f" --token "$TOKEN" && fennec verify "$f" || mail -s 'fennec backup or verify failed' ops`.
 `systemctl enable --now fennec-verify.timer`; a failed run shows in `systemctl
 --failed` and its journal says which record.
 
@@ -1337,8 +1337,10 @@ What the exit code says: **0**, every record is whole (`3 records, each whole
 by its checksum or carrying none`); **1**, the file is damaged or there is
 nothing to restore from (`corrupt: the record at 135 fails its checksum`, or
 `no image: a restore has nothing to start from`); **2**, refused before
-anything ran, a flag or an argument it does not read. On a 1, do not copy the
-file over a good one: take another backup first. If that verifies, the
+anything ran, a flag or an argument it does not read. A 1 from the unit
+may come from `fennec backup` (the primary unreachable, a refused token) as
+well as from `fennec verify`; its journal says which, and only `corrupt:` or
+`no image:` is damage. On damage, take another backup first. If that verifies, the
 damage was in the first copy (its disk, or its transfer) and the primary is
 whole; if it fails too, the primary's file is damaged, so verify the replica's
 file, restore the newest archive that verifies (`fennec verify` on the

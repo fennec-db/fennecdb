@@ -74,7 +74,9 @@ larger than the machine's memory can be opened this way.</p>
 </ul>
 
 <p>What that buys, for one file of 1 GB, 2.3 million rows with a hash and an
-ordered index (<code>make open-bench</code>):</p>
+ordered index (<code>make open-bench</code>), measured on 2026-09-23, when an
+open still built both indexes; an open builds neither now, so its time here is
+an upper bound:</p>
 
 <div class="tbl">
 <table>

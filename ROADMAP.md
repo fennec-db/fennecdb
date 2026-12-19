@@ -10,7 +10,7 @@ measurements, as every feature here does.
 | 1 | `alter` and `@unique` -- **done** | small | expected of any database; both ride on what exists |
 | 2 | Objects (`json` fields, paths) -- **done** | medium | the largest gap for a *document* database |
 | 3 | `in (get ...)` and `@ttl` -- **done** | small each | the reverse of `lookup`; caches and sessions |
-| 4 | ~~TLS 1.3, our own, for HTTP~~ -- **replaced**: rustls through `fennec-tls` | large | the security story ends at a terminator today |
+| 4 | ~~TLS 1.3, our own, for HTTP~~ -- **replaced**: rustls through `fennec-tls` | large | (replaced) fennec-server serves HTTPS through rustls |
 | 5 | Official SDKs over HTTP (Phase 53) -- **done** for Go and .NET | medium | every language reaches the server over HTTP since the pg wire went |
 | 6 | Embedded in mobile and native apps (Phase 56) -- **done** | large | the engine's best place after the page: a file on the device, offline |
 | 7 | An app's file synced with a server (Phase 57) | medium | what the page's `FennecSync` does, for an app |
@@ -430,8 +430,7 @@ Still to do:
    `tests/sorted.rs` holds `@sorted` to the scan; the integrations' suites.
 3. Subqueries and expiry -- the inner set against the same query written by
    hand; expiry exact before and after a sweep.
-4. TLS -- the gates above; handshake latency and throughput against a
-   terminator in front of the same server.
+4. TLS -- replaced by the rustls exception; no gates of its own.
 5. SDKs -- each held to the same flow `integrations/languages` runs, in CI,
    against a real server.
 6. Mobile -- each binding's tests in CI, on an iOS simulator and for Android's

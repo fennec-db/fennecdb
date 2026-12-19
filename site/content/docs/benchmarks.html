@@ -127,7 +127,7 @@ its first requests (<a href="concepts.html">Concepts</a>).</p>
 <thead><tr><th>&nbsp;</th><th class="n">fennecdb</th></tr></thead>
 <tbody>
 <tr><td>a file opened, then a read by id (<a href="vs-sqlite.html#measured">against SQLite</a>)</td><td class="n">6.0 ms</td></tr>
-<tr><td>the same, then a vector top-10</td><td class="n"><b>6.1 ms</b></td></tr>
+<tr><td>the same, then a vector top-10</td><td class="n">6.1 ms</td></tr>
 <tr><td>a server's first <code>match</code> after a start, warm against cold</td><td class="n"><a href="server.html#warm">Warm-up</a></td></tr>
 <tr><td>a Durable Object's first <code>near</code> after an eviction, by rows</td><td class="n"><a href="serverless.html#cold-start">A cold start</a></td></tr>
 <tr><td>reads' p99 while a compact runs</td><td class="n"><a href="server.html#compaction">Compaction</a></td></tr>
