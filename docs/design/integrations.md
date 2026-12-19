@@ -2076,9 +2076,16 @@ out after the end (job 151031693055, arm64, 13 December; 155928337369, x64,
 19 December) had counted 12 processes for the app where each of the 52
 launches of 26 passing jobs of the week before the second counted 9, and a
 minute after the tree was ended a process under one of the twelve's pids, or
-of the walk, was still listed; their logs named none of them. So there a parent is the app's process only if it
+of the walk, was still listed; their logs named none of them, but each shows
+one process on the runner that could not end in that minute: the workflow's
+own `provjobd.exe` (pids 8560 and 2956), started before the app and suspended by
+the job until after the wait ran out, which the walk would have taken for the
+app's had its creator's pid gone to one of the app's processes -- a lead, since neither
+log shows its parent. So there a parent is the app's process only if it
 started no later than its child (`procs()` reads each process's
-`CreationDate`), and a process seen up is waited for by its pid and its
+`CreationDate`, and the check fails where the launcher's comes back unread),
+a process under the launcher's pid that started after the launcher and
+before whatever holds that pid now is still the launcher's, and a process seen up is waited for by its pid and its
 start, never its pid alone, since the app's pids, ended, are given out again
 -- to the PowerShell each listing runs, among others. The line a start logs
 names the programs it counted (`bun.exe`, `msedgewebview2.exe x6`, ...), and a

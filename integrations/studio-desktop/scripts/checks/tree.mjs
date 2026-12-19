@@ -31,7 +31,8 @@ export const identity = (p) => (p.started === undefined ? `${p.pid}` : `${p.pid}
  * through `same`, case-blind on Windows), the `roots` still running, and every
  * process one of them started, down. `roots` maps a pid to its start
  * (undefined where it is not known); a root that has ended still claims the
- * processes it started, so the launcher's are found after it is gone.
+ * processes it started, so the launcher's are found after it is gone, its pid
+ * free or given to a later process.
  */
 export function family(all, { roots = new Map(), app = '', same = (s) => s } = {}) {
   const live = new Map(all.map((p) => [p.pid, p]));
@@ -39,8 +40,9 @@ export function family(all, { roots = new Map(), app = '', same = (s) => s } = {
   const keep = new Map(all.filter((p) => (app && same(p.command).includes(same(app))) || isRoot(p)).map((p) => [p.pid, p]));
   const ours = (p) => {
     const parent = live.get(p.ppid);
-    // A process running under the parent's pid is that parent only if it is no younger than the child.
-    if (parent) return keep.has(parent.pid) && first(parent.started, p.started);
+    // A process running under the parent's pid is that parent only if it is no younger than the child;
+    // one younger was given the pid after the parent ended, and a root that ended claims the child still.
+    if (parent && first(parent.started, p.started)) return keep.has(parent.pid);
     return roots.has(p.ppid) && first(roots.get(p.ppid), p.started);
   };
   for (let grew = true; grew; ) {

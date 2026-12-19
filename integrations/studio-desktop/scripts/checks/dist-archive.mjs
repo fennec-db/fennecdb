@@ -119,7 +119,9 @@ const family = (roots, app, all = procs()) => familyIn(all, { roots, app, same }
 
 // Whatever happens, nothing this check started is left running, the release's
 // server is closed, and what the runs added to the real home goes. By the
-// launcher's pid: its app, and its start once a listing has shown it.
+// launcher's pid: its app, and its start once a listing has shown it, so the
+// launcher is ended only as itself (`family` takes it by its pid and start),
+// never a later process given its pid.
 const started = new Map();
 let server = null;
 function endTree(pid) {
@@ -135,7 +137,6 @@ function endTree(pid) {
 function tidy() {
   for (const [pid, { app, start }] of started) {
     for (const p of family(new Map([[pid, start]]), app)) endTree(p.pid);
-    endTree(pid);
   }
   server?.close();
   const made = REAL.filter((p) => existsSync(p) && !before.has(p));
@@ -248,6 +249,7 @@ async function launchAndStop(app, launcher, label, env) {
   const main = await until(() => ours().find((p) => /[\\/]bin[\\/]bun(\.exe)?\b/i.test(p.command)), 120000, `the app's main process (logs/dist-${label}.app.log)`);
   const shown = await until(() => windowed(ours().map((p) => p.pid)), 240000, `a window of the app on screen (logs/dist-${label}.app.log)`);
   const seen = ours();
+  if (WIN) assert.ok(root.start > 0, `the launcher's start read from the listing: on Windows the walk believes a parent by its start (tree.mjs)`);
   log(`up in ${((Date.now() - t0) / 1000).toFixed(1)} s: main process ${main.pid}, a window of ${shown.pid} on screen ("${shown.title}"), ${seen.length} processes: ${programsOf(seen)}`);
 
   if (WIN) {

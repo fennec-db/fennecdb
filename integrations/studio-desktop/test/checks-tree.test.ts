@@ -77,6 +77,17 @@ test("what of the app runs on after its tree is ended is still left: one seen up
 	assert.deepEqual(leftOf([node, older], seen, { roots, app: APP, same }), []);
 });
 
+test("the launcher's pid given to a new process, what the launcher started is still the app's", () => {
+	const seen = family([node, ...runner, ...app], { roots, app: APP, same });
+	// Started by the launcher after the start-up listing, naming no folder of the app's; the launcher ended, its pid then given out again.
+	const orphan: Proc = { pid: 1500, ppid: launcher.pid, started: T + 900, command: "C:\\Windows\\system32\\conhost.exe" };
+	const taker: Proc = { pid: launcher.pid, ppid: 600, started: T + 61_000, command: "C:\\Windows\\system32\\wbem\\wmiprvse.exe -secured -Embedding" };
+	assert.deepEqual(pids(leftOf([node, taker, orphan], seen, { roots, app: APP, same })), [1500]);
+	// What the new process starts is its own, not the launcher's.
+	const its: Proc = { pid: 1504, ppid: launcher.pid, started: T + 61_100, command: "C:\\Windows\\system32\\conhost.exe 0x4" };
+	assert.deepEqual(leftOf([node, taker, its], seen, { roots, app: APP, same }), []);
+});
+
 test("a listing without starts (Linux, macOS) takes a parent pid as it is: an orphan there is given a living parent", () => {
 	const strip = (list: Proc[]) => list.map((p) => ({ pid: p.pid, ppid: p.ppid, command: p.command }));
 	const all = strip([node, ...app, { pid: 3000, ppid: 1400, started: 0, command: "/usr/lib/webkitgtk-6.0/WebKitWebProcess 15 34" }]);
