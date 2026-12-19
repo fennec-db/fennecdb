@@ -686,7 +686,8 @@ mod room_tests {
             let v = vec![(id % 97) as f32, (id % 89) as f32, (id % 13) as f32, 1.0];
             vec![("v".to_string(), Expr::Lit(Value::Vector(v)))]
         };
-        let shapes: [(&str, &dyn Fn(&mut Database)); 2] = [
+        type Fill<'a> = &'a dyn Fn(&mut Database);
+        let shapes: [(&str, Fill); 2] = [
             ("ints", &|db| {
                 let n = vec![Field::new("n", DataType::Int)];
                 many(db, "ints", n.clone(), 1..=150_000, int);
