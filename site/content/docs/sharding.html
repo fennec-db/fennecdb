@@ -197,6 +197,10 @@ replication: Connection refused (os error 61); connecting again</pre>
   </li>
 </ol>
 
+<p>This tutorial runs a router with neither flag, to show what each step does.
+A router in production wants <code>--replicas</code> and
+<code>--auto-failover</code>, as the deploy kit runs them.</p>
+
 <p><code>n1</code> can come back as <code>n2</code>'s standby, or each tenant can
 have a replica of its own on another node: both are under
 <a href="sharding-failover.html">Replicas, standbys and failover</a>.</p>

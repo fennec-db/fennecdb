@@ -2095,8 +2095,11 @@ function shapeParams(where) {
     const op = REST_OPS[k];
     if (!op) throw new FennecError(`unknown operator \`${k}\` in shape (field: ${field})`);
     if (op === 'in') {
-      // A subscription is told of its own collection's writes, and an
-      // inner query's set would not follow those of the other.
+      // The server's stream can follow an inner `get` (`/<c>/changes?where=
+      // f in (get ...)`, which a write to the other collection wakes, and
+      // which reseeds whole when it resumes), but a replica's shape is a
+      // list here and in fennec-abi's shape.rs, and no scenario holds a
+      // query in it: refused until both runners take one.
       if (v instanceof Query) {
         throw new FennecError(`a shape's \`in\` takes a list, not a query (field: ${field})`);
       }

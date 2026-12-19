@@ -105,6 +105,14 @@ in Dart (<a href="mobile.html#sync">Sync with a server</a>).</p>
 <p>The server sends the current state of each row that changed, not a log of
 every write. That is what a replica needs; it is not an audit log.</p>
 
+<p>For every write as an event, read <code>/_changes</code> (<code>--cdc</code>,
+<a href="/docs/http-reference#changes">Change data capture</a>). For a history
+that lasts, bind a statement to the writes that lands a row of it in the
+write's own block (<a href="/docs/fennecql#write-bound-statements">Statements
+bound to writes</a>), or keep an append-only collection under scoped rules,
+which a scoped token inserts into and never updates or deletes (<a
+href="/docs/auth">Auth</a>).</p>
+
 <details class="deep"><summary>Why the stream is a clock, not a log</summary>
 <p>The classic route is a transaction log: every write is an event and the
 subscriber replays them. fennecdb sends the current state of what changed
@@ -118,6 +126,26 @@ replica and wrong for anyone who wanted an audit log.</p>
 server applies. It cannot be "the latest 100": <code>order</code>,
 <code>limit</code>, <code>offset</code> and <code>count</code> are
 refused.</p>
+
+<p>"The last 100 orders" is two things, and there are two ways to get it:</p>
+
+<ul>
+  <li><b>Offline:</b> a shape kept by a filter that bounds the set, and a local
+    live query that orders and limits over it. The filter is the shape's, the
+    window is the query's.
+<pre data-lang="ts">const db = await sync({
+  url: 'https://shop.example.com',
+  shapes: [{ collection: 'orders', where: { placed: { gte: '2026-11-19' } }, key: 'key' }],
+});
+db.live(db.from('orders').order('placed', 'desc').limit(100), draw);
+</pre></li>
+  <li><b>Online:</b> <code>FennecHttp.live</code> runs the query on the
+    server after every write to what it reads, with its <code>order</code> and
+    <code>limit</code>, and nothing is kept.
+<pre data-lang="ts">const remote = connect('https://shop.example.com', { token });
+remote.live(remote.from('orders').order('placed', 'desc').limit(100), draw);
+</pre></li>
+</ul>
 
 <details class="deep"><summary>Why a shape refuses order, limit and offset</summary>
 <p>The whole database is in memory and the WASM32 address space is 4 GB, so a

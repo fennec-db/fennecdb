@@ -471,7 +471,11 @@ header, as Python's <code>http.client</code> does, reads one more.</p>
 <p>Promote a replica by hand: <code>POST /_replication/promote</code> on its
 HTTP listener, or restart it over its file with <code>--promote</code> in
 place of <code>--replica-of</code>. Keeping the old primary from taking more
-writes is up to you.</p>
+writes is up to you. A single file whose owner needs automatic failover runs
+behind a one-node-pair <code>fennec-shard</code>: the node with
+<code>--lease</code>, the router with <code>--replicas</code> and
+<code>--auto-failover</code> (<a href="sharding-failover.html#automatic-failover">Automatic
+failover</a>).</p>
 
 <details class="deep"><summary>What promotion forks, and the old primary's part</summary>
 <p>Either way forks the history where the replica stands and turns writes on.
@@ -1330,6 +1334,9 @@ fennec backup http://primary:8080 today.sealed --key-file /secrets/archive.key
 fennec restore today.sealed today.fennec --key-file /secrets/archive.key</pre>
 
 <details class="deep"><summary>How archives and backups are sealed</summary>
+<p>One archive key reads every tenant's archive on a node: tenants never hold
+it, and are kept apart by the name in each file's head, which a file of
+another tenant is refused by, not by a key of their own.</p>
 <p>A copy in a bucket or on another disk is out of reach of the machine's
 disk encryption. With a key every file of an archive — its images, its
 segments, its history, a tenant's presence — and a backup file are sealed:
