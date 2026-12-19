@@ -3025,13 +3025,22 @@ impl Tenants {
                 return Ok(false);
             };
             let refusing = t.opened == opened
-                && t.read().history().following
                 && t.repl
                     .as_ref()
                     .and_then(|r| r.follower())
                     .is_some_and(|f| f.refused())
                 && self.followed(name).0 == Some(expected);
             if !refusing {
+                return Ok(false);
+            }
+            // Let go before the database's lock is asked for, as a follow
+            // lets go before it looks (`follow_as`): asked first, the read
+            // waited behind a rebuild waiting to place a graph it built,
+            // which then placed it, never told, into a copy going. Taken
+            // back where the copy was promoted meanwhile.
+            crate::held::let_go(&t.db);
+            if !t.read().history().following {
+                crate::held::taken_back(&t.db);
                 return Ok(false);
             }
             self.delete_held(name, held).map(|_| true)
@@ -5753,8 +5762,14 @@ mod tests {
     fn worn_tenant(reg: &Tenants, name: &str, id: Option<u64>) -> Arc<Tenant> {
         keep_apart(reg);
         let (t, _) = reg.create_as(name, id).unwrap();
-        run(&t, "create collection docs (v vector<8> @hnsw(cosine))");
-        let mut db = t.db.write().unwrap();
+        wear(&mut t.db.write().unwrap());
+        t
+    }
+
+    /// [`worn_tenant`]'s collection and writes, made in `db`.
+    fn wear(db: &mut Database) {
+        let docs = "create collection docs (v vector<8> @hnsw(cosine))";
+        db.execute(&fennec_ql::parse_one(docs).unwrap()).unwrap();
         db.set_worn_floor(10);
         for gen in 0..3 {
             let rows: Vec<String> = (1..=300)
@@ -5775,8 +5790,6 @@ mod tests {
             db.execute(&fennec_ql::parse_one(&put).unwrap()).unwrap();
         }
         assert!(db.rebuild_due());
-        drop(db);
-        t
     }
 
     /// A rebuild of `t`'s worn graph under way beside it, and `stop` --
@@ -5964,6 +5977,67 @@ mod tests {
             f.halt();
         }
         drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy that refused a primary of another lineage, deleted by its
+    /// refusal (`delete_refused`), stops a rebuild under way as a delete
+    /// does, and the file goes. It read whether the copy still followed
+    /// under the database's lock before it let the database go: the read
+    /// waited behind the rebuild waiting to place its graph -- for good,
+    /// the read lock held here -- and the rebuild, never told, placed it.
+    /// A copy promoted meanwhile is kept, its let-go taken back.
+    #[test]
+    fn a_refused_copys_delete_stops_a_rebuild_under_way_rather_than_wait_it_out() {
+        let dir = scratch("worn-refused");
+        let reg = Arc::new(replicating(&dir));
+        keep_apart(&reg);
+        drop(reg.create("worn").unwrap());
+        let ours = 0x5eed_0001;
+        reg.follow_lineage("worn", Some("http://127.0.0.1:9"), Some(ours))
+            .unwrap();
+        let t = reg.get("worn").unwrap();
+        let f = Arc::clone(t.repl.as_ref().and_then(|r| r.follower()).unwrap());
+        // Halted first, so that no session of its own begins after the
+        // refusal and clears it.
+        f.halt();
+        let hello = crate::replication::Message::Hello {
+            image: false,
+            seq: 0,
+            durable: 0,
+            time_ms: 1_000,
+            lineage: vec![(u64::from(ours + 1) << 32, 0)],
+        };
+        let clocks = crate::replication::SystemClocks;
+        assert!(f.took_hello(hello, 0, &clocks).is_err());
+        assert!(f.refused());
+        drop(f);
+        let opened = t.opened;
+        // Promoted, as a fork is: its graph worn by writes of its own, as
+        // a copy's wears by its primary's -- the open of a file links its
+        // vectors anew, tombstones none.
+        let lineage = {
+            let mut db = t.db.write().unwrap();
+            let lineage = db.history().lineage.clone();
+            db.fork(0x5eed_0002 << 32).unwrap();
+            wear(&mut db);
+            lineage
+        };
+        let kept = reg.delete_refused("worn", opened, ours);
+        assert_eq!(kept.map_err(|e| e.1), Ok(false), "a promoted copy deleted");
+        assert!(
+            !crate::held::stops(&t.db),
+            "let go by a delete that kept it"
+        );
+        t.db.write().unwrap().follow(lineage).unwrap();
+        let deleting = {
+            let reg = Arc::clone(&reg);
+            move || reg.delete_refused("worn", opened, ours)
+        };
+        let (let_go, deleting) = stopping_a_rebuild(t, deleting);
+        assert!(let_go);
+        assert_eq!(deleting.join().unwrap().map_err(|e| e.1), Ok(true));
+        assert!(!dir.join("worn.fennec").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
