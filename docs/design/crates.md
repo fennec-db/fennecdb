@@ -391,13 +391,22 @@ deny `clippy::arithmetic_side_effects` at their tops
 ([conventions.md](conventions.md#arithmetic)), and are fuzzed:
 `bucket_answer` and `bucket_xml` ([conventions.md](conventions.md#fuzzing)).
 A listing walked is held to 4 M keys and to a continuation that moves --
-the page it was asked for never named as the next, and a thousand pages
-in a row at most that hold nothing and name a next (`EMPTY_PAGES_MOST`):
-a page of keys moves past the last, but pages of none naming one another,
-two tokens in turn, were walked for ever (found in the review's second
-round, 19 December 2026), while a versioned bucket's delete markers may
-make an honest store answer some -- a listing of uploads alike, and
-to byte order across its pages: R2 lists a key after a longer one it
+no page it read named again as a next (`Pages`: the page asked for at
+once, any other by Brent's cycle finding, one name kept and kept anew
+at each power of two, so a loop is found within three times the longer
+of its length and the pages before it), and as many pages that hold
+nothing and name a next as keys (`EMPTY_PAGES_MOST`): a page of keys
+moves past the last, but pages of none naming one another, two tokens in
+turn, were walked for ever (found in the review's second round, 19
+December 2026). Its first bound, a thousand such pages in a row, was
+wrong: a versioned bucket's delete markers make an honest store answer
+such pages, S3 does not say how many markers a page moves past, and an
+archive's prune leaves a run of them at the head of its segments that
+grows at each prune -- in the bucket the docs advise for an archive --
+so prune, restore and verify of an old archive would have been refused;
+a loop is now refused as soon as a name comes back, and only a store
+naming a new page for ever meets the count -- a listing of uploads
+alike, and to byte order across its pages: R2 lists a key after a longer one it
 begins where the longer one's next byte is at or below `9` (measured 14
 December 2026), and that listing is refused, never read in R2's order --
 a line writes no such pair, so R2's listing of a line is in byte order
