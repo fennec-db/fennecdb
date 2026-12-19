@@ -125,7 +125,15 @@ fn the_metrics_are_the_dump_and_every_name_the_code_declares_is_in_one() {
         "--auth-delay",
         "0",
     ]);
-    api_dump::merge(&mut seen, &scrape(&node, ADMIN));
+    let text = scrape(&node, ADMIN);
+    // A node counts its tenants' waited-out syncs under a file primary's
+    // name, which a file's scrape shows already: held here, where only the
+    // node's would show it missing. None yet, its count the process's.
+    assert!(
+        text.contains("\nfennec_replication_sent_waits_timed_out_total 0\n"),
+        "{text}"
+    );
+    api_dump::merge(&mut seen, &text);
 
     // A file whose home is a bucket (`--archive-to s3://`), on the stand-in
     // S3 server: its `fennec_archive_*` families.

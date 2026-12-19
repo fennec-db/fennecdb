@@ -120,6 +120,35 @@ fn a_replica_serves_reads_refuses_writes_and_takes_over_when_promoted() {
         metric(&replica, "fennec_change_sequence"),
         metric(&primary, "fennec_change_sequence")
     );
+    // The primary's durable writes wait for the replica's stream, keeping
+    // up, and the replica's disk holds what it applied: its `seq` applied,
+    // its `durable` synced, under `--sync always` a message at a time.
+    // Each polled: the replica can hold a write before the primary's stream
+    // notes it sent it, and applies a message before it syncs it.
+    let said = |node: &Server, field: &str| {
+        let a = node
+            .http()
+            .with_token(TOKEN)
+            .ask("GET", "/_replication/status", "");
+        assert_eq!(a.status, 200, "{}", a.body);
+        support::column(&a.body, field)
+    };
+    while said(&primary, "waited") != ["true"] {
+        assert!(
+            Instant::now() < deadline,
+            "the primary's writes wait for no stream: {:?}",
+            said(&primary, "waited")
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    while said(&replica, "durable") != said(&replica, "seq")[..1] {
+        assert!(
+            Instant::now() < deadline,
+            "the replica's disk stayed behind"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(metric(&primary, "fennec_replication_sent_waits_timed_out_total").is_some());
     let _ = primary.signal(SIGKILL);
 
     let (status, body) = post(&replica, "/_replication/promote");
