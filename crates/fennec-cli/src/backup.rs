@@ -204,9 +204,10 @@ const BUCKET: &str = r#"
   https:// or, said once, plain http:// -- never with a session token to
   another machine. The key pair is AWS_ACCESS_KEY_ID and
   AWS_SECRET_ACCESS_KEY (AWS_SESSION_TOKEN with it), else the container's
-  (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI or _FULL_URI, on ECS and
-  Fargate); the region AWS_REGION or AWS_DEFAULT_REGION. A store that does
-  not honour If-None-Match: * is refused before anything is written.
+  (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI or _FULL_URI, on ECS, Fargate
+  and EKS Pod Identity); the region AWS_REGION or AWS_DEFAULT_REGION. A
+  store that does not honour If-None-Match: * is refused before anything
+  is written.
 "#;
 
 const DURATION: &str = r#"
@@ -556,6 +557,13 @@ pub fn main(command: &str, args: &[String]) -> Code {
         Key::from_file(Path::new(p)).unwrap_or_else(|e| fail(&format!("--key-file {p}: {e}")))
     });
     let archive = |dir: &str| Archive::with_key(dir, key.clone());
+    // The archive a verify, a prune or a restore reads: one there, never
+    // made at a name with nothing at it, and not there a failure (1), as
+    // `--tenants` meets a root not there. Opened as an archiver's, a path
+    // mistyped or not yet synced down became an empty directory of that
+    // name, which a verify and a restore then failed as an archive with no
+    // image and a prune let go of nothing in, exiting 0.
+    let existing = |dir: &str| std::fs::metadata(dir).and_then(|_| archive(dir));
     // A bucket's: a restore goes on below, under the lock of the file it
     // writes.
     if let Some(p) = &place {
@@ -635,7 +643,7 @@ pub fn main(command: &str, args: &[String]) -> Code {
             };
         }
         let iso = |t: u64| fennec_core::time::format_iso(t as i64);
-        return match archive(dir).and_then(|a| a.verify()) {
+        return match existing(dir).and_then(|a| a.verify()) {
             Ok(v) => {
                 println!("{dir}: {} images, {} segments", v.images, v.segments);
                 // A tenant's line read as one database's says whose it is:
@@ -672,13 +680,13 @@ pub fn main(command: &str, args: &[String]) -> Code {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        return match archive(dir).and_then(|a| a.prune(keep.as_millis() as u64, now)) {
+        return match existing(dir).and_then(|a| a.prune(keep.as_millis() as u64, now)) {
             Ok((images, segments)) => {
                 println!("{dir}: let go of {images} images and {segments} segments");
                 Code::Ok
             }
             Err(e) => {
-                eprintln!("fennec prune: {e}");
+                eprintln!("fennec prune: {dir}: {e}");
                 Code::Failed
             }
         };
@@ -807,7 +815,8 @@ pub fn main(command: &str, args: &[String]) -> Code {
                 Source::Sealed(archive::open_sealed(Path::new(a), key)?)
             }
             "restore" => {
-                let arch = archive(a)?;
+                let arch =
+                    existing(a).map_err(|e| std::io::Error::new(e.kind(), format!("{a}: {e}")))?;
                 Source::Planned(arch.plan(target)?, Box::new(arch))
             }
             _ => unreachable!("dispatched by main"),

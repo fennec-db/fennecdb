@@ -424,6 +424,43 @@ export async function waitWindow(key, after = 0, ms = STUDIO_MS) {
 }
 
 /**
+ * Where the load of the app's own page `key` (`launcher`, `newdb`) stood, from
+ * its reports after the `after`th: made, asked for, committed, its text first
+ * drawn (the HTML's own, before its script runs) and loaded (the document's
+ * `load`, reported as dom-ready: its stylesheet and script fetched and run).
+ */
+export function pageSteps(key, after = 0) {
+  const its = lines().slice(after).filter((l) => l.key === key);
+  const at = (what) => {
+    const l = its.find((x) => x.what === what);
+    return l ? `${(l.since / 1000).toFixed(1)} s` : 'not yet';
+  };
+  return `made ${at('window-created')}, asked for ${at('will-navigate')}, committed ${at('did-commit-navigation')}, drawn ${at('page-text')}, loaded ${at('dom-ready')}`;
+}
+
+/**
+ * The main window drawn with the main process's answer, in a report after the
+ * `after`th. Its page asks for what it shows (`overview`) once its own script
+ * runs, and only that answer fills in the bundled server's version; before it a
+ * click went nowhere on Windows. Two events, each waited for: the page loaded,
+ * bounded as a cold browser's first load is (STUDIO_MS), then the answer,
+ * bounded from that load. On a check's first launch the main window is a
+ * WebView2 browser of its own in a new store too, and its stylesheet and
+ * script, which the main process serves over views://, were asked for 0 to 5 s
+ * after its HTML in 111 of 120 first launches, 6 to 30 s in seven, and not
+ * within the 20 s `newdb` gave the whole in one (job 155871639444: committed
+ * at 1.1 s, its HTML's text at 1.8 s, unstyled and unanswered to the end); in
+ * the same store again, 0 s in 13 of 13. The answer came 41 to 326 ms after
+ * the load in the seven kept reports that have both
+ * (docs/design/integrations.md#studio-desktop).
+ */
+export async function waitLauncher(after = 0) {
+  const its = (l, i) => i >= after && l.key === 'launcher';
+  await waitFor((l, i) => its(l, i) && l.what === 'dom-ready', STUDIO_MS, () => `the main window's page loaded (${pageSteps('launcher', after)})`);
+  return waitFor((l, i) => its(l, i) && l.what === 'page-text' && /Bundled server fennec-server/.test(l.text), 20000, "the main window drawn with the main process's answer, after its page loaded");
+}
+
+/**
  * The blank view Electrobun made for the studio window `key` (`own-view`, the
  * last one for `key` before the `before`th report: that window's): kept on
  * macOS, removed on Windows and Linux (src/bun/windows.ts). On macOS a removal

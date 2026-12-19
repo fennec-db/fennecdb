@@ -1,12 +1,14 @@
 //! The container's credentials (ECS, Fargate) against a stand-in of its
 //! endpoint: the pair it answers signs, asked again once within five
 //! minutes of its expiry and not before; a hostile, failing or silent
-//! endpoint refused within its one bound, with nothing written; and no
-//! secret it gave -- nor its token or its path -- in an error, a log line
-//! or a `Debug` (docs/design/crates.md#the-bucket-client).
+//! endpoint refused within its one bound, with nothing written; a token
+//! file read again at every fetch, and one that cannot go in a header
+//! asking nothing; and no secret it gave -- nor its token or its path --
+//! in an error, a log line or a `Debug`
+//! (docs/design/crates.md#the-bucket-client).
 
 use crate::Lines;
-use fennec_bucket::container::Endpoint;
+use fennec_bucket::container::{Endpoint, TOKEN_FILE_MOST};
 use fennec_bucket::stand_in::{Key, StandIn};
 use fennec_bucket::{Address, Bucket, Source};
 use fennec_http::crypto::Secret;
@@ -14,6 +16,7 @@ use fennec_http::objects::Objects;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -179,10 +182,23 @@ fn key(access: &str, secret: &str, token: &str) -> Key {
 /// A bucket of `s` signed with what `agent` answers, its fetch bounded by
 /// `within`, its lines kept.
 fn bucket(s: &StandIn, agent: &Agent, within: Duration) -> (Bucket, Lines) {
+    bucket_filed(s, agent, within, None)
+}
+
+/// As [`bucket`], and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` naming
+/// `file` where one is given, `AWS_CONTAINER_AUTHORIZATION_TOKEN` set
+/// beside it.
+fn bucket_filed(
+    s: &StandIn,
+    agent: &Agent,
+    within: Duration,
+    file: Option<&Path>,
+) -> (Bucket, Lines) {
     let url = format!("http://127.0.0.1:{}{PATH}", agent.port);
     let env = |n: &str| match n {
         "AWS_CONTAINER_CREDENTIALS_FULL_URI" => Some(url.clone()),
         "AWS_CONTAINER_AUTHORIZATION_TOKEN" => Some(AUTH.to_string()),
+        "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE" => file.map(|f| f.display().to_string()),
         _ => None,
     };
     let Source::Container(e) = Source::from_env(&env).unwrap() else {
@@ -363,4 +379,119 @@ fn no_secret_the_container_gave_reaches_an_error_or_a_log_line() {
     let e = Endpoint::from_env(&env).unwrap_err();
     clean("a start refused", &e);
     assert!(e.contains("AWS_CONTAINER_CREDENTIALS_FULL_URI"), "{e}");
+}
+
+/// A directory of the test's own, taken away as it drops.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(what: &str) -> Scratch {
+        let d = std::env::temp_dir().join(format!(
+            "fennec-bucket-{what}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&d).unwrap();
+        Scratch(d)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// EKS Pod Identity names its token by a file the kubelet rotates in
+/// place: each fetch sends what the file holds then, its line's end taken
+/// off, and never `AWS_CONTAINER_AUTHORIZATION_TOKEN` beside it (the AWS
+/// SDKs' order). Mutation: the file read once, at the start -- the second
+/// fetch sends the first token; or not read at all -- the variable's
+/// token is sent, and the agent of EKS refuses it.
+#[test]
+fn a_token_file_is_read_again_at_every_fetch() {
+    let s = StandIn::start(
+        &["bucket"],
+        vec![
+            key("ASIAFIRST", SECRET_A, TOKEN_A),
+            key("ASIASECOND", SECRET_B, TOKEN_B),
+        ],
+    )
+    .unwrap();
+    // The first pair is due at once (it expires within five minutes), so
+    // the second create fetches again.
+    let agent = Agent::start(vec![
+        pair("ASIAFIRST", SECRET_A, TOKEN_A, 120),
+        pair("ASIASECOND", SECRET_B, TOKEN_B, 3600),
+    ]);
+    let dir = Scratch::new("token");
+    let file = dir.0.join("eks-pod-identity-token");
+    std::fs::write(&file, "AUTHMARKER-file-one\n").unwrap();
+    let (b, lines) = bucket_filed(&s, &agent, Duration::from_secs(5), Some(&file));
+    b.create("one", b"1").unwrap();
+    std::fs::write(&file, "AUTHMARKER-file-two").unwrap();
+    b.create("two", b"2").unwrap();
+    let heads = agent.heads();
+    assert_eq!(heads.len(), 2);
+    for (h, token) in heads
+        .iter()
+        .zip(["AUTHMARKER-file-one", "AUTHMARKER-file-two"])
+    {
+        assert!(
+            h.contains(&format!("\r\nauthorization: {token}\r\n")),
+            "{h}"
+        );
+        assert!(!h.contains(AUTH), "{h}");
+    }
+    for l in lines.lock().unwrap().iter() {
+        clean("a log line", l);
+    }
+    clean("the bucket's Debug", &format!("{b:?}"));
+}
+
+/// A token file that cannot go in a header -- missing, empty, a line's
+/// end inside it that would begin another field, past its bound, a byte
+/// that is no text -- fails the fetch before anything is sent, named by
+/// its variable and never by a byte of it. Mutation: the file's bytes not
+/// held to a header's -- the agent is sent a field the file made.
+#[test]
+fn a_token_file_that_cannot_be_sent_asks_nothing() {
+    let s = StandIn::start(&["bucket"], vec![key("ASIAFIRST", SECRET_A, TOKEN_A)]).unwrap();
+    let dir = Scratch::new("tokens");
+    let cases: Vec<(&str, Option<Vec<u8>>)> = vec![
+        ("missing", None),
+        ("empty", Some(b" \n\n".to_vec())),
+        (
+            "a line's end inside",
+            Some(b"AUTHMARKER-a\r\nx-injected: AUTHMARKER-b".to_vec()),
+        ),
+        (
+            "past its bound",
+            Some([b"AUTHMARKER".as_slice(), &[b'a'; TOKEN_FILE_MOST]].concat()),
+        ),
+        ("no text", Some(b"AUTHMARKER\x00\xff".to_vec())),
+    ];
+    for (what, body) in cases {
+        let file = dir.0.join(what.replace(' ', "-"));
+        if let Some(b) = &body {
+            std::fs::write(&file, b).unwrap();
+        }
+        let agent = Agent::start(vec![pair("ASIAFIRST", SECRET_A, TOKEN_A, 3600)]);
+        let (b, lines) = bucket_filed(&s, &agent, Duration::from_secs(5), Some(&file));
+        let e = b.create(what, b"x").unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"),
+            "{what}: {e}"
+        );
+        clean_err(what, &e);
+        assert!(agent.heads().is_empty(), "{what}: {:?}", agent.heads());
+        for l in lines.lock().unwrap().iter() {
+            clean("a log line", l);
+        }
+    }
+    assert!(s.keys("bucket").is_empty(), "nothing was written");
 }

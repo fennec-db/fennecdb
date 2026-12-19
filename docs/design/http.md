@@ -1296,6 +1296,103 @@ router counts none of its own: a tenant's streams reach its node through
 whichever router a client dialed, so a router's count would be its part of
 each tenant's.
 
+### Memory as the system counts it
+
+`--max-memory` holds the database's footprint (`Database::memory_bytes`,
+`fennec_memory_bytes`), which is not what a machine or a container counts:
+an allocator's slack, a graph build's buffers and a statement's own memory
+sit outside it -- a node's tenant of 1 000 rows under a `@hash` held 241
+KB of its container against 160 counted (`make capacity-bench`,
+sharding-reference.html#tenant-memory). An outside review of the docs
+(19 December 2026) asked for limits managed by RSS instead. The footprint
+stays what refuses writes: RSS does not fall as rows are deleted -- an
+allocator keeps much of what is freed for its next allocation -- so a
+ceiling on RSS, once met, would refuse writes that no `del` could make
+room for, where the footprint falls with what a delete gives back. What
+was missing was the figure to watch beside it, and `/_metrics` had none.
+
+Every exposition's head (`metrics::head`, the router's too) now writes
+three gauges, asked of the system at the scrape and never between -- a
+timer would be a thread a process for a figure only a scrape reads:
+
+- `fennec_process_resident_memory_bytes`: `/proc/self/statm`'s resident
+  pages times the page size on Linux (the one line of seven numbers the
+  kernel writes without walking the mappings, as `status` and `smaps` do),
+  `task_info`'s `MACH_TASK_BASIC_INFO` on macOS (declared by hand, as
+  `cache.rs`'s other calls of the system are), and the working set from
+  `K32GetProcessMemoryInfo` on Windows, which kernel32 exports so nothing
+  else is linked. Each includes the pages of the mapped file the process
+  has read, the system's to take back. The name is Prometheus's process
+  collector's, `process_resident_memory_bytes`, under the `fennec_` every
+  family carries, as `fennec_start_time_seconds` is.
+- `fennec_cgroup_memory_bytes` and `fennec_cgroup_memory_limit_bytes`: in
+  a cgroup v2, `memory.current` less `memory.stat`'s `file`, and
+  `memory.max`, of the group whose limit leaves the least room from the
+  process's own up to the root (`cache::charge`) -- the walk
+  `cache::room` makes to time a compaction (engine's "A file is compacted
+  before it outgrows the page cache"), now one function both read
+  (`cgroup::bound`), so the group an alert watches is the one the
+  compaction's room was read from. With no limit up the tree, the
+  process's own group's charge and no limit. The page cache is left out
+  because the kernel reclaims it before the OOM killer runs: what is left
+  is what meets the limit. cAdvisor's working set leaves out only the
+  inactive file pages; the active ones are dropped too before a kill, and
+  `room` already counted it this way. `file` counts tmpfs and shared
+  memory too, which the kernel cannot drop without swap; a database on
+  tmpfs is not what these are for. cgroup v1, which `room` still reads,
+  is not read here: a host on it shows neither gauge, and one can be
+  added beside the v2 walk if such hosts ask.
+
+The cgroup's two families are declared in every scrape, on every machine,
+and sampled where read: the limit only where one is set, neither outside a
+cgroup v2. Written only where read, a scrape on a Mac or in CI's runner
+(a cgroup v2 with no limit) would declare neither, and both the alert
+rules' check (`fennec-shard/tests/datadog.rs`, every metric a rule reads
+declared by a scrape) and the API dumps (every family declared with its
+labels) would hold a different surface on each machine; the dumps take
+these two without a sample (`api_dump::SAMPLED_WHERE_READ`), as they carry
+no label. The deploy kit's `FennecMemoryNearLimit` fires on the charge past
+nine tenths of the limit for five minutes, never where either is absent.
+
+Tested: `fennec-http/tests/resident.rs`, a binary of its own, maps 128 MiB
+of the system (not the allocator, which may zero a block, and on macOS kept
+one freed, the gauge unmoved) and holds the gauge under a quarter of it
+above where it was while unwritten, at three quarters more once a byte of
+every page is written, and three quarters less once unmapped -- failing
+when statm's first field (the size) is read, when the pages are not
+multiplied by the page size, and on macOS when `virtual_size` or
+`resident_size_max` is read; `cache::tests::the_charge_is_the_binding_group_s_less_its_page_cache`
+over a tree of files, failing when the page cache is not taken off, or when
+the group with the least limit, or the most room, is taken for the least
+room. The sanitized tests (`make sanitize`, conventions.md#sanitizers) run
+none of fennec-http's, so `cache::tests::the_resident_memory_is_what_the_system_tells_of_the_process`
+reaches the calls of the system in fennec-core's own: `resident` read
+between two readings of the same counter by another reader
+(`/proc/self/status`'s `VmRSS`, `ps` on macOS) and holding it within half
+and twice them, as the binary's other tests allocate beside it, and the
+charge, where the process's group is charged, at least half its own
+anonymous pages -- failing on Linux (in Docker) when the pages are not
+multiplied by the page size, when statm's size is read, or when a charged
+group reads as none, and on macOS when `virtual_size` is read or the count
+is one short of the struct.
+
+Cost: a scrape asks each figure once, and nothing else runs or counts --
+no request or write pays anything. On macOS (arm64, release) `task_info`
+took 0.65 to 0.84 µs a call, and a scrape of a fresh file's server went
+from 69.7 to 72.5 µs at the median, its body from 9 555 to 10 432 bytes
+(eight rounds of 2 000 scrapes over one keep-alive connection, the two
+builds in turns, a Python client, the machine's load about 3 of 8 cores).
+On Linux, in Docker's VM on the same Mac (aarch64), `statm` took 1.7 to
+3.4 µs a call and the cgroup's walk 15 to 32 µs, most of it the kernel
+writing `memory.stat` -- the same with `--memory 1g` and without. Together
+about 22 µs: on Linux, where the containers these are for run, a scrape
+as long as macOS's would take some 30% longer, not 4%, still paid by the
+scrape alone. The
+release binaries grew by their code alone: fennec-server's `__text` by
+448 bytes on macOS (the file by 128), fennec-shard's by 512 (the file by
+16 KiB, one step of the segment's page alignment); the browser module
+holds none of it, `cache` being `std-fs`'s.
+
 ## Statement counts
 
 **`/_stats/statements` counts by shape, a tenant's apart.** Every
@@ -3475,7 +3572,19 @@ connection: closed under a `poll`, its number taken by the next connection
 would be watched in its stead, and that connection's moves woken the wrong
 stream. The wait is only where the round under way took the socket in
 (`Entry::polled`): a stream that ended because its socket moved was
-disarmed, and waits for nothing. A wake runs on the watcher's thread
+disarmed, and waits for nothing. The wait is bounded: every 10 ms
+(`AGAIN`) the stream rings again until the round ends. Its own ring may
+not have gone out -- on Windows a datagram's `send` refused -- and the
+retry at the next ring helped only a stream that came after: with no
+other stream to ring and no socket to move, the round never ended, and
+the ending stream's thread and its places under `--http-max-streams` and
+in its tenant's quota were held with it (found after wave BJ;
+`a_watch_whose_own_ring_failed_is_let_go`, its ring made to fail with its
+socket in the `poll`, waited out the test's minute before the bound). A
+round ends within microseconds of a ring that went out, and a ring while
+the bell is still unheard writes nothing, so a round that is slow to end
+costs a flag's swap each 10 ms; idle, nothing waits, so no timer runs. A
+wake runs on the watcher's thread
 under its lock, so what it reaches -- a hub, a relay's node connection --
 is still there; none blocks. A watcher whose `poll` fails (other than
 interrupted) says so and ends; every stream then is found at its next

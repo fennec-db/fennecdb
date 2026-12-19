@@ -128,7 +128,7 @@ pub fn tail() -> Vec<String> {
 /// The sync subject's checks.
 mod sync_checks {
     use super::Failure;
-    use crate::sync::{rows_of, World};
+    use crate::sync::{rows_of, Land, World};
     use fennec_abi::sync::{shape::member, TEMP_BASE};
     use fennec_core::json;
     use fennec_core::prelude::*;
@@ -266,7 +266,9 @@ mod sync_checks {
             // each row the app alone writes is as its last acknowledged
             // write left it. A write in doubt may have landed or not, never
             // twice; one resent past its key's lifetime is a documented
-            // window.
+            // window. A row the other client wrote too ends at the last
+            // write the server ran, whoever made it: its writes folded in
+            // that order, the app's last one over it among them.
             for (n, e) in &self.expect {
                 let rows = rows_of(
                     &self.server.read(),
@@ -277,6 +279,34 @@ mod sync_checks {
                 }
                 if rows.len() > 1 {
                     return fail("twice", format!("write n={n} landed {} times", rows.len()));
+                }
+                if self.shared.contains(n) {
+                    let last = self.last_key.get(n);
+                    if let (false, Some(key)) = (e.doubt, last) {
+                        if !self.landed.contains_key(key) {
+                            return fail(
+                                "lost write",
+                                format!("the app's last write over n={n}, {key}, never ran: {e:?}"),
+                            );
+                        }
+                    }
+                    let ran = self.ran.get(n).map(Vec::as_slice).unwrap_or_default();
+                    let end = Land::fold(ran.iter().map(|(_, l, _)| l));
+                    let held = rows.first().map(|r| match r.values.first() {
+                        Some(Value::Text(t)) => t.clone(),
+                        v => format!("{v:?}"),
+                    });
+                    if held != end {
+                        return fail(
+                            "shared row",
+                            format!(
+                                "n={n}, written by the app and the other client: the server \
+                                 holds {held:?}, the last write it ran left {end:?} \
+                                 (its writes, by change: {ran:?})"
+                            ),
+                        );
+                    }
+                    continue;
                 }
                 if e.doubt {
                     continue;

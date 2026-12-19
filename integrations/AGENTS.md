@@ -102,8 +102,10 @@ app's words (`cmd-failed`). A check waits for a studio's load only where it
 tests the page, else for its window's studio asked for (`waitWindow`,
 `checks/orphan.mjs`): on Windows each window's first load waits out a cold
 WebView2 browser, 30.7 s on a slow runner, so there a first load's wait is
-bounded at 90 s (`STUDIO_MS`), set from that spread, never a sleep; a failed
-one says that window's own steps (`loadSteps`), the app's log being
+bounded at 90 s (`STUDIO_MS`), set from that spread, never a sleep, the main
+window's too, the answer its page asks for bounded from its load
+(`waitLauncher`); a failed
+one says that window's own steps (`loadSteps`, `pageSteps`), the app's log being
 buffered. On the arm64 runner its provisioner's WSL poll, whose install
 prompt comes over the window in front every 90 s whichever host its console
 has, is paused for the job and the prompt closed, never a key sent to it, the

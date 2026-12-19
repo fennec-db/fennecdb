@@ -219,6 +219,30 @@ as bit codes (<a href="concepts.html#quantized-indexes"><code>quant=</code></a>)
 mapped: there the whole file is in memory, inside WASM32's 4 GB address
 space, which is the real ceiling there.</p>
 
+<p id="past-the-browsers-memory">A page's database grows its memory until
+the browser lets it grow no further, often well short of 4 GB, and never
+gives any back. Past that point it refuses writes rather than stop. A write
+the memory has no room for is refused and put back whole, with the error
+<code>quota: the module's memory, 512 MiB, has no room for the write: it is
+put back</code>. A statement whose text or parameters take the memory as
+they are read is refused the same way, before it runs. Every later write
+that adds data is refused the same way until there is room again: 4 MiB
+free in one piece, which the refused write usually gives back. Deleting
+rows rarely does, since the memory rows took stays with the database;
+opening the database again does. Reads, deletes and the sync's own
+bookkeeping keep working. To make this work, the module sets 4 MiB aside once its
+memory reaches 16 MiB, so the last 4 MiB the browser would allow are kept
+for finishing a write cleanly. A <a href="sync.html#seeds-in-parts">synced
+seed</a> the memory cannot hold is refused before any of it lands, and the
+replica is kept as it was. One allocation larger than those 4 MiB that the
+memory has no room for can still stop the module: a large index table, a
+read's answer being copied out, a write of more than 4 MiB to several
+collections at once, the journal a persisted page keeps between saves, or a
+single statement of hundreds of thousands of rows. When that happens, every
+call says so, and the database has to be opened again (from
+<a href="sync.html#persisting-the-replica"><code>persist</code></a> or its
+file).</p>
+
 <p><code>Database::memory_bytes()</code> sums the segment bytes, the offset
 indexes, the vector arenas, the graph links, and the text, sparse, hash and
 ordered indexes, and <code>--max-memory</code> uses it before every write
@@ -243,6 +267,17 @@ hash index.</p>
 <p>So the ceiling is an early warning, not a guarantee. A third of the
 container memory is a sensible start: it covers both this 60–75% ratio and
 <code>compact</code>'s 3× peak.</p>
+
+<p>The footprint is still what refuses writes, and on purpose: RSS does not
+fall as rows are deleted — an allocator keeps much of what is freed for its
+next allocation — so a ceiling on RSS would refuse writes that no
+<code>del</code> could make room for. What to watch against the container
+is on <code>/_metrics</code>: <code>fennec_process_resident_memory_bytes</code>,
+the process's RSS, and in a cgroup v2 <code>fennec_cgroup_memory_bytes</code>,
+the cgroup's charge less its page cache, against
+<code>fennec_cgroup_memory_limit_bytes</code>, the limit it meets. The
+deploy kit alerts when the charge passes 90% of the limit for 5 minutes
+(<a href="monitoring.html#memory">Memory against a container</a>).</p>
 
 <p>Past one machine the data is split by tenant, not by row: each tenant is a
 file of its own, nodes hold many, and a router forwards each request to the

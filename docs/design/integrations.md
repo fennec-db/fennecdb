@@ -1486,10 +1486,50 @@ has.
   (`LOCALAPPDATA` moved for the app: a file opened from Explorer starts the
   app in the system's environment, so `finder` would test another layout, and
   a user's stores are on the system disk), and a load again on a timer (a
-  stalled disk stalls it again). Left open: the `files` fetch that failed, and
-  the launcher's own waits (20 s, `views://`), which timed out four times in
+  stalled disk stalls it again). Left open: the `files` fetch that failed.
+  The launcher's own waits (20 s, `views://`), which timed out four times in
   the same span (the one whose reports are kept, 4 December, with its page
-  drawn and the main process's answer not).
+  drawn and the main process's answer not), had the next item's signature.
+- **The main window's own files.** On 19 December `newdb` timed out again
+  waiting 20 s from the app's start for the main window drawn with the main
+  process's answer (job 155871639444, #935's, which changed nothing it runs).
+  The window was made at 53 ms, its page asked for at 1.0 s and committed at
+  1.1 s, its HTML's text drawn at 1.8 s, then nothing for 19 s: no
+  `dom-ready`, and the text still the HTML's own, "This Mac" and no version.
+  In the seven kept Windows reports whose main window loaded, its text turned
+  to the stylesheet's capitals at the load and to "THIS PC" and
+  "fennec-server 0.2.0", the answer's words, 41 to 326 ms after it. So the
+  page's stylesheet and script never ran, and its script, which asks for the
+  overview as it starts, never asked: no message was sent to be dropped, and
+  the main process had nothing to answer. The app's log ends at the HTML's
+  read, but it is buffered (the page's text, which came over the event
+  bridge, has no line there either).
+
+  In the 15 Windows check-log artifacts still kept (14 runs, 6 to 19
+  December), the launcher's first launch in a fresh store, in the eight checks
+  that open it (`warmup`'s installed copy, quit once its HTML is drawn, left
+  out), had Electrobun read `views://ui/app.css` and
+  `views://launcher/index.js` 0 to 5 s after its HTML in 111 of 120 launches,
+  6, 8, 9, 12, 16, 17 and 30 s after it in seven, and not
+  before the app was killed in `newdb`'s and in a `backups` that failed (run
+  49329491676, its studio window never committing either); `serve`'s relaunch
+  in the store its first launch made, 0 s in 13 of 13. Electrobun answers a
+  `views://` request on the UI thread as it comes, and that thread logged the
+  same page's bridge messages during the gaps: the requests reached it late.
+  So the time is the cold browser's, a studio's first load's tail met by the
+  first page of a WebView2 browser in a new store.
+
+  A check now waits for the main window's page loaded (its `dom-ready`,
+  after its stylesheet and script), bounded as a cold browser's first load
+  is (`STUDIO_MS`), then for the answer, bounded at 20 s from that load
+  (`waitLauncher`; `newdb`, `pages` and `menu`, the three that need it). A
+  passing check takes no longer. On a Mac, with the built page's script held
+  22 s by a busy loop at its top (in the built bundle only), the old wait
+  failed as CI's had (24.4 s) and the new one passed (35.6 s: loaded at 22.4
+  s, answered at 23.3 s). Rejected: the answer pushed by the main process once
+  the page could take it (nothing had asked, and a page whose script never
+  ran takes no message), and one longer wait for both (it would bound the
+  main process's answer by the browser's load).
 
 Desktop integration (phase 3 of #578). A `.fennec` opens from Explorer and a
 file manager, the app registers itself for that, the menus' keys, the last
