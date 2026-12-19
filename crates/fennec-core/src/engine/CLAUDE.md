@@ -119,7 +119,14 @@ copy reads each primary's write as it was made (`Schema::read_written`),
 refusing one made by other places. From the first store it changes until
 each points at the new file, a panic, a store refusing or a file the sink
 cannot map fails the database (`compact_unwound`, `repoint`); a refusal the
-server's compaction meets again is logged once and counted.
+server's compaction meets again is logged once and counted. A compact
+[asks its volume for its room](../../../../docs/design/storage.md#a-compact-asks-for-its-room)
+before it writes -- its graph phase, its side file, under the lock before
+any store changes (`Database::room_to_compact`, `Sink::free_bytes`, which
+every sink wrapping a file's passes on) -- the live bytes and `kept`, and
+an eighth more, 16 MiB at least (`Garbage::room`); short of it, refused as
+`Error::Io` naming both (`NO_ROOM`, 507), nothing written and the database
+not failed. A volume that does not say compacts as before.
 
 The file a compact, a checkpoint or an adopted image replaced is [let go
 of in steps](../../../../docs/design/storage.md#a-replaced-file-let-go-of-in-steps)
