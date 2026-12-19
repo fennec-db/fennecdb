@@ -474,6 +474,17 @@ after a call form's submit: the test's own call answered before the editor
 had mounted, 5 runs in 100 on one core (`docker run --cpus=1`) and none in
 84 with the root checked.
 
+A test whose subject is not the pointer makes its write through the page
+(`examples/collab`'s `nudge`, the replica's own update), never by a drag
+in a window it has just opened: Chrome now and then takes the first
+pointer events sent to such a window as at its corner. Rookery's
+connection-budget test dragged a card in its third window: the page saw
+the press at (0, 0) on the header and the moves on from there, nothing
+was written, and its wait for the write in the queue ran out (CI on #942;
+3 runs in 40 of that test alone, `--cpus=3` beside two busy loops, none
+in 80 writing through the replica). The card's place on the page was
+right before and after, and a move sent later landed where it was sent.
+
 ## The clock
 
 A test reads the clock from below. A sleep never ends early, so `took >=
