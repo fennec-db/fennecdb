@@ -779,15 +779,17 @@ pub struct World {
     /// sent again running anew. Each app row's writes as the server ran
     /// them, the app's and the other client's that wrote (`true`), by the
     /// change; a power loss takes those past the change it kept. The rows
-    /// the other client wrote, or reached for; and the key of the app's
-    /// last write over each row.
+    /// the other client's writes changed; and the key of the app's last
+    /// write over each row.
     pub(crate) landed: BTreeMap<String, u64>,
     pub(crate) ran: BTreeMap<i64, Vec<(u64, Land, bool)>>,
     pub(crate) shared: BTreeSet<i64>,
     pub(crate) last_key: BTreeMap<i64, String>,
-    /// The other client's writes over a row an app write still queued
-    /// reaches, for the run's line.
-    raced: u64,
+    /// The other client's writes that changed a row while app writes over
+    /// it waited in the queue: the change each made, and the keys waiting.
+    /// A race once one of those runs after it (`World::races_run`, the
+    /// run's line); a write that reached no row, or none waiting, is none.
+    races: Vec<(u64, Vec<String>)>,
     pub(crate) refused: Vec<String>,
     pub(crate) violations: Vec<Failure>,
     /// S-step-5: the write out, and the ids the core cancelled.
@@ -913,7 +915,7 @@ impl World {
             ran: BTreeMap::new(),
             shared: BTreeSet::new(),
             last_key: BTreeMap::new(),
-            raced: 0,
+            races: Vec::new(),
             refused: Vec::new(),
             violations: Vec::new(),
             out_post: None,
@@ -2372,15 +2374,13 @@ impl World {
             false => live,
         };
         let n = ns[(d[1] % ns.len() as u64) as usize];
-        // The race itself: an app write over the row is queued and has
-        // not run.
-        if self
+        // The race itself: app writes over the row queued and not run.
+        let waiting: Vec<String> = self
             .wrote
             .iter()
-            .any(|(k, does)| !self.landed.contains_key(k) && does.iter().any(|(m, _)| *m == n))
-        {
-            self.raced += 1;
-        }
+            .filter(|(k, does)| !self.landed.contains_key(*k) && does.iter().any(|(m, _)| *m == n))
+            .map(|(k, _)| k.clone())
+            .collect();
         let (q, land) = match d[0] % 4 {
             0 | 1 => {
                 let t = format!("x{}", self.events);
@@ -2405,12 +2405,32 @@ impl World {
         let before = self.server.read().change_seq();
         let (st, _, body) = self.server.query(&q);
         let after = self.server.read().change_seq();
-        self.shared.insert(n);
-        if let (Some(l), true) = (land, after > before) {
-            self.ran.entry(n).or_default().push((after, l, true));
+        // A write that reached no row -- the app's put not landed yet, or
+        // the row deleted -- changed nothing, and leaves the row to the
+        // exact rule of a row the app alone writes.
+        if after > before {
+            self.shared.insert(n);
+            if !waiting.is_empty() {
+                self.races.push((after, waiting));
+            }
+            if let Some(l) = land {
+                self.ran.entry(n).or_default().push((after, l, true));
+            }
         }
         self.say(Node::Server, &format!("other {q}: {st} {body}"));
         self.pump_soon();
+    }
+
+    /// The races that ran: the other client's change to a row an app
+    /// write waited over, that write run after it.
+    fn races_run(&self) -> usize {
+        self.races
+            .iter()
+            .filter(|(c, keys)| {
+                keys.iter()
+                    .any(|k| self.landed.get(k).is_some_and(|l| l > c))
+            })
+            .count()
     }
 
     pub(crate) fn pending(&self) -> i64 {
@@ -2555,7 +2575,7 @@ pub fn run(ask: &Ask) -> Outcome {
             w.crashes,
             w.app_writes,
             w.shared.len(),
-            w.raced,
+            w.races_run(),
             // The shared rows the other client's writes moved off where
             // the app's alone would leave them: where S-end-3's two rules
             // part.
@@ -2676,5 +2696,50 @@ mod tests {
         w.ran.entry(100).or_default().push((6, Del, true));
         w.answered("k2", 7);
         assert_eq!(ends(&w), None);
+    }
+
+    /// The other client's write over one of the app's rows is a race only
+    /// where it changed the row while an app write over it waited, and
+    /// that write ran after it; one that reached no row -- the app's put
+    /// still queued -- leaves the row to the exact rule (the run's line
+    /// counted every reach for a row with a write queued, 40 times the
+    /// races, and made the row shared).
+    #[test]
+    fn a_race_is_a_change_a_waiting_app_write_runs_after() {
+        use Land::{Put, Set};
+        let t = |s: &str| s.to_string();
+        oracle::start(false);
+        let mut w = World::new(&Ask::default(), &Plan::default());
+        for n in [100, 101] {
+            let e = Expect {
+                present: true,
+                title: format!("w{n}"),
+                doubt: false,
+                window: false,
+            };
+            w.expect.insert(n, e);
+        }
+        // 100's put ran; 101's waits, and so does a set over 100.
+        w.queued(t("k1"), t("put"), vec![(100, Put(t("w100")))]);
+        let (st, _, body) = w
+            .server
+            .query(r#"put tasks {key: "w100", title: "w100", status: "open", priority: 100}"#);
+        assert_eq!(st, 200, "{body}");
+        let seq = w.server.read().change_seq();
+        w.answered("k1", seq);
+        w.queued(t("k2"), t("put"), vec![(101, Put(t("w101")))]);
+        w.queued(t("k3"), t("set"), vec![(100, Set(t("u7")))]);
+        // A set over 101 reaches no row: neither shared nor a race.
+        w.other_over_the_apps([0, 1, 0]);
+        assert!(!w.shared.contains(&101), "{:?}", w.shared);
+        assert!(w.races.is_empty(), "{:?}", w.races);
+        // A set over 100 changes it while k3 waits: a race once k3 runs.
+        w.other_over_the_apps([0, 0, 0]);
+        assert!(w.shared.contains(&100));
+        assert_eq!(w.races.len(), 1, "{:?}", w.races);
+        assert_eq!(w.races_run(), 0, "k3 has not run");
+        let after = w.races[0].0;
+        w.answered("k3", after + 1);
+        assert_eq!(w.races_run(), 1);
     }
 }

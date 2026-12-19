@@ -524,14 +524,20 @@ At the end, settled:
   text, which the model's filters draw again over other rows
   (`a_window_falls_on_the_rows_of_its_own_write`); under `always` a write
   the server answered 200 and its power loss took fails the run at the
-  restart (`World::lost_tail`). A row the other client wrote too ends at
-  the last write the server ran, whoever made it: its writes, the app's
-  and the other's, folded in the order the server ran them -- a put makes
-  the row, a set writes it only where it is, a delete ends it (`Land`) --
-  and the app's last write over it ran, but in doubt. The app's write runs
-  at the first 200 under its key, a replay of the answer no run; a power
-  loss forgets every run past the change it kept, the app's write sent
-  again running anew (`a_shared_row_ends_at_the_last_write_the_server_ran`).
+  restart (`World::lost_tail`). A row the other client's write changed
+  ends at the last write the server ran, whoever made it: its writes, the
+  app's and the other's, folded in the order the server ran them -- a put
+  makes the row, a set writes it only where it is, a delete ends it
+  (`Land`) -- and the app's last write over it ran, but in doubt. The
+  app's write runs at the first 200 under its key, a replay of the answer
+  no run; a power loss forgets every run past the change it kept, the
+  app's write sent again running anew
+  (`a_shared_row_ends_at_the_last_write_the_server_ran`). A write of the
+  other client's that reached no row -- the app's put still queued, or the
+  row gone -- changed nothing and leaves the row to the rule above, and a
+  race is counted only where the other client changed a row an app write
+  waited over, that write run after it
+  (`a_race_is_a_change_a_waiting_app_write_runs_after`).
   The rule judges only the end: what the replica showed in between, the
   other's value while its own write waited, is the scenario file's.
 - **S-end-4, no refusal.** The app's writes are valid by construction, so a
