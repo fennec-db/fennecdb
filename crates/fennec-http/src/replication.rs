@@ -2603,7 +2603,16 @@ impl Replication {
         if let Some(feed) = &self.feed {
             out.family("fennec_replicas", "gauge", "Replicas being fed now.");
             out.sample("fennec_replicas", &[], lock(&self.streams).len());
-            sent_waits_counted(out, feed.waited_out());
+            out.family(
+                "fennec_replication_sent_waits_timed_out_total",
+                "counter",
+                SENT_WAITS_HELP,
+            );
+            out.sample(
+                "fennec_replication_sent_waits_timed_out_total",
+                &[],
+                feed.waited_out(),
+            );
         }
         let Some(f) = &self.follower else {
             return;
@@ -2673,17 +2682,13 @@ impl Replication {
     }
 }
 
-/// `n` syncs that waited out a stream as their family: a feed's
-/// ([`Feed::waited_out`]) on a file's scrape and a router's, the process's
-/// ([`sent_waits_timed_out`]) on a node's.
-pub(crate) fn sent_waits_counted(out: &mut crate::metrics::Text, n: u64) {
-    out.family(
-        "fennec_replication_sent_waits_timed_out_total",
-        "counter",
-        "Syncs -- a --sync always write's, a file's --sync <ms> pass's -- that waited their whole second for a replica's stream to send what they made durable; the stream is then not waited for until it catches up, and writes answered meanwhile may not be on that replica. A --dir node counts its tenants' together.",
-    );
-    out.sample("fennec_replication_sent_waits_timed_out_total", &[], n);
-}
+/// `fennec_replication_sent_waits_timed_out_total`'s help: a file's scrape
+/// and a router's sample a feed's count ([`Feed::waited_out`]), a node's
+/// the process's ([`sent_waits_timed_out`]). One text, each family written
+/// where it is sampled: a function the two called cost the release
+/// `fennec-server` 384 bytes of `__text` more than the two inline (macOS
+/// arm64).
+pub(crate) const SENT_WAITS_HELP: &str = "Syncs -- a --sync always write's, a file's --sync <ms> pass's -- that waited their whole second for a replica's stream to send what they made durable; the stream is then not waited for until it catches up, and writes answered meanwhile may not be on that replica. A --dir node counts its tenants' together.";
 
 /// The comparisons with a primary at one change (`--replica-compare`) as
 /// the families `names` -- made, skipped, mismatched -- a file's replica's
