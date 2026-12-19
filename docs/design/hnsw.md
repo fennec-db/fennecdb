@@ -783,12 +783,37 @@ between 33 % and 52 %, recall@10 stayed 0.998 to 1.000, p50 0.039 to
 load, not the sampling: the lock held 24.3 ms at the median with no query
 sampled at a load of 5.9, and 1.70 ms with 200 at 4.3; 1.87 and 2.28 ms
 at 2.7. A graph never rebuilt only grows, so its record is measured at
-the end alone: at 768 dimensions it would reach about 1.6 GB (the
-16-dimension record's 126 bytes a node, 3 008 more of vector), which each
-look allocated whole beside the arena and the documents' versions an in-memory
-store keeps. The runs at 128 and 768 dimensions, 500 000 updates with the
-rebuild on and off, wait for a quiet machine, and `limits.html`'s curve of
-recall and latency against the tombstones' share for them.
+the end alone: at 768 dimensions it would reach about 1.6 GB (each of
+500 000 tombstones' 3 072 bytes of vector, and about 65 a node of links),
+which each look allocated whole beside the arena and the documents'
+versions an in-memory store keeps.
+
+Past 16 dimensions a row is 16 hashed numbers taken through a fixed matrix
+of hashed ones into the vector's dimensions (`Space`, the bench's LATENT).
+Hashed uniformly at 128 or 768 dimensions, numbers are about as far from
+each other as from their nearest: a graph freshly loaded with 20 000 of
+them answered 0.645 of `exact`'s rows at 128 dimensions and 0.285 at 768,
+and 79 % tombstones took 128's to 0.339 -- rows of how hard the data is,
+not of what tombstones cost. An embedding's neighbours live in far fewer
+dimensions than it has: spanned by 16, the graph answers 1.000 freshly
+loaded at 128 and 768 as at 16 (spanned by 32, 0.992 and 0.986), each
+distance still reading every dimension. A run whose freshly loaded graph
+answers under 0.9 ends before its first update, exit status 2, as uniform
+rows at 128 dimensions did. A rebuilt run ends at the first rebuild that
+keeps the graph as it stood, exit status 3: the keeper's next try waits
+for as many writes as the graph's tombstones, and the graph meanwhile
+grows as one never rebuilt, its record measured at each look -- with that
+check taken out, 768 dimensions at 2 000 updates a second kept the first
+rebuild 453 behind and ran on to 80 000 nodes from 20 000 rows and a
+187 MB record at a look; the review's run of 100 000 updates reached 119 511
+nodes and 314 MB. At 768 dimensions 2 000 a second kept the first rebuild
+every time (322 and 498 behind, at a load of 2.0 to 3.4 and of 7), 500
+placed 4 rebuilds of 4 in 10 to 11 s each over 100 000 updates (a load of
+3.7 to 6.4) and 2 000 at 128 dimensions 4 of 4 in 2.6 to 2.8 s (6.4 to
+7.5); at 500 and a load of 16 a fourth took 18 s and was kept, 310 behind.
+The runs at 128 and 768 dimensions, 500 000 updates with the rebuild on
+and off, wait for a quiet machine, and `limits.html`'s curve of recall and
+latency against the tombstones' share for them.
 
 A server rebuilds on the thread its compacts run on
 (`fennec_http::link::rebuild`), right after its look for a compact, one

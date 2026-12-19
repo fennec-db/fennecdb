@@ -1440,8 +1440,10 @@ maintenance-bench:
 ## nodes: the graph's nodes, heap and record, each rebuild's time and holds
 ## of the lock, and at each look recall@10 of 200 `near`s against `exact`
 ## and their p50 and p99 (crates/fennec-core/examples/churn.rs; CHURN_DIM
-## dimensions, 16 unless set; CHURN_RATE updates a second, 2 000 unless set;
-## about five minutes at 16).
+## dimensions, 16 unless set, past 16 spanned by 16 hashed numbers;
+## CHURN_RATE updates a second, 2 000 unless set; about five minutes at 16).
+## A rebuild the writer outran ends its run, exit status 3: at 768
+## dimensions 2 000 a second did, 500 did not (CHURN_RATE=500).
 CHURN_DIM ?= 16
 CHURN_RATE ?= 2000
 churn-bench:
