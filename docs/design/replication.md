@@ -214,6 +214,57 @@ next begins and an image renamed into place, so a sync tool's copy, taken
 a file at a time while the archive writes, is the archive up to a moment:
 fennecdb speaks no S3, and S3 and R2 are reached with `rclone`.
 
+*What a primary waited for, said.* A primary did not say which streams
+its durable writes waited for: a stream let lag after a write's whole
+`SENT_WAIT` was told apart only by a test asking `Feed::waited_out`, and an
+operator learned that a write had been answered before a replica held it
+from nothing it served -- the second outside review (12-19) asked that a
+replica's sent, applied and durable places be kept apart and shown. Each
+replica of a primary's `/_replication/status` says `waited`, whether a
+durable write waits for its stream now: a sender neither `lagging` nor
+`Sender::held` (`Feed::waits_for`, `Sender::waited`). The streams it
+lists are those of `/_replication` -- a replica's, an archiver's, a read
+replica's, a file's or a tenant's -- and `waited` is false for one let lag
+until it has sent every write on disk, and for one sent an image: listed
+before it is a sender, the image's flush making it one. Neither the
+server's own archive, never a sender, nor the node's stream of every
+tenant, the one stream `held` is set for, is listed. A stream's `image`,
+listed before `waited` was, says how it began and stays so once the
+image is out (`Stream::image`, set as it is listed): cleared at the
+image's flush, it would have changed a field's meaning that the 1.x
+rule freezes, and `waited` already tells a stream an image is on its way
+to. `/_metrics` counts the syncs that waited one out,
+`fennec_replication_sent_waits_timed_out_total` beside `fennec_replicas`
+wherever a feed is -- a primary, every replica, `--cdc`, a router's
+directory: `Feed::waited_out`, the atomic `sent_in` already added to as
+it let a stream lag. A sync is a `--sync always` write's, or a `--sync
+<ms>` pass's, which waits for the streams as a write does
+(`Durability`, never `unwaited` on a file's syncer, a node's passes
+being `unwaited`) with no answer held by it: the count is of streams let lag, a write answered meanwhile maybe
+not on the replica either way. Both are read where they are asked -- the
+status copies its list of streams out and takes the senders' lock once a
+stream, the scrape loads the atomic -- and nothing was added to `Sender`
+or `Feed`: `Sender::waited_for`, which a durable write's wait reads, is
+the text it was, `waited` written beside it rather than shared with it.
+The name says what is counted, as `fennec_replica_*` names a replica's
+own and `fennec_copies_*` a node's sums. A `--dir` node counts its
+tenants' under the same name, so that one alert reads a file primary and
+a node: the process's count (`SENT_WAITS_OUT`, `sent_waits_timed_out`),
+added to beside the feed's where a wait timed out, a second after its
+write, as `standing`'s comparisons are counted for the process. The open
+tenants' feeds summed at a scrape were rejected: the sum would go back as
+a tenant closes and its feed with it, which a counter may not. A
+tenant's streams are in its own status (`/t/<tenant>/_replication/status`),
+which is the same code. A replica's own status already kept its places
+apart: `seq` the last change it applied, which its reads see, `durable`
+the last its disk holds synced (`Feed::durable`, moved by the sink's
+sync), which a power loss leaves it and its own replicas are sent, and
+`primary_durable` its primary's disk as the stream last said; the
+primary's `sent` for it is a fourth: written into the connection between
+them, not yet read. Nothing a replica says goes back up the stream: its
+`durable` is its own, and a primary's `waited` and `--sync always` are
+its connection's, never the replica's disk.
+
 *Over TLS.* A primary serving HTTPS (`--tls-cert`) is followed at
 `https://host:port` (`--replica-of`, a tenant's follow, `fennec backup`
 and `archive`): the stream is the same bytes in a TLS session

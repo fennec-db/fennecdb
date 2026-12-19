@@ -57,6 +57,10 @@
   "labels": [],
   "type": "gauge"
  },
+ "fennec_replication_sent_waits_timed_out_total": {
+  "labels": [],
+  "type": "counter"
+ },
  "fennec_router_auto_failovers_total": {
   "labels": [
    "outcome"
