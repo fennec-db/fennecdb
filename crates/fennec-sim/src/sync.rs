@@ -12,10 +12,12 @@
 //! The app writes its rows by the model's draw (`model.rs`) -- one to three
 //! documents a put, sets and deletes over the rows a filter of the model's
 //! shapes reaches, so a queued write holds several rows a reseed reaches --
-//! while another client writes its own; the plan crashes the app, loses its power, partitions and clogs
-//! the network, steps the clocks, drops the streams, and compacts, alters
-//! and restarts the server, now and then by a power loss. The oracle's
-//! checks are in `oracle.rs`, and the token's here (`World::judged`).
+//! while another client writes its own, and now and then one of the app's
+//! (`Faults::shared`); the plan crashes the app, loses its power,
+//! partitions and clogs the network, steps the clocks, drops the streams,
+//! and compacts, alters and restarts the server, now and then by a power
+//! loss. The oracle's checks are in `oracle.rs`, and the token's here
+//! (`World::judged`).
 
 use crate::clock::Clock;
 use crate::disk::{Cut, Disk};
@@ -127,6 +129,11 @@ pub struct Faults {
     /// `--request-rate`, a scoped caller's requests a second: the default,
     /// or one a sync's burst meets (`rate::admitted`'s 429).
     pub request_rate: u32,
+    /// The other client's writes, in 1 000, made over the app's own rows
+    /// -- a set of a row's title or its status, or its delete -- rather
+    /// than its own: a row two clients write, whose end S-end-3 judges by
+    /// the last write the server ran (`Land`).
+    pub shared: u64,
 }
 
 impl Faults {
@@ -161,6 +168,8 @@ impl Faults {
             ]),
             server_power: r.per_mille(500),
             request_rate: r.pick(&[fennec_http::rate::REQUEST_RATE, 20]),
+            // Drawn last, so every field above is as it was drawn before.
+            shared: r.pick(&[0, 200, 500]),
         }
     }
 
@@ -196,6 +205,9 @@ impl Faults {
             durable: self.durable,
             server_power: false,
             request_rate: self.request_rate,
+            // The workload's, not a fault: the plan's entries, the other
+            // client's writes among them, stop anyway.
+            shared: self.shared,
         }
     }
 }
@@ -701,6 +713,39 @@ pub(crate) struct Expect {
     pub window: bool,
 }
 
+/// What a write does to one of the app's rows where the server runs it:
+/// the row's writes, the app's and the other client's, folded in the order
+/// the server ran them, are where it ends (S-end-3, for a row the other
+/// client wrote too).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Land {
+    /// The app's `put` or `insert`, which makes the row.
+    Put(String),
+    /// A `set` of its title, which writes the row where it is and none
+    /// where it is not.
+    Set(String),
+    Del,
+}
+
+impl Land {
+    /// The row's title after `lands` in turn, `None` where it ends gone.
+    pub(crate) fn fold<'a>(lands: impl IntoIterator<Item = &'a Land>) -> Option<String> {
+        let mut row = None;
+        for l in lands {
+            match l {
+                Land::Put(t) => row = Some(t.clone()),
+                Land::Set(t) => {
+                    if let Some(title) = &mut row {
+                        *title = t.clone();
+                    }
+                }
+                Land::Del => row = None,
+            }
+        }
+        row
+    }
+}
+
 /// The sync subject's world: the app's replica and its sync, the server,
 /// the network, the clocks, the disks, and what the oracle tracks.
 pub struct World {
@@ -722,12 +767,29 @@ pub struct World {
     next_n: i64,
     next_other: i64,
     pub(crate) expect: BTreeMap<i64, Expect>,
-    /// The rows each app write touched, by the key the sync queued it
-    /// under: a resend past the key's lifetime, or a power loss taking it
-    /// acknowledged, marks them. Never by its text, which the model's
-    /// filters draw again over other rows (`is not null`): a window would
-    /// fall on the rows of the text's latest write.
-    pub(crate) wrote: BTreeMap<String, Vec<i64>>,
+    /// The rows each app write touched, and what it does to each, by the
+    /// key the sync queued it under: a resend past the key's lifetime, or a
+    /// power loss taking it acknowledged, marks them. Never by its text,
+    /// which the model's filters draw again over other rows (`is not
+    /// null`): a window would fall on the rows of the text's latest write.
+    pub(crate) wrote: BTreeMap<String, Vec<(i64, Land)>>,
+    /// S-end-3's rule for a row two clients write. The change each app
+    /// write's first run landed at, by its key: a replay of its answer is
+    /// no run, and a power loss that took the change forgets it, the write
+    /// sent again running anew. Each app row's writes as the server ran
+    /// them, the app's and the other client's that wrote (`true`), by the
+    /// change; a power loss takes those past the change it kept. The rows
+    /// the other client's writes changed; and the key of the app's last
+    /// write over each row.
+    pub(crate) landed: BTreeMap<String, u64>,
+    pub(crate) ran: BTreeMap<i64, Vec<(u64, Land, bool)>>,
+    pub(crate) shared: BTreeSet<i64>,
+    pub(crate) last_key: BTreeMap<i64, String>,
+    /// The other client's writes that changed a row while app writes over
+    /// it waited in the queue: the change each made, and the keys waiting.
+    /// A race once one of those runs after it (`World::races_run`, the
+    /// run's line); a write that reached no row, or none waiting, is none.
+    races: Vec<(u64, Vec<String>)>,
     pub(crate) refused: Vec<String>,
     pub(crate) violations: Vec<Failure>,
     /// S-step-5: the write out, and the ids the core cancelled.
@@ -849,6 +911,11 @@ impl World {
             next_other: 1,
             expect: BTreeMap::new(),
             wrote: BTreeMap::new(),
+            landed: BTreeMap::new(),
+            ran: BTreeMap::new(),
+            shared: BTreeSet::new(),
+            last_key: BTreeMap::new(),
+            races: Vec::new(),
             refused: Vec::new(),
             violations: Vec::new(),
             out_post: None,
@@ -1382,6 +1449,7 @@ impl World {
         if let (Some(key), 200) = (key, status) {
             let now = self.clocks[Node::Server as usize].wall(self.q.now);
             self.keys.entry(key.clone()).or_insert(now);
+            self.answered(&key, seq);
             self.served.push((seq, inc, id, key));
         }
         if answer {
@@ -1890,6 +1958,12 @@ impl World {
     /// server answering before its fsync passed every seed.
     fn lost_tail(&mut self, kept: u64, before: u64) {
         self.lost_changes += before - kept;
+        // What ran past `kept` is gone with it: the app's writes it took
+        // run anew when sent again, and the other client's are not.
+        self.landed.retain(|_, seq| *seq <= kept);
+        for lands in self.ran.values_mut() {
+            lands.retain(|(seq, ..)| *seq <= kept);
+        }
         let (gone, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut self.served)
             .into_iter()
             .partition(|w| w.0 > kept);
@@ -1925,16 +1999,35 @@ impl World {
     }
 
     /// An app write the sync queued under `key`: its text, and the rows it
-    /// reaches, by the key.
-    fn queued(&mut self, key: String, label: String, rows: Vec<i64>) {
-        self.wrote.insert(key.clone(), rows);
+    /// reaches with what it does to each, by the key.
+    fn queued(&mut self, key: String, label: String, does: Vec<(i64, Land)>) {
+        for (n, _) in &does {
+            self.last_key.insert(*n, key.clone());
+        }
+        self.wrote.insert(key.clone(), does);
         self.labels.insert(key, label);
+    }
+
+    /// The server answered the app's write under `key` 200 at change
+    /// `seq`: its first run, where none is kept, is a landing on each row
+    /// it reaches, in the order the server ran it.
+    fn answered(&mut self, key: &str, seq: u64) {
+        if self.landed.contains_key(key) {
+            return;
+        }
+        self.landed.insert(key.to_string(), seq);
+        for (n, l) in self.wrote.get(key).into_iter().flatten() {
+            self.ran
+                .entry(*n)
+                .or_default()
+                .push((seq, l.clone(), false));
+        }
     }
 
     /// The rows the write queued under `key` reached, each now inside a
     /// documented window: its own write's, whatever else wrote its text.
     fn in_window(&mut self, key: &str) {
-        for n in self.wrote.get(key).into_iter().flatten() {
+        for (n, _) in self.wrote.get(key).into_iter().flatten() {
             if let Some(e) = self.expect.get_mut(n) {
                 e.window = true;
             }
@@ -2186,8 +2279,19 @@ impl World {
                 "get _sync_queue order id desc limit 1 select key, label",
             );
             if let Some(r) = queued.first() {
-                let rows = ns.iter().map(|(n, _)| *n).collect();
-                self.queued(text(r.values.first()), text(r.values.get(1)), rows);
+                let put = sql.starts_with("put ") || sql.starts_with("insert ");
+                let does = ns
+                    .iter()
+                    .map(|(n, title)| {
+                        let l = match (put, del) {
+                            (true, _) => Land::Put(title.clone()),
+                            (false, true) => Land::Del,
+                            (false, false) => Land::Set(title.clone()),
+                        };
+                        (*n, l)
+                    })
+                    .collect();
+                self.queued(text(r.values.first()), text(r.values.get(1)), does);
             }
         }
         for (n, title) in ns {
@@ -2221,6 +2325,11 @@ impl World {
     }
 
     fn other_write(&mut self, d: [u64; 3]) {
+        // A share of its writes is over the app's rows, by bits of the draw
+        // apart from those below, so a seed drawing none runs as before.
+        if (d[0] >> 32) % 1000 < self.faults.shared && !self.expect.is_empty() {
+            return self.other_over_the_apps(d);
+        }
         let k = self.next_other;
         let q = match d[0] % 4 {
             0 | 1 => {
@@ -2244,6 +2353,84 @@ impl World {
         let (st, _, body) = self.server.query(&q);
         self.say(Node::Server, &format!("other {q}: {st} {body}"));
         self.pump_soon();
+    }
+
+    /// The other client writes one of the app's rows, by its number, one
+    /// the app holds where it holds any (its put may not have landed yet,
+    /// or the other client may have deleted it), else any it made: its
+    /// title, its status in or out of the shape, or its delete, while the
+    /// app's own writes over it may wait in its queue. What wrote a row is
+    /// a landing on it, in the order the server ran it; a write that
+    /// reached no row wrote nothing to fold.
+    fn other_over_the_apps(&mut self, d: [u64; 3]) {
+        let live: Vec<i64> = self
+            .expect
+            .iter()
+            .filter(|(_, e)| e.present || e.doubt)
+            .map(|(n, _)| *n)
+            .collect();
+        let ns = match live.is_empty() {
+            true => self.expect.keys().copied().collect(),
+            false => live,
+        };
+        let n = ns[(d[1] % ns.len() as u64) as usize];
+        // The race itself: app writes over the row queued and not run.
+        let waiting: Vec<String> = self
+            .wrote
+            .iter()
+            .filter(|(k, does)| !self.landed.contains_key(*k) && does.iter().any(|(m, _)| *m == n))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let (q, land) = match d[0] % 4 {
+            0 | 1 => {
+                let t = format!("x{}", self.events);
+                (
+                    format!(r#"set tasks {{title: "{t}"}} where priority = {n}"#),
+                    Some(Land::Set(t)),
+                )
+            }
+            2 => {
+                let s = if d[2].is_multiple_of(2) {
+                    "open"
+                } else {
+                    "closed"
+                };
+                (
+                    format!(r#"set tasks {{status: "{s}"}} where priority = {n}"#),
+                    None,
+                )
+            }
+            _ => (format!("del tasks where priority = {n}"), Some(Land::Del)),
+        };
+        let before = self.server.read().change_seq();
+        let (st, _, body) = self.server.query(&q);
+        let after = self.server.read().change_seq();
+        // A write that reached no row -- the app's put not landed yet, or
+        // the row deleted -- changed nothing, and leaves the row to the
+        // exact rule of a row the app alone writes.
+        if after > before {
+            self.shared.insert(n);
+            if !waiting.is_empty() {
+                self.races.push((after, waiting));
+            }
+            if let Some(l) = land {
+                self.ran.entry(n).or_default().push((after, l, true));
+            }
+        }
+        self.say(Node::Server, &format!("other {q}: {st} {body}"));
+        self.pump_soon();
+    }
+
+    /// The races that ran: the other client's change to a row an app
+    /// write waited over, that write run after it.
+    fn races_run(&self) -> usize {
+        self.races
+            .iter()
+            .filter(|(c, keys)| {
+                keys.iter()
+                    .any(|k| self.landed.get(k).is_some_and(|l| l > c))
+            })
+            .count()
     }
 
     pub(crate) fn pending(&self) -> i64 {
@@ -2384,9 +2571,22 @@ pub fn run(ask: &Ask) -> Outcome {
         verdict,
         events: w.events,
         stats: format!(
-            "crashes={} writes={} doubts={} documented={} tokens={} 401={} rated={} cuts={} lost={} settled_at={}",
+            "crashes={} writes={} shared={} raced={} parted={} doubts={} documented={} tokens={} 401={} rated={} cuts={} lost={} settled_at={}",
             w.crashes,
             w.app_writes,
+            w.shared.len(),
+            w.races_run(),
+            // The shared rows the other client's writes moved off where
+            // the app's alone would leave them: where S-end-3's two rules
+            // part.
+            w.shared
+                .iter()
+                .filter(|n| {
+                    let ran = w.ran.get(n).map(Vec::as_slice).unwrap_or_default();
+                    Land::fold(ran.iter().map(|r| &r.1))
+                        != Land::fold(ran.iter().filter(|r| !r.2).map(|r| &r.1))
+                })
+                .count(),
             w.doubts,
             w.documented,
             w.tokens,
@@ -2436,8 +2636,12 @@ mod tests {
                     },
                 );
             }
-            w.queued("k1".into(), del.into(), vec![100, 101]);
-            w.queued("k2".into(), del.into(), vec![102]);
+            w.queued(
+                "k1".into(),
+                del.into(),
+                vec![(100, Land::Del), (101, Land::Del)],
+            );
+            w.queued("k2".into(), del.into(), vec![(102, Land::Del)]);
             match resend {
                 true => {
                     // Its first run long before the server's clock.
@@ -2456,5 +2660,86 @@ mod tests {
             assert_eq!(marked, [100, 101], "resent: {resend}");
             assert_eq!(w.documented, 1);
         }
+    }
+
+    /// A row two clients write ends at the last write the server ran, its
+    /// writes folded in that order: a set writes only a row that is there,
+    /// a replay of an answer is no run, and a power loss forgets what ran
+    /// past the change it kept, the app's write sent again running anew.
+    #[test]
+    fn a_shared_row_ends_at_the_last_write_the_server_ran() {
+        use Land::{Del, Put, Set};
+        let t = |s: &str| s.to_string();
+        assert_eq!(Land::fold(&[Put(t("w100")), Set(t("x1"))]), Some(t("x1")));
+        assert_eq!(Land::fold(&[Set(t("x1")), Put(t("w100"))]), Some(t("w100")));
+        assert_eq!(Land::fold(&[Put(t("w100")), Del, Set(t("u1"))]), None);
+        assert_eq!(Land::fold(&[Put(t("w100")), Set(t("x1")), Del]), None);
+
+        oracle::start(false);
+        let mut w = World::new(&Ask::default(), &Plan::default());
+        let ends = |w: &World| Land::fold(w.ran[&100].iter().map(|(_, l, _)| l));
+        w.queued(t("k1"), t("put"), vec![(100, Put(t("w100")))]);
+        w.queued(t("k2"), t("set"), vec![(100, Set(t("u7")))]);
+        assert_eq!(w.last_key[&100], "k2");
+        w.answered("k1", 4);
+        // The other client's set, then the app's, answered last.
+        w.ran.entry(100).or_default().push((5, Set(t("x9")), true));
+        w.answered("k2", 6);
+        w.answered("k2", 6);
+        assert_eq!(ends(&w), Some(t("u7")));
+        assert_eq!(w.ran[&100].len(), 3, "a replay is no run");
+        // A power loss keeps change 5: the app's set is gone, and runs
+        // again after the other client deletes the row, reaching none.
+        w.lost_tail(5, 6);
+        assert_eq!(w.landed.keys().collect::<Vec<_>>(), ["k1"]);
+        assert_eq!(ends(&w), Some(t("x9")));
+        w.ran.entry(100).or_default().push((6, Del, true));
+        w.answered("k2", 7);
+        assert_eq!(ends(&w), None);
+    }
+
+    /// The other client's write over one of the app's rows is a race only
+    /// where it changed the row while an app write over it waited, and
+    /// that write ran after it; one that reached no row -- the app's put
+    /// still queued -- leaves the row to the exact rule (the run's line
+    /// counted every reach for a row with a write queued, 40 times the
+    /// races, and made the row shared).
+    #[test]
+    fn a_race_is_a_change_a_waiting_app_write_runs_after() {
+        use Land::{Put, Set};
+        let t = |s: &str| s.to_string();
+        oracle::start(false);
+        let mut w = World::new(&Ask::default(), &Plan::default());
+        for n in [100, 101] {
+            let e = Expect {
+                present: true,
+                title: format!("w{n}"),
+                doubt: false,
+                window: false,
+            };
+            w.expect.insert(n, e);
+        }
+        // 100's put ran; 101's waits, and so does a set over 100.
+        w.queued(t("k1"), t("put"), vec![(100, Put(t("w100")))]);
+        let (st, _, body) = w
+            .server
+            .query(r#"put tasks {key: "w100", title: "w100", status: "open", priority: 100}"#);
+        assert_eq!(st, 200, "{body}");
+        let seq = w.server.read().change_seq();
+        w.answered("k1", seq);
+        w.queued(t("k2"), t("put"), vec![(101, Put(t("w101")))]);
+        w.queued(t("k3"), t("set"), vec![(100, Set(t("u7")))]);
+        // A set over 101 reaches no row: neither shared nor a race.
+        w.other_over_the_apps([0, 1, 0]);
+        assert!(!w.shared.contains(&101), "{:?}", w.shared);
+        assert!(w.races.is_empty(), "{:?}", w.races);
+        // A set over 100 changes it while k3 waits: a race once k3 runs.
+        w.other_over_the_apps([0, 0, 0]);
+        assert!(w.shared.contains(&100));
+        assert_eq!(w.races.len(), 1, "{:?}", w.races);
+        assert_eq!(w.races_run(), 0, "k3 has not run");
+        let after = w.races[0].0;
+        w.answered("k3", after + 1);
+        assert_eq!(w.races_run(), 1);
     }
 }

@@ -427,7 +427,13 @@ by design, which the app's may not be (S-end-4). Each write goes through
 `Sync::write`, then an fsync as the
 native library's handle makes one before it answers; a write whose fsync
 fails is in doubt and the app is opened again within a second. Another
-client writes rows of its own in and out of the shape.
+client writes rows of its own in and out of the shape and, in 0, 20% or
+50% of its writes as the seed draws it (`Faults::shared`), one of the
+app's rows: its title, its status in or out of the shape, or its delete,
+while the app's own writes over that row may wait in its queue -- the race
+of two clients over one row the scenario file pins a step at a time
+(*two clients set one row, one of them offline* and the two after it), here
+under every fault.
 
 The faults: requests lost, answers lost and requests run twice as a
 proxy's retry runs them (0, 2% or 10% each); delays of 1 to 200 ms, or 1 to
@@ -518,7 +524,22 @@ At the end, settled:
   text, which the model's filters draw again over other rows
   (`a_window_falls_on_the_rows_of_its_own_write`); under `always` a write
   the server answered 200 and its power loss took fails the run at the
-  restart (`World::lost_tail`).
+  restart (`World::lost_tail`). A row the other client's write changed
+  ends at the last write the server ran, whoever made it: its writes, the
+  app's and the other's, folded in the order the server ran them -- a put
+  makes the row, a set writes it only where it is, a delete ends it
+  (`Land`) -- and the app's last write over it ran, but in doubt. The
+  app's write runs at the first 200 under its key, a replay of the answer
+  no run; a power loss forgets every run past the change it kept, the
+  app's write sent again running anew
+  (`a_shared_row_ends_at_the_last_write_the_server_ran`). A write of the
+  other client's that reached no row -- the app's put still queued, or the
+  row gone -- changed nothing and leaves the row to the rule above, and a
+  race is counted only where the other client changed a row an app write
+  waited over, that write run after it
+  (`a_race_is_a_change_a_waiting_app_write_runs_after`).
+  The rule judges only the end: what the replica showed in between, the
+  other's value while its own write waited, is the scenario file's.
 - **S-end-4, no refusal.** The app's writes are valid by construction, so a
   `refused` action fails the run, but inside a documented window.
 - **Determinism**, the two runs' hashes, made by the runner.
