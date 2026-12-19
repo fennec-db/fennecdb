@@ -123,7 +123,12 @@ row holds changing nothing there; and a row no rule granting `update`
 admits is one the `set` never finds, answered 200 with `affected` 0 as
 PostgreSQL's `UPDATE` passes over a row its `USING` keeps out -- rookery's
 gap 20, kept: a token told 403 there would learn which rows its `where`
-reached beyond its rules, and `require` makes the count a refusal. And the `Check` hook takes the write's op: an insert held to
+reached beyond its rules, and `require` makes the count a refusal. The
+look costs a scoped `set` under `update(run_at, n)` 23 ns of its 2.2 us in
+process (`make policy-bench`'s `fields`, two rounds each way on a quiet
+machine), one under a rule naming no field nothing measurable; one pass
+over the rules marking keys in a bitmask was no faster within the noise,
+and was not kept. And the `Check` hook takes the write's op: an insert held to
 the rules granting it, an update found and checked by its own, a delete
 found by its own; an update and a delete need read beside them, an insert
 none, so a client appends to a stream it cannot see. `<c> append-only`, a

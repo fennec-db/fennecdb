@@ -1585,6 +1585,45 @@ games  update(settled)  where phase = \"over\"    for bell
     );
 }
 
+/// A `set`'s fields are each named by one of the token's update rules or
+/// refused before any row is read, the seventieth as the fourth: a row
+/// outside every rule's, which the `set` would pass over, is no 200.
+#[test]
+fn a_sets_fields_are_named_by_the_update_rules_together() {
+    let fields: Vec<String> = (0..70).map(|i| format!("f{i}")).collect();
+    let policy = format!(
+        "wide  read,insert  for bell\n\
+         wide  update({})  where k = 1  for bell\n\
+         wide  update(g)  where k = 1  for bell\n",
+        fields.join(", ")
+    );
+    let create = format!(
+        "create collection wide (k int, {} int, g int, x int)",
+        fields.join(" int, ")
+    );
+    let n = start_with(&policy, &[&create, "put wide [{k: 1}, {k: 2}]"]);
+    let bell = n.token(r#"{"sub":"bell","role":"bell"}"#);
+    let set = |keys: &[String], k: u8| {
+        let body: Vec<String> = keys.iter().map(|k| format!("{k}: 1")).collect();
+        format!("set wide {{{}}} where k = {k}", body.join(", "))
+    };
+    // Every one named, by one rule or the other; a row's change is still
+    // judged by a rule naming all it changes (`before_overwrite`).
+    let (status, body) = n.query(&bell, &set(&fields, 1));
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = n.query(&bell, &set(&["g".to_string()], 1));
+    assert_eq!(status, 200, "{body}");
+    // One no rule names, among the first 64 and past them, in a row the
+    // rules admit and in one they do not.
+    for (at, k) in [(3, 1), (3, 2), (66, 1), (66, 2)] {
+        let mut keys = fields.clone();
+        keys[at] = "x".into();
+        let (status, body) = n.query(&bell, &set(&keys, k));
+        assert_eq!(status, 403, "{at} {k}: {body}");
+        assert!(body.contains("may not change `x` in `wide`"), "{body}");
+    }
+}
+
 /// A subscription outlived its token: a stream opened with a token whose
 /// `exp` was two seconds away still delivered a change written four seconds
 /// later, while the same token's `get` was 401. It is ended at the `exp`
