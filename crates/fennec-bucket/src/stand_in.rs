@@ -161,6 +161,21 @@ pub enum Hostile {
     SamePage,
     /// A chunked body that never ends.
     Endless,
+    /// No key or upload, and a next page named all the same: two tokens
+    /// (or markers) in turn, so that no page names the one it was asked
+    /// for -- a listing that never ends.
+    Empty,
+    /// No key or upload, and a next page named past the one asked for: a
+    /// versioned bucket's delete markers as an honest store may list them,
+    /// each page past one, named `0000001`, `0000002` and on, which sort
+    /// before any key a test writes. Never ending where the fault does not.
+    Markers,
+}
+
+/// The marker after the one a [`Hostile::Markers`] page was asked from.
+fn marker_after(asked: &str) -> String {
+    let n = asked.parse::<u64>().unwrap_or(0);
+    format!("{:07}", n.saturating_add(1))
 }
 
 /// What a fault does to a request it falls on.
@@ -1019,7 +1034,7 @@ fn handle(state: &State, r: &Request, act: Option<Act>) -> Reply {
     }
     let has = |n: &str| r.query.iter().any(|(q, _)| q == n);
     match (r.method.as_str(), r.key.is_empty()) {
-        ("GET", true) if has("uploads") => list_uploads(state, r),
+        ("GET", true) if has("uploads") => list_uploads(state, r, act),
         ("GET", true) if r.param("list-type") == Some("2") => list_objects(state, r, act),
         ("GET", false) | ("HEAD", false) => get_object(state, r),
         ("PUT", false) if has("uploadId") => upload_part(state, r),
@@ -1363,6 +1378,19 @@ fn list_objects(state: &State, r: &Request, act: Option<Act>) -> Reply {
         Some(Act::Listing(Hostile::SamePage)) => {
             next = r.param("continuation-token").map(str::to_string).or(next)
         }
+        Some(Act::Listing(Hostile::Empty)) => {
+            keys.clear();
+            // `a` and `b`, as the stand-in writes a token.
+            next = Some(match r.param("continuation-token") {
+                Some("t-61") => "t-62".into(),
+                _ => "t-61".into(),
+            });
+        }
+        Some(Act::Listing(Hostile::Markers)) => {
+            keys.clear();
+            let k = marker_after(&after);
+            next = Some(k.bytes().map(|b| format!("t-{b:02X}")).collect());
+        }
         _ => {}
     }
     let mut x = format!(
@@ -1392,7 +1420,7 @@ fn list_objects(state: &State, r: &Request, act: Option<Act>) -> Reply {
     Reply::new(200).xml(x)
 }
 
-fn list_uploads(state: &State, r: &Request) -> Reply {
+fn list_uploads(state: &State, r: &Request, act: Option<Act>) -> Reply {
     let prefix = r.param("prefix").unwrap_or_default().to_string();
     let most = *lock(&state.page);
     let after = (
@@ -1411,8 +1439,20 @@ fn list_uploads(state: &State, r: &Request) -> Reply {
         .into_iter()
         .filter(|u| after.0.is_empty() || *u > after)
         .collect();
-    let more = ups.len() > most;
+    let mut more = ups.len() > most;
     ups.truncate(most);
+    if matches!(act, Some(Act::Listing(Hostile::Empty))) {
+        let marker = match r.param("key-marker") {
+            Some("a") => "b",
+            _ => "a",
+        };
+        ups = vec![(marker.into(), "1".into())];
+        more = true;
+    }
+    if matches!(act, Some(Act::Listing(Hostile::Markers))) {
+        ups = vec![(marker_after(&after.0), "1".into())];
+        more = true;
+    }
     let mut x = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListMultipartUploadsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>{}</Bucket><IsTruncated>{more}</IsTruncated>",
         r.bucket
@@ -1423,6 +1463,9 @@ fn list_uploads(state: &State, r: &Request) -> Reply {
         x.push_str(&format!(
             "</NextKeyMarker><NextUploadIdMarker>{id}</NextUploadIdMarker>"
         ));
+    }
+    if matches!(act, Some(Act::Listing(Hostile::Empty | Hostile::Markers))) {
+        ups.clear();
     }
     for (k, id) in &ups {
         x.push_str("<Upload><Key>");

@@ -204,9 +204,10 @@ const BUCKET: &str = r#"
   https:// or, said once, plain http:// -- never with a session token to
   another machine. The key pair is AWS_ACCESS_KEY_ID and
   AWS_SECRET_ACCESS_KEY (AWS_SESSION_TOKEN with it), else the container's
-  (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI or _FULL_URI, on ECS and
-  Fargate); the region AWS_REGION or AWS_DEFAULT_REGION. A store that does
-  not honour If-None-Match: * is refused before anything is written.
+  (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI or _FULL_URI, on ECS, Fargate
+  and EKS Pod Identity); the region AWS_REGION or AWS_DEFAULT_REGION. A
+  store that does not honour If-None-Match: * is refused before anything
+  is written.
 "#;
 
 const DURATION: &str = r#"

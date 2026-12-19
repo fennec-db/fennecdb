@@ -334,11 +334,13 @@ folder's access list, as it always did.</p>
 one, as the shell's -- come from the environment alone, never a flag, which
 <code>ps</code> shows: <code>AWS_ACCESS_KEY_ID</code> and
 <code>AWS_SECRET_ACCESS_KEY</code>, with <code>AWS_SESSION_TOKEN</code> where
-the pair is a session's; where neither half is set, on ECS and Fargate, the
-container's (<code>AWS_CONTAINER_CREDENTIALS_RELATIVE_URI</code> against the
-agent at <code>169.254.170.2</code>, or
-<code>AWS_CONTAINER_CREDENTIALS_FULL_URI</code> with
-<code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code>), asked within 5 s, its answer
+the pair is a session's; where neither half is set, on ECS, Fargate and EKS
+Pod Identity, the container's (<code>AWS_CONTAINER_CREDENTIALS_RELATIVE_URI</code>
+against the agent at <code>169.254.170.2</code>, or
+<code>AWS_CONTAINER_CREDENTIALS_FULL_URI</code> with the token in
+<code>AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE</code>'s file, read at every
+fetch, else <code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code>), asked within
+5 s, its answer
 held to 16 KiB, and asked again five minutes before it expires; a request
 it cannot sign fails at once, the endpoint asked again no sooner than 10 s
 on. The secret and the token are held as every secret here is, never
