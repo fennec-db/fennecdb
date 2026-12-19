@@ -83,6 +83,12 @@ opens a match as a spectator, and with *watch from east* ticked, through
 router E and the match's read replica there, which that first visit places.
 `http://127.0.0.1:3000/?near=east` is a page standing in east: its result
 screen reads the season from the lobby's read replica there.
+The page is this checkout's and wants this checkout's client: a later `npm
+install` puts the published `@fennecdb/web` back in its place, and the page's
+server then refuses to start, naming what the page imports that the client
+lacks (`clientLacks` in `src/server.ts`; the M9 smoke run of 19 December
+waited 30 s for a board whose module never loaded, as 0.2.0 has no
+`unpersist`). `npm install --no-save ../../web` again puts it right.
 `npm run cluster` and `npm start` run the database and the game apart, and
 `npm run bell` one more bellhouse beside them, its rings one JSON line each.
 `rm -rf data` forgets every match.

@@ -366,7 +366,8 @@ function render() {
     }),
   );
 
-  const R = Math.max(...state.board.map((c) => Math.max(Math.abs(c.q), Math.abs(c.r), Math.abs(c.q + c.r))));
+  // No board yet (the match row's event first): a radius of 0, not -Infinity, which no viewBox takes.
+  const R = Math.max(0, ...state.board.map((c) => Math.max(Math.abs(c.q), Math.abs(c.r), Math.abs(c.q + c.r))));
   const size = 20;
   const px = (c) => [size * Math.sqrt(3) * (c.q + c.r / 2), size * 1.5 * c.r];
   const span = size * Math.sqrt(3) * (R + 0.6);

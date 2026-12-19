@@ -15,7 +15,7 @@ import { createServer as tcpServer, connect as tcpConnect, type Server as TcpSer
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import type { Browser, BrowserContext, Page } from 'puppeteer-core';
-import { wickfenServer } from '../src/server.ts';
+import { clientLacks, wickfenServer } from '../src/server.ts';
 import { harness, ROUTER, type Harness, type MadeTest, type MatchSpec } from './harness.ts';
 
 const CHROME = process.env.CHROME_PATH;
@@ -295,6 +295,15 @@ const keysUnder = (page: Page, prefix: string) =>
       db.close();
     }
   }, prefix);
+
+// Without Chrome too: every run of the page is held to this first
+// (`wickfenServer`, M9's `chromeAt`), and a page that imports what its
+// client lacks loads nothing and says so only in its console.
+test('the client the page is served exports every name the page imports from it', async () => {
+  assert.deepEqual(await clientLacks(), [], 'this checkout\'s page and the client installed beside it');
+  const page = "import { sync, unpersist, nothing } from '/vendor/fennec/fennec.js';\nimport { connect as open } from '/vendor/fennec/client.js';\n";
+  assert.deepEqual(await clientLacks(page), ['nothing (fennec.js)'], 'a name no module of the client exports');
+});
 
 describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, () => {
   test('an order given offline survives a reload: the page opened again sends it under its key, once', async () => {
