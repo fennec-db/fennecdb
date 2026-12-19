@@ -94,7 +94,11 @@ next write, a keep-alive line 20 s on. One thread (`conn::watch`) `poll`s
 every waiting stream's socket, `WSAPoll` on Windows, with no timeout, its
 bell (a pipe; a loopback datagram on Windows) its only other wake; a socket
 that moves is out of the `poll`, its stream's flag set (`Watch::flag`, read
-under the hub's lock in `Hub::wait`) and its hub stirred. The stream reads
+under the hub's lock in `Hub::wait`) and its hub stirred. A wake runs on
+the watcher's thread under the watcher's lock, so what it reaches is still
+open, and must not block -- a hub stirred, a relay's node connection shut,
+never a TLS session another thread writes through nor a `Watch` of its
+own: one wake that waits holds every stream's watch with it. The stream reads
 its client without waiting, on its own thread (`Conn::peer`, a TLS
 `close_notify` its end): an end or a reset ends it, bytes of a next request
 leave it watched no more, records with no plaintext watch it again
