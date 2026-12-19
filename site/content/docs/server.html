@@ -981,20 +981,24 @@ look, logged once and counted in
 <p>A compact writes its new file beside the old one, which stands until
 the new one is in place, so it needs room on the volume: the live data --
 <code>fennec_data_bytes</code> together, about what the file holds less
-<code>fennec_reclaimable_bytes</code> -- and an eighth of it more, 16 MiB at
-least, for the writes made while it runs. It asks the volume before it
+<code>fennec_reclaimable_bytes</code> -- with each collection's index of
+its records and its vector indexes, and an eighth of that more, 16 MiB at
+least (or the new file's size, where that is less), for the writes made
+while it runs. A <code>compact &lt;collection&gt;</code> copies every other
+collection as it stands, its overwritten records too, and asks room for
+them. It asks the volume before it
 writes anything: before it rebuilds its vector indexes, again as it begins
 its new file, and under the lock -- the shell's, an embedding app's --
 before it changes anything. Short of that room it is refused, the database
 as it was and taking writes, in words that name the room needed and the
 room free:</p>
 
-<pre data-lang="text" data-label="logs">/data/db.fennec: could not compact: io error: no room to compact: its new file takes 83886080 bytes beside the old one and 16777216 more are kept free for the writes meanwhile, 100663296 in all, and the volume has 67108864 free (tried again at every look, logged again once the refusal changes)</pre>
+<pre data-lang="text" data-label="logs">/data/db.fennec: could not compact: io error: no room to compact: its new file takes up to 83886080 bytes beside the old one and 16777216 more are kept free for the writes meanwhile, 100663296 in all, and the volume has 67108864 free (tried again at every look, logged again once the refusal changes)</pre>
 
 <p>A <code>compact</code> statement is answered <code>507</code> with the same
 words. The server's own compaction tries again at every look, 5 s apart --
-each a <code>statvfs</code>, nothing written -- logs the refusal once and
-counts each in <code>fennec_auto_compactions_refused_total</code>; once
+each a <code>statvfs</code>, nothing written -- logs the refusal once,
+whatever its numbers do as writes come in, and counts each in <code>fennec_auto_compactions_refused_total</code>; once
 room is made, the next look compacts. Without the check a compact that
 could not fit wrote until the volume was full, and the database's own
 write that met the full disk then stopped every write until a restart.

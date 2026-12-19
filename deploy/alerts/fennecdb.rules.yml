@@ -350,8 +350,9 @@ groups:
           runbook: deploy/RUNBOOK.md#errors-and-refusals
       # A compact on its own refused at look after look -- every 5 s while
       # the refusal stands: a volume without room for the new file (its
-      # live data and an eighth more free beside the old one), a damaged
-      # file. Its log names it once; the dead records stay in the file.
+      # live data, indexes and an eighth more free beside the old one), a
+      # damaged file. Its log names it once; the dead records stay in the
+      # file.
       - alert: FennecCompactionsRefused
         expr: sum by (instance) (rate(fennec_auto_compactions_refused_total[10m])) > 0.1
         for: 10m

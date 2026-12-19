@@ -123,10 +123,15 @@ server's compaction meets again is logged once and counted. A compact
 [asks its volume for its room](../../../../docs/design/storage.md#a-compact-asks-for-its-room)
 before it writes -- its graph phase, its side file, under the lock before
 any store changes (`Database::room_to_compact`, `Sink::free_bytes`, which
-every sink wrapping a file's passes on) -- the live bytes and `kept`, and
-an eighth more, 16 MiB at least (`Garbage::room`); short of it, refused as
+every sink wrapping a file's passes on) -- the file it writes, bounded
+from the counts kept, never `kept`, which an open zeroes: the collections
+it names live, every other whole, each one's index behind its counter and
+its graphs' records (`Database::compact_room`, `Store::image_bound`,
+`VectorIndex::record_bound`, each tested to hold what is written), and an
+eighth more, 16 MiB at least or the file's size; short of it, refused as
 `Error::Io` naming both (`NO_ROOM`, 507), nothing written and the database
-not failed. A volume that does not say compacts as before.
+not failed, logged once by its kind. A volume that does not say compacts
+as before.
 
 The file a compact, a checkpoint or an adopted image replaced is [let go
 of in steps](../../../../docs/design/storage.md#a-replaced-file-let-go-of-in-steps)

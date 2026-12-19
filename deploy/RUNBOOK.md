@@ -1406,8 +1406,9 @@ it short and says what it costs.
   server's data (`fennec_disk_free_bytes`: the file's, or `--dir`'s) is
   full within four hours. Give it room before it is: a write the disk
   refuses stops every write. A compact gives back the dead records
-  (`fennec_reclaimable_bytes`), and needs the live data and an eighth more
-  free beside the file to run.
+  (`fennec_reclaimable_bytes`), and needs the live data, its indexes and
+  an eighth more free beside the file to run -- `compact <collection>`
+  every other collection whole.
 - `FennecCompactionsRefused`: a server's compaction on its own refused at
   look after look for 20 minutes. Its log says why, once: `no room to
   compact` names the room the new file needs and the room the volume has

@@ -804,8 +804,8 @@ inside the noise (+3, +28).
 **A compact asks its volume for its room before it writes**
 (`Database::room_to_compact`, `engine/garbage.rs`). It writes its new file
 beside the old one, which stands until the swap, so it needs the new
-file's bytes free: the live records and what the last compact kept beside
-them (`Garbage::room`, the writes `CompactPolicy::due_in` counts). Nothing
+file's bytes free (`Database::compact_room`): what `image_into` writes,
+bounded from the counts the database keeps (below). Nothing
 asked before an outside review found it on 19 December: a compact that
 could not fit wrote its side file until the volume was full and then
 removed it -- a server's compacter tried again at every look, 5 s apart --
@@ -829,9 +829,11 @@ database. Short of the room it is refused as `Error::Io` beginning
 type carries its numbers in its words, as `Unmet`'s count does -- nothing
 written beside the file and the database not failed; a server answers it
 507 (`api::status_of`), and its compacter counts and logs it as every
-refusal (`fennec_auto_compactions_refused_total`, logged once while its
-words stand) and asks again at the next look, which costs the `statvfs`
-alone.
+refusal (`fennec_auto_compactions_refused_total`, logged once while one
+for room stands, by its kind: its numbers move with every write, and
+compared whole they logged it at every look, 5 s apart, under 20 writes a
+second -- `link::refusal_kind`) and asks again at the next look, which
+costs the `statvfs` alone.
 
 Beyond the new file it keeps an eighth of it free, 16 MiB at least
 (`ROOM_LEAST`): the writes made meanwhile land in the old file as they
@@ -843,7 +845,43 @@ refuse every compact on a volume of a few gigabytes, and the file there
 then grows until the volume is full anyway: a refused compact gives back
 nothing. The price is a compact that would have fit by a few MiB refused:
 with the check out, the same test's first shape -- 8 MiB live on 16 MiB
-free -- compacted to 8.9 MB in 0.16 s, where the rule asks 24 MiB.
+free -- compacted to 8.9 MB in 0.16 s, where the rule asks about 18 MB.
+Where the new file is smaller than 16 MiB, it keeps the file's size free
+instead: a 2 MiB app database half dead on a phone's last 10 MiB was
+refused at every look, the file growing, where its compact writes 1 MiB in
+about 2 ms.
+
+The new file is bounded from what the database counts, no record read,
+since a short count is the failure the check is for. A first version
+asked the live records and what the last compact kept beside them
+(`Garbage::kept`, the writes `CompactPolicy::due_in` counts), and the
+review of its pull request found it short twice, each meeting `ENOSPC`
+under the lock on a 256 MiB tmpfs, which fails the database. A `compact
+small` copies every other collection whole, dead records and all
+(`image_into`'s `image_len`): with `big` 32 MiB live and 64 MiB dead it
+asked 50.3 MB and wrote 96.1. And `kept` is 0 after an open, so the first
+compact after one counted neither the index behind each collection's
+counter nor the graphs' records: 6 000 000 ints asked 79.6 MB with the
+reserve and wrote 80.8. So each collection counts its data record -- live
+where it is compacted, whole where not -- and its index's most
+(`Store::image_bound`): an entry's three varints, the steps of the ids and
+the lengths each bounded by Jensen's inequality over `1 + log2(x) / 7`, a
+varint's bytes at most and concave, from the counter and the data's
+bytes, a live entry's place a byte and a whole one's as wide as the
+record. At 150 000 small ints it asks 1.84 MB for a file of 1.78 (the
+first version 1.33). Each graph counts its record's most
+(`VectorIndex::record_bound`): every level-0 list at its longest, `m0`
+links, and the lists above it twice the `n / (m - 1)` its levels average
+and sixteen more, since a compact under the lock rebuilds a graph with
+tombstones, drawing levels afresh, and links what waited -- 0.34 MB
+asked for a file of 0.27 at 3 000 x 4, where the first version asked 0.07,
+the graph never in the file before. Exact counts were the other way: a
+walk of every collection's index and every graph's lists under the read
+lock, as long as the rewrite's own, three times a compact. Held by
+`an_image_bound_holds_what_the_image_writes` (five shapes of store, live
+and whole), `a_record_bound_holds_the_record_and_its_rebuild` (`m` 2 to
+16, worn and rebuilt) and the two `room_tests` that compact for real and
+compare the file: each fails with its term taken out.
 
 The volume is asked through the file's directory, opened for the asking
 alone (`fs::free_in`; on Windows with no access asked, backup semantics),
@@ -864,8 +902,9 @@ Held by `engine::garbage::room_tests` (an injected volume, `fs::FREE`: a
 byte short of the room refused under the lock and beside the database,
 before its graph phase and again at its side file, nothing beside the
 file, no compaction counted and writes going on; to the byte, it runs),
-`link::tests::a_compact_with_no_room_is_refused_counted_and_logged_once`,
-and on a real full disk by `tests/small_fs.rs` -- `make enospc-test` in
+`link::tests::a_compact_with_no_room_is_refused_counted_and_logged_once`
+(a write between two looks, the room asked moved, logged once), and on a
+real full disk by `tests/small_fs.rs` -- `make enospc-test` in
 Docker on a 256 MiB tmpfs, CI's Linux test job on one it mounts -- which
 also holds a full disk under `--sync always`: the write the kernel refused
 and every one after it refused, reads answered, and every answered write

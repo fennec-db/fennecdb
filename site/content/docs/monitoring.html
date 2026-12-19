@@ -173,7 +173,7 @@ histogram_quantile(0.99, sum by (le) (rate(fennec_statement_duration_seconds_buc
 
 # worth an alert
 fennec_storage_failed == 1
-increase(fennec_auto_compactions_refused_total[15m]) > 0
+rate(fennec_auto_compactions_refused_total[10m]) > 0.1
 predict_linear(fennec_disk_free_bytes[1h], 4 * 3600) < 0
 fennec_replica_behind > 10000
 fennec_replica_lag_seconds > 5
