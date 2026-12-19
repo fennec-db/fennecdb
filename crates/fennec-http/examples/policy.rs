@@ -22,9 +22,13 @@
 //! In process, the statement held to the token (`Scope::rewrite`) and run
 //! under it (`access::within`) with the `Check` hook installed, as a
 //! server runs one, ns a write; over HTTP on loopback, one server a side,
-//! a `POST /query` each in turns over a keep-alive connection, p50 and p99
-//! -- a scoped side's 429s (`--request-rate`, a thousand a second) waited
-//! out as their `retry_after_ms` says, sent again and counted.
+//! a `POST /query` each in turns over a keep-alive connection, p50 and p99.
+//! The servers hold no caller to `--request-rate` (`request_rate: 0`): a
+//! scoped side past its thousand a second was answered 429, and waiting
+//! those out slowed every side's round trip, the server token's too, never
+//! refused -- a `set`'s p50 81.7 and 91.2 us in two runs, 25.5 with no
+//! rate. A 429 is still waited out as its `retry_after_ms` says, sent again
+//! and counted.
 //! Every figure is measured in rounds the sides take turns in, which goes
 //! first changing every round, so a machine slowing down -- a fanless
 //! laptop under minutes of load -- slows each alike. A side whose policy
@@ -263,10 +267,10 @@ fn bound_masked(
 }
 
 /// A keep-alive client: one connection, requests one after another. A
-/// 429 -- a scoped token's subject past `--request-rate`, a thousand a
-/// second, which a side's turns pass on a fast machine -- is waited out as
-/// its `retry_after_ms` says and sent again, and counted: a request's time
-/// is its answered try's, the wait no part of it.
+/// 429 -- a scoped token's subject past a rate, which the bench's servers
+/// set none of -- is waited out as its `retry_after_ms` says and sent
+/// again, and counted: a request's time is its answered try's, the wait no
+/// part of it.
 struct Client {
     reader: BufReader<TcpStream>,
     out: TcpStream,
@@ -375,6 +379,8 @@ fn http(rounds: usize, only: &[String]) {
             addr: "127.0.0.1:0".into(),
             token: Some(ROOT.into()),
             access: access.clone(),
+            // A side's figures its policy's cost, never a wait for a rate.
+            request_rate: 0,
             ..fennec_http::Config::default()
         };
         let db = orders(who.reaches_out());
@@ -578,6 +584,8 @@ fn read_http(rounds: usize, only: &[String]) {
             addr: "127.0.0.1:0".into(),
             token: Some(ROOT.into()),
             access: access.clone(),
+            // A side's figures its policy's cost, never a wait for a rate.
+            request_rate: 0,
             ..fennec_http::Config::default()
         };
         let db = shared_orders(who.reaches_out());
@@ -640,6 +648,7 @@ fn serve(db: Database, access: Option<Arc<Access>>, streams: usize) -> String {
         addr: "127.0.0.1:0".into(),
         token: Some(ROOT.into()),
         access,
+        request_rate: 0,
         max_streams: streams,
         // Every stream and every client a connection of its own: no
         // ceiling past the default's.
