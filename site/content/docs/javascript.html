@@ -276,7 +276,30 @@ const stop = db.live(stock.select('available').where('sku', 'TENT-1'), (rows) =>
     and never goes back; its polls go home (<a
     href="/docs/sharding-read-replicas#read-replicas">Read replicas</a>). A write sent
     with <code>{ read: true }</code> is refused, 403.</li>
+  <li id="after"><b>Another client's write:</b> a write's answer names its
+    position, <code>seq</code> and the <code>history</code> it is a change
+    of (<code>null</code> where the server names none) — <code>run</code>'s,
+    <code>call</code>'s and <code>batch</code>'s. Handed to another client,
+    a page after a worker's write, its <code>run</code>, <code>call</code>
+    and <code>batch</code> take it as <code>{ after: { seq, history }
+    }</code>: the read is answered from no earlier (<code>Fennec-After</code>,
+    <code>Fennec-History</code>), home or near — near, after the further of
+    it and the client's own. Where no copy holds it in the wait — lost in
+    a failover — the read is asked home again with no mark, as a read near
+    is above.</li>
 </ul>
+
+<pre data-lang="ts">import { connect } from '@fennecdb/web/client';
+
+// The worker settles a match and hands its position on with the result.
+const worker = connect('https://db.example.com/t/acme', { token: 'the worker\'s token' });
+const { seq, history } = await worker.batch(['set matches {phase: "settled"} where id = 7']);
+
+// The page reads the standings after it, from the read replica near it.
+const page = connect('https://db.example.com/t/acme', { token: 'a player\'s token', reads: 'nearest' });
+const after = seq === null ? undefined : { seq, history };
+const standings = await page.run('get standings order points desc limit 10', [], { read: true, after });
+</pre>
 
 <h3 id="call">Calling a named statement</h3>
 

@@ -645,7 +645,7 @@ export class Fennec {
       if (this.#lives?.size) this.#touch();
       kept.get(this)?.flush();
     }
-    return { results, seq: this.changeSeq, replayed: false };
+    return { results, seq: this.changeSeq, history: null, replayed: false };
   }
 
   /**

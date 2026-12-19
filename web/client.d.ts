@@ -37,6 +37,7 @@ export type {
   NamedStatement,
   Op,
   Point,
+  Position,
   Relations,
   RelationRef,
   Row,
