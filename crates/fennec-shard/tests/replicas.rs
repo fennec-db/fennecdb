@@ -1066,6 +1066,7 @@ impl Gate {
                         .unwrap()
                         .answered
                         .push(format!("{line} {status}"));
+                    wake.notify_all();
                     answer
                 }
             };
@@ -1110,6 +1111,18 @@ impl Gate {
             .iter()
             .filter(|l| l.starts_with(line))
             .count()
+    }
+
+    /// Waits for the node to have answered `n` requests whose line starts
+    /// with `line`.
+    fn awaits(&self, line: &str, n: usize) {
+        let (lock, wake) = &*self.state;
+        let had = |g: &Gated| g.answered.iter().filter(|l| l.starts_with(line)).count();
+        let g = lock.lock().unwrap();
+        let (g, _) = wake
+            .wait_timeout_while(g, Duration::from_secs(20), |g| had(g) < n)
+            .unwrap();
+        assert_eq!(had(&g), n, "{:?}", g.answered);
     }
 }
 
@@ -1246,11 +1259,13 @@ fn a_standbys_follow_never_lands_after_a_failovers_promotion() {
 
 /// A tenant another operation holds as its pair is recorded -- here a
 /// failover, its promotion on its way to the standby -- is sent no follow
-/// and named unreplicated, and is followed by the pair recorded again once
-/// that operation let it go, the tenant still the node's: the promotion
-/// refused, as a copy not of the tenant's lineage is (409).
+/// and named unreplicated, and is followed once that operation lets it go,
+/// the tenant still the node's (the promotion refused, as a copy not of the
+/// tenant's lineage is, 409), with no pair recorded again: left to one, a
+/// tenant a quota set held stayed a primary's file no failover could
+/// promote, which the router counted as the standby's copy.
 #[test]
-fn a_tenant_held_as_its_pair_is_recorded_is_followed_on_the_next_pass() {
+fn a_tenant_held_as_its_pair_is_recorded_is_followed_once_let_go() {
     let (n1, _n2, gate, port) = paired_gated(["fh1", "fh2"], &["acme"]);
     let follow = "POST /_admin/tenants/acme/follow ";
     let followed = gate.count(follow);
@@ -1269,7 +1284,34 @@ fn a_tenant_held_as_its_pair_is_recorded_is_followed_on_the_next_pass() {
     let (status, body) = failover.join().unwrap();
     assert_eq!(status, 502, "{body}");
     assert!(body.contains(r#""promoted":[]"#), "{body}");
-    let body = record(port, "n1", &n1.addr, "adm-fh1", Some("n2"));
-    assert!(body.contains(r#""unreplicated":[]"#), "{body}");
-    assert_eq!(gate.count(follow), followed + 1, "{:?}", gate.answered());
+    gate.awaits(follow, followed + 1);
+}
+
+/// A follow the standby does not answer within the router's
+/// `upstream_timeout` is named unreplicated, the claim let go, and may
+/// still land after the router answered: the order a claim gives holds
+/// only for a follow answered in time. A failover promoting the copy in
+/// between has the follow land after the promotion -- forced so in #942's
+/// review, the tenant's writes then answered 403 -- which only the node
+/// can refuse, by a follow older than its promotion.
+#[test]
+fn a_follow_not_answered_in_time_is_named_unreplicated_and_may_land_later() {
+    let (n1, _n2, gate, port) = paired_gated(["ft1", "ft2"], &["acme"]);
+    let follow = "POST /_admin/tenants/acme/follow ";
+    let followed = gate.count(follow);
+    gate.hold(follow);
+    let again = {
+        let body = format!(
+            r#"{{"addr":"{}","token":"adm-ft1","standby":"n2"}}"#,
+            n1.addr
+        );
+        std::thread::spawn(move || call(port, "PUT", "/_shard/nodes/n1", &body, None))
+    };
+    gate.arrived();
+    let (status, body) = again.join().unwrap();
+    assert_eq!(status, 201, "{body}");
+    assert!(body.contains(r#""unreplicated":["acme"]"#), "{body}");
+    assert_eq!(gate.count(follow), followed, "{:?}", gate.answered());
+    gate.let_go(None);
+    gate.awaits(follow, followed + 1);
 }
