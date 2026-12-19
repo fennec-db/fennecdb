@@ -630,6 +630,42 @@ impl Read for Reader {
     }
 }
 
+impl Reader {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self {
+            Reader::Plain(r) => r.fill_buf(),
+            Reader::Tls(r) => r.fill_buf(),
+        }
+    }
+
+    fn consume(&mut self, n: usize) {
+        match self {
+            Reader::Plain(r) => r.consume(n),
+            Reader::Tls(r) => r.consume(n),
+        }
+    }
+
+    /// Whether a read returns with no read of the socket: bytes in the
+    /// buffer, or over TLS what the session took in already
+    /// ([`Stream::taken_in`]).
+    fn taken_in(&mut self) -> bool {
+        match self {
+            Reader::Plain(r) => !r.buffer().is_empty(),
+            Reader::Tls(r) => !r.buffer().is_empty() || r.get_mut().stream.taken_in(),
+        }
+    }
+}
+
+/// How a relayed stream ended ([`Answer::relay`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relayed {
+    /// The node ended it.
+    Ended,
+    /// The client did: closed, half-closed or reset, as a server reads a
+    /// client gone from its stream.
+    Left,
+}
+
 /// What a cut ended ([`Pool::cut`]): requests whose answer had not begun,
 /// and streams.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -2345,6 +2381,70 @@ impl Answer {
     /// Asked at the head instead, every answer of every forward read its
     /// headers for a length once more, the router's added p50 some 0.3 us.
     pub fn into_stream(self, pool: &Pool) -> io::Result<impl Read> {
+        self.streamed(pool)
+    }
+
+    /// The rest of the answer, a stream, copied to `client` as it comes
+    /// until the node ends it ([`Relayed::Ended`]) or the client does
+    /// ([`Relayed::Left`]), an error where a read or a write failed. The
+    /// client is watched as the node is waited for: one `poll` of both
+    /// sockets before each read the buffers cannot answer, so a client
+    /// that closes its stream is let go as it closes, and the node's
+    /// connection with it, whose end the node reads as the client's
+    /// (`fennec_http::conn::watch`). Copied with no watch, a stream closed
+    /// with nothing written was let go at the node's next keep-alive line,
+    /// the router's write of it the first to fail, and the node let it go
+    /// at its own write after that: its tenant's place in its quota of
+    /// streams held 61 s (examples/collab, gap 21). The client's end is
+    /// read as [`answered_or_gone`] reads it: a plain one peeked, a TLS
+    /// one through its session, whose `close_notify` is its end; bytes of
+    /// a next request leave it watched no more, the node alone waited for,
+    /// as before.
+    pub fn relay(self, pool: &Pool, client: &Client) -> io::Result<Relayed> {
+        let mut reader = self.streamed(pool)?;
+        let mut out = client;
+        // Over TLS the session may hold what the socket shows no more: a
+        // `close_notify` taken in with the request.
+        let mut watched = true;
+        if client.is_tls() {
+            match client.peer() {
+                Ok(Peer::Quiet) => {}
+                Ok(Peer::Sent) => watched = false,
+                Ok(Peer::Ended) | Err(_) => return Ok(Relayed::Left),
+            }
+        }
+        loop {
+            if watched && !reader.taken_in() {
+                match fennec_http::conn::watch::either(reader.parts().1, client.socket()) {
+                    Ok((_, false)) => {}
+                    Ok((_, true)) => match looked(client) {
+                        // What moved it was no end: the node waited for
+                        // again, the client watched with it.
+                        Ok(Peer::Quiet) => continue,
+                        Ok(Peer::Sent) => watched = false,
+                        Ok(Peer::Ended) | Err(_) => return Ok(Relayed::Left),
+                    },
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    // No `poll` here, or one that failed: the node alone
+                    // waited for, as before -- asked again, a `poll` that
+                    // kept failing spun.
+                    Err(_) => watched = false,
+                }
+            }
+            let n = match reader.fill_buf() {
+                Ok([]) => return Ok(Relayed::Ended),
+                Ok(buf) => {
+                    out.write_all(buf)?;
+                    buf.len()
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            reader.consume(n);
+        }
+    }
+
+    fn streamed(self, pool: &Pool) -> io::Result<Reader> {
         let Some(reader) = self.reader else {
             return Err(read_already());
         };

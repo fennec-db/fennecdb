@@ -219,6 +219,66 @@ fn changes_stream_over_tls() {
     }
 }
 
+/// A stream over TLS whose client sends its `close_notify`, its socket
+/// left open, is let go as that comes, its place under
+/// `--http-max-streams` given back: the record is bytes to a `poll` and
+/// to a peek, and read through the session it is the end it is. With
+/// keep-alive lines ten minutes apart nothing is written to it; held to
+/// the event, the next stream admitted, within a bound far below that.
+#[test]
+fn a_stream_its_client_ends_over_tls_is_let_go_as_it_ends() {
+    let (port, _server) = start(|c| {
+        c.max_streams = 1;
+        c.stream_keepalive = Duration::from_secs(600);
+    });
+    let mut r = BufReader::new(dial(port).unwrap());
+    assert_eq!(
+        ask(&mut r, "/query", &query("create collection notes (t text)")).status,
+        200
+    );
+    // The stream's head and its seed, or the status it was answered.
+    let open = || {
+        let mut s = BufReader::new(dial(port).unwrap());
+        s.get_mut()
+            .write_all(b"GET /notes/changes HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        s.get_mut().flush().unwrap();
+        let mut events = String::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let got = s.read_line(&mut line).unwrap_or(0);
+            events.push_str(&line);
+            if got == 0 || !events.starts_with("HTTP/1.1 200") {
+                return Err(events);
+            }
+            if events.contains("event: seed") {
+                return Ok(s);
+            }
+        }
+    };
+    let mut held = open().unwrap();
+    let refused = open().err().expect("a second stream past the ceiling");
+    assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+    held.get_mut().close().unwrap();
+    let ended = Instant::now();
+    let bound = Duration::from_secs(10);
+    let back = loop {
+        match open() {
+            Ok(s) => break s,
+            Err(refused) => {
+                assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+                assert!(
+                    ended.elapsed() < bound,
+                    "a stream ended {bound:?} ago still holds its place"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    drop((back, held));
+}
+
 /// A write held by `Fennec-Wait` answers over TLS once another connection's
 /// write lets it.
 #[test]

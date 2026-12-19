@@ -70,6 +70,7 @@ pub enum Served {}
 
 #[cfg(feature = "tls")]
 mod renewal;
+pub mod watch;
 #[cfg(feature = "tls")]
 pub use renewal::{Reload, LOOK_EVERY, LOOK_WITHIN, RELOADS};
 

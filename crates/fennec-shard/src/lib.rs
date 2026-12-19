@@ -3528,13 +3528,14 @@ impl Router {
             return false;
         }
         let _ = out.set_read_timeout(None);
-        let relayed = answer
-            .into_stream(&self.pool)
-            .and_then(|mut stream| std::io::copy(&mut stream, out));
+        // The client watched as the node is waited for: one that closes
+        // its stream is let go as it closes, and the node's connection
+        // with it, the tenant's place in its quota of streams given back.
+        let relayed = answer.relay(&self.pool, out);
         // The node broke off, or the client did: over TLS no
         // `close_notify` after, so the client reads the stream as cut
         // short, as it is, where the node's own end is sent as one.
-        if relayed.is_err() {
+        if !matches!(relayed, Ok(upstream::Relayed::Ended)) {
             out.cut();
         }
         false
