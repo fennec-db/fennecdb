@@ -620,8 +620,14 @@ It is asked right after `alg`, before the signature, as `alg` is: the
 refusal says nothing of the keys or the demands a server was given, and a
 token no key signed is refused for it as soon. It costs a look along the
 header's members, two to four in a token, on a token's first check alone
-(a token kept among those verified is not read again): `make jwt-bench`
-before and after is in the pull request that made it (1.0's hardening).
+(a token kept among those verified is not read again). `make jwt-bench`'s
+program, built from the base and from the change in one worktree and run
+in turns four times at a load near 2.7 on an Apple M1, the median of the
+runs' medians: a first HS256 check 2.71 us before and after, where the
+look would show most; RS256 39.15 and 39.29, ES256 131.79 and 132.60,
+while their signatures alone, code the change does not touch, moved by as
+much (ES256's 129.95 and 129.73) -- the binary's layout, not the look.
+fennec-server's `__text` grew 192 bytes, its file not at all.
 Held by `a_token_whose_header_names_crit_is_refused` (HS256, each spelling)
 and `tests/es256.rs`'s `a_token_naming_crit_is_refused_whatever_signed_it`
 (ES256 and RS256 tokens node:crypto signed with `crit`, and the same keys'
