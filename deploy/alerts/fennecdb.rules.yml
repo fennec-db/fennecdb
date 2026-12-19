@@ -111,6 +111,21 @@ groups:
         annotations:
           summary: "{{ $labels.instance }} could make no thread for a connection and refused it 503: it is at its thread limit"
           runbook: deploy/RUNBOOK.md#installing-a-machine
+      # A process's cgroup -- a container's --memory, a unit's MemoryMax=,
+      # the limit that binds first up the tree -- charged past nine tenths
+      # of its limit, its page cache left out: the OOM killer is near, and
+      # ends the process with no sync and no checkpoint. --max-memory holds
+      # only the database's footprint, below this. Neither gauge has a
+      # sample outside a cgroup v2, nor the limit where none is set: there
+      # this never fires.
+      - alert: FennecMemoryNearLimit
+        expr: fennec_cgroup_memory_bytes / fennec_cgroup_memory_limit_bytes > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}'s cgroup holds {{ $value | humanizePercentage }} of its memory limit, its page cache left out: near the OOM killer"
+          runbook: deploy/RUNBOOK.md#installing-a-machine
 
   - name: fennecdb-router
     rules:
