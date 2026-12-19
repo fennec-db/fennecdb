@@ -281,6 +281,99 @@ fn a_stream_its_client_ends_over_tls_is_let_go_as_it_ends() {
     drop((back, held));
 }
 
+/// A stream over TLS whose `close_notify` reached the server in the read
+/// that brought its request is let go at once: the session took the end
+/// in, and the socket, left open, shows nothing more for a `poll` to wake
+/// at. Its request and `close_notify` sent back to back, a stream held its
+/// place till its keep-alive line in one trial of two; here a relay of the
+/// test's own keeps what the client sends back, once told, until the
+/// client's end, and writes it to the server in one write, its own
+/// connection to the server left open. Held to the event, the next stream
+/// admitted, with keep-alive lines ten minutes apart.
+#[test]
+fn a_stream_whose_close_notify_came_with_its_request_is_let_go_at_once() {
+    use std::net::{Shutdown, TcpListener};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (port, _server) = start(|c| {
+        c.max_streams = 1;
+        c.stream_keepalive = Duration::from_secs(600);
+    });
+    let front = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to_front = TcpStream::connect(front.local_addr().unwrap()).unwrap();
+    let (inner, _) = front.accept().unwrap();
+    let to_server = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    // The server's bytes passed on as they come, the client's too until
+    // `hold`, then kept until its end and written in one write.
+    let (mut from, mut to) = (to_server.try_clone().unwrap(), inner.try_clone().unwrap());
+    std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+    let hold = Arc::new(AtomicBool::new(false));
+    let kept = std::thread::spawn({
+        let hold = Arc::clone(&hold);
+        let (mut from, mut to) = (inner, to_server);
+        move || {
+            let (mut held, mut buf) = (Vec::new(), [0u8; 4096]);
+            loop {
+                let n = from.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                if hold.load(Ordering::SeqCst) {
+                    held.extend_from_slice(&buf[..n]);
+                } else {
+                    to.write_all(&buf[..n]).unwrap();
+                }
+            }
+            to.write_all(&held).unwrap();
+            to
+        }
+    });
+    to_front
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let mut r = BufReader::new(client().dial(to_front, "localhost").unwrap());
+    // Answered: the handshake and this request are the server's, and
+    // what is kept back is the stream's alone.
+    assert_eq!(
+        ask(&mut r, "/query", &query("create collection notes (t text)")).status,
+        200
+    );
+    hold.store(true, Ordering::SeqCst);
+    let w = r.get_mut();
+    w.write_all(b"GET /notes/changes HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    w.close().unwrap();
+    w.socket().shutdown(Shutdown::Write).unwrap();
+    let _to_server = kept.join().unwrap();
+    // The stream admitted: its head and its seed reach the client.
+    let mut events = String::new();
+    while !events.contains("event: seed") {
+        let mut line = String::new();
+        assert!(r.read_line(&mut line).unwrap() > 0, "{events}");
+        events.push_str(&line);
+    }
+    assert!(events.starts_with("HTTP/1.1 200"), "{events}");
+    let ended = Instant::now();
+    let bound = Duration::from_secs(10);
+    let back = loop {
+        let mut s = BufReader::new(dial(port).unwrap());
+        s.get_mut()
+            .write_all(b"GET /notes/changes HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut head = String::new();
+        s.read_line(&mut head).unwrap();
+        if head.starts_with("HTTP/1.1 200") {
+            break s;
+        }
+        assert!(head.starts_with("HTTP/1.1 503"), "{head}");
+        assert!(
+            ended.elapsed() < bound,
+            "a stream ended {bound:?} ago still holds its place"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    drop(back);
+}
+
 /// A write held by `Fennec-Wait` answers over TLS once another connection's
 /// write lets it.
 #[test]

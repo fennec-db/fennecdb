@@ -403,27 +403,35 @@ fn a_stream_closed_through_the_router_gives_its_quota_place_back_as_it_closes() 
         panic!("a second stream past the quota was admitted");
     };
     assert!(refused.starts_with("HTTP/1.1 429"), "{refused}");
-    let closed = Instant::now();
-    drop(held);
     let bound = Duration::from_secs(10);
-    let back = loop {
+    let next = |since: Instant| loop {
         match open() {
             Ok(s) => break s,
             Err(refused) => {
                 assert!(refused.starts_with("HTTP/1.1 429"), "{refused}");
                 assert!(
-                    closed.elapsed() < bound,
-                    "a stream closed {bound:?} ago still holds its place"
+                    since.elapsed() < bound,
+                    "a stream ended {bound:?} ago still holds its place"
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
     };
+    let closed = Instant::now();
+    drop(held);
+    let mut back = next(closed);
     eprintln!(
         "given back and taken again {:?} after the close",
         closed.elapsed()
     );
-    drop(back);
+    // A client that sends bytes on its stream is there, and a node leaves
+    // its stream be; the router ends it all the same, the node's
+    // connection cut, to be opened again (an SSE client sends none), and
+    // its place is given back as at a close.
+    back.sock.write_all(b"\r\n").unwrap();
+    let sent = Instant::now();
+    let again = next(sent);
+    drop((back, again));
 }
 
 #[test]

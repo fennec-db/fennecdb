@@ -482,7 +482,13 @@ pub fn serve(
     // write, one with nothing to send held its tenant's quota of streams
     // till its keep-alive line, 20 s on, and through a router 61 s
     // (examples/collab, gap 21). Dropped before the socket closes, which
-    // the caller holds.
+    // the caller holds. Over TLS the session is looked at first: a
+    // `close_notify` taken in with the request is in it, and the socket
+    // shows nothing more a `poll` would wake at (`Answer::relay` looks
+    // first too).
+    if conn.is_tls() && matches!(conn.peer(), Ok(crate::conn::Peer::Ended) | Err(_)) {
+        return;
+    }
     let watch = crate::conn::watch::Watch::on(conn.socket(), {
         let hub = Arc::clone(hub);
         move || hub.stir()
