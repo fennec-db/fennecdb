@@ -67,6 +67,13 @@ pub const BACKOFF_MOST: Duration = Duration::from_secs(30);
 pub const PATIENCE: Duration = Duration::from_secs(120);
 /// The most keys a listing walks: a bucket answering with more is refused.
 pub const LISTED_MOST: u64 = 4 << 20;
+/// The most pages in a row a listing takes that hold no key and say it goes
+/// on. Every key a page holds must come after the one before, so pages that
+/// hold keys end within [`LISTED_MOST`]; a page may hold none where the
+/// store's own entries there are no keys (a versioned bucket's delete
+/// markers), and pages of none naming a next page that is not the last --
+/// two tokens in turn -- were read for ever.
+pub const EMPTY_PAGES_MOST: u32 = 1000;
 /// The most connections kept alive between requests.
 const IDLE_MOST: usize = 32;
 
@@ -925,6 +932,12 @@ impl Bucket {
             409 if c.kind == Kind::Put && code() == "ConditionalRequestConflict" => {
                 Judged::Later(self.refused(c, a))
             }
+            // S3's `RequestTimeout`: it stopped reading the request before
+            // its body ended -- a part's 16 MiB on a slow link -- so the
+            // request did not run, and the AWS SDKs send it again as a
+            // transient error. Taken as the `400` it is, it failed the
+            // upload's whole call at once.
+            400 if code() == "RequestTimeout" => Judged::Later(self.refused(c, a)),
             // A HEAD's 403 has no body to name the skew: a `Date` five
             // minutes from the clock signed with says it, as the AWS SDKs
             // read it.
@@ -1192,6 +1205,7 @@ impl Bucket {
         let mut cont: Option<String> = None;
         let mut last = start.clone();
         let mut walked = 0u64;
+        let mut empty = Empty::default();
         loop {
             let mut query: Vec<(&str, &str)> =
                 vec![("list-type", "2"), ("prefix", &whole), ("max-keys", page)];
@@ -1207,6 +1221,7 @@ impl Bucket {
                 return Err(self.refused(&c, &a));
             }
             let listed = xml::list_page(&a.body, &whole, &last).map_err(|e| self.failed(&c, e))?;
+            empty.page(listed.keys.is_empty() && listed.next.is_some(), self)?;
             for (key, size) in listed.keys {
                 walked = walked.saturating_add(1);
                 if walked > LISTED_MOST {
@@ -1225,6 +1240,25 @@ impl Bucket {
                 }
                 Some(next) => cont = Some(next),
             }
+        }
+    }
+}
+
+/// The pages in a row a listing has read that held nothing and said it
+/// goes on, held to [`EMPTY_PAGES_MOST`].
+#[derive(Default)]
+struct Empty(u32);
+
+impl Empty {
+    /// A page read, `none` where it held nothing and named a next.
+    fn page(&mut self, none: bool, b: &Bucket) -> io::Result<()> {
+        self.0 = if none { self.0.saturating_add(1) } else { 0 };
+        match self.0 > EMPTY_PAGES_MOST {
+            true => Err(b.named(&format!(
+                "the listing's pages held nothing {} times in a row, each naming another: one that does not end",
+                self.0
+            ))),
+            false => Ok(()),
         }
     }
 }
@@ -1644,6 +1678,7 @@ impl Objects for Bucket {
         let mut resume: Option<(String, String)> = None;
         let mut aborted = 0usize;
         let mut walked = 0u64;
+        let mut empty = Empty::default();
         loop {
             let mut query: Vec<(&str, &str)> = vec![("uploads", ""), ("prefix", &whole)];
             if let Some((k, u)) = &resume {
@@ -1657,6 +1692,7 @@ impl Objects for Bucket {
                 return Err(self.refused(&c, &a));
             }
             let page = xml::uploads_page(&a.body, &whole).map_err(|e| self.failed(&c, e))?;
+            empty.page(page.uploads.is_empty() && page.next.is_some(), self)?;
             for (key, id) in &page.uploads {
                 walked = walked.saturating_add(1);
                 if walked > LISTED_MOST {
@@ -1925,5 +1961,15 @@ mod tests {
         assert!(String::from_utf8(b.head(&list, &creds))
             .unwrap()
             .starts_with("GET /bucket HTTP/1.1\r\n"));
+        // A key as S3 reads it: encoded once, `~` kept, a run of `/` kept as
+        // it is, never normalized; `+`, `%`, `=`, `&`, `*` and UTF-8 each
+        // `%XX`. Mutation: the path encoded as a query's value (`/` as
+        // `%2F`), or twice (`%2520`).
+        let get = Call::new(Kind::Read, "GET", Some("p/a b+c~d//e%f=g&h*\u{e9}/./x"));
+        let head = String::from_utf8(b.head(&get, &creds)).unwrap();
+        assert!(
+            head.starts_with("GET /bucket/p/a%20b%2Bc~d//e%25f%3Dg%26h%2A%C3%A9/./x HTTP/1.1\r\n"),
+            "{head}"
+        );
     }
 }

@@ -1,11 +1,14 @@
 //! A bucket that says what no store should: a listing out of order, a key
 //! outside the prefix, a size of 2^60, a next page that is the page read,
-//! a chunked body that never ends. Each is refused, bounded, by name -- R2's
-//! listing of a key before a shorter one it begins with among them.
+//! pages of nothing that never end, a chunked body that never ends. Each is
+//! refused, bounded, by name -- R2's listing of a key before a shorter one
+//! it begins with among them.
 
 use crate::{bucket, stand_in};
-use fennec_bucket::stand_in::{Act, Hostile, Order, When};
+use fennec_bucket::stand_in::{Act, Fault, Hostile, Order, StandIn, When};
+use fennec_bucket::EMPTY_PAGES_MOST;
 use fennec_http::objects::Objects;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 fn listing_with(h: Hostile) -> String {
@@ -117,4 +120,72 @@ fn an_endless_body_is_cut_at_its_bound() {
     let e = b.list("", "", &mut |_, _| true).unwrap_err().to_string();
     assert!(e.contains("past the"), "{e}");
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}
+
+/// `count` listings of `s`'s, `what` they are (`list-type` or `uploads`).
+fn listings(s: &StandIn, what: &str) -> usize {
+    s.seen()
+        .iter()
+        .filter(|r| r.method == "GET" && r.query.contains(what))
+        .count()
+}
+
+/// Pages that hold nothing and each name a next -- two tokens in turn, so
+/// none names the page it was asked for -- are taken a thousand in a row,
+/// as a versioned bucket's delete markers may make them, and the listing
+/// goes on past them; the thousand and first is refused, where the walk
+/// listed for ever. A listing of uploads alike. Mutation: the count of
+/// pages in a row taken out (`Empty::page` always `Ok`) -- the walk never
+/// returns, which the wait below bounds -- or its bound one higher.
+#[test]
+fn pages_of_nothing_that_never_end_are_refused() {
+    let most = EMPTY_PAGES_MOST as usize;
+    let s = stand_in(None);
+    let b = bucket(&s);
+    b.create("a", b"x").unwrap();
+    // A thousand, then the page itself: taken.
+    s.next(
+        When::method("GET").query("list-type"),
+        Act::Listing(Hostile::Empty),
+        EMPTY_PAGES_MOST,
+    );
+    let mut keys = Vec::new();
+    b.list("", "", &mut |k, _| {
+        keys.push(k.to_string());
+        true
+    })
+    .unwrap();
+    assert_eq!(keys, ["a"]);
+    assert_eq!(listings(&s, "list-type"), most + 1);
+    // For ever: refused at the thousand and first, the store asked no more.
+    let (done, ended) = mpsc::channel();
+    for (what, uploads) in [("list-type", false), ("uploads", true)] {
+        s.forget();
+        s.clear();
+        s.fault(Fault {
+            when: When::method("GET").query(what),
+            act: Act::Listing(Hostile::Empty),
+            times: None,
+        });
+        let walker = bucket(&s);
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let got = match uploads {
+                false => walker.list("", "", &mut |_, _| true).map(|_| ()),
+                true => walker.abort_uploads("", &|_| false).map(|_| ()),
+            };
+            let _ = done.send(got);
+        });
+        // A bound on the wait alone: the refusal is the event.
+        let e = ended
+            .recv_timeout(Duration::from_secs(120))
+            .unwrap_or_else(|_| panic!("{what}: the listing never ended"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("held nothing 1001 times in a row"),
+            "{what}: {e}"
+        );
+        assert_eq!(listings(&s, what), most + 1, "{what}");
+    }
 }

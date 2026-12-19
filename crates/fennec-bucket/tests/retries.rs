@@ -94,6 +94,43 @@ fn a_refusal_is_not_tried_again() {
     assert!(matches!(e, Ok(false)));
 }
 
+/// S3's `400 RequestTimeout` -- it stopped reading the request before its
+/// body ended, so the request did not run -- is tried again with backoff,
+/// as the AWS SDKs take it, a part's and a completion's as a PUT's; any
+/// other `400` is not (above). Mutation: its arm taken out of `judge`, the
+/// create fails at the first.
+#[test]
+fn a_request_the_store_timed_out_reading_is_tried_again() {
+    let s = stand_in(None);
+    // A part's 16 MiB take seconds to hash and send in a debug build: the
+    // patience is the retry's room, not the property.
+    let b = bucket(&s).patience(Duration::from_secs(120));
+    s.next(When::method("PUT"), Act::Status(400, "RequestTimeout"), 2);
+    assert_eq!(b.create("k", b"x").unwrap(), Created::Created);
+    assert_eq!(statuses(&s, "PUT"), [400, 400, 200]);
+    // A part, and the completion, timed out once each.
+    s.forget();
+    s.next(
+        When::method("PUT").query("partNumber"),
+        Act::Status(400, "RequestTimeout"),
+        1,
+    );
+    s.next(
+        When::method("POST").query("uploadId"),
+        Act::Status(400, "RequestTimeout"),
+        1,
+    );
+    let len = fennec_bucket::PART_MIN + 1;
+    let body = vec![7u8; len as usize];
+    let mut fill = |w: &mut dyn io::Write| w.write_all(&body);
+    assert_eq!(
+        b.create_with("big", len, &mut fill).unwrap(),
+        Created::Created
+    );
+    assert_eq!(statuses(&s, "PUT"), [400, 200, 200]);
+    assert_eq!(statuses(&s, "POST"), [200, 400, 200]);
+}
+
 /// A proxy's `503`, its page running to the connection's close, is the
 /// `503` it says: tried again with backoff, its page never read.
 #[test]
