@@ -2388,28 +2388,20 @@ impl Store {
         self.segments.last_mut().unwrap()
     }
 
-    /// The segment a frame of `len` bytes goes into in the browser module:
-    /// `ix`, the active one, doubled as [`Self::land_frame`] doubles it, or,
-    /// where the module's memory has no room for that, sealed short of
-    /// [`SEGMENT_MAX`] and another begun. Doubled from 4 MiB past the
-    /// memory it trapped, the module's every database lost with it; a new
-    /// segment grows from a frame, and a write past the memory meets the
-    /// reserve and is refused (`engine/room.rs`). A [`Mark`] puts a block
-    /// that sealed it back as one that filled it.
+    /// [`Self::land_frame`] in the browser module where the active segment,
+    /// `ix`, cannot double for the frame: sealed short of [`SEGMENT_MAX`],
+    /// and the frame landed in another begun after it. Doubled from 4 MiB
+    /// past the memory, it trapped, the module's every database lost with
+    /// it; a new segment grows from a frame, and a write past the memory
+    /// meets the reserve and is refused (`engine/room.rs`). A [`Mark`] puts
+    /// a block that sealed it back as one that filled it.
     #[cfg(target_arch = "wasm32")]
-    fn doubled_or_sealed(&mut self, ix: usize, len: usize) -> usize {
-        let data = grow(&mut self.segments[ix].data);
-        let need = data.len() + len;
-        if data.capacity() >= need || data.is_empty() {
-            return ix;
-        }
-        let to = (data.capacity() * 2).min(SEGMENT_MAX + len).max(need);
-        if data.try_reserve_exact(to - data.len()).is_ok() {
-            return ix;
-        }
+    #[cold]
+    #[inline(never)]
+    fn land_sealed(&mut self, ix: usize, op: u8, id: DocId, frame: &[u8], payload_len: usize) {
         self.segments[ix].sealed = true;
         self.segments.push(Segment::default());
-        ix + 1
+        self.land_frame(op, id, frame, payload_len);
     }
 
     /// Encodes a document in schema field order, a dropped place a `null`.
@@ -2488,8 +2480,6 @@ impl Store {
             let _ = self.active();
             self.segments.len() - 1
         };
-        #[cfg(target_arch = "wasm32")]
-        let seg_ix = self.doubled_or_sealed(seg_ix, frame.len());
         let seg = &mut self.segments[seg_ix];
         let header_len = frame.len() - payload_len;
         let off = seg.data.len() + header_len;
@@ -2503,6 +2493,11 @@ impl Store {
             let to = (data.capacity() * 2)
                 .min(SEGMENT_MAX + frame.len())
                 .max(need);
+            #[cfg(target_arch = "wasm32")]
+            if data.try_reserve_exact(to - data.len()).is_err() && !data.is_empty() {
+                return self.land_sealed(seg_ix, op, id, frame, payload_len);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             data.reserve_exact(to - data.len());
         }
         data.extend_from_slice(frame);

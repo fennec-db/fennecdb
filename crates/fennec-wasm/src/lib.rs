@@ -251,6 +251,8 @@ impl<A: GlobalAlloc> Reserve<A> {
     }
 
     /// Gives the reserve up: false where none is held.
+    #[cold]
+    #[inline(never)]
     fn spend(&self) -> bool {
         let held = self.held.replace(std::ptr::null_mut());
         if held.is_null() {
@@ -282,6 +284,7 @@ impl<A: GlobalAlloc> Reserve<A> {
 // SAFETY: each method is `inner`'s, asked again from the reserve given up
 // where it answered null: what `inner` hands out meets the layout asked.
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
+    #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's layout, as `GlobalAlloc::alloc` asks.
         let p = unsafe { self.inner.alloc(layout) };
@@ -292,6 +295,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
         }
     }
 
+    #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: as `alloc`'s.
         let p = unsafe { self.inner.alloc_zeroed(layout) };
@@ -302,11 +306,13 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
         }
     }
 
+    #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         // SAFETY: the caller's, which this allocator -- `inner` -- made.
         unsafe { self.inner.dealloc(ptr, layout) }
     }
 
+    #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // SAFETY: the caller's; a null leaves `ptr` as it was, asked again.
         let p = unsafe { self.inner.realloc(ptr, layout, new_size) };
