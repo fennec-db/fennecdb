@@ -419,7 +419,7 @@ restore, so a run's log says whether the cache served it.
 The NDK and CMake the Flutter builds ask for are put in the SDK by a step of
 their own before them, not by the build. Flutter 3.50.0's Gradle plugin runs
 sdkmanager for `flutter.ndkVersion` (28.2.13676358, r28c) when the SDK lacks
-it, and the runner's image (ubuntu-26.04) does not have it: each run read
+it, and the runner's image (ubuntu-26.04) does not have it: each run
 downloaded its 722 MB zip in the middle of `flutter build apk`, and AGP
 then fetched CMake 3.22.1 for the empty native project Flutter adds. On 2026-12-16 a merge
 group (#913's, run 49869114705) failed there: sdkmanager unpacked a zip
