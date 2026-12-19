@@ -716,6 +716,19 @@ pub fn unwaited<R>(durable: impl FnOnce() -> R) -> R {
     durable()
 }
 
+/// Every feed's [`Feed::waited_out`] in this process: a `--dir` node's
+/// `fennec_replication_sent_waits_timed_out_total`, its tenants' together.
+/// Counted for the process, as `standing`'s comparisons are: a sum of the
+/// open tenants' feeds would go back as one closes, its feed with it,
+/// which a counter may not. Added to only where a wait timed out, a
+/// second after its write, never on a write's way.
+static SENT_WAITS_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// [`SENT_WAITS_OUT`].
+pub fn sent_waits_timed_out() -> u64 {
+    SENT_WAITS_OUT.load(Ordering::Relaxed)
+}
+
 struct Ring {
     chunks: VecDeque<Chunk>,
     bytes: usize,
@@ -1227,6 +1240,7 @@ impl Feed {
             x.lagging = true;
         }
         self.waited_out.fetch_add(1, Ordering::Relaxed);
+        SENT_WAITS_OUT.fetch_add(1, Ordering::Relaxed);
         true
     }
 
@@ -2589,16 +2603,7 @@ impl Replication {
         if let Some(feed) = &self.feed {
             out.family("fennec_replicas", "gauge", "Replicas being fed now.");
             out.sample("fennec_replicas", &[], lock(&self.streams).len());
-            out.family(
-                "fennec_replication_sent_waits_timed_out_total",
-                "counter",
-                "Durable writes (--sync always) that waited their whole second for a replica's stream to send them, which is then not waited for until it catches up: answered before that replica had them.",
-            );
-            out.sample(
-                "fennec_replication_sent_waits_timed_out_total",
-                &[],
-                feed.waited_out(),
-            );
+            sent_waits_counted(out, feed.waited_out());
         }
         let Some(f) = &self.follower else {
             return;
@@ -2666,6 +2671,18 @@ impl Replication {
             ],
         );
     }
+}
+
+/// `n` syncs that waited out a stream as their family: a feed's
+/// ([`Feed::waited_out`]) on a file's scrape and a router's, the process's
+/// ([`sent_waits_timed_out`]) on a node's.
+pub(crate) fn sent_waits_counted(out: &mut crate::metrics::Text, n: u64) {
+    out.family(
+        "fennec_replication_sent_waits_timed_out_total",
+        "counter",
+        "Syncs -- a --sync always write's, a --sync <ms> pass's -- that waited their whole second for a replica's stream to send what they made durable; the stream is then not waited for until it catches up, and writes answered meanwhile may not be on that replica. A --dir node counts its tenants' together.",
+    );
+    out.sample("fennec_replication_sent_waits_timed_out_total", &[], n);
 }
 
 /// The comparisons with a primary at one change (`--replica-compare`) as
@@ -6625,7 +6642,10 @@ mod tests {
         let (waited, waits, body) = look();
         assert_eq!((waited, waits), (vec![true, false], 0), "{body}");
 
-        // A durable write waits its whole `SENT_WAIT` for 7, not for 8.
+        // A durable write waits its whole `SENT_WAIT` for 7, not for 8,
+        // counted for the process too, as a `--dir` node's scrape reads it:
+        // at least once, other tests' feeds sharing the count.
+        let process = sent_waits_timed_out();
         let t0 = Instant::now();
         let durable = {
             let mut g = db.write().unwrap();
@@ -6637,6 +6657,7 @@ mod tests {
         assert!(t0.elapsed() >= SENT_WAIT);
         let (waited, waits, body) = look();
         assert_eq!((waited, waits), (vec![false, false], 1), "{body}");
+        assert!(sent_waits_timed_out() > process);
 
         // 7 sends what the disk holds, caught up: waited for again, the
         // count kept.
@@ -6648,6 +6669,70 @@ mod tests {
         assert_eq!((waited, waits), (vec![true, true], 1), "{body}");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A stream's `image` in the primary's status says how it began, not
+    /// what it is sent now: a copy on a history of its own takes an image,
+    /// and once the image went out and the stream is waited for as it
+    /// keeps up, it still says `image: true`.
+    #[test]
+    fn a_stream_says_it_began_with_an_image_once_caught_up() {
+        let dir = std::env::temp_dir().join(format!(
+            "fennec-began-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("primary.fennec");
+        let (mut db, feed) = open(path.to_str().unwrap(), DEFAULT_BUFFER).unwrap();
+        db.fork(fresh_id()).unwrap();
+        db.execute(&fennec_ql::parse_one("create collection c (x int)").unwrap())
+            .unwrap();
+        if let Some(d) = db.flush().unwrap() {
+            d().unwrap();
+        }
+        let db = Arc::new(RwLock::new(db));
+        let repl = Replication::new(Some("t".into()), Some(feed), None);
+        let server = Arc::new(
+            crate::Server::new(
+                Arc::clone(&db),
+                crate::Config {
+                    addr: "127.0.0.1:0".into(),
+                    ..crate::Config::default()
+                },
+            )
+            .with_replication(Arc::clone(&repl)),
+        );
+        let listener = server.bind().unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let _ = server.serve_on(listener);
+        });
+        let mut own = Database::new();
+        own.fork(fresh_id()).unwrap();
+        let (copy, f) = copy_over(&url, own);
+        f.start("fennec-test-began".into()).unwrap();
+        // The copy has loaded its image, and the primary's stream sends
+        // from its feed: each its own event, polled for both.
+        let copied = Replication::new(None, None, Some(Arc::clone(&f)));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (body, said) = loop {
+            let body = String::from_utf8(status(&db, &repl).body).unwrap();
+            let said = String::from_utf8(status(&copy, &copied).body).unwrap();
+            if body.contains("\"waited\":true") && field(&said, "images") >= 1 {
+                break (body, said);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the copy took no image or its stream was never waited for: {body} {said}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(field(&said, "images"), 1, "{said}");
+        assert_eq!(body.matches("\"peer\":").count(), 1, "{body}");
+        assert!(body.contains("\"image\":true,\"waited\":true"), "{body}");
+        f.halt();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
