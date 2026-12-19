@@ -9,6 +9,7 @@
     "dev": "tsx scripts/dev.ts",
     "bell": "tsx scripts/bell.ts",
     "bench": "tsx scripts/bench.ts",
+    "shots": "tsx scripts/shots.ts",
     "lint": "tsc --noEmit && eslint . --max-warnings 0",
     "test": "node --import tsx --test --test-reporter=spec --test-concurrency=1 test/*.test.ts",
     "ci": "sh scripts/ci.sh"

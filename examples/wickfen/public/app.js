@@ -254,11 +254,12 @@ async function watch(name, near) {
   // Two streams, not five. Over HTTP/1.1 a page has six connections to its
   // origin, and a stream holds one for as long as it is open: a live query
   // a collection -- five, and the orders' own second on `rounds` -- held all
-  // six, and the reads they ran waited for a connection that never came, the
-  // fen never drawn (test/browser.test.ts). A bell writes the match row, the
-  // board and the rung round in one block, and only a rung round shows a
-  // spectator any order: the match's stream says when to read all four. The
-  // keepers' marks, written by an order, come on a stream of their own.
+  // six, and the reads they ran waited for a connection that never came: the
+  // fen never drawn, or never again (test/browser.test.ts). A bell writes
+  // the match row, the board and the rung round in one block, and only a
+  // rung round shows a spectator any order: the match's stream says when to
+  // read all four. The keepers' marks, written by an order, come on a stream
+  // of their own.
   let runs = 0;
   const bell = remote.live('get match', async (match) => {
     const run = ++runs;
