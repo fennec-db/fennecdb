@@ -171,11 +171,29 @@ pub struct Tenant {
     /// Whether the shutdown synced it and keeps its write lock to the
     /// process's exit ([`Tenants::shutdown`]): its drop then syncs nothing.
     kept_to_exit: AtomicBool,
+    /// Held by a promotion from its judgement of the copy to its
+    /// `.follows` removed, and by a follow of the node the copy follows
+    /// already from its look at what the copy follows to its follower
+    /// started again ([`Self::steer`]). A promotion runs outside the slot,
+    /// which the follow holds: a fork landing between that look and that
+    /// start left a primary with its follower running and its `.follows`
+    /// recorded. One after the other, the last is whole.
+    steering: Mutex<()>,
 }
 
 impl Tenant {
     fn bound(&self) -> Option<instance::Binding> {
         *self.bound.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Its follower, to promote or to start again ([`Self::steering`]).
+    fn steer(&self) -> MutexGuard<'_, ()> {
+        // A test's look at one waiting for another's steer.
+        #[cfg(test)]
+        if self.steering.try_lock().is_err() {
+            syncs::held::pass(&format!("{}#steer", self.name));
+        }
+        self.steering.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The streams it holds open now, as its quota report says them:
@@ -1504,6 +1522,13 @@ impl Tenants {
             }
             t => t?,
         };
+        // A test's hold between the tenant taken and its steer.
+        #[cfg(test)]
+        syncs::held::pass(&format!("{name}#promoting"));
+        // Judged and promoted one at a time with a follow of the node the
+        // copy follows already, which holds the slot this does not: a
+        // follow under way is waited for, and judged after it.
+        let _steering = t.steer();
         // A copy that is not its tenant as the primary has it is refused:
         // promoted, a copy that never took its primary's image was an empty
         // primary, and the tenant's rows, whole on its old primary's node,
@@ -1686,12 +1711,20 @@ impl Tenants {
                 // meanwhile gives up, as at a release refused, and the next
                 // look begins it again.
                 crate::held::let_go(&t.db);
+                // One at a time with a promotion, which takes the tenant
+                // outside the slot: one forking the copy between the look
+                // below and the follower started again left a primary with
+                // its follower running and its `.follows` recorded.
+                let steering = t.steer();
                 let again = t.read().history().following && self.upstream_of(name) == wanted;
                 let is_frozen = !again && t.is_frozen();
                 if again || is_frozen {
                     crate::held::taken_back(&t.db);
                 }
                 if again {
+                    // A test's hold between the look and the halt.
+                    #[cfg(test)]
+                    syncs::held::pass(&format!("{name}#again"));
                     // Following that node already: its stream is begun again
                     // and the copy is not ready until the node says hello.
                     // The tenant there may be another than the one it heard
@@ -1726,6 +1759,9 @@ impl Tenants {
                     }
                     return Ok(recorded.map(|_| give(held))?);
                 }
+                // Let go before the release, which waits for the tenant's
+                // holders: a promotion waiting for its steer holds it.
+                drop(steering);
                 // Closed first: one instance over the file, always. What it
                 // served ends -- a primary's file made a replica's feeds a
                 // replica no longer -- and its follower, which holds the
@@ -2264,6 +2300,7 @@ impl Tenants {
             hooks_compactions: AtomicU64::new(0),
             syncing: AtomicBool::new(false),
             kept_to_exit: AtomicBool::new(false),
+            steering: Mutex::new(()),
         }))
     }
 
@@ -3391,7 +3428,7 @@ impl Tenants {
         // below: one goes on with every core while they run, and waits for
         // the lock kept below for good. A look, not a wait: `open_tenants`
         // passes over a slot busy opening, closing or releasing, and a
-        // release refused meanwhile takes its tenant's let-go back
+        // release or a close refused meanwhile takes its tenant's let-go back
         // (`held::taken_back`). Neither escapes: the loop below takes every
         // slot's lock, and marks its tenant kept to the exit before it
         // takes the write lock, which `held::stops` reads as it reads a
@@ -6077,6 +6114,130 @@ mod tests {
         following.join().unwrap().expect("followed");
         assert_eq!(shutting.join().unwrap(), 2, "the follow's copy kept");
         drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A close refused once it has let the database go takes its let-go
+    /// back whatever refused it -- a copy a failover may promote, its
+    /// follower halted, and a tenant whose stream has not sent what its
+    /// disk holds -- as one refused by a holder at its second look does
+    /// (`an_idle_close_stops_a_compact_begun_after_its_look`). Left said,
+    /// each rebuild of the tenant's worn graphs, and each compact's graph
+    /// phase, gave up at its first step for as long as the tenant stayed
+    /// open, looked at again at every close.
+    #[test]
+    fn a_close_refused_after_its_let_go_takes_it_back() {
+        let dir = scratch("close-refused");
+        let reg = replicating(&dir);
+        // A copy a failover may promote, nothing following for it.
+        let t = reg.create("copy").unwrap();
+        run(&t, "create collection n (i int)");
+        drop(t);
+        reg.follow("copy", Some("http://127.0.0.1:9")).unwrap();
+        let t = reg.get("copy").unwrap();
+        if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
+            f.halt();
+        }
+        let copy = Arc::downgrade(&t.db);
+        drop(t);
+        // A tenant whose stream has sent none of its writes.
+        let t = reg.create("fed").unwrap();
+        run(&t, "create collection n (i int)");
+        run(&t, "put n {i: 1}");
+        let feed = Arc::clone(t.repl.as_ref().and_then(|r| r.feed()).unwrap());
+        // On disk, and none of it sent.
+        sync_now(&t);
+        feed.sending(1, 0);
+        assert!(feed.unsent());
+        let fed = Arc::downgrade(&t.db);
+        drop(t);
+        assert_eq!(reg.close_idle(Duration::ZERO), 0, "closed past a refusal");
+        for (what, db) in [("a promotable copy", copy), ("a feed unsent", fed)] {
+            let db = db.upgrade().expect("closed");
+            assert!(
+                !crate::held::stops(&db),
+                "a close refused for {what} left its let-go"
+            );
+        }
+        feed.stopped(1);
+        assert_eq!(reg.close_idle(Duration::ZERO), 1, "kept once sent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A promotion that took the tenant before a follow of the node its
+    /// copy follows already took the slot, let through while that follow
+    /// is under way, waits for the follow's steer (`Tenant::steering`) and
+    /// is judged and run after it: the copy ends a primary, its follower
+    /// halted and its `.follows` gone. Run beside the follow -- the
+    /// promotion works outside the slot -- its fork landed between the
+    /// follow's look at what the copy follows and its follower started
+    /// again: a primary with its follower running and its `.follows`
+    /// recorded, which the next restart made follow its old primary again.
+    #[test]
+    fn a_promotion_crossing_a_follow_waits_for_it_and_wins_whole() {
+        let dir = scratch("promote-follow");
+        let reg = Arc::new(replicating(&dir));
+        // A name of its own: the holds below are the process's.
+        let name = "promote-follow";
+        let url = Some("http://127.0.0.1:9");
+        let t = reg.create(name).unwrap();
+        run(&t, "create collection n (i int)");
+        drop(t);
+        reg.follow(name, url).unwrap();
+        let promoting = format!("{name}#promoting");
+        let again = format!("{name}#again");
+        let steer = format!("{name}#steer");
+        syncs::held::hold(&promoting);
+        let promotion = {
+            let reg = Arc::clone(&reg);
+            let forced = Expected {
+                force: true,
+                ..Expected::default()
+            };
+            std::thread::spawn(move || reg.promote_as(name, &forced))
+        };
+        assert!(
+            syncs::held::waiting(&promoting, Duration::from_secs(30)),
+            "never the promotion taking the tenant"
+        );
+        syncs::held::hold(&again);
+        let following = {
+            let reg = Arc::clone(&reg);
+            std::thread::spawn(move || reg.follow(name, url))
+        };
+        assert!(
+            syncs::held::waiting(&again, Duration::from_secs(30)),
+            "never the follow finding the copy following that node"
+        );
+        // Let through, the promotion waits for the follow's steer -- or,
+        // nothing to wait for, forks the copy under the follow and removes
+        // its `.follows`, then waits for the slot to give it an identity.
+        syncs::held::hold(&steer);
+        syncs::held::release(&promoting);
+        until("the promotion waiting for the follow, or promoted", &|| {
+            syncs::held::waiting(&steer, Duration::ZERO) || !reg.follows_path(name).exists()
+        });
+        syncs::held::release(&steer);
+        syncs::held::release(&again);
+        following.join().unwrap().expect("followed");
+        promotion.join().unwrap().expect("promoted");
+        let t = reg.get(name).unwrap();
+        let follower = t.repl.as_ref().and_then(|r| r.follower());
+        let ends = (
+            t.read().history().following,
+            follower.is_some_and(|f| f.running()),
+            reg.follows_path(name).exists(),
+        );
+        if let Some(f) = follower {
+            f.halt();
+        }
+        assert_eq!(
+            ends,
+            (false, false, false),
+            "the promotion, judged last, not whole: (following, its follower running, \
+             its .follows kept)"
+        );
+        drop(t);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
