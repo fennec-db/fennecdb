@@ -865,6 +865,106 @@ fn a_stop_with_the_bucket_behind_ends_at_what_it_holds() {
     image.open();
 }
 
+/// The keys of the line's images in the stand-in.
+fn images(s: &StandIn) -> Vec<String> {
+    let mut keys = s.keys(BUCKET);
+    keys.retain(|k| k.starts_with("app/image-"));
+    keys
+}
+
+/// A server killed with no word while an image of writes that outran the
+/// bucket is uploading ([`outrun`]), its PUT held at the store: the next
+/// server waits out the lease and restores the line at the change the
+/// bucket held at the kill -- every write the bucket took before it fell
+/// behind, and nothing the image alone carried, those writes answered
+/// within the lag bound and lost with the disk, as a stop loses them
+/// ([`a_stop_with_the_bucket_behind_ends_at_what_it_holds`]). The killed
+/// generation stays the line's as it ended: its PUT goes through after the
+/// next generation began, an image past the change that generation's
+/// `.start` ends it at, and a third server restoring the line, claiming
+/// nothing, holds the second's rows and change exactly. Mutation: a
+/// restore that takes an image past its generation's end
+/// (`View::holds_image` unbounded above), the third server holding the
+/// killed server's last writes and none of the second's.
+#[test]
+fn a_kill_with_an_image_uploading_restores_what_the_bucket_held() {
+    let s = stand_in();
+    let a = home_with(&s, &file("bh-kill-image", "a"), "AKIDA", &OUTRUN);
+    let mut c = Client::of(&a);
+    made(&mut c);
+    let first = 100..105;
+    for id in first.clone() {
+        assert_eq!(c.insert(id), 200);
+    }
+    let want = c.metric("fennec_change_sequence").unwrap();
+    until(SPARE, "the bucket at the first writes", || {
+        c.metric("fennec_archive_change").unwrap() >= want
+    });
+    let before = images(&s);
+    let image = Gate::new();
+    s.fault(Fault {
+        when: When::method("PUT").key("app/image-"),
+        act: Act::Hold(image.clone()),
+        times: None,
+    });
+    outrun(&s, &mut c);
+    s.lift("app/writes-");
+    // The segment the bucket refused lands once the refusal lifts, the
+    // last before the image: the stream asked again after it is behind
+    // the ring. An image held may be the periodic one, begun before it.
+    until(SPARE, "the refused segment put", || {
+        c.metric("fennec_archive_change").unwrap() > want
+    });
+    assert!(image.reached(1, SPARE), "no image was begun");
+    let held = c.metric("fennec_archive_change").unwrap();
+    let target = c.metric("fennec_change_sequence").unwrap();
+    assert!(held < target, "the bucket at {held} of {target}");
+    let killed = Instant::now();
+    let _ = a.signal(SIGKILL);
+    let b = home(&s, &file("bh-kill-image", "b"), "AKIDB");
+    let took = killed.elapsed();
+    assert!(
+        took >= TAKE,
+        "the next server took the line {took:?} after the kill"
+    );
+    assert!(b.logged("its holder silent 1.1 leases", Duration::from_secs(5)));
+    let mut cb = Client::of(&b);
+    assert_eq!(cb.metric("fennec_change_sequence"), Some(held));
+    let restored = cb.ids(&[]).expect("the restored rows");
+    for id in first.clone() {
+        assert!(
+            restored.contains(&id),
+            "write {id} is not there: {restored:?}"
+        );
+    }
+    for id in &restored {
+        assert!(
+            first.contains(id) || (1..=4).contains(id),
+            "{id} was never written"
+        );
+    }
+    // The killed server's image lands, under its own generation.
+    image.open();
+    until(SPARE, "the killed server's image put", || {
+        images(&s).len() > before.len()
+    });
+    assert_eq!(cb.insert(200), 200);
+    let end = cb.metric("fennec_change_sequence").unwrap();
+    until(SPARE, "the bucket at the second's write", || {
+        cb.metric("fennec_archive_change").unwrap() >= end
+    });
+    let second = cb.ids(&[]).unwrap();
+    let f = file("bh-kill-image", "c");
+    let url = s.url();
+    let args = ["--file", &f, "--s3-endpoint", &url, "--restore-from", LINE];
+    let env = env_of("AKIDA");
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let third = start_env(&args, &env);
+    let mut cc = Client::of(&third);
+    assert_eq!(cc.ids(&[]).unwrap(), second, "the third server's rows");
+    assert_eq!(cc.metric("fennec_change_sequence"), Some(end));
+}
+
 /// The candidate dies after the holder handed over -- its claim never
 /// lands -- and the old holder, its file at the line's end, takes the line
 /// back as the next generation within 1.1 leases, and answers again.
