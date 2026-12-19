@@ -32,6 +32,18 @@ fn node_cors(
     access: Option<Arc<fennec_http::access::Access>>,
     cors: Option<&str>,
 ) -> Node {
+    node_with(tag, access, cors, Duration::from_millis(80), None)
+}
+
+/// A node writing a silent stream's keep-alive line `keepalive` apart, its
+/// tenants each held to `quota` where one is given.
+fn node_with(
+    tag: &str,
+    access: Option<Arc<fennec_http::access::Access>>,
+    cors: Option<&str>,
+    keepalive: Duration,
+    quota: Option<fennec_http::quota::Quota>,
+) -> Node {
     // The wait after a refusal is the process's, counted by address and
     // doubled to 5 s: every test here asks from 127.0.0.1, so the refusals
     // of the tests running at once held one's 401 past its read timeout.
@@ -42,11 +54,15 @@ fn node_cors(
         std::process::id(),
         Instant::now()
     ));
-    let tenants = Arc::new(Tenants::new(&dir).unwrap());
+    let mut tenants = Tenants::new(&dir).unwrap();
+    if let Some(q) = quota {
+        tenants = tenants.with_quota(q);
+    }
+    let tenants = Arc::new(tenants);
     let cfg = fennec_http::Config {
         addr: "127.0.0.1:0".into(),
         admin_token: Some(format!("adm-{tag}")),
-        stream_keepalive: Duration::from_millis(80),
+        stream_keepalive: keepalive,
         token: access.is_some().then(|| "data".to_string()),
         access,
         cors: cors.map(String::from),
@@ -103,6 +119,12 @@ fn cluster_timed(
     let nodes: Vec<Node> = (1..=n)
         .map(|i| node_cors(&format!("{tag}{i}"), access.clone(), cors))
         .collect();
+    route(tag, nodes, token, upstream_timeout)
+}
+
+/// A router in front of `nodes`, registered as `n1`, `n2`, ... each by
+/// its admin token `adm-<tag><i>`.
+fn route(tag: &str, nodes: Vec<Node>, token: Option<&str>, upstream_timeout: Duration) -> Cluster {
     let cfg = Config {
         addr: "127.0.0.1:0".into(),
         token: token.map(String::from),
@@ -345,6 +367,71 @@ fn a_subscription_streams_through_the_router() {
     c.call("POST", "/t/acme/notes", r#"{"title":"live"}"#, None);
     let change = s.until("\"live\"", Duration::from_secs(3));
     assert!(change.is_some(), "the change did not arrive: {}", s.buf);
+}
+
+/// A stream its client closes through the router gives its tenant's
+/// place in its quota of streams back as it closes: the router, watching
+/// its client as it waits on the node, lets the node's connection go,
+/// and the node, watching its own, lets the stream go. Relayed with no
+/// watch, the router found its client gone at the node's next keep-alive
+/// line and the node at its own after that: 61 s at 20 s apart
+/// (examples/collab, gap 21). Keep-alive lines ten minutes apart here, so
+/// nothing is written; held to the event, the next stream admitted,
+/// within a bound far below them, tried every 10 ms.
+#[test]
+fn a_stream_closed_through_the_router_gives_its_quota_place_back_as_it_closes() {
+    use fennec_http::quota::{Kind, Quota};
+    let quota = Quota::default().with(Kind::Streams, 1);
+    let node = node_with("closed1", None, None, Duration::from_secs(600), Some(quota));
+    let c = route("closed", vec![node], None, Duration::from_secs(5));
+    c.create("acme", None);
+    c.query("acme", "create collection notes (title text)");
+    // The stream with its seed read, or the head it was answered.
+    let open = || {
+        let mut s = Stream::open(c.port, "/t/acme/notes/changes");
+        let head = s.until("\r\n\r\n", Duration::from_secs(10));
+        let head = head.unwrap_or_else(|| s.buf.clone());
+        if !head.starts_with("HTTP/1.1 200") {
+            return Err(head);
+        }
+        s.until("event: seed", Duration::from_secs(10))
+            .expect("the seed");
+        Ok(s)
+    };
+    let held = open().unwrap();
+    let Err(refused) = open() else {
+        panic!("a second stream past the quota was admitted");
+    };
+    assert!(refused.starts_with("HTTP/1.1 429"), "{refused}");
+    let bound = Duration::from_secs(10);
+    let next = |since: Instant| loop {
+        match open() {
+            Ok(s) => break s,
+            Err(refused) => {
+                assert!(refused.starts_with("HTTP/1.1 429"), "{refused}");
+                assert!(
+                    since.elapsed() < bound,
+                    "a stream ended {bound:?} ago still holds its place"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    let closed = Instant::now();
+    drop(held);
+    let mut back = next(closed);
+    eprintln!(
+        "given back and taken again {:?} after the close",
+        closed.elapsed()
+    );
+    // A client that sends bytes on its stream is there, and a node leaves
+    // its stream be; the router ends it all the same, the node's
+    // connection cut, to be opened again (an SSE client sends none), and
+    // its place is given back as at a close.
+    back.sock.write_all(b"\r\n").unwrap();
+    let sent = Instant::now();
+    let again = next(sent);
+    drop((back, again));
 }
 
 #[test]

@@ -421,6 +421,7 @@ Covers `crates/fennec-http/src/conn.rs` and `src/conn/`; its rules bind the acce
 - A chunked body grows as it comes, held to the ceiling
 - A connection no thread can be made for is answered 503.
 - A request is read in time, and an answer written in time.
+- A stream's client is watched as it waits.
 - `--tls-cert` and `--tls-key` make a listener HTTPS alone
 
 ### `crates/fennec-http/src/access/CLAUDE.md`

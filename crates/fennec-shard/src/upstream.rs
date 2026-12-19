@@ -427,6 +427,16 @@ impl Flight {
         None
     }
 
+    /// Ends a stream from another thread, as a cut ends it: its client
+    /// went ([`Answer::relay`]). Nothing where it is no stream, or a cut
+    /// or its close came first.
+    fn end_stream(&self) {
+        let w = self.word.load(Ordering::SeqCst);
+        if w & STATE == STREAMING {
+            let _ = self.cut(w & !STATE);
+        }
+    }
+
     // A descriptor borrowed as a `TcpStream` to shut it, never closed.
     #[allow(unsafe_code)]
     #[cfg(unix)]
@@ -628,6 +638,26 @@ impl Read for Reader {
             Reader::Tls(r) => r.read(buf),
         }
     }
+}
+
+impl Reader {
+    /// Its connection's flight, for a cut from another thread.
+    fn flight(&self) -> &Arc<Flight> {
+        match self {
+            Reader::Plain(r) => &r.get_ref().flight,
+            Reader::Tls(r) => &r.get_ref().flight,
+        }
+    }
+}
+
+/// How a relayed stream ended ([`Answer::relay`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relayed {
+    /// The node ended it.
+    Ended,
+    /// The client did: closed, half-closed or reset, as a server reads a
+    /// client gone from its stream.
+    Left,
 }
 
 /// What a cut ended ([`Pool::cut`]): requests whose answer had not begun,
@@ -2345,6 +2375,59 @@ impl Answer {
     /// Asked at the head instead, every answer of every forward read its
     /// headers for a length once more, the router's added p50 some 0.3 us.
     pub fn into_stream(self, pool: &Pool) -> io::Result<impl Read> {
+        self.streamed(pool)
+    }
+
+    /// The rest of the answer, a stream, copied to `client` as it comes
+    /// until the node ends it ([`Relayed::Ended`]) or the client does
+    /// ([`Relayed::Left`]), an error where a read or a write failed. The
+    /// client is watched as the node is waited for, by the process's
+    /// watcher of streams' clients (`fennec_http::conn::watch`): its socket
+    /// moving cuts the node's connection ([`Flight::end_stream`]), which
+    /// ends the read the copy waits in, and the client is looked at then
+    /// as [`answered_or_gone`] looks -- a plain one peeked, a TLS one
+    /// through its session, whose `close_notify` is its end. So a client
+    /// that closes its stream is let go as it closes, and the node, its
+    /// connection cut, lets the stream go as it reads the end. Copied with
+    /// no watch, a stream closed with nothing written was let go at the
+    /// node's next keep-alive line that failed to reach it, and the node
+    /// let it go at its own after that: its tenant's place in its quota of
+    /// streams held 80 s at 20 s apart (examples/collab, gap 21, 61 s).
+    /// A client that sent bytes on its stream, there all the same, has its
+    /// stream ended with the cut, to open again: an SSE client sends none.
+    /// The watch is the stream's, not each event's: the copy reads and
+    /// writes as before, where a `poll` of both sockets before each read
+    /// cost the router 3 us an event more (17.5 against 14.7, macOS).
+    pub fn relay(self, pool: &Pool, client: &Client) -> io::Result<Relayed> {
+        let mut reader = self.streamed(pool)?;
+        let mut out = client;
+        // Over TLS the session may hold what the socket shows no more: a
+        // `close_notify` taken in with the request.
+        let mut watched = true;
+        if client.is_tls() {
+            match client.peer() {
+                Ok(Peer::Quiet) => {}
+                Ok(Peer::Sent) => watched = false,
+                Ok(Peer::Ended) | Err(_) => return Ok(Relayed::Left),
+            }
+        }
+        let watch = watched.then(|| {
+            let flight = Arc::clone(reader.flight());
+            fennec_http::conn::watch::Watch::on(client.socket(), move || flight.end_stream())
+        });
+        let copied = io::copy(&mut reader, &mut out);
+        if watch.as_ref().is_some_and(|w| w.moved()) {
+            return match looked(client) {
+                Ok(Peer::Ended) | Err(_) => Ok(Relayed::Left),
+                Ok(_) => Err(io::Error::other(
+                    "the client sent bytes on its stream, which ended with its node's connection cut",
+                )),
+            };
+        }
+        copied.map(|_| Relayed::Ended)
+    }
+
+    fn streamed(self, pool: &Pool) -> io::Result<Reader> {
         let Some(reader) = self.reader else {
             return Err(read_already());
         };

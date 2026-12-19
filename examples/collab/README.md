@@ -441,8 +441,10 @@ Each names what shows it and what the example does instead.
     comes first: a stream closed with nothing written left the room's
     quota full for 61 s, a third replica told `quota: "streams"` meanwhile
     and backing off to 18.5 s between tries. Here: operations test 4
-    writes until the closed stream is let go (about a second). Lacking: the
-    server noticing a closed connection when it closes.
+    writes until the closed stream is let go (about a second). Fixed in
+    fennecdb #918: a node and a router each watch a waiting stream's
+    client and let the stream go as it closes, the quota's place free
+    within a millisecond.
 22. **A write made just before a reload can be lost** (new). The replica
     stores its queue in IndexedDB after the write, in the background, and
     nothing tells the page it is stored: a reload right after the tenth
