@@ -133,10 +133,8 @@ impl Block {
 impl Drop for Block {
     fn drop(&mut self) {
         // SAFETY: the block's own mapping, which nothing reads after.
-        assert!(
-            unsafe { sys::unmap(self.0) },
-            "the block was not given back"
-        );
+        let unmapped = unsafe { sys::unmap(self.0) };
+        assert!(unmapped, "the block was not given back");
     }
 }
 
