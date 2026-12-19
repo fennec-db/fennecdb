@@ -768,6 +768,37 @@ fn listed(dir: &Path) -> Vec<String> {
     names
 }
 
+/// A verify, a prune or a restore of an archive at a name with nothing at
+/// it makes nothing there and fails (1), each with or without `--tenants`.
+/// Opened as an archiver opens one, the name became an empty directory,
+/// which a verify and a restore then failed as an archive with no image and
+/// a prune let go of nothing in, exiting 0; a node's restore made its
+/// output directory before it read the root.
+#[cfg(feature = "backup")]
+#[test]
+fn a_read_of_an_archive_not_there_makes_nothing() {
+    let d = Dir::new("archive-not-there");
+    let (gone, out, outs) = (d.file("gone"), d.file("out.fennec"), d.file("out"));
+    for args in [
+        vec!["verify", &gone],
+        vec!["prune", &gone, "--keep", "1d"],
+        vec!["restore", &gone, &out],
+        vec!["verify", "--tenants", &gone],
+        vec!["prune", "--tenants", &gone, "--keep", "1d"],
+        vec!["restore", "--tenants", &gone, &outs],
+    ] {
+        let o = fennec(&args);
+        let err = text(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {err}");
+        assert!(!err.is_empty(), "{args:?} said nothing");
+        assert_eq!(
+            listed(&d.0),
+            Vec::<String>::new(),
+            "{args:?} made something: {err}"
+        );
+    }
+}
+
 /// A backup, a restore and an import into a name with nothing at it ask
 /// their source first, and take the name's lock only once nothing there
 /// refused them, `--force` given or not: a source that refuses -- a primary
