@@ -1472,7 +1472,13 @@ image of writes that outran it is uploading on the receiving thread: the
 stop then ends the generation at the change the bucket holds and logs it
 with the database's (`a_stop_with_the_bucket_behind_ends_at_what_it_holds`;
 the first version of the user's page said such a stop left its lease to
-lapse). After a handover the fence watches for the next claim; where none
+lapse). A kill then puts no `.end`: the next start waits out the lease
+and restores the change the bucket holds, the writes the image alone
+carried -- answered within the lag bound -- lost with the disk as a stop
+loses them; the image, landing once its PUT goes through, lies past the
+change the next generation's `.start` ends the killed one at, and no
+restore takes it
+(`a_kill_with_an_image_uploading_restores_what_the_bucket_held`). After a handover the fence watches for the next claim; where none
 comes within 1.1 leases it claims the next generation itself (`How::TookBack`),
 and `fennec-home` puts its `.start` at the line's end -- refused unless the
 bucket holds this server's writes exactly through it -- and opens the gate.
@@ -1590,6 +1596,10 @@ segments' writer; `handed_over_takes_back`: the line never taken back;
 as its run left it, a `/_changes` page asked only as it was let in, and a
 stream asking the home only as it is seeded again; `a_stop_with_the_bucket_behind_ends_at_what_it_holds`: no end put
 where the bucket is behind;
+`a_kill_with_an_image_uploading_restores_what_the_bucket_held`: a restore
+that takes an image past its generation's end (`View::holds_image`
+unbounded above), the third server holding the killed server's image and
+none of the second's writes;
 `bucket_flags_are_refused_where_they_cannot_hold`: `--s3-endpoint` taken
 alone; `a_start_says_why_it_waits`: the fence's error not kept, against a
 line the stand-in lists as R2 does, out of byte order), and `fennec-http`'s `a_bucket_homes_answers_are_asked_again` (the
@@ -1654,6 +1664,7 @@ real store can be told to make it.
 | a second writer is fenced | `holder_cut_off_stops_writing` | `bucket_home.rs`; `crates/fennec-http/tests/bucket_line.rs` | CI |
 | the archive never lags past the bound | `lag_closes_the_fence`; `an_image_uploading_holds_no_segment`; `writes_outrunning_the_bucket_go_as_an_image` | `bucket_line.rs`, `bucket_home.rs` | CI |
 | a stop ends at what the bucket holds | `a_stop_with_the_bucket_behind_ends_at_what_it_holds` | `bucket_home.rs` | CI |
+| a kill while an image uploads restores what the bucket held, and the image landing after is past its generation's end | `a_kill_with_an_image_uploading_restores_what_the_bucket_held` | `bucket_home.rs` | CI |
 | a takeover stopped half way ends | `handed_over_takes_back`; `taken_slot_lets_any_claim` | `bucket_line.rs`, `bucket_home.rs` | CI |
 | a renewal and a takeover never both win | `slot_race` (in memory, a fifth of the creates throttled); `a_create_only_race_has_one_winner` (eight racers, 25 rounds, on the store) | `bucket_line.rs`; `crates/fennec-bucket/tests/store.rs` | CI; weekly, by hand |
 | a stale candidate never wins a live generation | `stale_candidate_meets_412` | `bucket_line.rs` | CI |
