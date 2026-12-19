@@ -74,7 +74,12 @@ P-256, HMAC-SHA-256 and PBKDF2-HMAC-SHA-256
 HChaCha20 to draft-irtf-cfrg-xchacha's vector, a sealed file's key to a
 vector computed apart from our code and to RFC 5869's HKDF cases, and RS256 at each end of the
 keys it takes, 2048 and 8192 bits, and just past each, to signatures
-OpenSSL made.
+OpenSSL made. Each primitive ring has -- all but HChaCha20, which it does
+not expose, and SCRAM, a protocol over HMAC and PBKDF2 -- is held besides
+to ring, an implementation of its own, over seeded random inputs both ways
+(`crates/fennec-bench/tests/crypto_ring.rs`): each side checks what the
+other made, RS256 from 2048 to 8192 bits among them, and refuses it
+changed.
 Vectors are no proof: a bug they miss is as welcome a report as any. What a
 browser page seals with `cryptoKey` is WebCrypto's AES-GCM, not ours.
 

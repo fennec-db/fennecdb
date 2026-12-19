@@ -2855,6 +2855,51 @@ Apple M1, 1.6 s of the clock beside each other: PBKDF2's 58 cases of 4 096
 rounds and one of 80 000 are 1.6 s, the RSA files 0.8, the AEAD's and
 HMAC's 0.01.
 
+Every primitive ring has is held to ring too, over inputs no list of
+vectors names: `crates/fennec-bench/tests/crypto_ring.rs` draws them from a
+SplitMix64 seeded with `FENNEC_RING_SEED` (default `0x2026_1219_f3cc_0001`)
+and the family's number, and checks both ways -- each side computing what
+the other did, or checking what the other made, and refusing it changed.
+SHA-256, whole and in parts at every length around a block's (20 000
+cases); HMAC-SHA-256 with keys of 0 to 200 bytes and its tag checked by
+ring, a bit of it flipped or it cut short refused by both (10 000);
+PBKDF2's first block at 1 to 64 iterations and one in ten past 1 000, its
+output checked by `pbkdf2::verify` (600); HKDF-Expand's first block, as a
+sealed file's key is made, and after Extract (10 000); ChaCha20-Poly1305
+sealed by each and opened by the other, then refused with its tag, its
+ciphertext, its nonce, its aad or its key changed, ours leaving the bytes
+as they came (8 000); RS256 at 2048, 2056, 2560, 3072, 4096, 4100, 5000,
+6144 and 8192 bits and exponents of 3, 17, 65537 and 2^32 - 5, signatures
+ring makes as the test runs with the keys it signs with (16 a key, five
+keys of 2048 to 4096 bits) and OpenSSL's for the rest (five a key, made
+once by `crypto_ring/rsa.mjs`: ring makes no RSA key, and signs only with
+2048, 3072 or 4096 bits and an exponent from 65537), each refused by both
+changed eleven or twelve ways -- a bit of it or of the message, n - s, cut
+at either end, a zero before it, 0, 1, n - 1, n, random bytes, another
+key's; ES256 with 16 keys ring makes and 256 signatures, `(r, n - s)`
+taken by both (JWS asks for no low S: security.md's open question 4) and
+thirteen changes refused by both, a bit of the key's among them. An
+exponent past ring's 33 bits, which `RsaKey` takes to 64, is the one
+place the two answer apart by design: held as such, no signature compared.
+`FENNEC_RING_SCALE=N` runs N times the cases; the defaults take 14.6 s of
+a core in a debug build on an Apple M1, 6.3 s of the clock beside each
+other, and CI's clippy job runs it beside `joins_sqlite`, the bench crate
+being where a crate from outside may be named (`tools/deps_check.py`). It
+lives there and not in fennec-tls, which takes ring already, because
+fennec-tls's tests reaching fennec-http, which takes fennec-tls behind
+`tls`, would build fennec-tls twice for its own unit tests wherever the
+workspace turns that feature on. HChaCha20 stays on its vector: ring does
+not expose it. ring's randomness is its own (its fixed-randomness helpers
+are deprecated), so a failure names its case whole in hexadecimal. The
+mutations it was tried with: a 64-byte HMAC key hashed (`>=` for `>` in
+`HmacKey::new`) fails HMAC's, PBKDF2's and HKDF's; the AEAD padding a
+16-byte multiple with 16 zeros fails the AEAD's; `RsaKey::new` refusing e
+= 3 fails RS256's at its OpenSSL keys of e = 3, which no Wycheproof file
+holds past one case; a 65-byte ES256 signature read by its first 64
+fails ES256's. Dropping the Montgomery product's last subtraction in
+`RsaKey::mont` failed nothing at the default scale: no draw reached a
+product whose answer it changes.
+
 ## API baselines
 
 `fennec.h`, `web/fennec.d.ts`, `web/client.d.ts`, the flags and exit codes of

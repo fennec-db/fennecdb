@@ -34,6 +34,12 @@ tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 # the default features (ACL, streams, scripts, big numbers) is asked for.
 redis = { version = "=1.8.3", default-features = false, optional = true }
 
+[dev-dependencies]
+# fennecdb's cryptography held to ring's (tests/crypto_ring.rs): fennec-tls's
+# own ring, the version tools/deps_check.py's TLS_TREE pins, so the lock
+# holds one. `alloc` for RSA, which rustls's ring turns on too.
+ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
+
 [features]
 # The systems fennecdb is measured against -- SQLite, PostgreSQL and
 # pgvector, MongoDB, Redis -- and so every crate from outside the workspace:
@@ -88,3 +94,9 @@ required-features = ["rivals"]
 name = "joins_sqlite"
 path = "tests/joins_sqlite.rs"
 required-features = ["rivals"]
+
+# Needs none of the rivals: `--no-default-features` builds it on fennec-http
+# and ring alone.
+[[test]]
+name = "crypto_ring"
+path = "tests/crypto_ring.rs"
