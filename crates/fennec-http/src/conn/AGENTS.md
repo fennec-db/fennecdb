@@ -98,18 +98,21 @@ under the hub's lock in `Hub::wait`) and its hub stirred. The stream reads
 its client without waiting, on its own thread (`Conn::peer`, a TLS
 `close_notify` its end): an end or a reset ends it, bytes of a next request
 leave it watched no more, records with no plaintext watch it again
-(`Watch::again`). A socket is out of the `poll` before it closes: a `Watch`
-let go while a `poll` holds its descriptor waits that round out, and drops
-before its connection -- its number, reused, was watched in its stead. The
-router's relay watches its client so too (`Answer::relay`), its wake
-cutting the node's connection as a failover's cut does
-(`Flight::end_stream`), which the node reads as its client's end: never a
-`poll` in the relay's thread, a system call every event. No timer and no
-thread a stream: idle, nothing wakes. Held by
-fennec-http's
+(`Watch::again`); over TLS the session is read so before the socket is
+first watched, a `close_notify` taken in with the request its end. A socket
+is out of the `poll` before it closes: a `Watch` let go while a `poll`
+holds its descriptor waits that round out, and drops before its
+connection -- its number, reused, was watched in its stead. The router's relay watches
+its client so too (`Answer::relay`), its wake cutting the node's connection
+as a failover's cut does (`Flight::end_stream`), which the node reads as
+its client's end -- a client that sent bytes is ended too, to open again:
+never a `poll` in the relay's thread, a system call every event. No timer
+and no thread a stream: idle, nothing wakes. Held by fennec-http's
 `a_stream_closed_with_nothing_written_gives_its_quota_place_back_as_it_closes`
 and `a_stream_its_client_ends_over_tls_is_let_go_as_it_ends` (a
-`close_notify`, the socket left open) and fennec-shard's
+`close_notify`, the socket left open;
+`a_stream_whose_close_notify_came_with_its_request_is_let_go_at_once`, in
+one write with it) and fennec-shard's
 `a_stream_closed_through_the_router_gives_its_quota_place_back_as_it_closes`,
 by the next stream admitted with keep-alive lines ten minutes apart.
 

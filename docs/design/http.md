@@ -3422,7 +3422,15 @@ Bytes of a next request -- a client there, which a client gone sends none
 of -- leave it watched no more, its end found at a write as before: the
 bytes stay unread, and the socket armed again would wake the watcher at
 once, every round. Records with no plaintext (a key update) are taken in,
-and the socket is armed again (`Watch::again`).
+and the socket is armed again (`Watch::again`). Over TLS the session is
+looked at once before the socket is first armed: a `close_notify` that
+came in the read that brought the request is in the session, and the
+socket shows nothing more for a `poll` to wake at. Sent back to back with
+the request, it left a stream its place till its keep-alive line in one
+trial of two (found in review); the relay looks first for the same reason.
+The look is once a stream over TLS, 0.65 us on an M1 (a quiet session's
+`TlsStream::peer`, 100 000 in a release build, three runs of 0.65 to
+0.99 us), never on an event's path.
 
 A stream that begins, ends or is armed again rings the bell -- a pipe; on
 Windows, whose `WSAPoll` takes sockets alone, a datagram between two
@@ -3457,9 +3465,12 @@ not closed under the shutdown. The relay then looks at its client as
 or its reset is `Relayed::Left`, the client's connection ended with no
 `close_notify` (`Conn::cut`); the node reads the router's end and lets the
 stream go as its own watcher wakes it. A client that sent bytes on its
-stream and is there has its stream ended all the same, an error, to open
-again: an SSE client sends none, and the read the cut ended cannot be
-taken back. On Windows, where a flight keeps no descriptor to shut
+stream and is there -- over TLS a record with no plaintext too, which a
+node takes in and watches on -- has its stream ended all the same, an
+error, to open again: an SSE client sends none, and the read the cut ended
+cannot be taken back. The wake cuts before anything is looked at, on the
+watcher's thread, which must not block on a session another thread writes
+through. On Windows, where a flight keeps no descriptor to shut
 (`Flight::shut`, as for a failover's cut), the relay finds its client gone
 at its next write, as before.
 

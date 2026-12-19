@@ -982,10 +982,13 @@ relays and closes its connection to the node at once (on Windows it finds
 the client gone at its next write, as before), so the tenant's place in its
 quota of <code>streams</code> is free for the next stream within a
 millisecond where it was held 40 s at a node and 80 s through a router at
-the default 20 s keep-alive. A client that sends bytes on its stream's connection is
-taken to be there and is found gone at a keep-alive line, as before; one
-that shuts only its writing side is taken for gone, as Go's server and
-nginx take it.</p>
+the default 20 s keep-alive. A client that sends bytes on its stream's
+connection is taken to be there: a node finds it gone at a keep-alive line,
+as before, and the router ends its stream at once, to be opened again (any
+bytes, over HTTPS a TLS record with no data in it too) — an
+<code>EventSource</code> or a sync client sends nothing on it. One that
+shuts only its writing side is taken for gone, as Go's server and nginx
+take it.</p>
 
 <p>A row past its <code>@ttl</code> leaves every read at once and the file at
 the sweep, a minute and its grace later; a stream of its collection is told
