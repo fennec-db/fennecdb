@@ -505,7 +505,8 @@ one behind or reconnecting — so watch <code>connected</code>,
 <code>fennec_replica_lag_seconds</code> in <code>/_metrics</code> (<a
 href="monitoring.html">Monitoring</a>), on the primary each replica's
 <code>waited</code> and
-<code>fennec_replication_sent_waits_timed_out_total</code>, and over a network others can reach
+<code>fennec_replication_sent_waits_timed_out_total</code> (a
+<code>--dir</code> node's counts its tenants'), and over a network others can reach
 follow <code>https://</code>: on a plain-HTTP hop, whoever can reach it can
 cut the stream. <code>behind</code> counts writes from what the stream last
 said of the primary's disk, and a primary's <code>sent</code> is what it has
@@ -1497,17 +1498,23 @@ power loss and its own replicas are sent: under <code>--sync always</code>
 synced, and otherwise as its <code>--sync</code> syncs. A primary's
 <code>durable</code> is its own disk's, and it lists the replicas it is
 feeding: each one's <code>peer</code>, how far it has been
-<code>sent</code> — into its connection, not yet read — whether it is
-being sent an <code>image</code>, and whether the primary's durable writes
-wait for it now (<code>waited</code>).</p>
+<code>sent</code> — into its connection, not yet read — whether its
+stream began with an <code>image</code>, which it still says once the
+image is sent, and whether the primary's durable writes wait for it now
+(<code>waited</code>).</p>
 
 <p>Under <code>--sync always</code> a write is answered once each replica
-keeping up has it in its connection, a second at most. A replica whose
-stream has not sent it by then is let lag: its <code>waited</code> is
-<code>false</code>, no write waits for it until its stream has sent every
-write on the primary's disk, and the write that waited is counted in
-<code>fennec_replication_sent_waits_timed_out_total</code>. It is
-<code>false</code> too while a replica is sent an image. A write answered
+keeping up has it in its connection, a second at most; a
+<code>--sync</code> interval's sync waits so too, its writes answered
+already. A replica whose stream has not sent it by then is let lag: its
+<code>waited</code> is <code>false</code>, no write waits for it until its
+stream has sent every write on the primary's disk, and the sync that
+waited is counted in
+<code>fennec_replication_sent_waits_timed_out_total</code>, a
+<code>--dir</code> node's its tenants' together. It is <code>false</code>
+too while a replica is sent an image. The primary waits for the
+connection, never for the replica's disk: a replica's <code>durable</code>
+is its own, and no primary is told it. A write answered
 while a replica's <code>waited</code> is <code>false</code> may not be on
 that replica, and a failover to it loses the write (<a
 href="#what-a-failover-loses">What a failover loses</a>).</p>
