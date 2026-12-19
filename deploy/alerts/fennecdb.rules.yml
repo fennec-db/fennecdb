@@ -348,6 +348,29 @@ groups:
         annotations:
           summary: "{{ $labels.instance }}'s disk refused a write: it takes none until restarted"
           runbook: deploy/RUNBOOK.md#errors-and-refusals
+      # A compact on its own refused at look after look -- every 5 s while
+      # the refusal stands: a volume without room for the new file (its
+      # live data and an eighth more free beside the old one), a damaged
+      # file. Its log names it once; the dead records stay in the file.
+      - alert: FennecCompactionsRefused
+        expr: sum by (instance) (rate(fennec_auto_compactions_refused_total[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} has been refused its compactions for 20 minutes: its log says why"
+          runbook: deploy/RUNBOOK.md#errors-and-refusals
+      # The volume holding a server's data, at the last hour's pace, full
+      # within four hours: a write the disk refuses stops every write
+      # (FennecStorageFailed), and a compact needs the live data free.
+      - alert: FennecDiskFilling
+        expr: predict_linear(fennec_disk_free_bytes[1h], 4 * 3600) < 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The volume holding {{ $labels.instance }}'s data fills within four hours at the last hour's pace"
+          runbook: deploy/RUNBOOK.md#errors-and-refusals
       - alert: FennecArchiverDisconnected
         expr: fennec_node_streams < 1
         for: 10m

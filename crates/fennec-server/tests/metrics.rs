@@ -109,6 +109,8 @@ fn reads_and_writes_are_counted_apart() {
     assert_eq!(n(r#"fennec_statement_errors_total{kind="write"}"#), 0.0);
     assert_eq!(n(r#"fennec_documents{collection="t"}"#), 4.0);
     assert_eq!(n("fennec_storage_failed"), 0.0);
+    // The volume the file is on: a scrape asks it, as a compact does.
+    assert!(n("fennec_disk_free_bytes") > 0.0);
     assert!(n("fennec_change_sequence") >= 5.0);
     assert!(n("fennec_memory_bytes") > 0.0);
     // The client is still connected; a scrape is nobody's connection.

@@ -826,6 +826,7 @@ fn render(
                 "1 once the disk refused a write: writes stop until the file is reopened.",
             );
             out.sample("fennec_storage_failed", &[], g.failure().is_some() as u8);
+            disk_free(&mut out, g.disk_free());
             unlinked(&mut out, g.unlinked());
             drop(g);
             if let Some(repl) = repl {
@@ -843,6 +844,7 @@ fn render(
                 "Every tenant's file, together.",
             );
             out.sample("fennec_tenants_disk_bytes", &[], s.disk);
+            disk_free(&mut out, s.disk_free);
             out.family(
                 "fennec_memory_bytes",
                 "gauge",
@@ -1004,6 +1006,23 @@ pub fn client_timeouts(out: &mut Text, name: &str) {
         let n: u64 = SHARDS.iter().map(|s| load(&s.timeouts[why as usize])).sum();
         out.sample(name, &[("reason", reason)], n);
     }
+}
+
+/// The bytes free on the volume the data is on -- the file's, or every
+/// tenant's under `--dir` -- as a compact asks them before it writes its
+/// new file: a disk that fills stops every write, and a compact that finds
+/// less than its live data free is refused. Left out where the system does
+/// not say.
+fn disk_free(out: &mut Text, free: Option<u64>) {
+    let Some(free) = free else {
+        return;
+    };
+    out.family(
+        "fennec_disk_free_bytes",
+        "gauge",
+        "Bytes free on the volume holding the data; a compact needs its live data free beside the file.",
+    );
+    out.sample("fennec_disk_free_bytes", &[], free);
 }
 
 /// How far linking the vectors an open left out of the graph has to go

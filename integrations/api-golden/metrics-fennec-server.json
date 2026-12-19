@@ -119,6 +119,10 @@
   ],
   "type": "gauge"
  },
+ "fennec_disk_free_bytes": {
+  "labels": [],
+  "type": "gauge"
+ },
  "fennec_documents": {
   "labels": [
    "collection"
