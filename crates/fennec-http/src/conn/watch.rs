@@ -112,20 +112,7 @@ fn watcher() -> Option<&'static Watcher> {
     if let Some(w) = WATCHER.get() {
         return Some(w);
     }
-    let (bell, ear) = sys::bell().ok()?;
-    // Leaked: the process's for as long as it runs, as its thread is.
-    let w: &'static Watcher = Box::leak(Box::new(Watcher {
-        list: Mutex::new(List::default()),
-        done: Condvar::new(),
-        bell,
-        rung: AtomicBool::new(false),
-    }));
-    // Its stack holds a loop's frame alone, the descriptors on the heap.
-    std::thread::Builder::new()
-        .name("fennec-watch".into())
-        .stack_size(64 << 10)
-        .spawn(move || w.run(ear))
-        .ok()?;
+    let w = Watcher::begin()?;
     let _ = WATCHER.set(w);
     Some(w)
 }
@@ -141,6 +128,10 @@ struct Watcher {
     /// again: a ring that found it set was made after a change the next
     /// read of the list sees.
     rung: AtomicBool,
+    /// The next ring made to fail, as a send that never went out: a
+    /// test's.
+    #[cfg(test)]
+    failing: AtomicBool,
 }
 
 #[derive(Default)]
@@ -171,10 +162,45 @@ impl Watcher {
         self.list.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A watcher and its thread, leaked: the process's for as long as it
+    /// runs, as its thread is.
+    fn begin() -> Option<&'static Watcher> {
+        let (bell, ear) = sys::bell().ok()?;
+        let w: &'static Watcher = Box::leak(Box::new(Watcher {
+            list: Mutex::new(List::default()),
+            done: Condvar::new(),
+            bell,
+            rung: AtomicBool::new(false),
+            #[cfg(test)]
+            failing: AtomicBool::new(false),
+        }));
+        // Its stack holds a loop's frame alone, the descriptors on the heap.
+        std::thread::Builder::new()
+            .name("fennec-watch".into())
+            .stack_size(64 << 10)
+            .spawn(move || w.run(ear))
+            .ok()?;
+        Some(w)
+    }
+
+    /// The bell rung where it is not already. A ring that did not go out
+    /// -- on Windows a datagram `send` refused -- clears `rung` again, so
+    /// the next ring tries: left set, no ring after it would write, and
+    /// every stream begun or ended since would wait on the next socket to
+    /// move for the watcher to read the list again.
     fn ring(&self) {
-        if !self.rung.swap(true, Ordering::SeqCst) {
-            self.bell.ring();
+        if !self.rung.swap(true, Ordering::SeqCst) && !self.sent() {
+            self.rung.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// The bell rung: whether it went out.
+    fn sent(&self) -> bool {
+        #[cfg(test)]
+        if self.failing.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        self.bell.ring()
     }
 
     fn watch(&self, socket: sys::Raw, moved: Arc<AtomicBool>, wake: Wake) -> Option<u64> {
@@ -371,8 +397,16 @@ mod sys {
 
     impl Bell {
         /// A byte, which never blocks: two wait at most ([`super::Watcher::rung`]).
-        pub fn ring(&self) {
-            let _ = (&self.0).write(&[1]);
+        /// Whether it went out: a pipe full -- which the rung flag keeps
+        /// from happening -- holds a ring already, and is a ring sent.
+        pub fn ring(&self) -> bool {
+            loop {
+                match (&self.0).write(&[1]) {
+                    Ok(n) => return n == 1,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return e.kind() == io::ErrorKind::WouldBlock,
+                }
+            }
         }
     }
 
@@ -464,8 +498,11 @@ mod sys {
     }
 
     impl Bell {
-        pub fn ring(&self) {
-            let _ = self.0.send(&[1]);
+        /// Whether the datagram went out. A `send` refused -- its buffer
+        /// full, which the rung flag keeps from happening, or anything
+        /// else -- sent nothing the watcher will hear.
+        pub fn ring(&self) -> bool {
+            matches!(self.0.send(&[1]), Ok(1))
         }
     }
 
@@ -522,7 +559,9 @@ mod sys {
     }
 
     impl Bell {
-        pub fn ring(&self) {}
+        pub fn ring(&self) -> bool {
+            false
+        }
     }
 
     impl Ear {
@@ -636,5 +675,67 @@ mod tests {
         let (_w, woken) = watched(&conn);
         drop(client);
         woken.recv_timeout(BOUND).expect("the end woke nothing");
+    }
+
+    /// A ring that did not go out is tried again at the next: the rung
+    /// flag left set by it, no ring after would write, and a watch begun
+    /// since would wait on some other socket's move. A watcher of the
+    /// test's own, whose bell is made to fail once, so no other test's
+    /// ring takes the failure or rings in its stead.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        windows
+    ))]
+    #[test]
+    fn a_ring_that_did_not_go_out_is_tried_again_at_the_next() {
+        let w = Watcher::begin().expect("no watcher here");
+        // In its first `poll`, of its bell alone: a socket watched from
+        // here is in no `poll` until the bell is heard.
+        let began = std::time::Instant::now();
+        while !w.lock().polling {
+            assert!(began.elapsed() < BOUND, "the watcher never polled");
+            std::thread::yield_now();
+        }
+        let by = |conn: &super::super::Conn| {
+            let (tx, rx) = mpsc::channel();
+            let tx = Mutex::new(tx);
+            let moved = Arc::new(AtomicBool::new(false));
+            let wake = Box::new(move || {
+                let _ = tx.lock().unwrap().send(());
+            });
+            let id = w.watch(sys::raw(conn.socket()), Arc::clone(&moved), wake);
+            let id = id.expect("the watcher ended");
+            (
+                Watch {
+                    entry: Some((w, id)),
+                    moved,
+                },
+                rx,
+            )
+        };
+        w.failing.store(true, Ordering::SeqCst);
+        let (first, first_client) = pair();
+        let (first_watch, first_woken) = by(&first);
+        assert!(!w.failing.load(Ordering::SeqCst), "no ring failed");
+        assert!(
+            !w.rung.load(Ordering::SeqCst),
+            "a ring that did not go out left the bell rung"
+        );
+        // The next ring goes out, and the watcher reads both.
+        let (next, next_client) = pair();
+        let (next_watch, next_woken) = by(&next);
+        drop(next_client);
+        next_woken
+            .recv_timeout(BOUND)
+            .expect("a watch begun after a failed ring was never woken");
+        assert!(next_watch.moved());
+        drop(first_client);
+        first_woken
+            .recv_timeout(BOUND)
+            .expect("the watch whose ring failed was never woken");
+        assert!(first_watch.moved());
+        drop((first_watch, next_watch));
     }
 }

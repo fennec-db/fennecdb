@@ -3455,7 +3455,15 @@ list again. A ring writes only where the bell is not rung already
 (`Watcher::rung`), cleared once the bell is read off and before the list
 is read again, so a ring that wrote nothing was made after a change the
 next read of the list sees, and a pipe holds a byte or two at most: its
-write never blocks.
+write never blocks. A ring that did not go out (`Bell::ring` says whether
+it did) clears the flag again, so the next ring tries: on Windows a
+datagram's `send` refused once left it set, no ring after it wrote, and
+every stream begun, watched again or ended since waited on some other
+socket to move for the list to be read again -- one ending under a `poll`
+for that `poll` to end (found in review;
+`a_ring_that_did_not_go_out_is_tried_again_at_the_next`, a watcher of the
+test's own whose ring is made to fail once). A full pipe already holds a
+ring, and is a ring sent.
 
 **A socket is out of the `poll` before it closes.** A stream that ends
 while a `poll` holds its descriptor rings and waits that round out before
