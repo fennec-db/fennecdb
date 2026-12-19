@@ -547,7 +547,11 @@ A leader's `stored()` calls `#persistSoon`: with one out that one goes on
 once more (`#persistAgain`), so a write made while it was out -- after it
 drained the journal -- is stored before `stored()` resolves, and a write
 made after the call is stored too, which costs nothing (`persistNow`
-returns at once when nothing was written). With none out it starts one: a
+returns at once when nothing was written) but the promise's progress where
+writes come faster than a persist takes: the review's page writing and
+calling `stored()` every `setImmediate` saw the first resolve once its loop
+of a second ended, one writing every 1 to 16 ms within 1.2 ms. With none
+out it starts one: a
 persist that failed is tried again (its drained writes went nowhere, and
 the next stores an image), rather than `stored()` being handed a failure
 the next write would have mended. Closed, it starts none and answers how
@@ -561,7 +565,14 @@ which the leader adopts and persists. Its `stored()` posts `stored` with a
 fresh id on the same channel after them -- a channel delivers one sender's
 messages in order, and the leader handles `op` and `stored` before its
 first `await` -- and the leader answers `kept` once its own `stored()`
-settled, the failure's message with it. Every pending call of the follower
+settled, the failure's message with it. The ask carries the follower's key
+(`k`): tabs of one url and shapes share a leader whatever they persist
+under (the election's name holds no key), and one storing nothing under
+that key -- no `persist`, another key, a file -- answers that it stored
+nothing there, as it does a failure with an empty message, which `kept`
+would read as none. Answered by its own `stored()`, which resolves at once
+where it stores nothing, the follower was told stored while IndexedDB held
+none of its writes (the review of #915). Every pending call of the follower
 resolves on the answer to its last ask, which covers the earlier ones; an
 id is needed since every tab hears `kept`, and another follower's answer
 may have come before this one's writes reached the leader. A leader that
@@ -584,11 +595,12 @@ stored() resolved keeps every write made before it`; resolving at once,
 none did), a follower's write is in the leader's store, the tab that
 stores nothing is refused, a failed persist is tried again and a closed
 replica answers its failure, and a follower is answered by the next
-leader, by itself once it leads, and refused at its close -- eight
-mutations of the code, each failing a test. The offline-reload test that
+leader, by itself once it leads, and refused at its close, and refused
+where the leader stores nothing under its key or failed with no message --
+eleven mutations of the code, each failing a test. The offline-reload test that
 waited 50 ms for IndexedDB awaits `stored()` now.
 
-The client grows by 1 572 bytes, 473 gzipped and 364 under brotli -- 75
+The client grows by 1 840 bytes, 562 gzipped and 452 under brotli -- 75
 KB where the docs quote it, 74 before -- of which a third is comments.
 
 ### In real browsers

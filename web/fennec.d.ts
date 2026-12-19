@@ -2071,7 +2071,8 @@ export declare class FennecSync<S extends AnySchema<S> = Schema, Rel extends Rel
   /**
    * Resolves once every write made so far is in IndexedDB, where `persist`
    * keeps the replica: what a reload keeps. A tab that follows asks the one
-   * that leads. At once without `persist`; rejects where this tab stores
+   * that leads, refused where it stores nothing under this tab's `persist`.
+   * At once without `persist`; rejects where this tab stores
    * nothing (`status()`'s `unkept`), a persist failed, or it was closed first.
    */
   stored(): Promise<void>;

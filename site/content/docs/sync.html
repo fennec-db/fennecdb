@@ -370,7 +370,10 @@ sent to a server on the same machine -- and a page opened again sends what it ha
 not, under the same keys. <code>stored()</code> resolves once every write made so far is
 there: a page that reloads or leaves itself awaits it first, since a reload
 in that moment took the write with it. A tab that follows asks the tab that
-leads, which stores its writes. It rejects where the tab stores nothing
+leads, which stores its writes -- and is refused where that tab stores
+nothing under its <code>persist</code> key, since tabs on one
+<code>url</code> and shapes share a leader whatever they persist under.
+It rejects where the tab stores nothing
 (<code>status()</code>'s <code>unkept</code>), where its persist failed --
 a failed one is tried again first -- and where the replica closes before
 it is answered. A <code>local</code> kept in a file (<code>openFile</code>)
