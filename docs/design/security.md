@@ -1203,11 +1203,11 @@ module, then the whole file.
 | `crates/fennec-http/src/crypto.rs` | 821 of 1 429 | SHA-256; HMAC-SHA-256 and `HmacKey`; PBKDF2-HMAC-SHA-256, one block; ChaCha20, HChaCha20, Poly1305 and their AEAD; base64 and base64url; `ct_eq`; the system's randomness; RS256 verification (`RsaKey`) | FIPS 180-4; RFC 2104, 4231; RFC 8018 section 5.2; RFC 8439; draft-irtf-cfrg-xchacha section 2.2; RFC 4648; RFC 8017 section 8.2.2, RFC 7518 section 3.3 | its test module (`sha256_vectors`, `hmac_rfc4231_all`, `pbkdf2_sha256_vectors`, `aead_rfc8439` and the appendix A tests, `hchacha20_draft_irtf_cfrg_xchacha`, `rsa_pkcs1_sha256_as_node_signs`, `rs256_at_each_end_of_the_keys_it_takes`: 2048 and 8192 bits and just past each, signatures OpenSSL made); `crates/fennec-http/tests/wycheproof.rs`, every case of Wycheproof's ChaCha20-Poly1305, HMAC-SHA-256, PBKDF2-HMAC-SHA-256 and RSA PKCS#1 v1.5 SHA-256 at 2048, 3072 and 4096 bits |
 | `crates/fennec-http/src/crypto/p256.rs` | 485 of 646 | ES256 verification: P-256's field and scalars in Montgomery form, Jacobian points, Shamir's trick | FIPS 186-5 section 6.4.2; SEC 1 section 4.1.4; RFC 7518 section 3.4 | `crates/fennec-http/tests/es256.rs`: Wycheproof's P1363 file (262 cases), RFC 7515 A.3, tokens node:crypto signed; the curve's identities in the file's tests |
 | `crates/fennec-http/src/crypto/unix.rs`, `windows.rs` | 76 and 42 of 76 and 62 | the system's randomness | getrandom(2), getentropy(3), BCryptGenRandom | `random_is_not_constant`, `no_randomness_refuses_nonces_and_names_ids`, `randomness_needs_no_descriptor` |
-| `crates/fennec-archive/src/seal.rs` | 799 of 1 544 | sealed files, version 3: the head naming what the file is (its role, archive, change, time and tenant), a key a file (HChaCha20 of its id under a key HKDF-Expand makes of the key), frames chained by their tags, each bound to its place and whether it is the last; versions 1 and 2 opened | RFC 8439's AEAD; draft-irtf-cfrg-xchacha's HChaCha20; RFC 5869's HKDF-Expand; the framing is ours | its test module (18 tests, `the_file_keys_key_is_hkdf_expand` against RFC 5869's cases and `a_file_key_is_the_one_another_reader_makes` against a vector computed apart from this code among them); `crates/fennec-archive/tests/archive.rs`, `node_archive.rs` |
+| `crates/fennec-archive/src/seal.rs` | 799 of 1 544 | sealed files, version 3: the head naming what the file is (its role, archive, change, time and tenant), a key a file (HChaCha20 of its id under a key HKDF-Expand makes of the key), frames chained by their tags, each bound to its place and whether it is the last; versions 1 and 2 opened | RFC 8439's AEAD; draft-irtf-cfrg-xchacha's HChaCha20; RFC 5869's HKDF-Expand; the framing is ours | its test module (18 tests, `the_file_keys_key_is_hkdf_expand` against RFC 5869's cases and `a_file_key_is_the_one_another_reader_makes` against a vector computed apart from this code among them); `crates/fennec-archive/tests/archive.rs`, `node_archive.rs`; the `sealed` fuzz target |
 | `crates/fennec-bucket/src/sign.rs`, `answer.rs`, `xml.rs`, `container.rs` | 604, 528, 492 and 820 of the crate's 6 227, the tests of each inside them (`src/sign.rs`'s first 324 lines before its test module) | the S3 client `fennec-server` links: SigV4 request signing over `crypto.rs`; an answer's head and body read as bounded; ListObjectsV2, multipart and error XML read by hand; a container's credentials endpoint's JSON | AWS Signature Version 4's documentation; RFC 9110 and 9112 for heads and chunks; S3's XML API; the ECS task role's credentials answer | `the_signer_meets_aws_vectors` against `src/sigv4_vectors.txt`; `a_head_past_its_bounds_or_ambiguous_is_refused`; `tests/hostile.rs`; `tests/secrets.rs`; `tests/container.rs`; `tests/retries.rs` for the time bound; not in the 15 November review |
 | `crates/fennec-wire/src/client.rs` | 2 453 of 3 246; SCRAM, `require_auth` and channel binding about 500, `sslmode` and TLS about 370 | the client half of SCRAM-SHA-256 and SCRAM-SHA-256-PLUS (`tls-server-end-point`); libpq's `sslmode`, `require_auth` and `channel_binding`; the protocol's framing | RFC 5802, RFC 7677, RFC 5929 section 4; PostgreSQL's protocol 3.0 | `scram_rfc7677_exchange`, held to RFC 7677's messages byte for byte; `scram_iterations_are_held_to_their_range`; `crates/fennec-wire/tests/client.rs`, `tls.rs`; the `certificate` fuzz target |
 | `crates/fennec-tls/src/lib.rs` | 1 151 of 2 088 | rustls's use: a server's certificate and key, a client's roots and name check, a record read in parts at a pace | RFC 8446, through rustls | `crates/fennec-http/tests/tls.rs`, `dials.rs`; `crates/fennec-wire/tests/tls.rs` |
-| `crates/fennec-http/src/access.rs`, `access/fields.rs` | 4 428 of 6 056, and 938 | bearer and JSON Web Tokens: a token's header, signature and claims (about 700 lines from `Access` to `Access::check`), JWKS files, policies and their rules, field lists | RFC 7515, 7517, 7518, 7519 | `crates/fennec-http/tests/access.rs`, `fields.rs`, `providers.rs`, `claim_values.rs`, `rules_first.rs`, `es256.rs`; the file's tests |
+| `crates/fennec-http/src/access.rs`, `access/fields.rs` | 4 428 of 6 056, and 938 | bearer and JSON Web Tokens: a token's header, signature and claims (about 700 lines from `Access` to `Access::check`), JWKS files, policies and their rules, field lists | RFC 7515, 7517, 7518, 7519 | `crates/fennec-http/tests/access.rs`, `fields.rs`, `providers.rs`, `claim_values.rs`, `rules_first.rs`, `es256.rs`; the file's tests; the `jwt` fuzz target |
 | `crates/fennec-http/src/hooks.rs`, `tenant_hooks.rs` | 1 605 of 2 355, and 1 110 | a webhook's verification: Stripe's, GitHub's, Standard Webhooks' and Svix's schemes; a tenant's secrets | the Standard Webhooks specification; Stripe's and GitHub's documented schemes | `each_scheme_verifies_its_senders_example` (each sender's own example); `crates/fennec-server/tests/hooks.rs`; `crates/fennec-http/tests/tenant_hooks.rs` |
 | `crates/fennec-http/src/cors.rs` and `open_refusal` | 290 of 437, and 20 | the open server's guard: `Host` and `Origin`, CORS | RFC 6454; RFC 6761 section 6.3; the Fetch standard's CORS | `crates/fennec-http/tests/open_servers.rs`; `crates/fennec-shard/tests/cors.rs`; the file's tests |
 | `web/fennec.js`'s `seal`, `unseal`, `aad`, `persist` and `restore` | about 200 of 4 387 | a page's image and chunks sealed with a `CryptoKey`, version 2: each record's tag covering the tag of the record before it | WebCrypto's AES-GCM, NIST SP 800-38D | `web/fennec.persist.test.js`, `web/fennec.sync.test.js` |
@@ -1216,18 +1216,23 @@ The cryptography is 2 223 lines of code (3 757 with its tests); with the
 PostgreSQL client, the use of TLS, the tokens, the webhooks, the guard and
 the page's sealing, about 14 400, of which the tokens' policies and field
 lists are some 4 600 a review of the cryptography and the sign-in can
-leave for last. Of it a fuzz target reaches only fennec-tls's walk of a
-PostgreSQL server's certificate (`certificate`).
+leave for last. Of it fuzz targets reach fennec-tls's walk of a
+PostgreSQL server's certificate (`certificate`), a bearer token's check and
+a JWKS file's keys (`jwt`: HS256's MAC, RS256's and ES256's verification
+of the bytes it is handed, under fixed keys and under keys it reads), and
+a sealed file's framing (`sealed`: its frames opened with
+ChaCha20-Poly1305 under a fixed key).
 
 ### The fuzzing it has
 
-The seventeen targets of `crates/fennec-fuzz` (`make fuzz` lists them) run
+The nineteen targets of `crates/fennec-fuzz` (`make fuzz` lists them) run
 under AddressSanitizer a fixed count of runs on every pull request
 (`fuzz-smoke`: `http` 120 000, `json` 70 000, `fennecql` 180 000, `codec`
 60 000, `image` 35 000, `sqlite` 45 000, `certificate` 300 000, `stream`
 90 000, `tail` 60 000, `times` 120 000, `tz` 200 000, `collate` 200 000,
 `bucket_answer` 200 000, `bucket_xml` 130 000, `bucket_records` 180 000,
-`bucket_names` 250 000, `bucket_credentials` 200 000)
+`bucket_names` 250 000, `bucket_credentials` 200 000, `jwt` 130 000,
+`sealed` 200 000)
 and half an hour each a week and on until 10 million runs (`fuzz.yml`);
 [conventions.md](conventions.md#fuzzing) has how. `certificate` walks the
 certificate a PostgreSQL server shows to the hash its channel binding
@@ -1240,10 +1245,24 @@ reads them ([crates.md](crates.md#the-bucket-client)), and
 `bucket_records` and `bucket_names` a line in a bucket's records and keys
 and a segment fetched from it held to its range, its seal opened
 ([replication.md](replication.md#an-archive-in-a-bucket)), which `fennec-server` links, and
-`bucket_credentials` the answer of a container's credentials endpoint. None reaches
-the cryptography above, a sealed file's or an archive's framing but that
-fetched segment's, JWT and
-JWKS reading, a webhook's headers, the SCRAM exchange or the rest of the
+`bucket_credentials` the answer of a container's credentials endpoint.
+`jwt` checks a token as every request's is checked -- as text, as a
+header and claims it signs with an HS256 secret so the claims and the
+policy they bind are reached, as parts and a signature as bytes -- under
+an HS256 secret and the RS256 and ES256 keys of `tests/es256/tokens.txt`,
+twice, the second found among those verified, and reads a JWKS file's
+text with a token checked against its keys (`Access::from_jwks_text`): a
+token taken names no `crit`, and is taken again with the same claims.
+`sealed` opens a file under a fixed key with every reader of the seal --
+`is_sealed`, `cut_in_head`, `bound_in`, `vouched_in`, `open_whole`,
+`open_appended`, `open_appended_to`, versions 1 to 3 -- each held to the
+others, a file cut at its frames' end opening the same and going on as an
+archiver goes on; its seeds are files sealed once and kept
+(`crates/fennec-fuzz/seeds/sealed/`). The archive's records inside a
+segment are `bucket_records`' (`read::checked`). Ten minutes of each
+under ASan on an M1 when they came (1.0's hardening): `jwt` 2 622 494
+runs, 5 266 edges, `sealed` 5 029 142 runs, 1 791 edges, no finding.
+None reaches a webhook's headers, the SCRAM exchange or the rest of the
 PostgreSQL wire and `pgoutput`: SECURITY.md lists them as not fuzzed. The `json` target
 reaches the parser a token's claims and a JWKS file are read with, and
 the `http` target the request a guard is asked of, not the guard. The

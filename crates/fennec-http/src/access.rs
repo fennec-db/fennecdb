@@ -883,6 +883,13 @@ impl Access {
         Access::with(keys, Some(source), policy)
     }
 
+    /// The keys of a JWKS file's text, read as [`Access::from_jwks`] reads
+    /// a file's and never again: the `jwt` fuzz target's
+    /// (`crates/fennec-fuzz`), which reads arbitrary bytes as one.
+    pub fn from_jwks_text(text: &str, policy: &str) -> std::result::Result<Access, String> {
+        Access::with(read_jwks(text)?, None, policy)
+    }
+
     fn with(
         keys: Vec<Jwk>,
         source: Option<Source>,

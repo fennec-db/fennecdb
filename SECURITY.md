@@ -179,7 +179,7 @@ these boundaries in one table, each with the code that enforces it, the
 test that proves it -- or "no test", where none does yet -- and what it
 does not defend.
 
-Seventeen parsers are fuzzed, the targets of `crates/fennec-fuzz`: an HTTP request
+Nineteen parsers are fuzzed, the targets of `crates/fennec-fuzz`: an HTTP request
 (`http`), JSON (`json`), FennecQL (`fennecql`), the file format's codec
 (`codec`), a `.fennec` file's open, mapped as a server opens it, with a
 replica's apply (`image`), a SQLite file (`sqlite`), the walk of the
@@ -193,12 +193,13 @@ store's answers and XML as the S3 client reads them (`bucket_answer`,
 `bucket_xml`), and an archive in a bucket's records and keys and a segment
 fetched from it as a restore checks it (`bucket_records`, `bucket_names`),
 and the answer of a container's credentials endpoint (`bucket_credentials`),
-which `fennec-server` links, under
+which `fennec-server` links, a bearer token's check -- its header, its
+HS256, RS256 or ES256 signature, its claims and the policy they bind --
+and a JWKS file's keys (`jwt`), and a sealed file's framing as an archive,
+a restore and `fennec restore` open it, versions 1 to 3 (`sealed`), under
 AddressSanitizer on every pull request and for longer each week (`make fuzz`
 lists them). **Not fuzzed today:** the PostgreSQL wire and `pgoutput`
-reader, the framing of a sealed file and of an archive (but a segment
-fetched from a bucket), JWT and JWKS
-reading, and a webhook's headers; a report there is as welcome, and a fuzz
+reader, and a webhook's headers; a report there is as welcome, and a fuzz
 target for each is a contribution. An input that crashes a target is a
 report worth making, privately as above.
 
