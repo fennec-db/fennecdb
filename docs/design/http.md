@@ -3440,7 +3440,9 @@ connection: closed under a `poll`, its number taken by the next connection
 would be watched in its stead, and that connection's moves woken the wrong
 stream. The wait is only where the round under way took the socket in
 (`Entry::polled`): a stream that ended because its socket moved was
-disarmed, and waits for nothing. A watcher whose `poll` fails (other than
+disarmed, and waits for nothing. A wake runs on the watcher's thread
+under its lock, so what it reaches -- a hub, a relay's node connection --
+is still there; none blocks. A watcher whose `poll` fails (other than
 interrupted) says so and ends; every stream then is found at its next
 write, as before, and nothing waits for a round that cannot come.
 
@@ -3480,13 +3482,32 @@ for the others. A duplicate of the descriptor for the watcher: the
 connection then closes only when the watcher lets its copy go, the FIN
 held, and on Windows a duplicate is its own handle (see the TLS rule). A `poll`
 of the node and the client in the relay's own thread before each read,
-built first: the router's CPU an event relayed went from 14.7 to 17.5 us
-(30 000 events through one stream, macOS, two runs each), a `poll` an
-event where the read alone was its wait. `epoll` and `kqueue`: the
+built first: the router's CPU an event relayed went from 14.7 and 15.3 us
+to 17.7 and 17.4 (30 000 events through one stream, macOS, two runs each),
+a `poll` an event where the read alone was its wait. `epoll` and `kqueue`: the
 list is rebuilt for a `poll` only as streams begin and end, and a system
 call each per platform more would hold nothing a `poll` misses.
 
-**What it costs.** Measured below.
+**What it costs.** Measured with release builds of this change and of its
+base, each a `--dir` node (`--sync off`) and a router in front of it on an
+M1 (macOS 26), every server on port 0, the load average under 3.5 for the
+figures kept and two pairs run at 4.3 to 7.9 discarded. A stream closed
+right after its seed, nothing written to it, at the default keep-alive
+(20 s): the next stream of a tenant whose quota of streams is one was
+admitted 40.0 s later at the node, three trials, and 80.0 s through the
+router (the first keep-alive line after a close is taken in by the
+socket, the second fails); with the watch, 0.17 to 0.32 ms at the node and
+0.33 to 0.45 ms through the router, the next stream's own open included.
+An event's path: 30 000 writes to the node over one kept-alive connection,
+32 streams on the node and one through the router, the processes' CPU
+read before and after: the router's an event relayed 16.36 us before and
+16.34 after (and 14.68, 15.34 before against 16.34 after in runs a few
+minutes apart), the node's 22.25 s against 21.76 and 22.07 -- no change
+the runs can tell from their spread. Idle, those 33 streams for 30 s: no
+CPU either way past top's 0.01 s, and idle wakeups alike (the node 4 to 17
+in either build, the router 1 to 3). Size: fennec-server's `__text` 8 448
+bytes more and its file one 16 KiB page, fennec-shard's `__text` 7 680
+bytes more and its file 64 bytes (aarch64, `size -m`).
 
 ## Dialing HTTPS
 
