@@ -416,6 +416,32 @@ A step after the builds, `What Gradle fetched`, names each distribution
 unpacked and each plugin fetched, and counts the artifacts written after the
 restore, so a run's log says whether the cache served it.
 
+The NDK and CMake the Flutter builds ask for are put in the SDK by a step of
+their own before them, not by the build. Flutter 3.50.0's Gradle plugin runs
+sdkmanager for `flutter.ndkVersion` (28.2.13676358, r28c) when the SDK lacks
+it, and the runner's image (ubuntu-26.04) does not have it: each run read
+downloaded its 722 MB zip in the middle of `flutter build apk`, and AGP
+then fetched CMake 3.22.1 for the empty native project Flutter adds. On 2026-12-16 a merge
+group (#913's, run 49869114705) failed there: sdkmanager unpacked a zip
+that came back short ("Error reading Zip content from a
+SeekableByteChannel"), checking nothing before it did. The step holds each
+zip to a SHA-256 written in the workflow -- taken from a download whose
+SHA-1 matched the one Google's `repository2-3.xml` gives -- tries a
+download three times at most, and checks the unpacked tree's
+`source.properties` names the version; then it sets
+`android.builder.sdkDownload=false` in the Gradle User Home, so AGP
+fetches no SDK package in either build. Flutter's own sdkmanager call is
+skipped while the NDK it names is there, and a Flutter raise whose
+`FlutterExtension.kt` names another fails the step, naming it, until the
+raise pins that zip and its sum. A retried download is not a retried
+test: a zip that does not hold its sum is never unpacked. Cached instead,
+the NDK would be an entry of the order of its zip in a repository whose
+caches already ran past GitHub's 10 GB (above), for a download of 2 to 13 s
+in the runs read, of a job of about ten minutes; the image's own NDK
+(`ANDROID_NDK_LATEST_HOME`, which the AAR builds use) would have meant
+rewriting the `ndkVersion` of every app `flutter create` makes, and moved
+whenever the image did.
+
 ## Browsers
 
 A step that launches a browser reads its own files first, or a cold

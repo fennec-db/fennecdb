@@ -1192,11 +1192,26 @@ function holdSeal() {
 /** Rows enough that the writes after them are chunks, never folded into a new image. */
 const filler = Array.from({ length: 200 }, (_, i) => ({ key: `f${i}`, title: 'x'.repeat(200), status: 'open', priority: 9 }));
 
-/** Whether `key`'s store restores as `d`'s copy of `get`; a store that does not restore throws. */
+/**
+ * Whether `key`'s store restores as `d`'s copy of `get`; a store that does
+ * not restore throws. A store still holding a copy without `get`'s
+ * collection -- another shape's, while `d`'s seal is on its way -- is not
+ * `d`'s yet: false, never a failure (with each seal 30 ms slower, the
+ * second's copy in the locks-path test was asked for while the first's
+ * stood).
+ */
 async function restoresAs(key, cryptoKey, d, get = 'get tasks select key, title order key') {
   const r = await Fennec.open(wasm);
   try {
-    return (await restore(r, key, { cryptoKey })) && JSON.stringify(r.rows(get)) === JSON.stringify(d.local.rows(get));
+    if (!(await restore(r, key, { cryptoKey }))) return false;
+    let rows;
+    try {
+      rows = r.rows(get);
+    } catch (e) {
+      if (/^not found: collection/.test(e.message)) return false;
+      throw e;
+    }
+    return JSON.stringify(rows) === JSON.stringify(d.local.rows(get));
   } finally {
     r.close();
   }
