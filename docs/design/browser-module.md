@@ -59,7 +59,7 @@ which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (566.8 KB, 196.0 brotli, against 851.8 and 294.3 with
+module with none (566.8 KB, 196.0 brotli, against 858.5 and 294.3 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
@@ -358,7 +358,13 @@ the reserve's: a text, a parameter or an image the memory cannot hold is
 refused before anything runs (`#write`, `#room`), and a sync's seed asks
 whether the memory can grow by its text's bytes before its first write
 (`roomIn`, [js-client.md](js-client.md#seeds-in-parts)), the replica left as
-it was. Pages grown for that ask stay for the seed that asked.
+it was. Pages grown for that ask stay for the seed that asked. Natively
+`Reserve` is the global allocator too, holding no reserve -- only the
+module's calls take one -- so a buffer `fennec_alloc` makes with `System`
+is freed through the allocator that made it (`fennec_free`, the `Vec`
+`fennec_load_owned` makes of it), as in the module: left natively to std's
+own allocator, the system's too at run time, Miri read the pair as two
+heaps, undefined behaviour (`make miri`).
 
 *What it costs.* The module: 878 201 bytes against 878 214 raw, 364 581
 against 364 735 gzip -9, 301 498 against 301 596 brotli -q 11 (main, then
@@ -371,7 +377,12 @@ under 2), the module at 85.8 MiB against 84.4 after it. The readers' looks
 and the token list's and frames' fallbacks: 879 179 bytes against 878 214
 raw, 365 190 against 364 735 gzip -9, 301 937 against 301 596 brotli -q 11;
 the same seed 938.1 against 936.5 ms (median of 15 alternate rounds, load
-2.5 to 2.9). Each is compiled into the module alone: a native build reads
+2.5 to 2.9). The allocator's retry written as a loop, its reserve an
+`AtomicPtr` -- a static `Sync` with no `unsafe impl` -- and an answer's
+buffer made in the block that fills it: 879 140 bytes against 879 179 raw,
+365 179 against 365 197 gzip -9, 301 767 against 301 847 brotli -q 11; the
+retry handed a closure it called twice was 879 443, the call written twice
+879 178. Each is compiled into the module alone: a native build reads
 and writes as it did. A page whose memory stays under 16 MiB holds no
 reserve and pays nothing.
 
