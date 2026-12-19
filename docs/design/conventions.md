@@ -2874,9 +2874,10 @@ ring makes as the test runs with the keys it signs with (16 a key, five
 keys of 2048 to 4096 bits) and OpenSSL's for the rest (five a key, made
 once by `crypto_ring/rsa.mjs`: ring makes no RSA key, and signs only with
 2048, 3072 or 4096 bits and an exponent from 65537), each refused by both
-changed eleven or twelve ways -- a bit of it or of the message, n - s, cut
-at either end, a zero before it, 0, 1, n - 1, n, random bytes, another
-key's; ES256 with 16 keys ring makes and 256 signatures, `(r, n - s)`
+changed eleven to thirteen ways -- a bit of it or of the message, n - s,
+s + n where it fits the modulus's length (OpenSSL's 45 give 16, a floor
+the test holds), cut at either end, a zero before it, 0, 1, n - 1, n, random bytes,
+another key's; ES256 with 16 keys ring makes and 256 signatures, `(r, n - s)`
 taken by both (JWS asks for no low S: security.md's open question 4) and
 thirteen changes refused by both, a bit of the key's among them. An
 exponent past ring's 33 bits, which `RsaKey` takes to 64, is the one

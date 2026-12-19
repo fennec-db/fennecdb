@@ -381,6 +381,27 @@ fn chacha20_poly1305_as_ring_seals_and_opens_it() {
     assert_eq!(refused, n);
 }
 
+/// `a + b`, big-endian and as long as `a`, or `None` past that length.
+fn plus(a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+    let mut out = a.to_vec();
+    let mut carry = 0u16;
+    for i in 0..a.len().max(b.len()) {
+        let j = b.len() as isize - 1 - i as isize;
+        let y = if j >= 0 { b[j as usize] as u16 } else { 0 };
+        if i >= a.len() {
+            if y + carry != 0 {
+                return None;
+            }
+            continue;
+        }
+        let at = a.len() - 1 - i;
+        let d = a[at] as u16 + y + carry;
+        out[at] = d as u8;
+        carry = d >> 8;
+    }
+    (carry == 0).then_some(out)
+}
+
 /// `a - b`, big-endian and as long as `a`, `a >= b`.
 fn minus(a: &[u8], b: &[u8]) -> Vec<u8> {
     let mut out = a.to_vec();
@@ -472,7 +493,7 @@ fn rs256_as_ring_verifies_it() {
         keys += 1;
     }
     assert_eq!(keys, 14);
-    let mut checked = 0;
+    let (mut checked, mut past_n) = (0, 0);
     for (i, s) in good.iter().enumerate() {
         let case = |what: &str, sig: &[u8]| {
             format!(
@@ -524,6 +545,13 @@ fn rs256_as_ring_verifies_it() {
         if let Some(o) = other {
             changed.push(("another key's signature", s.msg.clone(), o.sig.clone()));
         }
+        // `s + n`, where it fits the modulus's length: the same signature
+        // modulo n, which RSASSA-PKCS1-v1_5 refuses as at least n (RFC 8017
+        // section 5.2.2), ring as fennecdb.
+        if let Some(sig) = plus(&s.sig, &s.n) {
+            changed.push(("s + n", s.msg.clone(), sig));
+            past_n += 1;
+        }
         for (what, msg, sig) in changed {
             let (ours, theirs) = both(&msg, &sig);
             assert_eq!(ours, theirs, "{}", case(what, &sig));
@@ -533,6 +561,9 @@ fn rs256_as_ring_verifies_it() {
     }
     assert_eq!(good.len(), 5 * per_key + 45);
     assert!(checked >= 11 * good.len());
+    // OpenSSL's signatures alone, the same at every seed, give 16 whose
+    // `s + n` fits.
+    assert!(past_n >= 16, "{past_n} signatures plus n fitting");
 
     // An exponent past ring's 33 bits: fennecdb takes one of up to 64
     // (RFC 7518 bounds it not), ring refuses the key -- the one place the
