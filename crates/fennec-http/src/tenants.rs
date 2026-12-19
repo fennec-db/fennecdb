@@ -5956,7 +5956,10 @@ mod tests {
         let t = reg.get("t").unwrap();
         reg.follow("t", url).unwrap();
         assert!(Arc::ptr_eq(&t, &reg.get("t").unwrap()), "opened again");
-        assert!(!crate::held::stops(&t.db), "let go by a follow that kept it");
+        assert!(
+            !crate::held::stops(&t.db),
+            "let go by a follow that kept it"
+        );
         if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
             f.halt();
         }
