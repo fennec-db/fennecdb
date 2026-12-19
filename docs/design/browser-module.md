@@ -303,23 +303,55 @@ room for, which is then made from it; the engine, told it is short
 it has to hold to the rest of one document's write, the putting back and
 the answer. Each call into a database takes the reserve back first
 (`table()`), from the memory the refused block gave back; while it cannot,
-every block that adds is refused. What only takes away lands, and the
+every block that adds is refused. Only 4 MiB free in one piece takes it
+back, and what a refused block gave back may not be in one piece: under a
+memory capped at 64 MiB and filled 500 rows at a time, the first refusal
+left the module short for good, deletes or not, before this change and
+after -- a page past its memory may have to open its database again to
+write. The memory is counted there in pages: at
+wasm32's 65 536, 4 GiB, its bytes are a 32-bit `usize`'s 0, and a module
+grown there that once gave its reserve up never took it back, refusing
+every write that adds from then on. What only takes away lands, and the
 database's own `_` collections: a landing the memory stopped empties its
 shape and writes its `_sync_shapes` row, as a server's quota lets a tenant
 delete its way back.
+
+What reads a statement or its parameters comes before any document is
+written, and holds as much as they are again or more: the reserve does not
+bound it. Under a memory capped at 32 MiB, a `put` of 8 000 rows of 470
+bytes from the builder -- 0.5 MB of text, 3.4 MB of parameters -- at 24 MiB
+trapped as its token list doubled to 262 144 places, and one of 19 000 rows
+as 8.8 MB of parameters at 23 trapped in the JSON's values, made a few bytes
+at a time through the reserve and past it. So the readers -- fennec-ql's
+lexer at each token, its parser at each expression, the JSON reader at each
+value -- ask `read_on`, refused once the call gave the reserve up
+(`SPENT`, set as it is given up and cleared as each call asks it back,
+`asked_back`), and `fennec_abi::prepare` asks it once more at its end: the
+call asks the reserve back again before it runs the statement. `SHORT`
+alone would not do: a module that cannot take its reserve back stays short
+from call to call, and reads and deletes, which take little, must run.
+Across 90 such writes, `insert` and `put` from 1 000 to 25 000 rows at 17
+to 29 MiB of 32, the module trapped 18 times before and none after.
 
 What asks more than the reserve at once falls back where the memory has no
 room to double it. A segment is sealed short of 8 MiB and another begun
 (`Store::land_sealed`), a `Mark` putting a block that sealed one back as
 one that filled it; the id index and the documents' maps grow by what the
 write needs and leave the module short (`doubled_or_short`), so every write
-that needs them to grow again is refused. Each is asked only in the branch
+that needs them to grow again is refused. The token list and a block's
+frames grow by `try_reserve`, the statement refused where they cannot
+(`frames_hold`, which keeps room for the claim and the sum `Block::record`
+closes the frames with in place): a `put` of 12 000 rows at 39 MiB of 64
+trapped as its frames doubled from 4 MiB to 8. Each is asked only in the branch
 that grows: asked of every frame, the segment's `Arc` looked at twice, it
 cost a 300 000-row seed 2% (1 137 to 1 160 ms at the median). A structure
 that comes to double past 4 MiB in the module owes the same; what remains --
-a hash table's or the graph's arrays, a read's answer copied out by `boxed`
--- can still stop the module where the memory has no room for it, which
-then says to open the database again.
+a hash table's or the graph's arrays, a read's answer copied out by `boxed`,
+the record a block of several collections is copied into as it lands, a
+persisted page's journal (its tail, and the image a rewrite copies), the
+list of one statement's hundreds of thousands of documents -- can still
+stop the module where the memory has no room for it, which then says to
+open the database again.
 
 `fennec_alloc`, the page's buffers, hands out the system's memory and never
 the reserve's: a text, a parameter or an image the memory cannot hold is
@@ -335,8 +367,13 @@ same tree's is 6 221 bytes larger. 200 000 rows in 1 000-row puts, each module i
 Node process alternately: 490.6 ms on main against 489.9 (median of 11).
 A 300 000-row seed of 170 bytes a row from `sync()` to `ready()`: 1 135.0
 against 1 143.0 ms (median of 15 alternate rounds, Node on an M1, load
-under 2), the module at 85.8 MiB against 84.4 after it. A page whose memory
-stays under 16 MiB holds no reserve and pays nothing.
+under 2), the module at 85.8 MiB against 84.4 after it. The readers' looks
+and the token list's and frames' fallbacks: 879 179 bytes against 878 214
+raw, 365 190 against 364 735 gzip -9, 301 937 against 301 596 brotli -q 11;
+the same seed 938.1 against 936.5 ms (median of 15 alternate rounds, load
+2.5 to 2.9). Each is compiled into the module alone: a native build reads
+and writes as it did. A page whose memory stays under 16 MiB holds no
+reserve and pays nothing.
 
 *Rejected.* A reserve of a fraction of the memory, which would cover every
 doubling: an eighth is 12.5% of what a page past its memory could hold,
@@ -346,9 +383,12 @@ check that grows the memory grows it for good. Landing a seed in one block,
 which would put it back whole: the block's undo held 168.9 MB against 68.7
 ([js-client.md](js-client.md#seeds-in-parts)). Fallible allocation through
 the store and the indexes (`try_reserve` and a `Result` at every push): the
-write path of every build for what only the module meets; the two arrays
-that double past the reserve in a write take it, the rest the reserve
-covers.
+write path of every build for what only the module meets; the arrays
+found to double past the reserve take it, the rest the reserve covers. A
+check at a call's start for room in proportion to its text and parameters:
+a reading takes from about their size to many times it by its shape, a
+token a place of the list whatever its text's length, so the check either
+refuses what fits or passes what does not.
 
 ## The module's bytes held
 
