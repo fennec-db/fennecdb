@@ -1994,6 +1994,12 @@ impl Sink for Tee {
     fn side(&self) -> Option<std::path::PathBuf> {
         self.file.side()
     }
+    /// Passed on: a primary's or a replica's compact asks its file's volume
+    /// for its room as a server without replicas does.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn free_bytes(&self) -> Option<u64> {
+        self.file.free_bytes()
+    }
     /// Passed on, so a replica that has replicas of its own takes its
     /// primary's image into a file beside its own as one without does.
     #[cfg(not(target_arch = "wasm32"))]

@@ -85,7 +85,7 @@ pub use wake::{placeable, Moments};
 pub use garbage::{
     compact_when_due, compact_when_due_in, compact_when_due_until, memory, CompactPolicy,
     Compactor, Garbage, Memory, AUTO_COMPACT_EVERY, AUTO_COMPACT_FLOOR, AUTO_COMPACT_RATIO,
-    ROOM_SHARE,
+    NO_ROOM, ROOM_SHARE,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use maintenance::ended_by_image;
@@ -3594,6 +3594,15 @@ pub trait Sink: Send {
     /// rewrite then holds the write lock ([`Self::rewrite_with`]).
     #[cfg(not(target_arch = "wasm32"))]
     fn side(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// The bytes the volume holding this sink's file gives the process
+    /// (`fs::free_in`): what a compact asks before it writes its new file
+    /// ([`Database::room_to_compact`]). `None` for every sink but a file's,
+    /// and where the volume does not say: the compact then writes as it
+    /// always did.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn free_bytes(&self) -> Option<u64> {
         None
     }
     /// Where an image taken from elsewhere -- a replica's of its primary --
@@ -17074,6 +17083,10 @@ impl Database {
             }
             None => self.order.clone(),
         };
+        // Before any store changes: refused here, the database is as it was
+        // and takes writes, where a new file the disk filled fails it.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.room_to_compact()?;
         let reclaimed: usize = targets
             .iter()
             .map(|n| self.collections[n].store.dead_bytes())

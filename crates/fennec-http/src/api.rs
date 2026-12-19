@@ -2246,6 +2246,9 @@ pub fn status_of(e: &Error) -> u16 {
         // `--call-rate`, which waiting lets through (`calls::charge_runs`).
         Error::Query(m) if m.starts_with(crate::calls::RUNS_WAIT) => 429,
         Error::Type(_) | Error::Query(_) => 400,
+        // A compact the volume has no room for, refused before it wrote:
+        // insufficient storage, the database as it was.
+        Error::Io(m) if m.starts_with(fennec_core::engine::NO_ROOM) => 507,
         Error::Corrupt(_) | Error::Io(_) | Error::Plugin(_) => 500,
         // As `--http-read-only` answers: the write is not this server's to take.
         Error::ReadOnly(_) | Error::Denied(_) => 403,
@@ -2272,6 +2275,19 @@ mod tests {
         route(db, &req)
             .map(|r| r.statement)
             .map_err(|e| e.to_string())
+    }
+
+    /// A compact refused for room on its volume is insufficient storage,
+    /// told by its words; every other storage error stays a 500.
+    #[test]
+    fn a_compact_with_no_room_is_507() {
+        let no_room = format!(
+            "{}: its new file takes 1 bytes",
+            fennec_core::engine::NO_ROOM
+        );
+        assert_eq!(status_of(&Error::Io(no_room)), 507);
+        let full = Error::Io("No space left on device (os error 28)".into());
+        assert_eq!(status_of(&full), 500);
     }
 
     /// The query string makes a tree as a text does, and is held to the

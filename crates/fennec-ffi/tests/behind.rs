@@ -230,6 +230,9 @@ impl Sink for Wrapped {
     fn side(&self) -> Option<PathBuf> {
         self.inner.side()
     }
+    fn free_bytes(&self) -> Option<u64> {
+        self.inner.free_bytes()
+    }
     fn adopt(&mut self, side: &Path, written: &std::fs::File) -> Result<()> {
         self.inner.adopt(side, written)
     }

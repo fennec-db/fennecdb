@@ -365,20 +365,19 @@ pub(crate) fn said_beside(what: &str, done: std::fmt::Arguments, took: Duration,
 /// as a rebuild does (`held::stops`), and the compact ends there, nothing
 /// written and nothing said: it rebuilds every graph with a tombstone,
 /// worn or not, and a delete or the shutdown otherwise waited the build
-/// out.
+/// out. How it took the compact's end, `None` where none was due or it
+/// gave up in its graph phase.
 pub(crate) fn compact(
     what: &str,
     db: &Arc<RwLock<Database>>,
     policy: &CompactPolicy,
     memory: Memory,
-) {
+) -> Option<Taken> {
     let before = db.read().unwrap_or_else(|e| e.into_inner()).garbage().file;
     let t = Instant::now();
     let stop = || crate::held::stops(db);
-    let Some((r, holds)) = compact_when_due_until(db, policy, memory, &stop) else {
-        return;
-    };
-    taken(what, db, r.map(|_| before), t.elapsed(), &holds);
+    let (r, holds) = compact_when_due_until(db, policy, memory, &stop)?;
+    Some(taken(what, db, r.map(|_| before), t.elapsed(), &holds))
 }
 
 /// How [`compact`] took a compact's end, handed back for a test to read:
@@ -386,7 +385,7 @@ pub(crate) fn compact(
 /// a compaction's own ([`said_beside`]) -- `None` for a refusal logged
 /// already.
 #[derive(Debug, PartialEq)]
-enum Taken {
+pub(crate) enum Taken {
     Compacted,
     GivenUp(String),
     Refused(Option<String>),
@@ -482,6 +481,79 @@ mod tests {
         assert_eq!(refused, [entry("tenant a"), entry("db.fennec")]);
         super::gone_refusals(&mut refused, &[]);
         assert!(refused.is_empty());
+    }
+
+    /// A compact on its own whose new file the volume has no room for is
+    /// refused before its graph phase -- nothing written beside the file --
+    /// counted at every look and logged once in its words, which name the
+    /// room asked and the room free, the database as it was: a sink whose
+    /// volume says it has 4 KiB, against the 16 MiB kept free at least.
+    #[test]
+    fn a_compact_with_no_room_is_refused_counted_and_logged_once() {
+        use super::{compact, Taken, AUTO_COMPACTIONS_REFUSED};
+        use fennec_core::engine::{CompactPolicy, Memory, Sink, NO_ROOM};
+        use fennec_core::prelude::Database;
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::{Arc, RwLock};
+        struct Full(std::path::PathBuf);
+        impl Sink for Full {
+            fn append(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+                Ok(())
+            }
+            fn rewrite(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+                panic!("a compact with no room wrote its file")
+            }
+            fn side(&self) -> Option<std::path::PathBuf> {
+                Some(self.0.clone())
+            }
+            fn free_bytes(&self) -> Option<u64> {
+                Some(4096)
+            }
+        }
+        let side = std::env::temp_dir().join(format!("fennec-link-full-{}", std::process::id()));
+        let mut db = Database::with_sink(Box::new(Full(side.clone())));
+        for q in [
+            "create collection docs (n int)",
+            "put docs {n: 1}",
+            "put docs {id: 1, n: 2}",
+        ] {
+            db.execute(&fennec_ql::parse_one(q).expect("parsed"))
+                .expect("ran");
+        }
+        let g = db.garbage();
+        let (file, kept) = g.room();
+        let db = Arc::new(RwLock::new(db));
+        let policy = CompactPolicy {
+            ratio: 0.0,
+            floor: 0,
+            memory: false,
+        };
+        let what = "a test's full volume";
+        let refused = AUTO_COMPACTIONS_REFUSED.load(Relaxed);
+        let first = compact(what, &db, &policy, Memory::default());
+        assert_eq!(
+            first,
+            Some(Taken::Refused(Some(format!(
+                "{what}: could not compact: io error: {NO_ROOM}: its new file takes {file} bytes \
+                 beside the old one and {kept} more are kept free for the writes meanwhile, {} in \
+                 all, and the volume has 4096 free (tried again at every look, logged again once \
+                 the refusal changes)",
+                file + kept
+            ))))
+        );
+        assert!(AUTO_COMPACTIONS_REFUSED.load(Relaxed) > refused);
+        let refused = AUTO_COMPACTIONS_REFUSED.load(Relaxed);
+        // The next look meets it again: counted, not logged.
+        assert_eq!(
+            compact(what, &db, &policy, Memory::default()),
+            Some(Taken::Refused(None))
+        );
+        assert!(AUTO_COMPACTIONS_REFUSED.load(Relaxed) > refused);
+        let g2 = db.read().expect("lock");
+        assert_eq!((g2.garbage(), g2.compactions(), g2.failure()), (g, 0, None));
+        assert!(!side.exists(), "nothing written beside the file");
+        drop(g2);
+        super::refusal_is_news(what, None);
     }
 
     /// A compact an image ended is logged as given up and counted as no
