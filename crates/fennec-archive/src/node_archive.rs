@@ -1022,16 +1022,18 @@ pub fn restore_all(
             "a change names one database's: a node's tenants are restored to a moment",
         ));
     }
+    // The root read before the output is made: a root not there left an
+    // empty directory at the output's name.
+    let mut by_tenant: BTreeMap<String, Vec<Line>> = BTreeMap::new();
+    for line in lines(root)? {
+        by_tenant.entry(line.tenant.clone()).or_default().push(line);
+    }
     let made = !out.is_dir();
     fennec_core::fs::create_dir_private(out)?;
     // Its name durable too, as each file restored into it is
     // (`Archive::restore`): lost to a crash, it took them all along.
     if made {
         fennec_core::fs::sync_dir(out).map_err(|e| io::Error::other(e.to_string()))?;
-    }
-    let mut by_tenant: BTreeMap<String, Vec<Line>> = BTreeMap::new();
-    for line in lines(root)? {
-        by_tenant.entry(line.tenant.clone()).or_default().push(line);
     }
     let mut done = Vec::new();
     for (name, lines) in by_tenant {

@@ -3475,7 +3475,19 @@ connection: closed under a `poll`, its number taken by the next connection
 would be watched in its stead, and that connection's moves woken the wrong
 stream. The wait is only where the round under way took the socket in
 (`Entry::polled`): a stream that ended because its socket moved was
-disarmed, and waits for nothing. A wake runs on the watcher's thread
+disarmed, and waits for nothing. The wait is bounded: every 10 ms
+(`AGAIN`) the stream rings again until the round ends. Its own ring may
+not have gone out -- on Windows a datagram's `send` refused -- and the
+retry at the next ring helped only a stream that came after: with no
+other stream to ring and no socket to move, the round never ended, and
+the ending stream's thread and its places under `--http-max-streams` and
+in its tenant's quota were held with it (found after wave BJ;
+`a_watch_whose_own_ring_failed_is_let_go`, its ring made to fail with its
+socket in the `poll`, waited out the test's minute before the bound). A
+round ends within microseconds of a ring that went out, and a ring while
+the bell is still unheard writes nothing, so a round that is slow to end
+costs a flag's swap each 10 ms; idle, nothing waits, so no timer runs. A
+wake runs on the watcher's thread
 under its lock, so what it reaches -- a hub, a relay's node connection --
 is still there; none blocks. A watcher whose `poll` fails (other than
 interrupted) says so and ends; every stream then is found at its next
