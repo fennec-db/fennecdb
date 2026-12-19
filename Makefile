@@ -1437,14 +1437,19 @@ maintenance-bench:
 ## A vector collection written over -- 20 000 x 16 updated 500 000 times, the
 ## P6 soak's `docs` -- with nothing rebuilding its graph, then with a keeper
 ## rebuilding it beside the writer once its tombstones outnumber its live
-## nodes: the graph's nodes, heap and record, and each rebuild's time and
-## holds of the lock (crates/fennec-core/examples/churn.rs; CHURN_RATE
-## updates a second, 2 000 unless set; about five minutes).
+## nodes: the graph's nodes, heap and record, each rebuild's time and holds
+## of the lock, and at each look recall@10 of 200 `near`s against `exact`
+## and their p50 and p99 (crates/fennec-core/examples/churn.rs; CHURN_DIM
+## dimensions, 16 unless set, past 16 spanned by 16 hashed numbers;
+## CHURN_RATE updates a second, 2 000 unless set; about five minutes at 16).
+## A rebuild the writer outran ends its run, exit status 3: at 768
+## dimensions 2 000 a second did, 500 did not (CHURN_RATE=500).
+CHURN_DIM ?= 16
 CHURN_RATE ?= 2000
 churn-bench:
 	$(CARGO) build --release -p fennec-core --example churn
-	./target/release/examples/churn 20000 500000 16 none 0
-	./target/release/examples/churn 20000 500000 16 rebuild $(CHURN_RATE)
+	./target/release/examples/churn 20000 500000 $(CHURN_DIM) none 0
+	./target/release/examples/churn 20000 500000 $(CHURN_DIM) rebuild $(CHURN_RATE)
 
 ## `highlight()`, `snippet()` and `facet` over 100 000 documents: a row's
 ## marks against `match` alone, a facet by the buckets and by the scan, and
