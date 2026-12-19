@@ -3428,7 +3428,9 @@ process's, begun with its first stream: a `poll` (`WSAPoll` on Windows) of
 every armed stream's socket and of its bell, with no timeout. A socket that
 moves -- its end, its reset, bytes -- is disarmed, out of the next `poll`;
 its stream's flag is set and its hub stirred (`Hub::stir`, the hub's
-`Condvar` told as a write tells it). The stream reads its flag in
+`Condvar` told as a write tells it: every stream of the hub wakes, and
+the others' turns find nothing -- see "A close wave" below). The stream
+reads its flag in
 `Hub::wait` under the lock the stirring takes, so a move before its wait
 began is not slept through, and once woken looks at its client without
 waiting, on its own thread: `Conn::peer`, a peek of a plain socket, a TLS
@@ -3543,6 +3545,53 @@ CPU either way past top's 0.01 s, and idle wakeups alike (the node 4 to 17
 in either build, the router 1 to 3). Size: fennec-server's `__text` 8 448
 bytes more and its file one 16 KiB page, fennec-shard's `__text` 7 680
 bytes more and its file 64 bytes (aarch64, `size -m`).
+
+**A close wave wakes the whole hub, and holds a write behind it.** A stir
+tells the hub's `Condvar`, so every waiting stream of the hub wakes at any
+one client's move and runs a turn, its look at the change ring under the
+database's lock, to find nothing -- what a write to another collection of
+the hub costs it. Measured with release builds of main at f8f70853 (#919)
+and of its base d6a69c95 on an M1 (macOS 26): a `--dir` node, `--sync
+off`, one tenant, 1 000 streams of one collection (one hub) from one
+client process on loopback, never more than 1 003 connections open; four
+runs of each build in turns (the base's first ended after its wave), each
+begun at a load average under 3.5 (runs at 4 to 7 waited out); the node's CPU read with
+`proc_pid_rusage`, the idle rate taken off. 100 streams closed at once
+(0.3 to 0.9 ms to close them): the node's CPU in the second after, one
+write's fan-out (37 to 86 ms, run to run) taken off, 9.5 to 65.8 ms on main
+-- 95 to 658 us a close -- and nothing on the base (-19.8 to 1.6 ms). 100
+half-closed at once, each read to the end the node wrote: the last place
+freed 9.2 to 27.3 ms after the first shutdown, at 37.6 to 163.1 ms of the
+node's CPU (376 to 1 631 us a close); on the base the first place came back
+21.1 s after the wave in each run (a probe every 2 s), at the keep-alive
+line after the write behind it. A write sent right behind the closes:
+its event reached the last of the other 900 streams 11.4 to 18.1 ms after
+it was sent on main, against 9.1 to 10.1 ms for the same write with no
+wave in the quietest runs -- 1.3 to 6.2 ms later -- and on the base 9.9 to
+11.5 ms, its own writes' spread. A write to another collection, every
+stream woken to find nothing: 40.5 to 64.2 ms of the node's CPU on either
+build. A reconnect wave of 100: 20.7 to 45.1 ms of the node's CPU on main,
+10.8 to 21.5 on the base -- each stream begun rings the watcher, whose next
+`poll` takes all 1 000 sockets again -- the last seeded 9.3 to 18.4 ms
+after the first was sent. Under a millisecond of CPU a close in all but
+one half-closed run, then; but the write behind the wave is held past a
+millisecond, which a wave of closes on a large hub owes a stir that wakes
+only its stream.
+
+**Tried and not kept: a stir no other stream answers.** The hub's mark
+counting the wakes every stream answers (a write, a close, the shutdown),
+a stream's wait ending only at one of those, its own flag or its time: a
+foreign stir woke its thread, which waited on with no turn. In a wave it
+was no better -- 130.1, -1.9 and 34.1 ms of the node's CPU for 100 closes,
+the write behind them 20.1, 9.6 and 24.0 ms at its last stream -- since
+each stir of a wave woke again every thread that had gone back to its
+wait, where a turn had kept it busy past the next. Waking only the stream
+whose client moved needs a `Condvar` a stream (one thread waits on each),
+and a write then tells each waiting stream's in place of one `notify_all`:
+a stream's own notify under the database's write lock where the system
+wakes them all in one call. That cost on a write's path is unmeasured
+here, and the machine these runs shared moved a write's fan-out from 37
+to 86 ms between runs: it is owed with its measurement on a quiet one.
 
 ## Dialing HTTPS
 

@@ -118,7 +118,8 @@ and `a_stream_its_client_ends_over_tls_is_let_go_as_it_ends` (a
 `a_stream_whose_close_notify_came_with_its_request_is_let_go_at_once`, in
 one write with it) and fennec-shard's
 `a_stream_closed_through_the_router_gives_its_quota_place_back_as_it_closes`,
-by the next stream admitted with keep-alive lines ten minutes apart.
+by the next stream admitted with keep-alive lines ten minutes apart; a
+failed ring by `a_ring_that_did_not_go_out_is_tried_again_at_the_next`.
 
 **[`--tls-cert` and `--tls-key` make a listener HTTPS
 alone](../../../../docs/design/http.md#tls)**, `--metrics` too, each handshake on its
