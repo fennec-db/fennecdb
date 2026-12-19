@@ -3444,17 +3444,22 @@ disarmed, and waits for nothing. A watcher whose `poll` fails (other than
 interrupted) says so and ends; every stream then is found at its next
 write, as before, and nothing waits for a round that cannot come.
 
-**The router polls its two sockets itself.** Its relay's thread waits on
-the node's socket anyway, so it waits on both: one `poll` of the node and
-the client before each read its buffers cannot answer -- the `BufReader`'s,
-and over TLS what the node's session took in already
-(`dial::Stream::taken_in`, rustls's own state, never the socket), which a
-`poll` would wait past. The client is looked at as
-`answered_or_gone` looks at a held request's (`upstream::looked`); its end
-or its reset ends the relay with no `close_notify` (`Conn::cut`), and the
-node's connection is let go -- closed, which the node's watcher reads as
-the router's end. A failover's cut (`Pool::cut`) shuts the node's socket,
-which the `poll` wakes for as the blocking read woke.
+**The router's relay is watched by the same thread.** Its relay's
+thread sits in a read of the node's stream (`io::copy`), which no socket
+of the client's wakes. Its client's socket is watched as a node's stream's
+is (`upstream::Answer::relay`), and its wake cuts the node's connection as
+a failover's cut does (`Flight::end_stream`, `Flight::cut`): shut down both
+ways, which ends the read, under the flight's word, so the descriptor is
+not closed under the shutdown. The relay then looks at its client as
+`answered_or_gone` looks at a held request's (`upstream::looked`): its end
+or its reset is `Relayed::Left`, the client's connection ended with no
+`close_notify` (`Conn::cut`); the node reads the router's end and lets the
+stream go as its own watcher wakes it. A client that sent bytes on its
+stream and is there has its stream ended all the same, an error, to open
+again: an SSE client sends none, and the read the cut ended cannot be
+taken back. On Windows, where a flight keeps no descriptor to shut
+(`Flight::shut`, as for a failover's cut), the relay finds its client gone
+at its next write, as before.
 
 **An end is taken for gone, a half-close too.** A client that shut its
 writing and reads on cannot be told from one that closed (a TCP FIN
@@ -3473,10 +3478,11 @@ in a `poll` of its own socket and a pipe of its hub's: a write would ring
 every stream's pipe -- or one pipe all of them read, which none can empty
 for the others. A duplicate of the descriptor for the watcher: the
 connection then closes only when the watcher lets its copy go, the FIN
-held, and on Windows a duplicate is its own handle (see the TLS rule). The
-watcher for the router too: its relay's thread sits in a blocking read of
-the node, which nothing short of shutting that socket ends -- not to be
-undone where the client turns out to be there. `epoll` and `kqueue`: the
+held, and on Windows a duplicate is its own handle (see the TLS rule). A `poll`
+of the node and the client in the relay's own thread before each read,
+built first: the router's CPU an event relayed went from 14.7 to 17.5 us
+(30 000 events through one stream, macOS, two runs each), a `poll` an
+event where the read alone was its wait. `epoll` and `kqueue`: the
 list is rebuilt for a `poll` only as streams begin and end, and a system
 call each per platform more would hold nothing a `poll` misses.
 

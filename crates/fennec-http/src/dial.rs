@@ -295,21 +295,6 @@ impl Stream {
         }
     }
 
-    /// Whether a read returns at once with no read of the socket: over
-    /// TLS, plaintext or the server's end the session took in already,
-    /// which a `poll` of the socket would wait past. Plain, never. Asked
-    /// of rustls's own state, never of the socket.
-    #[inline]
-    pub fn taken_in(&mut self) -> bool {
-        match self {
-            Stream::Plain(_) => false,
-            #[cfg(feature = "tls")]
-            Stream::Tls(t) => !matches!(t.readable(Duration::ZERO), Ok(false)),
-            #[cfg(not(feature = "tls"))]
-            Stream::Tls(t) => match *t {},
-        }
-    }
-
     /// The end of what this side writes, the server reading on: over TLS
     /// a `close_notify` first, then the socket shut for writing, so a
     /// server watching its client through the session reads the end it is.

@@ -483,7 +483,7 @@ pub fn serve(
     // till its keep-alive line, 20 s on, and through a router 61 s
     // (examples/collab, gap 21). Dropped before the socket closes, which
     // the caller holds.
-    let watch = crate::conn::watch::Watch::on(conn, {
+    let watch = crate::conn::watch::Watch::on(conn.socket(), {
         let hub = Arc::clone(hub);
         move || hub.stir()
     });

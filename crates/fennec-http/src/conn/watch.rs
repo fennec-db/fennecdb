@@ -15,7 +15,10 @@
 //! ([`Watch::moved`]), and the stream looks at its client without waiting
 //! on its own thread (`Conn::peer`, which reads a TLS session's records):
 //! its end or its reset ends the stream, bytes of a next request leave it
-//! watched no more, and records with no plaintext watch it again.
+//! watched no more, and records with no plaintext watch it again. The
+//! router's relay of a stream is watched so too: its thread sits in a read
+//! of the node, and its wake cuts the node's connection, which ends that
+//! read (`fennec_shard::upstream::Answer::relay`).
 //!
 //! Nothing wakes the watcher but a socket or a stream: its `poll` has no
 //! timeout, and a stream that begins, ends or is watched again rings its
@@ -24,9 +27,6 @@
 //! of the `poll` before it closes: a stream that ends while a `poll` holds
 //! its descriptor waits that `poll` out ([`Watch`]'s drop), or the number,
 //! taken by the next connection, would be watched in its stead.
-//!
-//! [`either`] is the router's half: its stream's thread waits on the
-//! node's socket and its client's together, as it relays.
 
 use std::io;
 use std::net::TcpStream;
@@ -44,17 +44,20 @@ pub struct Watch {
     moved: Arc<AtomicBool>,
 }
 
-/// What a watched client did, woken: the flag a wait looks at.
-type Wake = Arc<dyn Fn() + Send + Sync>;
+/// What wakes a watched stream once its socket moved.
+type Wake = Box<dyn Fn() + Send + Sync>;
 
 impl Watch {
-    /// `conn`'s socket watched: once it moves, the flag is set
-    /// ([`Watch::flag`]) and `wake` called, on the watcher's thread, with
-    /// no lock of the watcher's held -- the stream's hub woken.
-    pub fn on(conn: &super::Conn, wake: impl Fn() + Send + Sync + 'static) -> Watch {
+    /// `socket` watched -- a served connection's own (`Conn::socket`, over
+    /// TLS the session's handle): once it moves, the flag is set
+    /// ([`Watch::flag`]) and `wake` called on the watcher's thread, under
+    /// its lock and so only while this lives -- what it reaches is still
+    /// open. It must not block, nor take a `Watch` of its own: a stream's
+    /// hub stirred, a relay's node connection cut.
+    pub fn on(socket: &TcpStream, wake: impl Fn() + Send + Sync + 'static) -> Watch {
         let moved = Arc::new(AtomicBool::new(false));
         let entry = watcher().and_then(|w| {
-            let id = w.watch(sys::raw(conn.socket()), Arc::clone(&moved), Arc::new(wake))?;
+            let id = w.watch(sys::raw(socket), Arc::clone(&moved), Box::new(wake))?;
             Some((w, id))
         });
         Watch { entry, moved }
@@ -239,7 +242,6 @@ impl Watcher {
         let _ending = Ending(self);
         let mut fds = Vec::new();
         let mut ids = Vec::new();
-        let mut woken: Vec<Wake> = Vec::new();
         loop {
             {
                 let mut l = self.lock();
@@ -262,10 +264,13 @@ impl Watcher {
                         if !fd.moved() {
                             continue;
                         }
+                        // Woken under the lock: its `Watch` lives till
+                        // this is let go, and what the wake reaches -- a
+                        // relay's node connection -- is open.
                         if let Some(e) = l.entries.iter_mut().find(|e| e.id == id) {
                             e.armed = false;
                             e.moved.store(true, Ordering::SeqCst);
-                            woken.push(Arc::clone(&e.wake));
+                            (e.wake)();
                         }
                     }
                 }
@@ -284,28 +289,12 @@ impl Watcher {
                     return;
                 }
             }
-            for wake in woken.drain(..) {
-                wake();
-            }
             if polled.is_ok() && fds[0].moved() {
                 ear.drain();
                 self.rung.store(false, Ordering::SeqCst);
             }
         }
     }
-}
-
-/// Waits, with no bound, until `a` or `b` has something to read -- bytes,
-/// its end, its reset: whether each has. The router's relay of a stream
-/// waits so on its node and its client together. An error where no `poll`
-/// is declared, which the caller takes for no watch.
-pub fn either(a: &TcpStream, b: &TcpStream) -> io::Result<(bool, bool)> {
-    let mut fds = [
-        sys::PollFd::reading(sys::raw(a)),
-        sys::PollFd::reading(sys::raw(b)),
-    ];
-    sys::poll(&mut fds, None)?;
-    Ok((fds[0].moved(), fds[1].moved()))
 }
 
 // `poll`, declared by hand: the crate takes no `libc`.
@@ -561,7 +550,7 @@ mod tests {
     fn watched(conn: &super::super::Conn) -> (Watch, mpsc::Receiver<()>) {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let w = Watch::on(conn, move || {
+        let w = Watch::on(conn.socket(), move || {
             let _ = tx.lock().unwrap().send(());
         });
         assert!(w.watched(), "no watcher here");
@@ -647,24 +636,5 @@ mod tests {
         let (_w, woken) = watched(&conn);
         drop(client);
         woken.recv_timeout(BOUND).expect("the end woke nothing");
-    }
-
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_vendor = "apple",
-        windows
-    ))]
-    #[test]
-    fn either_says_which_moved() {
-        let (a, mut a_client) = pair();
-        let (b, b_client) = pair();
-        a_client.write_all(b"x").unwrap();
-        let (x, y) = either(a.socket(), b.socket()).unwrap();
-        assert!(x && !y);
-        drop(b_client);
-        (&a).read_exact(&mut [0u8; 1]).unwrap();
-        let (x, y) = either(a.socket(), b.socket()).unwrap();
-        assert!(!x && y);
     }
 }

@@ -101,10 +101,11 @@ leave it watched no more, records with no plaintext watch it again
 (`Watch::again`). A socket is out of the `poll` before it closes: a `Watch`
 let go while a `poll` holds its descriptor waits that round out, and drops
 before its connection -- its number, reused, was watched in its stead. The
-router relays a stream with one `poll` of its node and its client
-(`watch::either`, `Answer::relay`), plaintext a TLS session took in read
-first (`dial::Stream::taken_in`), and lets the node's connection go at its
-client's end. No timer and no thread a stream: idle, nothing wakes. Held by
+router's relay watches its client so too (`Answer::relay`), its wake
+cutting the node's connection as a failover's cut does
+(`Flight::end_stream`), which the node reads as its client's end: never a
+`poll` in the relay's thread, a system call every event. No timer and no
+thread a stream: idle, nothing wakes. Held by
 fennec-http's
 `a_stream_closed_with_nothing_written_gives_its_quota_place_back_as_it_closes`
 and `a_stream_its_client_ends_over_tls_is_let_go_as_it_ends` (a
