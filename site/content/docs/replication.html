@@ -486,7 +486,7 @@ the new primary with <code>--replica-of</code>, and is sent an image if it
 wrote past the fork.</p>
 </details>
 
-<h2>What a failover loses</h2>
+<h2 id="what-a-failover-loses">What a failover loses</h2>
 
 <p>With <code>--sync always</code> on the primary, a failover loses no write
 the replica was sent, and in ten failovers of a replica keeping up no
@@ -1590,8 +1590,12 @@ happen, both ways round:</p>
 <h2>What it does not do</h2>
 
 <ul>
-  <li><b>No synchronous replication.</b> A write is answered when it is on the
-    primary's disk, never when a replica has it.</li>
+  <li><b>No synchronous replication.</b> Under <code>--sync always</code> a
+    write is answered once it is synced on the primary and sent to each
+    replica keeping up, never once a replica has applied or synced it. What a
+    failover can still lose, on a machine or power loss, a replica that is
+    lagging, reconnecting or taking an image, is in <a
+    href="#what-a-failover-loses">What a failover loses</a>.</li>
   <li><b>No automatic failover of a single file.</b> Promotion is by hand,
     and so is keeping the old primary from taking writes. A router's tenants
     can have one: nodes that take its lease stop writing when they lose it,

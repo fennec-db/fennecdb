@@ -9,8 +9,9 @@ That form is visible only to the maintainers. Please do not open a public issue
 for a vulnerability, and please do not post a working exploit anywhere public
 before a fix is out.
 
-Useful in a report: the version or commit, the surface (wire protocol, HTTP,
-file format, parser, WASM), and the smallest input that triggers it. If it
+Useful in a report: the version or commit, the surface (HTTP, the PostgreSQL
+client behind `fennec import` and `--follow`, the file format, the parser, WASM
+and the C ABIs), and the smallest input that triggers it. If it
 needs a crafted file or packet, attach it rather than describing it.
 
 This is a small project, with no bounty. A report is acknowledged within 3

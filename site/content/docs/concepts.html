@@ -99,10 +99,13 @@ documents written since the open until they amount to 16 MB.</p>
 reading it cannot: that would want about 20 GB. The trade is the one every
 mapped file makes: a page the disk cannot read ends the process rather than
 the query, and a file copied over in place while it is open does too —
-replace one by rename, as fennecdb's own rewrites do. What it does not change is the
-open's cost — the records are still walked to build the offset index and the
-indexes are still built from the documents, so opening is proportional to the
-file either way.</p>
+replace one by rename, as fennecdb's own rewrites do. An open reads the offset index an image keeps
+and builds no hash, text, ordered or sparse index: the first
+read of each builds it from the documents, and a server warms them beside its
+first requests (<code>--warm</code>, <a href="/docs/server#warm">Warm-up</a>).
+With one <code>@hash</code> field, 100 000 rows of 128 dimensions open in 21.9
+ms against 31.0 when the open built it, and a write waits out one index's build
+at most.</p>
 
 <p>A rewrite writes the new file and points the stores at it, so the file just
 written is the one being read and the old one is let go of. The rewrite
