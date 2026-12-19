@@ -724,6 +724,23 @@ start: a seed is not resumed. A write the app makes while parts arrive is
 applied at once and kept by the seed until the server's copy arrives, as with
 any seed.</p>
 
+<p>A seed larger than the page can hold is refused, never half landed.
+Before writing its first row, the replica checks that the database's memory
+in the page can grow by the seed's size. If it cannot, <code>onError</code>
+gets <code>the seed of `tasks` is 45.4 MiB of rows, past what the module's
+memory can grow to hold: the replica is kept as it was</code>, and the
+replica keeps its rows, its cursor and its pending writes. A seed that
+passes the check but still runs out of memory as it lands is refused at the
+statement that ran out (<code>quota: the module's memory, 26 MiB, has no
+room for the write: it is put back</code>), and the shape is emptied, as a
+landing cut short always is, keeping the writes not yet answered. Either
+way the database keeps answering, <code>status()</code> names the error,
+and the shape's stream is not opened again on its own: waiting does not
+free memory. Call <code>setOnline(true)</code> to try again once the shape
+is smaller or the page has more room
+(<a href="limits.html#past-the-browsers-memory">past the browser's
+memory</a>).</p>
+
 <details class="deep"><summary>Where the parts wait</summary>
 <p>Natively the parts wait in the replica's own file, in a collection of the
 sync's own, <code>_sync_seed</code>, and land in one block. They are deleted

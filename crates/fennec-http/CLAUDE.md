@@ -82,7 +82,10 @@ and `--metrics` attaches no watcher. The scheduler's families are written
 only once a look was made (`schedule::LOOKED`), a server holding no
 schedule scraping the bytes it did, and are one set of atomics: one thread
 a process counts them; the hooks' once a hooks file was read
-(`hooks::SERVING`).
+(`hooks::SERVING`). The process's memory is asked of the system at the
+scrape, never between (`process_memory`), the cgroup's families declared on
+every machine and sampled in a cgroup v2 alone: the API dumps and the alert
+rules' check hold them so.
 
 **[`/_stats/statements` counts by shape, a tenant's
 apart.](../../docs/design/http.md#statement-counts)** Literals are `$n`

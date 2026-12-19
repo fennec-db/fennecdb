@@ -58,8 +58,10 @@ fn element<'a>(x: &'a [u8], from: usize, name: &str) -> Option<(&'a [u8], usize)
 }
 
 /// XML text unescaped: `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` and
-/// character references; a `<`, an `&` that starts none of those, or bytes
-/// that are no UTF-8 refused.
+/// character references, their digits XML's alone; a `<`, an `&` that
+/// starts none of those, or bytes that are no UTF-8 refused. Rust's
+/// integer readers take a sign, so `&#+65;` and `&#x+41;` -- no reference
+/// XML writes -- were each read as an `A`: the digits are held first.
 pub fn unescape(t: &[u8]) -> io::Result<String> {
     let refused = || bad("the store's XML holds text that does not read");
     let mut out = Vec::with_capacity(t.len());
@@ -81,17 +83,23 @@ pub fn unescape(t: &[u8]) -> io::Result<String> {
                     b"apos" => out.push(b'\''),
                     _ => {
                         let code = match name {
-                            [b'#', b'x' | b'X', hex @ ..] if !hex.is_empty() => {
+                            [b'#', b'x' | b'X', hex @ ..]
+                                if !hex.is_empty() && hex.iter().all(u8::is_ascii_hexdigit) =>
+                            {
                                 u32::from_str_radix(
                                     std::str::from_utf8(hex).map_err(|_| refused())?,
                                     16,
                                 )
                                 .ok()
                             }
-                            [b'#', dec @ ..] if !dec.is_empty() => std::str::from_utf8(dec)
-                                .map_err(|_| refused())?
-                                .parse::<u32>()
-                                .ok(),
+                            [b'#', dec @ ..]
+                                if !dec.is_empty() && dec.iter().all(u8::is_ascii_digit) =>
+                            {
+                                std::str::from_utf8(dec)
+                                    .map_err(|_| refused())?
+                                    .parse::<u32>()
+                                    .ok()
+                            }
                             _ => None,
                         };
                         let c = code
@@ -400,6 +408,9 @@ mod tests {
             ),
             (LIST.replace("&amp;b", "&bogus;b"), "p/", ""),
             (LIST.replace("&amp;b", "&#0;b"), "p/", ""),
+            // A sign is no digit XML writes in a reference.
+            (LIST.replace("&amp;b", "&#+65;b"), "p/", ""),
+            (LIST.replace("&amp;b", "&#x+41;b"), "p/", ""),
             (
                 LIST.replace("p/a&amp;b", &format!("p/{}", "a".repeat(MAX_KEY))),
                 "p/",
@@ -488,5 +499,28 @@ mod tests {
         let mut s = String::new();
         escape(&mut s, "\"a\"&<b>");
         assert_eq!(unescape(s.as_bytes()).unwrap(), "\"a\"&<b>");
+    }
+
+    /// A reference is `&#` and decimal digits or `&#x` and hex digits,
+    /// nothing else: a sign, a space or a CDATA section is refused, never
+    /// read as text. Mutation: the digits not held, `&#+65;` reads `A`.
+    #[test]
+    fn a_reference_is_its_digits_alone() {
+        for (ok, text) in [("A\u{1F98A}", "&#65;&#x1f98A;"), ("\t", "&#x0009;")] {
+            assert_eq!(unescape(text.as_bytes()).unwrap(), ok, "{text}");
+        }
+        for bad in [
+            "&#+65;",
+            "&#x+41;",
+            "&#-1;",
+            "&# 65;",
+            "&#x 41;",
+            "&#65 ;",
+            "&#xx41;",
+            "<![CDATA[a]]>",
+            "&#x110000;",
+        ] {
+            assert!(unescape(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 }

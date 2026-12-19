@@ -742,7 +742,9 @@ short or one failing its checksum with nothing whole after it saying the
 segment was synced past it, and a restore to the end opens. It prints from when
 to when the archive can restore, names any gap — changes in no segment
 between two images, where a restore to the end passes but a restore to a
-moment inside cannot — and exits 1 when no restore can be made.
+moment inside cannot — and exits 1 when no restore can be made, a path
+with nothing at it among them: <code>verify</code>, <code>prune</code> and a
+restore read an archive where it is and never make one at the name.
 <code>fennec verify data.fennec</code> holds every record of a database
 file to its checksum, the ones an open trusts as synced too, with what the
 sync log beside it holds put back first, as an open would.</p>
@@ -1182,11 +1184,13 @@ fennec restore s3://backups/daily/2026-12-13.fennec today.fennec \
 <p id="bucket-credentials">The key pair is <code>AWS_ACCESS_KEY_ID</code> and
 <code>AWS_SECRET_ACCESS_KEY</code>, with <code>AWS_SESSION_TOKEN</code> where
 it is a session's — never a flag, which <code>ps</code> shows; a variable set
-and empty is unset. Where neither half of a pair is set, on ECS and Fargate,
-the container's credentials are read:
+and empty is unset. Where neither half of a pair is set, on ECS, Fargate and
+EKS Pod Identity, the container's credentials are read:
 <code>AWS_CONTAINER_CREDENTIALS_RELATIVE_URI</code> on the agent at
 <code>169.254.170.2</code>, or <code>AWS_CONTAINER_CREDENTIALS_FULL_URI</code>
-sent <code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code> — asked within 5 s, and
+sent the token in the file <code>AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE</code>
+names, read again at every fetch as EKS rotates it, else
+<code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code> — asked within 5 s, and
 again five minutes before they expire. Profiles in
 <code>~/.aws</code>, SSO, EC2's instance metadata and web identity are not
 read; on a machine with the AWS CLI,

@@ -32,6 +32,28 @@ them again pins what they read and the rows written since alone
 
 ### Storage
 
+**[A write past the module's memory is refused, never a
+trap.](../../../../docs/design/browser-module.md#past-the-memory)** The
+browser module's allocator holds a 4 MiB reserve once its memory is 16 MiB
+(fennec-wasm's `Reserve`, counted in pages): an allocation the memory cannot
+grow for is made from it, and the module is short (`room.rs`) until a call
+into it takes the reserve back. Meanwhile each further document of a `put`
+or a `set` (`room_for`, before its id is handed out) and every block that
+adds, as it lands (`land`), is refused and put back; what only takes away,
+and the database's own collections, land. What reads a statement or its
+parameters -- fennec-ql's lexer and parser, the JSON reader, then
+`fennec_abi::prepare` -- asks `read_on` as it goes, refused once the call
+gave the reserve up. What doubles past the reserve falls back rather than
+trap: a segment is sealed short (`land_sealed`), the id index and the
+documents' maps grow by what the write needs (`doubled_or_short`), the token
+list and a block's frames (`frames_hold`) by `try_reserve` or the statement
+is refused -- a structure that comes to double past 4 MiB in the module owes
+the same. `fennec_alloc` hands out the system's memory, never the
+reserve's, so a text or a seed the memory cannot hold is refused before it
+runs (`roomIn`). `web/fennec.sync.test.js` holds a seed and a write past a
+capped memory, `web/fennec.test.js` a statement read past it and a module at
+4 GiB.
+
 **[Writes are handed over to the mapped file.](../../../../docs/design/storage.md#handover)**
 Past `HANDOVER_AT` or `HANDOVER_DOCS`, `Database::hand_over` points the
 stores at it, never with a block open, the file the same byte for byte; on
