@@ -82,8 +82,8 @@ use std::time::{Duration, Instant};
 /// on the keep-alive timeout.
 #[derive(Default)]
 pub struct Hub {
-    seq: Mutex<u64>,
-    cv: Condvar,
+    /// The counter, and the streams' waits on it ([`Hub::wait`]).
+    mark: Mutex<Mark>,
     /// Number of live streams. Counted apart from normal requests:
     /// subscriptions are long lived, and sharing a single ceiling would let
     /// 100 subscribers close the server to ordinary requests.
@@ -109,7 +109,46 @@ pub struct Hub {
     /// missed is a request never answered in the test's time.
     #[cfg(test)]
     poll_ms: AtomicU64,
+    /// The waits begun on a group's `Condvar`, and those it gave back:
+    /// what a test counts a stir's wakes by.
+    #[cfg(test)]
+    waits_begun: AtomicUsize,
+    #[cfg(test)]
+    wakes: AtomicUsize,
 }
+
+/// The change a hub's streams have been told of, and their waits for the
+/// next.
+#[derive(Default)]
+struct Mark {
+    seq: u64,
+    /// Moved by every wake each waiting stream answers -- a write, a close,
+    /// the shutdown -- and not by a stir: a stream's wait goes on through
+    /// one for another stream of its group ([`Hub::wait`]).
+    told: u64,
+    /// The hub's streams, at most [`GROUP`] to a `Condvar`, filled in
+    /// order and kept for the streams after.
+    groups: Vec<Group>,
+}
+
+/// Streams that wait on one `Condvar`: a stir wakes its own group alone.
+struct Group {
+    cv: Arc<Condvar>,
+    /// Its streams ([`Member`]), and how many of them wait now: a group
+    /// none waits in is not told.
+    members: usize,
+    waiting: usize,
+}
+
+/// The streams a `Condvar` of a hub holds at most. A stream's client that
+/// moves stirs its group: on one `Condvar` a hub of 1 000 streams woke all
+/// of them at each of a wave's closes, each to a turn that found nothing --
+/// 1.56 ms of a node's CPU a close, the median of 15 waves of 100. A write
+/// tells each group one waits in. Groups of 1, 8 and 32 cost a close alike
+/// (168, 162 and 190 us), and a write's fan-out to 1 000 streams 85.5, 72.1
+/// and 69.8 ms of CPU: a `Condvar` a stream, a write made 1 000 calls
+/// (docs/design/http.md, "Closed streams").
+const GROUP: usize = 32;
 
 /// How often a request waiting for a change looks again unwoken
 /// ([`Hub::reached`]): a wake missed is answered this late, never lost.
@@ -152,11 +191,39 @@ impl Hub {
     /// The counter moved to `seq`: every stream looks, and the requests
     /// waiting for a change up to it.
     fn mark(&self, seq: u64) {
-        let mut g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
-        *g = seq;
-        self.cv.notify_all();
-        drop(g);
+        let mut m = self.marked();
+        m.seq = seq;
+        m.tell();
+        drop(m);
         self.reach(seq);
+    }
+
+    fn marked(&self) -> std::sync::MutexGuard<'_, Mark> {
+        self.mark.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A place among the hub's groups for a stream that waits here: the
+    /// first group with room, a new one where none has.
+    fn join(&self) -> Member<'_> {
+        let mut m = self.marked();
+        let group = match m.groups.iter().position(|g| g.members < GROUP) {
+            Some(g) => g,
+            None => {
+                m.groups.push(Group {
+                    cv: Arc::default(),
+                    members: 0,
+                    waiting: 0,
+                });
+                m.groups.len() - 1
+            }
+        };
+        let g = &mut m.groups[group];
+        g.members += 1;
+        Member {
+            hub: self,
+            group,
+            cv: Arc::clone(&g.cv),
+        }
     }
 
     /// Wakes the requests waiting for a change up to `upto`
@@ -217,36 +284,60 @@ impl Hub {
     /// the counter where it is: the one shutdown ending them
     /// ([`crate::conn::end_all`]).
     fn nudge(&self) {
-        let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
-        self.cv.notify_all();
-        drop(g);
+        self.marked().tell();
         self.wake_all();
     }
 
-    /// Wakes every stream here to look again, the counter where it is: a
-    /// stream's client moved ([`crate::conn::watch`]), and that stream
-    /// looks at it. The others go back to their wait from a turn that
-    /// finds nothing, as a write to another collection wakes them.
-    fn stir(&self) {
-        let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
-        self.cv.notify_all();
-        drop(g);
+    /// Wakes the streams of `group` -- one's client moved
+    /// ([`crate::conn::watch`]) -- the counter where it is: that stream's
+    /// wait ends and it looks at its client, the others' go on
+    /// ([`Hub::wait`]). Waking the hub, each of a wave's closes woke all
+    /// its streams to a turn that found nothing. On the watcher's thread,
+    /// under its lock: it takes the hub's and tells one `Condvar`.
+    fn stir(&self, group: usize) {
+        let m = self.marked();
+        if let Some(g) = m.groups.get(group).filter(|g| g.waiting > 0) {
+            g.cv.notify_all();
+        }
     }
 
-    /// Waits until it sees a counter greater than `after`, or `moved` --
-    /// the stream's client, watched ([`crate::conn::watch::Watch::flag`]),
-    /// set before its waker takes the lock read here. On timeout it
-    /// returns as is -- the caller writes the keep-alive line.
-    fn wait(&self, after: u64, timeout: Duration, moved: &AtomicBool) -> u64 {
-        let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
-        if *g > after || self.is_closed() || crate::conn::ending() || moved.load(Ordering::SeqCst) {
-            return *g;
+    /// Waits until it sees a counter greater than `after`, a wake every
+    /// stream answers ([`Mark::told`]), or `moved` -- the stream's client,
+    /// watched ([`crate::conn::watch::Watch::flag`]), set before its waker
+    /// takes the lock read here. A stir for another stream of its group
+    /// wakes it to wait on. On timeout it returns as is -- the caller
+    /// writes the keep-alive line.
+    fn wait(&self, member: &Member, after: u64, timeout: Duration, moved: &AtomicBool) -> u64 {
+        let mut m = self.marked();
+        let told = m.told;
+        let mut until = None;
+        loop {
+            if m.seq > after
+                || m.told != told
+                || self.is_closed()
+                || crate::conn::ending()
+                || moved.load(Ordering::SeqCst)
+            {
+                return m.seq;
+            }
+            let now = Instant::now();
+            let left = match *until.get_or_insert_with(|| now.checked_add(timeout)) {
+                Some(at) if now >= at => return m.seq,
+                Some(at) => at - now,
+                None => timeout,
+            };
+            m.groups[member.group].waiting += 1;
+            #[cfg(test)]
+            self.waits_begun.fetch_add(1, Ordering::SeqCst);
+            m = member
+                .cv
+                .wait_timeout(m, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            m.groups[member.group].waiting -= 1;
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Ordering::SeqCst);
         }
-        let (g, _) = self
-            .cv
-            .wait_timeout(g, timeout)
-            .unwrap_or_else(|e| e.into_inner());
-        *g
     }
 
     /// Waits until `look` says the database holds `change` -- or never
@@ -294,9 +385,7 @@ impl Hub {
     /// closes, and a client reconnecting lands wherever the tenant is now.
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
-        self.cv.notify_all();
-        drop(g);
+        self.marked().tell();
         self.wake_all();
         self.waits.close();
     }
@@ -377,6 +466,30 @@ struct StreamSlot<'a>(&'a Hub);
 impl Drop for StreamSlot<'_> {
     fn drop(&mut self) {
         self.0.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Mark {
+    /// Every waiting stream told to look: one call a group one waits in.
+    fn tell(&mut self) {
+        self.told = self.told.wrapping_add(1);
+        for g in self.groups.iter().filter(|g| g.waiting > 0) {
+            g.cv.notify_all();
+        }
+    }
+}
+
+/// A stream's place in a group of its hub ([`Hub::join`]), given back as
+/// it drops.
+struct Member<'a> {
+    hub: &'a Hub,
+    group: usize,
+    cv: Arc<Condvar>,
+}
+
+impl Drop for Member<'_> {
+    fn drop(&mut self) {
+        self.hub.marked().groups[self.group].members -= 1;
     }
 }
 
@@ -489,14 +602,16 @@ pub fn serve(
     if conn.is_tls() && matches!(conn.peer(), Ok(crate::conn::Peer::Ended) | Err(_)) {
         return;
     }
+    // Its wait in a group of the hub, which its client's move stirs.
+    let member = hub.join();
     let watch = crate::conn::watch::Watch::on(conn.socket(), {
-        let hub = Arc::clone(hub);
-        move || hub.stir()
+        let (hub, group) = (Arc::clone(hub), member.group);
+        move || hub.stir(group)
     });
     loop {
         match stream.turn(db, cfg, hub, out, &ServerClocks, crate::conn::ending) {
             Turn::Wait { after, timeout } => {
-                hub.wait(after, timeout, watch.flag());
+                hub.wait(&member, after, timeout, watch.flag());
                 if watch.moved() {
                     // Looked at without waiting, on this thread: its end
                     // or its reset ends the stream; bytes of a next
@@ -3142,11 +3257,94 @@ mod tests {
         hub.notify(1000);
         hub.notify(900);
         let t = std::time::Instant::now();
+        let member = hub.join();
         assert_eq!(
-            hub.wait(900, Duration::from_millis(50), &AtomicBool::new(false)),
+            hub.wait(
+                &member,
+                900,
+                Duration::from_millis(50),
+                &AtomicBool::new(false)
+            ),
             900
         );
         assert!(t.elapsed() >= Duration::from_millis(40));
+    }
+
+    /// A stream's client that moves stirs its group of the hub alone, and
+    /// ends its stream's wait alone. Every stream on the hub's one
+    /// `Condvar`, each of a wave's closes woke a hub of 1 000 streams to
+    /// turns that found nothing: 1.56 ms of the node's CPU a close. Here
+    /// two groups wait; a stir wakes the first -- 32 wakes, 64 with the
+    /// stir telling the whole hub -- and ends one wait, the 31 woken with
+    /// it waiting on, 32 ended were a wake ending each; a write ends every
+    /// wait, each group told, a group a stir woke too. The waits are two
+    /// minutes long, so a wake missed is a wait not ended in the test's
+    /// minute, never one its time ended.
+    #[test]
+    fn a_stir_wakes_its_group_and_ends_its_streams_wait_alone() {
+        fn until(what: &str, done: impl Fn() -> bool) {
+            let end = Instant::now() + Duration::from_secs(60);
+            while !done() {
+                assert!(Instant::now() < end, "{what} within a minute");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let hub = Hub::new();
+        let n = 2 * GROUP;
+        let members: Vec<Member> = (0..n).map(|_| hub.join()).collect();
+        assert_eq!(hub.marked().groups.len(), 2, "{n} streams in groups");
+        let moved: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
+        let ended = AtomicUsize::new(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            for (i, (member, moved)) in members.iter().zip(&moved).enumerate() {
+                let (hub, ended, tx) = (&hub, &ended, tx.clone());
+                s.spawn(move || {
+                    let seq = hub.wait(member, 0, Duration::from_secs(120), moved);
+                    ended.fetch_add(1, Ordering::SeqCst);
+                    let _ = tx.send((i, seq));
+                });
+            }
+            until("every stream waiting", || {
+                hub.waits_begun.load(Ordering::SeqCst) == n
+            });
+            moved[0].store(true, Ordering::SeqCst);
+            hub.stir(members[0].group);
+            // Its group woken, and each woken stream's wait ended or begun
+            // again.
+            until("the stirred group woken", || {
+                // The wakes first: a wait begins before it wakes.
+                let woken = hub.wakes.load(Ordering::SeqCst);
+                let begun = hub.waits_begun.load(Ordering::SeqCst);
+                woken >= GROUP && begun - woken + ended.load(Ordering::SeqCst) == n
+            });
+            let woken = hub.wakes.load(Ordering::SeqCst);
+            // A wake the platform makes of its own, and as many again.
+            assert!(
+                woken <= GROUP + 4,
+                "a stir for one stream woke {woken} of {n} streams' waits"
+            );
+            let ended_by_stir = ended.load(Ordering::SeqCst);
+            assert_eq!(
+                ended_by_stir, 1,
+                "a stir for one stream ended {ended_by_stir} waits"
+            );
+            assert_eq!(
+                rx.recv().unwrap(),
+                (0, 0),
+                "the stirred stream's wait ended"
+            );
+            hub.mark(1);
+            for _ in 1..n {
+                let (i, seq) = rx
+                    .recv_timeout(Duration::from_secs(60))
+                    .expect("a write ended every wait");
+                assert_eq!(seq, 1, "stream {i}'s wait ended before the write");
+            }
+        });
+        drop(members);
+        let m = hub.marked();
+        assert!(m.groups.iter().all(|g| g.members == 0 && g.waiting == 0));
     }
 
     /// A stream of a token whose read rule names the fields it shows is

@@ -16,11 +16,11 @@
 // under the router's token, for that one call). The match it places is
 // the one the lobby lists under that name, never a name a request made up.
 import { randomBytes } from 'node:crypto';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join, normalize } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { connect } from '@fennecdb/web/client';
 import { MODES, type Mode } from './maps.ts';
 import type { Tokens } from './tokens.ts';
@@ -29,6 +29,35 @@ const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const FENNEC_WEB = dirname(createRequire(import.meta.url).resolve('@fennecdb/web'));
 const VENDOR = new Set(['fennec.js', 'builder.js', 'http.js', 'client.js', 'fennec.wasm']);
 const COOKIE = 'wickfen_sid';
+
+/**
+ * What the page imports from the client it is served (`/vendor/fennec/`)
+ * that this client does not export, each as `name (file)`. The page is this
+ * checkout's, and wants this checkout's client: a plain `npm install` puts
+ * the published `@fennecdb/web` in its place, 0.2.0 has no `unpersist`, and
+ * the page's module never loaded -- M9 waited 30 s for a board, saying
+ * nothing (19 December). CI serves a pack of this checkout's `web/`.
+ */
+export async function clientLacks(page = readFileSync(join(PUBLIC, 'app.js'), 'utf8'), web = FENNEC_WEB): Promise<string[]> {
+  const lacks: string[] = [];
+  for (const [, names, file] of page.matchAll(/^import\s*\{([^}]*)\}\s*from\s*'\/vendor\/fennec\/([\w.]+\.js)'/gm)) {
+    const served: Record<string, unknown> = await import(pathToFileURL(join(web, file)).href).catch(() => ({}));
+    for (const name of names.split(',').map((n) => n.trim().split(/\s+as\s+/)[0])) if (name && !(name in served)) lacks.push(`${name} (${file})`);
+  }
+  return lacks;
+}
+
+const LACKS = await clientLacks();
+
+/** Throws, naming what the page would miss, unless the client served is one the page loads with. */
+export function pageServable(): void {
+  if (!LACKS.length) return;
+  const { version } = JSON.parse(readFileSync(join(FENNEC_WEB, 'package.json'), 'utf8')) as { version: string };
+  throw new Error(
+    `the page imports ${LACKS.join(', ')}, which the client it would be served lacks (@fennecdb/web ${version} at ${FENNEC_WEB}): ` +
+      'this checkout\'s page wants this checkout\'s client, `npm install --no-save ../../web` (README, "Run it")',
+  );
+}
 
 /** What a request to the database may carry through /db/, and an answer back. */
 const PASS_UP = ['authorization', 'content-type', 'accept', 'idempotency-key', 'fennec-wait', 'fennec-after', 'fennec-history', 'fennec-read'];
@@ -52,6 +81,7 @@ interface Guest {
 }
 
 export function wickfenServer(opts: ServerOptions, server: Server = createServer()): Server {
+  pageServable();
   const sessions = new Map<string, Guest>();
   const routers: Record<string, URL> = { db: new URL(opts.router), ...(opts.east ? { east: new URL(opts.east) } : {}) };
   // A match's read replica in east, placed once: the first spectator there

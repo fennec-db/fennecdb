@@ -3553,9 +3553,11 @@ key), a sync of its segment that failed, or a panic stops the server, exit 1, th
 (`Ending`, as the mirror's): a server answering with an archive that no
 longer moves would say so once, in its log.
 
-*Not here.* A bucket (`s3://`, refused by this version), `--restore-from`,
-`--archive-every` and `/_ready` are the S3 design's second wave; a bucket's
-line fences its writer, a directory's does not.
+*A bucket.* A directory archive fences nothing; a bucket's line does. This
+version ships the bucket as a home: `--archive-to s3://`, `--restore-from`,
+`--archive-every` and `/_ready` (`crates/fennec-server/src/bucket_home.rs`),
+one server at a time by a numbered generation held under a lease, as
+[A home in a bucket](../../site/content/docs/server.html#bucket) says.
 
 *What it costs.* Without the flag, nothing: `make perf-gate` (25
 workloads under callgrind, instructions and heap bytes an op, and nine

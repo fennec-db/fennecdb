@@ -529,6 +529,14 @@ jobs:
       - name: SQL's joins answer what SQLite answers
         run: cargo test -p fennec-bench --test joins_sqlite
 
+      # The cryptography written by hand held to ring's over seeded random
+      # inputs, both ways (crates/fennec-bench/tests/crypto_ring.rs,
+      # docs/design/conventions.md#secrets-compared): in the bench crate,
+      # which may name ring, and which `make test` leaves out. On the
+      # dependencies the joins built, ring among them; 6.3 s of run on an M1.
+      - name: The cryptography answers what ring answers
+        run: cargo test -p fennec-bench --test crypto_ring
+
       # `ycsb`'s own tests: the register checker `--verify` and the soak
       # hold every answer to, the soak's report on synthetic runs (each
       # criterion passed and broken alone), a larger-than-memory cell's
@@ -3395,11 +3403,12 @@ jobs:
   # and 19.8 s of a Mac's CPU where `tz`'s took 20.0), and `bucket_records`
   # and `bucket_names`, a line in a bucket's (17.3 and 16.8 s where `tz`'s
   # took 16.7), and `bucket_credentials`, the container's credentials (15.5
-  # and 15.1 s where `tz`'s took 18.3 and 17.2: about 10 s here). So a
-  # commit slowing every run alike meets `fennecql`'s cap at 8.2 times that,
-  # the seventeen 45 minutes at most and the build, inside this timeout.
+  # and 15.1 s where `tz`'s took 18.3 and 17.2: about 10 s here), and `jwt`
+  # and `sealed` (17.4 s each of a Mac's CPU). So a commit slowing every run
+  # alike meets `fennecql`'s cap at 8.2 times that, the nineteen 49 minutes
+  # at most and the build, inside this timeout.
   # Nine just under their caps fit in it, 54 minutes and the build;
-  # seventeen are 102, which this timeout ends with no target named.
+  # nineteen are 114, which this timeout ends with no target named.
   fuzz-smoke:
     name: fuzz-smoke (each target a count of runs under ASan)
     runs-on: ubuntu-latest

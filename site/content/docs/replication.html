@@ -471,7 +471,12 @@ header, as Python's <code>http.client</code> does, reads one more.</p>
 <p>Promote a replica by hand: <code>POST /_replication/promote</code> on its
 HTTP listener, or restart it over its file with <code>--promote</code> in
 place of <code>--replica-of</code>. Keeping the old primary from taking more
-writes is up to you.</p>
+writes is up to you. A single file whose owner needs automatic failover runs
+behind a one-node-pair <code>fennec-shard</code>: the file becomes a tenant of
+a <code>fennec-server --dir</code> node, the only kind a router fronts, started
+with <code>--lease</code>, the router with <code>--replicas</code> and
+<code>--auto-failover</code> (<a href="sharding-failover.html#automatic-failover">Automatic
+failover</a>).</p>
 
 <details class="deep"><summary>What promotion forks, and the old primary's part</summary>
 <p>Either way forks the history where the replica stands and turns writes on.
@@ -486,7 +491,7 @@ the new primary with <code>--replica-of</code>, and is sent an image if it
 wrote past the fork.</p>
 </details>
 
-<h2>What a failover loses</h2>
+<h2 id="what-a-failover-loses">What a failover loses</h2>
 
 <p>With <code>--sync always</code> on the primary, a failover loses no write
 the replica was sent, and in ten failovers of a replica keeping up no
@@ -1330,6 +1335,9 @@ fennec backup http://primary:8080 today.sealed --key-file /secrets/archive.key
 fennec restore today.sealed today.fennec --key-file /secrets/archive.key</pre>
 
 <details class="deep"><summary>How archives and backups are sealed</summary>
+<p>One archive key reads every tenant's archive on a node: tenants never hold
+it, and are kept apart by the name in each file's head, which a file of
+another tenant is refused by, not by a key of their own.</p>
 <p>A copy in a bucket or on another disk is out of reach of the machine's
 disk encryption. With a key every file of an archive — its images, its
 segments, its history, a tenant's presence — and a backup file are sealed:
@@ -1590,8 +1598,12 @@ happen, both ways round:</p>
 <h2>What it does not do</h2>
 
 <ul>
-  <li><b>No synchronous replication.</b> A write is answered when it is on the
-    primary's disk, never when a replica has it.</li>
+  <li><b>No synchronous replication.</b> Under <code>--sync always</code> a
+    write is answered once it is synced on the primary and sent to each
+    replica keeping up, never once a replica has applied or synced it. What a
+    failover can still lose, on a machine or power loss, a replica that is
+    lagging, reconnecting or taking an image, is in <a
+    href="#what-a-failover-loses">What a failover loses</a>.</li>
   <li><b>No automatic failover of a single file.</b> Promotion is by hand,
     and so is keeping the old primary from taking writes. A router's tenants
     can have one: nodes that take its lease stop writing when they lose it,

@@ -63,6 +63,14 @@ const lines = [
   // --jwt-audience the signature is good either way, and the claim decides.
   ['aud-ours', token({ alg: 'ES256', kid: 'e1' }, { sub: 'alice', aud: 'notes-api', exp: EXP }, 'sha256', e1)],
   ['aud-other', token({ alg: 'ES256', kid: 'e1' }, { sub: 'alice', aud: 'billing-api', exp: EXP }, 'sha256', e1)],
+  // alice's and carol's tokens with `crit` in the header, signed right: a
+  // server understands no extension (RFC 7515 4.1.11), so it refuses each
+  // -- RFC 7797's unencoded payload, which changes what was signed, a
+  // registered claim named critical, and an empty list, which the RFC
+  // forbids.
+  ['crit-es256', token({ alg: 'ES256', typ: 'JWT', kid: 'e1', b64: false, crit: ['b64'] }, { sub: 'alice', exp: EXP }, 'sha256', e1)],
+  ['crit-rs256', token({ alg: 'RS256', typ: 'JWT', kid: 'r1', crit: ['exp'] }, { sub: 'carol', exp: EXP }, 'sha256', r1)],
+  ['crit-empty', token({ alg: 'ES256', typ: 'JWT', kid: 'e1', crit: [] }, { sub: 'alice', exp: EXP }, 'sha256', e1)],
 ];
 
 console.log(JSON.stringify(jwks));

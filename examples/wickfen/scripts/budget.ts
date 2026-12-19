@@ -14,7 +14,7 @@ import { createSecureServer, type Http2SecureServer } from 'node:http2';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import puppeteer, { type Browser, type BrowserContext, type Page } from 'puppeteer-core';
-import { wickfenServer } from '../src/server.ts';
+import { pageServable, wickfenServer } from '../src/server.ts';
 import { ROUTER, type Harness, type MadeTest } from '../test/harness.ts';
 
 type Row = Record<string, string | number>;
@@ -103,6 +103,14 @@ async function clickReach(page: Page): Promise<void> {
   if (!found) throw new Error('no hex in reach');
 }
 
+/** What `p` says that a failed wait names: its uncaught errors and every answer it was refused. */
+function heard(p: Page): string[] {
+  const said: string[] = [];
+  p.on('pageerror', (e) => said.push(`pageerror: ${(e as Error).message}`));
+  p.on('response', (r) => r.status() >= 400 && said.push(`${r.status()} ${r.request().method()} ${r.url()}`));
+  return said;
+}
+
 const pct = (xs: number[], p: number) => {
   const s = [...xs].sort((a, b) => a - b);
   return Math.round(s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] * 100) / 100;
@@ -111,9 +119,11 @@ const pct = (xs: number[], p: number) => {
 /**
  * The Chrome M9 runs in, asked for before anything is measured: found only
  * at M9, a whole run measured M1-M14 under `--sync 250` for minutes, then
- * stopped there with nothing written.
+ * stopped there with nothing written. The client the page would be served
+ * is held to the page here too (`pageServable`).
  */
 export function chromeAt(): string {
+  pageServable();
   const chrome = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(chrome)) throw new Error(`M9: no Chrome at ${chrome}: CHROME_PATH names it, or WICKFEN_BENCH_ONLY leaves M9 out`);
   return chrome;
@@ -171,8 +181,11 @@ async function run(h: Harness, browser: Browser, origin: string, tabs: number, n
     const A = await ctx.newPage();
     await A.evaluateOnNewDocument('globalThis.__name = (f) => f;');
     await A.evaluateOnNewDocument(noteOrders);
+    const said = heard(A);
     await A.goto(`${origin}/#play=${m.name}`, { waitUntil: 'domcontentloaded' });
-    await A.waitForFunction(() => document.querySelector('#board .hex.reach'), { timeout: 30_000, polling: 50 });
+    await A.waitForFunction(() => document.querySelector('#board .hex.reach'), { timeout: 30_000, polling: 50 }).catch((e: Error) => {
+      throw new Error(`M9: no hex in reach on the first tab: ${e.message}; the page said: ${said.join('; ') || 'nothing'}`);
+    });
     const others: MadeTest[] = [];
     for (let i = 1; i < tabs; i++) others.push(await play());
     let open: Page[] = [];

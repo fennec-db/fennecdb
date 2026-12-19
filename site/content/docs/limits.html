@@ -579,8 +579,14 @@ HTTPS itself once it is given a certificate.</p>
   <li><b>HTTPS needs a certificate:</b> without <code>--tls-cert</code> the
     server speaks plain HTTP. What it dials itself takes an
     <code>https://</code> URL without one.</li>
-  <li><b>No interactive transactions:</b> a <code>/batch</code> is the unit
-    that lands whole.</li>
+  <li><b>No interactive transactions:</b> none is held open across requests.
+    What lands whole is a <code>/batch</code>, or a <a
+    href="/docs/fennecql#named-statements">named statement</a> called by name,
+    its <code>as begin ... end</code> body one block; a read-check-write is a
+    <code>require</code> on the write (<a href="/docs/fennecql#statements">Statements</a>)
+    or <code>If-Match</code> over the row read (<a
+    href="/docs/http-reference#conditional">Writing over the row you
+    read</a>).</li>
   <li><b>Too many connections are refused,</b> not queued.</li>
   <li id="bucket"><b>A home in a bucket takes writes from one server at a
     time,</b> and never more than about 31 s of answered writes are only on
@@ -786,8 +792,12 @@ SQLite or PostgreSQL, and can follow a PostgreSQL table as it changes.</p>
     keeps its <code>NaN</code>s and infinities, as PostgreSQL holds
     them; a decimal past a float's range, a <code>numeric</code>'s
     <code>1e400</code>, stops it naming the row and the column.</li>
-  <li>An import that stops halfway cannot be rolled back — there are no
-    transactions.</li>
+  <li>An import that stops halfway cannot be rolled back: it is not one
+    block. What lands whole is a <code>/batch</code> or a <a
+    href="/docs/fennecql#named-statements">named statement</a>'s body, and a
+    <code>require</code> or <code>If-Match</code> makes a write a condition on
+    what it read (<a href="/docs/http-reference#conditional">Writing over the
+    row you read</a>).</li>
   <li><b><code>--follow</code> needs <code>wal_level = logical</code> and an
     integer key</b> in the replica identity: a changed row has to be found
     again by id. It holds its file as its only writer, and its slot holds the

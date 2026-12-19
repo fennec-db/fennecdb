@@ -115,33 +115,14 @@ function watchToasts() {
 }
 
 /**
- * IndexedDB's writes the page has open, counted: the replica stores its
- * queue after a write, in the background (README, Gaps found), and a test
- * reloads once nothing is left to store.
+ * Once every write the page made so far is in IndexedDB, what a reload
+ * keeps: the replica stores its queue after a write, in the background,
+ * and `db.stored()` (#915) says when (README, Gaps found, 22).
  */
-function watchIdb() {
-  const g = globalThis as any;
-  g.idbOpen = 0;
-  const tx = IDBDatabase.prototype.transaction;
-  IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: any[]) {
-    const t = (tx as any).apply(this, args);
-    if (args[1] === 'readwrite') {
-      g.idbOpen++;
-      let ended = false;
-      const end = () => {
-        if (ended) return;
-        ended = true;
-        g.idbOpen--;
-      };
-      for (const k of ['complete', 'abort', 'error']) t.addEventListener(k, end);
-    }
-    return t;
-  } as any;
-}
-
-/** The page's own tick: the status chip is written again every second. */
-const tick = (page: Page) =>
-  page.evaluate(() => new Promise<void>((r) => new MutationObserver((_, o) => (o.disconnect(), r())).observe(document.querySelector('.chip')!, { childList: true, characterData: true, subtree: true })));
+const stored = (page: Page, what: string) =>
+  page.evaluate(() => (globalThis as any).rookery.db.stored()).catch((e: Error) => {
+    throw new Error(`${what} never stored: ${e.message}`);
+  });
 
 /**
  * The board open in a new tab of `p`'s browser, or a window of its own
@@ -154,7 +135,6 @@ async function tab(p: Person, b: string, query = 'lab', window = false): Promise
   // function sent into the page would call: there it names nothing.
   await page.evaluateOnNewDocument('globalThis.__name = (f) => f;');
   await page.evaluateOnNewDocument(watchToasts);
-  await page.evaluateOnNewDocument(watchIdb);
   await page.goto(`${env.app}/r/${R.slug}/b/${b}?${query}`, { waitUntil: 'domcontentloaded' });
   await ready(page);
   return page;
@@ -275,9 +255,8 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     const lost = await l.lost;
     for (let i = 0; i < 9; i++) await drag(A, c.key, 10, 0);
     await A.waitForFunction(() => (globalThis as any).rookery.db.status()[0].pending === 10, { timeout: 15_000, polling: 50 });
-    // Mid-queue, once the queue is stored: a tick of the page's with nothing left to write to IndexedDB.
-    await tick(A);
-    await A.waitForFunction(() => (globalThis as any).idbOpen === 0, { timeout: 15_000, polling: 50 });
+    // Mid-queue, once the queue is stored.
+    await stored(A, 'the ten drops');
     const answers: { key: string; status: number; replayed: boolean }[] = [];
     relay.on('answer', (s: Seen, st: number, h: Record<string, string>) => {
       if (writes(c.key)(s)) answers.push({ key: String(s.headers['idempotency-key']), status: st, replayed: h['idempotent-replayed'] === 'true' });
@@ -326,10 +305,7 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
       await A.waitForFunction((k: string, x: number) => Number(document.querySelector(`[data-key="${k}"] .card-box`)?.getAttribute('x')) === x, { polling: 50 }, c.key, x0 + 8 * i);
     }
     await waitChip(A, 'Offline · 5 changes waiting');
-    await tick(A);
-    await A.waitForFunction(() => (globalThis as any).idbOpen === 0, { timeout: 15_000, polling: 50 }).catch((e) => {
-      throw new Error(`IndexedDB never went quiet: ${e.message}`);
-    });
+    await stored(A, 'the five changes');
     const shell = await A.reload({ waitUntil: 'domcontentloaded' });
     assert.ok(shell?.fromServiceWorker(), 'the page came from the service worker');
     await ready(A);
