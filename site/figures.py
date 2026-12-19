@@ -183,7 +183,7 @@ fig(VS, r"vector top-10, exact</td><td class=\"n\"><b>" + NUM + r" ms", SQ, "fen
 fig(VS, r"vector top-10, exact</td><td class=\"n\"><b>[\d.]+ ms</b></td><td class=\"n\">" + NUM + r" ms", SQ, "sqlite:vector_top10_exact", "us", 1000)
 fig(VS, r"vector top-10, approximate</td><td class=\"n\"><b>" + NUM + r" ms", SQ, "fennec:vector_top10_approx", "us", 1000)
 fig(BH, r"a file opened, then a read by id[^<]*(?:<a [^>]*>[^<]*</a>)?\)</td><td class=\"n\">" + NUM + r" ms", SQ, "fennec:open_then_read_by_id", "us", 1000)
-fig(BH, r"the same, then a vector top-10</td><td class=\"n\"><b>" + NUM + r" ms", SQ, "fennec:open_then_vector_top10", "us", 1000)
+fig(BH, r"the same, then a vector top-10</td><td class=\"n\">" + NUM + r" ms", SQ, "fennec:open_then_vector_top10", "us", 1000)
 fig(VS, r"open, then a read by id</td><td class=\"n\">" + NUM + r" ms", SQ, "fennec:open_then_read_by_id", "us", 1000)
 fig(VS, r"open, then a read by id</td><td class=\"n\">[\d.]+ ms</td><td class=\"n\"><b>" + NUM + r" ms", SQ, "sqlite:open_then_read_by_id", "us", 1000)
 fig(VS, r"open, then a vector top-10</td><td class=\"n\"><b>" + NUM + r" ms", SQ, "fennec:open_then_vector_top10", "us", 1000)
