@@ -57,6 +57,8 @@ mod hooked;
 #[cfg(feature = "statements")]
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod maintenance;
+mod room;
+pub use room::set_short;
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -10893,6 +10895,11 @@ impl Database {
     /// the sink: its length once the sink took it. Refused, the caller puts
     /// the block back.
     fn land(&mut self, b: &mut Block) -> Result<usize> {
+        // The module short of memory lands no block that adds (`room.rs`).
+        #[cfg(target_arch = "wasm32")]
+        if room::short() && self.grows(b, 0) {
+            return Err(room::refused());
+        }
         // A schema change that breaks a named statement, against the
         // schema the block leaves: refused naming it, or marked broken. A
         // look at a table that is empty for every other block.
@@ -13146,6 +13153,10 @@ impl Database {
                 WriteOp::Insert
             };
             if held.is_none() {
+                // Short of memory, a document more is not written: what the
+                // statement wrote is put back (`room.rs`).
+                #[cfg(target_arch = "wasm32")]
+                room::room_for(collection)?;
                 // Remembered before the hooks, which may panic -- the id
                 // handed out above is handed out again with the block's
                 // mark -- and before the row written over leaves the
@@ -16889,6 +16900,8 @@ impl Database {
         hooks: &[Arc<dyn crate::plugin::Hook>],
         new: Option<&Document>,
     ) -> Result<bool> {
+        #[cfg(target_arch = "wasm32")]
+        room::room_for(collection)?;
         let c = self.collections.get_mut(collection).unwrap();
         // Read once: the row the expressions read is the one the indexes
         // take out. Read twice, as it was, a `set` of a constant over
@@ -18332,6 +18345,8 @@ fn build_docs(
     built: &mut Vec<Document>,
 ) -> Result<()> {
     for pairs in docs {
+        #[cfg(target_arch = "wasm32")]
+        room::room_for(collection)?;
         let mut doc = Document::default();
         for (k, e) in pairs {
             // A literal's or a parameter's value read where it is, as `eval`
@@ -18366,6 +18381,8 @@ fn build_docs(
         let given = documents_in(collection, i, ctx.params)?;
         built.reserve(given.len());
         for members in given {
+            #[cfg(target_arch = "wasm32")]
+            room::room_for(collection)?;
             built.push(Database::document_of(schema, members)?);
         }
     }

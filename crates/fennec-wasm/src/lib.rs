@@ -18,8 +18,8 @@ use fennec_core::collate;
 use fennec_core::engine::Kept;
 use fennec_core::json;
 use fennec_core::prelude::*;
-use std::alloc::{alloc, dealloc, Layout};
-use std::cell::UnsafeCell;
+use std::alloc::{alloc, dealloc, GlobalAlloc, Layout, System};
+use std::cell::{Cell, UnsafeCell};
 use std::sync::{Arc, Mutex};
 
 thread_local! {
@@ -36,6 +36,9 @@ thread_local! {
 /// the closure as `dyn` the work moved into each caller with the glue
 /// around it, 319 bytes more.
 fn table() -> &'static mut Vec<Option<Slot>> {
+    // Every call reaching a database takes the reserve back first.
+    #[cfg(target_arch = "wasm32")]
+    RESERVE.take(core::arch::wasm32::memory_size(0) << 16);
     // SAFETY: as above -- nothing else holds the table while an export
     // runs, and an export lets go of it before it returns.
     unsafe { &mut *HANDLES.with(UnsafeCell::get) }
@@ -192,6 +195,121 @@ impl Sink for JournalSink {
     }
 }
 
+// ------------------------------------------------------------ reserve
+
+/// What the module holds aside for an allocation its memory cannot grow
+/// for (`fennec_core::engine`'s `room.rs`): the rest of one document's
+/// write, the statement's putting back and its answer.
+const RESERVE_LEN: usize = 4 << 20;
+
+/// The module's memory from which it holds a reserve: below, the reserve
+/// would be most of what the module takes, and no browser stops a module
+/// so small.
+const RESERVE_FROM: usize = 16 << 20;
+
+/// [`RESERVE_LEN`]'s layout.
+const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
+    Ok(l) => l,
+    Err(_) => panic!("the reserve's layout"),
+};
+
+/// The module's allocator: `A`, and a reserve of [`RESERVE_LEN`] bytes it holds
+/// once its memory is [`RESERVE_FROM`], given up for an allocation `A` has
+/// no room for. A `Vec` that cannot grow aborts, which in a module is a
+/// trap that ends every database in it; from the reserve the write goes
+/// on, and the engine, told it is short (`set_short`), refuses it and every
+/// other block that adds until a call into the module takes the reserve
+/// back ([`Self::take`]) -- from the memory the refused block gave back.
+struct Reserve<A> {
+    inner: A,
+    held: Cell<*mut u8>,
+}
+
+// SAFETY: the module runs on one thread, and nothing else reaches its
+// allocator: the `Cell` is never read and written at once.
+#[cfg(target_arch = "wasm32")]
+unsafe impl<A: Sync> Sync for Reserve<A> {}
+
+#[cfg(target_arch = "wasm32")]
+#[global_allocator]
+static RESERVE: Reserve<System> = Reserve::new(System);
+
+impl<A: GlobalAlloc> Reserve<A> {
+    const fn new(inner: A) -> Self {
+        Self {
+            inner,
+            held: Cell::new(std::ptr::null_mut()),
+        }
+    }
+
+    /// Gives the reserve up: false where none is held.
+    fn spend(&self) -> bool {
+        let held = self.held.replace(std::ptr::null_mut());
+        if held.is_null() {
+            return false;
+        }
+        // SAFETY: `held` is `inner`'s allocation of the reserve's layout
+        // (`take`), freed once: the `Cell` holds it no more.
+        unsafe { self.inner.dealloc(held, RESERVE_LAYOUT) };
+        fennec_core::engine::set_short(true);
+        true
+    }
+
+    /// Takes the reserve where none is held and the memory, `memory`
+    /// bytes, is at least [`RESERVE_FROM`]: no longer short once one is
+    /// held -- an array the memory could not double for leaves the module
+    /// short with its reserve held (`store.rs`'s `doubled_or_short`), and
+    /// the next write that needs it doubled is refused again.
+    fn take(&self, memory: usize) {
+        if self.held.get().is_null() && memory >= RESERVE_FROM {
+            // SAFETY: the reserve's layout is not of size 0.
+            self.held.set(unsafe { self.inner.alloc(RESERVE_LAYOUT) });
+        }
+        if !self.held.get().is_null() {
+            fennec_core::engine::set_short(false);
+        }
+    }
+}
+
+// SAFETY: each method is `inner`'s, asked again from the reserve given up
+// where it answered null: what `inner` hands out meets the layout asked.
+unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's layout, as `GlobalAlloc::alloc` asks.
+        let p = unsafe { self.inner.alloc(layout) };
+        match p.is_null() && self.spend() {
+            // SAFETY: as above.
+            true => unsafe { self.inner.alloc(layout) },
+            false => p,
+        }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: as `alloc`'s.
+        let p = unsafe { self.inner.alloc_zeroed(layout) };
+        match p.is_null() && self.spend() {
+            // SAFETY: as above.
+            true => unsafe { self.inner.alloc_zeroed(layout) },
+            false => p,
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller's, which this allocator -- `inner` -- made.
+        unsafe { self.inner.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller's; a null leaves `ptr` as it was, asked again.
+        let p = unsafe { self.inner.realloc(ptr, layout, new_size) };
+        match p.is_null() && self.spend() {
+            // SAFETY: as above.
+            true => unsafe { self.inner.realloc(ptr, layout, new_size) },
+            false => p,
+        }
+    }
+}
+
 // ------------------------------------------------------------- memory
 
 /// Allocates a buffer of `len` bytes. The JS side uses it to write input.
@@ -209,8 +327,11 @@ pub extern "C" fn fennec_alloc(len: usize) -> *mut u8 {
     }
     // SAFETY: an alignment of 1 is a power of two, and `len`, which needs
     // no rounding up to it, is at most `isize::MAX` (above): the layout's
-    // conditions. `len` is not 0, as `alloc` asks.
-    unsafe { alloc(Layout::from_size_align_unchecked(len, 1)) }
+    // conditions. `len` is not 0, as `alloc` asks. The system's, never the
+    // reserve's: a text or an image the memory has no room for is refused
+    // before anything runs (`#write`, `#room`), and a page asks whether a
+    // seed has room so, the reserve kept for the write (`roomIn`).
+    unsafe { System.alloc(Layout::from_size_align_unchecked(len, 1)) }
 }
 
 /// Frees a `fennec_alloc` buffer or a returned one.
@@ -234,7 +355,14 @@ pub unsafe extern "C" fn fennec_free(ptr: *mut u8, len: usize) {
 /// Produces a `[u32 len][payload]` buffer and gives up ownership.
 fn boxed(payload: &[u8]) -> *mut u8 {
     let total = 4 + payload.len();
-    let ptr = fennec_alloc(total);
+    // The reserve's, where the memory has no room: an answer is never
+    // the cause, and a refusal's is made once the memory ran short.
+    let ptr = match total > isize::MAX as usize {
+        true => std::ptr::null_mut(),
+        // SAFETY: as `fennec_alloc`'s: an alignment of 1, `total` from 4
+        // to `isize::MAX`.
+        false => unsafe { alloc(Layout::from_size_align_unchecked(total, 1)) },
+    };
     // Out of memory ends the module, as a `Vec` that cannot grow ends it:
     // the copies below went through the null, which in a module is the
     // address 0, over the bottom of its stack.
@@ -906,6 +1034,79 @@ mod tests {
             let got = unsafe { str_from(b.as_ptr(), b.len()) };
             assert_eq!(got, want, "{b:?}");
         }
+    }
+
+    /// An allocator with a budget of bytes, as a module's memory that can
+    /// grow no further: past it, null.
+    struct Budget(Cell<usize>);
+
+    // SAFETY: the system's allocations, each counted against the budget
+    // while it is held; `realloc` is the trait's, through these two.
+    unsafe impl GlobalAlloc for Budget {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if layout.size() > self.0.get() {
+                return std::ptr::null_mut();
+            }
+            self.0.set(self.0.get() - layout.size());
+            // SAFETY: the caller's layout.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            self.0.set(self.0.get() + layout.size());
+            // SAFETY: the caller's, made by `alloc` above.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    /// The module's allocator past its memory: an allocation, or a buffer
+    /// grown, that the memory has no room for is made from the reserve,
+    /// where a `Vec` would have aborted -- a trap that ends the module --
+    /// and one past the reserve too is null, never an abort; the reserve is
+    /// taken back once what took it is freed, and held only from
+    /// `RESERVE_FROM` on. A reserve never given up (`spend`), or never
+    /// asked again, fails it.
+    #[test]
+    fn an_allocation_past_the_memory_is_made_from_the_reserve() {
+        let r = Reserve::new(Budget(Cell::new(RESERVE_LEN + 1024)));
+        let held = |r: &Reserve<Budget>| !r.held.get().is_null();
+        r.take(RESERVE_FROM - 1);
+        assert!(!held(&r), "below RESERVE_FROM no reserve is held");
+        r.take(RESERVE_FROM);
+        assert!(held(&r));
+        let small = Layout::from_size_align(2048, 8).unwrap();
+        // SAFETY: a layout of 2 KiB.
+        let p = unsafe { r.alloc(small) };
+        assert!(!p.is_null(), "made from the reserve");
+        assert!(!held(&r));
+        let big = Layout::from_size_align(RESERVE_LEN, 16).unwrap();
+        // SAFETY: a layout of the reserve's size.
+        assert!(unsafe { r.alloc(big) }.is_null(), "no reserve left: null");
+        r.take(RESERVE_FROM);
+        assert!(
+            !held(&r),
+            "no room to take it back while 2 KiB of it is held"
+        );
+        // SAFETY: `p` is `r`'s allocation of `small`.
+        unsafe { r.dealloc(p, small) };
+        r.take(RESERVE_FROM);
+        assert!(held(&r), "taken back once freed");
+        // A buffer grown past the memory: the reserve's, its bytes kept.
+        let half = Layout::from_size_align(512, 8).unwrap();
+        // SAFETY: a layout of 512 bytes, which the budget's 1 KiB left holds.
+        let p = unsafe { r.alloc(half) };
+        assert!(!p.is_null() && held(&r));
+        // SAFETY: `p` holds 512 bytes.
+        unsafe { p.write_bytes(7, 512) };
+        // SAFETY: `p` is `r`'s allocation of `half`, grown to 4 KiB.
+        let q = unsafe { r.realloc(p, half, 4096) };
+        assert!(!q.is_null() && !held(&r));
+        // SAFETY: `q` holds 4 096 bytes, the first 512 copied.
+        assert!(unsafe { std::slice::from_raw_parts(q, 512) }
+            .iter()
+            .all(|&b| b == 7));
+        // SAFETY: `q` is `r`'s allocation of 4 096 bytes, alignment 8.
+        unsafe { r.dealloc(q, Layout::from_size_align(4096, 8).unwrap()) };
     }
 
     /// A length past `isize::MAX` is no allocation Rust can describe: it is

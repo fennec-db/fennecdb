@@ -82,6 +82,19 @@ let met;
 let block;
 /** Whether a database's module stopped (`Fennec`'s static block). */
 let stoppedOf;
+/**
+ * Whether a database's module can grow to hold some bytes more, the
+ * reserve it keeps for a write aside (`Fennec`'s static block).
+ */
+let roomIn;
+/** The most the module is asked to set aside at once in `roomIn`. */
+const ROOM_PIECE = 1 << 30;
+/**
+ * Whether an error is a refusal for the module's memory: the module's own
+ * (crates/fennec-core/src/engine/room.rs) or a seed's (`#landSeed`).
+ * Waiting makes no room: the memory never shrinks.
+ */
+const pastMemory = (e) => e instanceof FennecError && e.message.includes("the module's memory");
 
 // The module is built with WebAssembly SIMD (Chrome 91, Firefox 89, Safari
 // 16.4). An engine without it fails to compile it with an opaque message; this
@@ -273,6 +286,23 @@ export class Fennec {
     };
     met = (f) => f.#wasm.fennec_wide?.();
     stoppedOf = (f) => halted.has(f.#wasm);
+    roomIn = (f, bytes) => {
+      // A gibibyte a piece, each freed: `fennec_alloc` hands out the
+      // system's memory, never the reserve's, and pages grown for a piece
+      // stay for what asked.
+      const held = [];
+      try {
+        for (let left = bytes; left > 0; left -= ROOM_PIECE) {
+          const len = Math.min(left, ROOM_PIECE);
+          const ptr = f.#wasm.fennec_alloc(len) >>> 0;
+          if (!ptr) return false;
+          held.push([ptr, len]);
+        }
+        return true;
+      } finally {
+        for (const [ptr, len] of held) f.#wasm.fennec_free(ptr, len);
+      }
+    };
     block = (f, op) => {
       const out = JSON.parse(f.#readString(f.#wasm.fennec_block(f.#handle, op)));
       if (out.kind === 'error') throw new FennecError(out.message);
@@ -3425,6 +3455,18 @@ export class FennecSync {
    * seed landed again -- only those, as a write fetches them.
    */
   async #landSeed(s, seq, texts) {
+    // A seed the module's memory cannot grow to hold its text's bytes is
+    // refused before anything of it is written, the replica as it was: a
+    // row's stored bytes, its indexes', are about as many as its text's
+    // or more (300 000 rows of 155 bytes held 68.7 MB), and a landing that
+    // ran out half way leaves the shape emptied and the memory, which
+    // never shrinks, full of the dead rows of the parts that landed.
+    const bytes = texts.reduce((n, t) => n + t.length, 0);
+    if (!roomIn(this.#local, bytes)) {
+      throw new FennecError(
+        `the seed of \`${s.collection}\` is ${(bytes / 2 ** 20).toFixed(1)} MiB of rows, past what the module's memory can grow to hold: the replica is kept as it was`,
+      );
+    }
     const whole = s.collated && texts.length === 1;
     if (s.collated && !whole) await this.#local.collation('all');
     for (;;) {
@@ -4036,6 +4078,7 @@ export class FennecSync {
     // names -- a 429 of the `streams` quota is waited out by its
     // `retry_after`, since asked again sooner it is only refused again.
     let refusal = { status: 0, quota: null, retryMs: 0 };
+    let roomless = false;
     const carried = this.#carried();
     try {
       const headers = this.#headers();
@@ -4077,6 +4120,7 @@ export class FennecSync {
     } catch (e) {
       if (s.stream !== ctl) return;
       reason = String(e?.message ?? e);
+      roomless = pastMemory(e);
       s.error = e;
       this.#onError?.(e);
     }
@@ -4087,6 +4131,13 @@ export class FennecSync {
     // does the stream a 401 ended, and a backoff begun now would hold it
     // back past the token (the native core's `retry_stream`).
     if (this.#paused) return;
+    // A seed the module's memory cannot hold is refused again however long
+    // it waits, and was the whole shape fetched each time, once a second
+    // where it connected first: it opens again at `setOnline(true)`.
+    if (roomless) {
+      s.waiting = true;
+      return;
+    }
     s.waiting = true;
     this.#wait(s, s.attempt++, refusal.retryMs, () => {
       s.waiting = false;

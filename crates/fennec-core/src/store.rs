@@ -846,6 +846,12 @@ impl IdIndex {
         let len = self.dense.len();
         let below = self.floor - 1;
         if below == 0 {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let want = (2 * self.dense.capacity()).max(to).max(4);
+                return doubled_or_short(&mut self.dense, want - len, to - len);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             return self.dense.reserve(to - len);
         }
         let mains = below + to as u64;
@@ -854,6 +860,9 @@ impl IdIndex {
         }
         let cap = self.dense.capacity() as u64;
         let want = (2 * cap).max(to as u64).max(4).min(self.room - below);
+        #[cfg(target_arch = "wasm32")]
+        doubled_or_short(&mut self.dense, want as usize - len, to - len);
+        #[cfg(not(target_arch = "wasm32"))]
         self.dense.reserve_exact(want as usize - len);
     }
 
@@ -1599,6 +1608,12 @@ impl DocMap {
         let len = self.dense.len();
         let below = self.floor - 1;
         if below == 0 {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let want = (2 * self.dense.capacity()).max(to).max(4);
+                return doubled_or_short(&mut self.dense, want - len, to - len);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             return self.dense.reserve(to - len);
         }
         let mains = below + to as u64;
@@ -1607,6 +1622,9 @@ impl DocMap {
         }
         let cap = self.dense.capacity() as u64;
         let want = (2 * cap).max(to as u64).max(4).min(self.room - below);
+        #[cfg(target_arch = "wasm32")]
+        doubled_or_short(&mut self.dense, want as usize - len, to - len);
+        #[cfg(not(target_arch = "wasm32"))]
         self.dense.reserve_exact(want as usize - len);
     }
 
@@ -1973,6 +1991,22 @@ fn unknown_op(op: u8, at: u64) -> Error {
 #[inline]
 fn grow(b: &mut SegmentBytes) -> &mut Vec<u8> {
     std::sync::Arc::make_mut(b)
+}
+
+/// An array of the browser module grown by `more` slots, as it doubles, or,
+/// where the module's memory has no room for that, by the `need` its write
+/// takes, the module then short (`engine/room.rs`): the write goes on to
+/// where it is refused, where doubled past the memory it trapped. Grown
+/// so, every write that needs it to grow again is refused until the memory
+/// has room to double it.
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+fn doubled_or_short<T>(v: &mut Vec<T>, more: usize, need: usize) {
+    if v.try_reserve_exact(more).is_err() {
+        crate::engine::set_short(true);
+        v.reserve_exact(need);
+    }
 }
 
 /// Where a store stood before a block of writes, for [`Store::rewind`] to
@@ -2354,6 +2388,30 @@ impl Store {
         self.segments.last_mut().unwrap()
     }
 
+    /// The segment a frame of `len` bytes goes into in the browser module:
+    /// `ix`, the active one, doubled as [`Self::land_frame`] doubles it, or,
+    /// where the module's memory has no room for that, sealed short of
+    /// [`SEGMENT_MAX`] and another begun. Doubled from 4 MiB past the
+    /// memory it trapped, the module's every database lost with it; a new
+    /// segment grows from a frame, and a write past the memory meets the
+    /// reserve and is refused (`engine/room.rs`). A [`Mark`] puts a block
+    /// that sealed it back as one that filled it.
+    #[cfg(target_arch = "wasm32")]
+    fn doubled_or_sealed(&mut self, ix: usize, len: usize) -> usize {
+        let data = grow(&mut self.segments[ix].data);
+        let need = data.len() + len;
+        if data.capacity() >= need || data.is_empty() {
+            return ix;
+        }
+        let to = (data.capacity() * 2).min(SEGMENT_MAX + len).max(need);
+        if data.try_reserve_exact(to - data.len()).is_ok() {
+            return ix;
+        }
+        self.segments[ix].sealed = true;
+        self.segments.push(Segment::default());
+        ix + 1
+    }
+
     /// Encodes a document in schema field order, a dropped place a `null`.
     pub fn encode_doc(schema: &Schema, doc: &Document) -> Vec<u8> {
         let mut payload = Vec::with_capacity(64);
@@ -2430,6 +2488,8 @@ impl Store {
             let _ = self.active();
             self.segments.len() - 1
         };
+        #[cfg(target_arch = "wasm32")]
+        let seg_ix = self.doubled_or_sealed(seg_ix, frame.len());
         let seg = &mut self.segments[seg_ix];
         let header_len = frame.len() - payload_len;
         let off = seg.data.len() + header_len;
