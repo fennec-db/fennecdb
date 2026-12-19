@@ -1658,7 +1658,7 @@ real store can be told to make it.
 
 | Guarantee | Test | File | Where |
 |---|---|---|---|
-| a restore after a crash holds every write answered more than `--archive-every` and a put before the kill | `restore_after_kill` | `crates/fennec-server/tests/bucket_home.rs` | CI, weekly |
+| while the archive keeps up, a restore after a crash holds every write answered more than `--archive-every` and a put before the kill | `restore_after_kill` | `crates/fennec-server/tests/bucket_home.rs` | CI, weekly |
 | a handover loses no answered write | `handover_loses_nothing` | same | CI, weekly |
 | a server that may not hold the line answers no unmarked read | `lost_line_refuses_reads`; `past_a_handover_held_writes_and_streams_are_refused` (a held write, a `/_changes` page, a live query) | same | CI, weekly |
 | a second writer is fenced | `holder_cut_off_stops_writing` | `bucket_home.rs`; `crates/fennec-http/tests/bucket_line.rs` | CI |
