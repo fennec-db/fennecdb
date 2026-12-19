@@ -995,3 +995,34 @@ fn a_file_near_its_quota_is_due_a_compact_by_the_quota() {
         &[],
     ));
 }
+
+/// A tenant's open streams are on `/_metrics` never by tenant: together,
+/// and the most any one tenant holds, each tenant's counted as its quota
+/// report says them -- by its quota where one is set, by its subscriptions
+/// where none is. Its own are its report's, by name.
+#[test]
+fn a_tenants_streams_are_gauged_together_and_at_the_most() {
+    let n = start("gauged", Quota::default().with(Kind::Streams, 3));
+    create(n.port, "acme", None);
+    create(n.port, "beta", Some("{\"streams\": 0}"));
+    let held = [
+        subscribe(n.port, "acme"),
+        subscribe(n.port, "acme"),
+        subscribe(n.port, "beta"),
+    ];
+    assert_eq!(usage(n.port, "acme", "streams"), 2);
+    assert_eq!(usage(n.port, "beta", "streams"), 1);
+    let r = ok(admin(n.port, "GET", "/_metrics", ""));
+    assert!(
+        r.body.contains("\nfennec_tenants_streams 3\n"),
+        "{}",
+        r.body
+    );
+    assert!(
+        r.body.contains("\nfennec_tenants_streams_max 2\n"),
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains("tenant=\""), "no tenant in a label");
+    drop(held);
+}

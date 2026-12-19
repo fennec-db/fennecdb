@@ -853,6 +853,22 @@ fn render(
                 &[],
                 s.open.iter().map(|(_, m, _)| m).sum::<usize>(),
             );
+            // A tenant's streams, never by tenant: a label a tenant is a
+            // series for each of thousands, and its name is the admin
+            // API's to tell. The most any one holds is what its quota of
+            // streams is measured against.
+            out.family(
+                "fennec_tenants_streams",
+                "gauge",
+                "Streams the open tenants hold now -- subscriptions, and waits for changes where a tenant's quota of streams is set -- together. A tenant's own are its quota report's usage.streams (GET /_admin/quotas, the router's /_shard/tenants/<tenant>/quota).",
+            );
+            out.sample("fennec_tenants_streams", &[], s.streams);
+            out.family(
+                "fennec_tenants_streams_max",
+                "gauge",
+                "The most streams any one open tenant holds now, as fennec_tenants_streams counts them: what its quota of streams is measured against.",
+            );
+            out.sample("fennec_tenants_streams_max", &[], s.streams_most);
             // By quota, never by tenant: a tenant's name is the admin
             // API's to tell (`GET /_admin/quotas`), not a label's.
             out.family(

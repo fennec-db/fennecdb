@@ -557,7 +557,10 @@ Fennec-Quota: rows
     audit log writes each as a <code>quota</code> event naming the tenant,
     and <code>GET /_admin/quotas</code> on a node — or
     <code>/_shard/tenants?quota</code> on the router, which the studio's admin
-    view shows — lists every tenant's usage against its quota.</li>
+    view shows — lists every tenant's usage against its quota, its open
+    streams among it; a node's <code>/_metrics</code> gauges them together
+    and at the most one tenant holds (<code>fennec_tenants_streams</code>,
+    <code>fennec_tenants_streams_max</code>).</li>
 </ul>
 
 <h2 id="tokens">Tokens</h2>

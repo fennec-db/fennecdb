@@ -177,6 +177,17 @@ impl Tenant {
     fn bound(&self) -> Option<instance::Binding> {
         *self.bound.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// The streams it holds open now, as its quota report says them:
+    /// counted where its quota of streams is set -- subscriptions, waits
+    /// for changes -- and without one, the subscriptions its hub counts in
+    /// any case.
+    fn streams(&self) -> u64 {
+        match self.quota.get(Kind::Streams) {
+            0 => self.hub.live() as u64,
+            _ => self.quota.holding().0,
+        }
+    }
 }
 
 /// The opens of tenants' files in this process, numbered.
@@ -2365,13 +2376,8 @@ impl Tenants {
                     let g = t.read();
                     (g.garbage().file, Some(g.documents()))
                 };
-                // Counted where the quota is set; without one, the
-                // subscriptions its hub counts in any case.
-                let (streams, requests, _) = t.quota.holding();
-                let streams = match t.quota.get(Kind::Streams) {
-                    0 => t.hub.live() as u64,
-                    _ => streams,
-                };
+                let (_, requests, _) = t.quota.holding();
+                let streams = t.streams();
                 let held = t.hub.waits().stats().held as u64;
                 (
                     t.quota.quota(),
@@ -3289,6 +3295,14 @@ impl Tenants {
             .iter()
             .map(|t| t.read().unlinked())
             .sum();
+        // A tenant's streams, never by tenant: together, and the most any
+        // one holds -- its quota's to fill -- read where each is counted.
+        let (mut streams, mut streams_most) = (0, 0);
+        for t in self.open_tenants() {
+            let n = t.streams();
+            streams += n;
+            streams_most = streams_most.max(n);
+        }
         let names = self.names();
         let disk = names.iter().map(|n| self.disk(n)).sum();
         Stats {
@@ -3297,6 +3311,8 @@ impl Tenants {
             open,
             unlinked,
             node_streams: self.streams.as_ref().map(|s| s.connected()),
+            streams,
+            streams_most,
             copies,
         }
     }
@@ -3621,6 +3637,13 @@ pub struct Stats {
     /// The node's streams of every tenant connected now, on a node that
     /// replicates its tenants: its archivers.
     pub node_streams: Option<usize>,
+    /// The streams the open tenants hold now -- subscriptions, waits for
+    /// changes, as each one's quota report counts them -- together, and
+    /// the most any one of them holds: never by tenant, whose own are its
+    /// report's `usage.streams` (`/_admin/quotas`, the router's
+    /// `/_shard/tenants/<t>/quota`).
+    pub streams: u64,
+    pub streams_most: u64,
     /// The copies here a failover may promote, as their followers stand.
     pub copies: Copies,
 }
