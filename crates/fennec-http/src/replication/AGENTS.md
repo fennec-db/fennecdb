@@ -10,7 +10,11 @@ fennec-http's replication and archives -- what a primary ships and a copy takes,
 Every write goes through `wal`, its record moving the counter by its
 writes (`writes_in`); the history and a tail's graphs, which move none, are
 never sent. A durable write waits for every stream keeping up
-(`Feed::wait_sent`, `SENT_WAIT` at most, a lagging one not waited for); a
+(`Feed::wait_sent`, `SENT_WAIT` at most, a lagging one not waited for),
+the primary's status saying which it waits for now (`waited`,
+`Feed::waits_for`) and its scrape counting each write that waited one out
+(`fennec_replication_sent_waits_timed_out_total`), both read off what the
+wait keeps, nothing added to a write; a
 promotion halts the follower before it forks, and a following database
 refuses writes (`Error::ReadOnly`). The follower's session looks at a halt
 before each message it reads, as an archiver's does, never at the
