@@ -2,11 +2,12 @@
 #
 # The `aws4_testsuite` cases are AWS's SigV4 test suite as botocore carries it
 # (github.com/boto/botocore, tests/unit/auth/aws4_testsuite/<name>/<name>.{req,creq,sts,authz},
-# fetched 13 December 2026, and the eight it lacked fetched 19 December 2026:
+# fetched 13 December 2026, and the nine it lacked fetched 19 December 2026:
 # the query sorted by its encoded names then values, a name given twice, an empty
 # value, a session token, a header name's case, a form's parameters, a space in a
-# path), unchanged but for this file's framing and one line: those whose path
-# needs no normalization, which S3 never does (`normalize-path/get-space` is one).
+# path, a `$` in one), unchanged but for this file's framing and one line: those
+# whose path needs no normalization, which S3 never does (`normalize-path`'s
+# `get-space` and `get-special-character` are two).
 # `get-vanilla-with-session-token`'s request lists the token's header, which the
 # signer adds before it signs (the suite's `.sreq`; its `.req` leaves it out). Left
 # out: a header given twice or folded over lines (`get-header-key-duplicate`,
@@ -525,6 +526,27 @@ AWS4-HMAC-SHA256
 63ee75631ed7234ae61b5f736dfc7754cdccfedbff4b5128a915706ee9390d86
 == authz
 AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=652487583200325589f1fba4c7e578f72c47cb61beeca81406b39ddec1366741
+### get-special-character wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY us-east-1 service
+== req
+GET /example/$delete HTTP/1.1
+Host:example.amazonaws.com
+X-Amz-Date:20150830T123600Z
+== creq
+GET
+/example/%24delete
+
+host:example.amazonaws.com
+x-amz-date:20150830T123600Z
+
+host;x-amz-date
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+== sts
+AWS4-HMAC-SHA256
+20150830T123600Z
+20150830/us-east-1/service/aws4_request
+4053e45b5cef7cec5e17f736b1c12b3faf0388fd4c0bd24326386f132039ce5c
+== authz
+AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=a853c9b21b528b19643d00910d35b83a10c366a10833ceefb45edd6c80e40f27
 ### s3-get-object wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY us-east-1 s3
 == req
 GET /test.txt HTTP/1.1
