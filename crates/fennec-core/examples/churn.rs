@@ -1,5 +1,5 @@
 //! A vector collection written over, and what its graph's tombstones cost:
-//! `cargo run --release -p fennec-core --example churn -- [ROWS] [UPDATES] [DIM] [rebuild|none] [RATE] [LOOK_MS]`
+//! `cargo run --release -p fennec-core --example churn -- [ROWS] [UPDATES] [DIM] [rebuild|none] [RATE] [LOOK_MS] [QUERIES]`
 //!
 //! ROWS documents of a DIM vector under HNSW -- 20 000 x 16 by default, the
 //! P6 soak's `docs`, whose 20 000 rows carried 490 000 tombstones by its
@@ -16,12 +16,25 @@
 //! documents and the new graph held at once -- counted by the allocator
 //! below on every thread but the writer's, whose writes grow the old graph
 //! and the store meanwhile.
+//!
+//! And what they cost a query: freshly loaded, at each look and at the end,
+//! a row (a line starting `|`, a Markdown table's) of the updates done, the
+//! tombstones' share of the nodes, the nodes, the heap, the recall@10 of
+//! QUERIES (200) unfiltered `near ... limit 10` against the same queries
+//! `exact`, and `near`'s p50 and p99 over them, each asked as a server
+//! reads (`Database::query` under the read lock). The queries are drawn as
+//! the rows are, by the same hash at a generation no update reaches, so
+//! every run asks the same ones. A look stops the writer between two puts
+//! for its sample: the sample reads one state of the database, which the
+//! bench holds to (no update lands meanwhile, and every `near` answers as
+//! many rows as its `exact`), and the time the writer stood is left out of
+//! its rate, its pace and its slowest put.
 
 use fennec_core::prelude::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 struct Counting;
@@ -119,6 +132,24 @@ fn put(id: u64, v: Vec<f32>) -> Statement {
     }
 }
 
+/// A query of the sample: `near` on the rows' field, `limit 10`, walked or
+/// `exact`.
+fn near(q: &[f32], exact: bool) -> Statement {
+    Statement::Select(Select {
+        collection: "docs".into(),
+        project: Some(vec!["id".into()]),
+        near: Some(Near {
+            field: "v".into(),
+            vector: Expr::Lit(Value::Vector(q.to_vec())),
+            ef: None,
+            exact,
+            metric: None,
+        }),
+        limit: Some(Count::N(10)),
+        ..Default::default()
+    })
+}
+
 /// The graph as it stands: nodes, tombstones, heap bytes, record bytes.
 #[derive(Clone, Copy, Default)]
 struct Graph {
@@ -156,6 +187,182 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
+/// What a look found: the graph, and its sample's recall@10 and `near`'s
+/// p50 and p99 in milliseconds (none where it asked no query).
+struct Look {
+    updates: u64,
+    graph: Graph,
+    sample: Option<(f64, f64, f64)>,
+}
+
+/// The value `p` of the way up `sorted`, by nearest rank: p99 of 200 is
+/// the 198th.
+fn rank(sorted: &[f64], p: f64) -> f64 {
+    let at = (p * sorted.len() as f64).ceil() as usize;
+    sorted[at.clamp(1, sorted.len()) - 1]
+}
+
+fn ids(r: &Response) -> Vec<DocId> {
+    r.rows().expect("rows").rows.iter().map(|r| r.id).collect()
+}
+
+/// The look at `db` after `updates`: its graph, its record's length with
+/// it, and the sample -- every `near` first, timed, then every `exact`, so
+/// that no walk is timed in a cache a scan of every vector just went
+/// through.
+fn look(db: &Database, updates: u64, asks: &[(Statement, Statement)]) -> Look {
+    let graph = graph(db, true);
+    if asks.is_empty() {
+        return Look {
+            updates,
+            graph,
+            sample: None,
+        };
+    }
+    let mut took = Vec::with_capacity(asks.len());
+    let mut walked = Vec::with_capacity(asks.len());
+    for (near, _) in asks {
+        let t = Instant::now();
+        let r = db.query(near, &[]).expect("near");
+        took.push(ms(t.elapsed()));
+        walked.push(ids(&r));
+    }
+    let (mut hits, mut of) = (0, 0);
+    for ((_, exact), walked) in asks.iter().zip(&walked) {
+        let truth = ids(&db.query(exact, &[]).expect("exact"));
+        // A walk the tombstones cut short is walked again wider, or
+        // searched exactly (`past_tombstones`): a `limit 10` answers 10.
+        assert_eq!(
+            walked.len(),
+            truth.len(),
+            "near answered {} rows after {updates} updates, exact {}",
+            walked.len(),
+            truth.len()
+        );
+        hits += walked.iter().filter(|id| truth.contains(id)).count();
+        of += truth.len();
+    }
+    took.sort_by(f64::total_cmp);
+    Look {
+        updates,
+        graph,
+        sample: Some((
+            hits as f64 / of.max(1) as f64,
+            rank(&took, 0.50),
+            rank(&took, 0.99),
+        )),
+    }
+}
+
+const HEAD: &str =
+    "| updates | tombstones | nodes | heap MB | recall@10 | near p50 ms | near p99 ms |\n\
+                    |--:|--:|--:|--:|--:|--:|--:|";
+
+fn row(l: &Look) {
+    let g = l.graph;
+    let share = g.dead as f64 / g.nodes.max(1) as f64 * 100.0;
+    let sample = match l.sample {
+        Some((recall, p50, p99)) => format!("{recall:.3} | {p50:.3} | {p99:.3}"),
+        None => "- | - | -".into(),
+    };
+    println!(
+        "| {} | {share:.1}% | {} | {:.1} | {sample} |",
+        l.updates,
+        g.nodes,
+        g.heap as f64 / 1e6
+    );
+}
+
+/// Held by the keeper: a panic of its -- a look's check failing -- ends
+/// the run, which would otherwise wait for the writer the look stood.
+struct EndsTheRun;
+
+impl Drop for EndsTheRun {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            std::process::exit(101);
+        }
+    }
+}
+
+/// Where the writer is, as the looks see it.
+#[derive(Clone, Copy, PartialEq)]
+enum Turn {
+    Writing,
+    Asked,
+    Stopped,
+    Done,
+}
+
+/// A look's stop of the writer between two puts: [`Pause::stop`] and
+/// [`Pause::go`] are the keeper's, [`Pause::between`] and [`Pause::done`]
+/// the writer's.
+struct Pause {
+    /// Whether a look waits, read by the writer at each put without the
+    /// mutex.
+    asked: AtomicBool,
+    turn: Mutex<Turn>,
+    moved: Condvar,
+}
+
+impl Pause {
+    fn new() -> Pause {
+        Pause {
+            asked: AtomicBool::new(false),
+            turn: Mutex::new(Turn::Writing),
+            moved: Condvar::new(),
+        }
+    }
+
+    /// Stops the writer, waiting till it stands: false once it has put
+    /// every update.
+    fn stop(&self) -> bool {
+        let mut t = self.turn.lock().expect("turn");
+        if *t == Turn::Done {
+            return false;
+        }
+        *t = Turn::Asked;
+        self.asked.store(true, Ordering::Release);
+        while *t == Turn::Asked {
+            t = self.moved.wait(t).expect("turn");
+        }
+        *t == Turn::Stopped
+    }
+
+    /// Lets the writer a [`Pause::stop`] stood go on.
+    fn go(&self) {
+        let mut t = self.turn.lock().expect("turn");
+        self.asked.store(false, Ordering::Release);
+        if *t == Turn::Stopped {
+            *t = Turn::Writing;
+        }
+        self.moved.notify_all();
+    }
+
+    /// Stands while a look asks it to: the time it stood.
+    fn between(&self) -> Duration {
+        if !self.asked.load(Ordering::Acquire) {
+            return Duration::ZERO;
+        }
+        let from = Instant::now();
+        let mut t = self.turn.lock().expect("turn");
+        if *t == Turn::Asked {
+            *t = Turn::Stopped;
+            self.moved.notify_all();
+            while *t == Turn::Stopped {
+                t = self.moved.wait(t).expect("turn");
+            }
+        }
+        from.elapsed()
+    }
+
+    /// Every update put: a look waiting for the writer, or after, stops none.
+    fn done(&self) {
+        *self.turn.lock().expect("turn") = Turn::Done;
+        self.moved.notify_all();
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |i: usize, or: u64| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(or);
@@ -164,7 +371,18 @@ fn main() {
     let dim = arg(3, 16) as usize;
     let rebuild = args.get(4).is_none_or(|m| m != "none");
     let rate = arg(5, 0);
-    let look = Duration::from_millis(arg(6, 5_000));
+    let every = Duration::from_millis(arg(6, 5_000));
+    let queries = arg(7, 200);
+    // At a generation no update reaches (`1 + n / rows`): the rows'
+    // distribution, none of their vectors.
+    let asks: Arc<Vec<(Statement, Statement)>> = Arc::new(
+        (0..queries)
+            .map(|q| {
+                let v = vector(q, u64::MAX, dim);
+                (near(&v, false), near(&v, true))
+            })
+            .collect(),
+    );
 
     let mut db = Database::new();
     db.execute(
@@ -185,68 +403,98 @@ fn main() {
             r => format!("{r} a second"),
         }
     );
-    println!("loaded: {}", said(graph(&db, true)));
+    let loaded = look(&db, 0, &asks);
+    println!("loaded: {}", said(loaded.graph));
+    println!("{HEAD}");
+    row(&loaded);
     let db = Arc::new(RwLock::new(db));
-    let done = Arc::new(AtomicBool::new(false));
-    // The keeper beside the writer, and the most the graph held at a look.
+    let pause = Arc::new(Pause::new());
+    let wrote = Arc::new(AtomicU64::new(0));
+    // The keeper beside the writer, the most the graph held at a look, and
+    // the time the looks stood the writer for their samples.
     let rebuilds = Arc::new(Mutex::new(Vec::new()));
     let most = Arc::new(Mutex::new(Graph::default()));
+    let sampled = Arc::new(Mutex::new((0usize, Duration::ZERO)));
     let keeper = {
-        let (db, done, rebuilds, most) = (
+        let (db, pause, wrote, asks, rebuilds, most, sampled) = (
             Arc::clone(&db),
-            Arc::clone(&done),
+            Arc::clone(&pause),
+            Arc::clone(&wrote),
+            Arc::clone(&asks),
             Arc::clone(&rebuilds),
             Arc::clone(&most),
+            Arc::clone(&sampled),
         );
         std::thread::spawn(move || {
-            while !done.load(Ordering::Relaxed) {
-                std::thread::sleep(look);
-                let now = graph(&db.read().expect("lock"), true);
+            let _ends = EndsTheRun;
+            loop {
+                std::thread::sleep(every);
+                if !pause.stop() {
+                    break;
+                }
+                let t = Instant::now();
+                let at = wrote.load(Ordering::Relaxed);
+                let seen = look(&db.read().expect("lock"), at, &asks);
+                assert_eq!(
+                    wrote.load(Ordering::Relaxed),
+                    at,
+                    "an update landed while a look sampled"
+                );
+                pause.go();
+                {
+                    let mut s = sampled.lock().expect("sampled");
+                    s.0 += 1;
+                    s.1 += t.elapsed();
+                }
+                row(&seen);
+                let now = seen.graph;
                 {
                     let mut m = most.lock().expect("most");
                     if now.nodes > m.nodes {
                         *m = now;
                     }
                 }
-                if !rebuild {
-                    continue;
-                }
-                let t = Instant::now();
-                let began = BESIDE.load(Ordering::Relaxed);
-                PEAK.store(began, Ordering::Relaxed);
-                if let Some((r, holds)) = Database::rebuild_worn(&db) {
-                    let took = t.elapsed();
-                    let peak = PEAK.load(Ordering::Relaxed) - began;
-                    let r = r.expect("rebuilt");
-                    let after = graph(&db.read().expect("lock"), false);
-                    let kept: String = holds.kept.iter().map(|k| format!("; {k}")).collect();
-                    let held = ms(holds.longest());
-                    println!(
+                if rebuild {
+                    let t = Instant::now();
+                    let began = BESIDE.load(Ordering::Relaxed);
+                    PEAK.store(began, Ordering::Relaxed);
+                    if let Some((r, holds)) = Database::rebuild_worn(&db) {
+                        let took = t.elapsed();
+                        let peak = PEAK.load(Ordering::Relaxed) - began;
+                        let r = r.expect("rebuilt");
+                        let after = graph(&db.read().expect("lock"), false);
+                        let kept: String = holds.kept.iter().map(|k| format!("; {k}")).collect();
+                        let held = ms(holds.longest());
+                        println!(
                         "  {r:?} in {:.0} ms, the lock held {held:.2} ms at most ({holds}){kept}",
                         ms(took)
                     );
-                    println!(
+                        println!(
                         "    the heap {:.1} MB over its start at the most, the graph before {:.1} MB",
                         peak as f64 / 1e6,
                         now.heap as f64 / 1e6
                     );
-                    println!("    now {}", said(after));
-                    rebuilds.lock().expect("rebuilds").push((took, holds));
+                        println!("    now {}", said(after));
+                        rebuilds.lock().expect("rebuilds").push((took, holds));
+                    }
                 }
             }
         })
     };
     let t0 = Instant::now();
+    let mut stood = Duration::ZERO;
     let mut slowest = Duration::ZERO;
     WRITER.with(|w| w.set(true));
     for n in 0..updates {
+        stood += pause.between();
         let id = 1 + n % rows;
         let stmt = put(id, vector(id, 1 + n / rows, dim));
         let t = Instant::now();
         db.write().expect("lock").execute(&stmt).expect("put");
         slowest = slowest.max(t.elapsed());
+        wrote.store(n + 1, Ordering::Relaxed);
         if rate > 0 {
-            let due = t0 + Duration::from_secs_f64((n + 1) as f64 / rate as f64);
+            let due = t0 + stood + Duration::from_secs_f64((n + 1) as f64 / rate as f64);
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
                 std::thread::sleep(wait);
             }
@@ -255,23 +503,27 @@ fn main() {
             println!(
                 "{} updates in {:.1} s: {}",
                 n + 1,
-                t0.elapsed().as_secs_f64(),
+                t0.elapsed().saturating_sub(stood).as_secs_f64(),
                 said(graph(&db.read().expect("lock"), false))
             );
         }
     }
-    let wrote = t0.elapsed();
-    done.store(true, Ordering::Relaxed);
+    let writing = t0.elapsed().saturating_sub(stood);
+    pause.done();
     keeper.join().expect("keeper");
-    let end = graph(&db.read().expect("lock"), true);
+    let end = look(&db.read().expect("lock"), updates, &asks);
     let most = *most.lock().expect("most");
     let rebuilds = rebuilds.lock().expect("rebuilds");
+    let (looks, sampling) = *sampled.lock().expect("sampled");
     println!(
-        "{updates} updates in {:.1} s, the slowest {:.2} ms",
-        wrote.as_secs_f64(),
-        ms(slowest)
+        "{updates} updates in {:.1} s, the slowest {:.2} ms; {looks} looks stood the writer {:.2} s more, {:.2} s of it sampling",
+        writing.as_secs_f64(),
+        ms(slowest),
+        stood.as_secs_f64(),
+        sampling.as_secs_f64()
     );
-    println!("at the end: {}", said(end));
+    println!("at the end: {}", said(end.graph));
+    row(&end);
     println!("at the most a look found: {}", said(most));
     if !rebuilds.is_empty() {
         let mut took: Vec<f64> = rebuilds.iter().map(|(t, _)| ms(*t)).collect();
