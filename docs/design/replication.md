@@ -234,8 +234,9 @@ beside `fennec_replicas` wherever a feed is: `Feed::waited_out`, the
 atomic `sent_in` already added to as it let a stream lag. Both are read
 where they are asked -- the status copies its list of streams out and takes
 the senders' lock once a stream, the scrape loads the atomic -- and nothing
-was added to `Sender`, `Feed` or a write's path: `Sender::waited_for` reads
-as it did, its held check one inlined function shared with `waited`. The
+was added to `Sender`, `Feed` or a write's path: `Sender::waited_for`, which
+a durable write's wait reads, is the text it was, `waited` written beside
+it rather than shared with it. The
 name says what is counted, as `fennec_replica_*` names a replica's own and
 `fennec_copies_*` a node's sums. A node's tenants' waits are not summed
 into it: the sum would go back as a tenant closes and its feed with it,

@@ -664,20 +664,24 @@ struct Sender {
 
 impl Sender {
     fn waited_for(&self, upto: u64) -> bool {
-        !self.lagging && self.sent < upto && !self.is_held()
+        !self.lagging
+            && self.sent < upto
+            && !self
+                .held
+                .as_ref()
+                .is_some_and(|h| h.load(Ordering::Relaxed))
     }
 
     /// Whether a durable write waits for it now: it is neither lagging nor
-    /// held up elsewhere -- `waited` in the primary's status.
+    /// held up elsewhere -- `waited` in the primary's status. Apart from
+    /// [`Self::waited_for`], which a durable write's wait reads, so that
+    /// its code is the code it was.
     fn waited(&self) -> bool {
-        !self.lagging && !self.is_held()
-    }
-
-    #[inline(always)]
-    fn is_held(&self) -> bool {
-        self.held
-            .as_ref()
-            .is_some_and(|h| h.load(Ordering::Relaxed))
+        !self.lagging
+            && !self
+                .held
+                .as_ref()
+                .is_some_and(|h| h.load(Ordering::Relaxed))
     }
 }
 
