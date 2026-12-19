@@ -742,7 +742,9 @@ short or one failing its checksum with nothing whole after it saying the
 segment was synced past it, and a restore to the end opens. It prints from when
 to when the archive can restore, names any gap — changes in no segment
 between two images, where a restore to the end passes but a restore to a
-moment inside cannot — and exits 1 when no restore can be made.
+moment inside cannot — and exits 1 when no restore can be made, a path
+with nothing at it among them: <code>verify</code>, <code>prune</code> and a
+restore read an archive where it is and never make one at the name.
 <code>fennec verify data.fennec</code> holds every record of a database
 file to its checksum, the ones an open trusts as synced too, with what the
 sync log beside it holds put back first, as an open would.</p>
