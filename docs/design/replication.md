@@ -239,8 +239,8 @@ wherever a feed is -- a primary, every replica, `--cdc`, a router's
 directory: `Feed::waited_out`, the atomic `sent_in` already added to as
 it let a stream lag. A sync is a `--sync always` write's, or a `--sync
 <ms>` pass's, which waits for the streams as a write does
-(`Durability`, never `unwaited` on a file's syncer) with no answer held
-by it: the count is of streams let lag, a write answered meanwhile maybe
+(`Durability`, never `unwaited` on a file's syncer, a node's passes
+being `unwaited`) with no answer held by it: the count is of streams let lag, a write answered meanwhile maybe
 not on the replica either way. Both are read where they are asked -- the
 status copies its list of streams out and takes the senders' lock once a
 stream, the scrape loads the atomic -- and nothing was added to `Sender`
