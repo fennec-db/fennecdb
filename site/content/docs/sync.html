@@ -800,7 +800,14 @@ in the browser for a stream to close.</p>
 
 <p><a href="https://github.com/fennec-db/fennecdb/tree/main/examples/collab">Rookery</a>
 spends its six on one shape, a cursors subscription while the tab is shown,
-and short requests for the rest.</p>
+and short requests for the rest.
+<a href="https://github.com/fennec-db/fennecdb/tree/main/examples/wickfen">Wickfen</a>
+measures it in Chrome (its M9): a match open in one tab holds four streams,
+and its orders find a connection at once; a second match in another tab of
+the same browser makes eight streams on one origin, and no order is sent
+until one of the tabs closes. Through an HTTP/2 front before the same page,
+neither waits. Its spectator's page reads a match on two streams: with a live
+query a collection it held all six, and the reads they ran never went.</p>
 
 <details class="deep"><summary>What a shape does not guarantee</summary>
 <ul>
