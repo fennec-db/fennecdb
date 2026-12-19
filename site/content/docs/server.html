@@ -1192,7 +1192,9 @@ no way out would be no better than a cgroup OOM. The point is to bring the
 OOM forward: nobody warns you about a process felled by <code>SIGKILL</code>,
 and both the last sync and the checkpoint are lost with it. The measurement
 happens <i>before</i> the statement, so the overshoot is at most one
-statement.</p>
+statement. The footprint is not all the process holds: what a container's
+limit meets is on <code>/_metrics</code>, the cgroup's charge against its
+limit (<a href="monitoring.html#memory">Memory against a container</a>).</p>
 
 <p><code>GET /_ready</code> says whether the server answers requests,
 which a server whose home is a bucket does only under its generation's lease

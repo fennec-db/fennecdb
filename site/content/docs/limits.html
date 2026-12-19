@@ -244,6 +244,17 @@ hash index.</p>
 container memory is a sensible start: it covers both this 60–75% ratio and
 <code>compact</code>'s 3× peak.</p>
 
+<p>The footprint is still what refuses writes, and on purpose: RSS does not
+fall as rows are deleted — an allocator keeps much of what is freed for its
+next allocation — so a ceiling on RSS would refuse writes that no
+<code>del</code> could make room for. What to watch against the container
+is on <code>/_metrics</code>: <code>fennec_process_resident_memory_bytes</code>,
+the process's RSS, and in a cgroup v2 <code>fennec_cgroup_memory_bytes</code>,
+the cgroup's charge less its page cache, against
+<code>fennec_cgroup_memory_limit_bytes</code>, the limit it meets. The
+deploy kit alerts when the charge passes 90% of the limit for 5 minutes
+(<a href="monitoring.html#memory">Memory against a container</a>).</p>
+
 <p>Past one machine the data is split by tenant, not by row: each tenant is a
 file of its own, nodes hold many, and a router forwards each request to the
 right one (<a href="/docs/sharding-design#why-tenants-and-not-hash-partitioning">Sharding design</a>). The bound moves
