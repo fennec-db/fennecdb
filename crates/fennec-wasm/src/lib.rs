@@ -196,18 +196,24 @@ impl Sink for JournalSink {
 }
 
 // ------------------------------------------------------------ reserve
+//
+// The allocator is the module's alone: natively the system's, and the
+// reserve's logic is held by a unit test of its own.
 
 /// What the module holds aside for an allocation its memory cannot grow
 /// for (`fennec_core::engine`'s `room.rs`): the rest of one document's
 /// write, the statement's putting back and its answer.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 const RESERVE_LEN: usize = 4 << 20;
 
 /// The module's memory from which it holds a reserve: below, the reserve
 /// would be most of what the module takes, and no browser stops a module
 /// so small.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 const RESERVE_FROM: usize = 16 << 20;
 
 /// [`RESERVE_LEN`]'s layout.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
     Ok(l) => l,
     Err(_) => panic!("the reserve's layout"),
@@ -220,6 +226,7 @@ const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
 /// on, and the engine, told it is short (`set_short`), refuses it and every
 /// other block that adds until a call into the module takes the reserve
 /// back ([`Self::take`]) -- from the memory the refused block gave back.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct Reserve<A> {
     inner: A,
     held: Cell<*mut u8>,
@@ -234,6 +241,7 @@ unsafe impl<A: Sync> Sync for Reserve<A> {}
 #[global_allocator]
 static RESERVE: Reserve<System> = Reserve::new(System);
 
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 impl<A: GlobalAlloc> Reserve<A> {
     const fn new(inner: A) -> Self {
         Self {
