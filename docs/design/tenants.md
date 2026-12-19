@@ -198,47 +198,77 @@ answered 500 after 5.01 s. A close now lets go once its look finds no
 holder and its follower not running, both read without the database's
 lock, and looks again just before the tenant goes, after its syncs and
 checkpoint, before its feed is detached: a holder there keeps the tenant
-open, its let-go taken back, until the next close, and one that picks the
-database up after that second look is told and gives up at its first
-step (`an_idle_close_stops_a_compact_begun_after_its_look`). What it
-costs: a push to the let-go list and a second look a close, 100 ns where
-nothing else is let go and 17 us beside 1 000 databases let go and still
-held (a debug build, timed over 100 000 pairs at a load of 2.8 on 8
-cores), against a close's 3.1 ms at the median, its syncs. A close refused once it has let go -- a copy a failover may
-promote, a feed not sent, a holder at the second look -- makes a rebuild
-or a compact under way give up if it looks at its stop in that window,
-begun again at the next look 5 s on; it looks every 1 024 documents, a
-quarter of a second at 100 000 x 768, and the window is a read of the
-lock, or the close's syncs where the holder came after the look. The
-integration test of an idle close
+open, its let-go taken back, until the next close
+(`an_idle_close_stops_a_compact_begun_after_its_look`). A compact or a
+rebuild that picks the database up after that second look is told and
+gives up at its first step; the graph keeper's save, the sweeper's pass,
+a warm-up and a linking slice read no stop and run to their end, the next
+open waiting for them -- a window of an instant, the second look to the
+drop. What it costs: a push to the let-go list and a second look a close,
+100 ns where nothing else is let go and 17 us beside 1 000 databases let
+go and still held (a debug build, timed over 100 000 pairs at a load of
+2.8 on 8 cores), against a close's 3.1 ms at the median, its syncs. A
+close refused once it has let go -- a copy a failover may promote, a feed
+not sent, a holder at the second look -- takes it back, each refusal held
+by a test (`a_close_refused_after_its_let_go_takes_it_back` the first
+two), and makes a rebuild or a compact under way give up if it looks at
+its stop in that window, begun again at the next look 5 s on; it looks
+every 1 024 documents, a quarter of a second at 100 000 x 768, and the
+window is a read of the lock, or the close's syncs where the holder came
+after the look.
+
+The integration test of an idle close
 (`an_idle_tenant_closes_and_reopens_with_its_data`, `tests/tenants.rs`)
-failed once on a Windows runner with a 500 after 5.0086 s, read as a
-runner's stall (#936); its tenants are in reach of the process's
-compacter, graph keeper and sweeper -- the integration build keeps no
-registry apart -- and a pickup between the close's look and its drop, by
-a thread then held up past 5 s, gives that signature: the window was the
-close's syncs, closed now but for the instant after its second look.
+failed once on a Windows runner: its client read nothing for 5 s, its
+bound, and gave up (`response head`). Two orders give that. A stall of
+the runner across the read, which #936 read in that run's log, every test
+beside it held about 5.4 s; and a holder of the closed tenant's database,
+whose reopen waits `RELEASE_WAIT`, 5 s, and answers 500 just after the
+client gave up (#936 forced it: the client gone at 5.0014 s, the 500 at
+5.0086 s). The test's tenants are in reach of the process's compacter,
+graph keeper and sweeper -- the integration build keeps no registry apart
+-- so the second order could run there; nothing shows that it did. Nor
+does this change remove the failure under that reading: a holder still
+there at the second look keeps the tenant open, and the test fails at its
+close (`close_idle` answering 0) rather than at its GET. Its window was
+the close's syncs, and is the instant after the second look now.
 
 A follow under way as the node shuts down ends, and the copy it opens is
 kept to the exit: the shutdown passes the slot the follow holds over as it
 lets go and keeps the free ones, then waits for it (`held_at_the_end`) and
 keeps the tenant the follow left in it, whose reopen does not ask whether
 the node is shutting down
-(`a_shutdown_keeps_the_copy_a_follow_under_way_opens`). A follow and a
-promotion of one tenant are not run one after the other by the node: the
-follow holds the tenant's slot, the promotion only the tenant it took
-(`promote_held`). A follow's release waits for that tenant, up to
-`RELEASE_WAIT`, so a promotion under way ends before a follow to another
-node closes the copy, and the follow wins; but a follow to the node the
-copy follows already keeps it open, and halts, records and starts its
-follower while a promotion that took the tenant before it may fork it,
-which leaves a primary with `.follows` recorded and its follower started
--- read from the code, not forced by a test. The router promotes under
-the tenant's claim (`failover`, `fail_over_held`, `failover_replicas`)
-and places a replica under it, but recording a pair sends the standby's
-follows under none (`set_node`): recorded while its node fails over, the
-two can cross. Left open: the claim taken in `set_node`'s loop, or a
-promotion run under the slot, where requests wait out its halt. The router cannot tell a node that is gone from one it cannot reach,
+(`a_shutdown_keeps_the_copy_a_follow_under_way_opens`).
+
+A follow and a promotion of one tenant steer its follower one at a time
+(`Tenant::steering`). The follow holds the tenant's slot, the promotion
+only the tenant it took (`promote_held`), and a follow to the node the
+copy follows already keeps it open, halting, recording and starting its
+follower: a promotion that took the tenant before it, its fork landing
+between the follow's look at what the copy follows and its follower
+started again, left a primary with `.follows` recorded and its follower
+running. Forced in that order -- the promotion held once it took the
+tenant, the follow once it looked, then the promotion let through -- it
+did (`a_promotion_crossing_a_follow_waits_for_it_and_wins_whole`). The
+promotion now holds the steer from its judgement of the copy to its
+`.follows` removed, and that follow from its look to its follower started
+again: the second is judged and run on what the first left, and ends
+whole. A follow to another node lets the steer go before its release,
+which waits for the tenant's holders, a promotion waiting for the steer
+among them, and wins. What it costs: an uncontended lock at a promotion
+and at such a follow, 9.3 ns taken and let go (a release build, best of
+5 x 10 000 000 at a load of 3.8 on 8 cores), against their fsyncs; where
+the two cross, the follow waits out the promotion's halt of the follower
+under the slot, and requests to the tenant with it, as they wait out a
+release's halt. The whole promotion under the slot was rejected: every
+request to the copy waited out the follower's halt at every promotion,
+minutes where an image is being loaded.
+The router promotes under the tenant's claim (`failover`,
+`fail_over_held`, `failover_replicas`) and places a replica under it, but
+recording a pair sends the standby's follows under none (`set_node`):
+recorded while its node fails over, the two still come in either order,
+and the node keeps the last whole; the claim taken in `set_node`'s loop
+would order them at the router. The router cannot tell a node that is gone from one it cannot reach,
 and guessing makes two primaries, so it promotes on its own only under a
 lease (`fennec-shard --auto-failover`, nodes `fennec-server --dir --lease`;
 `fennec-shard/src/lease.rs`, `fennec-http/src/lease.rs`): a node stops
