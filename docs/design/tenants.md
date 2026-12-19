@@ -152,8 +152,32 @@ through a build of up to a minute, where the delete waited the 5 s for the
 lock and answered 500, and a create of the name after it with it
 ([hnsw.md](hnsw.md#worn-graphs)). So does the node's own compact while it
 rebuilds its graphs, every one with a tombstone, before it writes the
-file: it then
-writes nothing; one writing the file finishes, as before. The router cannot tell a node that is gone from one it cannot reach,
+file: it then writes nothing; one writing the file finishes, as before.
+First means before any ask for the
+database's lock: a rebuild that has built its graph waits for the write
+lock to place it, and each platform's lock -- the futex and queue locks
+of Rust's `std`, Windows's SRW lock -- holds a reader asking after a
+waiting writer back behind it. A follow looked under the read lock at
+whether its copy followed that node already, and let go only after: it
+waited out the place, and the rebuild, never told, placed a graph into a
+database going. Where a read held the lock until the let-go, as the test
+does, the follow and the rebuild waited for good: on a Windows runner the
+test gave up after 30 s and the rebuild placed its graph as it did (run
+50498927387, 19 December 2026; the one failure of the test in two weeks
+of CI, the stop begun mid-build winning the race on every other run).
+A follow now lets go before it looks and takes the word back where the
+tenant stays open, following that node already or frozen -- a rebuild
+told meanwhile gives up and is begun again at the next look, as at a
+release refused (`a_follow_that_keeps_its_tenant_open_takes_its_let_go_back`).
+A copy's delete for refusing a primary of another lineage
+(`delete_refused`) read whether the copy still followed the same way,
+under the read lock before its release, and lets go before it reads now
+too, taking the word back where the copy was promoted meanwhile; what it
+looks at first takes no lock of the database. The tests of a delete, a
+refused copy's delete, a follow, a take-back and the shutdown begin each
+stop once the rebuild waits to place its graph, the order that failed,
+which failed the follow's and the refused copy's delete on every run
+before. The router cannot tell a node that is gone from one it cannot reach,
 and guessing makes two primaries, so it promotes on its own only under a
 lease (`fennec-shard --auto-failover`, nodes `fennec-server --dir --lease`;
 `fennec-shard/src/lease.rs`, `fennec-http/src/lease.rs`): a node stops
