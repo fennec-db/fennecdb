@@ -424,218 +424,251 @@ drives its own client library. The outputs and the script are
 <code>crates/fennec-bench/ycsb/calibration/</code>.</p>
 
 <p>The full grid, every cell at 1, 4 and 16 threads with each operation's
-p50 and p99, is below; the runs themselves are
+p50, p95, p99 and max, each the median of the runs' own, is below; the runs themselves are
 <code>crates/fennec-bench/results/ycsb.tsv</code>.</p>
 </details>
 
 <details class="deep"><summary>Every cell</summary>
 <div class="tbl">
 <table>
-<thead><tr><th>system</th><th>setting</th><th>workload</th><th class="n">threads</th><th class="n">ops/s</th><th>p50 / p99 per operation</th></tr></thead>
+<thead><tr><th>system</th><th>setting</th><th>workload</th><th class="n">threads</th><th class="n">ops/s</th><th>p50 / p95 / p99 / max per operation</th></tr></thead>
 <tbody>
-<tr><td>fennecdb</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">0.50 k</td><td>read 0.02 ms / 0.05 ms; update 4.0 ms / 4.9 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">1.01 k</td><td>read 0.02 ms / 0.10 ms; update 8.0 ms / 11.1 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">3.22 k</td><td>read 0.05 ms / 0.43 ms; update 8.0 ms / 25.0 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">4.90 k</td><td>read 0.01 ms / 0.03 ms; update 3.9 ms / 4.8 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">10.1 k</td><td>read 0.01 ms / 0.06 ms; update 7.7 ms / 10.8 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">39.4 k</td><td>read 0.01 ms / 0.35 ms; update 7.5 ms / 14.7 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">4.97 k</td><td>read 0.01 ms / 0.03 ms; insert 3.9 ms / 4.6 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">10.1 k</td><td>read 0.01 ms / 0.05 ms; insert 7.8 ms / 10.8 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">44.8 k</td><td>read 0.01 ms / 0.31 ms; insert 6.5 ms / 13.8 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">2.94 k</td><td>insert 4.0 ms / 4.7 ms; scan 0.14 ms / 0.32 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">9.75 k</td><td>insert 6.8 ms / 10.8 ms; scan 0.08 ms / 0.17 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">37.7 k</td><td>insert 6.7 ms / 11.5 ms; scan 0.08 ms / 0.42 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">0.50 k</td><td>read 0.02 ms / 0.04 ms; rmw 4.0 ms / 4.9 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">1.01 k</td><td>read 0.02 ms / 0.09 ms; rmw 8.0 ms / 10.9 ms</td></tr>
-<tr><td>fennecdb</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">4.05 k</td><td>read 0.03 ms / 0.38 ms; rmw 7.9 ms / 16.1 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">212 k</td><td>read 0.00 ms / 0.01 ms; update 0.00 ms / 0.01 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">178 k</td><td>read 0.00 ms / 0.17 ms; update 0.01 ms / 0.33 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">151 k</td><td>read 0.04 ms / 0.68 ms; update 0.06 ms / 0.71 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">410 k</td><td>read 0.00 ms / 0.00 ms; update 0.00 ms / 0.01 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">553 k</td><td>read 0.00 ms / 0.06 ms; update 0.01 ms / 0.21 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">545 k</td><td>read 0.00 ms / 0.28 ms; update 0.09 ms / 0.61 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">438 k</td><td>read 0.00 ms / 0.00 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">1433 k</td><td>read 0.00 ms / 0.00 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">1841 k</td><td>read 0.00 ms / 0.01 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">432 k</td><td>read 0.00 ms / 0.00 ms; insert 0.00 ms / 0.01 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">625 k</td><td>read 0.00 ms / 0.05 ms; insert 0.01 ms / 0.18 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">485 k</td><td>read 0.00 ms / 0.35 ms; insert 0.10 ms / 0.84 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">19.1 k</td><td>insert 0.01 ms / 0.01 ms; scan 0.06 ms / 0.10 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">42.3 k</td><td>insert 0.19 ms / 1.3 ms; scan 0.07 ms / 0.51 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">58.9 k</td><td>insert 0.17 ms / 3.7 ms; scan 0.10 ms / 2.0 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">192 k</td><td>read 0.00 ms / 0.01 ms; rmw 0.01 ms / 0.01 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">164 k</td><td>read 0.00 ms / 0.12 ms; rmw 0.01 ms / 0.30 ms</td></tr>
-<tr><td>fennecdb</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">121 k</td><td>read 0.02 ms / 0.56 ms; rmw 0.13 ms / 0.90 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">0.47 k</td><td>read 0.19 ms / 0.61 ms; update 4.0 ms / 8.1 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">0.47 k</td><td>read 0.18 ms / 0.63 ms; update 4.0 ms / 20.1 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">0.45 k</td><td>read 0.20 ms / 0.78 ms; update 4.0 ms / 2 533 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">3.68 k</td><td>read 0.01 ms / 0.44 ms; update 3.9 ms / 8.1 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">3.82 k</td><td>read 0.02 ms / 0.57 ms; update 4.0 ms / 388 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">3.80 k</td><td>read 0.02 ms / 0.62 ms; update 4.2 ms / 1 669 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">4.04 k</td><td>read 0.01 ms / 0.61 ms; insert 3.9 ms / 7.9 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">4.25 k</td><td>read 0.01 ms / 0.53 ms; insert 3.9 ms / 367 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">4.07 k</td><td>read 0.01 ms / 0.53 ms; insert 3.9 ms / 1 653 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">2.81 k</td><td>insert 3.9 ms / 8.0 ms; scan 0.08 ms / 1.00 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">3.37 k</td><td>insert 4.9 ms / 275 ms; scan 0.08 ms / 1.3 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">3.60 k</td><td>insert 7.7 ms / 1 602 ms; scan 0.08 ms / 1.2 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">0.47 k</td><td>read 0.05 ms / 0.73 ms; rmw 4.0 ms / 7.2 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">0.46 k</td><td>read 0.19 ms / 1.0 ms; rmw 4.0 ms / 202 ms</td></tr>
-<tr><td>SQLite</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">0.43 k</td><td>read 0.21 ms / 1.0 ms; rmw 4.0 ms / 2 122 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">32.1 k</td><td>read 0.00 ms / 0.15 ms; update 0.01 ms / 0.16 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">35.7 k</td><td>read 0.00 ms / 0.43 ms; update 0.01 ms / 1.9 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">29.4 k</td><td>read 0.01 ms / 0.51 ms; update 0.01 ms / 9.9 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">78.8 k</td><td>read 0.00 ms / 0.17 ms; update 0.01 ms / 0.18 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">79.7 k</td><td>read 0.00 ms / 0.42 ms; update 0.01 ms / 4.1 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">47.9 k</td><td>read 0.04 ms / 1.4 ms; update 0.44 ms / 38.0 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">279 k</td><td>read 0.00 ms / 0.01 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">1326 k</td><td>read 0.00 ms / 0.01 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">606 k</td><td>read 0.01 ms / 0.20 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">183 k</td><td>read 0.00 ms / 0.14 ms; insert 0.01 ms / 0.04 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">126 k</td><td>read 0.00 ms / 0.26 ms; insert 0.02 ms / 3.9 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">71.4 k</td><td>read 0.02 ms / 0.99 ms; insert 0.18 ms / 24.2 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">17.4 k</td><td>insert 0.01 ms / 0.04 ms; scan 0.04 ms / 0.63 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">28.4 k</td><td>insert 0.02 ms / 1.5 ms; scan 0.10 ms / 0.62 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">16.6 k</td><td>insert 0.18 ms / 10.6 ms; scan 0.93 ms / 2.7 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">34.6 k</td><td>read 0.00 ms / 0.16 ms; rmw 0.01 ms / 0.18 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">29.0 k</td><td>read 0.01 ms / 1.4 ms; rmw 0.01 ms / 4.1 ms</td></tr>
-<tr><td>SQLite</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">35.5 k</td><td>read 0.01 ms / 1.2 ms; rmw 0.01 ms / 10.4 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">0.53 k</td><td>read 0.14 ms / 0.26 ms; update 3.8 ms / 7.0 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">1.08 k</td><td>read 0.19 ms / 0.81 ms; update 7.0 ms / 11.2 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">3.94 k</td><td>read 0.33 ms / 1.3 ms; update 7.5 ms / 18.2 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">3.26 k</td><td>read 0.09 ms / 0.33 ms; update 3.9 ms / 6.1 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">10.1 k</td><td>read 0.07 ms / 0.22 ms; update 6.5 ms / 9.9 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">42.1 k</td><td>read 0.06 ms / 0.20 ms; update 6.3 ms / 10.4 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">3.68 k</td><td>read 0.08 ms / 0.15 ms; insert 3.9 ms / 5.4 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">10.0 k</td><td>read 0.07 ms / 0.14 ms; insert 6.6 ms / 9.9 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">41.8 k</td><td>read 0.06 ms / 0.20 ms; insert 6.4 ms / 10.4 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">3.30 k</td><td>insert 3.5 ms / 4.9 ms; scan 0.13 ms / 0.24 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">10.9 k</td><td>insert 5.7 ms / 8.7 ms; scan 0.08 ms / 0.18 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">40.8 k</td><td>insert 5.9 ms / 9.9 ms; scan 0.08 ms / 0.32 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">0.49 k</td><td>read 0.14 ms / 0.21 ms; rmw 3.9 ms / 6.4 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">1.04 k</td><td>read 0.16 ms / 0.50 ms; rmw 7.5 ms / 11.9 ms</td></tr>
-<tr><td>fennec-server</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">4.05 k</td><td>read 0.30 ms / 0.75 ms; rmw 7.7 ms / 12.5 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">44.2 k</td><td>read 0.02 ms / 0.03 ms; update 0.02 ms / 0.04 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">107 k</td><td>read 0.03 ms / 0.09 ms; update 0.03 ms / 0.10 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">110 k</td><td>read 0.10 ms / 0.54 ms; update 0.13 ms / 0.70 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">44.0 k</td><td>read 0.02 ms / 0.03 ms; update 0.03 ms / 0.04 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">123 k</td><td>read 0.03 ms / 0.08 ms; update 0.03 ms / 0.09 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">154 k</td><td>read 0.09 ms / 0.26 ms; update 0.11 ms / 0.37 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">44.1 k</td><td>read 0.02 ms / 0.03 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">123 k</td><td>read 0.03 ms / 0.08 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">155 k</td><td>read 0.10 ms / 0.24 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">44.0 k</td><td>read 0.02 ms / 0.03 ms; insert 0.03 ms / 0.04 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">118 k</td><td>read 0.03 ms / 0.08 ms; insert 0.04 ms / 0.10 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">149 k</td><td>read 0.09 ms / 0.35 ms; insert 0.12 ms / 0.46 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">17.8 k</td><td>insert 0.03 ms / 0.07 ms; scan 0.06 ms / 0.10 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">47.0 k</td><td>insert 0.09 ms / 0.19 ms; scan 0.08 ms / 0.18 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">55.2 k</td><td>insert 0.24 ms / 2.6 ms; scan 0.19 ms / 2.1 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">30.1 k</td><td>read 0.02 ms / 0.03 ms; rmw 0.05 ms / 0.06 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">72.8 k</td><td>read 0.03 ms / 0.09 ms; rmw 0.07 ms / 0.15 ms</td></tr>
-<tr><td>fennec-server</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">81.3 k</td><td>read 0.09 ms / 0.49 ms; rmw 0.23 ms / 1.1 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">3.34 k</td><td>read 0.24 ms / 0.64 ms; update 0.33 ms / 1.1 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">7.88 k</td><td>read 0.32 ms / 1.5 ms; update 0.54 ms / 1.9 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">13.3 k</td><td>read 0.63 ms / 2.4 ms; update 1.4 ms / 5.7 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">4.50 k</td><td>read 0.20 ms / 0.84 ms; update 0.31 ms / 1.2 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">8.21 k</td><td>read 0.34 ms / 1.7 ms; update 0.53 ms / 2.0 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">18.2 k</td><td>read 0.68 ms / 2.9 ms; update 1.1 ms / 6.0 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">4.86 k</td><td>read 0.18 ms / 0.76 ms; insert 0.29 ms / 1.1 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">8.06 k</td><td>read 0.34 ms / 1.7 ms; insert 0.55 ms / 2.2 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">18.0 k</td><td>read 0.69 ms / 3.0 ms; insert 1.2 ms / 6.2 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">1.69 k</td><td>insert 0.45 ms / 2.5 ms; scan 0.44 ms / 2.6 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">2.67 k</td><td>insert 1.1 ms / 7.8 ms; scan 1.0 ms / 7.6 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">2.72 k</td><td>insert 4.0 ms / 21.6 ms; scan 4.2 ms / 25.8 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">2.36 k</td><td>read 0.23 ms / 0.72 ms; rmw 0.56 ms / 1.7 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">5.13 k</td><td>read 0.34 ms / 1.6 ms; rmw 0.92 ms / 2.8 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">9.43 k</td><td>read 0.69 ms / 2.9 ms; rmw 2.2 ms / 9.9 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">3.06 k</td><td>read 0.29 ms / 1.3 ms; update 0.30 ms / 1.4 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">7.78 k</td><td>read 0.38 ms / 1.8 ms; update 0.39 ms / 1.8 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">16.5 k</td><td>read 0.76 ms / 3.5 ms; update 0.82 ms / 3.7 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">3.08 k</td><td>read 0.29 ms / 1.4 ms; update 0.30 ms / 1.3 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">8.10 k</td><td>read 0.37 ms / 1.8 ms; update 0.38 ms / 1.8 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">17.5 k</td><td>read 0.72 ms / 3.2 ms; update 0.79 ms / 3.4 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">3.07 k</td><td>read 0.29 ms / 1.3 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">8.22 k</td><td>read 0.37 ms / 1.7 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">18.4 k</td><td>read 0.69 ms / 2.9 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">3.10 k</td><td>read 0.29 ms / 1.3 ms; insert 0.32 ms / 1.4 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">7.94 k</td><td>read 0.37 ms / 1.8 ms; insert 0.39 ms / 1.8 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">17.7 k</td><td>read 0.71 ms / 3.1 ms; insert 0.79 ms / 3.5 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">1.49 k</td><td>insert 0.35 ms / 1.7 ms; scan 0.53 ms / 2.8 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">2.55 k</td><td>insert 0.87 ms / 6.1 ms; scan 1.1 ms / 8.8 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">2.59 k</td><td>insert 3.7 ms / 22.2 ms; scan 4.3 ms / 27.7 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">2.07 k</td><td>read 0.29 ms / 1.3 ms; rmw 0.59 ms / 1.9 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">5.29 k</td><td>read 0.38 ms / 1.8 ms; rmw 0.78 ms / 2.5 ms</td></tr>
-<tr><td>fennec-server in Docker</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">11.2 k</td><td>read 0.75 ms / 3.6 ms; rmw 1.6 ms / 7.3 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">2.52 k</td><td>read 0.30 ms / 1.1 ms; update 0.42 ms / 1.4 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">5.97 k</td><td>read 0.42 ms / 1.7 ms; update 0.72 ms / 3.3 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">10.5 k</td><td>read 0.86 ms / 3.2 ms; update 1.7 ms / 10.7 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">3.09 k</td><td>read 0.28 ms / 1.1 ms; update 0.41 ms / 5.5 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">7.12 k</td><td>read 0.40 ms / 1.8 ms; update 0.67 ms / 7.0 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">13.0 k</td><td>read 0.91 ms / 4.4 ms; update 1.6 ms / 17.7 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">2.77 k</td><td>read 0.27 ms / 1.3 ms; insert 0.46 ms / 8.2 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">7.07 k</td><td>read 0.38 ms / 1.8 ms; insert 0.64 ms / 5.9 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">14.8 k</td><td>read 0.86 ms / 3.5 ms; insert 1.5 ms / 10.2 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">1.28 k</td><td>insert 0.51 ms / 3.2 ms; scan 0.63 ms / 3.4 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">2.04 k</td><td>insert 1.3 ms / 10.9 ms; scan 1.5 ms / 10.4 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">2.21 k</td><td>insert 4.8 ms / 26.3 ms; scan 5.5 ms / 30.5 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">1.74 k</td><td>read 0.31 ms / 1.1 ms; rmw 0.70 ms / 3.2 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">4.20 k</td><td>read 0.42 ms / 1.8 ms; rmw 1.1 ms / 5.5 ms</td></tr>
-<tr><td>PostgreSQL</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">7.91 k</td><td>read 0.88 ms / 3.5 ms; rmw 2.5 ms / 12.0 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">2.98 k</td><td>read 0.30 ms / 1.3 ms; update 0.31 ms / 1.2 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">7.04 k</td><td>read 0.42 ms / 1.9 ms; update 0.42 ms / 1.9 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">13.7 k</td><td>read 0.95 ms / 4.8 ms; update 0.96 ms / 4.9 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">2.99 k</td><td>read 0.28 ms / 1.4 ms; update 0.29 ms / 1.4 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">7.16 k</td><td>read 0.40 ms / 1.9 ms; update 0.41 ms / 1.9 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">13.7 k</td><td>read 0.91 ms / 4.8 ms; update 0.95 ms / 4.8 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">3.14 k</td><td>read 0.27 ms / 1.3 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">7.20 k</td><td>read 0.40 ms / 1.9 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">14.8 k</td><td>read 0.89 ms / 4.1 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">2.82 k</td><td>read 0.28 ms / 1.4 ms; insert 0.30 ms / 1.3 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">7.04 k</td><td>read 0.40 ms / 1.9 ms; insert 0.44 ms / 2.0 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">14.4 k</td><td>read 0.90 ms / 4.1 ms; insert 1.00 ms / 4.6 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">1.26 k</td><td>insert 0.30 ms / 1.9 ms; scan 0.63 ms / 3.4 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">2.00 k</td><td>insert 0.90 ms / 8.7 ms; scan 1.5 ms / 11.2 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">2.07 k</td><td>insert 4.4 ms / 28.7 ms; scan 5.9 ms / 34.3 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">2.09 k</td><td>read 0.27 ms / 1.4 ms; rmw 0.54 ms / 2.0 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">4.76 k</td><td>read 0.42 ms / 1.9 ms; rmw 0.89 ms / 3.1 ms</td></tr>
-<tr><td>PostgreSQL</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">9.22 k</td><td>read 0.95 ms / 4.4 ms; rmw 1.9 ms / 8.8 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">1.97 k</td><td>read 0.40 ms / 1.3 ms; update 0.53 ms / 1.7 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">4.37 k</td><td>read 0.51 ms / 2.1 ms; update 0.84 ms / 4.1 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">6.56 k</td><td>read 0.99 ms / 4.5 ms; update 2.2 ms / 15.5 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">2.48 k</td><td>read 0.35 ms / 1.4 ms; update 0.57 ms / 1.8 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">6.12 k</td><td>read 0.47 ms / 1.9 ms; update 0.82 ms / 3.1 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">11.1 k</td><td>read 1.1 ms / 5.0 ms; update 2.2 ms / 12.3 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">2.79 k</td><td>read 0.31 ms / 1.3 ms; insert 0.54 ms / 2.0 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">6.50 k</td><td>read 0.44 ms / 1.9 ms; insert 0.90 ms / 3.1 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">12.0 k</td><td>read 1.0 ms / 4.4 ms; insert 2.4 ms / 11.9 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">0.84 k</td><td>insert 0.78 ms / 4.9 ms; scan 1.0 ms / 5.1 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">1.94 k</td><td>insert 1.7 ms / 12.6 ms; scan 1.5 ms / 10.0 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">2.01 k</td><td>insert 5.7 ms / 29.2 ms; scan 6.0 ms / 31.9 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">1.33 k</td><td>read 0.39 ms / 1.5 ms; rmw 0.92 ms / 2.8 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">3.12 k</td><td>read 0.51 ms / 2.0 ms; rmw 1.4 ms / 5.7 ms</td></tr>
-<tr><td>MongoDB</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">5.00 k</td><td>read 1.1 ms / 5.1 ms; rmw 3.5 ms / 34.3 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">2.20 k</td><td>read 0.41 ms / 1.5 ms; update 0.41 ms / 1.5 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">5.22 k</td><td>read 0.52 ms / 2.8 ms; update 0.52 ms / 2.8 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">8.90 k</td><td>read 1.2 ms / 9.6 ms; update 1.3 ms / 10.0 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">2.22 k</td><td>read 0.41 ms / 1.5 ms; update 0.45 ms / 1.6 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">6.06 k</td><td>read 0.50 ms / 2.0 ms; update 0.53 ms / 2.1 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">11.8 k</td><td>read 1.1 ms / 5.2 ms; update 1.2 ms / 5.5 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">2.14 k</td><td>read 0.42 ms / 1.5 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">6.52 k</td><td>read 0.49 ms / 1.9 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">12.9 k</td><td>read 1.0 ms / 4.6 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">2.22 k</td><td>read 0.40 ms / 1.5 ms; insert 0.43 ms / 1.5 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">6.67 k</td><td>read 0.48 ms / 1.9 ms; insert 0.48 ms / 1.9 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">13.2 k</td><td>read 1.0 ms / 4.2 ms; insert 1.0 ms / 4.6 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">0.85 k</td><td>insert 0.47 ms / 2.3 ms; scan 1.0 ms / 4.9 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">1.96 k</td><td>insert 0.92 ms / 7.6 ms; scan 1.5 ms / 10.9 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">2.02 k</td><td>insert 4.4 ms / 26.3 ms; scan 6.0 ms / 33.8 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">1.40 k</td><td>read 0.43 ms / 1.6 ms; rmw 0.86 ms / 2.4 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">3.69 k</td><td>read 0.52 ms / 2.7 ms; rmw 1.1 ms / 5.1 ms</td></tr>
-<tr><td>MongoDB</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">6.60 k</td><td>read 1.2 ms / 8.8 ms; rmw 2.4 ms / 14.6 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">0.50 k</td><td>read 0.02 / 0.03 / 0.05 / 0.12 ms; update 4.0 / 4.0 / 4.9 / 14.8 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">1.01 k</td><td>read 0.02 / 0.07 / 0.10 / 11.3 ms; update 8.0 / 8.0 / 11.1 / 20.9 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">3.22 k</td><td>read 0.05 / 0.29 / 0.43 / 15.7 ms; update 8.0 / 19.0 / 25.0 / 75.0 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">4.90 k</td><td>read 0.01 / 0.02 / 0.03 / 1.1 ms; update 3.9 / 4.4 / 4.8 / 14.7 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">10.1 k</td><td>read 0.01 / 0.02 / 0.06 / 13.0 ms; update 7.7 / 8.0 / 10.8 / 38.1 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">39.4 k</td><td>read 0.01 / 0.09 / 0.35 / 14.4 ms; update 7.5 / 10.9 / 14.7 / 43.0 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">4.97 k</td><td>read 0.01 / 0.02 / 0.03 / 0.83 ms; insert 3.9 / 4.2 / 4.6 / 14.5 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">10.1 k</td><td>read 0.01 / 0.02 / 0.05 / 9.9 ms; insert 7.8 / 8.0 / 10.8 / 19.1 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">44.8 k</td><td>read 0.01 / 0.08 / 0.31 / 13.4 ms; insert 6.5 / 10.2 / 13.8 / 31.9 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">2.94 k</td><td>insert 4.0 / 4.5 / 4.7 / 13.9 ms; scan 0.14 / 0.28 / 0.32 / 1.0 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">9.75 k</td><td>insert 6.8 / 8.0 / 10.8 / 18.9 ms; scan 0.08 / 0.15 / 0.17 / 3.7 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">37.7 k</td><td>insert 6.7 / 8.2 / 11.5 / 21.7 ms; scan 0.08 / 0.22 / 0.42 / 9.9 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">0.50 k</td><td>read 0.02 / 0.03 / 0.04 / 0.09 ms; rmw 4.0 / 4.0 / 4.9 / 14.6 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">1.01 k</td><td>read 0.02 / 0.06 / 0.09 / 8.3 ms; rmw 8.0 / 8.0 / 10.9 / 20.3 ms</td></tr>
+<tr><td>fennecdb</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">4.05 k</td><td>read 0.03 / 0.27 / 0.38 / 16.6 ms; rmw 7.9 / 11.9 / 16.1 / 50.1 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">212 k</td><td>read 0.00 / 0.00 / 0.01 / 14.0 ms; update 0.00 / 0.01 / 0.01 / 63.2 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">178 k</td><td>read 0.00 / 0.09 / 0.17 / 28.8 ms; update 0.01 / 0.15 / 0.33 / 28.9 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">151 k</td><td>read 0.04 / 0.37 / 0.68 / 43.7 ms; update 0.06 / 0.41 / 0.71 / 44.3 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">410 k</td><td>read 0.00 / 0.00 / 0.00 / 0.20 ms; update 0.00 / 0.00 / 0.01 / 3.7 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">553 k</td><td>read 0.00 / 0.03 / 0.06 / 36.4 ms; update 0.01 / 0.12 / 0.21 / 36.6 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">545 k</td><td>read 0.00 / 0.13 / 0.28 / 5.2 ms; update 0.09 / 0.39 / 0.61 / 5.0 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">438 k</td><td>read 0.00 / 0.00 / 0.00 / 0.06 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">1433 k</td><td>read 0.00 / 0.00 / 0.00 / 3.5 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">1841 k</td><td>read 0.00 / 0.01 / 0.01 / 115 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">432 k</td><td>read 0.00 / 0.00 / 0.00 / 0.20 ms; insert 0.00 / 0.00 / 0.01 / 3.7 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">625 k</td><td>read 0.00 / 0.01 / 0.05 / 15.9 ms; insert 0.01 / 0.10 / 0.18 / 16.0 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">485 k</td><td>read 0.00 / 0.14 / 0.35 / 49.2 ms; insert 0.10 / 0.47 / 0.84 / 49.1 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">19.1 k</td><td>insert 0.01 / 0.01 / 0.01 / 0.44 ms; scan 0.06 / 0.10 / 0.10 / 2.7 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">42.3 k</td><td>insert 0.19 / 0.84 / 1.3 / 3.7 ms; scan 0.07 / 0.22 / 0.51 / 2.9 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">58.9 k</td><td>insert 0.17 / 1.6 / 3.7 / 80.2 ms; scan 0.10 / 1.1 / 2.0 / 89.4 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">192 k</td><td>read 0.00 / 0.00 / 0.01 / 15.2 ms; rmw 0.01 / 0.01 / 0.01 / 105 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">164 k</td><td>read 0.00 / 0.05 / 0.12 / 18.5 ms; rmw 0.01 / 0.15 / 0.30 / 21.4 ms</td></tr>
+<tr><td>fennecdb</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">121 k</td><td>read 0.02 / 0.30 / 0.56 / 27.5 ms; rmw 0.13 / 0.54 / 0.90 / 32.6 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">0.47 k</td><td>read 0.19 / 0.40 / 0.61 / 5.0 ms; update 4.0 / 4.8 / 8.1 / 55.7 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">0.47 k</td><td>read 0.18 / 0.43 / 0.63 / 4.6 ms; update 4.0 / 5.5 / 20.1 / 6 547 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">0.45 k</td><td>read 0.20 / 0.48 / 0.78 / 3.9 ms; update 4.0 / 18.2 / 2 533 / 12 385 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">3.68 k</td><td>read 0.01 / 0.22 / 0.44 / 5.6 ms; update 3.9 / 4.7 / 8.1 / 68.5 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">3.82 k</td><td>read 0.02 / 0.24 / 0.57 / 5.5 ms; update 4.0 / 70.8 / 388 / 2 312 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">3.80 k</td><td>read 0.02 / 0.26 / 0.62 / 6.9 ms; update 4.2 / 459 / 1 669 / 5 891 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">4.04 k</td><td>read 0.01 / 0.24 / 0.61 / 5.1 ms; insert 3.9 / 4.6 / 7.9 / 30.6 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">4.25 k</td><td>read 0.01 / 0.25 / 0.53 / 4.7 ms; insert 3.9 / 27.7 / 367 / 3 773 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">4.07 k</td><td>read 0.01 / 0.24 / 0.53 / 6.6 ms; insert 3.9 / 375 / 1 653 / 5 709 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">2.81 k</td><td>insert 3.9 / 4.6 / 8.0 / 31.0 ms; scan 0.08 / 0.68 / 1.00 / 11.9 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">3.37 k</td><td>insert 4.9 / 80.2 / 275 / 1 487 ms; scan 0.08 / 0.82 / 1.3 / 9.2 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">3.60 k</td><td>insert 7.7 / 489 / 1 602 / 3 887 ms; scan 0.08 / 0.71 / 1.2 / 10.4 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">0.47 k</td><td>read 0.05 / 0.42 / 0.73 / 3.1 ms; rmw 4.0 / 4.9 / 7.2 / 51.0 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">0.46 k</td><td>read 0.19 / 0.60 / 1.0 / 4.7 ms; rmw 4.0 / 6.5 / 202 / 4 179 ms</td></tr>
+<tr><td>SQLite</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">0.43 k</td><td>read 0.21 / 0.60 / 1.0 / 5.6 ms; rmw 4.0 / 152 / 2 122 / 8 714 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">32.1 k</td><td>read 0.00 / 0.01 / 0.15 / 31.4 ms; update 0.01 / 0.01 / 0.16 / 118 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">35.7 k</td><td>read 0.00 / 0.06 / 0.43 / 32.9 ms; update 0.01 / 0.14 / 1.9 / 984 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">29.4 k</td><td>read 0.01 / 0.16 / 0.51 / 19.0 ms; update 0.01 / 0.33 / 9.9 / 2 497 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">78.8 k</td><td>read 0.00 / 0.02 / 0.17 / 10.8 ms; update 0.01 / 0.09 / 0.18 / 65.5 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">79.7 k</td><td>read 0.00 / 0.22 / 0.42 / 20.9 ms; update 0.01 / 1.6 / 4.1 / 64.0 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">47.9 k</td><td>read 0.04 / 0.87 / 1.4 / 17.1 ms; update 0.44 / 10.0 / 38.0 / 662 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">279 k</td><td>read 0.00 / 0.00 / 0.01 / 7.7 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">1326 k</td><td>read 0.00 / 0.00 / 0.01 / 8.2 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">606 k</td><td>read 0.01 / 0.08 / 0.20 / 118 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">183 k</td><td>read 0.00 / 0.00 / 0.14 / 13.0 ms; insert 0.01 / 0.02 / 0.04 / 10.3 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">126 k</td><td>read 0.00 / 0.11 / 0.26 / 11.7 ms; insert 0.02 / 1.4 / 3.9 / 65.4 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">71.4 k</td><td>read 0.02 / 0.62 / 0.99 / 10.1 ms; insert 0.18 / 4.8 / 24.2 / 1 377 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">17.4 k</td><td>insert 0.01 / 0.03 / 0.04 / 17.4 ms; scan 0.04 / 0.17 / 0.63 / 14.2 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">28.4 k</td><td>insert 0.02 / 0.20 / 1.5 / 10.8 ms; scan 0.10 / 0.40 / 0.62 / 15.4 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">16.6 k</td><td>insert 0.18 / 4.1 / 10.6 / 101 ms; scan 0.93 / 2.0 / 2.7 / 14.6 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">34.6 k</td><td>read 0.00 / 0.01 / 0.16 / 16.4 ms; rmw 0.01 / 0.02 / 0.18 / 58.2 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">29.0 k</td><td>read 0.01 / 0.20 / 1.4 / 33.3 ms; rmw 0.01 / 1.3 / 4.1 / 148 ms</td></tr>
+<tr><td>SQLite</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">35.5 k</td><td>read 0.01 / 0.18 / 1.2 / 36.7 ms; rmw 0.01 / 2.7 / 10.4 / 1 698 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">0.53 k</td><td>read 0.14 / 0.19 / 0.26 / 8.5 ms; update 3.8 / 4.8 / 7.0 / 31.7 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">1.08 k</td><td>read 0.19 / 0.53 / 0.81 / 8.5 ms; update 7.0 / 8.5 / 11.2 / 28.9 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">3.94 k</td><td>read 0.33 / 0.89 / 1.3 / 8.7 ms; update 7.5 / 12.8 / 18.2 / 38.8 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">3.26 k</td><td>read 0.09 / 0.28 / 0.33 / 7.0 ms; update 3.9 / 4.8 / 6.1 / 22.0 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">10.1 k</td><td>read 0.07 / 0.11 / 0.22 / 1.5 ms; update 6.5 / 8.0 / 9.9 / 17.9 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">42.1 k</td><td>read 0.06 / 0.16 / 0.20 / 3.5 ms; update 6.3 / 8.0 / 10.4 / 27.5 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">3.68 k</td><td>read 0.08 / 0.13 / 0.15 / 1.4 ms; insert 3.9 / 4.6 / 5.4 / 18.5 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">10.0 k</td><td>read 0.07 / 0.11 / 0.14 / 1.9 ms; insert 6.6 / 8.0 / 9.9 / 18.9 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">41.8 k</td><td>read 0.06 / 0.16 / 0.20 / 3.4 ms; insert 6.4 / 7.9 / 10.4 / 20.1 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">3.30 k</td><td>insert 3.5 / 4.5 / 4.9 / 14.1 ms; scan 0.13 / 0.21 / 0.24 / 0.47 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">10.9 k</td><td>insert 5.7 / 7.8 / 8.7 / 18.0 ms; scan 0.08 / 0.15 / 0.18 / 0.63 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">40.8 k</td><td>insert 5.9 / 7.9 / 9.9 / 18.5 ms; scan 0.08 / 0.23 / 0.32 / 2.9 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">0.49 k</td><td>read 0.14 / 0.18 / 0.21 / 1.8 ms; rmw 3.9 / 4.9 / 6.4 / 18.7 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">1.04 k</td><td>read 0.16 / 0.31 / 0.50 / 2.1 ms; rmw 7.5 / 8.3 / 11.9 / 22.0 ms</td></tr>
+<tr><td>fennec-server</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">4.05 k</td><td>read 0.30 / 0.55 / 0.75 / 10.2 ms; rmw 7.7 / 9.1 / 12.5 / 28.7 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">44.2 k</td><td>read 0.02 / 0.03 / 0.03 / 5.5 ms; update 0.02 / 0.03 / 0.04 / 17.1 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">107 k</td><td>read 0.03 / 0.07 / 0.09 / 42.9 ms; update 0.03 / 0.07 / 0.10 / 56.4 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">110 k</td><td>read 0.10 / 0.29 / 0.54 / 34.8 ms; update 0.13 / 0.38 / 0.70 / 35.1 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">44.0 k</td><td>read 0.02 / 0.03 / 0.03 / 0.54 ms; update 0.03 / 0.03 / 0.04 / 4.0 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">123 k</td><td>read 0.03 / 0.06 / 0.08 / 1.2 ms; update 0.03 / 0.06 / 0.09 / 2.0 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">154 k</td><td>read 0.09 / 0.16 / 0.26 / 58.6 ms; update 0.11 / 0.21 / 0.37 / 11.4 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">44.1 k</td><td>read 0.02 / 0.03 / 0.03 / 0.16 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">123 k</td><td>read 0.03 / 0.06 / 0.08 / 0.19 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">155 k</td><td>read 0.10 / 0.15 / 0.24 / 57.5 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">44.0 k</td><td>read 0.02 / 0.03 / 0.03 / 1.0 ms; insert 0.03 / 0.03 / 0.04 / 6.7 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">118 k</td><td>read 0.03 / 0.06 / 0.08 / 2.2 ms; insert 0.04 / 0.07 / 0.10 / 5.4 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">149 k</td><td>read 0.09 / 0.18 / 0.35 / 45.6 ms; insert 0.12 / 0.24 / 0.46 / 22.3 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">17.8 k</td><td>insert 0.03 / 0.04 / 0.07 / 0.43 ms; scan 0.06 / 0.09 / 0.10 / 0.21 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">47.0 k</td><td>insert 0.09 / 0.15 / 0.19 / 0.60 ms; scan 0.08 / 0.15 / 0.18 / 0.65 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">55.2 k</td><td>insert 0.24 / 0.89 / 2.6 / 38.7 ms; scan 0.19 / 0.74 / 2.1 / 54.8 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">30.1 k</td><td>read 0.02 / 0.03 / 0.03 / 5.8 ms; rmw 0.05 / 0.05 / 0.06 / 18.9 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">72.8 k</td><td>read 0.03 / 0.06 / 0.09 / 10.6 ms; rmw 0.07 / 0.12 / 0.15 / 20.7 ms</td></tr>
+<tr><td>fennec-server</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">81.3 k</td><td>read 0.09 / 0.24 / 0.49 / 18.1 ms; rmw 0.23 / 0.53 / 1.1 / 53.0 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">3.34 k</td><td>read 0.24 / 0.26 / 0.64 / 11.0 ms; update 0.33 / 0.37 / 1.1 / 11.8 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">7.88 k</td><td>read 0.32 / 0.95 / 1.5 / 24.1 ms; update 0.54 / 1.3 / 1.9 / 24.6 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">13.3 k</td><td>read 0.63 / 1.4 / 2.4 / 33.8 ms; update 1.4 / 3.0 / 5.7 / 48.0 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">4.50 k</td><td>read 0.20 / 0.26 / 0.84 / 18.6 ms; update 0.31 / 0.45 / 1.2 / 4.4 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">8.21 k</td><td>read 0.34 / 1.3 / 1.7 / 14.1 ms; update 0.53 / 1.5 / 2.0 / 13.0 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">18.2 k</td><td>read 0.68 / 1.7 / 2.9 / 50.0 ms; update 1.1 / 2.4 / 6.0 / 47.3 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">4.86 k</td><td>read 0.18 / 0.23 / 0.76 / 11.9 ms; insert 0.29 / 0.44 / 1.1 / 10.9 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">8.06 k</td><td>read 0.34 / 1.3 / 1.7 / 12.7 ms; insert 0.55 / 1.6 / 2.2 / 13.0 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">18.0 k</td><td>read 0.69 / 1.7 / 3.0 / 40.7 ms; insert 1.2 / 2.5 / 6.2 / 39.3 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">1.69 k</td><td>insert 0.45 / 1.7 / 2.5 / 14.2 ms; scan 0.44 / 1.6 / 2.6 / 26.2 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">2.67 k</td><td>insert 1.1 / 4.0 / 7.8 / 34.5 ms; scan 1.0 / 4.1 / 7.6 / 35.3 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">2.72 k</td><td>insert 4.0 / 13.3 / 21.6 / 45.3 ms; scan 4.2 / 16.4 / 25.8 / 48.1 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">2.36 k</td><td>read 0.23 / 0.26 / 0.72 / 12.2 ms; rmw 0.56 / 0.63 / 1.7 / 17.7 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">5.13 k</td><td>read 0.34 / 1.2 / 1.6 / 22.3 ms; rmw 0.92 / 2.1 / 2.8 / 23.5 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">9.43 k</td><td>read 0.69 / 1.5 / 2.9 / 36.4 ms; rmw 2.2 / 4.2 / 9.9 / 54.6 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">3.06 k</td><td>read 0.29 / 0.37 / 1.3 / 11.1 ms; update 0.30 / 0.40 / 1.4 / 12.7 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">7.78 k</td><td>read 0.38 / 1.4 / 1.8 / 12.4 ms; update 0.39 / 1.4 / 1.8 / 12.4 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">16.5 k</td><td>read 0.76 / 1.8 / 3.5 / 49.2 ms; update 0.82 / 1.9 / 3.7 / 51.6 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">3.08 k</td><td>read 0.29 / 0.40 / 1.4 / 12.9 ms; update 0.30 / 0.43 / 1.3 / 6.0 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">8.10 k</td><td>read 0.37 / 1.3 / 1.8 / 15.3 ms; update 0.38 / 1.3 / 1.8 / 12.4 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">17.5 k</td><td>read 0.72 / 1.8 / 3.2 / 51.0 ms; update 0.79 / 1.9 / 3.4 / 50.2 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">3.07 k</td><td>read 0.29 / 0.39 / 1.3 / 11.5 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">8.22 k</td><td>read 0.37 / 1.3 / 1.7 / 11.6 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">18.4 k</td><td>read 0.69 / 1.7 / 2.9 / 39.6 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">3.10 k</td><td>read 0.29 / 0.39 / 1.3 / 17.7 ms; insert 0.32 / 0.43 / 1.4 / 16.1 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">7.94 k</td><td>read 0.37 / 1.3 / 1.8 / 17.6 ms; insert 0.39 / 1.4 / 1.8 / 11.0 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">17.7 k</td><td>read 0.71 / 1.8 / 3.1 / 36.7 ms; insert 0.79 / 1.9 / 3.5 / 36.7 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">1.49 k</td><td>insert 0.35 / 1.3 / 1.7 / 11.3 ms; scan 0.53 / 1.7 / 2.8 / 20.0 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">2.55 k</td><td>insert 0.87 / 3.2 / 6.1 / 26.6 ms; scan 1.1 / 4.2 / 8.8 / 38.7 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">2.59 k</td><td>insert 3.7 / 12.6 / 22.2 / 36.2 ms; scan 4.3 / 17.2 / 27.7 / 66.5 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">2.07 k</td><td>read 0.29 / 0.39 / 1.3 / 12.1 ms; rmw 0.59 / 1.2 / 1.9 / 16.5 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">5.29 k</td><td>read 0.38 / 1.3 / 1.8 / 19.5 ms; rmw 0.78 / 2.0 / 2.5 / 23.3 ms</td></tr>
+<tr><td>fennec-server in Docker</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">11.2 k</td><td>read 0.75 / 1.9 / 3.6 / 77.9 ms; rmw 1.6 / 3.4 / 7.3 / 79.3 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">2.52 k</td><td>read 0.30 / 0.36 / 1.1 / 11.1 ms; update 0.42 / 0.65 / 1.4 / 15.5 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">5.97 k</td><td>read 0.42 / 1.0 / 1.7 / 18.5 ms; update 0.72 / 1.5 / 3.3 / 32.3 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">10.5 k</td><td>read 0.86 / 1.8 / 3.2 / 67.3 ms; update 1.7 / 3.6 / 10.7 / 72.4 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">3.09 k</td><td>read 0.28 / 0.44 / 1.1 / 13.5 ms; update 0.41 / 0.98 / 5.5 / 13.9 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">7.12 k</td><td>read 0.40 / 1.4 / 1.8 / 14.5 ms; update 0.67 / 2.0 / 7.0 / 16.4 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">13.0 k</td><td>read 0.91 / 2.1 / 4.4 / 56.5 ms; update 1.6 / 4.9 / 17.7 / 512 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">2.77 k</td><td>read 0.27 / 0.46 / 1.3 / 36.2 ms; insert 0.46 / 1.8 / 8.2 / 168 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">7.07 k</td><td>read 0.38 / 1.4 / 1.8 / 45.1 ms; insert 0.64 / 2.0 / 5.9 / 178 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">14.8 k</td><td>read 0.86 / 1.9 / 3.5 / 54.0 ms; insert 1.5 / 3.9 / 10.2 / 71.6 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">1.28 k</td><td>insert 0.51 / 1.8 / 3.2 / 14.6 ms; scan 0.63 / 1.8 / 3.4 / 25.8 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">2.04 k</td><td>insert 1.3 / 4.8 / 10.9 / 38.3 ms; scan 1.5 / 4.7 / 10.4 / 44.4 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">2.21 k</td><td>insert 4.8 / 15.5 / 26.3 / 70.1 ms; scan 5.5 / 18.5 / 30.5 / 81.4 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">1.74 k</td><td>read 0.31 / 0.44 / 1.1 / 9.2 ms; rmw 0.70 / 1.1 / 3.2 / 94.6 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">4.20 k</td><td>read 0.42 / 1.2 / 1.8 / 14.0 ms; rmw 1.1 / 2.4 / 5.5 / 62.1 ms</td></tr>
+<tr><td>PostgreSQL</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">7.91 k</td><td>read 0.88 / 1.9 / 3.5 / 49.6 ms; rmw 2.5 / 5.4 / 12.0 / 67.7 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">2.98 k</td><td>read 0.30 / 0.47 / 1.3 / 12.0 ms; update 0.31 / 0.49 / 1.2 / 11.1 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">7.04 k</td><td>read 0.42 / 1.4 / 1.9 / 32.3 ms; update 0.42 / 1.4 / 1.9 / 28.5 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">13.7 k</td><td>read 0.95 / 2.2 / 4.8 / 53.6 ms; update 0.96 / 2.2 / 4.9 / 55.8 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">2.99 k</td><td>read 0.28 / 0.51 / 1.4 / 42.1 ms; update 0.29 / 0.54 / 1.4 / 24.7 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">7.16 k</td><td>read 0.40 / 1.4 / 1.9 / 25.9 ms; update 0.41 / 1.4 / 1.9 / 8.7 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">13.7 k</td><td>read 0.91 / 2.1 / 4.8 / 64.2 ms; update 0.95 / 2.2 / 4.8 / 75.7 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">3.14 k</td><td>read 0.27 / 0.49 / 1.3 / 48.7 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">7.20 k</td><td>read 0.40 / 1.4 / 1.9 / 17.5 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">14.8 k</td><td>read 0.89 / 2.0 / 4.1 / 50.9 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">2.82 k</td><td>read 0.28 / 0.51 / 1.4 / 50.3 ms; insert 0.30 / 0.52 / 1.3 / 7.1 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">7.04 k</td><td>read 0.40 / 1.4 / 1.9 / 41.7 ms; insert 0.44 / 1.5 / 2.0 / 15.4 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">14.4 k</td><td>read 0.90 / 2.1 / 4.1 / 52.7 ms; insert 1.00 / 2.3 / 4.6 / 43.7 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">1.26 k</td><td>insert 0.30 / 1.2 / 1.9 / 11.0 ms; scan 0.63 / 1.9 / 3.4 / 28.2 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">2.00 k</td><td>insert 0.90 / 3.2 / 8.7 / 29.2 ms; scan 1.5 / 4.8 / 11.2 / 62.7 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">2.07 k</td><td>insert 4.4 / 14.9 / 28.7 / 66.3 ms; scan 5.9 / 19.8 / 34.3 / 88.0 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">2.09 k</td><td>read 0.27 / 0.52 / 1.4 / 18.1 ms; rmw 0.54 / 0.94 / 2.0 / 19.5 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">4.76 k</td><td>read 0.42 / 1.4 / 1.9 / 14.3 ms; rmw 0.89 / 2.1 / 3.1 / 17.8 ms</td></tr>
+<tr><td>PostgreSQL</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">9.22 k</td><td>read 0.95 / 2.2 / 4.4 / 62.7 ms; rmw 1.9 / 4.0 / 8.8 / 67.3 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>A</td><td class="n">1</td><td class="n">1.97 k</td><td>read 0.40 / 0.54 / 1.3 / 16.3 ms; update 0.53 / 0.91 / 1.7 / 102 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>A</td><td class="n">4</td><td class="n">4.37 k</td><td>read 0.51 / 1.3 / 2.1 / 43.4 ms; update 0.84 / 1.9 / 4.1 / 383 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>A</td><td class="n">16</td><td class="n">6.56 k</td><td>read 0.99 / 2.2 / 4.5 / 65.6 ms; update 2.2 / 4.6 / 15.5 / 524 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>B</td><td class="n">1</td><td class="n">2.48 k</td><td>read 0.35 / 0.55 / 1.4 / 22.1 ms; update 0.57 / 1.1 / 1.8 / 33.6 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>B</td><td class="n">4</td><td class="n">6.12 k</td><td>read 0.47 / 1.4 / 1.9 / 66.6 ms; update 0.82 / 1.9 / 3.1 / 265 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>B</td><td class="n">16</td><td class="n">11.1 k</td><td>read 1.1 / 2.4 / 5.0 / 72.4 ms; update 2.2 / 4.8 / 12.3 / 509 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>D</td><td class="n">1</td><td class="n">2.79 k</td><td>read 0.31 / 0.45 / 1.3 / 15.7 ms; insert 0.54 / 1.1 / 2.0 / 9.2 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>D</td><td class="n">4</td><td class="n">6.50 k</td><td>read 0.44 / 1.4 / 1.9 / 21.1 ms; insert 0.90 / 2.0 / 3.1 / 69.7 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>D</td><td class="n">16</td><td class="n">12.0 k</td><td>read 1.0 / 2.2 / 4.4 / 72.3 ms; insert 2.4 / 4.9 / 11.9 / 203 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>E</td><td class="n">1</td><td class="n">0.84 k</td><td>insert 0.78 / 2.0 / 4.9 / 13.3 ms; scan 1.0 / 2.5 / 5.1 / 29.4 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>E</td><td class="n">4</td><td class="n">1.94 k</td><td>insert 1.7 / 5.7 / 12.6 / 46.3 ms; scan 1.5 / 4.9 / 10.0 / 46.5 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>E</td><td class="n">16</td><td class="n">2.01 k</td><td>insert 5.7 / 17.7 / 29.2 / 63.5 ms; scan 6.0 / 19.5 / 31.9 / 84.8 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>F</td><td class="n">1</td><td class="n">1.33 k</td><td>read 0.39 / 0.57 / 1.5 / 10.0 ms; rmw 0.92 / 1.5 / 2.8 / 155 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>F</td><td class="n">4</td><td class="n">3.12 k</td><td>read 0.51 / 1.4 / 2.0 / 44.2 ms; rmw 1.4 / 2.7 / 5.7 / 283 ms</td></tr>
+<tr><td>MongoDB</td><td>durable</td><td>F</td><td class="n">16</td><td class="n">5.00 k</td><td>read 1.1 / 2.5 / 5.1 / 60.4 ms; rmw 3.5 / 7.5 / 34.3 / 597 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>A</td><td class="n">1</td><td class="n">2.20 k</td><td>read 0.41 / 0.71 / 1.5 / 53.4 ms; update 0.41 / 0.72 / 1.5 / 58.6 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>A</td><td class="n">4</td><td class="n">5.22 k</td><td>read 0.52 / 1.6 / 2.8 / 72.0 ms; update 0.52 / 1.6 / 2.8 / 67.1 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>A</td><td class="n">16</td><td class="n">8.90 k</td><td>read 1.2 / 3.5 / 9.6 / 135 ms; update 1.3 / 3.6 / 10.0 / 132 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>B</td><td class="n">1</td><td class="n">2.22 k</td><td>read 0.41 / 0.74 / 1.5 / 13.1 ms; update 0.45 / 0.79 / 1.6 / 7.3 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>B</td><td class="n">4</td><td class="n">6.06 k</td><td>read 0.50 / 1.5 / 2.0 / 76.4 ms; update 0.53 / 1.5 / 2.1 / 14.8 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>B</td><td class="n">16</td><td class="n">11.8 k</td><td>read 1.1 / 2.5 / 5.2 / 90.6 ms; update 1.2 / 2.7 / 5.5 / 69.7 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>C</td><td class="n">1</td><td class="n">2.14 k</td><td>read 0.42 / 0.77 / 1.5 / 45.6 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>C</td><td class="n">4</td><td class="n">6.52 k</td><td>read 0.49 / 1.4 / 1.9 / 16.2 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>C</td><td class="n">16</td><td class="n">12.9 k</td><td>read 1.0 / 2.2 / 4.6 / 66.9 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>D</td><td class="n">1</td><td class="n">2.22 k</td><td>read 0.40 / 0.69 / 1.5 / 70.6 ms; insert 0.43 / 0.63 / 1.5 / 6.4 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>D</td><td class="n">4</td><td class="n">6.67 k</td><td>read 0.48 / 1.4 / 1.9 / 16.8 ms; insert 0.48 / 1.4 / 1.9 / 16.5 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>D</td><td class="n">16</td><td class="n">13.2 k</td><td>read 1.0 / 2.2 / 4.2 / 62.8 ms; insert 1.0 / 2.2 / 4.6 / 38.9 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>E</td><td class="n">1</td><td class="n">0.85 k</td><td>insert 0.47 / 1.4 / 2.3 / 12.4 ms; scan 1.0 / 2.5 / 4.9 / 31.5 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>E</td><td class="n">4</td><td class="n">1.96 k</td><td>insert 0.92 / 3.3 / 7.6 / 30.2 ms; scan 1.5 / 5.1 / 10.9 / 62.2 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>E</td><td class="n">16</td><td class="n">2.02 k</td><td>insert 4.4 / 14.0 / 26.3 / 71.0 ms; scan 6.0 / 20.1 / 33.8 / 66.8 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>F</td><td class="n">1</td><td class="n">1.40 k</td><td>read 0.43 / 0.79 / 1.6 / 30.4 ms; rmw 0.86 / 1.6 / 2.4 / 71.7 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>F</td><td class="n">4</td><td class="n">3.69 k</td><td>read 0.52 / 1.6 / 2.7 / 67.9 ms; rmw 1.1 / 2.5 / 5.1 / 78.5 ms</td></tr>
+<tr><td>MongoDB</td><td>buffered</td><td>F</td><td class="n">16</td><td class="n">6.60 k</td><td>read 1.2 / 3.1 / 8.8 / 96.5 ms; rmw 2.4 / 6.1 / 14.6 / 104 ms</td></tr>
 <!-- ycsb redis: grid -->
 </tbody>
 </table>
 </div>
 </details>
+
+<h2 id="soak">Eight hours, killed fifteen times</h2>
+
+<p>A short run says nothing of a leak, a compaction that comes too late or a
+restart that does not come back. The soak runs fennec-server in a container
+whose memory limit (512 MB) is under its file (1 000 000 records, 1.1 GB
+live), a second container following it as a replica, for 8 hours at a fixed
+open-loop rate: 50% or 80% of the slowest three minutes of its own 30-minute
+peak. Every 30 minutes the primary is killed, every 20 it is compacted, and
+a backup is taken on a schedule. After each kill the primary must be back
+within 120 s, losing no write older than the sync's own window (0 ms under <code>--sync always</code>, 650 ms under <code>--sync 250</code>), and at the end every key is
+read back from the primary, the replica and the backup.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>run</th><th>sync</th><th class="n">rate</th><th class="n">operations</th><th class="n">kills</th><th class="n">errors</th><th class="n">mismatches</th><th class="n">lost writes</th><th class="n">longest restart (bound 120 s)</th></tr></thead>
+<tbody>
+<tr><td>p6-s250-50</td><td>--sync 250</td><td class="n">1 919/s</td><td class="n">55 266 783</td><td class="n">15</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">3.8 s</td></tr>
+<tr><td>p6c-s250-80</td><td>--sync 250</td><td class="n">3 020/s</td><td class="n">86 960 886</td><td class="n">15</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">6.8 s</td></tr>
+<tr><td>p6g-salways-50</td><td>--sync always</td><td class="n">1 598/s</td><td class="n">46 021 567</td><td class="n">15</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">10.4 s</td></tr>
+<tr><td>p6g-salways-80</td><td>--sync always</td><td class="n">2 557/s</td><td class="n">73 634 142</td><td class="n">15</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">5.7 s</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Four runs of 8 hours passed every criterion: 0 errors, 0 mismatches, no
+write lost beyond that window across 15 kills each. The host is a MacBook Air with 8 cores and
+8 GiB, the servers in Docker Desktop, so 80% is near its limit and 50% is the
+load it sustains with headroom. A server that leaks slower than some 5 MB an
+hour passes the memory criterion. The rows of each run's start and end are in
+<code>crates/fennec-bench/results/soak.tsv</code>; the design, the criteria
+and what the run cannot see are in <code>docs/design/benchmarks.md</code>
+under "The soak".</p>
 
 <h2 id="larger-than-memory">Live data larger than memory</h2>
 
