@@ -514,6 +514,95 @@ gzipped, minified. The third's grew it by 0.7 KB, nearly all comments,
 0.3 KB gzipped and 0.2 KB brotli (284, 88 and 74 KB; 363 KB brotli with
 the module), and by 28 bytes minified.
 
+### What a reload keeps
+
+A replica's write is applied in the call and queued in its `_sync_queue`,
+and the persist that stores the queue runs after it, in the background
+(`#persistSoon`). Nothing told the page when that persist ended: the
+collab example's browser test reloaded a page right after the tenth drop
+of a card, and the server was sent nine (`examples/collab/README.md`, gap
+22); the test waited for IndexedDB to go quiet instead.
+
+Two shapes were weighed. (a) A write's promise settling only once its
+queue entry is stored as well; (b) `stored()` beside `pushed()`, resolving
+once every write made so far is in IndexedDB. (a) cost little where it was
+measured: one write at a time, each insert's promise and a `stored()`
+asked at once, the time from the write to each, 300 writes after 30 with a
+release `fennec-server` on loopback, twice (the pull request names the
+scripts): in headless Chrome 159, its timer coarsened to 0.1 ms, the server answered
+in 0.7 to 0.9 ms at the median and the store was there 0.7 to 0.9 ms after
+the write, 1.7 to 2.3 ms at p99, so (a) would have added a median 0 to 0.2
+ms and 1.1 to 1.2 ms at p99; offline the store was there 0.2 ms after the
+write (1.5 to 2.0 at p99). Node 26 over `web/idb.fake.js`: 0.37 to 0.46 ms
+online and 0.06 to 0.07 offline, (a) adding 0 at the median and 0.16 to
+0.29 ms at p99. It was not cost that decided against (a): a write's
+promise settles with the server's answer, which never comes offline, so a
+page cannot await it -- the example's drop handler does not -- and (a)
+says nothing of the store until the network is back, the very case a
+reload loses writes in. `stored()` says it at once either way, and asks
+nothing of a write: the apply stays synchronous and the write's path is as
+it was, the persist's end setting one field more (`#unstored`).
+
+A leader's `stored()` calls `#persistSoon`: with one out that one goes on
+once more (`#persistAgain`), so a write made while it was out -- after it
+drained the journal -- is stored before `stored()` resolves, and a write
+made after the call is stored too, which costs nothing (`persistNow`
+returns at once when nothing was written) but the promise's progress where
+writes come faster than a persist takes: the review's page writing and
+calling `stored()` every `setImmediate` saw the first resolve once its loop
+of a second ended, one writing every 1 to 16 ms within 1.2 ms. With none
+out it starts one: a
+persist that failed is tried again (its drained writes went nowhere, and
+the next stores an image), rather than `stored()` being handed a failure
+the next write would have mended. Closed, it starts none and answers how
+the last persist ended (`#unstored`): resolving there would say a write
+was kept that the close's persist failed to store. Where the tab stores
+nothing -- the key held by another replica, a store it cannot restore --
+it rejects with `unkept`'s reason: the writes are this tab's memory alone.
+
+A follower stores nothing: its writes go to the leader as `op` messages,
+which the leader adopts and persists. Its `stored()` posts `stored` with a
+fresh id on the same channel after them -- a channel delivers one sender's
+messages in order, and the leader handles `op` and `stored` before its
+first `await` -- and the leader answers `kept` once its own `stored()`
+settled, the failure's message with it. The ask carries the follower's key
+(`k`): tabs of one url and shapes share a leader whatever they persist
+under (the election's name holds no key), and one storing nothing under
+that key -- no `persist`, another key, a file -- answers that it stored
+nothing there, as it does a failure with an empty message, which `kept`
+would read as none. Answered by its own `stored()`, which resolves at once
+where it stores nothing, the follower was told stored while IndexedDB held
+none of its writes (the review of #915). Every pending call of the follower
+resolves on the answer to its last ask, which covers the earlier ones; an
+id is needed since every tab hears `kept`, and another follower's answer
+may have come before this one's writes reached the leader. A leader that
+closed before it answered never answers (its channel is closed), so the
+follower asks each new leader again when it announces itself, after
+handing it its queue (`leader`), and asks itself when it takes the lead
+(`#lead`). Its close rejects what it had out: the leader may store the
+writes still, but nothing will tell this replica.
+
+`pagehide` and `visibilitychange` were considered and add nothing: a page
+cannot hold its unload for a promise, and the persist already starts in
+the write's own call. A page that reloads or navigates itself awaits
+`stored()` first; a reload by the user in that millisecond loses the
+writes it caught, as before.
+
+`web/fennec.sync.test.js` holds each branch, the store copied at the
+moment `stored()` resolved and opened in a fresh IndexedDB as a reload
+would (`reloaded`): ten writes offline all come back (`a reload once
+stored() resolved keeps every write made before it`; resolving at once,
+none did), a follower's write is in the leader's store, the tab that
+stores nothing is refused, a failed persist is tried again and a closed
+replica answers its failure, and a follower is answered by the next
+leader, by itself once it leads, and refused at its close, and refused
+where the leader stores nothing under its key or failed with no message --
+eleven mutations of the code, each failing a test. The offline-reload test that
+waited 50 ms for IndexedDB awaits `stored()` now.
+
+The client grows by 1 840 bytes, 562 gzipped and 452 under brotli -- 75
+KB where the docs quote it, 74 before -- of which a third is comments.
+
 ### In real browsers
 
 `web/fennec.persist.test.js` and `web/fennec.file.test.js` hold these calls

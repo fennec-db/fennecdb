@@ -252,6 +252,7 @@ const db = await sync({
   onRefused: (e) => toast(e.quota ? 'This workspace is full' : e.reason ?? `${e.status}: ${e.message}`),
 });
 await db.pushed();                                 // every write answered
+await db.stored();                                 // every write in IndexedDB: what a reload keeps
 </pre>
 
 <p id="token-refusals"><b>A token refused.</b> The provider is handed a
@@ -362,11 +363,25 @@ a token again, and
 Writes left from before go before the streams open again, so what they
 bring holds them.</p>
 
-<p><b>A reload.</b> With <code>persist</code> -- or a <code>local</code> kept in
-a file (<code>openFile</code>) -- the queue is stored with the replica the
-moment a write is made, and a page opened again sends what it had not,
-under the same keys. Without either, a closed page takes its unsent writes
-with it.</p>
+<p id="stored"><b>A reload.</b> With <code>persist</code> the queue is stored
+with the replica in IndexedDB as each write is made, in the background --
+in Chrome a median 0.2 ms after an offline write, 0.7 to 0.9 ms after one
+sent to a server on the same machine -- and a page opened again sends what it had
+not, under the same keys. <code>stored()</code> resolves once every write made so far is
+there: a page that reloads or leaves itself awaits it first, since a reload
+in that moment took the write with it. A tab that follows asks the tab that
+leads, which stores its writes -- and is refused where that tab stores
+nothing under its <code>persist</code> key, since tabs on one
+<code>url</code> and shapes share a leader whatever they persist under.
+It rejects where the tab stores nothing
+(<code>status()</code>'s <code>unkept</code>), where its persist failed --
+a failed one is tried again first -- and where the replica closes before
+it is answered. A <code>local</code> kept in a file (<code>openFile</code>)
+holds each write once it returns, and <code>stored()</code> resolves at
+once there, as it does without <code>persist</code>. Without either, a
+closed page takes its unsent writes with it. The write's own promise
+settles with the server's answer, which offline never comes, so it says
+nothing of the store.</p>
 
 <p><b>Backoff.</b> 250 ms, doubling to 15 s, with 30% jitter on top so a
 server back up is not met by every client at once; a stream that cannot

@@ -445,7 +445,11 @@ Each names what shows it and what the example does instead.
     nothing tells the page it is stored: a reload right after the tenth
     drop's write sent nine after it (browser test 3, before it waited for
     IndexedDB to go quiet). Lacking: a promise for "stored", or the queue
-    stored before the write's promise is handed back.
+    stored before the write's promise is handed back. Fixed in #915:
+    `db.stored()` resolves once every write made so far is in IndexedDB, a
+    follower's once the leader stored it ([A
+    reload](https://fennecdb.com/docs/sync#stored)); the test still waits
+    for IndexedDB to go quiet.
 23. **The router has no gauge of a tenant's open streams** (new): the
     design meant to count the page's streams from `/_metrics`, and nothing
     there counts them by tenant (`fennec_node_streams` is a node's
