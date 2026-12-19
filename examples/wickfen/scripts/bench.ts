@@ -38,7 +38,7 @@ import { MATCH_SCHEMA } from '../src/cluster.ts';
 import { churned, Gate, LIVE_QUERY, MATCH_QUOTA, type Failed } from '../src/gate.ts';
 import { moves } from '../src/model.ts';
 import { neighbours } from '../src/maps.ts';
-import { m9 } from './budget.ts';
+import { chromeAt, m9 } from './budget.ts';
 import { harness, ROUTER, type Harness, type MadeTest } from '../test/harness.ts';
 
 const SMOKE = process.env.WICKFEN_BENCH_SIZE === 'smoke';
@@ -49,6 +49,8 @@ const IDS = ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11',
 const ONLY = process.env.WICKFEN_BENCH_ONLY?.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
 for (const id of ONLY ?? []) if (!IDS.includes(id)) throw new Error(`WICKFEN_BENCH_ONLY: no measurement ${id} (${IDS.join(', ')})`);
 const want = (...ids: string[]) => !ONLY || ids.some((id) => ONLY.includes(id));
+// M9's Chrome, found before anything runs (scripts/budget.ts).
+const CHROME = want('M9') ? chromeAt() : '';
 
 type Row = Record<string, string | number>;
 interface Table {
@@ -716,7 +718,7 @@ async function bench(syncMode: string) {
     // M9: the page's connection budget, in Chrome. The browser's, not the
     // server's: under the first --sync alone.
     if (want('M9') && syncMode === SYNCS[0]) {
-      table('M9', tag("The page's connection budget: an order's stall in Chrome (requestStart - startTime), ms, one match open or two in two tabs, over HTTP/1.1 and through an HTTP/2 front"), await m9(h, { smoke: SMOKE }));
+      table('M9', tag("The page's connection budget: an order's stall in Chrome (requestStart - startTime), ms, one match open or two in two tabs, over HTTP/1.1 and through an HTTP/2 front"), await m9(h, { smoke: SMOKE, chrome: CHROME }));
     }
   } finally {
     await h.stop();

@@ -5,7 +5,8 @@
 // same browser (eight streams, one origin): over HTTP/1.1 straight to the
 // page's server, then through an HTTP/2 front (`node:http2` with a
 // certificate made for the run) before it, which exists in this bench alone.
-// CHROME_PATH names the browser (Chrome's own place on a Mac otherwise).
+// CHROME_PATH names the browser (Chrome's own place on a Mac otherwise),
+// found before a run measures anything (`chromeAt`).
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { Agent, request, type Server } from 'node:http';
@@ -86,14 +87,40 @@ async function stallOf(page: Page, i: number): Promise<Stall> {
   return (await h.jsonValue()) as Stall;
 }
 
+/**
+ * A hex in reach clicked in one turn of the page's own: `render()` draws the
+ * board anew at each live callback, and `page.click` finds its node, then
+ * scrolls to it and clicks in later turns, by which the node may be one
+ * replaced -- "Node is either not clickable or not an Element", in 4 smoke
+ * runs of M9 in 6 on a loaded machine.
+ */
+async function clickReach(page: Page): Promise<void> {
+  const found = await page.evaluate(() => {
+    const el = document.querySelector('#board .hex.reach');
+    el?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return !!el;
+  });
+  if (!found) throw new Error('no hex in reach');
+}
+
 const pct = (xs: number[], p: number) => {
   const s = [...xs].sort((a, b) => a - b);
   return Math.round(s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] * 100) / 100;
 };
 
-export async function m9(h: Harness, o: { smoke: boolean; chrome?: string }): Promise<Row[]> {
-  const chrome = o.chrome ?? process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  if (!existsSync(chrome)) throw new Error(`M9: no Chrome at ${chrome}: CHROME_PATH names it`);
+/**
+ * The Chrome M9 runs in, asked for before anything is measured: found only
+ * at M9, a whole run measured M1-M14 under `--sync 250` for minutes, then
+ * stopped there with nothing written.
+ */
+export function chromeAt(): string {
+  const chrome = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(chrome)) throw new Error(`M9: no Chrome at ${chrome}: CHROME_PATH names it, or WICKFEN_BENCH_ONLY leaves M9 out`);
+  return chrome;
+}
+
+export async function m9(h: Harness, o: { smoke: boolean; chrome: string }): Promise<Row[]> {
+  const { chrome } = o;
   const n = o.smoke ? 3 : 30;
   // How long an order held back is waited for before the other tab is closed.
   const cap = o.smoke ? 3000 : 10_000;
@@ -168,7 +195,7 @@ async function run(h: Harness, browser: Browser, origin: string, tabs: number, n
     for (let i = 0; i < n; i++) {
       if (!open.length) await openOthers();
       await A.bringToFront();
-      await A.click('#board .hex.reach');
+      await clickReach(A);
       const answered = await A.waitForFunction((k: number) => (globalThis as any).m9[k]?.done, { timeout: cap, polling: 20 }, i).then(
         () => true,
         () => false,
