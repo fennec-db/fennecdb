@@ -399,7 +399,9 @@ fn a_stream_closed_through_the_router_gives_its_quota_place_back_as_it_closes() 
         Ok(s)
     };
     let held = open().unwrap();
-    let refused = open().err().expect("a second stream past the quota");
+    let Err(refused) = open() else {
+        panic!("a second stream past the quota was admitted");
+    };
     assert!(refused.starts_with("HTTP/1.1 429"), "{refused}");
     let closed = Instant::now();
     drop(held);

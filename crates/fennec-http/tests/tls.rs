@@ -258,7 +258,9 @@ fn a_stream_its_client_ends_over_tls_is_let_go_as_it_ends() {
         }
     };
     let mut held = open().unwrap();
-    let refused = open().err().expect("a second stream past the ceiling");
+    let Err(refused) = open() else {
+        panic!("a second stream past the ceiling was admitted");
+    };
     assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
     held.get_mut().close().unwrap();
     let ended = Instant::now();

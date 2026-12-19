@@ -56,7 +56,7 @@ COUNTS = {
     "fennec-core": (122, 18, 12, 0, 36),
     "fennec-ffi": (139, 33, 0, 25, 1),
     "fennec-fuzz": (19, 8, 1, 4, 5),
-    "fennec-http": (80, 23, 4, 0, 16),
+    "fennec-http": (82, 23, 4, 0, 18),
     "fennec-import": (6, 4, 1, 0, 2),
     "fennec-ql": (0, 0, 0, 0, 0),
     "fennec-server": (23, 0, 0, 0, 3),
