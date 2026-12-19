@@ -32,6 +32,7 @@
   "Op": "type",
   "Param": "value",
   "Point": "type",
+  "Position": "type",
   "Query": "value",
   "RelationRef": "type",
   "Relations": "type",

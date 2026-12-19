@@ -6324,10 +6324,10 @@ impl Router {
                             fennec_http::log!("tenant `{tenant}` stayed in the directory: {e}");
                         }
                         self.lease_now(&name);
-                        return Err(match other {
-                            Ok((status, body)) => Fail(status, refusal(&body)),
-                            Err(e) => Fail(502, format!("node `{name}` did not answer: {e}")),
-                        });
+                        return match other {
+                            Ok((status, body)) => Ok(relayed(status, &body)),
+                            Err(e) => Err(Fail(502, format!("node `{name}` did not answer: {e}"))),
+                        };
                     }
                 }
             }
@@ -6400,7 +6400,7 @@ impl Router {
             })?;
         // 404 from the node: already gone there, which is what was asked.
         if status != 204 && status != 404 {
-            return Err(Fail(status, refusal(&body)));
+            return Ok(relayed(status, &body));
         }
         let standby = self.read_dir().standby(&placement.node).map(str::to_string);
         self.write_dir().remove_tenant(tenant).map_err(internal)?;
@@ -7200,6 +7200,56 @@ fn refusal(body: &[u8]) -> String {
     match text_at(&fields_of(body), "error") {
         Some(e) if e.chars().nth(NODE_SHOWN).is_none() => e.to_owned(),
         _ => words(body),
+    }
+}
+
+/// A node's refusal answered as the router's own: under the node's status,
+/// its words as [`refusal`] reads them, and what else the node said a
+/// client acts on -- the `code` a program branches on, the `quota` it hit,
+/// and when to come back (`retry_after`, `retry_after_ms`) -- with
+/// `Retry-After` and `Fennec-Quota` written from them, since the pool hands
+/// back a node's body and not its head: the body says the wait too, as
+/// every 503 and 429 of a node does. A `Fail` carries words alone, and a
+/// node's 503 at a delete -- the node shutting down, a create of the name
+/// under way -- reached the router's caller with no wait to honour, where
+/// every 503 says when to come back; one whose body names none (a proxy's)
+/// is told a second, as the node's own are. An answer, not a `Fail`, at its
+/// two callers: the delete and a create's schema, the tenant taken back.
+#[cold]
+fn relayed(status: u16, body: &[u8]) -> Response {
+    let fields = fields_of(body);
+    let wait = |k: &str| {
+        fields.iter().find_map(|(f, v)| match v {
+            Value::Int(n) if f == k && *n >= 0 => Some(*n as u64),
+            _ => None,
+        })
+    };
+    let mut out = String::from("{\"error\":");
+    fennec_core::json::escape_into(&mut out, &refusal(body));
+    for k in ["code", "quota"] {
+        if let Some(t) = text_at(&fields, k) {
+            out.push_str(&format!(",{}:", quote(k)));
+            fennec_core::json::escape_into(&mut out, t);
+        }
+    }
+    let ms = wait("retry_after_ms");
+    let secs = wait("retry_after")
+        .or(ms.map(|m| m.div_ceil(1000).max(1)))
+        .or((status == 503).then_some(1));
+    if let Some(s) = secs {
+        out.push_str(&format!(",\"retry_after\":{s}"));
+    }
+    if let Some(m) = ms {
+        out.push_str(&format!(",\"retry_after_ms\":{m}"));
+    }
+    out.push('}');
+    let mut answer = Response::json(status, out);
+    if let Some(s) = secs {
+        answer = answer.header("Retry-After", &s.to_string());
+    }
+    match text_at(&fields, "quota") {
+        Some(q) => answer.header(fennec_http::quota::HEADER, q),
+        None => answer,
     }
 }
 
@@ -8256,6 +8306,171 @@ mod tests {
             Err(Fail(s, why)) => panic!("{s}: {why}"),
             Ok(c) => panic!("answered past the timeout: {c}"),
         }
+    }
+
+    /// A node answering every request a connection sends it as `answer`
+    /// says for its request line (`POST /_admin/tenants/acme/schema
+    /// HTTP/1.1`), each request's body read past: its address.
+    fn answering(answer: fn(&str) -> (&'static str, &'static str)) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(mut conn) = conn else { return };
+                std::thread::spawn(move || {
+                    let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+                    while let Ok(1) = std::io::Read::read(&mut conn, &mut byte) {
+                        head.push(byte[0]);
+                        if !head.ends_with(b"\r\n\r\n") {
+                            continue;
+                        }
+                        let text = String::from_utf8_lossy(&head).into_owned();
+                        head.clear();
+                        let length = text
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        let mut body = vec![0u8; length];
+                        if std::io::Read::read_exact(&mut conn, &mut body).is_err() {
+                            return;
+                        }
+                        let (status, body) = answer(text.lines().next().unwrap_or(""));
+                        let answer = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                             Content-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if std::io::Write::write_all(&mut conn, answer.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    /// A node's refusal of a delete reaches the router's caller with what
+    /// the node said a client acts on, not its words alone: a 503 says when
+    /// to come back, in its head and its body, as every 503 does -- the
+    /// node's wait where it named one, a second where it named none -- and
+    /// a 429 its wait to the millisecond, its quota and its code. Relayed as
+    /// a `Fail`, the node's 503 at a delete was the router's with no wait.
+    #[test]
+    fn a_nodes_refusal_is_relayed_with_its_wait_its_quota_and_its_code() {
+        let mut d = Directory::in_memory();
+        let n1 = directory::Node {
+            addr: answering(|_| {
+                (
+                    "503 Service Unavailable",
+                    r#"{"error":"the node is shutting down","retry_after":3}"#,
+                )
+            }),
+            token: "adm".into(),
+            ..directory::Node::default()
+        };
+        d.set_node("n1", n1).unwrap();
+        d.place("acme", "n1", State::Active).unwrap();
+        let r = router(d);
+        let answer = match r.delete("acme") {
+            Ok(a) => a,
+            Err(Fail(s, why)) => panic!("{s}: {why}"),
+        };
+        let header = |a: &Response, h: &str| {
+            a.extra
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(h))
+                .map(|(_, v)| v.clone())
+        };
+        let body = String::from_utf8_lossy(&answer.body).into_owned();
+        assert_eq!(answer.status, 503, "{body}");
+        assert_eq!(
+            body,
+            r#"{"error":"the node is shutting down","retry_after":3}"#
+        );
+        assert_eq!(header(&answer, "Retry-After").as_deref(), Some("3"));
+        assert!(
+            r.read_dir().placement("acme").is_some(),
+            "kept in the directory"
+        );
+
+        // A 503 naming no wait -- a proxy's in front of the node -- is
+        // told a second.
+        let bare = relayed(503, br#"{"error":"busy"}"#);
+        assert_eq!(header(&bare, "Retry-After").as_deref(), Some("1"));
+        assert!(String::from_utf8_lossy(&bare.body).contains(r#""retry_after":1"#));
+        // A quota's 429: its wait to the millisecond, its quota and code.
+        let rate = relayed(
+            429,
+            br#"{"error":"the tenant's rate","code":"rate","quota":"writes","retry_after":1,"retry_after_ms":37}"#,
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&rate.body),
+            r#"{"error":"the tenant's rate","code":"rate","quota":"writes","retry_after":1,"retry_after_ms":37}"#
+        );
+        assert_eq!(header(&rate, "Retry-After").as_deref(), Some("1"));
+        assert_eq!(header(&rate, "Fennec-Quota").as_deref(), Some("writes"));
+        // A refusal that is no wait says none.
+        let schema = relayed(400, br#"{"error":"no such field"}"#);
+        assert_eq!(header(&schema, "Retry-After"), None);
+        assert_eq!(
+            String::from_utf8_lossy(&schema.body),
+            r#"{"error":"no such field"}"#
+        );
+    }
+
+    /// A create's schema a node refuses reaches the caller as a delete's
+    /// refusal does, with its wait in its head and its body, the tenant
+    /// taken back off the node and out of the directory: relayed as a
+    /// `Fail`, the node's 503 was the router's with no wait.
+    #[test]
+    fn a_create_whose_schema_a_node_refuses_is_relayed_with_its_wait() {
+        let mut d = Directory::in_memory();
+        let n1 = directory::Node {
+            addr: answering(
+                |line| match line.split(' ').take(2).collect::<Vec<_>>()[..] {
+                    ["PUT", "/_admin/tenants/acme"] => ("201 Created", "{}"),
+                    ["POST", "/_admin/tenants/acme/schema"] => (
+                        "503 Service Unavailable",
+                        r#"{"error":"a create of the name is under way","retry_after":2}"#,
+                    ),
+                    _ => ("200 OK", "{}"),
+                },
+            ),
+            token: "adm".into(),
+            ..directory::Node::default()
+        };
+        d.set_node("n1", n1).unwrap();
+        let r = router(d);
+        let at = At {
+            node: Some("n1"),
+            region: None,
+        };
+        let schema = "create collection notes (title text)";
+        let answer = match r.create("acme", at, Some(schema), None) {
+            Ok(a) => a,
+            Err(Fail(s, why)) => panic!("{s}: {why}"),
+        };
+        let body = String::from_utf8_lossy(&answer.body).into_owned();
+        assert_eq!(answer.status, 503, "{body}");
+        assert_eq!(
+            body,
+            r#"{"error":"a create of the name is under way","retry_after":2}"#
+        );
+        let wait = answer
+            .extra
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Retry-After"))
+            .map(|(_, v)| v.as_str());
+        assert_eq!(wait, Some("2"));
+        assert!(
+            r.read_dir().placement("acme").is_none(),
+            "taken out of the directory"
+        );
     }
 
     /// A node answering each look (`GET /_admin/tenants`) that it holds

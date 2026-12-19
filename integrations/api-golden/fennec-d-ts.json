@@ -26,6 +26,9 @@
    "kind": "interface",
    "head": "interface BatchResult",
    "members": {
+    "history": [
+     "history: string | null"
+    ],
     "replayed": [
      "replayed: boolean"
     ],
@@ -67,7 +70,7 @@
   "CallAnswer": {
    "kind": "type",
    "declarations": [
-    "type CallAnswer<R = Record<string, unknown>> = | {rows: R[]; seq?: number | null; replayed?: boolean} | {kind: 'affected'; count: number; seq: number | null; replayed: boolean}"
+    "type CallAnswer<R = Record<string, unknown>> = | {rows: R[]; seq?: number | null; history?: string | null; replayed?: boolean} | {kind: 'affected'; count: number; seq: number | null; history: string | null; replayed: boolean}"
    ]
   },
   "CallClaims": {
@@ -83,6 +86,9 @@
    "kind": "interface",
    "head": "interface CallOptions extends CallClaims",
    "members": {
+    "after": [
+     "after?: Position"
+    ],
     "idempotencyKey": [
      "idempotencyKey?: string"
     ],
@@ -794,6 +800,18 @@
     "type Point = [lon: number, lat: number]"
    ]
   },
+  "Position": {
+   "kind": "interface",
+   "head": "interface Position",
+   "members": {
+    "history": [
+     "history: string | null"
+    ],
+    "seq": [
+     "seq: number"
+    ]
+   }
+  },
   "Query": {
    "kind": "class",
    "head": "class Query<F extends Fields = Fields, P = Row<F>, L extends readonly string[] = [], Rel extends Relations = {}, At extends string = string, Fa extends Facets = {}>",
@@ -998,6 +1016,9 @@
    "kind": "interface",
    "head": "interface RunOptions extends WriteOptions",
    "members": {
+    "after": [
+     "after?: Position"
+    ],
     "read": [
      "read?: boolean"
     ]

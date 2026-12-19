@@ -1280,6 +1280,22 @@ out, before a 408 is written. Each is a connection's once, so one set of
 atomics would have done, as the failed handshakes' is one; a shard costs
 no more and asks no exception.
 
+A tenant's open streams (`fennec_tenants_streams`,
+`fennec_tenants_streams_max`) are read at the scrape where each tenant
+counts them for its quota report -- its quota's count of subscriptions and
+waits for changes where a quota of streams is set, its hub's subscriptions
+where none is (`Tenant::streams`) -- so a request pays nothing for them.
+Rookery's design meant to count a room's streams from `/_metrics` and found
+nothing there by tenant (its gap 23): a label naming the tenant would be a
+series for each of thousands of tenants, and the name the admin API's to
+tell, so the node gauges them together and at the most one tenant holds --
+what a quota of streams is measured against, as `fennec_copies_behind` is
+the most any copy trails -- and a tenant's own are its report's
+`usage.streams`, which the router relays (`/_shard/tenants/<t>/quota`). The
+router counts none of its own: a tenant's streams reach its node through
+whichever router a client dialed, so a router's count would be its part of
+each tenant's.
+
 ## Statement counts
 
 **`/_stats/statements` counts by shape, a tenant's apart.** Every

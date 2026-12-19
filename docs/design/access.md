@@ -109,7 +109,26 @@ hook's `before_overwrite`, which the engine calls with the row as it was
 rather than after, so no read more): each must be one granting rule's,
 that rule admitting the row before and after; a policy naming no field
 list judges nothing there, and an unscoped write meets an empty hook
-list or a thread-local found empty. And the `Check` hook takes the write's op: an insert held to
+list or a thread-local found empty. A field no rule granting the token
+`update` names -- one with no list names every field -- is refused before
+the statement runs (`Scope::assignable`), a `set`'s and an upsert's `else
+set`, whatever the rows and whatever the value: judged by the rows alone,
+wickfen's bell, granted `update(settled_seq, settled_history) where phase =
+"over"`, set `round` on a match in play and was answered 200 with nothing
+written, the rule's rows not holding it, and on an over match 403 -- the
+answer told by a row's state (finding F11). PostgreSQL's column privileges
+refuse `UPDATE ... SET` of a column not granted the same way, `SET kind =
+kind` too. A field some rule names is judged by the rows still, a value a
+row holds changing nothing there; and a row no rule granting `update`
+admits is one the `set` never finds, answered 200 with `affected` 0 as
+PostgreSQL's `UPDATE` passes over a row its `USING` keeps out -- rookery's
+gap 20, kept: a token told 403 there would learn which rows its `where`
+reached beyond its rules, and `require` makes the count a refusal. The
+look costs a scoped `set` under `update(run_at, n)` 23 ns of its 2.2 us in
+process (`make policy-bench`'s `fields`, two rounds each way on a quiet
+machine), one under a rule naming no field nothing measurable; one pass
+over the rules marking keys in a bitmask was no faster within the noise,
+and was not kept. And the `Check` hook takes the write's op: an insert held to
 the rules granting it, an update found and checked by its own, a delete
 found by its own; an update and a delete need read beside them, an insert
 none, so a client appends to a stream it cannot see. `<c> append-only`, a

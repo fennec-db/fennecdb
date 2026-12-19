@@ -153,7 +153,9 @@ unless its body says statements landed (`completed`), a refused connection
 too; only a read the builder made (`BUILT`), one sent near or a write under
 a key goes again after a reset -- never the caller's `read: true` sent home,
 a claim nothing checks. Nothing goes again after the client's own timeout,
-the caller's abort or a refusal naming no wait. `timeout` bounds the wait
+the caller's abort or a refusal naming no wait; a 504 home after a handed
+position (`{ after }`) goes again unmarked only where its body names where
+home stands (`seq`), answered before anything ran. `timeout` bounds the wait
 for the head and each between the body's pieces (`textOf`), a stream's its
 head alone; the client makes no key. Python's `Client` and `AsyncClient`
 keep the same rule (`_send`, `_post`, `_BUILT`).

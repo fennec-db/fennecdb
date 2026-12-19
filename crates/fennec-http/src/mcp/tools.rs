@@ -93,15 +93,18 @@ impl Tool {
 /// goes out as the text a model reads as well, the two the same as the
 /// revision asks -- or why it refused, with the HTTP status `/query`
 /// would have answered and, for a refusal to come back from, in how many
-/// seconds: `retry_after`, as every 429 and 503 of the server says it; and
-/// the `reason` a statement's `require <n> else '<reason>'` gave, as its
-/// 412 says it, for a model to tell one refusal from another by.
+/// seconds: `retry_after`, as every 429 and 503 of the server says it, and
+/// the wait itself in milliseconds where it was counted so (`retry_after_ms`,
+/// as a 429 says it); and the `reason` a statement's `require <n> else
+/// '<reason>'` gave, as its 412 says it, for a model to tell one refusal
+/// from another by.
 pub(super) enum Outcome {
     Done(String),
     Refused {
         status: u16,
         why: String,
         retry_after: Option<u64>,
+        retry_after_ms: Option<u64>,
         reason: Option<String>,
     },
 }
@@ -112,16 +115,22 @@ impl Outcome {
             status,
             why: why.into(),
             retry_after: None,
+            retry_after_ms: None,
             reason: None,
         }
     }
 
-    /// A refusal to call again from in `secs` seconds.
-    pub(super) fn come_back(status: u16, why: impl Into<String>, secs: u64) -> Outcome {
+    /// A refusal to call again from in `wait_ms` milliseconds: the wait
+    /// itself (`retry_after_ms`) and in whole seconds, rounded up, a second
+    /// at least (`retry_after`), as `Response::retry_after_ms` says a 429's.
+    /// A bucket of 20 calls a second told a model 37 ms in its words and a
+    /// second in its one field.
+    pub(super) fn come_back(status: u16, why: impl Into<String>, wait_ms: u64) -> Outcome {
         Outcome::Refused {
             status,
             why: why.into(),
-            retry_after: Some(secs),
+            retry_after: Some(wait_ms.div_ceil(1000).max(1)),
+            retry_after_ms: Some(wait_ms),
             reason: None,
         }
     }
@@ -144,6 +153,7 @@ impl Outcome {
                 status,
                 why,
                 retry_after,
+                retry_after_ms,
                 reason,
             } => {
                 out.push_str("\"content\":[{\"type\":\"text\",\"text\":");
@@ -155,6 +165,10 @@ impl Outcome {
                 if let Some(secs) = retry_after {
                     out.push_str(",\"retry_after\":");
                     json::int_into(out, *secs as i64);
+                }
+                if let Some(ms) = retry_after_ms {
+                    out.push_str(",\"retry_after_ms\":");
+                    json::int_into(out, *ms as i64);
                 }
                 if let Some(r) = reason {
                     out.push_str(",\"reason\":");
@@ -393,6 +407,7 @@ fn refusal(e: &Error) -> Outcome {
         status: api::status_of(e),
         why,
         retry_after: None,
+        retry_after_ms: None,
         reason: e.reason().map(String::from),
     }
 }
@@ -616,28 +631,32 @@ fn answered(resp: crate::http::Response) -> Checked<String> {
     let body = String::from_utf8(resp.body).unwrap_or_default();
     if resp.status >= 300 {
         // A tenant's quota (429) and a tenant being moved (503) say when
-        // to come back, in the body as in `Retry-After`: kept for the model.
-        let (why, retry_after, reason) = match json::parse_json(&body) {
+        // to come back, in the body as in `Retry-After`, a 429 to the
+        // millisecond too: kept for the model.
+        let wait = |m: &[(String, Value)], k: &str| match member(m, k) {
+            Some(Value::Int(n)) if *n >= 0 => Some(*n as u64),
+            _ => None,
+        };
+        let (why, retry_after, retry_after_ms, reason) = match json::parse_json(&body) {
             Ok(Value::Object(m)) => (
                 match member(&m, "error") {
                     Some(Value::Text(t)) => t.clone(),
                     _ => body.clone(),
                 },
-                match member(&m, "retry_after") {
-                    Some(Value::Int(n)) if *n >= 0 => Some(*n as u64),
-                    _ => None,
-                },
+                wait(&m, "retry_after"),
+                wait(&m, "retry_after_ms"),
                 match member(&m, "reason") {
                     Some(Value::Text(r)) => Some(r.clone()),
                     _ => None,
                 },
             ),
-            _ => (body.clone(), None, None),
+            _ => (body.clone(), None, None, None),
         };
         return Err(Outcome::Refused {
             status: resp.status,
             why,
             retry_after,
+            retry_after_ms,
             reason,
         });
     }
@@ -1545,6 +1564,7 @@ fn remember(ctx: &Ctx, args: Args) -> Checked<String> {
                     status,
                     why,
                     retry_after,
+                    retry_after_ms,
                     reason,
                 } => Outcome::Refused {
                     status,
@@ -1553,6 +1573,7 @@ fn remember(ctx: &Ctx, args: Args) -> Checked<String> {
                      server's operator makes it once with `{sql}`"
                     ),
                     retry_after,
+                    retry_after_ms,
                     reason,
                 },
                 done => done,
@@ -1704,6 +1725,40 @@ fn forget(ctx: &Ctx, args: Args) -> Checked<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal to come back from says its wait to the millisecond where
+    /// it was counted so, beside the whole seconds every 429 says: the
+    /// tool-call rate's own, and a tenant's quota's passed on from
+    /// `/query`'s 429. In seconds alone, a wait of 37 ms read as a second.
+    #[test]
+    fn a_refusal_to_come_back_from_says_its_wait_in_milliseconds() {
+        let said = |o: &Outcome| {
+            let mut out = String::new();
+            o.result_into(&mut out);
+            out
+        };
+        let rate = said(&Outcome::come_back(429, "too many", 37));
+        assert!(
+            rate.contains(r#""retry_after":1,"retry_after_ms":37"#),
+            "{rate}"
+        );
+        let quota = crate::http::Response::retry_after_ms(429, "the tenant's rate", 2);
+        let Err(passed) = answered(quota) else {
+            panic!("a 429 answered as done");
+        };
+        let passed = said(&passed);
+        assert!(
+            passed.contains(r#""retry_after":1,"retry_after_ms":2"#),
+            "{passed}"
+        );
+        // A 503 counted in seconds says them alone.
+        let moved = crate::http::Response::retry_after(503, "moving", 1);
+        let Err(moved) = answered(moved) else {
+            panic!("a 503 answered as done");
+        };
+        let moved = said(&moved);
+        assert!(moved.contains(r#""retry_after":1}"#), "{moved}");
+    }
 
     /// A join bounded for `--mcp-max-rows` reads no more parents than its
     /// page could need -- each parent kept answers a flat row at least --

@@ -286,6 +286,14 @@
   "labels": [],
   "type": "gauge"
  },
+ "fennec_tenants_streams": {
+  "labels": [],
+  "type": "gauge"
+ },
+ "fennec_tenants_streams_max": {
+  "labels": [],
+  "type": "gauge"
+ },
  "fennec_tls_handshakes_failed_total": {
   "labels": [
    "reason"

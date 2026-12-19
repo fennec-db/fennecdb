@@ -431,7 +431,10 @@ Each names what shows it and what the example does instead.
     rather than 403 where the token may read the row (F8): an editor's
     `PATCH` of the board, a non-author's edit of a draft, a removed
     member's queued move. The replica resolves such a write, and the next
-    seed puts the row right.
+    seed puts the row right. Documented as intended in fennecdb #917
+    (http-access): a 403 there would tell a token which rows its `where`
+    reached beyond its rules; `require` makes the count a 412, and a field
+    no update rule names is now a 403 whatever the rows.
 21. **A closed stream keeps its place in the `streams` quota until the
     server next writes to it** (new). A node finds the connection gone at
     its next keep-alive, 20 s, and through the router the router's write
@@ -453,7 +456,11 @@ Each names what shows it and what the example does instead.
 23. **The router has no gauge of a tenant's open streams** (new): the
     design meant to count the page's streams from `/_metrics`, and nothing
     there counts them by tenant (`fennec_node_streams` is a node's
-    archivers). Here: the browser tests count them at the relay.
+    archivers). Here: the browser tests count them at the relay. Fixed in
+    fennecdb #917: a node gauges them never by tenant, together and at the
+    most one tenant holds (`fennec_tenants_streams`,
+    `fennec_tenants_streams_max`); a tenant's own are its quota report's
+    `usage.streams` (`/_shard/tenants/<tenant>/quota`).
 
 ## Files
 

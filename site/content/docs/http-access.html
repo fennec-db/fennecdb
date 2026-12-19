@@ -269,8 +269,14 @@ fennec-server --jwt-secret-file jwt.secret --mint-token '{"sub":"alice","exp":18
     <code>PATCH</code> or <code>PUT</code>, a line of a <code>/batch</code> —
     is judged by the fields it changes, and each of them must be one rule's
     whose filter admits the row before and after, or it is refused with 403
-    naming a field (a batch holding it is put back whole). A field written
-    with the value it holds is not changed. Rules widen each other, each
+    naming a field (a batch holding it is put back whole). A field no rule
+    granting <code>update</code> names is refused before any row is read,
+    whatever the rows and whatever the value, as PostgreSQL's column grants
+    refuse it; a field a rule names, written with the value a row holds, is
+    not changed there. A row no rule granting <code>update</code> admits is
+    one the write never finds: answered 200 with <code>affected</code> 0, as
+    PostgreSQL's <code>UPDATE</code> passes over it, and <code>require
+    1</code> makes that a 412. Rules widen each other, each
     with its fields and its rows: <code>notes update where owner =
     $jwt.sub</code> beside <code>notes update(title)</code> changes every
     field of the token's notes and the title of anyone's. A token may insert into a collection it cannot read, such as an event

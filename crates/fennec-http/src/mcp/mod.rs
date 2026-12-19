@@ -676,14 +676,15 @@ fn call(ctx: &Ctx, id: &Value, params: &[(String, Value)], era: Era) -> Reply {
         );
     };
     let outcome = match admitted(ctx) {
-        // The seconds rounded up, as `Retry-After` counts them.
+        // The wait to the millisecond, and in seconds rounded up, as
+        // `Retry-After` counts them.
         Err(wait_ms) => tools::Outcome::come_back(
             429,
             format!(
                 "too many tool calls: this server takes {} a second from one caller; call again in {wait_ms} ms",
                 ctx.opts.calls_per_sec
             ),
-            wait_ms.div_ceil(1000),
+            wait_ms,
         ),
         Ok(()) => {
             let outcome = match statement {
