@@ -121,7 +121,7 @@ defended](#not-defended).
 | 40 | [Secrets kept out of logs](#secrets-kept-out-of-logs) | whoever reads the logs or a trace collector | `crates/fennec-http/src/audit.rs::refusal`, `crates/fennec-http/src/audit.rs::hook_refused`, `crates/fennec-http/src/statements.rs::shape` | `crates/fennec-server/tests/hooks.rs::a_stripe_event_is_taken_once_by_its_key`, `crates/fennec-server/tests/hooks.rs::a_short_secret_is_warned_of_and_taken`, `crates/fennec-server/tests/tracing.rs::a_durable_write_is_traced_through_the_lock_the_disk_and_the_replicas`; no test that a refused token's value is never logged |
 | 41 | [The system's randomness](#the-systems-randomness) | anyone predicting or forcing a nonce used twice | `crates/fennec-http/src/crypto.rs::system_random`, `crates/fennec-http/src/crypto/unix.rs::fill`, `crates/fennec-http/src/crypto/windows.rs::fill`, `crates/fennec-http/src/crypto.rs::id_u64` | `crates/fennec-http/src/crypto.rs::no_randomness_refuses_nonces_and_names_ids`, `crates/fennec-http/src/crypto.rs::randomness_needs_no_descriptor`, `crates/fennec-archive/src/seal.rs::no_randomness_refuses_a_seal`, `crates/fennec-archive/src/seal.rs::frames_sealed_back_to_back_take_their_own_nonces`; no test of `fill` answering nothing, nor of the `/dev/urandom` fallback |
 | 42 | [Secrets wiped from memory](#secrets-wiped-from-memory) | whoever reads what the process let go: a core dump, swap, a block handed out again | `crates/fennec-http/src/crypto.rs::wipe`, `crates/fennec-http/src/crypto.rs::Sha256::drop`, `crates/fennec-http/src/crypto.rs::Secret`, `crates/fennec-archive/src/seal.rs::Key::drop`, `crates/fennec-archive/src/seal.rs::Frames::drop`, `crates/fennec-http/src/tenant_hooks.rs::Parsed` | `crates/fennec-http/tests/wipe.rs::a_hash_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::an_hmac_key_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_sealing_key_is_wiped_as_it_drops`, `crates/fennec-archive/src/seal.rs::frames_wipe_their_key_as_they_drop`, `crates/fennec-http/tests/wipe.rs::a_secret_held_as_text_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_followers_token_is_wiped_as_it_drops`, `crates/fennec-http/tests/wipe.rs::a_replication_token_is_wiped_as_it_drops`, `crates/fennec-http/src/tenant_hooks.rs::no_block_a_node_lets_go_holds_a_hooks_secret`, `crates/fennec-shard/src/directory.rs::a_nodes_token_is_moved_out_of_its_row`, `crates/fennec-http/tests/wipe.rs::a_text_nothing_wipes_is_found_as_it_is_let_go`, `crates/fennec-http/tests/wipe.rs::a_verified_tokens_text_is_wiped_as_the_cache_lets_it_go`, `crates/fennec-http/tests/wipe.rs::no_block_a_jwks_files_read_lets_go_holds_its_text`, `crates/fennec-http/tests/wipe.rs::no_block_a_jwks_files_read_again_lets_go_holds_its_text`, `crates/fennec-http/tests/wipe.rs::no_block_a_jwks_files_read_lets_go_holds_its_k_as_parsed`, `crates/fennec-http/tests/wipe.rs::no_block_a_jwks_files_read_lets_go_holds_its_key_decoded`, `crates/fennec-http/tests/wipe.rs::no_block_a_key_files_read_lets_go_holds_its_text`, `crates/fennec-http/tests/wipe.rs::base64_refused_half_way_wipes_what_it_had_decoded`, `crates/fennec-http/src/hooks.rs::a_hooks_secret_file_is_wiped_once_its_key_is_made`, `crates/fennec-http/src/hooks.rs::a_hooks_whsec_key_is_wiped_once_its_mac_key_is_made`, `crates/fennec-http/src/hooks.rs::the_stand_ins_seed_is_wiped_once_its_key_is_made`, `crates/fennec-archive/src/seal.rs::a_generated_key_wipes_the_random_bytes_it_was_made_of`, `crates/fennec-archive/src/seal.rs::a_key_read_from_hex_wipes_the_bytes_it_read`, `crates/fennec-http/src/crypto.rs::an_hmac_keys_making_wipes_the_blocks_it_made`, `crates/fennec-http/src/crypto.rs::pbkdf2_wipes_its_last_rounds_mac`, `crates/fennec-wire/src/client.rs::scram_wipes_its_keys_once_it_has_the_proof`; no test that the optimizer kept the stores, which a test reading the block cannot see (the first, inlined build's machine code was read), nor that a run a function wipes on its stack left no other copy there: its case reads the run where the wipe ran (`crypto::left`) |
-| 43 | [An S3 store's answers](#an-s3-stores-answers) | an S3-compatible store, or a stand-in on its path | `crates/fennec-bucket/src/answer.rs::read_head`, `crates/fennec-bucket/src/answer.rs::read_body`, `crates/fennec-bucket/src/xml.rs::list_page`, `crates/fennec-bucket/src/xml.rs::error`, `crates/fennec-bucket/src/lib.rs::scrubbed`, `crates/fennec-bucket/src/sign.rs::signing_key`, `crates/fennec-bucket/src/container.rs::parse`, `crates/fennec-bucket/src/container.rs::Endpoint::from_env`, `crates/fennec-bucket/src/wire.rs::REQUEST`, `crates/fennec-bucket/src/lib.rs::Address::parse` | `crates/fennec-bucket/tests/hostile.rs::a_hostile_listing_is_refused`, `crates/fennec-bucket/tests/hostile.rs::a_huge_size_is_held_by_the_reader`, `crates/fennec-bucket/tests/hostile.rs::an_endless_body_is_cut_at_its_bound`, `crates/fennec-bucket/src/answer.rs::a_head_past_its_bounds_or_ambiguous_is_refused`, `crates/fennec-bucket/src/xml.rs::a_hostile_listing_is_refused`, `crates/fennec-bucket/src/sign.rs::the_signer_meets_aws_vectors`, `crates/fennec-bucket/src/sign.rs::the_signing_keys_steps_are_wiped`, `crates/fennec-bucket/tests/secrets.rs::neither_the_secret_nor_the_token_reaches_an_error_or_a_log_line`, `crates/fennec-bucket/src/lib.rs::a_stores_echo_of_a_secret_is_taken_out`, `crates/fennec-bucket/tests/container.rs::a_hostile_failing_or_silent_endpoint_is_refused_within_its_bound`, `crates/fennec-bucket/src/container.rs::the_endpoint_is_the_agent_or_this_machine_unless_https`, `crates/fennec-bucket/tests/retries.rs::a_hung_request_is_cut_at_its_bound`; no test that a redirect is not followed, nor of a store's certificate, which is fennec-http's dial's (row 19) |
+| 43 | [An S3 store's answers](#an-s3-stores-answers) | an S3-compatible store, or a stand-in on its path | `crates/fennec-bucket/src/answer.rs::read_head`, `crates/fennec-bucket/src/answer.rs::read_body`, `crates/fennec-bucket/src/xml.rs::list_page`, `crates/fennec-bucket/src/xml.rs::error`, `crates/fennec-bucket/src/lib.rs::scrubbed`, `crates/fennec-bucket/src/sign.rs::signing_key`, `crates/fennec-bucket/src/container.rs::parse`, `crates/fennec-bucket/src/container.rs::Endpoint::from_env`, `crates/fennec-bucket/src/container.rs::read_token`, `crates/fennec-bucket/src/wire.rs::REQUEST`, `crates/fennec-bucket/src/lib.rs::Pages`, `crates/fennec-bucket/src/lib.rs::EMPTY_PAGES_MOST`, `crates/fennec-bucket/src/lib.rs::Address::parse` | `crates/fennec-bucket/tests/hostile.rs::a_hostile_listing_is_refused`, `crates/fennec-bucket/tests/hostile.rs::a_huge_size_is_held_by_the_reader`, `crates/fennec-bucket/tests/hostile.rs::an_endless_body_is_cut_at_its_bound`, `crates/fennec-bucket/src/answer.rs::a_head_past_its_bounds_or_ambiguous_is_refused`, `crates/fennec-bucket/src/xml.rs::a_hostile_listing_is_refused`, `crates/fennec-bucket/src/sign.rs::the_signer_meets_aws_vectors`, `crates/fennec-bucket/src/sign.rs::the_signing_keys_steps_are_wiped`, `crates/fennec-bucket/tests/secrets.rs::neither_the_secret_nor_the_token_reaches_an_error_or_a_log_line`, `crates/fennec-bucket/src/lib.rs::a_stores_echo_of_a_secret_is_taken_out`, `crates/fennec-bucket/tests/container.rs::a_hostile_failing_or_silent_endpoint_is_refused_within_its_bound`, `crates/fennec-bucket/src/container.rs::the_endpoint_is_the_agent_or_this_machine_unless_https`, `crates/fennec-bucket/tests/retries.rs::a_hung_request_is_cut_at_its_bound`, `crates/fennec-bucket/tests/hostile.rs::pages_of_nothing_that_never_end_are_refused`, `crates/fennec-bucket/tests/container.rs::a_token_file_that_cannot_be_sent_asks_nothing`, `crates/fennec-bucket/src/xml.rs::a_reference_is_its_digits_alone`; no test that a redirect is not followed, nor of a store's certificate, which is fennec-http's dial's (row 19) |
 
 ## Not defended
 
@@ -1165,21 +1165,47 @@ before it reaches an error or a log line, `Secret` printing `Secret(..)`
 and wiping itself); `signing_key` (SigV4 by hand over `crypto.rs`, about
 600 lines in `src/sign.rs`, its steps' keys wiped as they drop) and
 `container::parse` (a credentials endpoint's answer, 16 KiB at most, each
-member said once) and `Endpoint::from_env` (the endpoint's URL, plain HTTP
+member said once), `Endpoint::from_env` (the endpoint's URL, plain HTTP
 only to the agent's address, `localhost` or a loopback one, any other
-HTTPS), `wire.rs`'s `REQUEST` and `PER_SECOND` (every request bounded in
-time, however the store holds it open); `Address::parse` (S3's bucket names, a prefix of no
-empty part). A redirect is an answer, never followed, so a store cannot
+HTTPS) and `read_token` (EKS Pod Identity's token file, read at every
+fetch into a buffer wiped after, 16 KiB at most, a byte no header may
+refused before anything is sent), `wire.rs`'s `REQUEST` and `PER_SECOND`
+(every request bounded in time, however the store holds it open), and
+`Pages` and `EMPTY_PAGES_MOST` (a listing's next pages, none named twice
+-- a loop of them refused once a name comes back, by Brent's cycle
+finding -- and those that hold nothing as many as the keys a listing
+walks: a page holding keys moves past the last, an empty one moves past
+delete markers at best, and a loop of them was walked for ever);
+`Address::parse` (S3's
+bucket names, a prefix of no empty part). A redirect is an answer, never followed, so a store cannot
 send a signed request elsewhere. Fuzzed by `bucket_answer` (heads and
 bodies), `bucket_xml` (every XML reader above) and `bucket_credentials`
 (the container's answer) of `crates/fennec-fuzz`, and by `bucket_records`
 and `bucket_names` as far as the store's keys and a fetched segment reach
 the archive's reader ([replication.md](replication.md#an-archive-in-a-bucket)).
 *Not defended*: nothing tests that a redirect is not followed, only the
-client's code and its doc say so; the signer is held to the AWS test
-vectors of `src/sigv4_vectors.txt` and to no outside review, and the 15
-November internal review (2026-11-15) predates the crate, which was added
-on 13 December: no reviewer has read it; a store that answers truthfully
+client's code and its doc say so; the signer is held to 28 vectors of
+`src/sigv4_vectors.txt` (24 of AWS's suite, every case S3 signs alike, and
+S3's 4 worked examples), to a key of any character against SeaweedFS
+(`tests/store.rs`, the weekly `s3-compat` job), and to the internal
+review's second round (2026-12-19, [below](#an-outside-audit)), no outside
+one; a pair the endpoint answers within five minutes of its expiry is
+asked for again by every request until it answers a later one, each
+fetch within its 5 s, and a `400 ExpiredToken` asks for no pair sooner
+-- a session pair from the environment has none to ask for, and a
+container's is refreshed by its `Expiration` on this machine's clock --
+so a clock more than five minutes behind AWS's has a container's
+requests refused until it reaches the refresh; S3's `409 OperationAborted`, a conflicting operation on
+the bucket, is a refusal and not tried again, the client making no call
+on a bucket's own settings that would meet one; EKS Pod Identity's token
+file is not fuzzed, a file the kubelet writes on this machine and held
+to a header's bytes, never parsed; a store naming a new page of nothing
+for ever is refused only past 4 194 304 of them, each request within its
+bound; an informational `1xx` answer is refused, where RFC
+9110 has a client read past one, and none is asked for (no `Expect` is
+sent); a listing that leaves out `<IsTruncated>` is read as its last page,
+and an XML comment holding an element read as that element -- the store's
+own bytes, which it could as well write plainly; a store that answers truthfully
 in form and falsely in content (an object's bytes other than those put, an
 older object, a listing leaving a key out) is not detected apart from the
 sums and seals of what the archive's own reader checks; the server's
@@ -1204,7 +1230,7 @@ module, then the whole file.
 | `crates/fennec-http/src/crypto/p256.rs` | 485 of 646 | ES256 verification: P-256's field and scalars in Montgomery form, Jacobian points, Shamir's trick | FIPS 186-5 section 6.4.2; SEC 1 section 4.1.4; RFC 7518 section 3.4 | `crates/fennec-http/tests/es256.rs`: Wycheproof's P1363 file (262 cases), RFC 7515 A.3, tokens node:crypto signed; the curve's identities in the file's tests; `crates/fennec-bench/tests/crypto_ring.rs`, ring's signatures and each changed |
 | `crates/fennec-http/src/crypto/unix.rs`, `windows.rs` | 76 and 42 of 76 and 62 | the system's randomness | getrandom(2), getentropy(3), BCryptGenRandom | `random_is_not_constant`, `no_randomness_refuses_nonces_and_names_ids`, `randomness_needs_no_descriptor` |
 | `crates/fennec-archive/src/seal.rs` | 799 of 1 544 | sealed files, version 3: the head naming what the file is (its role, archive, change, time and tenant), a key a file (HChaCha20 of its id under a key HKDF-Expand makes of the key), frames chained by their tags, each bound to its place and whether it is the last; versions 1 and 2 opened | RFC 8439's AEAD; draft-irtf-cfrg-xchacha's HChaCha20; RFC 5869's HKDF-Expand; the framing is ours | its test module (18 tests, `the_file_keys_key_is_hkdf_expand` against RFC 5869's cases and `a_file_key_is_the_one_another_reader_makes` against a vector computed apart from this code among them); `crates/fennec-bench/tests/crypto_ring.rs`, HKDF-Expand's first block held to ring's; `crates/fennec-archive/tests/archive.rs`, `node_archive.rs`; the `sealed` fuzz target |
-| `crates/fennec-bucket/src/sign.rs`, `answer.rs`, `xml.rs`, `container.rs` | 604, 528, 492 and 820 of the crate's 6 227, the tests of each inside them (`src/sign.rs`'s first 324 lines before its test module) | the S3 client `fennec-server` links: SigV4 request signing over `crypto.rs`; an answer's head and body read as bounded; ListObjectsV2, multipart and error XML read by hand; a container's credentials endpoint's JSON | AWS Signature Version 4's documentation; RFC 9110 and 9112 for heads and chunks; S3's XML API; the ECS task role's credentials answer | `the_signer_meets_aws_vectors` against `src/sigv4_vectors.txt`; `a_head_past_its_bounds_or_ambiguous_is_refused`; `tests/hostile.rs`; `tests/secrets.rs`; `tests/container.rs`; `tests/retries.rs` for the time bound; not in the 15 November review |
+| `crates/fennec-bucket/src/sign.rs`, `answer.rs`, `xml.rs`, `container.rs` | 610, 528, 526 and 959 of the crate's 6 562, the tests of each inside them (`src/sign.rs`'s first 324 lines before its test module) | the S3 client `fennec-server` links: SigV4 request signing over `crypto.rs`; an answer's head and body read as bounded; ListObjectsV2, multipart and error XML read by hand; a container's credentials endpoint's JSON | AWS Signature Version 4's documentation; RFC 9110 and 9112 for heads and chunks; S3's XML API; the ECS task role's credentials answer | `the_signer_meets_aws_vectors` against `src/sigv4_vectors.txt`; `a_head_past_its_bounds_or_ambiguous_is_refused`; `tests/hostile.rs`; `tests/secrets.rs`; `tests/container.rs`; `tests/retries.rs` for the time bound; read by the review's second round, 19 December 2026 ([below](#an-outside-audit)) |
 | `crates/fennec-wire/src/client.rs` | 2 453 of 3 246; SCRAM, `require_auth` and channel binding about 500, `sslmode` and TLS about 370 | the client half of SCRAM-SHA-256 and SCRAM-SHA-256-PLUS (`tls-server-end-point`); libpq's `sslmode`, `require_auth` and `channel_binding`; the protocol's framing | RFC 5802, RFC 7677, RFC 5929 section 4; PostgreSQL's protocol 3.0 | `scram_rfc7677_exchange`, held to RFC 7677's messages byte for byte; `scram_iterations_are_held_to_their_range`; `crates/fennec-wire/tests/client.rs`, `tls.rs`; the `certificate` fuzz target |
 | `crates/fennec-tls/src/lib.rs` | 1 151 of 2 088 | rustls's use: a server's certificate and key, a client's roots and name check, a record read in parts at a pace | RFC 8446, through rustls | `crates/fennec-http/tests/tls.rs`, `dials.rs`; `crates/fennec-wire/tests/tls.rs` |
 | `crates/fennec-http/src/access.rs`, `access/fields.rs` | 4 428 of 6 056, and 938 | bearer and JSON Web Tokens: a token's header, signature and claims (about 700 lines from `Access` to `Access::check`), JWKS files, policies and their rules, field lists | RFC 7515, 7517, 7518, 7519 | `crates/fennec-http/tests/access.rs`, `fields.rs`, `providers.rs`, `claim_values.rs`, `rules_first.rs`, `es256.rs`; the file's tests; the `jwt` fuzz target |
@@ -1391,8 +1417,8 @@ the [open questions](#open-questions), every finding it makes fixed with
 a regression test in the crate it is in. The vectors (the plan's G6), the
 fuzz targets (G5) and this threat model (G2) are what it is handed.
 
-It was made on 2026-11-15 and predates `fennec-bucket` (added 13 December), which it
-did not read and the scope's bucket row marks as unreviewed. It was made by four reviewers reading the code alone, each
+It was made on 2026-11-15, before `fennec-bucket` (added 13 December), which a
+second round read on 2026-12-19 (below). It was made by four reviewers reading the code alone, each
 an area: the primitives and sealed files (A), the tokens at the HTTP edge
 and the router (B), the PostgreSQL client, the importer and the SQLite
 reader (C), and replication's streams, an archive's restore, the sync and
@@ -1407,6 +1433,38 @@ hardening. Each fixed one was fixed with a test that fails without it, in
 had the bug, and corrects what the reviewers found the row had wrong.
 What it left open is in its row's *Not defended* or "no test", with its
 place in the code where it is one.
+
+Its second round, on 2026-12-19, read `fennec-bucket` the same way, by a
+reviewer other than its author: SigV4's canonical request -- the path
+encoded once and never normalized, the query sorted by its encoded names
+then values, the headers, the payload's hash, the date and the scope's
+day, the session token -- held to AWS's suite as botocore carries it,
+which gained the nine cases it lacked (`src/sigv4_vectors.txt` says
+which, and why the rest do not apply to S3), and a key of any character
+signed against SeaweedFS's own verifier; the container's credentials (the
+hosts a URL may name over plain HTTP, the token, the refresh, a hostile
+answer, no secret in an error or a log line); and the readers of a
+store's answers (entities, CDATA, comments, a body cut short or past its
+bound, a listing cut short naming no next, S3's error codes and their
+retry, a `200` carrying an `<Error>`). Four findings, each fixed with a
+test that fails without it, in one pull request: EKS Pod Identity's token
+file never read, so its agent was asked without its `Authorization`
+(`read_token`, low: a fetch refused, nothing leaked); S3's `400
+RequestTimeout` failing the call it should send again (`judge`, low);
+pages of nothing each naming another walked for ever (`Pages`, low: the
+store's to cause, a hang where a refusal was owed); a character
+reference read past a sign, `&#+65;` as `A` (`xml::unescape`, low). A
+reading of those fixes by another reviewer found three things more, each
+mended in the same pull request: the suite's `get-special-character`, a
+`$` in a path, left out of the vectors though S3 signs it alike; the
+first bound on pages of nothing, a thousand in a row, which would refuse
+an honest versioned bucket's run of delete markers -- the bucket the
+docs advise, an archive's prune growing the run at each prune -- now a
+page named twice refused at once (Brent's cycle finding) and pages of
+nothing held to as many as the keys, an honest run of three thousand
+walked in its test; and what the round left said only in the pull
+request, now in the row. What it left is in the row's *Not defended*;
+v0.2.0 had none of the crate.
 
 What keeps the door open: this section and the scope package are kept
 current with the code -- a file of the scope growing or a primitive added

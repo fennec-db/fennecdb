@@ -243,9 +243,17 @@ where a secret is in it, on an error's path alone.
 design's question 5, 13 December 2026). Where neither half of a key pair is
 set, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (a path on ECS's agent,
 `http://169.254.170.2`) or `AWS_CONTAINER_CREDENTIALS_FULL_URI` names where
-a GET answers a pair, a token and an `Expiration`, sent
-`AWS_CONTAINER_AUTHORIZATION_TOKEN` as its `Authorization` where that is
-set -- the order the AWS SDKs read them in. Plain HTTP is taken only to
+a GET answers a pair, a token and an `Expiration`, sent as its
+`Authorization` what the file `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`
+names holds, read again at every fetch, else
+`AWS_CONTAINER_AUTHORIZATION_TOKEN` -- the order the AWS SDKs read them
+in. EKS Pod Identity names its agent (`169.254.170.23`) and the file
+alone, which the kubelet rotates in place: until the review's second
+round (19 December 2026) the file was not read and every fetch there was
+refused. It is read before a byte is sent, into a buffer made once to
+16 KiB and wiped after, its ends' white space taken off; one missing,
+empty, past its bound or holding a byte no header may fails the fetch by
+the variable's name, the token never said. Plain HTTP is taken only to
 the agent's addresses (`169.254.170.2`, `169.254.170.23`, `fd00:ec2::23`)
 or loopback, as the SDKs take it; any other host only over `https://`.
 A fetch is one bound, 5 s, its dial and its answer within it however the
@@ -318,8 +326,12 @@ status alone, its body never read and its connection never reused: a
 framing would have failed the call at once. A `2xx` so framed is still
 refused, its body being what the request asked for. A `409
 ConditionalRequestConflict` on a PUT is sent again; on a completed upload
-it is the caller's, to begin anew. Never sent again: an answer of the
-store's own -- a `403`, a `404`, a `400`, a `301`, whose redirect is never
+it is the caller's, to begin anew. A `400 RequestTimeout` -- S3 stopped
+reading the request before its body ended, so it did not run -- is sent
+again with backoff, as the AWS SDKs take it (found in the review's second
+round, 19 December 2026: a part's 16 MiB on a slow link failed the
+upload's call at once). Never sent again: an answer of the store's own --
+a `403`, a `404`, any other `400`, a `301`, whose redirect is never
 followed and whose `x-amz-bucket-region` the error names -- nor an answer
 the client refuses (a head or a body past its bounds, XML that does not
 read), nor a failure of the caller's own writer. Two are sent again at
@@ -372,12 +384,29 @@ its chunks, refused once it would pass the most its caller takes, by its
 length before a byte of it is read; never to the connection's close) and
 `xml.rs` (a page held to 4 MiB and 1 000 entries, each key to 1 024 bytes,
 inside the prefix and after the key before it; text with XML's entities
-and character references, anything else refused; an error's code a word)
+and character references, a reference's digits alone -- `&#+65;` was read
+as `A` until the review's second round -- anything else refused; an
+error's code a word)
 deny `clippy::arithmetic_side_effects` at their tops
 ([conventions.md](conventions.md#arithmetic)), and are fuzzed:
 `bucket_answer` and `bucket_xml` ([conventions.md](conventions.md#fuzzing)).
-A listing walked is held to 4 M keys and to a continuation that moves, and
-to byte order across its pages: R2 lists a key after a longer one it
+A listing walked is held to 4 M keys and to a continuation that moves --
+no page it read named again as a next (`Pages`: the page asked for at
+once, any other by Brent's cycle finding, one name kept and kept anew
+at each power of two, so a loop is found within three times the longer
+of its length and the pages before it), and as many pages that hold
+nothing and name a next as keys (`EMPTY_PAGES_MOST`): a page of keys
+moves past the last, but pages of none naming one another, two tokens in
+turn, were walked for ever (found in the review's second round, 19
+December 2026). Its first bound, a thousand such pages in a row, was
+wrong: a versioned bucket's delete markers make an honest store answer
+such pages, S3 does not say how many markers a page moves past, and an
+archive's prune leaves a run of them at the head of its segments that
+grows at each prune -- in the bucket the docs advise for an archive --
+so prune, restore and verify of an old archive would have been refused;
+a loop is now refused as soon as a name comes back, and only a store
+naming a new page for ever meets the count -- a listing of uploads
+alike, and to byte order across its pages: R2 lists a key after a longer one it
 begins where the longer one's next byte is at or below `9` (measured 14
 December 2026), and that listing is refused, never read in R2's order --
 a line writes no such pair, so R2's listing of a line is in byte order
