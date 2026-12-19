@@ -1364,7 +1364,17 @@ multiplied by the page size, and on macOS when `virtual_size` or
 `resident_size_max` is read; `cache::tests::the_charge_is_the_binding_group_s_less_its_page_cache`
 over a tree of files, failing when the page cache is not taken off, or when
 the group with the least limit, or the most room, is taken for the least
-room.
+room. The sanitized tests (`make sanitize`, conventions.md#sanitizers) run
+none of fennec-http's, so `cache::tests::the_resident_memory_is_what_the_system_tells_of_the_process`
+reaches the calls of the system in fennec-core's own: `resident` read
+between two readings of the same counter by another reader
+(`/proc/self/status`'s `VmRSS`, `ps` on macOS) and holding it within half
+and twice them, as the binary's other tests allocate beside it, and the
+charge, where the process's group is charged, at least half its own
+anonymous pages -- failing on Linux (in Docker) when the pages are not
+multiplied by the page size, when statm's size is read, or when a charged
+group reads as none, and on macOS when `virtual_size` is read or the count
+is one short of the struct.
 
 Cost: a scrape asks each figure once, and nothing else runs or counts --
 no request or write pays anything. On macOS (arm64, release) `task_info`
@@ -1374,7 +1384,10 @@ from 69.7 to 72.5 µs at the median, its body from 9 555 to 10 432 bytes
 builds in turns, a Python client, the machine's load about 3 of 8 cores).
 On Linux, in Docker's VM on the same Mac (aarch64), `statm` took 1.7 to
 3.4 µs a call and the cgroup's walk 15 to 32 µs, most of it the kernel
-writing `memory.stat` -- the same with `--memory 1g` and without. The
+writing `memory.stat` -- the same with `--memory 1g` and without. Together
+about 22 µs: on Linux, where the containers these are for run, a scrape
+as long as macOS's would take some 30% longer, not 4%, still paid by the
+scrape alone. The
 release binaries grew by their code alone: fennec-server's `__text` by
 448 bytes on macOS (the file by 128), fennec-shard's by 512 (the file by
 16 KiB, one step of the segment's page alignment); the browser module
