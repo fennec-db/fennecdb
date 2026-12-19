@@ -88,7 +88,8 @@ are reported as gauges.</p>
 <tr><td><code>fennec_data_bytes{collection}</code>, <code>fennec_dead_bytes{collection}</code></td><td>gauge</td><td>live records, and the overwritten and deleted ones <code>compact</code> gives back</td></tr>
 <tr><td><code>fennec_file_bytes</code>, <code>fennec_reclaimable_bytes</code></td><td>gauge</td><td>the file as written, and what a compact would give back of it now: the dead records, a record's head a write, the graph records a server appended in the tail; <code>--auto-compact</code> runs one once it passes its share (<a href="/docs/server#compaction">Compaction</a>)</td></tr>
 <tr><td><code>fennec_auto_compactions_total</code></td><td>counter</td><td>compacts the server ran on its own, every file it serves together</td></tr>
-<tr><td><code>fennec_auto_compactions_refused_total</code></td><td>counter</td><td>compacts the server tried on its own and was refused, each refusal that stands logged once (<a href="/docs/server#compaction">Compaction</a>)</td></tr>
+<tr><td><code>fennec_auto_compactions_refused_total</code></td><td>counter</td><td>compacts the server tried on its own and was refused, each refusal that stands logged once -- among them one the volume had no room for (<a href="/docs/server#compaction">Compaction</a>)</td></tr>
+<tr><td><code>fennec_disk_free_bytes</code></td><td>gauge</td><td>the bytes free on the volume holding the file, or a <code>--dir</code> node's tenants: a write the disk refuses stops every write, and a compact needs the live data free beside the file (<a href="/docs/server#compaction">Compaction</a>); absent where the system does not say</td></tr>
 <tr><td><code>fennec_memory_bytes</code></td><td>gauge</td><td>what the process holds of the database and <code>--max-memory</code> counts: the indexes, and the documents too where the file is not mapped (<code>--no-mmap</code>)</td></tr>
 <tr><td><code>fennec_change_sequence</code></td><td>gauge</td><td>the last write's sequence number; its rate is the writes per second</td></tr>
 <tr><td><code>fennec_storage_failed</code></td><td>gauge</td><td>1 once the disk refused a write: writes stop until the file is reopened, reads go on</td></tr>
@@ -172,6 +173,8 @@ histogram_quantile(0.99, sum by (le) (rate(fennec_statement_duration_seconds_buc
 
 # worth an alert
 fennec_storage_failed == 1
+rate(fennec_auto_compactions_refused_total[10m]) > 0.1
+predict_linear(fennec_disk_free_bytes[1h], 4 * 3600) < 0
 fennec_replica_behind > 10000
 fennec_replica_lag_seconds > 5
 fennec_copies_disconnected > 0

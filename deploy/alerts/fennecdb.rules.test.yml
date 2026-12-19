@@ -496,3 +496,46 @@ tests:
             exp_annotations:
               summary: "r2:8090 trails its primary by 6 s"
               runbook: deploy/RUNBOOK.md#a-copy-not-following
+
+  # A compact refused at every look (every 5 s, 12 a minute) alerts once it
+  # has stood 20 minutes; a single refusal, tried again and run at the next
+  # look, does not.
+  - interval: 1m
+    input_series:
+      - series: 'fennec_auto_compactions_refused_total{job="fennecdb-node",instance="n1:8081"}'
+        values: '0+12x40'
+      - series: 'fennec_auto_compactions_refused_total{job="fennecdb-node",instance="n2:8081"}'
+        values: '0 1x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: FennecCompactionsRefused
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: FennecCompactionsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "n1:8081"}
+            exp_annotations:
+              summary: "n1:8081 has been refused its compactions for 20 minutes: its log says why"
+              runbook: deploy/RUNBOOK.md#errors-and-refusals
+
+  # A volume losing 50 MB a minute from 10 GB is full in about three hours
+  # and alerts; one that stays put, or loses 1 MB a minute, does not.
+  - interval: 1m
+    input_series:
+      - series: 'fennec_disk_free_bytes{job="fennecdb-node",instance="n1:8081"}'
+        values: '10000000000-50000000x120'
+      - series: 'fennec_disk_free_bytes{job="fennecdb-node",instance="n2:8081"}'
+        values: '10000000000x120'
+      - series: 'fennec_disk_free_bytes{job="fennecdb-node",instance="n3:8081"}'
+        values: '10000000000-1000000x120'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FennecDiskFilling
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: FennecDiskFilling
+        exp_alerts:
+          - exp_labels: {severity: warning, job: fennecdb-node, instance: "n1:8081"}
+            exp_annotations:
+              summary: "The volume holding n1:8081's data fills within four hours at the last hour's pace"
+              runbook: deploy/RUNBOOK.md#errors-and-refusals

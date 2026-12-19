@@ -187,6 +187,10 @@ impl VectorIndex {
     pub fn serialize_graph_into(&self, kept: bool, out: &mut Vec<u8>) {
         match self.never {}
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn record_bound(&self) -> u64 {
+        match self.never {}
+    }
     /// A graph in the file is derived data: without the index to restore it
     /// into, it is passed over, as a graph that does not validate is.
     pub fn restore_graph(
