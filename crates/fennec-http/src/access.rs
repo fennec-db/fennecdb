@@ -3718,6 +3718,41 @@ impl Scope {
             .ok_or_else(|| self.refused(collection, verb))
     }
 
+    /// Whether every field `set` assigns -- a `set`'s, an upsert's `else
+    /// set` -- is one a rule granting this token `update` on `collection`
+    /// names, a rule naming none naming every field; or the 403 naming the
+    /// first that is not, before any row is read. Judged by the rows alone
+    /// ([`Self::overwrites`]), such a field was refused over a row a rule
+    /// admits and passed over one no rule does, which the `set` never
+    /// found: wickfen's bell, granted `update(settled_seq,
+    /// settled_history) where phase = "over"`, set `round` on a match in
+    /// play and was answered 200, nothing written, and on an over match
+    /// 403 -- the refusal told by the row's state. PostgreSQL's column
+    /// privileges refuse `UPDATE ... SET` of a column not granted the same
+    /// way, whatever the rows and whatever the value. A path (`meta.x`)
+    /// is its field's; a field some rule names is still judged by each row
+    /// it changes, a value it already holds changing nothing.
+    fn assignable(&self, collection: &str, set: &[(String, Expr)]) -> Result<()> {
+        let here = |r: &&Bound| r.ops & UPDATE != 0 && r.covers(collection);
+        if self.rules.iter().filter(here).any(|r| r.fields.is_none()) {
+            return Ok(());
+        }
+        let named = |key: &str| {
+            let field = key.split_once('.').map_or(key, |(f, _)| f);
+            self.rules.iter().filter(here).any(|r| {
+                r.fields
+                    .as_ref()
+                    .is_some_and(|fs| fs.iter().any(|f| f == key || f == field))
+            })
+        };
+        match set.iter().find(|(key, _)| !named(key)) {
+            Some((key, _)) => Err(denied(format!(
+                "this token may not change `{key}` in `{collection}`"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// A write's rules `f`, with the read rules ANDed in when it answers
     /// its rows (`returning`) -- the statement's own filter going after
     /// both ([`and`]) -- what a write hands back being a read, as
@@ -3824,8 +3859,9 @@ impl Scope {
                 // An upsert sets the row holding the value as `set` would:
                 // the token updates as well as inserts, and the row it sets
                 // is one it may update (`Check::before_overwrite`).
-                if else_set.is_some() {
+                if let Some(set) = &else_set {
                     self.writable(&collection, UPDATE)?;
+                    self.assignable(&collection, set)?;
                 }
                 if self.fielded {
                     let set = (else_set.as_deref(), true);
@@ -3872,6 +3908,7 @@ impl Scope {
                 mut pick,
             } => {
                 let f = self.writable(&collection, UPDATE)?;
+                self.assignable(&collection, &set)?;
                 if self.fielded {
                     let s = (Some(&set[..]), false);
                     *mask = fields::write(self, &collection, &mut filter, s, &mut pick, params)?;

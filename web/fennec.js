@@ -645,7 +645,7 @@ export class Fennec {
       if (this.#lives?.size) this.#touch();
       kept.get(this)?.flush();
     }
-    return { results, seq: this.changeSeq, replayed: false };
+    return { results, seq: this.changeSeq, history: null, replayed: false };
   }
 
   /**
@@ -2377,6 +2377,10 @@ export class FennecSync {
   #cryptoKey;
   #persisting = null;
   #persistAgain = false;
+  /** The last persist's failure; a follower's `stored()` callers, and its last ask. */
+  #unstored = null;
+  #storing = [];
+  #asked = null;
   #chan = null;
   #leader = true;
   #leaderMode;
@@ -2486,6 +2490,26 @@ export class FennecSync {
   /** Resolves once the server has answered every write made so far. */
   pushed() {
     return this.#queue.length ? new Promise((r) => this.#pushed.push(r)) : Promise.resolve();
+  }
+
+  /** Resolves once every write made so far is in IndexedDB, what a reload keeps (js-client.md#what-a-reload-keeps). */
+  async stored() {
+    if (!this.#stores()) return;
+    if (this.#unkept) throw this.#unkept;
+    if (!this.#leader) {
+      // The leader stores them: asked after them, on the channel they went by.
+      this.#chan.postMessage({ t: 'stored', id: (this.#asked = newKey()), k: this.#persistKey });
+      return new Promise((...w) => this.#storing.push(w));
+    }
+    // One out goes on once more, one that failed is tried again; closed, as the last ended.
+    this.#persistSoon();
+    const e = await (this.#persisting ?? this.#unstored);
+    if (e) throw e;
+  }
+
+  /** A follower's `stored()` answered: stored, or not with `m`. */
+  #kept(m) {
+    for (const [res, rej] of this.#storing.splice(0)) m ? rej(new FennecError(m)) : res();
   }
 
   /** Shape state: `{collection, cursor, seeded, connected, pending, error, quota, errorCode, token, leader, unkept}`. */
@@ -2685,6 +2709,7 @@ export class FennecSync {
     for (const w of this.#waits) clearTimeout(w.t);
     this.#waits.clear();
     this.#chan?.close();
+    this.#kept('closed before its writes were stored');
     this.#release?.();
     this.#letGo();
     this.#lives.clear();
@@ -3873,6 +3898,7 @@ export class FennecSync {
     this.#flushing = this.#queue.length > 0;
     this.#chan.postMessage({ t: 'leader' });
     this.#kick();
+    for (const [res, rej] of this.#storing.splice(0)) this.stored().then(res, rej);
   }
 
   /** Whether the replica is kept in IndexedDB (`persist`), not in a file. */
@@ -4116,6 +4142,12 @@ export class FennecSync {
       if (msg.t === 'op') {
         this.#adopt(msg.op);
         this.#kick();
+      } else if (msg.t === 'stored') {
+        // Posted after the asking tab's ops; tabs share a leader whatever they persist under.
+        const tell = (m) => this.#closed || this.#chan.postMessage({ t: 'kept', id: msg.id, m });
+        const none = `the tab elected to lead stored nothing under ${msg.k}`;
+        if (!this.#stores() || msg.k !== this.#persistKey) tell(none);
+        else this.stored().then(() => tell(), (e) => tell(e?.message || none));
       } else if (msg.t === 'hello') {
         // Hand the new tab what we have, its own rows not among it: a
         // temporary id is this replica's alone.
@@ -4141,6 +4173,11 @@ export class FennecSync {
     }
     if (msg.t === 'leader') {
       for (const op of this.#queue) this.#chan.postMessage({ t: 'op', op: wire(op) });
+      if (this.#storing.length) this.#chan.postMessage({ t: 'stored', id: this.#asked, k: this.#persistKey });
+      return;
+    }
+    if (msg.t === 'kept') {
+      if (msg.id === this.#asked) this.#kept(msg.m);
       return;
     }
     if (msg.t === 'ans') {
@@ -4211,7 +4248,7 @@ export class FennecSync {
       // ended, and a close let go of the store without it, telling nothing
       // (the third review).
       this.#persisting = null;
-      ended();
+      ended((this.#unstored = failed));
       if (!failed) return;
       // Claimed by another since, or deleted: this tab stores nothing there.
       if (taken.has(failed) && this.#owner === owner) {

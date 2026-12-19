@@ -25,7 +25,7 @@ Content-Type: application/pdf
 
 -- a token of the provider that says it is the backend
 provider token, sub files-backend: read files    200 []
-provider token, sub files-backend: mark ready    200 {"affected":0}
+provider token, sub files-backend: mark ready    403 {"error":"this token may not change `state` in `files`"}
 
 -- what the rules and the bucket refuse
 POST /files, 20 MiB     403 {"error":"not allowed"}

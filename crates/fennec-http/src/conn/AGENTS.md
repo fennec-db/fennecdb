@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-http's connections -- the thread a connection gets or its 503, the HTTPS listener, a request read and an answer written in time, a body's ceiling and chunked bodies -- for code in `crates/fennec-http/src/conn.rs` and `crates/fennec-http/src/conn/`, which binds the accept loops (`accept.rs`), a body's framing (`http.rs`), a connection's loop (`lib.rs`), the router's clients, fennec-tls's reads (`read_by`) and a follower's cut (`replication::Link`) too; the rest of fennec-http's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-http's connections -- the thread a connection gets or its 503, the HTTPS listener, a request read and an answer written in time, a body's ceiling and chunked bodies -- for code in `crates/fennec-http/src/conn.rs` and `crates/fennec-http/src/conn/`, which binds the accept loops (`accept.rs`), a body's framing (`http.rs`), a connection's loop (`lib.rs`), the router's clients, fennec-tls's reads (`read_by`), a follower's cut (`replication::Link`), a stream's wait (`sse.rs`) and the router's relay of one (`fennec_shard::upstream::Answer::relay`) too; the rest of fennec-http's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -85,6 +85,36 @@ bound). Held by
 the stream and its cut answered Ok; on Windows,
 `what_a_cut_through_a_dials_duplicate_reaches` prints what a duplicate's
 cut reaches.
+
+**[A stream's client is watched as it
+waits.](../../../../docs/design/http.md#closed-streams)** A stream its client
+closes is let go as it closes -- its thread, its place under
+`--http-max-streams` and in its tenant's quota of streams -- never at its
+next write, a keep-alive line 20 s on. One thread (`conn::watch`) `poll`s
+every waiting stream's socket, `WSAPoll` on Windows, with no timeout, its
+bell (a pipe; a loopback datagram on Windows) its only other wake; a socket
+that moves is out of the `poll`, its stream's flag set (`Watch::flag`, read
+under the hub's lock in `Hub::wait`) and its hub stirred. The stream reads
+its client without waiting, on its own thread (`Conn::peer`, a TLS
+`close_notify` its end): an end or a reset ends it, bytes of a next request
+leave it watched no more, records with no plaintext watch it again
+(`Watch::again`); over TLS the session is read so before the socket is
+first watched, a `close_notify` taken in with the request its end. A socket
+is out of the `poll` before it closes: a `Watch` let go while a `poll`
+holds its descriptor waits that round out, and drops before its
+connection -- its number, reused, was watched in its stead. The router's relay watches
+its client so too (`Answer::relay`), its wake cutting the node's connection
+as a failover's cut does (`Flight::end_stream`), which the node reads as
+its client's end -- a client that sent bytes is ended too, to open again:
+never a `poll` in the relay's thread, a system call every event. No timer
+and no thread a stream: idle, nothing wakes. Held by fennec-http's
+`a_stream_closed_with_nothing_written_gives_its_quota_place_back_as_it_closes`
+and `a_stream_its_client_ends_over_tls_is_let_go_as_it_ends` (a
+`close_notify`, the socket left open;
+`a_stream_whose_close_notify_came_with_its_request_is_let_go_at_once`, in
+one write with it) and fennec-shard's
+`a_stream_closed_through_the_router_gives_its_quota_place_back_as_it_closes`,
+by the next stream admitted with keep-alive lines ten minutes apart.
 
 **[`--tls-cert` and `--tls-key` make a listener HTTPS
 alone](../../../../docs/design/http.md#tls)**, `--metrics` too, each handshake on its

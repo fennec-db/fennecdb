@@ -103,8 +103,9 @@ export class FennecHttp {
 
   /**
    * Runs FennecQL. The return shape matches `run` on the wasm path; a write
-   * also says the change it left the database at (`seq`) and whether the
-   * answer is the one kept for its key (`replayed`). `{ idempotencyKey }`
+   * also says the change it left the database at (`seq`), the history that
+   * change is of (`history`, `null` where the server names none) and
+   * whether the answer is the one kept for its key (`replayed`). `{ idempotencyKey }`
    * sends one with this statement. `{ wait: ms }` holds a `set` or a `del`
    * that writes nothing at the server until it can -- a job enqueued, a
    * delayed one come due, a lease lapsed -- or for that long, at most
@@ -114,9 +115,12 @@ export class FennecHttp {
    * `seq` is then where the copy that answered stood as it read -- maybe a
    * replica behind home -- which moves nothing of this client's. Home, it
    * is a claim nothing checks, and a reset never sends the text again.
+   * `{ after: { seq, history } }`: a read answered from no earlier than
+   * that position -- one another client's write answered, handed here --
+   * home or near (`Fennec-After`, `Fennec-History`).
    */
   async run(sql, params = [], opts = {}) {
-    const { body, seq, replayed } = await this.#send(
+    const { body, seq, history, replayed } = await this.#send(
       '/query',
       'application/json',
       bodyOf(sql, params),
@@ -126,9 +130,9 @@ export class FennecHttp {
     );
     // The endpoint returns rows as a plain array; the builder expects `{rows}`.
     // A write's (`returning`) says the change it left the database at too.
-    if (Array.isArray(body)) return seq === null ? { rows: body } : { rows: body, seq, replayed };
+    if (Array.isArray(body)) return seq === null ? { rows: body } : { rows: body, seq, history, replayed };
     if (body && typeof body.affected === 'number') {
-      return { kind: 'affected', count: body.affected, seq, replayed };
+      return { kind: 'affected', count: body.affected, seq, history, replayed };
     }
     return body;
   }
@@ -147,7 +151,7 @@ export class FennecHttp {
    *   await db.call('transfer', { from: 1, to: 2, amount: 300 },
    *                 { idempotencyKey: 'xfer-7' });
    *
-   * `{ idempotencyKey, wait, signal }` as `run`'s. `{ read: true }`: the
+   * `{ idempotencyKey, wait, signal, after }` as `run`'s. `{ read: true }`: the
    * statement only reads, and goes near on a client reading near, after
    * this client's writes -- one that writes is refused there (403), never
    * landed; home, nothing checks it, and a reset never sends the call
@@ -156,8 +160,8 @@ export class FennecHttp {
    */
   async call(name, args, opts = {}) {
     const [sql, params] = call(name, args, opts).toCall();
-    const { idempotencyKey, wait, signal, read } = opts;
-    return this.run(sql, params, { idempotencyKey, wait, signal, read });
+    const { idempotencyKey, wait, signal, read, after } = opts;
+    return this.run(sql, params, { idempotencyKey, wait, signal, read, after });
   }
 
   /** `statements`, as the server lists them to its own token: a scheduled one's clock, a webhook consumer's hook among the columns. */
@@ -171,9 +175,11 @@ export class FennecHttp {
    * Each is a builder query (a read), a call, a FennecQL text, or `[text, params]`,
    * which a builder's `toInsert`, `toUpdate` and `toDelete` make. Answers
    * each statement's result in order as the server writes it -- `{rows}`
-   * (and `facets`), `{affected}` or `{message}` -- with `seq` and
-   * `replayed`. With `{ idempotencyKey }` a retry after a timeout is
-   * answered as the first try was and writes nothing twice.
+   * (and `facets`), `{affected}` or `{message}` -- with `seq`, `history`
+   * and `replayed`: a reader elsewhere handed `{ seq, history }` reads
+   * after the batch with `{ after }`. With `{ idempotencyKey }` a retry
+   * after a timeout is answered as the first try was and writes nothing
+   * twice.
    *
    * A statement that stops it throws a `FennecError` whose `at` is that
    * statement's place (from 0), `status` the refusal's kind -- 412 a
@@ -181,7 +187,7 @@ export class FennecHttp {
    * none, but for a batch holding a `compact`, whose statements run on
    * their own. `{ wait, signal }` as `run`'s: held while its `set`s and
    * `del`s write nothing. A batch of builder queries alone is a read, as is
-   * one given `{ read: true }`.
+   * one given `{ read: true }`; `{ after }` as `run`'s.
    */
   async batch(items, opts = {}) {
     if (!Array.isArray(items) || items.length === 0) {
@@ -192,7 +198,7 @@ export class FennecHttp {
       return bodyOf(sql, params);
     });
     const built = items.every((item) => item instanceof Query);
-    const { body, seq, replayed } = await this.#send(
+    const { body, seq, history, replayed } = await this.#send(
       '/batch',
       'application/x-ndjson',
       lines.join('\n'),
@@ -200,7 +206,7 @@ export class FennecHttp {
       [],
       { ...opts, read: opts.read ?? built, [BUILT]: built },
     );
-    return { results: body?.results ?? [], seq, replayed };
+    return { results: body?.results ?? [], seq, history, replayed };
   }
 
   /**
@@ -276,10 +282,11 @@ export class FennecHttp {
   }
 
   /**
-   * A POST: its JSON answer, the change a write left the database at, and
-   * whether the answer is the one kept for `key`.
+   * A POST: its JSON answer, the change a write left the database at and
+   * the history it is a change of, and whether the answer is the one kept
+   * for `key`.
    */
-  async #send(path, type, payload, key, also = [], { wait, signal, read, [AFTER]: after, [BUILT]: built } = {}) {
+  async #send(path, type, payload, key, also = [], { wait, signal, read, after: named, [AFTER]: after, [BUILT]: built } = {}) {
     const headers = { 'content-type': type };
     if (this.#token) headers.authorization = `Bearer ${this.#token}`;
     if (key) headers['idempotency-key'] = key;
@@ -289,7 +296,13 @@ export class FennecHttp {
     // the replica waits for -- that change of that history; a live
     // query's run after its streams' position where that is further.
     let near = read === true && this.#reads === 'nearest';
-    const of = after?.at && later(after.at, this.#last.at) ? after : this.#last;
+    // A position the caller names (`{ after }`), another client's write's:
+    // home or near, the read is answered from no earlier, and near from
+    // the furthest of it and this client's own. Its own object, so a 504
+    // below sets back nothing of the caller's.
+    const given = named == null ? null : { at: named_(named) };
+    let of = after?.at && later(after.at, this.#last.at) ? after : this.#last;
+    if (given && (!near || later(given.at, of.at))) of = given;
     let at = of.at;
     const mark = () => {
       headers['fennec-after'] = String(at.seq);
@@ -302,7 +315,7 @@ export class FennecHttp {
     if (near) {
       headers['fennec-read'] = 'replica';
       if (at) mark();
-    }
+    } else if (given) mark();
     const init = { method: 'POST', headers, body: payload };
     if (signal) init.signal = signal;
     // What may run twice: a read the builder made, one sent near, which
@@ -323,10 +336,15 @@ export class FennecHttp {
     // the name, which starts again at term 1: refused, every read near
     // waited its whole wait for good. Whichever the read was sent after,
     // the client's or a live query's, is the one set back.
-    if (near && res.status === 504 && headers['fennec-after']) {
+    if ((near || given) && res.status === 504 && headers['fennec-after']) {
       const told = parsed(text);
+      // Home, only the server's own refusal of the position goes again: it
+      // names where home stands and comes before anything ran. A gateway's
+      // 504 names none, and what it cut off -- a write handed `{ after }`,
+      // or a call -- may have run.
+      const named = !!told && Number.isSafeInteger(told.seq);
       let took = false;
-      if (told && Number.isSafeInteger(told.seq)) {
+      if (named) {
         const p = position(told.seq, typeof told.history === 'string' ? told.history : null);
         if ((took = of.at === at && (p.term >= at.term || another(p, at)))) of.at = p;
       }
@@ -337,7 +355,7 @@ export class FennecHttp {
         mark();
         ({ res, text } = await ask());
       }
-      if (res.status === 504) {
+      if (res.status === 504 && (near || named)) {
         delete headers['fennec-read'];
         delete headers['fennec-after'];
         delete headers['fennec-history'];
@@ -358,16 +376,17 @@ export class FennecHttp {
     }
     const got = res.headers?.get?.('fennec-seq');
     const seq = got ? Number(got) : null;
+    const history = (seq !== null && res.headers?.get?.('fennec-history')) || null;
     // A position from home moves the client's; a marked answer's, maybe a
     // replica's, a live run's own alone: its next run goes after the rows
     // it showed, which so never go back.
     if (seq !== null) {
-      const p = position(seq, res.headers?.get?.('fennec-history') ?? null);
+      const p = position(seq, history);
       const to = near ? after : this.#last;
       if (!near) this.#last.seq = seq;
       if (to && later(p, to.at)) to.at = p;
     }
-    return { body, seq, replayed: res.headers?.get?.('idempotent-replayed') === 'true' };
+    return { body, seq, history, replayed: res.headers?.get?.('idempotent-replayed') === 'true' };
   }
 
   async rows(sql, params = []) {
@@ -841,6 +860,19 @@ const AFTER = Symbol('after');
 function position(seq, history) {
   const [t, id] = history ? history.split('-') : [];
   return { seq, history, term: Number(t) || 0, lineage: id ? id.slice(0, 8) : null };
+}
+
+/**
+ * The position `{ after: { seq, history } }` names: a change from 0 and the
+ * history it is of, as a write's answer handed them (`history` `null` or
+ * absent where it named none). Anything else is refused before a request.
+ */
+function named_(p) {
+  const { seq, history = null } = p ?? {};
+  if (!Number.isSafeInteger(seq) || seq < 0 || (history !== null && (typeof history !== 'string' || !history))) {
+    throw new FennecError('after is { seq, history }: a write\'s seq, a whole number from 0, and its history or null');
+  }
+  return position(seq, history);
 }
 
 /** Whether `p` is of another lineage than `q`: a tenant made again. */

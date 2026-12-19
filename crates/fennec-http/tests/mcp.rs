@@ -1752,9 +1752,15 @@ fn a_caller_past_its_rate_is_told_when_to_call_again() {
         let (err, s) = n.call(Some(&t), "schema", "{}");
         if err {
             assert_eq!(at(&s, &["status"]), &Value::Int(429));
-            assert!(text(at(&s, &["error"])).contains("call again in"));
-            // When, in seconds, as every 429 of the server says it.
+            // When, in seconds, as every 429 of the server says it, and
+            // the wait itself to the millisecond, as its words say it.
             assert_eq!(at(&s, &["retry_after"]), &Value::Int(1), "{s:?}");
+            let Value::Int(ms) = at(&s, &["retry_after_ms"]) else {
+                panic!("no retry_after_ms: {s:?}");
+            };
+            assert!((1..=1000).contains(ms), "{s:?}");
+            let words = format!("call again in {ms} ms");
+            assert!(text(at(&s, &["error"])).contains(&words), "{s:?}");
             refused += 1;
         }
     }

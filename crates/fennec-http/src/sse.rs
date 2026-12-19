@@ -223,11 +223,23 @@ impl Hub {
         self.wake_all();
     }
 
-    /// Waits until it sees a counter greater than `after`. On timeout it
-    /// returns as is -- the caller writes the keep-alive line.
-    fn wait(&self, after: u64, timeout: Duration) -> u64 {
+    /// Wakes every stream here to look again, the counter where it is: a
+    /// stream's client moved ([`crate::conn::watch`]), and that stream
+    /// looks at it. The others go back to their wait from a turn that
+    /// finds nothing, as a write to another collection wakes them.
+    fn stir(&self) {
         let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
-        if *g > after || self.is_closed() || crate::conn::ending() {
+        self.cv.notify_all();
+        drop(g);
+    }
+
+    /// Waits until it sees a counter greater than `after`, or `moved` --
+    /// the stream's client, watched ([`crate::conn::watch::Watch::flag`]),
+    /// set before its waker takes the lock read here. On timeout it
+    /// returns as is -- the caller writes the keep-alive line.
+    fn wait(&self, after: u64, timeout: Duration, moved: &AtomicBool) -> u64 {
+        let g = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        if *g > after || self.is_closed() || crate::conn::ending() || moved.load(Ordering::SeqCst) {
             return *g;
         }
         let (g, _) = self
@@ -465,10 +477,39 @@ pub fn serve(
         let hub = Arc::clone(hub);
         move || hub.nudge()
     });
+    // Its client watched as it waits: a stream closed is let go as it
+    // closes, its thread and its places with it -- found at its next
+    // write, one with nothing to send held its tenant's quota of streams
+    // till its keep-alive line, 20 s on, and through a router 61 s
+    // (examples/collab, gap 21). Dropped before the socket closes, which
+    // the caller holds. Over TLS the session is looked at first: a
+    // `close_notify` taken in with the request is in it, and the socket
+    // shows nothing more a `poll` would wake at (`Answer::relay` looks
+    // first too).
+    if conn.is_tls() && matches!(conn.peer(), Ok(crate::conn::Peer::Ended) | Err(_)) {
+        return;
+    }
+    let watch = crate::conn::watch::Watch::on(conn.socket(), {
+        let hub = Arc::clone(hub);
+        move || hub.stir()
+    });
     loop {
         match stream.turn(db, cfg, hub, out, &ServerClocks, crate::conn::ending) {
             Turn::Wait { after, timeout } => {
-                hub.wait(after, timeout);
+                hub.wait(after, timeout, watch.flag());
+                if watch.moved() {
+                    // Looked at without waiting, on this thread: its end
+                    // or its reset ends the stream; bytes of a next
+                    // request -- a client there -- leave it watched no
+                    // more, its end found at a write as before; records
+                    // with no plaintext are taken in, and it is watched
+                    // again.
+                    match conn.peer() {
+                        Ok(crate::conn::Peer::Quiet) => watch.again(),
+                        Ok(crate::conn::Peer::Sent) => {}
+                        Ok(crate::conn::Peer::Ended) | Err(_) => return,
+                    }
+                }
             }
             Turn::End => return,
         }
@@ -3101,7 +3142,10 @@ mod tests {
         hub.notify(1000);
         hub.notify(900);
         let t = std::time::Instant::now();
-        assert_eq!(hub.wait(900, Duration::from_millis(50)), 900);
+        assert_eq!(
+            hub.wait(900, Duration::from_millis(50), &AtomicBool::new(false)),
+            900
+        );
         assert!(t.elapsed() >= Duration::from_millis(40));
     }
 

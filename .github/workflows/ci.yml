@@ -2659,12 +2659,14 @@ jobs:
   # release fennec-server tenant nodes and fennec-shard -- its rules held to
   # a model, the bell, browser replicas in Node (so `make wasm`), the role
   # matrix, matchmaking, spectators in a second region, load behind a proxy
-  # losing answers and a node failed over. A job of its own, like the
-  # Trellis one's: release binaries, and a cluster a test file.
+  # losing answers, a node failed over, and the page in the runner's Chrome
+  # (CHROME_PATH; the test reads Chrome's files before it starts it). A job
+  # of its own, like the Trellis one's: release binaries, and a cluster a
+  # test file.
   wickfen:
     name: examples (wickfen)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -2691,7 +2693,7 @@ jobs:
           make wasm
           cargo build --release -p fennec-server -p fennec-shard
           WICKFEN_FENNEC_SERVER="$PWD/target/release/fennec-server" WICKFEN_FENNEC_SHARD="$PWD/target/release/fennec-shard" \
-            examples/run-tests.sh wickfen
+            CHROME_PATH="$(command -v google-chrome)" examples/run-tests.sh wickfen
 
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -3822,6 +3824,66 @@ jobs:
       - name: Dart and the Flutter plugin
         timeout-minutes: 20
         run: make dart-test
+
+      # The NDK and CMake the Flutter builds ask for (flutter.ndkVersion, and
+      # the CMake of the empty project Flutter's Gradle plugin adds), put in
+      # the SDK here, not fetched by sdkmanager and AGP in the middle of the
+      # build: on 2026-12-16 a merge group lost this job to an NDK zip that
+      # sdkmanager unpacked without checking ("Error reading Zip content
+      # from a SeekableByteChannel"). Each zip is held to the SHA-256 written
+      # here (taken where its SHA-1 matched Google's repository2-3.xml),
+      # three downloads at most; after it AGP fetches nothing in the builds
+      # (android.builder.sdkDownload=false), and a Flutter raise asking for
+      # another NDK fails here, naming it: the raise pins its zip and sum
+      # (docs/design/conventions.md#reruns).
+      - name: The NDK and CMake for the Flutter builds
+        env:
+          NDK: 28.2.13676358
+          NDK_ZIP: android-ndk-r28c-linux.zip
+          NDK_SHA256: dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f
+          CMAKE: 3.22.1
+          CMAKE_ZIP: cmake-3.22.1-linux.zip
+          CMAKE_SHA256: 9196644852a978012caf7a4067ba1898debf6cc204c3341562771e31080d6869
+        run: |
+          set -eu
+          wants=$(sed -n 's/.*val ndkVersion: String = "\([^"]*\)".*/\1/p' "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt")
+          if [ "$wants" != "$NDK" ]; then
+            echo "::error::Flutter asks for NDK '$wants' and this step puts in $NDK: pin its zip and SHA-256 here"
+            exit 1
+          fi
+          # put <zip> <sha256> <directory> <version>: the zip's tree as <directory>.
+          put() {
+            if grep -qx "Pkg.Revision = $4" "$3/source.properties" 2>/dev/null; then
+              echo "$3 is there"
+              return
+            fi
+            zip="$RUNNER_TEMP/$1"
+            try=1
+            until curl -fsSL --retry 2 -o "$zip" "https://dl.google.com/android/repository/$1" \
+              && echo "$2  $zip" | sha256sum -c --quiet -; do
+              if [ "$try" -ge 3 ]; then
+                echo "::error::$1: no download held to its SHA-256 in 3 tries"
+                exit 1
+              fi
+              try=$((try + 1))
+            done
+            u="$RUNNER_TEMP/unzipped-$4"
+            rm -rf "$u" "$3"
+            unzip -q "$zip" -d "$u"
+            rm "$zip"
+            # The NDK's zip holds one directory, CMake's its tree.
+            if [ -f "$u/source.properties" ]; then src="$u"; else src=$(find "$u" -mindepth 1 -maxdepth 1 -type d); fi
+            mkdir -p "$(dirname "$3")"
+            mv "$src" "$3"
+            if ! grep -qx "Pkg.Revision = $4" "$3/source.properties"; then
+              echo "::error::$1 is not $4 by its source.properties"
+              exit 1
+            fi
+            echo "$3 put in from $1"
+          }
+          put "$NDK_ZIP" "$NDK_SHA256" "$ANDROID_HOME/ndk/$NDK" "$NDK"
+          put "$CMAKE_ZIP" "$CMAKE_SHA256" "$ANDROID_HOME/cmake/$CMAKE" "$CMAKE"
+          echo "android.builder.sdkDownload=false" >> "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
 
       - name: The Flutter plugin in an Android app
         run: |

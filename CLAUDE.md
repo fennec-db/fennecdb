@@ -421,6 +421,7 @@ Covers `crates/fennec-http/src/conn.rs` and `src/conn/`; its rules bind the acce
 - A chunked body grows as it comes, held to the ceiling
 - A connection no thread can be made for is answered 503.
 - A request is read in time, and an answer written in time.
+- A stream's client is watched as it waits.
 - `--tls-cert` and `--tls-key` make a listener HTTPS alone
 
 ### `crates/fennec-http/src/access/CLAUDE.md`
@@ -549,6 +550,7 @@ Covers `web/`; its retry rule binds Python's clients (`integrations/python/`), G
 - A seed in parts lands in one task.
 - A page's IndexedDB calls share one connection, and let it go when asked.
 - A sealed chunk opens only after its own, and a replica keeps a store it cannot restore.
+- `stored()` holds every write made before it.
 - A number from 2^53 on goes out as every digit.
 - A client sends a request again only where it cannot have run or may run twice, and bounds every request in time.
 

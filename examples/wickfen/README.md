@@ -26,9 +26,10 @@ judge of the rules:
 A visitor alone is in a match within seconds: bots wait for no one, and
 take the seats a person leaves open.
 
-This is the second of three pull requests: the game, spectators abroad,
-seasons, *Live now*, failover, load and the measurements' script. Runs in
-real browsers come next (see [Not yet](#not-yet)).
+Three pull requests built it: the game; spectators abroad, seasons, *Live
+now*, failover, load and the measurements' script; and the page in real
+Chrome -- an order kept across a reload, two tabs on one leader, the
+connection pill, a spectator's page -- with M9, the page's connection budget.
 
 ## What it shows of fennecdb
 
@@ -38,6 +39,7 @@ real browsers come next (see [Not yet](#not-yet)).
 | **A held call woken by the clock** as a sub-second tick | a bellhouse holds `call bell` with `Fennec-Wait`; its `set` compares `ends_at` (`@sorted`) with `now()`, so the server's clock wakes it, and answers the row it wrote (`returning`). Two bellhouses hold the same call: one group, one run, each bell rung once and told to the one whose call rang it |
 | **Fog of war by policy, on live streams** | `heat` and `by` are withheld from every token, so a write that changed only them is told to no stream; an order is its keeper's alone until a rule reading `rounds` lets it into every stream at the bell |
 | **A replica as prediction** | the page and the bots `sync()` the match; an order is `insertNew`, local before the server answers, a refusal told to `onRefused` with `e.reason` and put back, a lost answer sent again under its key and replayed |
+| **A replica kept in the page** | a keeper's replica is stored in IndexedDB (`persist`, a key naming the guest and the match): a reload goes back to the match (`#play=m-<id>`) and sends an order given offline, once, under its key; the tabs of one browser share one leader and its four streams; a match over and left is deleted from the browser (`unpersist`) |
 | **A held quorum claim** | the gate holds `set tickets ... order at limit 4 require 4` until four keepers wait, and takes the four the server stamped first |
 | **A tenant per match** | made by `PUT /_shard/tenants/m-<id>` with its schema (statements included) and quota, seeded in one `/batch` under an idempotency key |
 | **Named statements with a `call` grant** | `queue` stamps a ticket with the server's `now()` (no player may insert one); `leave`, `standings` |
@@ -55,7 +57,11 @@ real browsers come next (see [Not yet](#not-yet)).
   -p fennec-server -p fennec-shard` from the repository's root), or
   `FENNEC_SERVER` and `FENNEC_SHARD` naming them;
 - the browser module, `web/fennec.wasm` (`make wasm` from the root): the page
-  opens its replica with it, and so do the bots in Node.
+  opens its replica with it, and so do the bots in Node;
+- for `test/browser.test.ts`, `npm run shots` and M9, Chrome, named by
+  `CHROME_PATH` (without it the browser tests are skipped; the scripts take
+  Chrome's own place on a Mac, and a bench run that measures M9 stops before
+  anything runs where there is none: `WICKFEN_BENCH_ONLY` leaves M9 out).
 
 ## Run it
 
@@ -85,6 +91,9 @@ screen reads the season from the lobby's read replica there.
 npm test         # every test file starts a cluster of its own, on ports the system picks
 npm run lint     # tsc and eslint
 npm run bench    # the measurements (below): minutes, on a quiet machine
+npm run shots    # beside `npm run dev`: the lobby, a match mid-bell, the spectator view
+                 # and the result, at 1440 and 390 px, into data/shots/ (WICKFEN_ORIGIN
+                 # names the game when it is not on http://127.0.0.1:3000)
 ```
 
 From the repository's root, `examples/run-tests.sh wickfen` runs
@@ -317,8 +326,9 @@ for a time. Each was run against a change that breaks what it holds:
 | `test/failover.test.ts` | 8 duels of 14 rounds of 500 ms on three nodes with a copy each, the node holding the most matches killed with SIGKILL once every match rang round 3: its tenants live elsewhere after, and the same holds as under load -- no answered order lost, none twice, every round rung once, every match settled once | the nodes at `--sync 250` (an answered order missing from the copy promoted) |
 | `test/match.test.ts` | four `fen` tickets make one match, seated in the order the server stamped them, each held join answered, the fifth waiting; a second ticket a 409, a bad mode a 400, a leave after the claim 412 `already matched`; a leave racing the claim landing whole; `expire` and the re-queue; a gate stopped between claim and `ready`, finished by the next and twice over, each ticket in one match; a visitor alone seated beside a bot, which orders in every round, each held open until its order is in; a bot whose ticket a match left `ready` joining that match, the visitor seated all the same; a bot whose seating join's answer and then its ticket read's were lost (`proxy.ts` cutting those two) playing the match it was seated in; a refused bot trying again a second later | the seats read `order at desc`; a bot's 409 answered by `queue` again (it never queues, the visitor waits unseated); the ticket read given up on its first lost answer (the bot errs and queues again, deleting its seat: the load test's 300 s hang); no pause after a bot's error (tries 114 and 206 ms apart) |
 | `test/waits.test.ts` | a test out of time (`fixtures/let-go.ts`, one second) whose wait never comes: the wait rejects on the test's signal, its `finally` runs, and its file exits -- as the load, failover, bell and seasons tests' `finally` stop their bots, gate and bellhouse processes | the wait deaf to the signal (the file never exits, and no file after it runs) |
+| `test/browser.test.ts` | the page in Chrome (puppeteer-core, `CHROME_PATH`), its network a relay the test cuts: an order given with the network cut, the pill reading `offline · 1 waiting`, the page reloaded offline and opened again -- one order on the server, the one given offline under its key, sent once, by the page opened again; two tabs of one keeper, the first leading every shape and holding four streams, the second none, and its order landing once and drawn by the leader; the pill `online`, `offline · 1 waiting` with Chrome offline, `online` again with the order landed; the store under the match's key deleted once a match over is left; a spectator's page from east shown K1's mark at once and no trail until the bell, then round 2 and one trail, on two streams, `match` and `keepers`, every read it sent marked near, a bell's reads one batch; the next bell's batch answered with the snapshot from before it, as a replica behind the bell would, read again at home once and round 3 drawn | `persist` taken out (nothing stored before the reload); `leader: false` (both tabs lead); the pill without its count; `unpersist` taken out (the store stays); the spectator's page with a live query a collection again (six streams: nothing drawn); the orders not read again at the bell (no trail); the batch sent unmarked (a read home); the snapshot not held to the bell's match (round 2 stays) |
 
-`scripts/ci.sh` runs `npm run lint` and `npm test`: 36 tests in about 70 s
+`scripts/ci.sh` runs `npm run lint` and `npm test`: 43 tests in about 85 s
 on an M1.
 
 ## Measured
@@ -360,7 +370,7 @@ it, and is never printed.
 | --- | --- | --- | --- |
 | M1 | What an order costs a keeper | the replica's local apply, then the server's answer (insert + `kindle`), beside 1, 10, 50 and 100 live matches of 16 streams | 200 orders a row: local apply p50 0.47 ms, p99 1.3 ms beside 1 live match; 0.44 and 0.98 beside 10; 0.57 and 0.99 beside 50; 0.43 and 0.98 beside 100. The server's answer p50 1.68 ms, p99 4.12 ms beside 1; 1.58 and 3.32 beside 10; 1.83 and 4.14 beside 50; 1.53 and 3.95 beside 100 |
 | M2 | A write against its own match's streams | an order's answer with 8, 16, 32 and 48 streams in the tenant [docs: 0.26 ms with none, 0.94 with 60, 3.1 with 500] | 78 orders a row, a fen match's legal orders for one keeper: p50 0.32 ms, p99 0.95 ms with 8 streams; 0.33 and 1.30 with 16; 0.38 and 1.36 with 32; 0.43 and 1.44 with 48 |
-| M3 | Whether tenants stay apart | a quiet match's order while others on its node hold 0, 500 and 1 000 streams, taken from fresh quiet matches as each runs out of legal orders. Each stream is a connection and a thread on the node (`--max-connections 4096`) and on router W (`--max-connections 8192`); macOS holds a process to 2 048 threads, and at 1 000 each holds about 1 024. Closed, they are waited for until both let them go, a keep-alive (`--http-keepalive`, 20 s) or two later | 100 orders a row: p50 0.30 ms, p99 1.27 ms with no other streams; 0.32 and 2.01 ms beside 512; 0.32 and 0.52 ms beside 1 008 |
+| M3 | Whether tenants stay apart | a quiet match's order while others on its node hold 0, 500 and 1 000 streams, taken from fresh quiet matches as each runs out of legal orders. Each stream is a connection and a thread on the node (`--max-connections 4096`) and on router W (`--max-connections 8192`); macOS holds a process to 2 048 threads, and at 1 000 each holds about 1 024. Closed, they were waited for until both let them go, a keep-alive (`--http-keepalive`, 20 s) or two later; since #918 both let them go as they close | 100 orders a row: p50 0.30 ms, p99 1.27 ms with no other streams; 0.32 and 2.01 ms beside 512; 0.32 and 0.52 ms beside 1 008 |
 | M4 | How punctual the bell is | each ring's lateness past its round's end on the server's clock (`rounds.at`), 1 and 2 holders, 10, 50 and 100 matches of 1 s rounds | every ring at its round's end on the server's clock: p50 0 ms in every row (190, 950 and 1 900 rings at 10, 50 and 100 matches); p99 0, 2 and 0 ms with one holder, 4, 0 and 1 ms with two; the latest 5 ms. As the one holder heard its answer: p50 1, 1 and 2 ms, p99 3, 10 and 389 ms |
 | M5 | What a round costs | `bell` and `ring` in the match tenant's `/_stats/statements` | in each of 6 matches of 20 rounds: `call bell` 21 or 22 calls, 0.18 to 0.54 ms a call on average; `ring` 20 runs, 0.021 to 0.060 ms a run; no error |
 | M6 | What a match costs to make | `PUT /_shard/tenants/m-<id>` with its schema, the seed `/batch`, the `DELETE`, the directory after 10 000 | 10 000 matches: `PUT` p50 73.6 ms, p99 157 ms; the seed `/batch` (200 of them) p50 5.05 ms, p99 6.68 ms; `DELETE` p50 21.7 ms, p99 64.5 ms; the router's directory 2 773 193 bytes after them |
@@ -372,14 +382,19 @@ it, and is never printed.
 | M13 | *Live now*'s query | `/_shard/query` over 10, 100 and 500 tenants, quiet and with tenants made and deleted, the share of answers with a failure listed and with one that is not a tenant coming or going [docs: 1.35-1.39 ms over 100 tenants] | 300 queries a row, `--sync 250`, then `always` in brackets. Quiet: p50 0.51, 1.28 and 4.86 ms, p99 1.49, 3.81 and 8.26 ms (0.39, 1.22 and 4.79; 0.92, 3.63 and 8.73). With tenants coming and going: p50 0.46, 1.48 and 5.39 ms, p99 25.4, 24.6 and 24.3 ms (0.34, 1.26 and 5.12; 18.9, 21.8 and 23.2); a failure listed in 4, 11 and 22% of answers (2, 7 and 16%), each a tenant made or deleted: no other failure in any row, so Q16's fallback is not needed |
 | M14 | Schedules in many tenants | `abandon` in 50 match tenants on `w3`, half of them with a bell a minute late: its run past its minute where it ended a match, and whether a run that found nothing wrote | the 25 it ended: its run p50 5 ms, p99 6 ms past its minute (`--sync always`: 90 and 138 ms); the 25 idle: none written by a run, under either |
 
-M9, the page's connection budget, is measured in real browsers with the
-next pull request.
+M9, the page's connection budget, ran at smoke size alone
+(`WICKFEN_BENCH_SIZE=smoke WICKFEN_BENCH_ONLY=M9 npm run bench`, 19 December
+2026, the same machine, Chrome 159 headless, the one-minute load 3.80 at the
+start): three orders a row, so its times are no measurement, but what it
+shows of the budget is.
+
+| # | Question | How | Smoke run |
+| --- | --- | --- | --- |
+| M9 | The page's connection budget | `scripts/budget.ts`: in Chrome, an order's stall (Resource Timing's `requestStart` minus its `startTime`: the time it waited for a connection), from a page with its match open (four streams), then with a second match in another tab of the same browser (eight streams, one origin), each over HTTP/1.1 straight to the page's server and through an HTTP/2 front (`node:http2`, a certificate made for the run, in the bench alone); an order held past 3 s (10 s in the full run) is let go by closing the other tab | HTTP/1.1, one match: 0.3 ms. HTTP/1.1, two matches: every order held until the other tab closed (3 of 3), its stall the 3 s cap. HTTP/2, one match or two: 0.3 to 0.4 ms, none held |
 
 ## Not yet
 
-- **In real browsers** (the next pull request): a page reloaded with an
-  order queued, two tabs with one leader, the connection pill offline,
-  `npm run shots`, and M9, the page's connection budget over HTTP/1.1.
+- **M9's full run**: thirty orders a row, on a quiet machine.
 - **A match ended while every bellhouse was down for over an hour**: the
   bellhouses watch the lobby's matches started in the last hour, so one
   `abandon` ended meanwhile is never settled, nor its tenant deleted; a
@@ -403,12 +418,14 @@ requests found:
 | F8 | `--http-max-streams` (64 a tenant, a 503) caps a tenant's streams under any higher quota, beside a quarter of `--max-connections` | Fixed in fennecdb #904: a tenant's quota of streams holds it alone. `limits.html` and `server.html` size a `--dir` node for a realtime app with this pull request |
 | F9 | A replica's live query opened before its shapes seeded reports `not found: collection` -- to `onError`, or, with none given, as an uncaught error that failed a test here -- and then answers once the shape seeds: an error for what is a wait | Filed (minor). Wickfen awaits `ready()` before its live queries |
 | F10 | A tenant's write quota counts a seed block whole: the spike's `writes: 200` refused every write after a fen's 576-row seed for a second | A sizing note: the match quota is `writes: 1000` |
-| F11 | An update line's fields are checked only against the rows in the line's scope: the bell's token, granted `update(settled_seq, settled_history) where phase = "over"`, sets `round` on a match in play and is answered `200` having written nothing, where on an over match the same `set` is a `403` | To be filed (minor: nothing is written either way, but the refusal a token meets depends on a row's state). `test/security.test.ts` and `test/spectate.test.ts` hold both answers |
-| F12 | No client names a position someone else's write left: `FennecHttp` keeps the furthest position home named to it, and `batch()` answers its `seq` but not the history it is a change of. The settle's position is the bellhouse's, the read after it the player's page's | To be filed (G5). `src/position.ts` and the page send `Fennec-After` and `Fennec-History` with a `fetch` of their own |
+| F11 | An update line's fields are checked only against the rows in the line's scope: the bell's token, granted `update(settled_seq, settled_history) where phase = "over"`, sets `round` on a match in play and is answered `200` having written nothing, where on an over match the same `set` is a `403` | Fixed in fennecdb #917: a field no update line of the token names is `403` before any row is read, whatever the match's phase. `test/security.test.ts` holds it; a row no update line admits is still passed over, `200` with nothing written, as http-access says |
+| F12 | No client names a position someone else's write left: `FennecHttp` keeps the furthest position home named to it, and `batch()` answers its `seq` but not the history it is a change of. The settle's position is the bellhouse's, the read after it the player's page's | Fixed in fennecdb #917: `run`, `call` and `batch` answer `history` beside `seq`, and take `{ after: { seq, history } }` for a read after another client's write. `src/position.ts` and the page still send the two headers with a `fetch` of their own |
 | F13 | A read replica answers `201` to its `PUT` before it can answer a read: the first marked reads go home (`fallback`) until its image came and its primary said hello -- a few hundred milliseconds | The documented behaviour ("a replica answers nothing before it has caught up"); never a wrong answer. The cluster waits for router E to count a read the replica answered before a test reads near |
 | F14 | Under `--sync 250` a failover can lose an answered write: with the nodes so, `test/failover.test.ts` finds a bot's answered order missing from the copy promoted | The documented trade (`--sync always` "so a failover loses no write the standby was sent"); the failover test runs `--sync always`, the dev cluster `--sync 250` |
 | F15 | *Live now*'s query across tenants under churn lists a tenant being made or deleted in about 7% of answers (the spike's 6%), each a `404` of the two kinds | As the spike's C8 found. Q16's fallback criterion counts only the other failures: none in `test/spectate.test.ts` or the bench's smoke run, so the cache stays one `/_shard/query` |
 | F16 | Not fennecdb's: on macOS, Node 26.7's `fetch` holds a request on a keep-alive connection idle half a second to four seconds until about four seconds after the one before it -- a read after a 1 s pause took 3 s, so an order sent 300 ms before the bell landed after it. Python's `http.client` against the same server, and Node 22's `fetch` on Linux, took a millisecond | `scripts/bench.ts` sends every timed request through `node:http`; the tests wait for events, and CI runs Node 22 on Linux |
+| F17 | The example's own: the spectator's page ran a live query a collection -- five streams, and the orders' own second on `rounds` -- and over HTTP/1.1 they held all six of the origin's connections; the reads the streams woke waited for one that never came: in some runs the fen was never drawn, in the others never drawn again after its first reads | Fixed here: the page reads the match, the board, the orders and the rounds again on the match's stream -- a bell writes them in its block -- as one batch marked near, read again at home where its match is behind the bell's, and the keepers on a second. `test/browser.test.ts` holds it to two streams and every read near; `sync.html`'s connection budget names it |
+| F18 | Not fennecdb's: Chrome's offline mode (`page.setOfflineMode`, DevTools' network emulation) lets go of a page being reloaded before it is gone: the page is told it is online, sends what it held, and the request is seen by no DevTools listener -- an order given offline landed during the reload that should have lost it | `test/browser.test.ts` cuts the network itself, a relay between Chrome and the page's server; Chrome's offline mode is kept for the pill, where no page goes |
 
 ## Files
 
@@ -422,8 +439,9 @@ requests found:
   rules again, for the tests and the bots), `maps.ts`, `cluster.ts`,
   `tokens.ts`, `jwt.ts`, `app.ts`, `main.ts`, `env.ts`.
 - `public/`: the page, plain modules with no build step.
-- `scripts/`: `dev.ts`, `cluster.ts`, `bell.ts`, `bench.ts`, `ci.sh`.
-- `test/`: the nine files above; `harness.ts`, `games.ts` (what load and
+- `scripts/`: `dev.ts`, `cluster.ts`, `bell.ts`, `bench.ts`, `budget.ts`
+  (M9, in Chrome), `shots.ts`, `ci.sh`.
+- `test/`: the ten files above; `harness.ts`, `games.ts` (what load and
   failover hold of every match, and the waits that end with their test),
   `proxy.ts` (the proxy losing answers) and `fixtures/`.
 

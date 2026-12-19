@@ -638,12 +638,25 @@ export type BatchItem =
   | { affected: number }
   | { message: string };
 
+/**
+ * A position a write's answer names: the change it left the database at
+ * (`Fennec-Seq`) and the history that change is of (`Fennec-History`,
+ * `null` where the server names none). Handed to another client, its
+ * reads go after it with `{ after }`.
+ */
+export interface Position {
+  seq: number;
+  history: string | null;
+}
+
 /** What `FennecHttp.batch` answers. */
 export interface BatchResult {
   /** Each statement's answer, in order. */
   results: BatchItem[];
   /** The change the batch left the database at (`Fennec-Seq`). */
   seq: number | null;
+  /** The history `seq` is a change of (`Fennec-History`); `null` where none is named. */
+  history: string | null;
   /** Whether the answer is the one kept for its `idempotencyKey`. */
   replayed: boolean;
 }
@@ -1191,6 +1204,8 @@ export interface CallOptions extends CallClaims {
   wait?: number;
   signal?: AbortSignal;
   read?: boolean;
+  /** As `RunOptions.after`. */
+  after?: Position;
 }
 
 /**
@@ -1199,8 +1214,8 @@ export interface CallOptions extends CallClaims {
  * changed.
  */
 export type CallAnswer<R = Record<string, unknown>> =
-  | { rows: R[]; seq?: number | null; replayed?: boolean }
-  | { kind: 'affected'; count: number; seq: number | null; replayed: boolean };
+  | { rows: R[]; seq?: number | null; history?: string | null; replayed?: boolean }
+  | { kind: 'affected'; count: number; seq: number | null; history: string | null; replayed: boolean };
 
 /**
  * The statements a generated file types: for each name the arguments it
@@ -1358,6 +1373,14 @@ export interface RetryOptions {
  */
 export interface RunOptions extends WriteOptions {
   read?: boolean;
+  /**
+   * A position another client's write answered (`{ seq, history }`): the
+   * read is answered from no earlier, home or near (`Fennec-After`,
+   * `Fennec-History`) -- near, after the further of it and this client's
+   * own. Anything but a whole `seq` from 0 and a history or `null` is
+   * refused before a request.
+   */
+  after?: Position;
 }
 
 /**
@@ -1370,7 +1393,8 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
   from<K extends keyof S & string>(name: K): Query<S[K], Row<S[K]>, [], Rel, K>;
   /**
    * Runs FennecQL; a write also answers `seq`, the change it left the
-   * database at, and `replayed`, whether the answer is the one kept for
+   * database at, `history`, the history that change is of (`null` where
+   * none is named), and `replayed`, whether the answer is the one kept for
    * its `idempotencyKey`. A read sent near (`{ read: true }` on a client
    * reading near) answers `seq` too: where the copy that answered stood as
    * it read -- maybe a read replica behind home -- which moves nothing of
@@ -2068,6 +2092,14 @@ export declare class FennecSync<S extends AnySchema<S> = Schema, Rel extends Rel
   ready(): Promise<void>;
   /** Resolves once the server has answered every write made so far. */
   pushed(): Promise<void>;
+  /**
+   * Resolves once every write made so far is in IndexedDB, where `persist`
+   * keeps the replica: what a reload keeps. A tab that follows asks the one
+   * that leads, refused where it stores nothing under this tab's `persist`.
+   * At once without `persist`; rejects where this tab stores
+   * nothing (`status()`'s `unkept`), a persist failed, or it was closed first.
+   */
+  stored(): Promise<void>;
   status(): ShapeStatus[];
   /**
    * A new token: requests carry it from here on, and what a 401 stopped

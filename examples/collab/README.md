@@ -337,7 +337,7 @@ minute or two, to see that it works; its figures are not to be quoted.
 | Storm | 16 replicas, 20 edits each on 4 hot cards: refusals a second, merged and sent again, notes opened, time to converge | 930.7 refusals a second; 9 merged and sent again, 229 merge notes; converged in 0.3 s |
 | Return | 100 and 500 queued drops sent at 0, 50 and 150 ms added round trip (the relay's delay): time to `pushed()`, one write at a time (G12) | 100 queued: 0.09 s at +0 ms, 5.73 s at +50, 15.98 s at +150; 500 queued: 0.35 s, 28.66 s and 79.78 s. A write each: 0.9 and 0.7 ms at +0, 57.3 ms at +50, 159.8 and 159.6 ms at +150 |
 | Seed and resume | 2 000 items: seed to `ready()`, and a persisted reopen (Node, `persist` over fake-indexeddb) | seed to `ready()` 59 ms; a persisted reopen 3.65 ms |
-| The page | Chrome's CPU a second and frame times under 50 cursors at 5 Hz and 5 drops a second (with `CHROME_PATH`) | not measured: the row failed in this run, `__name is not defined` in the function the bench hands `page.evaluate` |
+| The page | Chrome's CPU a second and frame times under 50 cursors at 5 Hz and 5 drops a second (with `CHROME_PATH`) | 206 ms of Chrome's CPU a second; frames p50 17 ms, p99 33 ms, 200 cards over 30 s. Run alone (`BENCH_ROWS=page`) on 19 December 2026 on the same machine, its one-minute load 1.31 at the start and 3.21 at the end, against the same binaries: the 16 December run lost the row to `__name is not defined` in the function the bench handed `page.evaluate`. A second run straight after, from a load of 3.03: 215 ms a second, the same frames |
 | Memory | the node's RSS a scoped stream, read once every stream has seeded, 200 scoped items streams on one node | 154.6 KB a stream |
 | Durability | a cursor beat at `--sync 250` against `always`, 10 people beating as fast as answered | `--sync 250` p50 1.22 ms, p99 4.01 ms; `always` p50 15 ms, p99 21 ms |
 | Export | the one `/batch` of 2 000 items and 10 000 feed lines | p50 24 ms, p99 26 ms; 3.09 MB of JSON |
@@ -431,25 +431,38 @@ Each names what shows it and what the example does instead.
     rather than 403 where the token may read the row (F8): an editor's
     `PATCH` of the board, a non-author's edit of a draft, a removed
     member's queued move. The replica resolves such a write, and the next
-    seed puts the row right.
+    seed puts the row right. Documented as intended in fennecdb #917
+    (http-access): a 403 there would tell a token which rows its `where`
+    reached beyond its rules; `require` makes the count a 412, and a field
+    no update rule names is now a 403 whatever the rows.
 21. **A closed stream keeps its place in the `streams` quota until the
     server next writes to it** (new). A node finds the connection gone at
     its next keep-alive, 20 s, and through the router the router's write
     comes first: a stream closed with nothing written left the room's
     quota full for 61 s, a third replica told `quota: "streams"` meanwhile
     and backing off to 18.5 s between tries. Here: operations test 4
-    writes until the closed stream is let go (about a second). Lacking: the
-    server noticing a closed connection when it closes.
+    writes until the closed stream is let go (about a second). Fixed in
+    fennecdb #918: a node and a router each watch a waiting stream's
+    client and let the stream go as it closes, the quota's place free
+    within a millisecond.
 22. **A write made just before a reload can be lost** (new). The replica
     stores its queue in IndexedDB after the write, in the background, and
     nothing tells the page it is stored: a reload right after the tenth
     drop's write sent nine after it (browser test 3, before it waited for
     IndexedDB to go quiet). Lacking: a promise for "stored", or the queue
-    stored before the write's promise is handed back.
+    stored before the write's promise is handed back. Fixed in #915:
+    `db.stored()` resolves once every write made so far is in IndexedDB, a
+    follower's once the leader stored it ([A
+    reload](https://fennecdb.com/docs/sync#stored)); the test still waits
+    for IndexedDB to go quiet.
 23. **The router has no gauge of a tenant's open streams** (new): the
     design meant to count the page's streams from `/_metrics`, and nothing
     there counts them by tenant (`fennec_node_streams` is a node's
-    archivers). Here: the browser tests count them at the relay.
+    archivers). Here: the browser tests count them at the relay. Fixed in
+    fennecdb #917: a node gauges them never by tenant, together and at the
+    most one tenant holds (`fennec_tenants_streams`,
+    `fennec_tenants_streams_max`); a tenant's own are its quota report's
+    `usage.streams` (`/_shard/tenants/<tenant>/quota`).
 
 ## Files
 

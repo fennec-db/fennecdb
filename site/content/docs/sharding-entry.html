@@ -145,8 +145,8 @@ Worker's <code>request.signal</code> (the <code>enable_request_signal</code>
 flag) is handed to the fetch, so a client gone cancels the request to the
 router. Under <code>wrangler dev</code> a stream is let go of at a
 stand-in router 2 s after its client goes, workerd noticing as the next
-keep-alive is written, and at a node through a router in 4 to 8 s, each
-hop noticing at its next. A client gone before its answer's head is not
+keep-alive is written; a router and its node let it go as the connection
+to each closes. A client gone before its answer's head is not
 told to the Worker there at all — workerd notices a client only as it
 writes to it, past wrangler's own proxy too — so that case is held in Node,
 the handler over Node's <code>fetch</code>. Past the entry it goes on to the

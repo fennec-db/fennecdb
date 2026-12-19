@@ -113,11 +113,11 @@ describe('the role matrix', { timeout: 180_000 }, () => {
       ['spectator', m1.name, 'call standings', [], 200],
       ['spectator', m1.name, 'call bell', [], 404],
       // The bell: the clock and the match row, nothing it may write by hand
-      // but the settle's position into an over match. A match in play is
-      // outside that line's rows, so a `set` there writes nothing (200, no
-      // row: the snapshot below finds the match unchanged); once over, the
-      // field is refused (test/spectate.test.ts).
-      ['bell', m1.name, 'set match {round: 99}', [], 200],
+      // but the settle's position into an over match. `round` is no field
+      // its update line names, so a `set` of it is refused whatever the
+      // match's phase: in play here, over in test/spectate.test.ts (F11,
+      // where in play it was 200 having written nothing).
+      ['bell', m1.name, 'set match {round: 99}', [], 403],
       ['bell', m1.name, "set board {state: 'smoke'} where hex = 0", [], 404],
       ['bell', m2.name, 'get match', [], 403],
       // The gate: the lobby, not a match; a match only as playing.
@@ -142,13 +142,16 @@ describe('the role matrix', { timeout: 180_000 }, () => {
     assert.deepEqual(wrong, []);
     assert.equal(cases.length, 36);
     // A filter a rule adds writes nothing past it: A's beat on B's row, a
-    // player claiming waiting tickets or joining another's seat change nothing.
+    // player joining another's seat change nothing. A player claiming waiting
+    // tickets is refused outright: its update line names `state` alone, and a
+    // field no update line names is a 403 before any row is read (fennecdb
+    // #917, F11).
     assert.equal((await h.as(m1.name, T.A).run("set keepers {seen: now()} where sub = 'k2'")).count, 0);
     await h.as(L, h.cluster.tokens.player('p-2', 'Quin')).call('queue', { mode: 'duel' });
     await h.op(L).run("set tickets {state: 'ready', match: 'm-000000000000'} where player = 'p-2'");
     const tickets = await h.op(L).rows('get tickets order player');
     const P = h.as(L, T.player);
-    assert.equal((await P.run("set tickets {state: 'matched', match: 'm-000000000000'} where state = 'waiting'")).count, 0);
+    assert.equal(await status(P.run("set tickets {state: 'matched', match: 'm-000000000000'} where state = 'waiting'")), 403);
     assert.equal((await P.run("set tickets {state: 'joined'} where player = 'p-2' and state = 'ready'")).count, 0);
     assert.deepEqual(await h.op(L).rows('get tickets order player'), tickets);
     // Every refused write wrote nothing.

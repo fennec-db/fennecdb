@@ -606,6 +606,96 @@ test('a client reads home unless it asks for nearest', async () => {
   assert.equal(sent.at(-1)['fennec-history'], h2);
 });
 
+test("a write answers the history its seq is of, and another client's read goes after both", async () => {
+  const sent = [];
+  const answer = (status, body, headers = {}) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const replies = [];
+  const fake = async (url, init) => {
+    sent.push({ ...(init.headers ?? {}) });
+    return replies.shift() ?? answer(200, []);
+  };
+  const h = '3-00000000000000cc';
+  // The writer: a batch's and a run's answers name the history beside the
+  // change, as the server's head does; a server naming none, null.
+  const writer = connect('http://x', { fetch: fake });
+  replies.push(answer(200, { results: [{ affected: 1 }] }, { 'fennec-seq': '41', 'fennec-history': h }));
+  const settled = await writer.batch(['put notes {body: "a"}']);
+  assert.deepEqual([settled.seq, settled.history], [41, h]);
+  replies.push(answer(200, { affected: 1 }, { 'fennec-seq': '42', 'fennec-history': h }));
+  const r = await writer.run('put notes {body: "b"}');
+  assert.deepEqual([r.seq, r.history], [42, h]);
+  replies.push(answer(200, [{ id: 1 }], { 'fennec-seq': '43', 'fennec-history': h }));
+  assert.equal((await writer.run('put notes {body: "c"} returning id')).history, h);
+  replies.push(answer(200, { affected: 1 }, { 'fennec-seq': '1' }));
+  assert.equal((await writer.run('put notes {body: "d"}')).history, null);
+
+  // Another client, reading home: after the position it was handed, and
+  // a read handed none goes after nothing.
+  const reader = connect('http://x', { fetch: fake });
+  const after = { seq: settled.seq, history: settled.history };
+  await reader.run('get notes', [], { read: true, after });
+  assert.equal(sent.at(-1)['fennec-after'], '41');
+  assert.equal(sent.at(-1)['fennec-history'], h);
+  assert.equal(sent.at(-1)['fennec-read'], undefined);
+  await reader.call('board', {}, { read: true, after });
+  assert.equal(sent.at(-1)['fennec-after'], '41');
+  await reader.run('get notes', [], { read: true });
+  assert.equal(sent.at(-1)['fennec-after'], undefined);
+  assert.equal(sent.at(-1)['fennec-history'], undefined);
+  // Reading near: marked for the replica, after the further of the one
+  // handed and its own.
+  const near = connect('http://x', { reads: 'nearest', fetch: fake });
+  await near.batch([near.from('notes')], { after });
+  assert.equal(sent.at(-1)['fennec-read'], 'replica');
+  assert.equal(sent.at(-1)['fennec-after'], '41');
+  assert.equal(sent.at(-1)['fennec-history'], h);
+  replies.push(answer(200, { affected: 1 }, { 'fennec-seq': '50', 'fennec-history': h }));
+  await near.run('put notes {body: "e"}');
+  await near.run('get notes', [], { read: true, after });
+  assert.equal(sent.at(-1)['fennec-after'], '50');
+  // Not a position: refused before a request.
+  const before = sent.length;
+  for (const bad of [{ seq: -1 }, { seq: 1.5 }, { seq: '41' }, { seq: 4, history: '' }, { seq: 4, history: 7 }]) {
+    await assert.rejects(reader.run('get notes', [], { read: true, after: bad }), FennecError);
+  }
+  assert.equal(sent.length, before);
+});
+
+test('a 504 home after a handed position goes again only where the server named where it stands', async () => {
+  const sent = [];
+  const answer = (status, body, headers = {}) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const replies = [];
+  const fake = async (url, init) => {
+    sent.push({ headers: { ...(init.headers ?? {}) }, body: init.body });
+    return replies.shift() ?? answer(200, { affected: 1 });
+  };
+  const db = connect('http://x', { fetch: fake });
+  const at = { seq: 41, history: null };
+  // A gateway's 504 in front of home names no position: the write it cut
+  // off may have run, so it is the caller's, sent once.
+  replies.push(new Response('<html>gateway timeout</html>', { status: 504 }));
+  await assert.rejects(db.run('insert orders {n: 1}', [], { after: at }), FennecError);
+  assert.equal(sent.length, 1);
+  replies.push(answer(504, { error: 'upstream timed out' }));
+  await assert.rejects(db.run('insert orders {n: 1}', [], { after: at }), (e) => e.status === 504);
+  assert.equal(sent.length, 2);
+  // The server's own names where home stands, answered before anything
+  // ran: asked again unmarked, and the caller's position is left as it was.
+  const h = '1-00000000000000aa';
+  replies.push(answer(504, { error: 'change 41 has not reached this server in the wait', seq: 30, history: h }));
+  replies.push(answer(200, { affected: 1 }, { 'fennec-seq': '31', 'fennec-history': h }));
+  const r = await db.run('insert orders {n: 1}', [], { after: at });
+  assert.deepEqual([r.count, r.seq, r.history], [1, 31, h]);
+  assert.equal(sent.length, 4);
+  assert.equal(sent[2].headers['fennec-after'], '41');
+  assert.equal(sent[3].headers['fennec-after'], undefined);
+  assert.equal(sent[3].headers['fennec-history'], undefined);
+  assert.equal(sent[3].body, sent[2].body);
+  assert.deepEqual(at, { seq: 41, history: null });
+});
+
 test("a read near's 504 sets the position back over its own alone, and never to an earlier term", async () => {
   const sent = [];
   const answer = (status, body, headers = {}) =>

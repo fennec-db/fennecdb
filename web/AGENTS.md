@@ -117,6 +117,22 @@ so, which the docs say to avoid. `unpersist` deletes one key's store,
 under its lock (`locks`). `web/fennec.persist.test.js` and
 `web/fennec.sync.test.js` hold each.
 
+**[`stored()` holds every write made before
+it.](../docs/design/js-client.md#what-a-reload-keeps)** A replica's write
+is persisted after it returns, in the background (`#persistSoon`), and its
+promise settles with the server's answer, never offline: `stored()` is
+what says a reload keeps it. A leader's waits for the persist out, which
+goes on once more (`#persistAgain`), tries one that failed again, and
+answers a closed replica with how its last ended (`#unstored`); a
+follower's asks the leader on the channel its writes went by, after them
+(`stored`, answered `kept` by its last ask's id), again of each new
+leader and of itself once it leads (`#lead`), and is refused at its
+close. Where the tab stores nothing (`#unkept`) it rejects, a follower's
+too where its leader stores nothing under its key (`k`). A write never
+waits for its store: the optimistic apply stays synchronous and the
+write's promise means the server's answer. `web/fennec.sync.test.js`
+holds each branch.
+
 **[A number from 2^53 on goes out as every
 digit.](../docs/design/indexes.md#sorted)** Whatever sends values to a
 server as JSON -- `FennecHttp`'s bodies, the sync layer's lines -- writes
@@ -137,7 +153,9 @@ unless its body says statements landed (`completed`), a refused connection
 too; only a read the builder made (`BUILT`), one sent near or a write under
 a key goes again after a reset -- never the caller's `read: true` sent home,
 a claim nothing checks. Nothing goes again after the client's own timeout,
-the caller's abort or a refusal naming no wait. `timeout` bounds the wait
+the caller's abort or a refusal naming no wait; a 504 home after a handed
+position (`{ after }`) goes again unmarked only where its body names where
+home stands (`seq`), answered before anything ran. `timeout` bounds the wait
 for the head and each between the body's pieces (`textOf`), a stream's its
 head alone; the client makes no key. Python's `Client` and `AsyncClient`
 keep the same rule (`_send`, `_post`, `_BUILT`).

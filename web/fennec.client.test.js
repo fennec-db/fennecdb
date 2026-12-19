@@ -410,7 +410,7 @@ test('a 503 naming its wait is sent again, no sooner than the wait', async () =>
   );
   const db = client.connect('http://db.test', { fetch: server.fetch });
   // A write without a key: nothing ran, so it goes again all the same.
-  assert.deepEqual(await db.run('put notes {n: 1}'), { kind: 'affected', count: 1, seq: null, replayed: false });
+  assert.deepEqual(await db.run('put notes {n: 1}'), { kind: 'affected', count: 1, seq: null, history: null, replayed: false });
   assert.equal(server.calls.length, 2);
   // `Retry-After: 1`. Node's timers count from the loop's time, taken as
   // its turn began: one may fire a few ms before a second by the clock.

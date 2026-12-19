@@ -1280,6 +1280,22 @@ out, before a 408 is written. Each is a connection's once, so one set of
 atomics would have done, as the failed handshakes' is one; a shard costs
 no more and asks no exception.
 
+A tenant's open streams (`fennec_tenants_streams`,
+`fennec_tenants_streams_max`) are read at the scrape where each tenant
+counts them for its quota report -- its quota's count of subscriptions and
+waits for changes where a quota of streams is set, its hub's subscriptions
+where none is (`Tenant::streams`) -- so a request pays nothing for them.
+Rookery's design meant to count a room's streams from `/_metrics` and found
+nothing there by tenant (its gap 23): a label naming the tenant would be a
+series for each of thousands of tenants, and the name the admin API's to
+tell, so the node gauges them together and at the most one tenant holds --
+what a quota of streams is measured against, as `fennec_copies_behind` is
+the most any copy trails -- and a tenant's own are its report's
+`usage.streams`, which the router relays (`/_shard/tenants/<t>/quota`). The
+router counts none of its own: a tenant's streams reach its node through
+whichever router a client dialed, so a router's count would be its part of
+each tenant's.
+
 ## Statement counts
 
 **`/_stats/statements` counts by shape, a tenant's apart.** Every
@@ -3389,6 +3405,136 @@ builds' identities spread 118 000.7 to 122 835.4 (main) and 118 330.8 to
 124 049.6 (this branch), the SE 1 136.9, so its +1.20% is not a figure the
 run supports as a cost; the other five modes, with SEs of 245 to 768, read
 -0.00% to +0.29%.
+
+## Closed streams
+
+**A stream's client is watched as it waits** (`conn::watch`, `sse::serve`,
+`Hub::wait`; the router's `upstream::Answer::relay`). A stream's thread
+waits on its hub's `Condvar` between events, and a socket wakes no
+`Condvar`: a client that closed its stream was found at the server's next
+write to it, the keep-alive line `--http-keepalive` writes 20 s after the
+last. Until then the stream held its thread, its place under
+`--http-max-streams` and its place in its tenant's quota of streams.
+Through `fennec-shard` it was longer: the router's thread blocked reading
+the node's stream, so it found its client gone only as it wrote the node's
+next keep-alive line, and the node found the router's connection gone at
+its own write after that. examples/collab met it (gap 21): a stream closed
+with nothing written left its room's quota of two full for 61 s, a third
+replica told `quota: "streams"` meanwhile and backing off to 18.5 s
+between its tries.
+
+**On a node, one thread watches every waiting stream.** The watcher is the
+process's, begun with its first stream: a `poll` (`WSAPoll` on Windows) of
+every armed stream's socket and of its bell, with no timeout. A socket that
+moves -- its end, its reset, bytes -- is disarmed, out of the next `poll`;
+its stream's flag is set and its hub stirred (`Hub::stir`, the hub's
+`Condvar` told as a write tells it). The stream reads its flag in
+`Hub::wait` under the lock the stirring takes, so a move before its wait
+began is not slept through, and once woken looks at its client without
+waiting, on its own thread: `Conn::peer`, a peek of a plain socket, a TLS
+session's records read in (`fennec_tls::TlsStream::peer`), whose
+`close_notify` is the end it is. Its end or its reset ends the stream.
+Bytes of a next request -- a client there, which a client gone sends none
+of -- leave it watched no more, its end found at a write as before: the
+bytes stay unread, and the socket armed again would wake the watcher at
+once, every round. Records with no plaintext (a key update) are taken in,
+and the socket is armed again (`Watch::again`). Over TLS the session is
+looked at once before the socket is first armed: a `close_notify` that
+came in the read that brought the request is in the session, and the
+socket shows nothing more for a `poll` to wake at. Sent back to back with
+the request, it left a stream its place till its keep-alive line in one
+trial of two (found in review); the relay looks first for the same reason.
+The look is once a stream over TLS, 0.65 us on an M1 (a quiet session's
+`TlsStream::peer`, 100 000 in a release build, three runs of 0.65 to
+0.99 us), never on an event's path.
+
+A stream that begins, ends or is armed again rings the bell -- a pipe; on
+Windows, whose `WSAPoll` takes sockets alone, a datagram between two
+loopback sockets connected to each other -- for the watcher to `poll` the
+list again. A ring writes only where the bell is not rung already
+(`Watcher::rung`), cleared once the bell is read off and before the list
+is read again, so a ring that wrote nothing was made after a change the
+next read of the list sees, and a pipe holds a byte or two at most: its
+write never blocks.
+
+**A socket is out of the `poll` before it closes.** A stream that ends
+while a `poll` holds its descriptor rings and waits that round out before
+its `Watch` is let go (`Watcher::forget`), and the `Watch` drops before the
+connection: closed under a `poll`, its number taken by the next connection
+would be watched in its stead, and that connection's moves woken the wrong
+stream. The wait is only where the round under way took the socket in
+(`Entry::polled`): a stream that ended because its socket moved was
+disarmed, and waits for nothing. A wake runs on the watcher's thread
+under its lock, so what it reaches -- a hub, a relay's node connection --
+is still there; none blocks. A watcher whose `poll` fails (other than
+interrupted) says so and ends; every stream then is found at its next
+write, as before, and nothing waits for a round that cannot come.
+
+**The router's relay is watched by the same thread.** Its relay's
+thread sits in a read of the node's stream (`io::copy`), which no socket
+of the client's wakes. Its client's socket is watched as a node's stream's
+is (`upstream::Answer::relay`), and its wake cuts the node's connection as
+a failover's cut does (`Flight::end_stream`, `Flight::cut`): shut down both
+ways, which ends the read, under the flight's word, so the descriptor is
+not closed under the shutdown. The relay then looks at its client as
+`answered_or_gone` looks at a held request's (`upstream::looked`): its end
+or its reset is `Relayed::Left`, the client's connection ended with no
+`close_notify` (`Conn::cut`); the node reads the router's end and lets the
+stream go as its own watcher wakes it. A client that sent bytes on its
+stream and is there -- over TLS a record with no plaintext too, which a
+node takes in and watches on -- has its stream ended all the same, an
+error, to open again: an SSE client sends none, and the read the cut ended
+cannot be taken back. The wake cuts before anything is looked at, on the
+watcher's thread, which must not block on a session another thread writes
+through. On Windows, where a flight keeps no descriptor to shut
+(`Flight::shut`, as for a failover's cut), the relay finds its client gone
+at its next write, as before.
+
+**An end is taken for gone, a half-close too.** A client that shut its
+writing and reads on cannot be told from one that closed (a TCP FIN
+either way): a stream ends at either. HTTP clients do not half-close a
+request whose answer they read, and Go's server and nginx read the same
+end as a client gone. The router's held requests pass a client's end on
+to the node instead, a half-close of their own (`answered_or_gone`): a
+claim answered to nobody costs the job it took, where a stream ended early
+costs its client a reconnect it would make anyway.
+
+**Rejected.** A thread a stream reading its socket: twice the threads, and
+`--max-connections` is threads. A timed wait, the stream looking at its
+socket every so often: a wakeup a stream an interval, a thousand idle
+streams a thousand, and a close found an interval late. The stream waiting
+in a `poll` of its own socket and a pipe of its hub's: a write would ring
+every stream's pipe -- or one pipe all of them read, which none can empty
+for the others. A duplicate of the descriptor for the watcher: the
+connection then closes only when the watcher lets its copy go, the FIN
+held, and on Windows a duplicate is its own handle (see the TLS rule). A `poll`
+of the node and the client in the relay's own thread before each read,
+built first: the router's CPU an event relayed went from 14.7 and 15.3 us
+to 17.7 and 17.4 (30 000 events through one stream, macOS, two runs each),
+a `poll` an event where the read alone was its wait. `epoll` and `kqueue`: the
+list is rebuilt for a `poll` only as streams begin and end, and a system
+call each per platform more would hold nothing a `poll` misses.
+
+**What it costs.** Measured with release builds of this change and of its
+base, each a `--dir` node (`--sync off`) and a router in front of it on an
+M1 (macOS 26), every server on port 0, the load average under 3.5 for the
+figures kept and two pairs run at 4.3 to 7.9 discarded. A stream closed
+right after its seed, nothing written to it, at the default keep-alive
+(20 s): the next stream of a tenant whose quota of streams is one was
+admitted 40.0 s later at the node, three trials, and 80.0 s through the
+router (the first keep-alive line after a close is taken in by the
+socket, the second fails); with the watch, 0.17 to 0.32 ms at the node and
+0.33 to 0.45 ms through the router, the next stream's own open included.
+An event's path: 30 000 writes to the node over one kept-alive connection,
+32 streams on the node and one through the router, the processes' CPU
+read before and after: the router's an event relayed 16.36 us before and
+16.34 after (and 14.68, 15.34 before against 16.34 after in runs a few
+minutes apart), the node's 22.25 s against 21.76 and 22.07 -- no change
+the runs can tell from their spread. Idle, those 33 streams for 30 s: no
+CPU either way past top's 0.01 s, and idle wakeups alike (the node 4 to 17
+in either build, the router 1 to 3). Size: fennec-server's `__text` 8 448
+bytes more and its file one 16 KiB page, fennec-shard's `__text` 7 680
+bytes more and its file 64 bytes (aarch64, `size -m`).
 
 ## Dialing HTTPS
 

@@ -595,7 +595,9 @@ between them is the platforms':</p>
     button would hang offline. A refusal comes on <code>refusals</code>, and
     <code>pushed()</code> waits for the answers. In the browser the write's
     promise settles with the server's answer, which a page need not await;
-    <code>onRefused</code> and <code>pushed()</code> are there too.</li>
+    <code>onRefused</code> and <code>pushed()</code> are there too, and the
+    write is kept in IndexedDB just after it returns, <code>stored()</code>
+    saying when (<a href="sync.html#stored">Sync</a>).</li>
   <li>A text of several writes is one write, sent as one
     <code>/batch</code>; the browser's builder writes one statement at a
     time, and <code>batch()</code> makes several one write the same way.</li>

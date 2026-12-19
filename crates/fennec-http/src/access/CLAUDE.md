@@ -29,7 +29,9 @@ grants it (`* wake` refused), its body reaches no `append-only` collection
 `--call-rate` (`calls::charge_runs`), and `judge_call` holds a body to the
 same. A write over a row meets `before_overwrite` with the
 row as it was, judging `update(a, b)` and transitions (`new.`, granting
-`update` alone); `append-only` binds every scoped token. Scoped, a stream
+`update` alone); a field no rule granting `update` names is refused
+before any row is read (`Scope::assignable`), a `set`'s and an upsert's
+`else set`, so the answer is never a row's; `append-only` binds every scoped token. Scoped, a stream
 tells deletions only of ids it sent, a poll's tag digests its answer
 (`content_tag`) and `match` scores its rows alone (`Match::within`); the
 algorithm is the key's, never the token's. A claim held as `null`, `""` or

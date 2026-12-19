@@ -490,6 +490,7 @@ export async function remote() {
   );
   expect<boolean>(done.replayed);
   expect<number | null>(done.seq);
+  expect<string | null>(done.history);
   const first = done.results[0];
   if ('affected' in first) expect<number>(first.affected);
   try {
@@ -503,6 +504,7 @@ export async function remote() {
   const local = await Fennec.open<Schema>('./fennec.wasm');
   const inPage = await local.batch([local.from('articles').toInsert({ title: 'a' }), ['get articles where year > $1', [2020]]]);
   expect<number | null>(inPage.seq);
+  expect<string | null>(inPage.history);
   expect<string>(local.describe('fennecql').fennecql);
   expect<string>(local.describe().collections[0].name);
   // @ts-expect-error -- a statement is a query, a text or [text, params]
@@ -518,6 +520,11 @@ export async function remote() {
   const near = client.connect<Schema>('http://127.0.0.1:8080/t/acme', { reads: 'nearest' });
   await near.run('get articles', [], { read: true });
   await near.batch(['get articles'], { read: true });
+  // After a position another client's write answered, home or near.
+  if (done.seq !== null) await bare.run('get articles', [], { read: true, after: { seq: done.seq, history: done.history } });
+  await near.call('mine', {}, { read: true, after: { seq: 41, history: null } });
+  // @ts-expect-error -- a position's seq is a number
+  void near.run('get articles', [], { after: { seq: '41', history: null } });
   // @ts-expect-error -- home or nearest
   client.connect<Schema>('http://127.0.0.1:8080', { reads: 'far' });
   // @ts-expect-error -- read is a boolean

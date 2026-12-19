@@ -113,7 +113,9 @@ mean. Every label is a tag: <code>kind</code>, <code>collection</code>,
 
 <p><b>No label names a tenant.</b> A tenant node publishes its tenants'
 counts together (<code>fennec_tenants</code>, <code>fennec_tenants_open</code>,
-<code>fennec_tenants_disk_bytes</code>): a tenant's collection names are not
+<code>fennec_tenants_disk_bytes</code>, their streams together and the most
+one tenant holds, <code>fennec_tenants_streams</code> and
+<code>fennec_tenants_streams_max</code>): a tenant's collection names are not
 the node's to publish, and a tag per tenant would be as many series as there
 are customers, which Datadog bills by. So a node's role goes into the
 instance's <code>tags</code> — <code>fennec_role:tenant-node</code>,

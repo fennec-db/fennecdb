@@ -58,10 +58,15 @@ fn start_of(tag: &str, quota: Quota, cfg: Config, feeds: bool) -> Node {
         });
     }
     let tenants = Arc::new(tenants);
+    // A keep-alive line every 80 ms, unless the test sets its own.
+    let keepalive = match cfg.stream_keepalive == Config::default().stream_keepalive {
+        true => Duration::from_millis(80),
+        false => cfg.stream_keepalive,
+    };
     let cfg = Config {
         addr: "127.0.0.1:0".into(),
         admin_token: Some("adm".into()),
-        stream_keepalive: Duration::from_millis(80),
+        stream_keepalive: keepalive,
         ..cfg
     };
     let server = Server::with_tenants(Arc::clone(&tenants), cfg);
@@ -464,6 +469,48 @@ fn a_tenant_at_its_streams_quota_leaves_the_others_answered() {
         }
     };
     drop((back, theirs));
+}
+
+/// A stream its client closes gives its place in its tenant's quota of
+/// streams back as it closes, not at the server's next write to it: with
+/// keep-alive lines ten minutes apart nothing is written to it, and the
+/// next stream is admitted at once (examples/collab, gap 21: 61 s through
+/// a router, the node's keep-alive 20 s). Held to the event, the next
+/// stream admitted, within a bound far below the keep-alive; tried every
+/// 10 ms meanwhile, not as fast as a loop goes, so the old code's ten
+/// seconds of refusals left no thousands of connections behind.
+#[test]
+fn a_stream_closed_with_nothing_written_gives_its_quota_place_back_as_it_closes() {
+    let cfg = Config {
+        stream_keepalive: Duration::from_secs(600),
+        ..Config::default()
+    };
+    let n = start_with("closed", Quota::default().with(Kind::Streams, 1), cfg);
+    create(n.port, "acme", None);
+    let held = subscribe(n.port, "acme");
+    let r = call(n.port, "GET", "/t/acme/notes/changes", "", &[]);
+    assert_eq!((r.status, r.quota()), (429, Some("streams")), "{}", r.body);
+    let closed = Instant::now();
+    drop(held);
+    let bound = Duration::from_secs(10);
+    let back = loop {
+        match try_subscribe(n.port, "acme") {
+            Ok(s) => break s,
+            Err(refused) => {
+                assert!(refused.starts_with("HTTP/1.1 429"), "{refused}");
+                assert!(
+                    closed.elapsed() < bound,
+                    "a stream closed {bound:?} ago still holds its place"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    eprintln!(
+        "given back and taken again {:?} after the close",
+        closed.elapsed()
+    );
+    drop(back);
 }
 
 /// A tenant whose quota of streams is above `--http-max-streams` reaches
@@ -994,4 +1041,35 @@ fn a_file_near_its_quota_is_due_a_compact_by_the_quota() {
         "{\"title\":\"room\"}",
         &[],
     ));
+}
+
+/// A tenant's open streams are on `/_metrics` never by tenant: together,
+/// and the most any one tenant holds, each tenant's counted as its quota
+/// report says them -- by its quota where one is set, by its subscriptions
+/// where none is. Its own are its report's, by name.
+#[test]
+fn a_tenants_streams_are_gauged_together_and_at_the_most() {
+    let n = start("gauged", Quota::default().with(Kind::Streams, 3));
+    create(n.port, "acme", None);
+    create(n.port, "beta", Some("{\"streams\": 0}"));
+    let held = [
+        subscribe(n.port, "acme"),
+        subscribe(n.port, "acme"),
+        subscribe(n.port, "beta"),
+    ];
+    assert_eq!(usage(n.port, "acme", "streams"), 2);
+    assert_eq!(usage(n.port, "beta", "streams"), 1);
+    let r = ok(admin(n.port, "GET", "/_metrics", ""));
+    assert!(
+        r.body.contains("\nfennec_tenants_streams 3\n"),
+        "{}",
+        r.body
+    );
+    assert!(
+        r.body.contains("\nfennec_tenants_streams_max 2\n"),
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains("tenant=\""), "no tenant in a label");
+    drop(held);
 }
