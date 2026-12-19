@@ -10,12 +10,13 @@ The router's invariants -- tenants and leases, regions and the global entry, rea
 each.](../../docs/design/tenants.md#scaling-out-by-tenant)** The tenant comes from
 the path, never the query; the router forwards bytes, parsing none; the
 registry opens a file under its lock and closes it on its last `Arc` alone,
-never while its follower or anything beside it holds the database: no two
-`Database`s share a file. A release, and the shutdown, let the database go
+never while its follower or anything beside it holds the database, looked
+at again just before the tenant goes (`close_with`): no two `Database`s
+share a file. A release, a close and the shutdown let the database go
 first (`held::let_go`), before any ask for its lock, where a rebuild
 waiting to place its graph holds readers back -- a follow, and a refused
-copy's delete, before they look at the copy, taking it back where the
-tenant stays open: a rebuild of a
+copy's delete, before they look at the copy, a close once its look found
+no holder, each taking it back where the tenant stays open: a rebuild of a
 worn graph beside it, and a compact rebuilding its graphs, give up rather
 than hold the file's lock past it. A copy a failover may promote stays open once
 opened, its follower running or not, and the node's scrape counts it

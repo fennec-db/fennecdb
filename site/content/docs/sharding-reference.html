@@ -63,7 +63,9 @@ while its reads go on.</p>
     changed appended to the tenant's file, nothing rewritten, so a standby
     or an archive behind the close goes on by records — and closes a tenant
     nothing has touched for that long. One with an open request or subscription is never
-    closed.</li>
+    closed, nor one the node's own compact or a rebuild of a worn graph is
+    running on; one that begins as the tenant closes gives up, and the next
+    request opens the tenant at once.</li>
   <li><b><code>--max-memory</code> covers the open tenants together.</b>
     Opening one more over the ceiling first closes idle tenants, least recently
     used first. With everything busy the open goes ahead anyway: refusing a
