@@ -19,4 +19,7 @@ export default ts.config(
     },
   },
   { files: ['public/**/*.js'], languageOptions: { globals: browser } },
+  // Functions puppeteer sends into the page read its globals (the page's
+  // state, IndexedDB's counters), which Node's types know nothing of.
+  { files: ['test/browser.test.ts', 'scripts/shots.ts', 'scripts/budget.ts'], rules: { '@typescript-eslint/no-explicit-any': 'off' } },
 );

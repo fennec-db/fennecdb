@@ -2,9 +2,11 @@
 // replica (`sync`) of its tenant -- four shapes, an order an optimistic
 // insert drawn at once, the server's rules the only judge. A spectator
 // reads the match over HTTP, near: through /east/, its reads are answered
-// by the match's read replica in east. No build step: the modules are
-// served from @fennecdb/web as they are written.
-import { sync } from '/vendor/fennec/fennec.js';
+// by the match's read replica in east. A keeper's replica is kept in
+// IndexedDB (`persist`): an order given offline survives a reload, and the
+// page opened again sends it under its key, once. No build step: the
+// modules are served from @fennecdb/web as they are written.
+import { sync, unpersist } from '/vendor/fennec/fennec.js';
 import { connect } from '/vendor/fennec/client.js';
 
 const $ = (id) => document.getElementById(id);
@@ -47,6 +49,10 @@ async function start() {
   const res = await fetch('/api/session');
   if (res.ok) {
     me = await res.json();
+    // `#play=m-<id>`: this keeper's match, which a reload goes back to --
+    // and with it the orders its replica kept, sent now.
+    const playing = /^#play=(m-[0-9a-f]{12})$/.exec(location.hash)?.[1];
+    if (playing) return play(playing).catch((err) => (toast(err.message), lobby()));
     return lobby();
   }
   show('welcome');
@@ -164,6 +170,8 @@ $('leave').addEventListener('click', async () => {
 // ---------------------------------------------------------------- a match
 
 const state = { match: [], board: [], keepers: [], orders: [], rounds: [], replica: null, name: null, leave: null, spectator: null, settled: null };
+// Read by test/browser.test.ts and the bench's M9 in real Chrome.
+globalThis.wickfen = state;
 
 function enter(name) {
   for (const s of lobbyStops) s();
@@ -179,11 +187,16 @@ function enter(name) {
 async function play(name) {
   const { token } = await post('/api/token', { match: name });
   enter(name);
+  history.replaceState(null, '', `${location.pathname}${location.search}#play=${name}`);
+  // The store names the account: another guest on this browser never
+  // opens it, nor sends the orders it holds.
+  const key = `wickfen:${me.sub}:${name}`;
   const replica = await sync({
     url: `${db}/${name}`,
     token,
     tokenProvider: async () => (await post('/api/token', { match: name })).token,
     wasm: '/vendor/fennec/fennec.wasm',
+    persist: key,
     // The board with no `select`: the token's rule withholds `heat` and
     // `by`, and a write that changed only them is told to no stream.
     shapes: [{ collection: 'match' }, { collection: 'board' }, { collection: 'keepers' }, { collection: 'orders', key: 'key' }],
@@ -206,13 +219,18 @@ async function play(name) {
   beat();
   const beats = setInterval(beat, 5000);
   const pill = setInterval(showPill, 500);
-  state.leave = () => {
+  state.leave = async () => {
     for (const s of stops) s();
     clearInterval(beats);
     clearInterval(pill);
     $('pill').hidden = true;
-    replica.close();
+    const over = state.match[0]?.phase === 'over';
     state.replica = null;
+    await replica.close();
+    // A match that is over has nothing left to send: its store goes, or
+    // every match played would leave one in this browser. Refused while
+    // another tab of this match still keeps it: that tab's leaving deletes it.
+    if (over) await unpersist(key).catch(() => {});
   };
   state.live = true;
   requestAnimationFrame(tick);
@@ -233,25 +251,33 @@ async function watch(name, near) {
   const badge = $('watching');
   badge.hidden = false;
   badge.textContent = w.near ? `watching from ${w.near}` : 'watching';
-  const watchQ = (q, key, collections, then) => remote.live(q, (rows) => {
-    state[key] = rows;
-    then?.(rows);
+  // Two streams, not five. Over HTTP/1.1 a page has six connections to its
+  // origin, and a stream holds one for as long as it is open: a live query
+  // a collection -- five, and the orders' own second on `rounds` -- held all
+  // six, and the reads they ran waited for a connection that never came, the
+  // fen never drawn (test/browser.test.ts). A bell writes the match row, the
+  // board and the rung round in one block, and only a rung round shows a
+  // spectator any order: the match's stream says when to read all four. The
+  // keepers' marks, written by an order, come on a stream of their own.
+  let runs = 0;
+  const bell = remote.live('get match', async (match) => {
+    const run = ++runs;
+    const read = await Promise.all([remote.rows('get board'), remote.rows('get orders'), remote.rows('get rounds select n, at order n')]).catch(() => null);
+    if (!read || run !== runs) return; // a later bell's reads are drawn instead
+    [state.board, state.orders, state.rounds] = read;
+    state.match = match;
+    // How far behind the bell this page is: when it saw the last bell,
+    // against the moment the server rang it (one clock in development).
+    const last = state.rounds.at(-1);
+    if (last) badge.textContent = `${w.near ? `watching from ${w.near}` : 'watching'} · ${Math.max(0, Date.now() - Date.parse(last.at))} ms behind`;
     render();
-  }, { collections, onError: () => {} });
-  const stops = [
-    watchQ('get match', 'match', ['match']),
-    watchQ('get board', 'board', ['board']),
-    watchQ('get keepers order seat', 'keepers', ['keepers']),
-    // The rule shows a round's orders once `rounds` holds it: a ring wakes this.
-    watchQ('get orders', 'orders', ['orders', 'rounds']),
-    watchQ('get rounds select n, at order n', 'rounds', ['rounds'], (rows) => {
-      // How far behind the bell this page is: when it saw the last bell,
-      // against the moment the server rang it (one clock in development).
-      const last = rows.at(-1);
-      if (last) badge.textContent = `${w.near ? `watching from ${w.near}` : 'watching'} · ${Math.max(0, Date.now() - Date.parse(last.at))} ms behind`;
-    }),
-  ];
-  state.leave = () => {
+  }, { collections: ['match'], onError: () => {} });
+  const marks = remote.live('get keepers order seat', (rows) => {
+    state.keepers = rows;
+    render();
+  }, { collections: ['keepers'], onError: () => {} });
+  const stops = [bell, marks];
+  state.leave = async () => {
     for (const s of stops) s();
     badge.hidden = true;
     state.spectator = null;
@@ -261,8 +287,8 @@ async function watch(name, near) {
   requestAnimationFrame(tick);
 }
 
-$('again').addEventListener('click', () => {
-  state.leave?.();
+$('again').addEventListener('click', async () => {
+  await state.leave?.().catch((err) => toast(err.message));
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   if (me) lobby();
   else start().catch((err) => toast(err.message));
