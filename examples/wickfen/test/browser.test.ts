@@ -476,7 +476,16 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     });
     S.on('response', async (res) => {
       if (res.request().method() !== 'POST' || !res.url().endsWith('/batch')) return;
-      last = await res.text();
+      // The test closes the page with the next bell's batch possibly in
+      // flight: its body is gone then (TargetCloseError, Network.
+      // getResponseBody), and that rejection, unhandled in this listener,
+      // failed the file after every test passed (CI on #920, 19 Dec).
+      // Nothing waits on an answer read after the end, so it is let go.
+      try {
+        last = await res.text();
+      } catch {
+        return;
+      }
       answered++;
     });
     await S.goto(`${app}/?near=east#watch=${m.name}`, { waitUntil: 'domcontentloaded' });
