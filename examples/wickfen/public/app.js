@@ -227,8 +227,8 @@ async function play(name) {
     const over = state.match[0]?.phase === 'over';
     state.replica = null;
     await replica.close();
-    // A match that is over has nothing left to send: its store goes, or
-    // every match played would leave one in this browser. Refused while
+    // A match that is over has nothing left to send: its store goes as it
+    // is left (one closed at its result stays: nothing sweeps). Refused while
     // another tab of this match still keeps it: that tab's leaving deletes it.
     if (over) await unpersist(key).catch(() => {});
   };
@@ -242,6 +242,8 @@ async function play(name) {
  * reads go through router E to the match's read replica there, placed on
  * the first spectator's visit; each live query's stream stays home, and
  * each run is a read near, after the furthest change the streams named.
+ * What a bell's run wakes is read near too, as one batch, and drawn only
+ * once it is not from before that bell.
  */
 async function watch(name, near) {
   const w = await post('/api/watch', { match: name, near });
@@ -258,15 +260,24 @@ async function watch(name, near) {
   // fen never drawn, or never again (test/browser.test.ts). A bell writes
   // the match row, the board and the rung round in one block, and only a
   // rung round shows a spectator any order: the match's stream says when to
-  // read all four. The keepers' marks, written by an order, come on a stream
-  // of their own.
+  // read all four, as one batch -- one snapshot, one request -- marked near
+  // (`read: true`), for the replica in east to answer. The batch goes after
+  // the client's own position, and a spectator has none: a replica may
+  // answer it from before the bell. The run that woke it read the match
+  // after the stream's change, so a snapshot whose match is behind that one
+  // is read again at home, and that answer's position marks the next. The
+  // keepers' marks, written by an order, come on a stream of their own.
+  const READS = ['get match', 'get board', 'get orders', 'get rounds select n, at order n'];
+  // A bell moves the round on, or the last one ends the match at its round.
+  const step = (m) => (m ? m.round + (m.phase === 'over' ? 0.5 : 0) : -1);
+  const snapshot = async (read) => (await remote.batch(READS, { read })).results.map((r) => r.rows ?? []);
   let runs = 0;
-  const bell = remote.live('get match', async (match) => {
+  const bell = remote.live('get match', async ([rang]) => {
     const run = ++runs;
-    const read = await Promise.all([remote.rows('get board'), remote.rows('get orders'), remote.rows('get rounds select n, at order n')]).catch(() => null);
+    let read = await snapshot(true).catch(() => null);
+    if (read && step(read[0][0]) < step(rang)) read = await snapshot(false).catch(() => null);
     if (!read || run !== runs) return; // a later bell's reads are drawn instead
-    [state.board, state.orders, state.rounds] = read;
-    state.match = match;
+    [state.match, state.board, state.orders, state.rounds] = read;
     // How far behind the bell this page is: when it saw the last bell,
     // against the moment the server rang it (one clock in development).
     const last = state.rounds.at(-1);

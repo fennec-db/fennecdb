@@ -96,8 +96,9 @@ const said: string[] = [];
 
 before(async () => {
   if (!CHROME) return;
-  h = await harness();
-  server = wickfenServer({ router: h.router, routerToken: ROUTER, tokens: h.cluster.tokens, len: 600_000, gatherMs: 0 });
+  // Region east too: a spectator's page stands there (`?near=east`).
+  h = await harness({ east: true });
+  server = wickfenServer({ router: h.router, east: h.cluster.eastUrl, routerToken: ROUTER, tokens: h.cluster.tokens, len: 600_000, gatherMs: 0 });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   app = `http://127.0.0.1:${await net.start((server.address() as { port: number }).port)}`;
   await warm(CHROME);
@@ -241,9 +242,23 @@ async function shows(page: Page, what: string, fn: (...a: any[]) => unknown, ...
 
 const pill = (page: Page, text: string) => shows(page, `the pill reading '${text}'`, (t: string) => document.getElementById('pill')?.textContent === t, text);
 
+/**
+ * A hex in reach clicked in one turn of the page's own, as M9 clicks one
+ * (scripts/budget.ts): `page.click` finds its node and clicks it in later
+ * turns, and a live callback's `render()` may have replaced it by then.
+ */
+async function clickReach(page: Page): Promise<void> {
+  const found = await page.evaluate(() => {
+    const el = document.querySelector('#board .hex.reach');
+    el?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return !!el;
+  });
+  assert.ok(found, 'a hex in reach');
+}
+
 /** This keeper's order of round 1 as the page holds it: drawn before the server answers. */
 async function kindle(page: Page, sub: string): Promise<{ key: string; dst: number }> {
-  await page.click('#board .hex.reach');
+  await clickReach(page);
   const h2 = await page.waitForFunction(
     (s: string) => (globalThis as any).wickfen.orders.find((o: any) => o.keeper === s && o.round === 1),
     { timeout: 15_000, polling: 50 },
@@ -373,17 +388,42 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     await P.ctx.close();
   });
 
-  test("a spectator's page: who ordered at once, where only once the bell has rung", async () => {
+  test("a spectator's page from east: who ordered at once, where only once the bell has rung, each read near and none drawn from before its bell", async () => {
     const m = await h.match({ listed: true });
     await h.op(m.name).call('bell');
     const ctx = await browser.createBrowserContext();
     const S = await ctx.newPage();
     S.on('pageerror', (e) => said.push(`spectator pageerror: ${(e as Error).message}`));
     const streams: string[] = [];
-    S.on('request', (r) => r.url().includes('/changes') && streams.push(new URL(r.url()).pathname.split('/')[4]));
-    await S.goto(`${app}/#watch=${m.name}`, { waitUntil: 'domcontentloaded' });
+    // Each POST to the match's tenant: its route, and whether it was marked for the replica in east.
+    const tenant = `/east/t/${m.name}/`;
+    const reads: { route: string; near: boolean }[] = [];
+    // The last batch's answer, and one to give the next batch sent near, as
+    // a replica from before the bell would answer it.
+    let last = '';
+    let answered = 0;
+    let stale: string | null = null;
+    await S.setRequestInterception(true);
+    S.on('request', (r) => {
+      const path = new URL(r.url()).pathname;
+      if (path.endsWith('/changes')) streams.push(path.split('/')[4]);
+      const near = r.headers()['fennec-read'] === 'replica';
+      if (r.method() === 'POST' && path.startsWith(tenant)) reads.push({ route: path.slice(tenant.length), near });
+      if (stale !== null && near && path.endsWith('/batch')) {
+        const body = stale;
+        stale = null;
+        return void r.respond({ status: 200, contentType: 'application/json', body });
+      }
+      void r.continue();
+    });
+    S.on('response', async (res) => {
+      if (res.request().method() !== 'POST' || !res.url().endsWith('/batch')) return;
+      last = await res.text();
+      answered++;
+    });
+    await S.goto(`${app}/?near=east#watch=${m.name}`, { waitUntil: 'domcontentloaded' });
     await shows(S, 'the match in round 1', () => document.getElementById('round')?.textContent === 'Round 1 of 16' && document.querySelector('#board .hex'));
-    assert.equal(await S.$eval('#watching', (el) => el.textContent), 'watching');
+    assert.equal(await S.$eval('#watching', (el) => el.textContent), 'watching from east');
     assert.equal(await S.$$eval('#board .hex.reach', (els) => els.length), 0, 'a spectator kindles nothing');
     const [k1] = m.keepers;
     const src = m.fen.starts[0];
@@ -399,7 +439,26 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     await ring(m);
     await shows(S, 'round 2', () => document.getElementById('round')?.textContent === 'Round 2 of 16');
     await shows(S, "round 1's one order drawn", () => document.querySelectorAll('#board .trail').length === 1);
-    assert.match(await S.$eval('#watching', (el) => el.textContent ?? ''), /^watching · \d+ ms behind$/);
+    assert.match(await S.$eval('#watching', (el) => el.textContent ?? ''), /^watching from east · \d+ ms behind$/);
+    // From east every read is marked for the match's replica there: the
+    // live runs and the batch each bell wakes.
+    assert.ok(reads.filter((r) => r.route === 'batch').length >= 2, `a batch at the first draw and at the bell: ${JSON.stringify(reads)}`);
+    assert.deepEqual(reads.filter((r) => !r.near), [], 'every read sent near');
+    // A replica from before the bell: the next bell's batch answered with
+    // round 2's snapshot, taken after a write that woke the page once.
+    const before = answered;
+    await h.op(m.name).run("set match {ends_at: now()} where phase = 'play'");
+    await until(async () => answered > before, "the page's batch after the write");
+    stale = last;
+    const k = reads.length;
+    await h.op(m.name).call('bell');
+    await shows(S, 'round 3, though the batch sent near was answered from before its bell', () => document.getElementById('round')?.textContent === 'Round 3 of 16');
+    assert.equal(stale, null, 'the batch sent near was given the snapshot from before the bell');
+    assert.deepEqual(
+      reads.slice(k).filter((r) => r.route === 'batch').map((r) => (r.near ? 'near' : 'home')),
+      ['near', 'home'],
+      'read again at home, once',
+    );
     // Over HTTP/1.1 the origin's six connections: two held by streams, four left for reads and writes.
     assert.deepEqual(streams.sort(), ['keepers', 'match'], 'two streams, the match and the keepers');
     await ctx.close();
