@@ -4376,9 +4376,29 @@ impl Router {
         // the standby of the one its tenants failed over to -- copied
         // nothing over, and a rejoined node's own files, primaries' files,
         // took no write from anyone.
+        //
+        // Each under the tenant's claim, which a failover promotes under: a
+        // follow sent beside a failover of this node landed after its
+        // promotion of the same copy, and the tenant, placed there now,
+        // followed its old primary again, refusing every write. One another
+        // operation holds -- a failover, a move -- is named unfollowed, for
+        // the pair recorded again once it is over; one it took off this
+        // node meanwhile is no copy of this pair's to follow.
         let mut unfollowed = Vec::new();
         if standby.is_some() {
             for t in &placed {
+                let Ok(_claim) = self.claim(t) else {
+                    fennec_http::log!(
+                        "tenant `{t}` has no replica yet: another operation on it is in \
+                         progress (a failover, a move); PUT /_shard/nodes/{name} again once it \
+                         is over"
+                    );
+                    unfollowed.push(quote(t));
+                    continue;
+                };
+                if self.read_dir().placement(t).is_none_or(|p| p.node != name) {
+                    continue;
+                }
                 let base = format!("/_admin/tenants/{t}");
                 let why = self
                     .on_standby(name, "PUT", &base)
