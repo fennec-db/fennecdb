@@ -880,7 +880,7 @@ test('writes made offline survive a reload of the page, and go once it is back',
   first.from('tasks').where('key', 'a').update({ title: 'ONE' }).catch(() => {});
   assert.equal(first.status()[0].pending, 2);
   // What a page closed now leaves in IndexedDB.
-  await new Promise((r) => setTimeout(r, 50));
+  await first.stored();
   first.close();
 
   const second = await open(s.url, { persist: 'reload' });
@@ -897,6 +897,195 @@ test('writes made offline survive a reload of the page, and go once it is back',
     assert.equal((await second.from('tasks').where('title', 'kept').rows()).length, 1);
   } finally {
     second.close();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+/**
+ * The page reloaded now: what IndexedDB holds as it stands, nothing the
+ * page had out, in a fresh one of its own.
+ */
+function reloaded(idb) {
+  const records = [...idb.records].map(([k, v]) => [k, structuredClone(v)]);
+  return () => {
+    const next = installIndexedDB();
+    for (const [k, v] of records) next.records.set(k, v);
+  };
+}
+
+// The queue was stored after the write, in the background, and nothing told
+// the page when: a reload right after the tenth drop's write sent nine
+// (Rookery's gap 22). `stored()` is that moment.
+test('a reload once stored() resolved keeps every write made before it', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  const a = await open(s.url, { persist: 'stored' });
+  let b;
+  try {
+    await a.ready();
+    a.setOnline(false);
+    for (let i = 1; i <= 10; i++) a.from('tasks').insert({ title: `drop ${i}`, status: 'open' }).catch(() => {});
+    await a.stored();
+    const reload = reloaded(idb);
+    a.close();
+    reload();
+    b = await open(s.url, { persist: 'stored' });
+    assert.equal(b.status()[0].pending, 10, 'every write came back with the replica');
+    assert.equal(await b.from('tasks').where('title', 'drop 10').count(), 1, 'and the last one\'s row');
+  } finally {
+    a.close();
+    b?.close();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+// A tab that follows stores nothing: its writes go to the tab that leads,
+// which stores them, and its `stored()` waits for that tab to say so.
+test("a tab that follows is told its writes are stored once the leader's persist holds them", opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  const locks = fakeLocks();
+  const a = await open(s.url, { leader: 'auto', locks, persist: 'tabs' });
+  await a.ready();
+  const b = await open(s.url, { leader: 'auto', locks, persist: 'tabs' });
+  let c;
+  try {
+    await b.ready();
+    a.setOnline(false);
+    assert.equal(b.status()[0].leader, false);
+    b.from('tasks').insert({ title: 'from b', status: 'open' }).catch(() => {});
+    await b.stored();
+    const reload = reloaded(idb);
+    a.close();
+    b.close();
+    reload();
+    c = await open(s.url, { persist: 'tabs', locks: fakeLocks() });
+    const [op] = (await c.local.run('get _sync_queue')).rows ?? [];
+    assert.match(op?.body ?? 'none', /from b/, "the follower's write was in the leader's store");
+  } finally {
+    a.close();
+    b.close();
+    c?.close();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+test('stored() is refused where the tab stores nothing, and with no persist resolves at once', opts, async () => {
+  installIndexedDB();
+  const s = await server();
+  const locks = fakeLocks();
+  const a = await open(s.url, { locks, persist: 'solo' });
+  const b = await open(s.url, { locks, persist: 'solo' });
+  const c = await open(s.url);
+  try {
+    await b.ready();
+    b.from('tasks').where('key', 'b').update({ title: 'B' }).catch(() => {});
+    await assert.rejects(b.stored(), /^Error: solo is stored by another replica/);
+    await a.stored();
+    await c.stored();
+  } finally {
+    a.close();
+    b.close();
+    c.close();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+/** `p`, failing past 5 s where it never settles: left pending, it ended its test naming nothing. */
+function settles(p, what) {
+  let t;
+  const bound = new Promise((_, fail) => {
+    t = setTimeout(() => fail(new assert.AssertionError({ message: `never happened: ${what}` })), 5000);
+  });
+  return Promise.race([p, bound]).finally(() => clearTimeout(t));
+}
+
+/** The next `crypto.subtle.encrypt`, a persist sealing its record, fails. */
+function failSeal() {
+  crypto.subtle.encrypt = async () => {
+    delete crypto.subtle.encrypt;
+    throw new Error('the seal failed');
+  };
+}
+
+// A persist that failed is tried again: `stored()` after `onError` stores
+// what it did not, and is not handed its failure. A replica closed answers
+// with how its last persist ended.
+test('stored() stores again where a persist failed, and once closed answers how its last ended', opts, async () => {
+  const idb = installIndexedDB();
+  const s = await server();
+  const cryptoKey = await aes();
+  const errors = [];
+  const a = await open(s.url, { persist: 'again', cryptoKey, onError: (e) => errors.push(e) });
+  let b;
+  try {
+    await a.ready();
+    await a.stored();
+    a.setOnline(false);
+    failSeal();
+    a.from('tasks').insert({ title: 'kept', status: 'open' }).catch(() => {});
+    await until(() => errors.length, 'the persist failed');
+    await a.stored();
+    const reload = reloaded(idb);
+    failSeal();
+    a.from('tasks').insert({ title: 'lost', status: 'open' }).catch(() => {});
+    a.close();
+    await until(() => errors.length > 1, "the close's persist failed");
+    await assert.rejects(a.stored(), /the seal failed/);
+    reload();
+    b = await open(s.url, { persist: 'again', cryptoKey });
+    assert.equal(b.status()[0].pending, 1, 'the write stored again came back');
+    assert.equal(await b.from('tasks').where('title', 'kept').count(), 1);
+  } finally {
+    delete crypto.subtle.encrypt;
+    a.close();
+    b?.close();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+// A follower asks the leader of the moment. One closed before the ask
+// reached it is followed by the next, which is handed the follower's writes
+// and its ask again -- or by the follower itself, which then stores them.
+test("a follower's stored() is answered by the next leader where the one it asked closed, and refused at its own close", opts, async () => {
+  installIndexedDB();
+  const s = await server();
+  const locks = fakeLocks();
+  const tab = () => open(s.url, { leader: 'auto', locks, persist: 'next' });
+  const a = await tab();
+  await a.ready();
+  const c = await tab();
+  const b = await tab();
+  let d;
+  try {
+    await c.ready();
+    await b.ready();
+    b.from('tasks').insert({ title: 'from b', status: 'open' }).catch(() => {});
+    const asked = b.stored();
+    // Before the write or the ask reaches it.
+    a.close();
+    await settles(asked, 'the next leader answered');
+    assert.equal(c.status()[0].leader, true);
+    b.from('tasks').insert({ title: 'again', status: 'open' }).catch(() => {});
+    const again = b.stored();
+    c.close();
+    await settles(again, 'the tab asked itself once it led');
+    assert.equal(b.status()[0].leader, true);
+    d = await tab();
+    await d.ready();
+    const unanswered = d.stored();
+    d.close();
+    await assert.rejects(settles(unanswered, 'the close refused it'), /closed before its writes were stored/);
+  } finally {
+    a.close();
+    b.close();
+    c.close();
+    d?.close();
     s.close();
     delete globalThis.indexedDB;
   }
