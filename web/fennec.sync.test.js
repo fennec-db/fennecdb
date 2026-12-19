@@ -282,12 +282,17 @@ const childImports = `
   const wasm = readFileSync(new URL(${JSON.stringify(new URL('./fennec.wasm', import.meta.url).href)}));
   let capped = false;
   try { new WebAssembly.Memory({ initial: 0 }).grow(513); } catch { capped = true; }
-  // The module's memory, as its instance hands it out, for its size in MiB.
+  // The module's memory, as its instance hands it out, for its size in MiB:
+  // fennecdb's alone. Node 22's fetch instantiates its HTTP parser (llhttp)
+  // through this too, at the first request: taken as the last instance's,
+  // the gauge read the parser's 3 pages, and a page filling to 20 MiB wrote
+  // on until the memory itself was full.
   const instantiate = WebAssembly.instantiate;
   let memory;
   WebAssembly.instantiate = async (...a) => {
     const r = await instantiate(...a);
-    memory = (r.instance ?? r).exports.memory;
+    const { exports } = r.instance ?? r;
+    if (exports.fennec_alloc) memory = exports.memory;
     return r;
   };
   const mib = () => memory.buffer.byteLength / 2 ** 20;
