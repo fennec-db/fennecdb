@@ -13,8 +13,9 @@ registry opens a file under its lock and closes it on its last `Arc` alone,
 never while its follower or anything beside it holds the database: no two
 `Database`s share a file. A release, and the shutdown, let the database go
 first (`held::let_go`), before any ask for its lock, where a rebuild
-waiting to place its graph holds readers back -- a follow before it looks
-at the copy, taking it back where the tenant stays open: a rebuild of a
+waiting to place its graph holds readers back -- a follow, and a refused
+copy's delete, before they look at the copy, taking it back where the
+tenant stays open: a rebuild of a
 worn graph beside it, and a compact rebuilding its graphs, give up rather
 than hold the file's lock past it. A copy a failover may promote stays open once
 opened, its follower running or not, and the node's scrape counts it
