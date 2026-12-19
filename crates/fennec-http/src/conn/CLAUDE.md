@@ -94,7 +94,13 @@ next write, a keep-alive line 20 s on. One thread (`conn::watch`) `poll`s
 every waiting stream's socket, `WSAPoll` on Windows, with no timeout, its
 bell (a pipe; a loopback datagram on Windows) its only other wake; a socket
 that moves is out of the `poll`, its stream's flag set (`Watch::flag`, read
-under the hub's lock in `Hub::wait`) and its hub stirred. The stream reads
+under the hub's lock in `Hub::wait`) and its stream's group of the hub
+stirred, 32 streams to a `Condvar`, whose other waits go on: never the
+whole hub, which woke every stream at each close of a wave. A wake runs on
+the watcher's thread under the watcher's lock, so what it reaches is still
+open, and must not block -- a hub stirred, a relay's node connection shut,
+never a TLS session another thread writes through nor a `Watch` of its
+own: one wake that waits holds every stream's watch with it. The stream reads
 its client without waiting, on its own thread (`Conn::peer`, a TLS
 `close_notify` its end): an end or a reset ends it, bytes of a next request
 leave it watched no more, records with no plaintext watch it again
@@ -114,7 +120,9 @@ and `a_stream_its_client_ends_over_tls_is_let_go_as_it_ends` (a
 `a_stream_whose_close_notify_came_with_its_request_is_let_go_at_once`, in
 one write with it) and fennec-shard's
 `a_stream_closed_through_the_router_gives_its_quota_place_back_as_it_closes`,
-by the next stream admitted with keep-alive lines ten minutes apart.
+by the next stream admitted with keep-alive lines ten minutes apart; a
+failed ring by `a_ring_that_did_not_go_out_is_tried_again_at_the_next`, a
+stir by `a_stir_wakes_its_group_and_ends_its_streams_wait_alone`.
 
 **[`--tls-cert` and `--tls-key` make a listener HTTPS
 alone](../../../../docs/design/http.md#tls)**, `--metrics` too, each handshake on its
