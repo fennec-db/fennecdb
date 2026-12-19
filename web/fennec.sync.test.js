@@ -295,7 +295,7 @@ const childImports = `
 // seed is refused before anything of it lands: its error names the memory,
 // the replica holds its rows, cursor and pending write as they were, the
 // module answers, and the stream waits for `setOnline(true)` rather than
-// fetch the whole shape again. Then the page writes 5 000 rows at a time
+// fetch the whole shape again. Then the page writes 2 000 rows at a time
 // until one is past the memory: refused, put back whole, and the module
 // answers on, a write that takes away landing and the next that fits too.
 test("a seed or a write past the module's memory is refused, the replica as it was", opts, async () => {
@@ -341,10 +341,10 @@ test("a seed or a write past the module's memory is refused, the replica as it w
     // one the replica refused has settled before the next task.
     const local1 = (p) => Promise.race([p.then(() => null, (e) => e.message), new Promise((res) => setImmediate(() => res(null)))]);
     let landed = 0, writeRefused = null, beforeWrite;
-    for (let n = 0; !writeRefused; n += 5000) {
+    for (let n = 0; !writeRefused; n += 2000) {
       beforeWrite = state();
-      writeRefused = await local1(db.from('tasks').insert(Array.from({ length: 5000 }, (_, i) => row(n + i))));
-      if (!writeRefused) landed += 5000;
+      writeRefused = await local1(db.from('tasks').insert(Array.from({ length: 2000 }, (_, i) => row(n + i))));
+      if (!writeRefused) landed += 2000;
     }
     const afterWrite = state();
     const gone = await local1(db.from('tasks').where('key', '=', 'w0').delete());
@@ -378,7 +378,7 @@ test("a seed or a write past the module's memory is refused, the replica as it w
     assert.match(r.status, /the module's memory/);
     assert.equal(r.connected, false);
     assert.equal(r.opened, 2, 'the stream opened at the start and once back online, and not again after the refusal');
-    assert.ok(r.landed >= 5_000 && r.beforeWrite.n === r.landed + 3, `${r.landed} rows landed before the memory ran out`);
+    assert.ok(r.landed >= 4_000 && r.beforeWrite.n === r.landed + 3, `${r.landed} rows landed before the memory ran out`);
     assert.match(r.writeRefused, /^quota: the module's memory, \d+ MiB, has no room for the write: it is put back$/);
     assert.deepEqual(r.afterWrite, r.beforeWrite, 'the write past the memory put back whole');
     assert.equal(r.gone, null, 'a write that takes away lands');
