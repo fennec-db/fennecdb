@@ -137,7 +137,35 @@ node's tenants follow when the router records the pair
 (`POST /_admin/tenants/<t>/follow`, each: the file says so on disk before
 the follow is answered, [replication.md](replication.md#replication)), a
 failover that moved every
-tenant ends the pair, and no tenant is placed on or moved to a standby. A
+tenant ends the pair, and no tenant is placed on or moved to a standby.
+The router sends each of those follows under the tenant's claim
+(`set_node`), which a failover promotes under (`failover`,
+`fail_over_held`, `failover_replicas`) and a move holds from its freeze to
+its flip. Sent under none, a pair recorded again -- a token changed, the
+node added again -- beside a failover of the node had the standby told to
+follow after the failover had promoted the same copy: forced in that
+order, `acme`'s follow held on its way to the standby, the failover run,
+then the follow let go, the promoted copy followed its old primary again,
+and the tenant, placed on it, answered every write 403, a replica's, until
+an operator promoted it by hand
+(`a_standbys_follow_never_lands_after_a_failovers_promotion`). A tenant
+another operation holds is skipped, logged and named in the answer's
+`unreplicated`, and the pair recorded again once that is over follows it
+(`a_tenant_held_as_its_pair_is_recorded_is_followed_on_the_next_pass`).
+Under the claim the placement is read again: the loop reads its list once,
+and a tenant a failover or a move took off the node before its turn is no
+copy of the pair's to follow -- a failover that left a tenant behind keeps
+the pair recorded, so the standby was still found and told. Rejected:
+waiting for the claim, which a move holds through its whole copy and the
+operator's `PUT` would wait out with it, where a failover on a lease waits
+already for the claim the loop holds (`fail_over_held`); and leaving the
+order to the node, which keeps the later of the two whole at best (#938's
+`Tenant::steer`): the later is the follow, the wrong one for a directory
+that placed the tenant on the copy. It costs about 120 ns a tenant -- a
+claim taken and let go and the placement read, a release build's stand-in
+of the three, best of 5 x 2 000 000 at a load of 2 on 8 cores -- beside the
+two calls each tenant makes to the standby, on an operator's path no
+request or write runs. A
 tenant whose follower runs is never closed as idle: the follower holds the
 database rather than the tenant, and a close left it writing the file under
 the next instance. Nor is one whose database anything else holds beside the
