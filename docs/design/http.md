@@ -3427,10 +3427,11 @@ between its tries.
 process's, begun with its first stream: a `poll` (`WSAPoll` on Windows) of
 every armed stream's socket and of its bell, with no timeout. A socket that
 moves -- its end, its reset, bytes -- is disarmed, out of the next `poll`;
-its stream's flag is set and its hub stirred (`Hub::stir`, the hub's
-`Condvar` told as a write tells it: every stream of the hub wakes, and
-the others' turns find nothing -- see "A close wave" below). The stream
-reads its flag in
+its stream's flag is set and its stream's group of the hub stirred
+(`Hub::stir`: a hub's streams wait 32 to a `Condvar`, filled in order, and
+a stir tells its stream's group alone; a stream woken there for another
+waits on, and a write, a close and the shutdown end every wait -- see "A
+close wave" below). The stream reads its flag in
 `Hub::wait` under the lock the stirring takes, so a move before its wait
 began is not slept through, and once woken looks at its client without
 waiting, on its own thread: `Conn::peer`, a peek of a plain socket, a TLS
@@ -3546,52 +3547,59 @@ in either build, the router 1 to 3). Size: fennec-server's `__text` 8 448
 bytes more and its file one 16 KiB page, fennec-shard's `__text` 7 680
 bytes more and its file 64 bytes (aarch64, `size -m`).
 
-**A close wave wakes the whole hub, and holds a write behind it.** A stir
-tells the hub's `Condvar`, so every waiting stream of the hub wakes at any
-one client's move and runs a turn, its look at the change ring under the
-database's lock, to find nothing -- what a write to another collection of
-the hub costs it. Measured with release builds of main at f8f70853 (#919)
-and of its base d6a69c95 on an M1 (macOS 26): a `--dir` node, `--sync
-off`, one tenant, 1 000 streams of one collection (one hub) from one
-client process on loopback, never more than 1 003 connections open; four
-runs of each build in turns (the base's first ended after its wave), each
-begun at a load average under 3.5 (runs at 4 to 7 waited out); the node's CPU read with
-`proc_pid_rusage`, the idle rate taken off. 100 streams closed at once
-(0.3 to 0.9 ms to close them): the node's CPU in the second after, one
-write's fan-out (37 to 86 ms, run to run) taken off, 9.5 to 65.8 ms on main
--- 95 to 658 us a close -- and nothing on the base (-19.8 to 1.6 ms). 100
-half-closed at once, each read to the end the node wrote: the last place
-freed 9.2 to 27.3 ms after the first shutdown, at 37.6 to 163.1 ms of the
-node's CPU (376 to 1 631 us a close); on the base the first place came back
-21.1 s after the wave in each run (a probe every 2 s), at the keep-alive
-line after the write behind it. A write sent right behind the closes:
-its event reached the last of the other 900 streams 11.4 to 18.1 ms after
-it was sent on main, against 9.1 to 10.1 ms for the same write with no
-wave in the quietest runs -- 1.3 to 6.2 ms later -- and on the base 9.9 to
-11.5 ms, its own writes' spread. A write to another collection, every
-stream woken to find nothing: 40.5 to 64.2 ms of the node's CPU on either
-build. A reconnect wave of 100: 20.7 to 45.1 ms of the node's CPU on main,
-10.8 to 21.5 on the base -- each stream begun rings the watcher, whose next
-`poll` takes all 1 000 sockets again -- the last seeded 9.3 to 18.4 ms
-after the first was sent. Under a millisecond of CPU a close in all but
-one half-closed run, then; but the write behind the wave is held past a
-millisecond, which a wave of closes on a large hub owes a stir that wakes
-only its stream.
+**A close wave stirs its streams' groups, not the hub.** Stirring the
+hub, as #919 did, told its one `Condvar`: every waiting stream woke at each
+client's move and ran a turn, its look at the change ring under the
+database's lock, to find nothing. A hub's streams now wait 32 to a
+`Condvar` (`Hub::join`, the first group with room), a stir tells its
+stream's group alone, and a wait a stir for another stream woke goes on to
+its time (`Mark::told` moves only at a write, a close or the shutdown); a
+write tells each group one waits in, so a hub with no stream makes no call
+where it told its `Condvar` at every write. Measured with release builds of
+main at f8f70853 (#919) and of the groups on an M1 (macOS 26): a `--dir`
+node, `--sync off`, one tenant, 1 000 streams of one collection (one hub)
+from one client process on loopback, never more than 1 003 connections
+open; three runs of each build in turns, each begun at a load under 3.5
+(1.4 to 2.8 at its rounds). Each run took five rounds of: five writes with
+no wave; 100 streams half-closed at once with nothing written, the node's
+CPU in the second after (`proc_pid_rusage`, the idle rate taken off) and
+each end the node wrote read by its client -- the node reads the FIN a
+close sends, and the client reads when the stream's place was freed; a
+reconnect of 100; 100 half-closed at once with a write right behind them,
+that write's event timed at the last of the other 900 streams against the
+same run's 25 writes with no wave; a reconnect of 100. Minimum, median and
+maximum of each build's 15 waves:
 
-**Tried and not kept: a stir no other stream answers.** The hub's mark
-counting the wakes every stream answers (a write, a close, the shutdown),
-a stream's wait ending only at one of those, its own flag or its time: a
-foreign stir woke its thread, which waited on with no turn. In a wave it
-was no better -- 130.1, -1.9 and 34.1 ms of the node's CPU for 100 closes,
-the write behind them 20.1, 9.6 and 24.0 ms at its last stream -- since
-each stir of a wave woke again every thread that had gone back to its
-wait, where a turn had kept it busy past the next. Waking only the stream
-whose client moved needs a `Condvar` a stream (one thread waits on each),
-and a write then tells each waiting stream's in place of one `notify_all`:
-a stream's own notify under the database's write lock where the system
-wakes them all in one call. That cost on a write's path is unmeasured
-here, and the machine these runs shared moved a write's fan-out from 37
-to 86 ms between runs: it is owed with its measurement on a quiet one.
+| | main f8f70853 | groups of 32 |
+|---|---|---|
+| node CPU a close | 734 / 1 564 / 2 778 us | 135 / 174 / 437 us |
+| the last end read, after the first shutdown | 10.4 / 27.5 / 40.5 ms | 3.8 / 7.4 / 10.2 ms |
+| the write behind a wave: its last event less the run's median with no wave | -1.5 / +5.3 / +23.8 ms, 6 of 15 inside the run's range | -0.6 / +0.8 / +16.9 ms, 10 of 15 inside |
+| a write with no wave: node CPU, its last event (medians) | 89.6 ms, 18.1 ms | 67.9 ms, 15.8 ms |
+| a reconnect of 100: node CPU, the last seeded (medians) | 44.9 ms, 17.9 ms | 42.0 ms, 17.9 ms |
+
+A write with no wave spread 2.6 to 12.1 ms within one run, so one write
+behind a wave weighs little against it: the groups' +16.9 ms came in a run
+whose writes with no wave took 9.4 to 17.5 ms, and their two other runs'
+waves fell between -0.6 and +2.6 ms. Before #919 (d6a69c95) a close cost
+nothing when it came, its stream found at its next keep-alive line: the
+first place of a wave came back 21.1 s after it in each run (a probe
+every 2 s).
+
+**Why 32.** A scratch build taking its group size from the environment,
+two runs of each size in turns, the same harness: groups of 1, 8 and 32
+cost a close 168, 162 and 190 us of the node's CPU (medians), the write
+behind a wave +0.1, +1.2 and +0.7 ms (at most +1.3, +3.4 and +2.1), and a
+write with no wave 85.5, 72.1 and 69.8 ms of CPU, its last event 18.8,
+16.1 and 16.1 ms. What a close costs is its own stream's end -- its wake,
+its look at the socket, the watcher's round, the close -- not the wakes of
+its group, while a `Condvar` a stream makes a write call 1 000 times and
+costs what the hub's one `Condvar` did. Why groups make a write's fan-out
+cheaper than one `Condvar` is not measured here. Tried first and not kept:
+one `Condvar` whose stirs only the moved stream answered, the others
+waking to wait on -- 130.1, -1.9 and 34.1 ms of CPU for 100 closes, the
+write behind them 20.1, 9.6 and 24.0 ms at its last stream, since each
+stir of a wave woke again every thread back in its wait.
 
 ## Dialing HTTPS
 
