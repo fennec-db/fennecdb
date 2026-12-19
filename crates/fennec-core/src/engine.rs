@@ -17086,7 +17086,7 @@ impl Database {
         // Before any store changes: refused here, the database is as it was
         // and takes writes, where a new file the disk filled fails it.
         #[cfg(not(target_arch = "wasm32"))]
-        self.room_to_compact()?;
+        self.room_to_compact(which)?;
         let reclaimed: usize = targets
             .iter()
             .map(|n| self.collections[n].store.dead_bytes())

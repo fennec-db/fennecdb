@@ -3272,6 +3272,56 @@ impl Store {
         out.extend_from_slice(&(ends.len() as u32).to_le_bytes());
     }
 
+    /// The most an image writes of this store, from its counts alone, no
+    /// frame walked: its data record -- the live frames where `live`, as a
+    /// compact of it writes them, else every frame -- and the index of
+    /// their places behind its counter ([`Self::image_index`]), which a
+    /// compact asks its volume room for (`Database::compact_room`). The
+    /// index was left out, the first compact after an open counting none
+    /// of it: 18 of a new file's 80.8 MB at 6 000 000 rows of one int,
+    /// which met `ENOSPC` with the room the documents asked for.
+    ///
+    /// An entry is an id's step from the one before, a payload's length
+    /// and a place's distance from where the entry before it ends, each a
+    /// varint. A varint of `x >= 1` takes at most `1 + log2(x) / 7` bytes,
+    /// a concave bound, so `n` of them summing to `s` take at most `n`
+    /// times its value at `s / n`: the steps sum to the last id, below the
+    /// counter, and the lengths to the payloads, within the data. A live
+    /// frame is where the one before it ends, its distance 0, a byte; a
+    /// frame of every one may be anywhere in the record, as many bytes as
+    /// twice its length needs. At 6 000 000 ints it is 3.4 bytes an entry
+    /// against the 3 written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn image_bound(&self, live: bool) -> u64 {
+        let n = self.index.len() as u64;
+        let data = match live {
+            true => self.live_bytes(),
+            false => self.total_bytes,
+        } as u64;
+        // `n` varints of values at least 1 summing to `sum` at most.
+        let varints = |sum: u64| match n {
+            0 => 0,
+            n => {
+                let mean = (sum as f64 / n as f64).max(1.0);
+                (n as f64 * (1.0 + mean.log2() / 7.0)).ceil() as u64
+            }
+        };
+        let places = match live {
+            true => n,
+            false => n.saturating_mul(varint_len(data.saturating_mul(4).saturating_add(64))),
+        };
+        // The index's head -- its byte and three varints -- and the ends of
+        // its shares, 24 bytes each, one at least, and their count.
+        let ends = 31 + 24 * (n as usize).div_ceil(INDEX_SHARE).max(1) as u64 + 4;
+        // The steps sum to the last id, below the counter, a first id of 0
+        // taken as 1; each frame's head is 3 bytes at least, so the
+        // lengths, each taken as 1 at least, sum to the data less 2 a frame.
+        data.saturating_add(varints(self.next_id.max(n)))
+            .saturating_add(varints(data.saturating_sub(2 * n)))
+            .saturating_add(places)
+            .saturating_add(ends)
+    }
+
     /// Takes a data record's frames from its image's index
     /// ([`Self::image_index`]) rather than walking their heads, the record
     /// `len` bytes at `at` of the mapped file: `false`, the store untouched,
@@ -3734,6 +3784,69 @@ mod tests {
     use super::*;
     use crate::schema::Field;
     use crate::value::DataType;
+
+    /// [`Store::image_bound`] holds what an image writes of a store -- its
+    /// data record and the index behind its counter -- live or whole, for
+    /// every shape of ids, lengths and dead frames: a store its counts
+    /// alone bound, and near what it writes where its documents are many
+    /// and small, the case that met `ENOSPC`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_image_bound_holds_what_the_image_writes() {
+        let written = |s: &Store, live: bool| {
+            let mut index = Vec::new();
+            s.image_index(live, &mut index);
+            let data = match live {
+                true => s.live_len(),
+                false => s.image_len(),
+            };
+            (data + index.len()) as u64
+        };
+        let mut shapes: Vec<(&str, Store)> = Vec::new();
+        shapes.push(("empty", Store::new()));
+        let mut ints = Store::new();
+        for id in 1..=200_000u64 {
+            ints.append(OP_PUT, id, &(id as i64).to_le_bytes()[..3]);
+        }
+        shapes.push(("dense small", ints));
+        let mut sparse = Store::new();
+        for id in (1..=4_000u64).map(|i| i * 1_000_003) {
+            sparse.append(OP_PUT, id, &[7; 40]);
+        }
+        shapes.push(("sparse ids", sparse));
+        let mut big = Store::new();
+        for id in 1..=300u64 {
+            big.append(OP_PUT, id, &vec![1; 70_000 + id as usize]);
+        }
+        shapes.push(("large payloads", big));
+        // Written over out of order and deleted: every live frame moved
+        // to the end, its place far from where the one before it ends.
+        let mut churned = Store::new();
+        for id in 1..=50_000u64 {
+            churned.append(OP_PUT, id, &[3; 20]);
+        }
+        for id in (1..=50_000u64).rev().step_by(3) {
+            churned.append(OP_PUT, id, &[4; 25]);
+        }
+        for id in (2..=50_000u64).step_by(7) {
+            churned.append(OP_DEL, id, &[]);
+        }
+        shapes.push(("churned", churned));
+        for (shape, s) in &shapes {
+            for live in [true, false] {
+                let (bound, wrote) = (s.image_bound(live), written(s, live));
+                assert!(bound >= wrote, "{shape}, live {live}: {bound} < {wrote}");
+            }
+        }
+        // Many small documents, compacted: within a tenth of the
+        // documents' bytes of what is written.
+        let s = &shapes[1].1;
+        let (bound, wrote) = (s.image_bound(true), written(s, true));
+        assert!(
+            bound - wrote < s.live_len() as u64 / 10,
+            "{bound} against {wrote} written"
+        );
+    }
 
     /// A mapped record whose place and length sum past 2^64 is outside the
     /// file, refused before a byte is read: added unchecked, the sum

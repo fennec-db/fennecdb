@@ -1374,7 +1374,7 @@ impl Database {
         // phase: past it, each graph with a tombstone was rebuilt for a
         // rewrite that could not be written, at every look of a server's.
         if matches!(which, Rebuild::Compact(_)) {
-            self.room_to_compact()?;
+            self.room_to_compact(named)?;
         }
         let every = matches!(which, Rebuild::Compact(None));
         let (floor, seq) = (self.worn_floor, self.changes.seq());
@@ -1640,7 +1640,7 @@ impl Database {
         // Asked again as the side file is made: the writes made during the
         // graph phase, 50 s at 100 000 x 768, took the room it found.
         if let Some(free) = free {
-            self.garbage().fits(free)?;
+            self.room_in(which, free)?;
         }
         let side = crate::fs::SideFile::create(&path)?;
         let mut parts = Vec::with_capacity(self.order.len());

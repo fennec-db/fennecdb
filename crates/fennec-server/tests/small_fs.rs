@@ -195,7 +195,7 @@ fn an_auto_compact_with_no_room_is_refused_before_it_writes_and_writes_go_on() {
         }
         db.sync().expect("synced");
         let g = db.garbage();
-        let (file, kept) = g.room();
+        let (file, kept) = db.compact_room(None);
         assert!(g.dead() >= 64 << 20 && g.dead() > g.file / 2, "{g:?}");
         assert!(file > 28 << 20, "{file} + {kept}");
         // Less room than its new file alone: the writer's to write into.
