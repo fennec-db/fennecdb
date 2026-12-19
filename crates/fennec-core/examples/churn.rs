@@ -13,7 +13,7 @@
 //! tombstones, its heap (`graph_bytes` and `arena_bytes`) and its record's
 //! length (`serialize_graph`) -- never rebuilt, a graph only grows, and its
 //! record is measured at the end alone: at 768 dimensions it reaches about
-//! 1.7 GB, allocated whole at each look beside the arena and the documents'
+//! 1.6 GB, allocated whole at each look beside the arena and the documents'
 //! versions an in-memory store keeps; and of each rebuild, the most the heap grew
 //! by while it ran -- the old graph, the vectors copied out of the
 //! documents and the new graph held at once -- counted by the allocator

@@ -1441,7 +1441,7 @@ maintenance-bench:
 ## of the lock, and at each look recall@10 of 200 `near`s against `exact`
 ## and their p50 and p99 (crates/fennec-core/examples/churn.rs; CHURN_DIM
 ## dimensions, 16 unless set; CHURN_RATE updates a second, 2 000 unless set;
-## about seven minutes at 16).
+## about five minutes at 16).
 CHURN_DIM ?= 16
 CHURN_RATE ?= 2000
 churn-bench:

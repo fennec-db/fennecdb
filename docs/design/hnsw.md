@@ -761,6 +761,35 @@ eight cores beside the writer, the write lock held 1.61 ms at the median and
 was 41 006 nodes, 16.4 MB and a 4.1 MB record, and the run ended at 39 535,
 9.8 MB and 3.9 MB.
 
+Each look also asks what the tombstones cost a query. The keeper stops
+the writer between two puts and asks 200 seeded, unfiltered `near ...
+limit 10`, each timed, then the same queries `exact`, as a server reads
+(`Database::query` under the read lock), and prints a row: the updates
+done, the tombstones' share of the nodes, the nodes, the heap, recall@10
+against `exact` and `near`'s p50 and p99. The time the writer stood is
+left out of its rate, its pace and its slowest put -- 0.4 s in all over
+200 000 updates at 16 dimensions never rebuilt, 0.8 s rebuilt -- and the
+sample reads one state of the database. The bench holds that no update
+lands while a look samples, and that every `near` answers as many rows as
+its `exact`: with `past_tombstones` made to answer whole, that failed at
+85 % tombstones, 9 rows of 10 (5 000 x 16), and a failed check ends the
+run. At 16 dimensions, 200 000 updates, on the same Mac beside other
+sessions' builds (a 1-minute load of 2.3 to 3.2): never rebuilt, recall@10
+went from 1.000 freshly loaded to 0.983 at 72.5 % tombstones and 0.961 to
+0.967 from 84 % on, `near`'s p50 from 0.038 ms to 0.097 and its p99 from
+0.046 ms to 0.78 past 89 % -- the wider walks; rebuilt, the share swung
+between 33 % and 52 %, recall@10 stayed 0.998 to 1.000, p50 0.039 to
+0.090 ms and p99 0.052 to 0.149. The rebuild's holds follow the machine's
+load, not the sampling: the lock held 24.3 ms at the median with no query
+sampled at a load of 5.9, and 1.70 ms with 200 at 4.3; 1.87 and 2.28 ms
+at 2.7. A graph never rebuilt only grows, so its record is measured at
+the end alone: at 768 dimensions it would reach about 1.6 GB (the
+16-dimension record's 126 bytes a node, 3 008 more of vector), which each
+look allocated whole beside the arena and the documents' versions an in-memory
+store keeps. The runs at 128 and 768 dimensions, 500 000 updates with the
+rebuild on and off, wait for a quiet machine, and `limits.html`'s curve of
+recall and latency against the tombstones' share for them.
+
 A server rebuilds on the thread its compacts run on
 (`fennec_http::link::rebuild`), right after its look for a compact, one
 database at a time, a replica's as its primary's: a replica applies every
