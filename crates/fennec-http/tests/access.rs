@@ -1557,7 +1557,9 @@ games  update(settled)  where phase = \"over\"    for bell
     for key in ["a", "b", "c"] {
         let (status, body) = n.query(
             &bell,
-            &format!("put games {{key: \"{key}\", phase: \"over\"}} if absent else set {{round: 9}}"),
+            &format!(
+                "put games {{key: \"{key}\", phase: \"over\"}} if absent else set {{round: 9}}"
+            ),
         );
         assert_eq!(status, 403, "{key}: {body}");
     }
@@ -1572,7 +1574,9 @@ games  update(settled)  where phase = \"over\"    for bell
     assert_eq!(status, 412, "{body}");
     let (status, body) = n.query(&bell, "set games {settled: 7} where phase = \"over\"");
     assert_eq!(status, 200, "{body}");
-    let all = n.query(ROOT, "get games select key, round, settled order key").1;
+    let all = n
+        .query(ROOT, "get games select key, round, settled order key")
+        .1;
     assert!(
         all.contains(r#"{"key":"a","round":1,"settled":0}"#)
             && all.contains(r#"{"key":"b","round":3,"settled":7}"#)

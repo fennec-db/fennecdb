@@ -8374,7 +8374,10 @@ mod tests {
             r#"{"error":"the node is shutting down","retry_after":3}"#
         );
         assert_eq!(header(&answer, "Retry-After").as_deref(), Some("3"));
-        assert!(r.read_dir().placement("acme").is_some(), "kept in the directory");
+        assert!(
+            r.read_dir().placement("acme").is_some(),
+            "kept in the directory"
+        );
 
         // A 503 naming no wait -- a proxy's in front of the node -- is
         // told a second.
