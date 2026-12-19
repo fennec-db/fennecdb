@@ -500,6 +500,9 @@
     ],
     "status": [
      "status(): ShapeStatus[]"
+    ],
+    "stored": [
+     "stored(): Promise<void>"
     ]
    }
   },
