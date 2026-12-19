@@ -99,7 +99,8 @@ fn call(port: u16, method: &str, target: &str, body: &[u8], auth: Option<&str>) 
 /// close -- after how long, and what came: with the read's error dropped,
 /// a Windows run's failure of `an_idle_tenant_closes_and_reopens_with_its_data`
 /// (job 155834226488, 2026-12-19) said `response head` alone, which any of
-/// its four calls says, a timeout as a reset.
+/// its four calls says, a timeout as a reset. One whose read ends by an
+/// error after its head says so too: its body is cut short.
 fn answer(mut s: TcpStream, method: &str, target: &str) -> Res {
     let asked = Instant::now();
     let mut out = Vec::new();
@@ -117,6 +118,9 @@ fn answer(mut s: TcpStream, method: &str, target: &str) -> Res {
             String::from_utf8_lossy(&out)
         );
     };
+    if let Err(e) = &read {
+        eprintln!("{method} {target}: the read after the head ended by {e:?}");
+    }
     let head = String::from_utf8_lossy(&out[..split]).into_owned();
     let status = head
         .split_whitespace()
@@ -537,6 +541,15 @@ fn an_idle_tenant_closes_and_reopens_with_its_data() {
 
     assert_eq!(n.tenants.close_idle(Duration::ZERO), 1);
     assert!(n.tenants.stats().open.is_empty());
+    // The close let go of the file: its database's last `Arc` went under
+    // the slot lock. Asked here, not read off the GET: a holder of the
+    // database past the close leaves the reopen waiting `RELEASE_WAIT`,
+    // 5 s, for the lock, and its 500 then comes after `call`'s own 5 s
+    // bound gave up -- the same timeout a stalled server gives.
+    match fennec_abi::lock::hold(n.dir.join("acme.fennec")) {
+        Ok(lock) => drop(lock),
+        Err(e) => panic!("acme closed, its lock is not free for the reopen: {e}"),
+    }
 
     let r = call(n.port, "GET", "/t/acme/notes", b"", None);
     assert_eq!(r.text(), r#"[{"id":1,"title":"kept"}]"#);
