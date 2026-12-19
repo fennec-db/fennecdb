@@ -1327,9 +1327,11 @@ reading did not settle it.
    secret left?
 7. **The JWT's header.** `alg` must be HS256, RS256 or ES256 and the key's
    kind must match; `kid` only narrows the keys tried (a token naming none
-   is tried against all); `crit` is not read, where RFC 7515 section
-   4.1.11 has a token naming an extension the reader does not know
-   refused; `typ` is not read, so an ID token and an access token from one
+   is tried against all); a header naming `crit` is refused whatever it
+   lists, an empty list too, since 1.0's hardening: RFC 7515 section
+   4.1.11 has a token naming an extension its reader does not know
+   refused, and this server knows none ([access.md](access.md#a-header-naming-crit));
+   `typ` is not read, so an ID token and an access token from one
    issuer are told apart by `aud` alone.
 8. **The clock.** `exp` and `nbf` are compared with no leeway and `iat` is
    not read; a server whose clock runs late takes an expired token for as
