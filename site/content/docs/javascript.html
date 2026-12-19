@@ -51,7 +51,7 @@ the page does.</p>
 </div>
 
 <p>Beside a module the page loads <code>fennec.js</code> and the two modules it
-imports, 74 KB brotli as they are served with no build step; a bundler keeps
+imports, 75 KB brotli as they are served with no build step; a bundler keeps
 what the app uses of them. An app whose queries run on a server can import
 the client entry instead:</p>
 
@@ -484,7 +484,10 @@ throws nothing, enters the module no more and lets the file go.</p>
 IndexedDB, wherever a page runs: the image once, then only the writes since
 the last call, as chunks. <code>persist</code> stores what was written when
 it is called, and IndexedDB decides when that reaches the disk; the file is
-flushed before every answer. A database's <code>persist</code>,
+flushed before every answer. A synced replica persists itself after each
+write, in the background, and its <code>stored()</code> resolves once every
+write made so far is in IndexedDB: what a page that reloads itself awaits
+first (<a href="sync.html#stored">Sync</a>). A database's <code>persist</code>,
 <code>restore</code> and <code>openFile</code> calls run one after another
 in the order they were made: a <code>persist</code> called before the one
 before it answered waits for it and stores what was written by then, and one
