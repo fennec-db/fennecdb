@@ -365,8 +365,8 @@ bring holds them.</p>
 
 <p id="stored"><b>A reload.</b> With <code>persist</code> the queue is stored
 with the replica in IndexedDB as each write is made, in the background --
-in Chrome a median 0.2 ms after an offline write, 0.9 ms after one sent to
-a server on the same machine -- and a page opened again sends what it had
+in Chrome a median 0.2 ms after an offline write, 0.7 to 0.9 ms after one
+sent to a server on the same machine -- and a page opened again sends what it had
 not, under the same keys. <code>stored()</code> resolves once every write made so far is
 there: a page that reloads or leaves itself awaits it first, since a reload
 in that moment took the write with it. A tab that follows asks the tab that
