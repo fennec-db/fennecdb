@@ -335,6 +335,34 @@ tests:
         alertname: FennecNoThreadForConnection
         exp_alerts: []
 
+  # A cgroup near its limit: a node's past nine tenths for five minutes,
+  # paged; a router's under it, and a node's past it for less than five,
+  # not; a process with no limit, only its charge sampled, not.
+  - interval: 1m
+    input_series:
+      - series: 'fennec_cgroup_memory_bytes{job="fennecdb-node",instance="n1:8081"}'
+        values: '950x10'
+      - series: 'fennec_cgroup_memory_limit_bytes{job="fennecdb-node",instance="n1:8081"}'
+        values: '1000x10'
+      - series: 'fennec_cgroup_memory_bytes{job="fennecdb-node",instance="n2:8081"}'
+        values: '500 500 500 500 990x6'
+      - series: 'fennec_cgroup_memory_limit_bytes{job="fennecdb-node",instance="n2:8081"}'
+        values: '1000x10'
+      - series: 'fennec_cgroup_memory_bytes{job="fennecdb-router",instance="r1:8090"}'
+        values: '850x10'
+      - series: 'fennec_cgroup_memory_limit_bytes{job="fennecdb-router",instance="r1:8090"}'
+        values: '1000x10'
+      - series: 'fennec_cgroup_memory_bytes{job="fennecdb-node",instance="n3:8081"}'
+        values: '5000x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: FennecMemoryNearLimit
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "n1:8081", job: fennecdb-node}
+            exp_annotations:
+              summary: "n1:8081's cgroup holds 95% of its memory limit, its page cache left out: near the OOM killer"
+              runbook: deploy/RUNBOOK.md#installing-a-machine
+
   # A failover that left a tenant on its node: the review's sequence.
   # eu-a's failover fails at 2m, one tenant left on it, and eu-a answers
   # again at 20m; eu-c is failed over at 30m with a tenant left, failed over
