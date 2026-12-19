@@ -326,7 +326,16 @@ one). In Docker a durable update went 624 -> 325 us p50 (`make
 roundtrip-bench`), against PostgreSQL's 378; `tests/synclog.rs` crashes
 the machine (the process forgotten, the file cut back to the log's
 start) through a full log, a sync past an entry, a torn header, a file
-renamed in, a second open and two files of one stem, and holds a database
+renamed in, a second open and two files of one stem, and a recovery
+killed partway (`a_recovery_killed_partway_is_applied_again_whole`: the
+open in a process of its own, killed by the system at a file size limit
+-- `RLIMIT_FSIZE`'s `SIGXFSZ` -- after 0, 1 or 19 of the log's 20 entries
+or 5 bytes into the second, then opened again under the header's device
+and another, the bytes the kill wrote kept or zeros: every row back and
+the header wiped, where a recovery that wiped the header before writing
+the entries kept the rows of those the kill let through; on macOS the
+kill is the process's, not the writing thread's, so the killed process
+waits for it rather than exit first), and holds a database
 kept to the exit to `close_log` and a durability run after it
 (`a_database_held_to_the_exit_lets_its_log_go`); fennec-server's
 `a_clean_stop_leaves_no_sync_log` (`--sync always` and `250`) and
