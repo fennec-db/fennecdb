@@ -450,8 +450,9 @@ export function pageSteps(key, after = 0) {
  * after its HTML in 126 of 136 first launches, 8 to 30 s in five, and not
  * within the 20 s `newdb` gave the whole in one (job 155871639444: committed
  * at 1.1 s, its HTML's text at 1.8 s, unstyled and unanswered to the end); in
- * the same store again, 0 s in 13 of 13. The answer came 41 to 78 ms after the
- * load where reports are kept (docs/design/integrations.md#studio-desktop).
+ * the same store again, 0 s in 13 of 13. The answer came 41 to 326 ms after
+ * the load in the seven kept reports that have both
+ * (docs/design/integrations.md#studio-desktop).
  */
 export async function waitLauncher(after = 0) {
   const its = (l, i) => i >= after && l.key === 'launcher';
