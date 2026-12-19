@@ -1,5 +1,5 @@
-// `npm run bench`: Wickfen's measurements, M1-M8 and M10-M14 of its design
-// (M9, the page's connection budget, is measured in real browsers). Each
+// `npm run bench`: Wickfen's measurements, M1-M14 of its design -- M9, the
+// page's connection budget, in Chrome (scripts/budget.ts, CHROME_PATH). Each
 // runs over a cluster of its own -- three west nodes and router W, e1 and
 // router E in east -- reached as the app reaches it, through the routers,
 // under `--sync 250` and then `--sync always`. Writes
@@ -38,16 +38,19 @@ import { MATCH_SCHEMA } from '../src/cluster.ts';
 import { churned, Gate, LIVE_QUERY, MATCH_QUOTA, type Failed } from '../src/gate.ts';
 import { moves } from '../src/model.ts';
 import { neighbours } from '../src/maps.ts';
+import { chromeAt, m9 } from './budget.ts';
 import { harness, ROUTER, type Harness, type MadeTest } from '../test/harness.ts';
 
 const SMOKE = process.env.WICKFEN_BENCH_SIZE === 'smoke';
 const size = <T>(smoke: T, full: T): T => (SMOKE ? smoke : full);
 const SYNCS = process.env.WICKFEN_BENCH_SYNC ? [process.env.WICKFEN_BENCH_SYNC] : size(['250'], ['250', 'always']);
 const OUT = fileURLToPath(new URL('../bench-results/', import.meta.url));
-const IDS = ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M10', 'M11', 'M12', 'M13', 'M14'];
+const IDS = ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14'];
 const ONLY = process.env.WICKFEN_BENCH_ONLY?.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
 for (const id of ONLY ?? []) if (!IDS.includes(id)) throw new Error(`WICKFEN_BENCH_ONLY: no measurement ${id} (${IDS.join(', ')})`);
 const want = (...ids: string[]) => !ONLY || ids.some((id) => ONLY.includes(id));
+// M9's Chrome, found before anything runs (scripts/budget.ts).
+const CHROME = want('M9') ? chromeAt() : '';
 
 type Row = Record<string, string | number>;
 interface Table {
@@ -710,6 +713,12 @@ async function bench(syncMode: string) {
       table('M14', tag(`Schedules in ${m14.length} match tenants on one node: \`abandon\`'s run past its minute, ms, where it ended a match; and the runs that found nothing`), [
         { tenants: m14.length, ...stats(lag), 'idle tenants written by their run': `${wrote} of ${m14seq.size}` },
       ]);
+    }
+
+    // M9: the page's connection budget, in Chrome. The browser's, not the
+    // server's: under the first --sync alone.
+    if (want('M9') && syncMode === SYNCS[0]) {
+      table('M9', tag("The page's connection budget: an order's stall in Chrome (requestStart - startTime), ms, one match open or two in two tabs, over HTTP/1.1 and through an HTTP/2 front"), await m9(h, { smoke: SMOKE, chrome: CHROME }));
     }
   } finally {
     await h.stop();

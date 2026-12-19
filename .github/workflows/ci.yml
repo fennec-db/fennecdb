@@ -2659,12 +2659,14 @@ jobs:
   # release fennec-server tenant nodes and fennec-shard -- its rules held to
   # a model, the bell, browser replicas in Node (so `make wasm`), the role
   # matrix, matchmaking, spectators in a second region, load behind a proxy
-  # losing answers and a node failed over. A job of its own, like the
-  # Trellis one's: release binaries, and a cluster a test file.
+  # losing answers, a node failed over, and the page in the runner's Chrome
+  # (CHROME_PATH; the test reads Chrome's files before it starts it). A job
+  # of its own, like the Trellis one's: release binaries, and a cluster a
+  # test file.
   wickfen:
     name: examples (wickfen)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -2691,7 +2693,7 @@ jobs:
           make wasm
           cargo build --release -p fennec-server -p fennec-shard
           WICKFEN_FENNEC_SERVER="$PWD/target/release/fennec-server" WICKFEN_FENNEC_SHARD="$PWD/target/release/fennec-shard" \
-            examples/run-tests.sh wickfen
+            CHROME_PATH="$(command -v google-chrome)" examples/run-tests.sh wickfen
 
       - name: Prune target/ to the crates from outside the workspace (main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
