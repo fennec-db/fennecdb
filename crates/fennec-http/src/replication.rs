@@ -2680,7 +2680,7 @@ pub(crate) fn sent_waits_counted(out: &mut crate::metrics::Text, n: u64) {
     out.family(
         "fennec_replication_sent_waits_timed_out_total",
         "counter",
-        "Syncs -- a --sync always write's, a --sync <ms> pass's -- that waited their whole second for a replica's stream to send what they made durable; the stream is then not waited for until it catches up, and writes answered meanwhile may not be on that replica. A --dir node counts its tenants' together.",
+        "Syncs -- a --sync always write's, a file's --sync <ms> pass's -- that waited their whole second for a replica's stream to send what they made durable; the stream is then not waited for until it catches up, and writes answered meanwhile may not be on that replica. A --dir node counts its tenants' together.",
     );
     out.sample("fennec_replication_sent_waits_timed_out_total", &[], n);
 }
