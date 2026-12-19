@@ -31,7 +31,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONTROL, EXE, REPORT, USER_DATA, WIN, assertClean, cmd, data, evalIn, lines, log, quit, startApp, step, until, waitFor, waitStudio, webviewWindows } from './lib.mjs';
+import { CONTROL, EXE, REPORT, USER_DATA, WIN, assertClean, cmd, data, evalIn, lines, log, quit, startApp, step, until, waitFor, waitLauncher, waitStudio, webviewWindows } from './lib.mjs';
 
 assertClean('before');
 const FILE = data('menu', 5);
@@ -47,8 +47,8 @@ if (WIN) {
 const app = startApp('menu', { FENNEC_DESKTOP_LAUNCHER: '1' });
 await waitFor((l) => l.what === 'page-text' && l.key === 'launcher' && /Open file/.test(l.text), 60000, 'the main window drawn');
 // Its script run, which takes the keys: the HTML's own text is there before (seen on Windows: a
-// Ctrl+N pressed before the script loaded did nothing).
-await until(async () => (await evalIn('launcher', `return document.getElementById('bundled').textContent.length > 0`)).value === true, 30000, "the main window's script run");
+// Ctrl+N pressed before the script loaded did nothing). Its page loaded, then its first answer drawn.
+await waitLauncher();
 
 /** Whether the connections section is the one shown. */
 const connectionsShown = async () => (await evalIn('launcher', `return !document.getElementById('connections').hidden`)).value === true;
