@@ -151,7 +151,15 @@ the new one: point its <code>--replica-of</code> there and record the pair the
 other way round. The router then has each of its tenants follow
 (<code>POST /_admin/tenants/&lt;t&gt;/follow</code>) — its own files are a
 primary's, and follow only when told to — and the writes it took that were
-never sent are gone.</p>
+never sent are gone. A tenant another operation holds as the pair is
+recorded — a failover, a move, a quota or a hook secret being set — is named
+under <code>unreplicated</code> and told to follow once that is over, if it is
+still the node's. A tenant whose follow the standby did not answer within
+the router's <code>--upstream-timeout</code> is named there too, and that
+follow may still land: a failover of the node before it does has the promoted tenant follow
+again, refusing writes as a replica (403), until
+<code>POST /_admin/tenants/&lt;t&gt;/promote</code> on its node promotes it
+again. Record the pair again once the standby answers.</p>
 
 <pre data-lang="bash">fennec-server --dir /data/n1 --http 127.0.0.1:8081 --admin-token a1 \
          --replication-token r1 --replica-of http://127.0.0.1:8082
