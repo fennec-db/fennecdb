@@ -224,7 +224,11 @@ impl Endpoint {
         // The file before the variable, as the AWS SDKs take them: EKS Pod
         // Identity names the file alone.
         let auth = match (set(TOKEN_FILE), set("AWS_CONTAINER_AUTHORIZATION_TOKEN")) {
-            (Some(file), _) => Auth::File(file.into()),
+            (Some(file), unused) => {
+                // Wiped as it drops, as a token taken is.
+                drop(unused.map(Secret::from));
+                Auth::File(file.into())
+            }
             (None, Some(t)) if t.len() > NAMED_MOST || !fits_header(t.as_bytes()) => {
                 let mut t = t;
                 fennec_http::crypto::wipe_text(&mut t);
