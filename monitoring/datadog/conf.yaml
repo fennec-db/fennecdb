@@ -52,6 +52,9 @@ instances:
       - tls_handshakes_failed
       - tls_reloads
       - memory_bytes
+      - process_resident_memory_bytes
+      - cgroup_memory_bytes
+      - cgroup_memory_limit_bytes
       - vectors_unlinked
       # A file's server
       - documents

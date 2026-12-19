@@ -208,6 +208,15 @@ tasks against its limit. Prometheus's scrape is a connection too, refused
 the same way while the limit holds: `up` goes to 0, so the target-down
 alerts (`FennecNodeDown`, `FennecPrimaryRouterDown`, ...) are the other sign
 of it, and the count shows once a scrape gets its thread.
+`FennecMemoryNearLimit` fires once a process's cgroup -- a unit's
+`MemoryMax=`, a container's `--memory` -- has been charged more than nine
+tenths of its limit for five minutes, its page cache left out
+(`fennec_cgroup_memory_bytes` against `fennec_cgroup_memory_limit_bytes`):
+the OOM killer is near, and ends the process with no sync and no
+checkpoint. A node's `--max-memory` holds only its tenants' footprint,
+which is less: lower it below what the limit leaves, or raise the limit.
+The kit's units set no `MemoryMax=`, so the rule fires where one is added
+or the process runs in a container.
 
 `TimeoutStopSec` leaves a node 120 s to sync every open tenant and
 checkpoint their graphs on SIGTERM; a kill past it loses no write under
@@ -1443,6 +1452,19 @@ it short and says what it costs.
   writes until its node restarts: that is in the log as `Io`.
 - `FennecStorageFailed` (a single-file server): the disk refused a write;
   writes stop until the process is restarted on a working disk.
+- `FennecDiskFilling`: at the last hour's pace the volume holding a
+  server's data (`fennec_disk_free_bytes`: the file's, or `--dir`'s) is
+  full within four hours. Give it room before it is: a write the disk
+  refuses stops every write. A compact gives back the dead records
+  (`fennec_reclaimable_bytes`), and needs the live data, its indexes and
+  an eighth more free beside the file to run -- `compact <collection>`
+  every other collection whole.
+- `FennecCompactionsRefused`: a server's compaction on its own refused at
+  look after look for 20 minutes. Its log says why, once: `no room to
+  compact` names the room the new file needs and the room the volume has
+  -- free that much, or move the data to a larger volume; the next look,
+  5 s later, runs it -- and anything else is a damaged file or a disk
+  refusing writes.
 - `FennecRouterRefusals`, `FennecNodeRefusals`: more than one refused token a
   second -- a client with a stale token, or someone guessing. The audit log
   (`/var/log/fennecdb/<role>/audit.log`) names the address; each refusal
@@ -1480,6 +1502,7 @@ names of the rules' scrape config (`fennecdb-node`, `fennecdb-router`,
 | `FennecScrapeMissing` | warning | a job has no target at all: every rule over it is blind | Alerts |
 | `FennecConnectionsNearCeiling` | warning | a process at four fifths of its `--max-connections` | Installing a machine |
 | `FennecNoThreadForConnection` | critical | a process at its thread limit refused a connection 503 | Installing a machine |
+| `FennecMemoryNearLimit` | warning | a process's cgroup charged past nine tenths of its memory limit, its page cache left out: the OOM killer is near | Installing a machine |
 | `FennecNodeFailedOver` | critical | a node was failed over and has not answered since | A node lost |
 | `FennecAutoFailoverIncomplete` | critical | a node failed over still has tenants placed on it: they take no writes | A node lost, step 1 |
 | `FennecAutoFailover` | warning | a node was failed over | A node lost |
@@ -1500,6 +1523,8 @@ names of the rules' scrape config (`fennecdb-node`, `fennecdb-router`,
 | `FennecQuotaRefusals` | info | a tenant at its quota | Quotas |
 | `FennecStatementErrors` | warning | statements failing | Errors and refusals |
 | `FennecStorageFailed` | critical | a single-file server's disk refused a write | Errors and refusals |
+| `FennecDiskFilling` | warning | the data's volume full within four hours at its pace | Errors and refusals |
+| `FennecCompactionsRefused` | warning | compactions on its own refused for 20 minutes, the volume without room for the new file among the reasons | Errors and refusals |
 | `FennecArchiverDisconnected` | warning | no archiver follows a node | Archives and restores |
 | `FennecCopiesRefused` | info | a copy of a tenant made again deleted itself | Read replicas |
 | `FennecTenantCopiesDisconnected`, `FennecTenantCopiesBehind`, `FennecTenantCopiesLagging` | warning | a copy a failover may promote not connected to its primary, or behind it in writes or in time: promoted now, it loses what it was not sent or has not read | A copy not following |

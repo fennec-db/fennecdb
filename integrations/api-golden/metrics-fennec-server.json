@@ -59,6 +59,14 @@
   ],
   "type": "gauge"
  },
+ "fennec_cgroup_memory_bytes": {
+  "labels": [],
+  "type": "gauge"
+ },
+ "fennec_cgroup_memory_limit_bytes": {
+  "labels": [],
+  "type": "gauge"
+ },
  "fennec_change_sequence": {
   "labels": [],
   "type": "gauge"
@@ -119,6 +127,10 @@
   ],
   "type": "gauge"
  },
+ "fennec_disk_free_bytes": {
+  "labels": [],
+  "type": "gauge"
+ },
  "fennec_documents": {
   "labels": [
    "collection"
@@ -165,6 +177,10 @@
   "type": "gauge"
  },
  "fennec_node_streams": {
+  "labels": [],
+  "type": "gauge"
+ },
+ "fennec_process_resident_memory_bytes": {
   "labels": [],
   "type": "gauge"
  },

@@ -334,11 +334,13 @@ folder's access list, as it always did.</p>
 one, as the shell's -- come from the environment alone, never a flag, which
 <code>ps</code> shows: <code>AWS_ACCESS_KEY_ID</code> and
 <code>AWS_SECRET_ACCESS_KEY</code>, with <code>AWS_SESSION_TOKEN</code> where
-the pair is a session's; where neither half is set, on ECS and Fargate, the
-container's (<code>AWS_CONTAINER_CREDENTIALS_RELATIVE_URI</code> against the
-agent at <code>169.254.170.2</code>, or
-<code>AWS_CONTAINER_CREDENTIALS_FULL_URI</code> with
-<code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code>), asked within 5 s, its answer
+the pair is a session's; where neither half is set, on ECS, Fargate and EKS
+Pod Identity, the container's (<code>AWS_CONTAINER_CREDENTIALS_RELATIVE_URI</code>
+against the agent at <code>169.254.170.2</code>, or
+<code>AWS_CONTAINER_CREDENTIALS_FULL_URI</code> with the token in
+<code>AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE</code>'s file, read at every
+fetch, else <code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code>), asked within
+5 s, its answer
 held to 16 KiB, and asked again five minutes before it expires; a request
 it cannot sign fails at once, the endpoint asked again no sooner than 10 s
 on. The secret and the token are held as every secret here is, never
@@ -978,6 +980,37 @@ file, a disk that will not take the new one -- is tried again at every
 look, logged once and counted in
 <code>fennec_auto_compactions_refused_total</code>.</p>
 
+<p>A compact writes its new file beside the old one, which stands until
+the new one is in place, so it needs room on the volume: the live data --
+<code>fennec_data_bytes</code> together, about what the file holds less
+<code>fennec_reclaimable_bytes</code> -- with each collection's index of
+its records and its vector indexes, and an eighth of that more, 16 MiB at
+least (or the new file's size, where that is less), for the writes made
+while it runs. A <code>compact &lt;collection&gt;</code> copies every other
+collection as it stands, its overwritten records too, and asks room for
+them. It asks the volume before it
+writes anything: before it rebuilds its vector indexes, again as it begins
+its new file, and under the lock -- the shell's, an embedding app's --
+before it changes anything. Short of that room it is refused, the database
+as it was and taking writes, in words that name the room needed and the
+room free:</p>
+
+<pre data-lang="text" data-label="logs">/data/db.fennec: could not compact: io error: no room to compact: its new file takes up to 83886080 bytes beside the old one and 16777216 more are kept free for the writes meanwhile, 100663296 in all, and the volume has 67108864 free (tried again at every look, logged again once the refusal changes)</pre>
+
+<p>A <code>compact</code> statement is answered <code>507</code> with the same
+words. The server's own compaction tries again at every look, 5 s apart --
+each a <code>statvfs</code>, nothing written -- logs the refusal once,
+whatever its numbers do as writes come in, and counts each in <code>fennec_auto_compactions_refused_total</code>; once
+room is made, the next look compacts. Without the check a compact that
+could not fit wrote until the volume was full, and the database's own
+write that met the full disk then stopped every write until a restart.
+<code>fennec_disk_free_bytes</code> is the room the volume has, and the
+deploy kit's alerts fire on compactions refused for 20 minutes
+(<code>FennecCompactionsRefused</code>) and on a volume that at its pace
+fills within four hours (<code>FennecDiskFilling</code>;
+<a href="/docs/monitoring">Monitoring</a>). Where the system does not say
+how much room it has, a compact runs as it always did.</p>
+
 <p>A collection made while a compact runs -- a client's
 <code>create collection</code>, or one the server makes for itself, such as
 the keys of a file's first <code>Idempotency-Key</code>'d write -- goes into
@@ -1192,7 +1225,9 @@ no way out would be no better than a cgroup OOM. The point is to bring the
 OOM forward: nobody warns you about a process felled by <code>SIGKILL</code>,
 and both the last sync and the checkpoint are lost with it. The measurement
 happens <i>before</i> the statement, so the overshoot is at most one
-statement.</p>
+statement. The footprint is not all the process holds: what a container's
+limit meets is on <code>/_metrics</code>, the cgroup's charge against its
+limit (<a href="monitoring.html#memory">Memory against a container</a>).</p>
 
 <p><code>GET /_ready</code> says whether the server answers requests,
 which a server whose home is a bucket does only under its generation's lease

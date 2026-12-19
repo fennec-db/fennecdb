@@ -209,6 +209,33 @@ groups:
         annotations:
           summary: "{{ $labels.instance }} could make no thread for a connection and refused it 503: it is at its thread limit"
           runbook: deploy/RUNBOOK.md#installing-a-machine
+      - uid: fennec-memory-near-limit
+        title: FennecMemoryNearLimit
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: fennec_cgroup_memory_bytes / fennec_cgroup_memory_limit_bytes > 0.9
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: math
+              expression: is_number($A)
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}'s cgroup holds {{ humanizePercentage $values.A.Value }} of its memory limit, its page cache left out: near the OOM killer"
+          runbook: deploy/RUNBOOK.md#installing-a-machine
       - uid: fennec-node-failed-over
         title: FennecNodeFailedOver
         condition: B
@@ -829,6 +856,60 @@ groups:
           severity: critical
         annotations:
           summary: "{{ $labels.instance }}'s disk refused a write: it takes none until restarted"
+          runbook: deploy/RUNBOOK.md#errors-and-refusals
+      - uid: fennec-compactions-refused
+        title: FennecCompactionsRefused
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: sum by (instance) (rate(fennec_auto_compactions_refused_total[10m])) > 0.1
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: math
+              expression: is_number($A)
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} has been refused its compactions for 20 minutes: its log says why"
+          runbook: deploy/RUNBOOK.md#errors-and-refusals
+      - uid: fennec-disk-filling
+        title: FennecDiskFilling
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: predict_linear(fennec_disk_free_bytes[1h], 4 * 3600) < 0
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: math
+              expression: is_number($A)
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The volume holding {{ $labels.instance }}'s data fills within four hours at the last hour's pace"
           runbook: deploy/RUNBOOK.md#errors-and-refusals
       - uid: fennec-archiver-disconnected
         title: FennecArchiverDisconnected

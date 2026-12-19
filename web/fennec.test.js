@@ -1480,6 +1480,112 @@ test('a bit graph its memory cannot hold is built again in the module', { skip: 
   assert.deepEqual(JSON.parse(run.stdout), { capped: true, near: [[0], [1], [2]] });
 });
 
+/**
+ * A process of its own running `body` -- the module open as `db`, a
+ * collection `tasks` made, `mib()` its memory -- with its module memory
+ * capped at `pages` where they are given (`--wasm-max-mem-pages` caps a
+ * whole process): what `body` writes to its stdout, read as JSON.
+ */
+function pastMemory(pages, body) {
+  const child = `
+    import { readFileSync } from 'node:fs';
+    import { Fennec, from } from ${JSON.stringify(new URL('./fennec.js', import.meta.url).href)};
+    let capped = false;
+    try { new WebAssembly.Memory({ initial: 0 }).grow(${pages + 1}); } catch { capped = true; }
+    const instantiate = WebAssembly.instantiate;
+    let exports, memory;
+    WebAssembly.instantiate = async (...a) => {
+      const r = await instantiate(...a);
+      ({ exports } = r.instance ?? r);
+      memory = exports.memory;
+      return r;
+    };
+    const mib = () => memory.buffer.byteLength / 2 ** 20;
+    const db = await Fennec.open(readFileSync(new URL(${JSON.stringify(new URL('./fennec.wasm', import.meta.url).href)})));
+    db.run('create collection tasks (key text @hash, title text, status text, priority int)');
+    const rows = (at, n) => Array.from({ length: n }, (_, i) => ({ key: 'w' + (at + i), title: 'w'.repeat(400) + (at + i), status: 'open', priority: at + i }));
+    const tried = (f) => { try { f(); return null; } catch (e) { return e.message; } };
+    const count = () => db.rows('get tasks count')[0].count;
+    ${body}
+  `;
+  const run = spawnSync(process.execPath, [...(pages ? [`--wasm-max-mem-pages=${pages}`] : []), '--input-type=module', '-e', child], {
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
+  assert.equal(run.status, 0, run.stderr || `the child ended by ${run.signal}`);
+  return JSON.parse(run.stdout);
+}
+
+const noRoom = /^quota: the module's memory, \d+ MiB, has no room for the write: it is put back$/;
+
+// What reads a statement holds as much as it again or more, before any
+// document is written: under a memory capped at 512 pages (32 MiB), the
+// builder's `put` of 10 000 rows of 470 bytes (0.6 MB of text, 4.3 MB of
+// parameters) at 24 MiB trapped as its token list doubled, from 8 000 rows
+// to 19 000; at 1 024 pages (64 MiB), a `put $1` of 54 000 (25 MB of
+// parameters) at 24 MiB trapped in the JSON's values, taking the memory and
+// the reserve a few bytes at a time, from 46 000 rows to 70 000 -- the
+// module ended, every database in it. Each is refused, nothing of it
+// written, and the module answers on: a delete lands, and a write that
+// fits. And 12 000 rows at 39 MiB of 64, the reading had room for, trapped
+// as the block's frames doubled from 4 MiB to 8: there the write lands or
+// is refused whole, as the memory's layout has it, and never traps.
+for (const [what, pages, warm, n, text, strict] of [
+  ['text the module cannot read', 512, 20, 10000, true, true],
+  ['parameters the module cannot read', 1024, 24, 54000, false, true],
+  ['block the module cannot double', 1024, 32, 12000, true, false],
+]) {
+  test(`a statement whose ${what} past its memory is refused, nothing written`, { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+    const r = pastMemory(pages, `
+      const write = ${text}
+        ? (list) => db.run(...from('tasks').toInsert(list))
+        : (list) => db.run('put tasks $1', [list]);
+      let n = 0;
+      while (mib() < ${warm}) { write(rows(n, 500)); n += 500; }
+      const before = count(), at = mib();
+      const refused = tried(() => write(rows(n, ${n})));
+      const after = count();
+      const gone = tried(() => db.run('del tasks where key = $1', ['w0']));
+      const small = tried(() => write(rows(n + ${n}, 10)));
+      process.stdout.write(JSON.stringify({ capped, n, at, before, refused, after, gone, small, last: count() }));
+    `);
+    assert.equal(r.capped, true, `the child is capped: a memory grown past ${pages} pages is refused`);
+    assert.ok(r.at >= warm && r.before === r.n, JSON.stringify(r));
+    if (strict || r.refused !== null) assert.match(r.refused, noRoom);
+    const landed = r.refused === null ? n : 0;
+    assert.equal(r.after, r.before + landed, 'nothing of it written, or all of it');
+    assert.deepEqual([r.gone, r.small, r.last], [null, null, r.before + landed + 9]);
+  });
+}
+
+// At wasm32's ceiling, 65 536 pages (4 GiB), the memory's bytes are a
+// 32-bit `usize`'s 0: a module there that spent its reserve never took it
+// back, and refused every write that adds from then on, deletes or not.
+// The module's allocator is left 12 MiB free in one piece, and the memory
+// grown from the page to the ceiling, which reserves it and touches none of
+// it -- a system that cannot is passed over; 8.8 MB of parameters, read
+// past the 12 MiB and the reserve, are refused, and given back, the reserve
+// is taken back from them and a small write lands.
+test('a module at 4 GiB takes its reserve back once a write past its memory is refused', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, (t) => {
+  const r = pastMemory(0, `
+    let n = 0;
+    while (mib() < 23) { db.run('put tasks $1', [rows(n, 500)]); n += 500; }
+    count();
+    const free = exports.fennec_alloc(12 << 20) >>> 0;
+    exports.fennec_free(free, 12 << 20);
+    let grown = true;
+    try { memory.grow(65536 - memory.buffer.byteLength / 65536); } catch { grown = false; }
+    const refused = tried(() => db.run('put tasks $1', [rows(n, 19000)]));
+    const small = tried(() => db.run('put tasks $1', [rows(n, 10)]));
+    process.stdout.write(JSON.stringify({ grown, free, pages: memory.buffer.byteLength / 65536, refused, small, n, last: count() }));
+  `);
+  if (!r.grown) return t.skip('this system cannot grow a module to 4 GiB');
+  assert.ok(r.free > 0 && r.pages === 65536, JSON.stringify(r));
+  assert.match(r.refused, /^quota: the module's memory, 4096 MiB, has no room for the write: it is put back$/);
+  assert.equal(r.small, null, 'taken back from what the refused write gave back');
+  assert.equal(r.last, r.n + 10);
+});
+
 test('end to end on wasm',{ skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const db = await Fennec.open(wasm);

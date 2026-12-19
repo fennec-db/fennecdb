@@ -640,6 +640,8 @@ fn the_alert_rules_read_only_what_the_servers_expose() {
         "fennec_quota_refused_total",
         "fennec_router_entry_clients_total",
         "fennec_storage_failed",
+        "fennec_auto_compactions_refused_total",
+        "fennec_disk_free_bytes",
         "fennec_refused_total",
         "fennec_router_refused_total",
         "fennec_router_requests_total",

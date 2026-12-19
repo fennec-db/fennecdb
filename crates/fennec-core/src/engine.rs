@@ -57,6 +57,8 @@ mod hooked;
 #[cfg(feature = "statements")]
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod maintenance;
+mod room;
+pub use room::{asked_back, read_on, set_short};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -85,7 +87,7 @@ pub use wake::{placeable, Moments};
 pub use garbage::{
     compact_when_due, compact_when_due_in, compact_when_due_until, memory, CompactPolicy,
     Compactor, Garbage, Memory, AUTO_COMPACT_EVERY, AUTO_COMPACT_FLOOR, AUTO_COMPACT_RATIO,
-    ROOM_SHARE,
+    NO_ROOM, ROOM_SHARE,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use maintenance::ended_by_image;
@@ -3594,6 +3596,15 @@ pub trait Sink: Send {
     /// rewrite then holds the write lock ([`Self::rewrite_with`]).
     #[cfg(not(target_arch = "wasm32"))]
     fn side(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// The bytes the volume holding this sink's file gives the process
+    /// (`fs::free_in`): what a compact asks before it writes its new file
+    /// ([`Database::room_to_compact`]). `None` for every sink but a file's,
+    /// and where the volume does not say: the compact then writes as it
+    /// always did.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn free_bytes(&self) -> Option<u64> {
         None
     }
     /// Where an image taken from elsewhere -- a replica's of its primary --
@@ -9617,6 +9628,8 @@ impl Database {
     fn wal(&mut self, rec: u8, cid: u32, payload: &[u8]) -> Result<()> {
         // In a block, held back: the block lands as one record, or none.
         if let Some(b) = &mut self.block {
+            #[cfg(target_arch = "wasm32")]
+            room::frames_hold(&mut b.frames, payload.len())?;
             b.frames.extend_from_slice(payload);
             b.heads.push((rec, cid, b.frames.len()));
             return Ok(());
@@ -10893,6 +10906,11 @@ impl Database {
     /// the sink: its length once the sink took it. Refused, the caller puts
     /// the block back.
     fn land(&mut self, b: &mut Block) -> Result<usize> {
+        // The module short of memory lands no block that adds (`room.rs`).
+        #[cfg(target_arch = "wasm32")]
+        if room::short() && self.grows(b, 0) {
+            return Err(room::refused());
+        }
         // A schema change that breaks a named statement, against the
         // schema the block leaves: refused naming it, or marked broken. A
         // look at a table that is empty for every other block.
@@ -13113,6 +13131,12 @@ impl Database {
                 let waiting = Some((&mut written, prepared));
                 self.let_go_expired(collection, &schema, &doc, cut, hooks, waiting)?;
             }
+            // Short of memory, a document more is not written: what the
+            // statement wrote is put back (`room.rs`). Asked before an id is
+            // handed out: refused after, a collection's first in the block
+            // kept it, with no mark of the block's to hand it out again.
+            #[cfg(target_arch = "wasm32")]
+            room::room_for(collection)?;
             let mut c = self.collections.get_mut(collection).unwrap();
             let mark = c.store.mark();
             // The row an upsert sets rather than the document written.
@@ -16889,6 +16913,8 @@ impl Database {
         hooks: &[Arc<dyn crate::plugin::Hook>],
         new: Option<&Document>,
     ) -> Result<bool> {
+        #[cfg(target_arch = "wasm32")]
+        room::room_for(collection)?;
         let c = self.collections.get_mut(collection).unwrap();
         // Read once: the row the expressions read is the one the indexes
         // take out. Read twice, as it was, a `set` of a constant over
@@ -17074,6 +17100,10 @@ impl Database {
             }
             None => self.order.clone(),
         };
+        // Before any store changes: refused here, the database is as it was
+        // and takes writes, where a new file the disk filled fails it.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.room_to_compact(which)?;
         let reclaimed: usize = targets
             .iter()
             .map(|n| self.collections[n].store.dead_bytes())
@@ -18332,6 +18362,8 @@ fn build_docs(
     built: &mut Vec<Document>,
 ) -> Result<()> {
     for pairs in docs {
+        #[cfg(target_arch = "wasm32")]
+        room::room_for(collection)?;
         let mut doc = Document::default();
         for (k, e) in pairs {
             // A literal's or a parameter's value read where it is, as `eval`
@@ -18366,6 +18398,8 @@ fn build_docs(
         let given = documents_in(collection, i, ctx.params)?;
         built.reserve(given.len());
         for members in given {
+            #[cfg(target_arch = "wasm32")]
+            room::room_for(collection)?;
             built.push(Database::document_of(schema, members)?);
         }
     }

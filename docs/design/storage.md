@@ -799,6 +799,127 @@ of `fennec-server` and 5 536 of `make small`'s, each file 4 096 bytes
 smaller; the browser module grew 161 bytes raw, its gzip and brotli
 inside the noise (+3, +28).
 
+### A compact asks for its room
+
+**A compact asks its volume for its room before it writes**
+(`Database::room_to_compact`, `engine/garbage.rs`). It writes its new file
+beside the old one, which stands until the swap, so it needs the new
+file's bytes free (`Database::compact_room`): what `image_into` writes,
+bounded from the counts the database keeps (below). Nothing
+asked before an outside review found it on 19 December: a compact that
+could not fit wrote its side file until the volume was full and then
+removed it -- a server's compacter tried again at every look, 5 s apart --
+and meanwhile the database's own append, or its sync log's, could meet the
+full volume, a storage error that stops every write until the file is
+opened again (the root's *A storage error stops writes*). On a 256 MiB
+tmpfs, 32 MiB live and 64 MiB dead with 28 MiB free, that is what
+happened: `could not compact: io error: No space left on device`, then a
+writer beside it answered `No space left on device` and `sync error`
+(`small_fs::an_auto_compact_with_no_room_is_refused_before_it_writes_and_writes_go_on`
+with the check taken out).
+
+It asks three times, one `statvfs` each: before its graph phase
+(`graphs_rebuilt`), since a compact refused after it rebuilt every graph
+with a tombstone for a rewrite it could not write, at every look; again as
+its side file is made (`begin_beside`), since the graph phase can take 50 s
+at 100 000 x 768 while writes land; and under the lock before any store
+changes (`Database::compact`), where a new file the disk filled fails the
+database. Short of the room it is refused as `Error::Io` beginning
+`NO_ROOM` and naming the bytes it needs and the bytes free -- the one error
+type carries its numbers in its words, as `Unmet`'s count does -- nothing
+written beside the file and the database not failed; a server answers it
+507 (`api::status_of`), and its compacter counts and logs it as every
+refusal (`fennec_auto_compactions_refused_total`, logged once while one
+for room stands, by its kind: its numbers move with every write, and
+compared whole they logged it at every look, 5 s apart, under 20 writes a
+second -- `link::refusal_kind`) and asks again at the next look, which
+costs the `statvfs` alone.
+
+Beyond the new file it keeps an eighth of it free, 16 MiB at least
+(`ROOM_LEAST`): the writes made meanwhile land in the old file as they
+come and in the new one as the compact catches up, and a compact takes
+about 2.1 s a gigabyte, so the eighth holds a steady 30 MB/s of writes
+through it and grows with the file as the compact's time does. A fixed
+reserve such as `fs::release`'s gigabyte (the room between two looks) would
+refuse every compact on a volume of a few gigabytes, and the file there
+then grows until the volume is full anyway: a refused compact gives back
+nothing. The price is a compact that would have fit by a few MiB refused:
+with the check out, the same test's first shape -- 8 MiB live on 16 MiB
+free -- compacted to 8.9 MB in 0.16 s, where the rule asks about 18 MB.
+Where the new file is smaller than 16 MiB, it keeps the file's size free
+instead: a 2 MiB app database half dead on a phone's last 10 MiB was
+refused at every look, the file growing, where its compact writes 1 MiB in
+about 2 ms.
+
+The new file is bounded from what the database counts, no record read,
+since a short count is the failure the check is for. A first version
+asked the live records and what the last compact kept beside them
+(`Garbage::kept`, the writes `CompactPolicy::due_in` counts), and the
+review of its pull request found it short twice, each meeting `ENOSPC`
+under the lock on a 256 MiB tmpfs, which fails the database. A `compact
+small` copies every other collection whole, dead records and all
+(`image_into`'s `image_len`): with `big` 32 MiB live and 64 MiB dead it
+asked 50.3 MB and wrote 96.1. And `kept` is 0 after an open, so the first
+compact after one counted neither the index behind each collection's
+counter nor the graphs' records: 6 000 000 ints asked 79.6 MB with the
+reserve and wrote 80.8. So each collection counts its data record -- live
+where it is compacted, whole where not -- and its index's most
+(`Store::image_bound`): an entry's three varints, the steps of the ids and
+the lengths each bounded by Jensen's inequality over `1 + log2(x) / 7`, a
+varint's bytes at most and concave, from the counter and the data's
+bytes, a live entry's place a byte and a whole one's as wide as the
+record. At 150 000 small ints it asks 1.84 MB for a file of 1.78 (the
+first version 1.33). Each graph counts its record's most
+(`VectorIndex::record_bound`): every level-0 list at its longest, `m0`
+links, and the lists above it twice the `n / (m - 1)` its levels average
+and sixteen more, since a compact under the lock rebuilds a graph with
+tombstones, drawing levels afresh, and links what waited -- 0.34 MB
+asked for a file of 0.27 at 3 000 x 4, where the first version asked 0.07,
+the graph never in the file before. Exact counts were the other way: a
+walk of every collection's index and every graph's lists under the read
+lock, as long as the rewrite's own, three times a compact. Held by
+`an_image_bound_holds_what_the_image_writes` (five shapes of store, live
+and whole), `a_record_bound_holds_the_record_and_its_rebuild` (`m` 2 to
+16, worn and rebuilt) and the two `room_tests` that compact for real and
+compare the file: each fails with its term taken out.
+
+The volume is asked through the file's directory, opened for the asking
+alone (`fs::free_in`; on Windows with no access asked, backup semantics),
+never through the sink's own handle, whose lock a durability holds through
+its fsync, nor by opening the database's file again, which on Windows a
+rename over it would meet. Every sink that wraps a file's passes
+`Sink::free_bytes` on (`lock::Holding`, `replication::Tee`), held by
+`a_sink_holding_its_lock_passes_every_call_on`; one that cannot say --
+the browser module's, where it is `cfg`'d out, a sink in memory, a file
+system `fstatvfs` does not answer -- compacts as it always did. The same
+`statvfs` is `/_metrics`' `fennec_disk_free_bytes`, a scrape's, for the
+file's volume or `--dir`'s: the kit installs no node exporter, and its
+alerts read it (`FennecDiskFilling`, the last hour's pace full within four
+hours) beside the refusals (`FennecCompactionsRefused`, refused at look
+after look for 20 minutes).
+
+Held by `engine::garbage::room_tests` (an injected volume, `fs::FREE`: a
+byte short of the room refused under the lock and beside the database,
+before its graph phase and again at its side file, nothing beside the
+file, no compaction counted and writes going on; to the byte, it runs),
+`link::tests::a_compact_with_no_room_is_refused_counted_and_logged_once`
+(a write between two looks, the room asked moved, logged once), and on a
+real full disk by `tests/small_fs.rs` -- `make enospc-test` in
+Docker on a 256 MiB tmpfs, CI's Linux test job on one it mounts -- which
+also holds a full disk under `--sync always`: the write the kernel refused
+and every one after it refused, reads answered, and every answered write
+there after a restart, each row whole.
+What it costs: one `free_in` -- the directory's open, `fstatfs` and close
+-- took 10.6 us on an M-series Mac's APFS (the best of five runs of 100 000
+calls), so a compact beside the database pays two, about 21 us under the
+read lock, and one under the lock one, under the write lock it holds
+through its rewrite anyway; nothing is on a write's path. `make compact-bench` at its smallest, `--records 250000
+--updates 1000000 --after 5`, three runs a side alternating with main
+(load 1.9-3.1 on 8 cores): the compact after the updates, 1 292 MB to
+257 MB, took 0.50 and 0.35 s on main and 0.33, 0.36 s here, the write lock
+held 9.5 and 13.0 ms against 11.2 and 16.1 -- the noise of a 10 ms hold; the
+other runs' compacts began during the updates and compare with nothing.
+
 ### An image ends a compact
 
 **An image adopted while a compact runs beside the database ends the
