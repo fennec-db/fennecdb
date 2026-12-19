@@ -1264,6 +1264,21 @@ room for, any 4xx, a 500, `outcome: "unknown"` among them -- never goes
 again, nor a request the caller's `signal` gave up, nor one past the
 client's own timeout (below).
 
+*A 504 after a handed position:* a request given `{ after: { seq,
+history } }` -- another client's write's position -- and sent home is asked
+again unmarked on a 504 only where the body names where home stands
+(`seq`, the server's `after` refusal, answered before the statement ran).
+A read near goes again on any 504, since every server runs it read-only;
+home, `{ after }` reaches a write or a call that writes as well, and a
+gateway's 504 in front of the node -- the Cloudflare front's, nginx's --
+names nothing and may have cut off a write that ran: thrown, as the same
+write without `{ after }` is. In review, a write handed `{ after }` and
+answered a bare 504 was sent twice with no key.
+`web/fennec.replicas.test.js` (*a 504 home after a handed position*)
+holds both: sent once on a gateway's 504, plain or JSON naming no `seq`,
+and again unmarked on the server's own, the caller's position untouched --
+failing with the condition back to any 504.
+
 **So the rule sends nothing again that the server could make twice.** A
 request goes again only where the server said nothing ran, where nothing
 reached it, or where running it again ends as the first run did: a read,

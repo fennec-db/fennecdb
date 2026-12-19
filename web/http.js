@@ -338,8 +338,13 @@ export class FennecHttp {
     // the client's or a live query's, is the one set back.
     if ((near || given) && res.status === 504 && headers['fennec-after']) {
       const told = parsed(text);
+      // Home, only the server's own refusal of the position goes again: it
+      // names where home stands and comes before anything ran. A gateway's
+      // 504 names none, and what it cut off -- a write handed `{ after }`,
+      // or a call -- may have run.
+      const named = !!told && Number.isSafeInteger(told.seq);
       let took = false;
-      if (told && Number.isSafeInteger(told.seq)) {
+      if (named) {
         const p = position(told.seq, typeof told.history === 'string' ? told.history : null);
         if ((took = of.at === at && (p.term >= at.term || another(p, at)))) of.at = p;
       }
@@ -350,7 +355,7 @@ export class FennecHttp {
         mark();
         ({ res, text } = await ask());
       }
-      if (res.status === 504) {
+      if (res.status === 504 && (near || named)) {
         delete headers['fennec-read'];
         delete headers['fennec-after'];
         delete headers['fennec-history'];

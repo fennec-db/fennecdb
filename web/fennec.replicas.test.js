@@ -662,6 +662,40 @@ test("a write answers the history its seq is of, and another client's read goes 
   assert.equal(sent.length, before);
 });
 
+test('a 504 home after a handed position goes again only where the server named where it stands', async () => {
+  const sent = [];
+  const answer = (status, body, headers = {}) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const replies = [];
+  const fake = async (url, init) => {
+    sent.push({ headers: { ...(init.headers ?? {}) }, body: init.body });
+    return replies.shift() ?? answer(200, { affected: 1 });
+  };
+  const db = connect('http://x', { fetch: fake });
+  const at = { seq: 41, history: null };
+  // A gateway's 504 in front of home names no position: the write it cut
+  // off may have run, so it is the caller's, sent once.
+  replies.push(new Response('<html>gateway timeout</html>', { status: 504 }));
+  await assert.rejects(db.run('insert orders {n: 1}', [], { after: at }), FennecError);
+  assert.equal(sent.length, 1);
+  replies.push(answer(504, { error: 'upstream timed out' }));
+  await assert.rejects(db.run('insert orders {n: 1}', [], { after: at }), (e) => e.status === 504);
+  assert.equal(sent.length, 2);
+  // The server's own names where home stands, answered before anything
+  // ran: asked again unmarked, and the caller's position is left as it was.
+  const h = '1-00000000000000aa';
+  replies.push(answer(504, { error: 'change 41 has not reached this server in the wait', seq: 30, history: h }));
+  replies.push(answer(200, { affected: 1 }, { 'fennec-seq': '31', 'fennec-history': h }));
+  const r = await db.run('insert orders {n: 1}', [], { after: at });
+  assert.deepEqual([r.count, r.seq, r.history], [1, 31, h]);
+  assert.equal(sent.length, 4);
+  assert.equal(sent[2].headers['fennec-after'], '41');
+  assert.equal(sent[3].headers['fennec-after'], undefined);
+  assert.equal(sent[3].headers['fennec-history'], undefined);
+  assert.equal(sent[3].body, sent[2].body);
+  assert.deepEqual(at, { seq: 41, history: null });
+});
+
 test("a read near's 504 sets the position back over its own alone, and never to an earlier term", async () => {
   const sent = [];
   const answer = (status, body, headers = {}) =>
