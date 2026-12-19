@@ -447,7 +447,7 @@ export function pageSteps(key, after = 0) {
  * bounded from that load. On a check's first launch the main window is a
  * WebView2 browser of its own in a new store too, and its stylesheet and
  * script, which the main process serves over views://, were asked for 0 to 5 s
- * after its HTML in 126 of 136 first launches, 8 to 30 s in five, and not
+ * after its HTML in 111 of 120 first launches, 6 to 30 s in seven, and not
  * within the 20 s `newdb` gave the whole in one (job 155871639444: committed
  * at 1.1 s, its HTML's text at 1.8 s, unstyled and unanswered to the end); in
  * the same store again, 0 s in 13 of 13. The answer came 41 to 326 ms after

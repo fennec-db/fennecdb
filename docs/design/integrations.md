@@ -1505,10 +1505,12 @@ has.
   read, but it is buffered (the page's text, which came over the event
   bridge, has no line there either).
 
-  In the 14 Windows check-log artifacts still kept (5 to 19 December), the
-  launcher's first launch in a fresh store had Electrobun read
-  `views://ui/app.css` and `views://launcher/index.js` 0 to 5 s after its HTML
-  in 126 of 136 launches, 8, 9, 12, 17 and 30 s after it in five, and not
+  In the 15 Windows check-log artifacts still kept (14 runs, 6 to 19
+  December), the launcher's first launch in a fresh store, in the eight checks
+  that open it (`warmup`'s installed copy, quit once its HTML is drawn, left
+  out), had Electrobun read `views://ui/app.css` and
+  `views://launcher/index.js` 0 to 5 s after its HTML in 111 of 120 launches,
+  6, 8, 9, 12, 16, 17 and 30 s after it in seven, and not
   before the app was killed in `newdb`'s and in a `backups` that failed (run
   49329491676, its studio window never committing either); `serve`'s relaunch
   in the store its first launch made, 0 s in 13 of 13. Electrobun answers a
