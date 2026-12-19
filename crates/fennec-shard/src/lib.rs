@@ -8308,9 +8308,10 @@ mod tests {
         }
     }
 
-    /// A node answering every request a connection sends it with
-    /// `status` and `body`: its address.
-    fn answering(status: &'static str, body: &'static str) -> String {
+    /// A node answering every request a connection sends it as `answer`
+    /// says for its request line (`POST /_admin/tenants/acme/schema
+    /// HTTP/1.1`), each request's body read past: its address.
+    fn answering(answer: fn(&str) -> (&'static str, &'static str)) -> String {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
@@ -8323,7 +8324,21 @@ mod tests {
                         if !head.ends_with(b"\r\n\r\n") {
                             continue;
                         }
+                        let text = String::from_utf8_lossy(&head).into_owned();
                         head.clear();
+                        let length = text
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        let mut body = vec![0u8; length];
+                        if std::io::Read::read_exact(&mut conn, &mut body).is_err() {
+                            return;
+                        }
+                        let (status, body) = answer(text.lines().next().unwrap_or(""));
                         let answer = format!(
                             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
                              Content-Length: {}\r\n\r\n{body}",
@@ -8347,10 +8362,14 @@ mod tests {
     /// a `Fail`, the node's 503 at a delete was the router's with no wait.
     #[test]
     fn a_nodes_refusal_is_relayed_with_its_wait_its_quota_and_its_code() {
-        let shutting = r#"{"error":"the node is shutting down","retry_after":3}"#;
         let mut d = Directory::in_memory();
         let n1 = directory::Node {
-            addr: answering("503 Service Unavailable", shutting),
+            addr: answering(|_| {
+                (
+                    "503 Service Unavailable",
+                    r#"{"error":"the node is shutting down","retry_after":3}"#,
+                )
+            }),
             token: "adm".into(),
             ..directory::Node::default()
         };
@@ -8401,6 +8420,56 @@ mod tests {
         assert_eq!(
             String::from_utf8_lossy(&schema.body),
             r#"{"error":"no such field"}"#
+        );
+    }
+
+    /// A create's schema a node refuses reaches the caller as a delete's
+    /// refusal does, with its wait in its head and its body, the tenant
+    /// taken back off the node and out of the directory: relayed as a
+    /// `Fail`, the node's 503 was the router's with no wait.
+    #[test]
+    fn a_create_whose_schema_a_node_refuses_is_relayed_with_its_wait() {
+        let mut d = Directory::in_memory();
+        let n1 = directory::Node {
+            addr: answering(
+                |line| match line.split(' ').take(2).collect::<Vec<_>>()[..] {
+                    ["PUT", "/_admin/tenants/acme"] => ("201 Created", "{}"),
+                    ["POST", "/_admin/tenants/acme/schema"] => (
+                        "503 Service Unavailable",
+                        r#"{"error":"a create of the name is under way","retry_after":2}"#,
+                    ),
+                    _ => ("200 OK", "{}"),
+                },
+            ),
+            token: "adm".into(),
+            ..directory::Node::default()
+        };
+        d.set_node("n1", n1).unwrap();
+        let r = router(d);
+        let at = At {
+            node: Some("n1"),
+            region: None,
+        };
+        let schema = "create collection notes (title text)";
+        let answer = match r.create("acme", at, Some(schema), None) {
+            Ok(a) => a,
+            Err(Fail(s, why)) => panic!("{s}: {why}"),
+        };
+        let body = String::from_utf8_lossy(&answer.body).into_owned();
+        assert_eq!(answer.status, 503, "{body}");
+        assert_eq!(
+            body,
+            r#"{"error":"a create of the name is under way","retry_after":2}"#
+        );
+        let wait = answer
+            .extra
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Retry-After"))
+            .map(|(_, v)| v.as_str());
+        assert_eq!(wait, Some("2"));
+        assert!(
+            r.read_dir().placement("acme").is_none(),
+            "taken out of the directory"
         );
     }
 
