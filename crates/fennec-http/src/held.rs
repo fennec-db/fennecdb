@@ -31,11 +31,12 @@ pub(crate) fn kept_to_exit(db: &Arc<RwLock<Database>>) {
 }
 
 /// The databases their holder let go of -- a tenant released for a delete,
-/// a follow or a take-back, a server shutting down -- whose rebuild beside
-/// them, or compact in its graph phase, gives up at its next step
-/// ([`stops`]) rather than hold them, and their files' locks, for the whole
-/// build: a delete then waited `RELEASE_WAIT` for the lock and answered
-/// 500, and a create of the name after it too. As [`KEPT`], `Weak`s.
+/// a follow or a take-back, one closing, a server shutting down -- whose
+/// rebuild beside them, or compact in its graph phase, gives up at its next
+/// step ([`stops`]) rather than hold them, and their files' locks, for the
+/// whole build: a delete then waited `RELEASE_WAIT` for the lock and
+/// answered 500, and a create of the name after it too. As [`KEPT`],
+/// `Weak`s.
 static LET_GO: Mutex<Vec<Weak<RwLock<Database>>>> = Mutex::new(Vec::new());
 /// Whether [`LET_GO`] holds any: a process that let none go takes no lock
 /// to look.

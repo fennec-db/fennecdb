@@ -187,9 +187,9 @@ pub fn keep_held(what: &str, db: &Arc<RwLock<Database>>, bytes: Option<Bytes>) {
 /// none, as it compacts its own file. Looked at as `save` looks, a database
 /// whose lock is taken passed over until the next look. It gives up at its
 /// next step once the database is let go of -- a tenant released for a
-/// delete or a follow, the shutdown -- rather than hold it, and its file's
-/// lock, for the whole build (`held::stops`); the graph stands as the
-/// writes left it, and nothing is said.
+/// delete or a follow, one closing, the shutdown -- rather than hold it,
+/// and its file's lock, for the whole build (`held::stops`); the graph
+/// stands as the writes left it, and nothing is said.
 pub(crate) fn rebuild(what: &str, db: &Arc<RwLock<Database>>) {
     let due = match db.try_read() {
         Ok(g) => g.rebuild_due(),
