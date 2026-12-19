@@ -366,7 +366,8 @@ function render() {
     }),
   );
 
-  const R = Math.max(...state.board.map((c) => Math.max(Math.abs(c.q), Math.abs(c.r), Math.abs(c.q + c.r))));
+  // No board yet (the match row's event first): a radius of 0, not -Infinity, which no viewBox takes.
+  const R = Math.max(0, ...state.board.map((c) => Math.max(Math.abs(c.q), Math.abs(c.r), Math.abs(c.q + c.r))));
   const size = 20;
   const px = (c) => [size * Math.sqrt(3) * (c.q + c.r / 2), size * 1.5 * c.r];
   const span = size * Math.sqrt(3) * (R + 0.6);
@@ -446,30 +447,17 @@ function finish(scores, m) {
 
 /**
  * This player's points from the match and the season's leaderboard, read
- * after the settle's change (`Fennec-After`, `Fennec-History`): through
- * router E from east, marked for the lobby's read replica, which answers
- * once it holds that change -- or home, where a replica cannot in time.
- * The client keeps its own position and names no one else's, so the read
- * is a `fetch` of its own.
+ * after the settle's change, the position its batch answered and the
+ * bellhouse wrote into the match row (`{ after }`: `Fennec-After`,
+ * `Fennec-History`): through router E from east, marked for the lobby's
+ * read replica, which answers once it holds that change -- or home, where
+ * a replica cannot in time.
  */
 async function seasonAfter(m) {
   const { token } = await post('/api/token');
-  const read = async (query, params) => {
-    const res = await fetch(`/${NEAR ? 'east' : 'db'}/t/lobby/query`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-        'fennec-read': 'replica',
-        'fennec-after': String(m.settled_seq),
-        ...(m.settled_history ? { 'fennec-history': m.settled_history } : {}),
-      },
-      body: JSON.stringify({ query, params }),
-    });
-    const out = await res.json();
-    if (!res.ok) throw new Error(out.error ?? res.statusText);
-    return Array.isArray(out) ? out : out.rows;
-  };
+  const lobby = connect(`${location.origin}/${NEAR ? 'east' : 'db'}/t/lobby`, { token, reads: 'nearest' });
+  const after = { seq: m.settled_seq, history: m.settled_history ?? null };
+  const read = async (query, params) => (await lobby.run(query, params, { read: true, after })).rows;
   const [mine] = await read('get results select place, points where match = $1 and player = $2', [state.name, me.sub]);
   const board = await read('get ratings select player, name, points, played where season = $1 order points desc limit 10', [m.ends_at.slice(0, 7)]);
   if (mine) {

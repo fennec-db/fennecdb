@@ -326,6 +326,8 @@ impl Default for Demands {
 const NO_ISSUER: &str = "the token names no issuer (iss) this server takes";
 const NO_AUDIENCE: &str = "the token names no audience (aud) this server takes";
 const NO_CLIENT: &str = "the token names no client (azp, or client_id) this server takes";
+/// A token whose header names `crit`, whatever it lists ([`Access::check`]).
+const CRIT_WHY: &str = "the token's header names crit: this server understands no extension";
 
 /// What a token past its `exp` is refused with: its words, and beside them
 /// the code a client tells it by (`{"error":..,"code":"token_expired"}`),
@@ -881,6 +883,13 @@ impl Access {
         Access::with(keys, Some(source), policy)
     }
 
+    /// The keys of a JWKS file's text, read as [`Access::from_jwks`] reads
+    /// a file's and never again: the `jwt` fuzz target's
+    /// (`crates/fennec-fuzz`), which reads arbitrary bytes as one.
+    pub fn from_jwks_text(text: &str, policy: &str) -> std::result::Result<Access, String> {
+        Access::with(read_jwks(text)?, None, policy)
+    }
+
     fn with(
         keys: Vec<Jwk>,
         source: Option<Source>,
@@ -1351,6 +1360,16 @@ impl Access {
             Some(a @ ("HS256" | "RS256" | "ES256")) => a,
             _ => return Err("only HS256, RS256 and ES256 tokens are accepted"),
         };
+        // RFC 7515 4.1.11: a token whose `crit` names an extension its
+        // reader does not understand is refused, and this server
+        // understands none -- so any `crit`, an empty list too, which the
+        // RFC forbids. Read past, RFC 7797's `"b64": false` has the
+        // signature cover another payload than the one this server reads.
+        // Before the signature, as `alg` is: the refusal tells nothing of
+        // the keys or the demands.
+        if header.iter().any(|(k, _)| k == "crit") {
+            return Err(CRIT_WHY);
+        }
         let kid = field("kid");
         let signed = format!("{head}.{body}");
         let given = b64url_decode(sig).ok_or("not a JSON Web Token")?;
@@ -5080,6 +5099,44 @@ mod tests {
         let early = a.mint(r#"{"sub":"alice","nbf":5000}"#).unwrap();
         assert!(a.verify(&early, 1_000).is_err());
         assert!(Access::new(b"short", "").is_err());
+    }
+
+    /// RFC 7515 4.1.11: a token whose header names `crit` is refused, signed
+    /// right or not, whatever the list holds -- an extension, a registered
+    /// claim, nothing, which the RFC forbids, or no list at all -- and the
+    /// same header without it is taken. RS256 and ES256 tokens signed with
+    /// `crit` are node:crypto's (tests/es256.rs).
+    #[test]
+    fn a_token_whose_header_names_crit_is_refused() {
+        let a = access("");
+        let signed = |head: &[u8]| {
+            let head = b64url_encode(head);
+            let body = b64url_encode(br#"{"sub":"alice","exp":2000}"#);
+            let sig = hmac_sha256(SECRET, format!("{head}.{body}").as_bytes());
+            format!("{head}.{body}.{}", b64url_encode(&sig))
+        };
+        let plain = signed(br#"{"alg":"HS256","typ":"JWT"}"#);
+        assert_eq!(a.verify(&plain, 1_000).unwrap().len(), 2);
+        for head in [
+            &br#"{"alg":"HS256","typ":"JWT","b64":false,"crit":["b64"]}"#[..],
+            br#"{"alg":"HS256","typ":"JWT","crit":["exp"]}"#,
+            br#"{"alg":"HS256","typ":"JWT","crit":[]}"#,
+            br#"{"crit":"exp","alg":"HS256"}"#,
+            br#"{"alg":"HS256","crit":null}"#,
+        ] {
+            let token = signed(head);
+            let why = a.verify(&token, 1_000).unwrap_err();
+            assert_eq!(why, CRIT_WHY, "{}", String::from_utf8_lossy(head));
+            assert_eq!(refusal_code(why), None);
+        }
+        // Refused before the signature, as `alg` is: no key signed this.
+        let forged = format!(
+            "{}.{}.{}",
+            b64url_encode(br#"{"alg":"HS256","crit":["b64"]}"#),
+            b64url_encode(br#"{"sub":"alice","exp":2000}"#),
+            b64url_encode(&[0; 32])
+        );
+        assert_eq!(a.verify(&forged, 1_000).unwrap_err(), CRIT_WHY);
     }
 
     /// Only a token's expiry is told by a code, a refusal an app cures

@@ -10,7 +10,7 @@ measurements, as every feature here does.
 | 1 | `alter` and `@unique` -- **done** | small | expected of any database; both ride on what exists |
 | 2 | Objects (`json` fields, paths) -- **done** | medium | the largest gap for a *document* database |
 | 3 | `in (get ...)` and `@ttl` -- **done** | small each | the reverse of `lookup`; caches and sessions |
-| 4 | TLS 1.3, our own, for HTTP | large | the security story ends at a terminator today |
+| 4 | ~~TLS 1.3, our own, for HTTP~~ -- **replaced**: rustls through `fennec-tls` | large | (replaced) fennec-server serves HTTPS through rustls |
 | 5 | Official SDKs over HTTP (Phase 53) -- **done** for Go and .NET | medium | every language reaches the server over HTTP since the pg wire went |
 | 6 | Embedded in mobile and native apps (Phase 56) -- **done** | large | the engine's best place after the page: a file on the device, offline |
 | 7 | An app's file synced with a server (Phase 57) | medium | what the page's `FennecSync` does, for an app |
@@ -308,47 +308,17 @@ A timestamp field whose rows expire that long after its value. Two parts:
 
 ---
 
-## Phase 4: TLS 1.3, our own, for HTTP
+## Phase 4: TLS for HTTP -- replaced by the rustls exception
 
-Today a port off the machine needs a terminator (nginx, Caddy, stunnel)
-in front of the HTTP listener. A database whose pitch includes
-security should speak TLS itself -- and the zero-dependency rule means
-writing it. That is the largest and riskiest item here, so it is scoped
-tightly and gated hard.
-
-**Scope.** Server side only, TLS 1.3 only, on `fennec-server`'s HTTP
-listener (and `--metrics`'s, and `fennec-shard`'s); `fennec-wire` and the
-browser module carry none of it.
-
-- Key exchange: X25519 (RFC 7748), new.
-- Ciphers: `TLS_CHACHA20_POLY1305_SHA256` -- ChaCha20-Poly1305 exists
-  (`crypto.rs`, RFC 8439 vectors) -- and `TLS_AES_128_GCM_SHA256`, which some
-  clients require; AES in constant time without tables is bitsliced, the
-  slower half of this phase.
-- Key schedule: HKDF over the existing SHA-256 and HMAC.
-- Certificates: ECDSA P-256 signing, so a Let's Encrypt certificate works
-  (an RSA key's PKCS#1 v1.5 / PSS signing as a second step, constant time
-  with blinding). The server reads its chain and key from PEM and sends the
-  chain as it is; it parses no certificate but its own key.
-- HTTP: the handshake on every accepted socket when a certificate is given,
-  ALPN `http/1.1`; no plain listener beside it on the same address.
-- `--tls-cert`, `--tls-key`, read again on change as `--jwt-keys` is, so a
-  renewed certificate needs no restart.
-
-**Out of scope.** Client-side TLS (replication, the router reaching nodes,
-`--follow` reaching PostgreSQL) needs certificate-chain validation, a second
-project; inter-node links stay plain behind a private network until then.
-No TLS 1.2, no client certificates, no session tickets in the first cut
-(resumption only costs a full handshake).
-
-**Gates before it ships.** RFC 8448's example handshakes byte for byte;
-X25519 and P-256 against their RFC and Wycheproof vectors; a fuzz target on
-every parser the handshake reaches; interop in CI with `openssl s_client`,
-curl, and the HTTP clients `integrations/languages` runs -- Python's `ssl`,
-Go's `crypto/tls`, Java's JSSE, .NET, Node, Ruby, PHP's curl and Rust's
-rustls; constant-time review of every secret-dependent path; and a
-note in `SECURITY.md` that the TLS stack is our own, so a reader can choose
-a terminator instead.
+This phase planned TLS 1.3 written by hand, because the zero-dependency rule
+meant writing it. It was replaced on 2026-11-01 (`fennec-tls`,
+`ad251c8a`): the owner allowed rustls and ring for TLS, behind a `tls`
+feature in one crate, its tree pinned, and `fennec-core`, `-ql`, `-abi`,
+`-wasm` and `-ffi` still take no dependency. `fennec-server` and
+`fennec-shard` serve HTTPS with `--tls-cert` and `--tls-key`
+([HTTPS](site/content/docs/server.html#tls)), and dial HTTPS by a URL. No
+X25519, AES or handshake of our own is planned, and `SECURITY.md` names no TLS
+stack of ours. The scope, ciphers and gates that stood here are dropped.
 
 ---
 
@@ -460,8 +430,7 @@ Still to do:
    `tests/sorted.rs` holds `@sorted` to the scan; the integrations' suites.
 3. Subqueries and expiry -- the inner set against the same query written by
    hand; expiry exact before and after a sweep.
-4. TLS -- the gates above; handshake latency and throughput against a
-   terminator in front of the same server.
+4. TLS -- replaced by the rustls exception; no gates of its own.
 5. SDKs -- each held to the same flow `integrations/languages` runs, in CI,
    against a real server.
 6. Mobile -- each binding's tests in CI, on an iOS simulator and for Android's

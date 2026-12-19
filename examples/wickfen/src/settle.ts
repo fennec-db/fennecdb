@@ -4,11 +4,12 @@
 // -- the keepers by seat, the season the month of the last bell on the
 // server's clock -- so the second is the first's answer replayed, or, once
 // the key has lapsed, refused by its own guard ('settled already'). Then
-// the change it landed at goes into the match row, where the result screen
-// reads it and asks the leaderboard for nothing older.
+// the change it landed at -- the batch's answer names it, `seq` and the
+// `history` it is a change of -- goes into the match row, where the result
+// screen reads it and asks the leaderboard for nothing older (`{ after }`).
+import type { FennecHttp, Position } from '@fennecdb/web/client';
 import type { Mode } from './maps.ts';
 import { places } from './model.ts';
-import { keyedBatch, type Position } from './position.ts';
 
 export interface Placed {
   keeper: string;
@@ -54,26 +55,34 @@ export function settleLines(match: string, season: string, rows: Placed[]): [str
 }
 
 /**
- * Settles `match` into the lobby at `lobbyUrl` under the settle token: the
- * position the settle landed at, or -- settled already, its key lapsed --
- * the lobby's position now, which is after it.
+ * Settles `match` into the lobby, `lobby` a client under the settle token:
+ * the position the settle landed at, or -- settled already, its key lapsed
+ * -- the lobby's position now, which is after it. The client sends the
+ * batch again under its key after a reset or a lost answer, and after a
+ * 503 or 429 its wait: the second send is the first one's answer
+ * (`replayed`), never a second write.
  */
 export async function settle(
-  lobbyUrl: string,
-  token: string,
+  lobby: FennecHttp,
   match: string,
   season: string,
   rows: Placed[],
   signal?: AbortSignal,
 ): Promise<{ position: Position; replayed: boolean; already: boolean }> {
-  const a = await keyedBatch(lobbyUrl, token, settleLines(match, season, rows), `settle-${match}`, { signal });
-  if (a.status === 200 && a.position) return { position: a.position, replayed: a.replayed, already: false };
-  if (a.status === 412) {
+  try {
+    const a = await lobby.batch(settleLines(match, season, rows), { idempotencyKey: `settle-${match}`, signal });
+    return { position: named(a, `settle ${match}`), replayed: a.replayed, already: false };
+  } catch (e) {
+    if ((e as { status?: number }).status !== 412) throw e;
     // Settled by a send whose answer is gone: any change of the lobby's
-    // from now is after it. A read in a batch names the lobby's position.
-    const now = await keyedBatch(lobbyUrl, token, [['get matches select phase where name = $1', [match]]], null, { signal });
-    if (now.status === 200 && now.position) return { position: now.position, replayed: false, already: true };
-    throw Object.assign(new Error(`the lobby's position: ${now.status} ${JSON.stringify(now.body)}`), { status: now.status });
+    // from now is after it. A batch sent home names the lobby's position.
+    const now = await lobby.batch([['get matches select phase where name = $1', [match]]], { signal });
+    return { position: named(now, "the lobby's position"), replayed: false, already: true };
   }
-  throw Object.assign(new Error(`settle ${match}: ${a.status} ${JSON.stringify(a.body)}`), { status: a.status });
+}
+
+/** The position an answer names; one that names none is no settle's. */
+function named(a: { seq: number | null; history: string | null }, what: string): Position {
+  if (a.seq === null) throw new Error(`${what}: the answer names no position`);
+  return { seq: a.seq, history: a.history };
 }

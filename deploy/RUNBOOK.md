@@ -1315,6 +1315,47 @@ disaster would have it:
    took as long as a real one would.
 4. Remove `/restore`: it holds a tenant's rows.
 
+**Verifying a file on a schedule.** `fennec verify <file>` holds every
+record of a database file to its checksum, the image's and those the file's
+sync log vouches for, which an open reads unchecked. It reads the file once
+and writes nothing, so run it against a file the primary is not serving: a
+nightly `fennec backup` (one read of the primary), or a copy of a replica's
+file made while that replica is stopped. A file a server is writing shows
+its last record cut short, which is no damage. A timer on the machine that
+holds the backups:
+
+```ini
+# /etc/systemd/system/fennec-verify.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'f=/var/backups/fennec/$(date +%%F).fennec && fennec backup http://eu-a.internal:8080 "$f" --token "$FENNEC_REPLICATION_TOKEN" && fennec verify "$f" && find /var/backups/fennec -name "*.fennec" -mtime +14 -delete'
+EnvironmentFile=/etc/fennecdb/verify.env
+# /etc/systemd/system/fennec-verify.timer
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+A dated name per night, no `--force`: a backup never replaces an earlier file, so a damaged one stays for diagnosis beside the last that verified, and only a run that verified prunes (`%%` is systemd's spelling of `%`; in cron write `\%`). The same in cron: `30 3 * * * f=/var/backups/fennec/$(date +\%F).fennec && fennec backup http://eu-a.internal:8080 "$f" --token "$TOKEN" && fennec verify "$f" || mail -s 'fennec backup or verify failed' ops`.
+`systemctl enable --now fennec-verify.timer`; a failed run shows in `systemctl
+--failed` and its journal says which record.
+
+What the exit code says: **0**, every record is whole (`3 records, each whole
+by its checksum or carrying none`); **1**, the file is damaged or there is
+nothing to restore from (`corrupt: the record at 135 fails its checksum`, or
+`no image: a restore has nothing to start from`); **2**, refused before
+anything ran, a flag or an argument it does not read. A 1 from the unit
+may come from `fennec backup` (the primary unreachable, a refused token) as
+well as from `fennec verify`; its journal says which, and only `corrupt:` or
+`no image:` is damage. On damage, take another backup first. If that verifies, the
+damage was in the first copy (its disk, or its transfer) and the primary is
+whole; if it fails too, the primary's file is damaged, so verify the replica's
+file, restore the newest archive that verifies (`fennec verify` on the
+archive, then `fennec restore`, above), and keep the damaged file for
+diagnosis.
+
 `make drill` runs the same restore against writes it recorded, in Docker.
 `FennecArchiverDisconnected` fires when no archiver follows a node; nothing
 exports how far an archive is behind its node (Known gaps) but its journal,

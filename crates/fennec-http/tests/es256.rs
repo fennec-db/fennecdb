@@ -254,6 +254,38 @@ fn a_jwks_takes_p256_keys_and_passes_over_other_curves() {
     assert!(a.scope(&token("alice"), now).is_ok(), "no alg, no use");
 }
 
+/// RFC 7515 4.1.11: an ES256 and an RS256 token signed right with `crit`
+/// in the header -- RFC 7797's `b64`, a registered claim, an empty list --
+/// are refused, and the same keys' tokens of the same claims without it
+/// are taken (HS256's in access.rs's tests).
+#[test]
+fn a_token_naming_crit_is_refused_whatever_signed_it() {
+    let (jwks, token) = fixture();
+    let keys = Keys::write("crit", jwks);
+    let a = Access::from_jwks(&keys.0, "notes read where owner = $jwt.sub").unwrap();
+    let sub = |t: &str| {
+        a.scope(t, 1_800_000_000)
+            .map(|s| s.subject().unwrap_or("").to_string())
+    };
+    assert_eq!(sub(&token("alice")).unwrap(), "alice");
+    assert_eq!(sub(&token("carol")).unwrap(), "carol");
+    for (name, alg) in [
+        ("crit-es256", "ES256"),
+        ("crit-rs256", "RS256"),
+        ("crit-empty", "ES256"),
+    ] {
+        let t = token(name);
+        let head = b64url_decode(t.split('.').next().unwrap()).unwrap();
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.contains(&format!(r#""alg":"{alg}""#)) && head.contains(r#""crit":["#));
+        assert_eq!(
+            sub(&t).unwrap_err(),
+            "the token's header names crit: this server understands no extension",
+            "{name}: {head}"
+        );
+    }
+}
+
 /// A server keeping the fixture's keys: each user's ES256 token reads
 /// that user's rows over HTTP, and the same token changed anywhere is
 /// refused 401.
@@ -352,6 +384,8 @@ fn a_server_takes_es256_tokens_and_refuses_them_changed() {
         ("DER", token("der")),
         ("ES384", token("es384")),
         ("EdDSA", token("eddsa")),
+        ("crit, signed right", token("crit-es256")),
+        ("crit, an empty list", token("crit-empty")),
     ];
     for (what, t) in tampered {
         let (status, body) = get(&t);

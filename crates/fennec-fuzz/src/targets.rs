@@ -180,6 +180,24 @@ pub static TARGETS: &[Target] = &[
         dictionary: BUCKET_CREDENTIALS_TOKENS,
         run: bucket_credentials,
     },
+    Target {
+        name: "jwt",
+        about: "fennec_http::access: a bearer token checked as every request's is (Access::scope: its three parts, its header's alg, kid and crit, HS256's MAC, RS256's PKCS#1 v1.5 and ES256's P-256 signature verified, its claims read and held to exp, nbf, iss, aud and azp, and bound to a policy's rules), kept and found again, under keys of each algorithm and as raw text, as signed parts or as parts and a signature; and a JWKS file's text read (read_jwks: oct, RSA and EC keys, each held to its kind's bounds) with a token checked against the keys it holds",
+        max_len: 16 << 10,
+        smoke: JWT_SMOKE,
+        seeds: jwt_seeds,
+        dictionary: JWT_TOKENS,
+        run: jwt,
+    },
+    Target {
+        name: "sealed",
+        about: "fennec_archive::seal: a sealed file's framing as an archive, a restore and `fennec restore` open it under a key -- its magic, id and head (is_sealed, cut_in_head, bound_in, vouched_in: the first frame vouching for the head), the file whole (open_whole: every frame opened, chained to the one before, bound to its place and last-ness, nothing after the last) and appended a frame at a time (open_appended, open_appended_to: whole frames up to one cut short or a zero tail), versions 1 to 3 -- each reader agreeing with the others, and a file cut at its frames' end gone on with as an archiver goes on",
+        max_len: 64 << 10,
+        smoke: SEALED_SMOKE,
+        seeds: sealed_seeds,
+        dictionary: SEALED_TOKENS,
+        run: sealed,
+    },
 ];
 
 /// The repository, where the fixtures the seeds are read from are.
@@ -3318,6 +3336,429 @@ fn bucket_credentials(data: &[u8]) {
     }
 }
 
+// ------------------------------------------------------------------- jwt
+
+/// `tz`'s CPU time under ASan on a Mac: 130 000 took 17.5 s where `tz`'s
+/// took 17.0 in the same build (docs/design/conventions.md).
+const JWT_SMOKE: u64 = 130_000;
+
+/// The HS256 secret of the `jwt` target's server, beside the RS256 and
+/// ES256 keys node:crypto signed `crates/fennec-http/tests/es256/tokens.txt`
+/// with: its JWKS gains an `oct` key of this (kid `h1`).
+const JWT_SECRET: &[u8] = b"the jwt fuzz target's HS256 secret, 32 bytes and more";
+/// The time every token is checked at: before the fixture's `exp` (2100)
+/// and after its tokens' issue, so they are taken; a clock read would take
+/// one token in one run and refuse it in the next.
+const JWT_NOW: u64 = 1_800_000_000;
+/// A rule for each kind of claim a policy binds: a text, a list in an
+/// `in`, a number in order, a role's.
+const JWT_POLICY: &str = "notes read where owner = $jwt.sub
+messages read,insert where room in $jwt.rooms
+teams read where level < $jwt.level
+jobs update where queue = $jwt.queue for admin
+";
+
+const JWT_TOKENS: &[&[u8]] = &[
+    b".",
+    b"eyJ",
+    b"\"alg\"",
+    b"\"HS256\"",
+    b"\"RS256\"",
+    b"\"ES256\"",
+    b"\"none\"",
+    b"\"kid\"",
+    b"\"crit\"",
+    b"\"b64\"",
+    b"\"typ\"",
+    b"\"JWT\"",
+    b"\"sub\"",
+    b"\"exp\"",
+    b"\"nbf\"",
+    b"\"iss\"",
+    b"\"aud\"",
+    b"\"azp\"",
+    b"\"client_id\"",
+    b"\"role\"",
+    b"\"rooms\"",
+    b"\"level\"",
+    b"\"queue\"",
+    b"\"tenant\"",
+    b"\"keys\"",
+    b"\"kty\"",
+    b"\"oct\"",
+    b"\"RSA\"",
+    b"\"EC\"",
+    b"\"crv\"",
+    b"\"P-256\"",
+    b"\"use\"",
+    b"\"sig\"",
+    b"\"enc\"",
+    b"\"AQAB\"",
+    b"4102444800",
+    b"1e300",
+    b"\0",
+];
+
+/// The fixture's JWKS with the target's `oct` key first, and its tokens by
+/// name.
+fn jwt_fixture() -> &'static (String, Vec<(String, String)>) {
+    static FIXTURE: OnceLock<(String, Vec<(String, String)>)> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let path = repo().join("crates/fennec-http/tests/es256/tokens.txt");
+        let text = std::fs::read_to_string(&path).expect("the ES256 tokens' fixture");
+        let mut lines = text.lines();
+        let jwks = lines.next().expect("its JWKS").trim();
+        let rest = jwks
+            .strip_prefix(r#"{"keys":["#)
+            .expect("a JWKS of {\"keys\": [...]}");
+        let oct = fennec_http::crypto::b64url_encode(JWT_SECRET);
+        let jwks = format!(r#"{{"keys":[{{"kty":"oct","kid":"h1","k":"{oct}"}},{rest}"#);
+        let tokens = lines
+            .filter_map(|l| l.split_once(' '))
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect();
+        (jwks, tokens)
+    })
+}
+
+/// The target's servers: one holding a token to its signature, `exp` and
+/// `nbf` alone, and one told the issuers, audiences and clients it takes
+/// and the longest `exp` ahead.
+fn jwt_access(picky: bool) -> &'static fennec_http::access::Access {
+    use fennec_http::access::{Access, Demands};
+    static ACCESS: [OnceLock<Access>; 2] = [OnceLock::new(), OnceLock::new()];
+    ACCESS[usize::from(picky)].get_or_init(|| {
+        let a = Access::from_jwks_text(&jwt_fixture().0, JWT_POLICY).expect("the target's keys");
+        if !picky {
+            return a;
+        }
+        a.demanding(Demands {
+            issuers: vec!["https://issuer.example".into()],
+            audiences: vec!["notes-api".into()],
+            clients: vec!["web".into()],
+            max_age: Some(400_000_000_000),
+            ..Demands::default()
+        })
+    })
+}
+
+/// `header` and `body` as a token's parts, signed with `sig`, or with the
+/// target's HS256 secret where `sig` is `None`.
+fn jwt_token(header: &[u8], body: &[u8], sig: Option<&[u8]>) -> String {
+    use fennec_http::crypto::{b64url_encode, hmac_sha256};
+    let signed = format!("{}.{}", b64url_encode(header), b64url_encode(body));
+    let mac;
+    let sig = match sig {
+        Some(s) => s,
+        None => {
+            mac = hmac_sha256(JWT_SECRET, signed.as_bytes());
+            &mac[..]
+        }
+    };
+    format!("{signed}.{}", b64url_encode(sig))
+}
+
+/// Each of the fixture's tokens as text and as its parts, HS256 tokens of
+/// headers and claims of every kind the checks read, and JWKS files of each
+/// kind of key with a token after them.
+fn jwt_seeds() -> Vec<Vec<u8>> {
+    let (jwks, tokens) = jwt_fixture();
+    let mut s = Vec::new();
+    let with = |how: u8, parts: &[&[u8]]| {
+        let mut seed = vec![how];
+        seed.extend_from_slice(&parts.join(&0u8));
+        seed
+    };
+    for (_, t) in tokens {
+        s.push(with(0, &[t.as_bytes()]));
+        s.push(with(1, &[t.as_bytes()]));
+        let parts: Vec<Vec<u8>> = t
+            .split('.')
+            .map(|p| fennec_http::crypto::b64url_decode(p).unwrap_or_default())
+            .collect();
+        let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        s.push(with(4, &parts));
+    }
+    let heads: [&[u8]; 6] = [
+        br#"{"alg":"HS256","typ":"JWT"}"#,
+        br#"{"alg":"HS256","kid":"h1"}"#,
+        br#"{"alg":"HS256","kid":"e1"}"#,
+        br#"{"alg":"HS256","b64":false,"crit":["b64"]}"#,
+        br#"{"alg":"none"}"#,
+        br#"{"alg":"HS256","alg":"HS256"}"#,
+    ];
+    let bodies: [&[u8]; 9] = [
+        br#"{"sub":"alice","exp":4102444800}"#,
+        br#"{"sub":"alice","rooms":["r1","r2",3],"level":2.5,"exp":4102444800}"#,
+        br#"{"sub":"bob","role":"admin","queue":"q","tenant":"acme","exp":4102444800}"#,
+        br#"{"sub":"carol","iss":"https://issuer.example","aud":["notes-api","x"],"azp":"web","exp":1800000060}"#,
+        br#"{"sub":"carol","iss":"https://issuer.example","aud":"notes-api","client_id":"web","exp":1800000060,"nbf":1799999999}"#,
+        br#"{"sub":42,"exp":1e300}"#,
+        br#"{"sub":"","exp":1700000000}"#,
+        br#"{"sub":"dave","nbf":1900000000,"exp":4102444800}"#,
+        br#"{"sub":null,"rooms":[],"level":null}"#,
+    ];
+    for h in heads {
+        for b in bodies {
+            s.push(with(2, &[h, b]));
+            s.push(with(3, &[h, b]));
+        }
+    }
+    let alice = tokens
+        .iter()
+        .find(|(n, _)| n == "alice")
+        .map(|(_, t)| t.as_bytes())
+        .unwrap_or_default();
+    let carol = tokens
+        .iter()
+        .find(|(n, _)| n == "carol")
+        .map(|(_, t)| t.as_bytes())
+        .unwrap_or_default();
+    let hs = jwt_token(heads[0], bodies[0], None);
+    let list = jwks.trim_start_matches(r#"{"keys":"#).trim_end_matches('}');
+    for (file, token) in [
+        (jwks.as_bytes(), alice),
+        (jwks.as_bytes(), carol),
+        (jwks.as_bytes(), hs.as_bytes()),
+        (list.as_bytes(), alice),
+        (br#"{"keys":[{"kty":"oct","k":"c2hvcnQ"}]}"#.as_slice(), hs.as_bytes()),
+        (br#"{"keys":[{"kty":"RSA","n":"AQAB","e":"AQAB"}]}"#, carol),
+        (br#"{"keys":[{"kty":"EC","crv":"P-256","x":"AA","y":"AA"}]}"#, alice),
+        (br#"{"keys":[{"kty":"oct","use":"enc","k":"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU"}]}"#, hs.as_bytes()),
+    ] {
+        s.push(with(5, &[file, token]));
+    }
+    s
+}
+
+/// A token checked as every request's is (`Access::scope`), and asked
+/// again, as a server finds it among those it verified: a token taken has
+/// three parts, its header an object naming HS256, RS256 or ES256 and no
+/// `crit`, and is taken again with the same claims; one refused is refused
+/// again for the same reason.
+fn jwt_scope(a: &fennec_http::access::Access, token: &str) {
+    let first = a.scope(token, JWT_NOW);
+    if first.is_ok() {
+        let mut parts = token.split('.');
+        let head = parts.next().and_then(fennec_http::crypto::b64url_decode);
+        assert_eq!(parts.count(), 2, "{token}");
+        let head = head.expect("a taken token's header is base64url");
+        let Ok(Value::Object(members)) = fennec_core::json::parse_json(
+            std::str::from_utf8(&head).expect("a taken token's header is text"),
+        ) else {
+            panic!("a taken token's header is no object: {token}")
+        };
+        let alg = members.iter().find(|(k, _)| k == "alg").map(|(_, v)| v);
+        assert!(
+            matches!(alg, Some(Value::Text(a)) if ["HS256", "RS256", "ES256"].contains(&a.as_str())),
+            "{token}"
+        );
+        assert!(
+            !members.iter().any(|(k, _)| k == "crit"),
+            "a token naming crit was taken: {token}"
+        );
+    }
+    let again = a.scope(token, JWT_NOW);
+    match (&first, &again) {
+        (Ok(x), Ok(y)) => assert_eq!(x.claims(), y.claims(), "{token}"),
+        (Err(x), Err(y)) => assert_eq!(x, y, "{token}"),
+        _ => panic!("taken once and not again, or the other way: {token}"),
+    }
+}
+
+/// The first byte picks what the rest is: a token's text, checked by the
+/// server that holds it to its signature and times (0) or the one told
+/// whom tokens are for (1); a header and claims, `\0` between them, signed
+/// with the HS256 secret, to either server (2, 3); a header, claims and
+/// signature as bytes, `\0` between each (4); or a JWKS file's text, then
+/// `\0` and a token checked against the keys it holds (5).
+fn jwt(data: &[u8]) {
+    let Some((&how, rest)) = data.split_first() else {
+        return;
+    };
+    let mut parts = rest.splitn(3, |&b| b == 0);
+    let (one, two, three) = (parts.next(), parts.next(), parts.next());
+    match how % 6 {
+        k @ (0 | 1) => jwt_scope(jwt_access(k == 1), &String::from_utf8_lossy(rest)),
+        k @ (2 | 3) => {
+            let token = jwt_token(one.unwrap_or_default(), two.unwrap_or_default(), None);
+            jwt_scope(jwt_access(k == 3), &token);
+        }
+        4 => {
+            let token = jwt_token(
+                one.unwrap_or_default(),
+                two.unwrap_or_default(),
+                Some(three.unwrap_or_default()),
+            );
+            jwt_scope(jwt_access(false), &token);
+        }
+        _ => {
+            let Some((file, token)) = rest
+                .iter()
+                .position(|&b| b == 0)
+                .map(|at| rest.split_at(at))
+            else {
+                return;
+            };
+            let Ok(a) = fennec_http::access::Access::from_jwks_text(
+                &String::from_utf8_lossy(file),
+                JWT_POLICY,
+            ) else {
+                return;
+            };
+            jwt_scope(&a, &String::from_utf8_lossy(&token[1..]));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sealed
+
+/// As `tz`'s: 200 000 took 18.2 s of CPU under ASan on a Mac, where `tz`'s
+/// took 17.0 in the same build (docs/design/conventions.md).
+const SEALED_SMOKE: u64 = 200_000;
+
+/// The key the `sealed` target opens with, which its kept seeds were
+/// sealed under (`tests::sealed_kept`).
+fn sealed_key() -> &'static fennec_archive::seal::Key {
+    static KEY: OnceLock<fennec_archive::seal::Key> = OnceLock::new();
+    KEY.get_or_init(|| fennec_archive::seal::Key::from_hex(&"3c".repeat(32)).expect("a key"))
+}
+
+const SEALED_TOKENS: &[&[u8]] = &[
+    b"FENECSL\x01",
+    b"FENECSL\x02",
+    b"FENECSL\x03",
+    b"FENECSL",
+    b"\x00\x00\x00\x00",
+    b"\x01\x00\x00\x00",
+    b"\x10\x00\x00\x00",
+    b"\xff\xff\xff\xff",
+    b"\x00\x00\x10\x00",
+    b"acme",
+];
+
+/// A version 3 file's binding of each role a reader holds one to: the
+/// kept seeds' (`tests::sealed_kept`).
+#[cfg(test)]
+fn sealed_bindings() -> Vec<fennec_archive::seal::Binding> {
+    use fennec_archive::seal::{Binding, Role};
+    let of = |role, change, time, began, tenant: &str| Binding {
+        role,
+        archive: [0xa7; 16],
+        change,
+        time,
+        began,
+        tenant: tenant.into(),
+    };
+    vec![
+        Binding::backup(),
+        of(Role::Segment, 48_211, 0, 0, "acme"),
+        of(
+            Role::Image,
+            48_210,
+            1_765_000_000_000,
+            1_764_000_000_000,
+            "",
+        ),
+        of(Role::History, 0, 0, 0, ""),
+        of(Role::Presence, 0, 0, 0, &"t".repeat(255)),
+    ]
+}
+
+/// What no seal makes, so the same in every process: plain bytes, a magic
+/// or an id or a head cut short, a version and a role no binary knows. The
+/// sealed files are kept, a seal's nonces being the system's
+/// (`crates/fennec-fuzz/seeds/sealed/`, `tests::sealed_kept`).
+fn sealed_seeds() -> Vec<Vec<u8>> {
+    let mut v3 = b"FENECSL\x03".to_vec();
+    v3.extend_from_slice(&[0x11; 16]);
+    let mut role9 = v3.clone();
+    role9.push(9);
+    role9.extend_from_slice(&[0; 41]);
+    let mut cut = v3.clone();
+    cut.extend_from_slice(&[1; 20]);
+    let files: [&[u8]; 8] = [
+        b"",
+        b"not sealed at all",
+        b"FENEC",
+        b"FENECSL",
+        b"FENECSL\x03\x11\x11\x11",
+        b"FENECSL\x09 a later version",
+        &role9,
+        &cut,
+    ];
+    let mut s: Vec<Vec<u8>> = files.iter().map(|f| [&[0u8, 0][..], f].concat()).collect();
+    s.extend(kept_seeds("sealed"));
+    s
+}
+
+/// The first two bytes are where `open_appended_to` is asked to stop, the
+/// rest a file, opened under the target's key by every reader of the seal:
+/// what its head says and vouches for (`is_sealed`, `cut_in_head`,
+/// `bound_in`, `vouched_in`), the file whole (`open_whole`) and appended a
+/// frame at a time (`open_appended`, `open_appended_to`). What each opens
+/// agrees with the others; a file cut at its whole frames' end opens the
+/// same, and goes on as an archiver goes on with it.
+fn sealed(data: &[u8]) {
+    use fennec_archive::seal::*;
+    let Some((stop, bytes)) = data.split_first_chunk::<2>() else {
+        return;
+    };
+    let stop = usize::from(u16::from_le_bytes(*stop));
+    let key = sealed_key();
+    let (is, cut, bound) = (is_sealed(bytes), cut_in_head(bytes), bound_in(bytes));
+    let vouched = vouched_in(key, bytes);
+    if let Ok(Some(b)) = &vouched {
+        assert_eq!(
+            bound.as_ref(),
+            Some(b),
+            "what is vouched for is what the head says"
+        );
+    }
+    if !is || cut {
+        assert!(matches!(vouched, Ok(None)), "{vouched:?}");
+    }
+    let whole = open_whole(key, bytes);
+    let appended = open_appended(key, bytes);
+    if let Ok((plain, b)) = &whole {
+        assert!(is && !cut && plain.len() < bytes.len());
+        assert!(appended.is_err(), "a whole file's last frame says it is");
+        assert_eq!(vouched.as_ref().ok(), Some(b));
+        if let Some(b) = b {
+            let again = seal_whole(key, b, plain).expect("sealed again");
+            let (p, b2) = open_whole(key, &again).expect("opened again");
+            assert!(&p == plain && b2.as_ref() == Some(b));
+        }
+    }
+    let Ok(a) = &appended else {
+        return;
+    };
+    assert!(is && !cut && a.end <= bytes.len());
+    if a.next.index() > 0 {
+        assert_eq!(vouched.as_ref().ok(), Some(&a.binding));
+    }
+    let at_end = open_appended(key, &bytes[..a.end]).expect("cut at its frames' end");
+    assert!(at_end.plain == a.plain && at_end.end == a.end && at_end.binding == a.binding);
+    // Its frames to where their bytes end: an empty frame after them is
+    // left, as an archiver cutting back to a record leaves it.
+    let to = open_appended_to(key, bytes, a.plain.len()).expect("to its last frame's end");
+    assert!(to.plain == a.plain && to.end <= a.end);
+    let n = stop.min(a.plain.len());
+    if let Ok(t) = open_appended_to(key, bytes, n) {
+        assert!(t.plain[..] == a.plain[..n] && t.end <= a.end);
+    }
+    if a.next.version() == 3 {
+        let mut next = a.next.clone();
+        let mut more = bytes[..a.end].to_vec();
+        next.seal(false, b"more", &mut more)
+            .expect("a frame sealed");
+        let on = open_appended(key, &more).expect("gone on");
+        assert!(
+            on.plain[..a.plain.len()] == a.plain[..] && on.plain[a.plain.len()..] == b"more"[..]
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3357,6 +3798,148 @@ mod tests {
                     && u64::from_le_bytes(s[1..9].try_into().unwrap()) < first
             });
             assert_eq!(opened.is_ok(), !refused, "{first}..{last}: {opened:?}");
+        }
+    }
+
+    /// The `jwt` target's servers take a token of each algorithm, the
+    /// fixture's and one it signs, and refuse those naming `crit`; the one
+    /// told whom tokens are for takes only a token naming them: seeds every
+    /// server refused would reach no claim and no rule.
+    #[test]
+    fn the_jwt_targets_servers_take_each_algorithm() {
+        let (_, tokens) = jwt_fixture();
+        let t = |n: &str| tokens.iter().find(|(m, _)| m == n).unwrap().1.clone();
+        let lax = jwt_access(false);
+        for n in ["alice", "bob", "carol"] {
+            assert!(lax.scope(&t(n), JWT_NOW).is_ok(), "{n}");
+        }
+        for n in ["crit-es256", "crit-rs256", "crit-empty", "es384"] {
+            assert!(lax.scope(&t(n), JWT_NOW).is_err(), "{n}");
+        }
+        let hs = jwt_token(
+            br#"{"alg":"HS256","typ":"JWT"}"#,
+            br#"{"sub":"alice","exp":4102444800}"#,
+            None,
+        );
+        assert!(lax.scope(&hs, JWT_NOW).is_ok());
+        let picky = jwt_access(true);
+        assert!(picky.scope(&hs, JWT_NOW).is_err());
+        let whom = jwt_token(
+            br#"{"alg":"HS256"}"#,
+            br#"{"sub":"carol","iss":"https://issuer.example","aud":"notes-api","azp":"web","exp":1800000060}"#,
+            None,
+        );
+        assert!(picky.scope(&whom, JWT_NOW).is_ok());
+        for seed in jwt_seeds() {
+            jwt(&seed);
+        }
+    }
+
+    /// Writes the sealed files `sealed` starts from into
+    /// `crates/fennec-fuzz/seeds/sealed/`, each after the two bytes saying
+    /// where `open_appended_to` stops: whole files of each role, in one
+    /// frame, in several and in an empty one; a file appended a frame at a
+    /// time, cut inside its last frame and followed by zeros; a head alone;
+    /// and versions 2 and 1. A seal's nonces are the system's, so they are
+    /// made once and kept. Run by hand (`cargo test -p fennec-fuzz
+    /// sealed_kept -- --ignored`) where the seal changes.
+    #[test]
+    #[ignore]
+    fn sealed_kept() {
+        use fennec_archive::seal::*;
+        let dir = repo().join("crates/fennec-fuzz/seeds/sealed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = sealed_key();
+        let b = sealed_bindings();
+        let mut files: Vec<(String, u16, Vec<u8>)> = Vec::new();
+        for (i, binding) in b.iter().enumerate() {
+            let f = seal_whole(key, binding, b"a database's bytes").unwrap();
+            files.push((format!("whole-{i}"), 0, f));
+        }
+        let f = seal_whole_by(key, &b[1], &[7; 30], 8).unwrap();
+        files.push(("whole-frames".into(), 16, f));
+        files.push((
+            "whole-empty".into(),
+            0,
+            seal_whole(key, &b[0], b"").unwrap(),
+        ));
+        let mut seg = Vec::new();
+        let mut frames = begin(key, &b[1], &mut seg).unwrap();
+        for part in [&b"frame one"[..], b"two", b"three"] {
+            frames.seal(false, part, &mut seg).unwrap();
+        }
+        files.push(("appended".into(), 12, seg.clone()));
+        files.push(("appended-cut".into(), 9, seg[..seg.len() - 5].to_vec()));
+        let mut zeros = seg.clone();
+        zeros.extend_from_slice(&[0; 40]);
+        files.push(("appended-zeros".into(), 12, zeros));
+        let mut head = Vec::new();
+        begin(key, &b[2], &mut head).unwrap();
+        files.push(("head".into(), 0, head));
+        let mut v2 = MAGIC_V2.to_vec();
+        v2.extend_from_slice(&[0x22; 16]);
+        let mut frames = Frames::v2(key, [0x22; 16]);
+        for part in [&b"v2 one"[..], b"v2 two"] {
+            frames.seal(false, part, &mut v2).unwrap();
+        }
+        files.push(("v2-appended".into(), 6, v2));
+        let mut v1 = MAGIC_V1.to_vec();
+        let mut frames = Frames::v1(key);
+        frames.seal(false, b"v1 one", &mut v1).unwrap();
+        frames.seal(true, b"v1 last", &mut v1).unwrap();
+        files.push(("v1-whole".into(), 0, v1));
+        for (name, stop, bytes) in files {
+            std::fs::write(dir.join(name), [&stop.to_le_bytes()[..], &bytes].concat()).unwrap();
+        }
+    }
+
+    /// The kept sealed files open under the target's key as they were made
+    /// (`sealed_kept`): a seal changed leaves them refused at their first
+    /// frame, and the fuzzer starting from them reaches no frame past it.
+    #[test]
+    fn the_kept_sealed_files_open() {
+        use fennec_archive::seal::*;
+        let key = sealed_key();
+        let file = |name: &str| {
+            let at = repo().join("crates/fennec-fuzz/seeds/sealed").join(name);
+            std::fs::read(at).unwrap()[2..].to_vec()
+        };
+        let b = sealed_bindings();
+        for (i, binding) in b.iter().enumerate() {
+            let (plain, bound) = open_whole(key, &file(&format!("whole-{i}"))).unwrap();
+            assert_eq!(
+                (&plain[..], bound.as_ref()),
+                (&b"a database's bytes"[..], Some(binding))
+            );
+        }
+        assert_eq!(open_whole(key, &file("whole-frames")).unwrap().0, [7; 30]);
+        assert!(open_whole(key, &file("whole-empty")).unwrap().0.is_empty());
+        assert_eq!(
+            open_whole(key, &file("v1-whole")).unwrap(),
+            (b"v1 onev1 last".to_vec(), None)
+        );
+        for name in ["appended", "appended-zeros"] {
+            let a = open_appended(key, &file(name)).unwrap();
+            assert_eq!(
+                (&a.plain[..], a.next.index()),
+                (&b"frame onetwothree"[..], 3)
+            );
+        }
+        assert_eq!(
+            open_appended(key, &file("appended-cut")).unwrap().plain,
+            b"frame onetwo"
+        );
+        let head = open_appended(key, &file("head")).unwrap();
+        assert!(head.plain.is_empty() && head.binding.as_ref() == Some(&b[2]));
+        let v2 = open_appended(key, &file("v2-appended")).unwrap();
+        assert_eq!(
+            (&v2.plain[..], v2.next.version()),
+            (&b"v2 onev2 two"[..], 2)
+        );
+        let kept = kept_seeds("sealed");
+        assert_eq!(kept.len(), 13);
+        for seed in sealed_seeds() {
+            sealed(&seed);
         }
     }
 
