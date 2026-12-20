@@ -189,6 +189,39 @@ test('persist stores the image once, then only what was written since', { skip: 
   assert.deepEqual(rows(fourth), rows(third));
 });
 
+// A fold of the chunks into a new image takes a snapshot after the drain,
+// which the module refuses where it has no room for a graph's record
+// (`snapshotChunks` throws). Thrown on, the frames drained were nowhere
+// and the next save appended the writes after them: the stored copy lacked
+// them. They are appended as they would have been, and folded later.
+test('a fold the module refuses appends the frames it drained instead', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const idb = fakeIndexedDB();
+  globalThis.indexedDB = idb;
+  globalThis.IDBKeyRange = KeyRange;
+  const { Fennec, persist, restore, FennecError } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection t (n int, body text)');
+  const filler = 'x'.repeat(200);
+  for (let i = 0; i < 200; i++) db.run('put t {n: $1, body: $2}', [i, filler]);
+  await persist(db, 'f');
+  db.snapshot = () => {
+    throw new FennecError("quota: the module's memory has no room for the image: the database stands");
+  };
+  db.run('put t $1', [Array.from({ length: 200 }, (_, i) => ({ n: 1000 + i, body: filler }))]);
+  const chunk = await persist(db, 'f');
+  assert.ok(chunk > 0, `the frames stored: ${chunk} bytes`);
+  assert.deepEqual(idb.log.at(-1).map((w) => w[1]), ['f#000000001'], 'appended, not an image');
+  db.run('put t {n: 5000}');
+  delete db.snapshot;
+  await persist(db, 'f');
+  assert.deepEqual(idb.log.at(-1)[0].slice(0, 2), ['put', 'f'], 'folded once the module makes the image');
+  const back = await Fennec.open(wasm);
+  assert.equal(await restore(back, 'f'), true);
+  const rows = (d) => d.rows('get t select n order n').map((r) => r.n);
+  assert.deepEqual(rows(back), rows(db));
+  assert.equal(rows(back).length, 401);
+});
+
 // Each call opened a connection of its own, left open until the collector
 // came for it, and a delete of the database -- or another page's upgrade of
 // it -- waited on every one (web/browser/ found it in Chrome). Closed after
