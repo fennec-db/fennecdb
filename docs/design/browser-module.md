@@ -59,7 +59,7 @@ which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (571.9 KB, 197.7 brotli, against 858.5 and 296.8 with
+module with none (571.9 KB, 197.7 brotli, against 865.6 and 296.8 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
@@ -352,11 +352,13 @@ review of 19 December and each met under a capped memory, is now asked of
 the memory before it grows, and refused where the memory has no room:
 
 - *A read's answer.* `get tasks` of 16 500 rows of 470 bytes at 23 MiB of
-  32 trapped as its JSON doubled, or as `boxed` copied it out. The rows are
-  written with 64 KiB of room asked once they come within 64 KiB of the
-  answer's end, a look at its length a row (`json::rows_array_into`; asked
-  of its capacity too, the look cost 20 000 small rows 1.5%): with none,
-  the answer is an error,
+  32 trapped as its JSON doubled, or as `boxed` copied it out. Each row is
+  written with 64 KiB of room at least, asked -- twice that, so that the
+  rows write 64 KiB before the next ask -- once they come within 64 KiB of
+  the answer's end, a look at its length a row (`json::rows_array_into`;
+  asked of its capacity too, the look cost 20 000 small rows 1.5%; asked
+  for 64 KiB alone, every answer of two rows or more asked again at its
+  second row, below): with none, the answer is an error,
   `quota: the module's memory has no room for the answer`, and what the
   statement wrote stands. `boxed` answers null where it has no room, which
   the page reads as that refusal (`#len`), where it aborted.
@@ -364,12 +366,14 @@ the memory before it grows, and refused where the memory has no room:
   node at `m = 16`, doubled past the memory at 131 072 nodes of 4
   dimensions under 48 MiB; a `@hash` table, which the module keeps whole
   (`maps::Sharded`), at 455 000 keys, 60 MiB of 64. A `put` asks once,
-  before any document is written (`batch_holds`): its graphs for every node
-  its batch places, and each table for as many keys more as it has
+  before any document is written (`batch_holds`) -- a lone document as it is
+  written, of the collection looked up for it there: its graphs for every
+  node its batch places, and each table for as many keys more as it has
   documents, grown for them now where it has less. A `set` asks for its row
-  (`row_holds`), a vector or a key the row holds still asking nothing, and
-  past a look at each table's length only where one is full or the
-  collection keeps a graph. Refused, the write is put back. Asked of each
+  (`row_holds`), a vector or a key the row holds still asking nothing --
+  told by `==` first, and keyed only where `==` finds the two apart -- a
+  table only where it is full, a graph only where the collection keeps one.
+  Refused, the write is put back. Asked of each
   document, the tables' look cost 100 000 rows put 1 000 at a time 0.6%.
   A graph's arrays grow to a power of two of nodes, as one node at a time
   grows them (`nodes_hold`): grown by what each `put` asked, they doubled at
@@ -430,16 +434,20 @@ the memory before it grows, and refused where the memory has no room:
   to be let go of (the `Sink` trait's `rewrite_with`), and a compact of
   documents alone so at 40 MiB of 64. The new graph is asked of the memory
   as a load's is, and stops once the module is short, the graph standing
-  as it was. A graph record's room is asked whole before it is made, and
-  once the module is short the rewrite is refused there
-  (`VectorIndex::record_room`, its lists above level 0 counted as they
-  are), the stores compacted in memory as where the journal refuses the
-  image; a sink that keeps nothing counts the image rather than make it
+  as it was. A graph record's room is asked whole as it is made, before
+  any of it is written, its lists above level 0 as many as `record_bound`
+  counts and those past them asked for as the levels are written
+  (`VectorIndex::record_room`, `levels_into`): with no room, or once the
+  module is short, the rewrite is refused, the stores compacted in memory
+  as where the journal refuses the image; a sink that keeps nothing counts the image rather than make it
   (`NullSink`, `Counted`).
 - *One statement's documents.* The list of a `put`'s documents, the list
   of those it wrote, and the record a block of several collections is
   copied into as it lands are made by `try_reserve_exact` (`exactly`,
-  `Block::record`), the statement refused where they do not fit.
+  `Block::record`), the statement refused where they do not fit -- the two
+  lists of 16 documents or fewer only where the module is short
+  (`docs_list`): while it holds its reserve, which covers them, they are
+  made as natively.
 
 Each is compiled into the module alone. What still doubles unasked is
 smaller than the reserve or follows one of these: a row wider than every
@@ -543,6 +551,89 @@ dimensions put 1 000 at a time 0.7% faster; against main, puts +0.7%,
 sets +0.8%, answers +2.2% (the previous round's look at an answer's
 length, measured there at +0.6% one way round), vectors 1.2% faster
 (fastest of each).
+
+*The guards on the hot paths.* A measurement of 20 December found the
+second round's module slower than the module before the guards on four
+paths every read or write of a kind takes. Its harness drives each module
+through its own `web/fennec.js` in one Node process beside the other, every
+workload alternately round by round and each pair both orders round, the
+module before the guards beside a copy of itself for the floor; each finding
+was traced by a CPU profile and by a build with that guard compiled out.
+
+- *An answer of a few rows*: 2 rows +19%, 10 rows +12%, 100 rows +1.4%, a
+  10-row `near` +1.6%. Asked for 64 KiB, an answer was left 64 KiB of room
+  and its mark at its length, which its second row passed: every answer of
+  two rows or more asked again and grew to 128 KiB by a `realloc` that in
+  dlmalloc copies the old 64 KiB whole, 1.2 us an answer. It now asks for
+  twice the room, its mark 64 KiB short of the end (`room_for_rows`): an
+  answer under 64 KiB asks once, and a long one doubles as before.
+- *A `set` on a collection keeping a graph*: +6.3%, 0.5 us a row.
+  `row_holds` keyed each graph's vector and each `@hash` field of the row
+  and of the version it replaces, by `hash_key` into allocations of their
+  own, whether the `set` wrote the field or not. It now compares a vector, a
+  text or an int as it is first and keys only what that finds apart
+  (`room::kept`; what it finds equal is keyed alike), and asks a table only
+  where it is full. By `Value`'s own `==` the comparison was 524 bytes more.
+- *A `put` of one row*: +2.2%, from its statement's two lists asked by
+  `try_reserve_exact`, two and a half times what `Vec::with_capacity`
+  takes (a CPU profile), and `batch_holds`, which looked the collection up
+  again. The two lists of 16 documents or fewer are made as natively while
+  the module holds its reserve, which covers them, and asked once it is
+  short (`docs_list`); a lone document's room is asked as it is written, of
+  the collection the loop looks up, and only where a table is full or a
+  graph may take a node (`doc_holds`). `batch_holds` keeps what it buys: a
+  `put` of 20 000 rows 4.5% faster than before the guards, each table grown
+  once.
+- *A snapshot with a graph*: +0.5%, put down to `record_room`, which walked
+  every node's levels, and the ids for their width, before the record was
+  made. The room is now asked as the record is made, where its widths are
+  known (`serialize_graph_into`), its lists above level 0 counted as
+  `record_bound` counts them -- twice the `n / (m - 1)` the levels come to
+  on average, and sixteen -- and those past that asked for as the levels
+  are written (`levels_into`): about 45 KB more asked of a 10 000-node
+  graph's 0.86 MB, and no walk.
+
+The same harness, this module (F) against the one before the guards (A,
+caa20a8a) and the second round's (B, main), each pair in one process each
+way loaded and each way round, every workload 36 rounds and those above 100
+rounds more, rounds run while the one-minute load was over 2.5 left out;
+the median of the runs' paired medians, and their range, beside B against A
+as the 20 December runs measured it and A against its copy:
+
+| workload | B against A | F against A | F against B | A's copy against A |
+| --- | ---: | ---: | ---: | ---: |
+| `get` of 2 rows, ×2 000 | +19.4% | −1.2% (−1.9 to +4.9) | −16.5% | −0.9% (−3.0 to +5.6) |
+| `get` of 10 rows, ×2 000 | +12.0% | −0.8% (−1.6 to 0.0) | −9.7% | 0.0% (−1.7 to +1.3) |
+| `get` of 100 rows, ×500 | +1.4% | −0.4% (−1.4 to +0.2) | −2.3% | +0.1% (−1.5 to +1.7) |
+| `near ... limit 10`, ×300 | +1.6% | +0.1% (−1.9 to +0.9) | −1.9% | 0.0% (−0.5 to +0.9) |
+| `set` by key, graph kept, ×2 000 | +6.3% | +1.8% (−2.1 to +5.1) | −4.8% | +0.1% (−4.0 to +5.7) |
+| `put` of one row, bare, ×2 000 | +2.2% | +1.7% (−0.7 to +2.9) | −1.6% | 0.0% (−3.5 to +5.8) |
+| the same, journaled | +2.2% | +1.1% (−1.1 to +1.7) | −0.9% | +0.2% (−3.8 to +6.5) |
+| `put` of 20 000 rows | −4.3% | −4.5% (−4.9 to −3.8) | +0.4% | +0.1% (−0.4 to +1.5) |
+| snapshot, 10 000 nodes | +0.5% | +0.5% (−1.9 to +0.7) | −0.1% | 0.0% (−0.2 to +1.5) |
+| `compact`, 8 000 rows, journaled | −0.2% | +0.2% (+0.1 to +0.4) | 0.0% | 0.0% (−0.1 to +0.1) |
+| first read by key after a load | 0.0% | +0.6% (+0.1 to +1.0) | +0.1% | 0.0% (−0.1 to +3.2) |
+
+Every other workload of the harness -- reads by id and key, answers of 1,
+1 000, 5 000 and 20 000 rows, vectors put, loads, persist and restore -- is
+within A's copy of A or faster. The four paths are B's again or faster than
+A, but the rows that stand past A's copy stand as far from B, where nothing
+of theirs changed: a build with the snapshot's ask compiled out measured
++0.1 to +0.7% from A, one with all three of the single `put`'s guards
+compiled out +1.5 to +1.9% (200 rounds each way round), as far as the
+module with them, and A's own tree with one inert function added moved the
+long workloads by 0.4% at most. An earlier build with this `put` measured
++0.5% from A (−0.7 to +1.5) in four runs of 150 rounds. What remains is not the guards this
+changed; the first read's table, asked a key at a time (`hash_of`), and
+the build paths' looks were not measured apart. The module: 886 374 bytes
+against main's 885 513 raw (+861), 368 445 against 368 089 gzip -9 (+356),
+304 344 against 303 971 brotli -q 11 (+373); without the indexes +639,
++212 and -22, with no feature +661, +252 and +3 (`make size-report
+BASE=origin/main`): `serialize_into` +438 with the record's room and the
+levels' count, `execute_inner` +420 with the `put`'s lists and its lone
+document's look, `hashes_hold` +181, `image_into` -212. The native build is
+still main's: the perf gate's program has one `__text`, 3 383 296 bytes,
+one SHA-256, on main and with this.
 
 *Rejected.* A reserve of a fraction of the memory, which would cover every
 doubling: an eighth is 12.5% of what a page past its memory could hold,

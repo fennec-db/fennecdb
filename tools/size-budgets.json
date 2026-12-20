@@ -28,8 +28,8 @@
     "fennec.wasm": {
       "of": "make wasm: the module @fennecdb/web ships, every feature",
       "raw": {
-        "measured": 879140,
-        "budget": 885734
+        "measured": 886374,
+        "budget": 893022
       },
       "gzip": {
         "measured": 368077,

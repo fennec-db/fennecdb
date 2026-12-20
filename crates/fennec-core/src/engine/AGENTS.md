@@ -50,8 +50,10 @@ list and a block's frames (`frames_hold`) by `try_reserve` or the statement
 is refused -- a structure that comes to double past 4 MiB in the module owes
 the same. So are asked before they grow: a graph's arrays for the nodes a
 `put` or a `set` places, to a power of two of nodes, and a `@hash` table
-for their keys, a `put` once (`batch_holds`, `row_holds`), a statement's
-list of documents and a block's record (`exactly`), the journal's records
+for their keys, a `put` once, a `set` only where a table is full or a
+vector moves (`batch_holds`, `row_holds`), a statement's
+list of documents -- of a few only once short (`docs_list`) -- and a
+block's record (`exactly`), the journal's records
 and the image a compact makes into it (fennec-wasm's `JournalSink`, a drain
 handing its buffer over; a sink keeping nothing counts it), the graph a
 load, a compact or `create index` builds -- arrays, arena chunks, rows
@@ -67,7 +69,10 @@ system's memory, never the reserve's, so a text or a seed the memory cannot
 hold is refused before it runs (`roomIn`). `web/fennec.sync.test.js` holds a
 seed and a write past a capped memory, `web/fennec.test.js` a statement
 read past it, a module at 4 GiB, and an answer, a compact, a table, a
-graph, a graph's compact and a load at eight memories past it.
+graph, a graph's compact and a load at eight memories past it. A guard asks
+only where what it guards can grow; one on a path every read or write of a
+kind takes is measured in the module against the module without it, both
+orders, before it lands.
 
 **[Writes are handed over to the mapped file.](../../../../docs/design/storage.md#handover)**
 Past `HANDOVER_AT` or `HANDOVER_DOCS`, `Database::hand_over` points the
