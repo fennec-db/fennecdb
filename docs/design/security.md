@@ -148,7 +148,12 @@ where an operator meets it:
 - **Whoever holds the server's token** owns the database: every row,
   every schema, `append-only` collections included. On a node, the admin
   token reads every tenant and every hook secret; on a router, its token
-  reaches every node's admin token through the directory.
+  reaches every node's admin token through the directory. *Not defended*:
+  a node's `--replication-token` reads every tenant of every node sharing
+  it, the node stream (`POST /_replication/tenants`) included, which needs
+  no tenant's name. Per-tenant tokens would conflict with the one node
+  stream and with a standby following every tenant; a node identity by
+  mutual TLS is a 1.x idea.
 - **Denial of service by work a client may ask for.** An authenticated
   client can ask for work that costs memory and time (`--max-memory` is
   fennec-server's bound); a peer holding many connections, each in its
