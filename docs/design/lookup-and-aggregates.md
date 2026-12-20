@@ -58,9 +58,9 @@ read lock, since a `lookup` is never pinned ([engine.md](engine.md#pinned-reads)
 `get a lookup b on status = status required where <false>` tested |a| x
 |bucket| children for an answer of none, from any token that reads two
 collections sharing a `@hash` value. 2 000 parents under one key whose
-2 000 children `required` passes none of took 120 ms, and take 0.24; a
-level whose `where` passes none of them 118 ms, and 0.32; three such levels
-of 200, 208 ms, and 0.04 (`make lookup-bench ARGS=shared`). What is kept is
+2 000 children `required` passes none of took 120 ms, and take 0.21; a
+level whose `where` passes none of them 119 ms, and 0.29; three such levels
+of 200, 212 ms, and 0.04 (`make lookup-bench ARGS=shared`). What is kept is
 a key whose working out tested more than `MEMO_PAST` (64) children, the
 levels below counted. Kept at every key, 20 000 parents of 10 children each
 their own took 10.6 ms under `required` against 8.2 -- a map's insert a
@@ -74,7 +74,11 @@ nothing. An address is hashed by `Fx`, a multiply a word, since no one
 writes an address: std's SipHash cost some 520 instructions more an entry,
 0.8% of a `required` over 2 000 parents of 100 children each their own. A
 prefix, which a row's values write, keeps std's random keys, as an index's
-map does. Keys each a parent's own are not slower for it: in instructions
+map does, in the map a group's key and number are kept in, its value a
+bucket of one (`Bucket::one`) -- and in the browser module so does an
+address, as its bytes: maps of their own were 2.8 KB of it. The module grew
+0.7 KB, 0.3 KB brotli, and 1.3 KB, 0.5 KB and 0.6 KB brotli, without the
+indexes and with no feature (`make size-report BASE=fab7ec8b`). Keys each a parent's own are not slower for it: in instructions
 a request against main, six identities a build (`make instr-compare
 PKG=fennec-core EXAMPLE=lookups
 MODES=i-page,i-required,i-joined-page,i-joined-required,i-own10,i-own100,i-own100-level`),

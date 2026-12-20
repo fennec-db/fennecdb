@@ -276,7 +276,7 @@ keeps the parent, what a level that folds makes of them — depends on the key
 alone, so a level works it out once a statement rather than once a parent,
 and a chain costs its buckets rather than their product: 2 000 parents under
 one key whose 2 000 children <code>required</code> passes none of took
-120 ms and take 0.24 ms, three such levels of 200 took 208 ms and take
+120 ms and take 0.21 ms, three such levels of 200 took 212 ms and take
 0.04 ms. In a <a href="/docs/fennecql#named-statements">named statement</a>
 every level's children count against <code>--call-max-rows</code>, each
 key's once.</p>

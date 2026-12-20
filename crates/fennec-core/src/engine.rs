@@ -6261,36 +6261,54 @@ enum Kin<'a> {
 /// stays where it is -- and a run's by its prefix. An `id` key's one row is
 /// none of them: it is a probe of its own whatever the parents share. Each
 /// map is made at its first entry, so a lookup that keeps nothing hashes
-/// nothing. An address is hashed by `Fx`, a multiply a word: no one writes
-/// an address, and std's SipHash cost some 520 instructions more an entry
-/// kept and read, 0.8% of a `required` over 2 000 parents of 100 children
-/// each their own. A prefix, which a row's values write, is hashed by
-/// std's random keys, as an index's map is.
+/// nothing.
 #[derive(Default)]
 struct Memo {
-    buckets: Option<HashMap<DocId, u32, std::hash::BuildHasherDefault<crate::maps::Fx>>>,
-    runs: Option<HashMap<Vec<u8>, u32>>,
+    /// Natively, an address hashed by `Fx`, a multiply a word: no one
+    /// writes an address, and std's SipHash cost some 520 instructions more
+    /// an entry kept and read, 0.8% of a `required` over 2 000 parents of
+    /// 100 children each their own.
+    #[cfg(not(target_arch = "wasm32"))]
+    places: Option<HashMap<DocId, u32, std::hash::BuildHasherDefault<crate::maps::Fx>>>,
+    /// A prefix -- and in the browser module an address, as its bytes --
+    /// its value a bucket of one: the map a group's key and number are kept
+    /// in ([`Bucket::one`]), one copy of its code in the browser module,
+    /// where maps of their own were 2.8 KB. Natively std's random keys hash
+    /// a prefix, which a row's values write, as an index's map is hashed.
+    keyed: Option<crate::maps::Map<Vec<u8>, Bucket>>,
 }
 
 impl Memo {
     fn get(&self, kin: &Kin) -> Option<u32> {
-        match kin {
-            Kin::Bucket(b) => self.buckets.as_ref()?.get(&place(b)).copied(),
-            Kin::Run(k) => self.runs.as_ref()?.get(&k[..]).copied(),
-            Kin::None | Kin::One(_) => None,
-        }
+        let key = match kin {
+            #[cfg(not(target_arch = "wasm32"))]
+            Kin::Bucket(b) => return self.places.as_ref()?.get(&place(b)).copied(),
+            #[cfg(target_arch = "wasm32")]
+            Kin::Bucket(b) => place(b).to_le_bytes().to_vec(),
+            Kin::Run(k) => k.to_vec(),
+            Kin::None | Kin::One(_) => return None,
+        };
+        // Looked up as the `Vec` it holds, not a slice, which would be its
+        // search compiled again (`HashIndex::get`).
+        let v = self.keyed.as_ref()?.get(&key)?.first()?;
+        Some(v as u32)
     }
 
     fn put(&mut self, kin: &Kin, v: u32) {
-        match kin {
+        let key = match kin {
+            #[cfg(not(target_arch = "wasm32"))]
             Kin::Bucket(b) => {
-                self.buckets.get_or_insert_default().insert(place(b), v);
+                self.places.get_or_insert_default().insert(place(b), v);
+                return;
             }
-            Kin::Run(k) => {
-                self.runs.get_or_insert_default().insert(k.to_vec(), v);
-            }
-            Kin::None | Kin::One(_) => {}
-        }
+            #[cfg(target_arch = "wasm32")]
+            Kin::Bucket(b) => place(b).to_le_bytes().to_vec(),
+            Kin::Run(k) => k.to_vec(),
+            Kin::None | Kin::One(_) => return,
+        };
+        self.keyed
+            .get_or_insert_default()
+            .insert(key, Bucket::one(v as DocId));
     }
 }
 
