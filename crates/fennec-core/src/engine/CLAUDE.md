@@ -48,11 +48,21 @@ trap: a segment is sealed short (`land_sealed`), the id index and the
 documents' maps grow by what the write needs (`doubled_or_short`), the token
 list and a block's frames (`frames_hold`) by `try_reserve` or the statement
 is refused -- a structure that comes to double past 4 MiB in the module owes
-the same. `fennec_alloc` hands out the system's memory, never the
-reserve's, so a text or a seed the memory cannot hold is refused before it
-runs (`roomIn`). `web/fennec.sync.test.js` holds a seed and a write past a
-capped memory, `web/fennec.test.js` a statement read past it and a module at
-4 GiB.
+the same. So are asked before they grow: a graph's arrays for the nodes a
+`put` or a `set` places and a `@hash` table for a document's key
+(`graphs_hold`, `hashes_hold`), a statement's list of documents and a
+block's record (`exactly`), the journal's records and the image a compact
+makes into it (fennec-wasm's `JournalSink`, a drain handing its buffer
+over), a load's graph arrays (`VectorIndex::try_reserve`, the load answering
+-1, the database emptied, never 1, which `restore` takes for no database)
+and the table a first read builds (`hash_of`, refused and kept unbuilt); a
+read's answer is an error (`rows_array_into`) and `boxed` answers null
+(`#len`), never an abort. `fennec_alloc` hands out the system's memory,
+never the reserve's, so a text or a seed the memory cannot hold is refused
+before it runs (`roomIn`). `web/fennec.sync.test.js` holds a seed and a
+write past a capped memory, `web/fennec.test.js` a statement read past it,
+a module at 4 GiB, and an answer, a compact, a table, a graph and a load
+past it.
 
 **[Writes are handed over to the mapped file.](../../../../docs/design/storage.md#handover)**
 Past `HANDOVER_AT` or `HANDOVER_DOCS`, `Database::hand_over` points the

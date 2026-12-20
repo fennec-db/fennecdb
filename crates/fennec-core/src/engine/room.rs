@@ -30,6 +30,14 @@
 //! its documents are written, and grow so only where the memory has room
 //! ([`frames_hold`]).
 //!
+//! What else grows past the reserve at once asks the memory before it
+//! grows, and is refused where it has no room, never a trap: a graph's
+//! arrays and a `@hash` table as a write grows them ([`graphs_hold`],
+//! [`hashes_hold`]), a statement's lists of documents ([`exactly`]), a
+//! block's record, a page's journal (fennec-wasm's `JournalSink`), a load's
+//! graph arrays and the table a first read builds, and a read's answer
+//! ([`no_room_for_answer`]).
+//!
 //! Native builds have no reserve and are never short: a server is held to
 //! `--max-memory` before a write (`fennec_http`'s `over_ceiling`) and to a
 //! tenant's quota as it lands.
@@ -202,7 +210,10 @@ pub(super) fn hashes_hold(
     old: Option<&Document>,
 ) -> Result<()> {
     for (name, ix) in c.hashes.iter_mut() {
-        let Some(ix) = ix.get_mut() else { continue };
+        // Full, its length its capacity, before the key is looked at.
+        let Some(ix) = ix.get_mut().filter(|ix| ix.map.len() == ix.map.capacity()) else {
+            continue;
+        };
         let adds = doc.at(name).is_some() && !old.is_some_and(|o| same(o.at(name), doc.at(name)));
         if adds && !ix.map.try_reserve(1) {
             return Err(refused());

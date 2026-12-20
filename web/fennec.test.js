@@ -1594,7 +1594,7 @@ test('a module at 4 GiB takes its reserve back once a write past its memory is r
 // module stopped". An answer the memory holds once and not twice: the rows
 // of `get tasks` at 23 MiB of 32, made by doubling and copied out again
 // (`json::rows_array_into`, `boxed`).
-test('an answer past the module\'s memory is refused, what the statement wrote standing', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+test("an answer past the module's memory is refused, what the statement wrote standing", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
   const r = pastMemory(512, `
     let n = 0;
     while (mib() < 18) { db.run('put tasks $1', [rows(n, 500)]); n += 500; }
@@ -1613,7 +1613,7 @@ test('an answer past the module\'s memory is refused, what the statement wrote s
 // trapped. The image is made into the journal's own buffer, asked of the
 // memory as it grows, and a drain hands that buffer over: a compact with no
 // room is refused, the journal as it was, and drains as frames.
-test('a compact past the module\'s memory with the journal on is refused or lands, and the journal drains', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+test("a compact past the module's memory with the journal on is refused or lands, and the journal drains", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
   const r = pastMemory(1024, `
     db.journal();
     let n = 0, i = 0;
@@ -1669,7 +1669,7 @@ for (const [what, pages, create, made] of [
 // key. The load is refused and the database emptied -- never answered as
 // bytes that are no database, which `restore` lets go of -- and the read is
 // refused, the next building it again.
-test('an image whose load has no room in the module\'s memory is refused, never taken for no database', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+test("an image whose load has no room in the module's memory is refused, never taken for no database", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const maker = await Fennec.open(wasm);
   maker.run('create collection tasks (key text @hash, e vector<16> @hnsw(cosine, m=16, ef_construction=8))');

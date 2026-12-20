@@ -492,8 +492,9 @@ system, then <code>getFile()</code>), open them where there is room —
 (<code>removeEntry('notes.fennec~')</code>): the next <code>openFile</code>
 takes the file as it stands.</p>
 
-<p>A module that traps -- out of memory while it answers, say -- is left
-where it stopped, so every later call on any of its databases throws one
+<p>A module that traps -- out of memory in a structure that does not ask
+first (<a href="limits.html#past-the-browsers-memory">past the browser's
+memory</a>), say -- is left where it stopped, so every later call on any of its databases throws one
 <code>FennecError</code>: the module stopped, and the database has to be
 opened again (<code>Fennec.open</code>, then <code>openFile</code> or
 <code>restore</code>). The file holds every write <code>run</code> answered

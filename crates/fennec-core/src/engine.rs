@@ -4436,7 +4436,7 @@ impl Collection {
             if let Err(e @ Error::Quota(_)) = built {
                 return Err(e);
             }
-            return d.or_build(|| built).map(Some);
+            let _ = d.0.set(built);
         }
         d.or_build(|| hash_of(&self.store, pos, keys, fold))
             .map(Some)
@@ -13175,7 +13175,13 @@ impl Database {
         // and a `put` of 100 documents writing over rows 685, where the
         // store's mark held from the batch's start -- seven words -- and
         // whether the collection keeps a graph made them 10 and 983.
+        #[cfg(not(target_arch = "wasm32"))]
         let mut written: Vec<Document> = Vec::with_capacity(built.len());
+        // In the module asked of the memory, as the list of them is.
+        #[cfg(target_arch = "wasm32")]
+        let mut written: Vec<Document> = Vec::new();
+        #[cfg(target_arch = "wasm32")]
+        room::exactly(&mut written, built.len())?;
         #[cfg(not(target_arch = "wasm32"))]
         let prepared = ready.is_some();
         #[cfg(target_arch = "wasm32")]

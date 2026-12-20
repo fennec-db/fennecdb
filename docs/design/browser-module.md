@@ -345,13 +345,71 @@ closes the frames with in place): a `put` of 12 000 rows at 39 MiB of 64
 trapped as its frames doubled from 4 MiB to 8. Each is asked only in the branch
 that grows: asked of every frame, the segment's `Arc` looked at twice, it
 cost a 300 000-row seed 2% (1 137 to 1 160 ms at the median). A structure
-that comes to double past 4 MiB in the module owes the same; what remains --
-a hash table's or the graph's arrays, a read's answer copied out by `boxed`,
-the record a block of several collections is copied into as it lands, a
-persisted page's journal (its tail, and the image a rewrite copies), the
-list of one statement's hundreds of thousands of documents -- can still
-stop the module where the memory has no room for it, which then says to
-open the database again.
+that comes to double past 4 MiB in the module owes the same.
+
+What the reserve still left able to stop the module, found by the outside
+review of 19 December and each met under a capped memory, is now asked of
+the memory before it grows, and refused where the memory has no room:
+
+- *A read's answer.* `get tasks` of 16 500 rows of 470 bytes at 23 MiB of
+  32 trapped as its JSON doubled, or as `boxed` copied it out. The rows are
+  written with room for the widest row yet asked before each, 64 KiB at the
+  least (`json::rows_array_into`): with none, the answer is an error,
+  `quota: the module's memory has no room for the answer`, and what the
+  statement wrote stands. `boxed` answers null where it has no room, which
+  the page reads as that refusal (`#len`), where it aborted.
+- *A graph's arrays and a `@hash` table.* The level-0 links, 128 bytes a
+  node at `m = 16`, doubled past the memory at 131 072 nodes of 4
+  dimensions under 48 MiB; a `@hash` table, which the module keeps whole
+  (`maps::Sharded`), at 455 000 keys, 60 MiB of 64. A `put` asks its graphs
+  once for every node its batch places (`graphs_hold`, before any document
+  is written), each document asks the tables it files a key in
+  (`hashes_hold`, a look at the table's length unless it is full), and a
+  `set` asks both for its row, a vector or a key the row holds still asking
+  nothing. Refused, the write is put back.
+- *A page's journal.* A compact with the journal on built its image by
+  doubling, copied it into the journal (`bytes.to_vec()`), and a drain
+  joined it and the frames into a third buffer that `boxed` copied again:
+  three to four times the image, and at 51 MiB of 64 a trap. The journal
+  now keeps its bytes in the buffer a drain answers, room for the drain's
+  head before them (fennec-wasm's `Journal`): a compact makes its image
+  straight into it (`JournalSink::rewrite_with`), each write asked by
+  `try_reserve`, and a drain hands the buffer over, its spare given back. A
+  record or an image the memory has no room for is refused before the
+  journal takes any of it, `Error::Quota`, which `land` and a compact pass
+  on without failing the database: the block is put back, or the compact
+  refused, its stores compacted in memory and the journal's frames as they
+  were -- records, which an image followed by them reads as the same
+  database.
+- *A load.* An image of 120 000 rows of 16 dimensions is 15 MB; its load,
+  building the graph again from the rows, asked 15 MiB of links at once
+  (`VectorIndex::reserve`) and trapped at 32 MiB. Asked of the memory
+  (`VectorIndex::try_reserve`), the load is refused: `fennec_load` answers
+  -1 and empties the database, as it does for collation data it lacks --
+  never 1, which `restore`'s `loads` takes for bytes that are no database
+  and lets go of. At 48 MiB the load lands and the first read by the
+  `@hash` key built the table whole and trapped: built asking `try_reserve`
+  (`hash_of`), that read is refused and the table kept unbuilt, so the next
+  read builds it again (`Collection::hash`).
+- *One statement's documents.* The list of a `put`'s documents, the list
+  of those it wrote, and the record a block of several collections is
+  copied into as it lands are made by `try_reserve_exact` (`exactly`,
+  `Block::record`), the statement refused where they do not fit.
+
+Each is compiled into the module alone. What still doubles unasked is
+smaller than the reserve or follows one of these: a row wider than every
+one before it, the lists a graph's batch links with, a text index's words,
+an ordered index -- the reserve covers those to 4 MiB, and past it the
+module still says to open the database again. A replica's apply that the
+journal refuses fails the database as a storage error, rather than put the
+records back: its cursor and the records it landed before would have to be
+told apart. The review's suggestion for the load -- the page asking room
+for about the image's size again before it hands the image over, as
+`roomIn` asks for a seed -- was tried and dropped: the 15 MB image passed
+it at 32 MiB and the load trapped all the same (a vector image's load builds
+about twice the image), asking twice its size would refuse images of
+documents alone that load, and the 15 MB grown and freed left the module
+short after a load that main's module finished with its reserve held.
 
 `fennec_alloc`, the page's buffers, hands out the system's memory and never
 the reserve's: a text, a parameter or an image the memory cannot hold is

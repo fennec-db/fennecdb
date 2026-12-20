@@ -353,7 +353,7 @@ pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
         #[cfg(target_arch = "wasm32")]
         let at = out.len();
         #[cfg(target_arch = "wasm32")]
-        if out.try_reserve(widest).is_err() {
+        if out.capacity() - out.len() < widest && out.try_reserve(widest).is_err() {
             *out = String::new();
             return;
         }
