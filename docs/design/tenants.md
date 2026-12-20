@@ -137,8 +137,66 @@ node's tenants follow when the router records the pair
 (`POST /_admin/tenants/<t>/follow`, each: the file says so on disk before
 the follow is answered, [replication.md](replication.md#replication)), a
 failover that moved every
-tenant ends the pair, and no tenant is placed on or moved to a standby. A
-tenant whose follower runs is never closed as idle: the follower holds the
+tenant ends the pair, and no tenant is placed on or moved to a standby.
+The router sends each of those follows under the tenant's claim
+(`set_node`), which a failover promotes under (`failover`,
+`fail_over_held`, `failover_replicas`) and a move holds from its freeze to
+its flip. Sent under none, a pair recorded again -- a token changed, the
+node added again -- beside a failover of the node had the standby told to
+follow after the failover had promoted the same copy: forced in that
+order, `acme`'s follow held on its way to the standby, the failover run,
+then the follow let go, the promoted copy followed its old primary again,
+and the tenant, placed on it, answered every write 403, a replica's, until
+an operator promoted it by hand
+(`a_standbys_follow_never_lands_after_a_failovers_promotion`). A tenant
+another operation holds -- a failover, a move, a quota or a hook secret
+being set, a repair, each under the claim -- is logged, named in the
+answer's `unreplicated`, and followed by a thread once that operation lets
+it go, if it is still the node's, waited for as `fail_over_held` waits and
+given up after `HELD_WAIT` (`follow_once_free`,
+`a_tenant_held_as_its_pair_is_recorded_is_followed_once_let_go`). Left to
+the pair recorded again, as first built, a tenant a quota set held as an
+operator recorded the pair stayed its old primary's file, no copy a failover
+could promote, while `fennec_router_tenants_unreplicated` counted the
+standby as its copy (`Directory::uncopied`), and nothing tried again: the
+repair gives replicas, and leaves a pair's nodes alone. Under the claim the
+placement is read again: the loop reads its list once, and a tenant a
+failover or a move took off the node before its turn is no copy of the
+pair's to follow -- a failover that left a tenant behind keeps the pair
+recorded, so the standby was still found and told. While the loop or that
+thread holds a tenant, through its calls to the standby -- the create, the
+follow, the quota and hook secrets, each bounded by `--upstream-timeout`
+(60 s by default) -- a failover on a lease meeting it waits for it
+(`fail_over_held`), one by hand names it `failed` (502), and a move is
+refused (409). Rejected: waiting for the claim inside the operator's `PUT`,
+which a move holds through its whole copy; and leaving the order to the
+node, which keeps the later of the two whole at best (#938's
+`Tenant::steer`): the later is the follow, the wrong one for a directory
+that placed the tenant on the copy. It costs about 120 ns a tenant -- a
+claim taken and let go and the placement read, a release build's stand-in
+of the three, best of 5 x 2 000 000 at a load of 2 on 8 cores -- beside the
+two calls each tenant makes to the standby, and a thread only where a
+tenant was held, on an operator's path no request or write runs.
+
+The order holds for a follow the standby answers within
+`--upstream-timeout`. One it does not is named `unreplicated` as the claim
+is let go, and may still be on its way: a failover promoting the copy then
+has it land after the promotion, and the tenant answers writes 403 as
+before. #942's review forced it so -- the follow held past the test
+router's 10 s, the failover run, then the follow let go: the standby
+answered `PUT 409, promote 200, follow 200`, and the write through the
+router 403 -- and the router cannot close it: it cannot call back a
+request it gave up on, and taking the claim for longer narrows the window
+without closing it. A follow the router gave up on is named, and its later
+landing shown
+(`a_follow_not_answered_in_time_is_named_unreplicated_and_may_land_later`);
+only the node can refuse a follow older than a promotion, the follow
+carrying what the node compares with its promotion's, which is
+fennec-http's (`tenants.rs`). Until it does, a tenant named `unreplicated`
+for a follow not answered whose writes answer 403 after a failover is
+promoted by hand (`POST /_admin/tenants/<t>/promote` on its node).
+
+A tenant whose follower runs is never closed as idle: the follower holds the
 database rather than the tenant, and a close left it writing the file under
 the next instance. Nor is one whose database anything else holds beside the
 queries -- a compact or a warm-up for its whole run (`Tenant::db_in_use`):
