@@ -600,7 +600,10 @@ which the router sends on every forward, <code>X-Forwarded-For</code> or
 <code>--admin-token</code>, which only the router holds. The router's
 <code>--token</code> guards <code>/_shard/</code>; like the nodes, it refuses to
 listen on a non-loopback address without one unless given
-<code>--insecure</code>. A node with no data token answers only requests made
+<code>--insecure</code>. The router's directory holds each node's admin token
+as written: treat the directory file, a standby router's copy and any backup
+of it as a secret store, seal a backup with <code>fennec backup --key-file</code>,
+and trust a standby's disk as much as the router's. A node with no data token answers only requests made
 under this machine's name, <code>localhost</code> or an address, through the
 router as straight to it (<a href="#cors">CORS through the router</a>), and
 through a router listening past loopback none unless both run

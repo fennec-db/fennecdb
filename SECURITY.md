@@ -227,6 +227,13 @@ These are deliberate. The [server](https://fennecdb.com/docs/server),
 [import](https://fennecdb.com/docs/import) pages explain most of them, and
 [limits](https://fennecdb.com/docs/limits) the ceilings:
 
+- **A node's `--replication-token` reads every tenant on every node that
+  shares it.** One token serves every tenant's `/t/<tenant>/_replication`
+  and the node stream (`POST /_replication/tenants`), which streams every
+  tenant of the node without being told their names; in a `--replicas`
+  region every node and archiver holds the same one. The cluster is the
+  trust boundary, so keep the token to the nodes, standbys and archivers
+  that follow, and send it over HTTPS.
 - **TLS is off until a certificate is given.** `fennec-server` and
   `fennec-shard` speak plain HTTP unless `--tls-cert` and `--tls-key` are
   passed, which make a listener HTTPS alone; without them a token and the data
