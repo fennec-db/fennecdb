@@ -7,6 +7,8 @@
 use fennec_bucket::Bucket;
 use fennec_http::objects::{Created, Objects};
 use std::io::Write;
+use std::num::NonZeroU16;
+use std::sync::Mutex;
 
 fn named() -> Bucket {
     let url = std::env::var("FENNEC_BUCKET_URL").expect("FENNEC_BUCKET_URL names the bucket");
@@ -77,6 +79,76 @@ fn every_call_against_a_real_store() {
         b.delete(k).unwrap();
     }
     assert_eq!(b.first("t/").unwrap(), None);
+}
+
+/// A listing of more keys than a page, and of more uploads, on the store
+/// itself: told pages of two, seven keys cross four pages by the store's
+/// continuation tokens, from the start and after a key, and six uploads
+/// left as a crash leaves them -- two of one key, on either side of a
+/// page -- cross three by its key and upload id markers, listed whole and
+/// then aborted as the walk goes. Every other test here lists less than a
+/// page, so a store's `IsTruncated`, its tokens and its markers -- what a
+/// line past a thousand keys meets -- were met by the stand-in's alone.
+/// Mutations: the continuation token or the markers not sent -- the first
+/// page named again and refused; the id marker not sent -- the second
+/// upload of `pages/u/1` left out or listed twice.
+#[test]
+#[ignore = "needs a store: FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* variables"]
+fn a_listing_crosses_its_pages() {
+    let b = named().page_size(NonZeroU16::new(2).unwrap());
+    let keys: Vec<String> = (0..7).map(|i| format!("pages/k/{i}")).collect();
+    for k in &keys {
+        assert_eq!(b.create(k, k.as_bytes()).unwrap(), Created::Created, "{k}");
+    }
+    let mut listed = Vec::new();
+    b.list("pages/k/", "", &mut |k, n| {
+        listed.push((k.to_string(), n));
+        true
+    })
+    .unwrap();
+    let want: Vec<(String, u64)> = keys.iter().map(|k| (k.clone(), 9)).collect();
+    assert_eq!(listed, want);
+    let mut after = Vec::new();
+    b.list("pages/k/", "pages/k/2", &mut |k, _| {
+        after.push(k.to_string());
+        true
+    })
+    .unwrap();
+    assert_eq!(after, keys[3..]);
+    // Uploads begun and never completed nor aborted, as a writer that
+    // crashed leaves them: the fill unwinds past the client's abort, by
+    // `resume_unwind`, which runs no panic hook to print it.
+    let left = [
+        "pages/u/0",
+        "pages/u/1",
+        "pages/u/1",
+        "pages/u/2",
+        "pages/u/3",
+        "pages/u/4",
+    ];
+    for k in left {
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            b.create_with(k, (16 << 20) + 1, &mut |_| {
+                std::panic::resume_unwind(Box::new("a writer crashed"))
+            })
+        }));
+        assert!(crashed.is_err(), "{k}");
+    }
+    let seen = Mutex::new(Vec::new());
+    let none = b
+        .abort_uploads("pages/u/", &|k| {
+            seen.lock().unwrap().push(k.to_string());
+            false
+        })
+        .unwrap();
+    assert_eq!(none, 0);
+    assert_eq!(seen.into_inner().unwrap(), left);
+    assert_eq!(b.abort_uploads("pages/u/", &|_| true).unwrap(), left.len());
+    assert_eq!(b.abort_uploads("pages/u/", &|_| true).unwrap(), 0);
+    for k in &keys {
+        b.delete(k).unwrap();
+    }
+    assert_eq!(b.first("pages/").unwrap(), None);
 }
 
 /// Keys a user's prefix may hold, each signed as the store reads it --
