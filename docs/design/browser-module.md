@@ -438,9 +438,20 @@ the memory before it grows, and refused where the memory has no room:
   any of it is written, its lists above level 0 as many as `record_bound`
   counts and those past them asked for as the levels are written
   (`VectorIndex::record_room`, `levels_into`): with no room, or once the
-  module is short, the rewrite is refused, the stores compacted in memory
-  as where the journal refuses the image; a sink that keeps nothing counts the image rather than make it
-  (`NullSink`, `Counted`).
+  module is short -- the ask itself giving the reserve up among it -- the
+  rewrite is refused, the stores compacted in memory as where the journal
+  refuses the image; a sink that keeps nothing counts the image rather than
+  make it (`NullSink`, `Counted`). Written on where the ask had taken the
+  reserve, the record's halves, made beside it, found neither memory nor
+  reserve: under 64 MiB, filled through `fennec_alloc` but for the image's
+  chunks and every other KiB, a snapshot of 47 000 to 48 500 nodes of 8
+  dimensions stopped the module, which the room asked before the record
+  had refused. A snapshot refused so throws in the page:
+  `fennec_snapshot_chunks` let the refusal go and the page took the image
+  up to that record for the whole one -- stored, every collection after it
+  was lost -- and now answers `u32::MAX` (room) or `u32::MAX - 1`, which
+  `snapshotChunks` throws (the module's own words in a chunk were 456
+  bytes of it more).
 - *One statement's documents.* The list of a `put`'s documents, the list
   of those it wrote, and the record a block of several collections is
   copied into as it lands are made by `try_reserve_exact` (`exactly`,
@@ -574,6 +585,13 @@ was traced by a CPU profile and by a build with that guard compiled out.
   text or an int as it is first and keys only what that finds apart
   (`room::kept`; what it finds equal is keyed alike), and asks a table only
   where it is full. By `Value`'s own `==` the comparison was 524 bytes more.
+  Compared so at every row, the graph's vector with itself, a `set` by
+  `n` still read +1.2 to +2.9% from A (a review's 150 rounds each way), and
+  a build with `row_holds` compiled out 0.9 to 2.8% faster than with it:
+  the graphs are now asked only where a pair of the `set` writes a graph's
+  field (`row_holds`, the pairs' positions in the schema), a field no pair
+  writes being the one the row held -- the module registers no hook to
+  change it.
 - *A `put` of one row*: +2.2%, from its statement's two lists asked by
   `try_reserve_exact`, two and a half times what `Vec::with_capacity`
   takes (a CPU profile), and `batch_holds`, which looked the collection up
@@ -591,49 +609,76 @@ was traced by a CPU profile and by a build with that guard compiled out.
   `record_bound` counts them -- twice the `n / (m - 1)` the levels come to
   on average, and sixteen -- and those past that asked for as the levels
   are written (`levels_into`): about 45 KB more asked of a 10 000-node
-  graph's 0.86 MB, and no walk.
+  graph's 0.86 MB, and no walk. A build with that ask compiled out measured
+  as far from A as the module with it (+0.1 to +0.7%): what is left of the
+  +0.5% is not the ask.
 
-The same harness, this module (F) against the one before the guards (A,
+The same harness, this module against the one before the guards (A,
 caa20a8a) and the second round's (B, main), each pair in one process each
-way loaded and each way round, every workload 36 rounds and those above 100
-rounds more, rounds run while the one-minute load was over 2.5 left out;
+way loaded and each way round: every workload 36 rounds, the quick ones a
+review of this round touched 150 rounds more, and those still widest 300
+more; rounds run while the one-minute load was over 2.5 left out. Each cell
 the median of the runs' paired medians, and their range, beside B against A
 as the 20 December runs measured it and A against its copy:
 
-| workload | B against A | F against A | F against B | A's copy against A |
+| workload | B against A | this against A | this against B | A's copy against A |
 | --- | ---: | ---: | ---: | ---: |
-| `get` of 2 rows, ×2 000 | +19.4% | −1.2% (−1.9 to +4.9) | −16.5% | −0.9% (−3.0 to +5.6) |
-| `get` of 10 rows, ×2 000 | +12.0% | −0.8% (−1.6 to 0.0) | −9.7% | 0.0% (−1.7 to +1.3) |
-| `get` of 100 rows, ×500 | +1.4% | −0.4% (−1.4 to +0.2) | −2.3% | +0.1% (−1.5 to +1.7) |
-| `near ... limit 10`, ×300 | +1.6% | +0.1% (−1.9 to +0.9) | −1.9% | 0.0% (−0.5 to +0.9) |
-| `set` by key, graph kept, ×2 000 | +6.3% | +1.8% (−2.1 to +5.1) | −4.8% | +0.1% (−4.0 to +5.7) |
-| `put` of one row, bare, ×2 000 | +2.2% | +1.7% (−0.7 to +2.9) | −1.6% | 0.0% (−3.5 to +5.8) |
-| the same, journaled | +2.2% | +1.1% (−1.1 to +1.7) | −0.9% | +0.2% (−3.8 to +6.5) |
-| `put` of 20 000 rows | −4.3% | −4.5% (−4.9 to −3.8) | +0.4% | +0.1% (−0.4 to +1.5) |
-| snapshot, 10 000 nodes | +0.5% | +0.5% (−1.9 to +0.7) | −0.1% | 0.0% (−0.2 to +1.5) |
-| `compact`, 8 000 rows, journaled | −0.2% | +0.2% (+0.1 to +0.4) | 0.0% | 0.0% (−0.1 to +0.1) |
-| first read by key after a load | 0.0% | +0.6% (+0.1 to +1.0) | +0.1% | 0.0% (−0.1 to +3.2) |
+| `get` of 2 rows, ×2 000 | +19.4% | +1.0% (−3.1 to +3.2) | −16.3% | −0.8% (−3.5 to +2.7) |
+| `get` of 10 rows, ×2 000 | +12.0% | −0.4% (−1.2 to −0.3) | −9.7% | +0.2% (−1.2 to +2.4) |
+| `get` of 100 rows, ×500 | +1.4% | −0.4% (−0.4 to −0.2) | −2.2% | −0.1% (−0.3 to +0.6) |
+| `near ... limit 10`, ×300 | +1.6% | +0.4% (+0.3 to +1.2) | −1.1% | −0.0% (−0.3 to +0.1) |
+| `set` by key, ×2 000 | −0.8% | −0.4% (−3.8 to +2.5) | −0.9% | −1.5% (−6.0 to +2.3) |
+| `set` by key, graph kept, ×2 000 | +6.3% | +0.4% (−2.5 to +2.9) | −5.6% | +0.1% (−4.9 to +2.1) |
+| `put` of one row, bare, ×2 000 | +2.2% | +1.0% (−2.4 to +2.8) | −1.4% | −0.8% (−2.3 to +3.2) |
+| the same, journaled | +2.2% | +0.9% (−0.8 to +1.6) | −0.6% | −0.8% (−2.8 to +0.7) |
+| `put` of 20 000 rows | −4.3% | −4.4% (−4.7 to −4.1) | +0.5% | −0.0% (−0.5 to +0.2) |
+| snapshot, 10 000 nodes | +0.5% | +0.5% (+0.4 to +1.0) | +0.2% | −0.0% (−0.3 to +0.2) |
+| `compact`, 8 000 rows, journaled | −0.2% | +0.5% (+0.1 to +0.6) | +0.1% | +0.0% (−0.1 to +0.1) |
+| `persist` after each of 200 puts | +1.2% | +2.2% (+0.7 to +6.2) | −0.3% | −0.6% (−5.0 to +1.7) |
+| first read by key after a load | −0.0% | +0.5% (+0.3 to +0.6) | +0.1% | −0.0% (−0.2 to +0.3) |
 
 Every other workload of the harness -- reads by id and key, answers of 1,
-1 000, 5 000 and 20 000 rows, vectors put, loads, persist and restore -- is
-within A's copy of A or faster. The four paths are B's again or faster than
-A, but the rows that stand past A's copy stand as far from B, where nothing
-of theirs changed: a build with the snapshot's ask compiled out measured
-+0.1 to +0.7% from A, one with all three of the single `put`'s guards
-compiled out +1.5 to +1.9% (200 rounds each way round), as far as the
-module with them, and A's own tree with one inert function added moved the
-long workloads by 0.4% at most. An earlier build with this `put` measured
-+0.5% from A (−0.7 to +1.5) in four runs of 150 rounds. What remains is not the guards this
-changed; the first read's table, asked a key at a time (`hash_of`), and
-the build paths' looks were not measured apart. The module: 886 374 bytes
-against main's 885 513 raw (+861), 368 445 against 368 089 gzip -9 (+356),
-304 344 against 303 971 brotli -q 11 (+373); without the indexes +639,
-+212 and -22, with no feature +661, +252 and +3 (`make size-report
-BASE=origin/main`): `serialize_into` +438 with the record's room and the
-levels' count, `execute_inner` +420 with the `put`'s lists and its lone
-document's look, `hashes_hold` +181, `image_into` -212. The native build is
-still main's: the perf gate's program has one `__text`, 3 383 296 bytes,
-one SHA-256, on main and with this.
+1 000, 5 000 and 20 000 rows, vectors put, loads and restore -- is within A's
+copy of A or faster. The four paths are B's again or faster than A: answers
+of 2, 10 and 100 rows 16.3%, 9.7% and 2.2% faster than B, a `set` on a
+collection keeping a graph 5.6%, `near` 1.1%, a lone `put` 1.4%. What stands
+past A's copy -- the snapshot +0.5%, a `compact` +0.5 to +0.6% and the first
+read by key +0.5%, each as far from B (+0.1 to +0.2%), and `near` +0.4%
+(+0.3 to +1.2), 1.1% faster than B -- is not these guards by the probes: a
+build with the snapshot's ask compiled out measured +0.1 to +0.7% from A, one
+with all three of the single `put`'s guards compiled out +1.5 to +1.9% (200
+rounds each way round), as far as the module with them, and A's own tree
+with one inert function added moved the long workloads by 0.4% at most. The
+first read's table, asked a key at a time (`hash_of`), and the build paths'
+looks were not measured apart. `persist` is a 0.5 ms round trip through the
+fake IndexedDB: +1.0% from A in 300 rounds each way, A's copy -0.1% (-1.0
+to +1.6). The module: 886 557 bytes against main's 885 513 raw (+1 044),
+368 524 against 368 089 gzip -9 (+435), 304 388 against 303 971 brotli
+-q 11 (+417); without the indexes +800, +294 and +133, with no feature +824,
++349 and +357 (`make size-report BASE=origin/main`): `serialize_into` +460
+with the record's room, the levels' count and the look at the reserve
+after each ask (22 bytes), `execute_inner` +420 with the `put`'s lists and
+its lone document's look, `hashes_hold` +181, `set_row` +85 with the look at
+the fields a `set`'s pairs write, fennec-wasm +74 with the snapshot's
+refusal, `image_into` -212. The native build is still main's: the perf
+gate's program has one `__text`, 3 383 296 bytes, one SHA-256, built from
+main's sources and from this in one target directory.
+
+Capped tests hold what this changed (`web/fennec.test.js`): a snapshot of
+47 000 and of 48 000 nodes whose record only the reserve has room for, under
+64 MiB, is refused and the database answers on, its image whole once the
+memory is given back -- with the look at the reserve after the record's ask
+removed the module stops, with the refusal let go of the image is cut
+short -- and a `set` that fills a `@hash` table or a graph to its doubling,
+the memory filled but for 6 MiB, is refused at the row that would double
+it -- with either of `row_holds`' asks removed the module stops. A fold of
+a page's stored chunks takes its snapshot after the drain: refused, it
+appends the frames drained as they would have been (`persist`, `openFile`'s
+flush), where thrown on they were nowhere (`web/fennec.persist.test.js`,
+`web/fennec.file.test.js`). Not held by a test: `docs_list`'s look at the
+reserve, which matters only to a `put` that begins short with room for its
+parse and parameters, made unasked before it, but not for a list of 16
+documents or fewer.
 
 *Rejected.* A reserve of a fraction of the memory, which would cover every
 doubling: an eighth is 12.5% of what a page past its memory could hold,
