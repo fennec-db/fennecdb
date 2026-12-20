@@ -5794,11 +5794,22 @@ impl Router {
     }
 
     /// The tenant's quota and hook secrets sent to the standby of `node`,
-    /// where it has one: what a copy made there lacks.
+    /// where it has one: what a copy made there lacks. Each is sent
+    /// whatever the other's answer, a set not taken noted behind
+    /// ([`Self::send_hooks`]) for the repair and a failover onto the
+    /// standby to read: what went wrong, each, if anything. Chained, a
+    /// quota refused sent no set and noted nothing, and a failover onto
+    /// that standby promoted a copy answering every event 401, unsaid.
     fn sidecars_on_standby(&self, tenant: &str, node: &str) -> Option<String> {
         let standby = self.read_dir().standby(node).map(str::to_string)?;
-        self.send_quota(tenant, &standby)
-            .or_else(|| self.send_hooks(tenant, &standby))
+        let quota = self.send_quota(tenant, &standby);
+        let hooks = self.send_hooks(tenant, &standby);
+        match (quota, hooks) {
+            (Some(q), Some(h)) => Some(format!("its quota: {q}; its hook secrets: {h}")),
+            (Some(q), None) => Some(format!("its quota: {q}")),
+            (None, Some(h)) => Some(format!("its hook secrets: {h}")),
+            (None, None) => None,
+        }
     }
 
     /// A promoted copy keeps the hook secrets it held: the router keeps
@@ -6330,13 +6341,19 @@ impl Router {
         let lineage = text_at(&made, "lineage").map(str::to_owned);
         // Bound first: an `if let`'s guard lives through its block, the DELETE's round trip too.
         // Its identity beside the placement, which an attach finding the
-        // file there once a failover took the tenant off names.
-        let placed = {
-            let mut dir = self.write_dir();
-            dir.note_placed(tenant, &name, ids.first().copied())
-                .and_then(|_| dir.place(tenant, &name, State::Active))
-                .and_then(|_| dir.set_lineage(tenant, lineage.as_deref()))
-        };
+        // file there once a failover took the tenant off names, and its
+        // lineage: one block. The lineage written after the placement and
+        // refused, the file was taken back and the placement stayed.
+        let placed = self.write_dir().place_with(
+            tenant,
+            &name,
+            State::Active,
+            directory::Beside {
+                instance: Some(ids.first().copied()),
+                lineage: Some(lineage.as_deref()),
+                ..directory::Beside::default()
+            },
+        );
         if let Err(e) = placed {
             // Not recorded means not reachable: take the file back off the
             // node rather than leave an orphan there.
@@ -6751,22 +6768,6 @@ impl Router {
             }
         };
 
-        // Bound first: an `if let`'s guard lives through its block, where `thaw` locks it again.
-        // The target's identity beside the flip, as a create's is.
-        let placed = {
-            let mut dir = self.write_dir();
-            dir.note_placed(tenant, to, target.first().copied())
-                .and_then(|_| dir.place(tenant, to, State::Active))
-        };
-        if let Err(e) = placed {
-            self.take_back(
-                tenant,
-                to,
-                "a move undone, its placement not recorded",
-                &target,
-            );
-            return Err(thaw(internal(e)));
-        }
         // The set the target holds, the one the directory records; its
         // copies are sent it as they follow it, below.
         let recorded = hooks.as_deref().map(|set| {
@@ -6778,8 +6779,30 @@ impl Router {
             }
         });
         drop(hooks);
-        if let Err(e) = self.write_dir().set_hook_set(tenant, recorded.as_ref()) {
-            fennec_http::log!("tenant `{tenant}`'s hook secrets stayed unrecorded: {e}");
+        // The flip, one block: the target's identity, as a create's is, and
+        // the set it holds beside the placement. Recorded after it, a set
+        // the directory failed to write was logged and the move answered
+        // 200, a tenant with no record before it sending its standby and
+        // its replica none.
+        // Bound first: an `if let`'s guard lives through its block, where `thaw` locks it again.
+        let placed = self.write_dir().place_with(
+            tenant,
+            to,
+            State::Active,
+            directory::Beside {
+                instance: Some(target.first().copied()),
+                hooks: Some(recorded.as_ref()),
+                ..directory::Beside::default()
+            },
+        );
+        if let Err(e) = placed {
+            self.take_back(
+                tenant,
+                to,
+                "a move undone, its placement not recorded",
+                &target,
+            );
+            return Err(thaw(internal(e)));
         }
         self.lease_now(to);
         // Its read replicas follow it there, from the next look, which comes
