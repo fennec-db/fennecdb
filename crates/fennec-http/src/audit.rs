@@ -166,7 +166,10 @@ const HOOKED: u8 = 4;
 /// [`BOUND`]: the route that answers the request is an admin one -- a
 /// node's `/_admin/`, a router's `/_shard/` -- as the router chose it
 /// ([`admin_route`]), its `admin` line written where it changes something.
-/// A bit of the flags every request resets, as [`HOOKED`] is.
+/// Let go by [`http`], which every arm that marks reaches: only a server
+/// under a router's mark starts each request's flags again ([`begin`]),
+/// and on a node with no `--admin-token`, whose `/_admin/` still marks the
+/// 404 it answers, the mark would be the next request's on the connection.
 const ADMIN: u8 = 8;
 
 /// [`VERIFIED`]: a token other than a JWT was verified -- the server's, the

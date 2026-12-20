@@ -400,3 +400,44 @@ fn an_admin_line_is_the_routes_whatever_its_path_spells() {
     ));
     assert_eq!(admin_lines(&audit), want);
 }
+
+#[test]
+fn an_admin_mark_is_its_requests_alone() {
+    // A node with no `--admin-token` starts no request's flags again
+    // (`audit::begin` runs only under a router's mark), yet its `/_admin/`
+    // route still marks the 404 it answers: `audit::http` lets the mark go,
+    // or the next request on the connection -- a tenant's -- is written an
+    // `admin` line it never earned.
+    let dir = tmp("admin-mark", "tenants");
+    let audit = tmp("admin-mark", "audit.log");
+    let server = start(&[
+        "--dir",
+        dir.to_str().unwrap(),
+        "--audit",
+        audit.to_str().unwrap(),
+    ]);
+    let mut c = server.http();
+    let a = c
+        .try_ask("PUT", "/_admin/tenants/x", "", &[("X-Request-Id", "admin")])
+        .unwrap();
+    assert_eq!(a.status, 404, "{}", a.body);
+    let a = c
+        .try_ask(
+            "POST",
+            "/t/acme/query",
+            r#"{"query":"get notes"}"#,
+            &[("X-Request-Id", "tenant")],
+        )
+        .unwrap();
+    assert_eq!(a.status, 404, "{}", a.body);
+    // Each line is written before its answer, on the one connection.
+    assert_eq!(
+        admin_lines(&audit),
+        vec![(
+            "admin".to_string(),
+            "PUT".to_string(),
+            "/_admin/tenants/x".to_string(),
+            404
+        )]
+    );
+}

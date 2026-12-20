@@ -64,8 +64,9 @@ lets the count refused longest ago go (`audit::ADDRESSES`): never every
 count at once. An `admin` line is the route's that answered, marked as
 it is chosen from the decoded segments (`audit::admin_route`:
 `route_tenant`'s `/_admin/`, an import's, the router's `/_shard/` arms),
-never read off the target's text; a new admin route marks itself, and a
-`POST` that reads takes it back in its own arm (`audit::admin_read`).
+never read off the target's text; a new admin route marks itself and
+reaches `audit::http`, which lets the mark go, and a `POST` that reads
+takes it back in its own arm (`audit::admin_read`).
 
 **[Every request has an id, in its answer and every line it
 wrote.](../../docs/design/http.md#request-ids)** `tests/datadog.rs` and

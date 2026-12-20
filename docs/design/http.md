@@ -1022,8 +1022,12 @@ target's text (`audit::admin_route`). Each router chooses a route from
 the path's decoded segments, empty ones skipped, and the arm that takes
 `/_admin/` -- `route_tenant`'s, and an image's import, answered before
 it -- and the router's two `/_shard/` arms mark the request as they take
-it, a bit of the flags each request starts again (`BOUND`), which
-`audit::http` reads and lets go of as it writes the line. The audit read
+it, a bit of the flags (`BOUND`) that `audit::http` reads and lets go
+of as it writes the line. Only a server under a router's mark starts each
+request's flags again (`audit::begin`); on a node with no
+`--admin-token`, whose `/_admin/` still marks the 404 it answers,
+`audit::http` letting go is all that keeps the mark from the next request
+on the connection, so every arm that marks reaches it. The audit read
 `/_admin/` or `/_shard/` at the start of the target as sent: with the
 admin token, `DELETE //_admin/tenants/<t>`, `/%5Fadmin/...`,
 `/_admin%2Ftenants%2F<t>` and the router's `//_shard/...` and
@@ -1050,6 +1054,9 @@ tenant's path naming `_admin`, a streamed import and both replication
 paths, and holds the lines to the routes. `tests/admin_lines.rs`
 (fennec-shard) does the same for the router's. Each fails with its mark
 taken out, with the read's mark kept, or with the text's look put back.
+`an_admin_mark_is_its_requests_alone` sends a node with no
+`--admin-token` an `/_admin/` request and then a tenant's on the same
+connection, and fails with `audit::http` letting go of `HOOKED` alone.
 It costs a request nothing measurable. `audit::http` now reads the flags
 once, where it read them once or twice, and its four compares of the path
 are gone. A tenant's path still passes the stream's look at one byte. On
