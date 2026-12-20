@@ -128,17 +128,22 @@ export function sh(cmd) {
  */
 export const POWERSHELL = WIN ? ((process.env.PATH ?? '').split(delimiter).some((d) => d && existsSync(join(d, 'pwsh.exe'))) ? 'pwsh.exe' : 'powershell.exe') : null;
 
-/** Every process on the machine: {pid, ppid, rss (KB), command}. */
+/**
+ * Every process on the machine: {pid, ppid, rss (KB), command}, and on Windows
+ * `started` (ms since 1970): a parent pid there is the one the creator had,
+ * never changed after it ends, and pids are handed out again, so a parent is
+ * the one its pid names only if it started first (checks/tree.mjs).
+ */
 export function procs() {
   if (WIN) {
     // No ps: the command lines are WMI's. A program's path comes quoted, and is taken out of its quotes.
-    const ps = "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, [int64]($_.WorkingSetSize / 1024), $_.CommandLine }";
+    const ps = "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3} {4}' -f $_.ProcessId, $_.ParentProcessId, [int64]($_.WorkingSetSize / 1024), $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }), $_.CommandLine }";
     return execSync(`${POWERSHELL} -NoProfile -NonInteractive -Command "${ps}"`, { maxBuffer: 1 << 26, timeout: 30000 })
       .toString()
       .split(/\r?\n/)
-      .map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(l))
+      .map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(l))
       .filter(Boolean)
-      .map((m) => ({ pid: +m[1], ppid: +m[2], rss: +m[3], command: m[4].replace(/^"([^"]*)"/, '$1') }));
+      .map((m) => ({ pid: +m[1], ppid: +m[2], rss: +m[3], started: +m[4] || undefined, command: m[5].replace(/^"([^"]*)"/, '$1') }));
   }
   // A bound: a `ps` that hangs would otherwise hang the check, and a hosted runner's own cleanup with it.
   // procps' `args` is BSD's `command`, the whole command line.

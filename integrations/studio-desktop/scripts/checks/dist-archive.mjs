@@ -40,6 +40,7 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { D, HERE, POWERSHELL, R, WIN, log, procs, sleep, step } from './lib.mjs';
+import { described, family as familyIn, leftOf, programsOf } from './tree.mjs';
 import { treeDigest } from '../tree-digest.mjs';
 
 const SYS = WIN ? 'windows' : 'linux';
@@ -71,12 +72,13 @@ function said(cmd, args, opts = {}) {
   return `${r.stdout ?? ''}${r.stderr ?? ''}`;
 }
 
+/** `label` may be a function, called at a timeout: what it says is read then. */
 async function until(fn, ms, label) {
   const t0 = Date.now();
   for (;;) {
     const v = await fn();
     if (v) return v;
-    if (Date.now() - t0 > ms) throw new Error(`timeout (${ms / 1000} s) waiting for ${label}`);
+    if (Date.now() - t0 > ms) throw new Error(`timeout (${ms / 1000} s) waiting for ${typeof label === 'function' ? label() : label}`);
     await sleep(250);
   }
 }
@@ -108,24 +110,18 @@ function madeInRealHome(label) {
   }
 }
 
-/** Every process started from `pid` down, by parent, with those whose command names `app`. */
-function family(roots, app) {
-  const all = procs();
-  const keep = new Map(all.filter((p) => app && same(p.command).includes(same(app))).map((p) => [p.pid, p]));
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const p of all) {
-      if (!keep.has(p.pid) && (roots.has(p.ppid) || keep.has(p.ppid))) {
-        keep.set(p.pid, p);
-        grew = true;
-      }
-    }
-  }
-  return [...keep.values()];
-}
+/**
+ * Every process started from `roots` down (a pid and its start, undefined
+ * where not known), by parent, with those whose command names `app`, in `all`:
+ * on Windows a parent only where it started first (tree.mjs).
+ */
+const family = (roots, app, all = procs()) => familyIn(all, { roots, app, same });
 
 // Whatever happens, nothing this check started is left running, the release's
-// server is closed, and what the runs added to the real home goes.
+// server is closed, and what the runs added to the real home goes. By the
+// launcher's pid: its app, and its start once a listing has shown it, so the
+// launcher is ended only as itself (`family` takes it by its pid and start),
+// never a later process given its pid.
 const started = new Map();
 let server = null;
 function endTree(pid) {
@@ -139,9 +135,8 @@ function endTree(pid) {
   }
 }
 function tidy() {
-  for (const [pid, app] of started) {
-    for (const p of family(new Set([pid]), app)) endTree(p.pid);
-    endTree(pid);
+  for (const [pid, { app, start }] of started) {
+    for (const p of family(new Map([[pid, start]]), app)) endTree(p.pid);
   }
   server?.close();
   const made = REAL.filter((p) => existsSync(p) && !before.has(p));
@@ -233,29 +228,44 @@ function homeOf(label) {
  * stops it and requires every process it started to be gone.
  */
 async function launchAndStop(app, launcher, label, env) {
-  assert.equal(family(new Set(), app).length, 0, `nothing of ${app} runs before it is started`);
+  assert.equal(family(new Map(), app).length, 0, `nothing of ${app} runs before it is started`);
   const fd = openSync(join(D, 'logs', `dist-${label}.app.log`), 'w');
   const child = spawn(launcher, [], { env, cwd: dirname(launcher), stdio: ['ignore', fd, fd], windowsHide: false });
   closeSync(fd);
-  started.set(child.pid, app);
+  const root = { app, start: undefined };
+  started.set(child.pid, root);
+  /** The launcher, by its pid and its start, taken from the first listing that shows it: its pid is no other's while this process holds its handle. */
+  const roots = (all) => {
+    root.start ??= all.find((p) => p.pid === child.pid)?.started;
+    return new Map([[child.pid, root.start]]);
+  };
+  const ours = (all = procs()) => family(roots(all), app, all);
   const exited = new Promise((r) => child.on('exit', (code, signal) => r({ code, signal })));
   const t0 = Date.now();
   // Bounds only, waits for an event: a window came 0.6 s after the start on
   // Linux, 1.7-3.3 s on Windows and once 48.8 s (windows-11-arm, a fresh
   // WebView2 profile), and phase 1 saw a page there take over 120 s; a check
   // is given 240 s.
-  const main = await until(() => family(new Set([child.pid]), app).find((p) => /[\\/]bin[\\/]bun(\.exe)?\b/i.test(p.command)), 120000, `the app's main process (logs/dist-${label}.app.log)`);
-  const shown = await until(() => windowed(family(new Set([child.pid]), app).map((p) => p.pid)), 240000, `a window of the app on screen (logs/dist-${label}.app.log)`);
-  const seen = family(new Set([child.pid]), app);
-  log(`up in ${((Date.now() - t0) / 1000).toFixed(1)} s: main process ${main.pid}, a window of ${shown.pid} on screen ("${shown.title}"), ${seen.length} processes`);
+  const main = await until(() => ours().find((p) => /[\\/]bin[\\/]bun(\.exe)?\b/i.test(p.command)), 120000, `the app's main process (logs/dist-${label}.app.log)`);
+  const shown = await until(() => windowed(ours().map((p) => p.pid)), 240000, `a window of the app on screen (logs/dist-${label}.app.log)`);
+  const seen = ours();
+  if (WIN) assert.ok(root.start > 0, `the launcher's start read from the listing: on Windows the walk believes a parent by its start (tree.mjs)`);
+  log(`up in ${((Date.now() - t0) / 1000).toFixed(1)} s: main process ${main.pid}, a window of ${shown.pid} on screen ("${shown.title}"), ${seen.length} processes: ${programsOf(seen)}`);
 
   if (WIN) {
     endTree(child.pid);
   } else {
     process.kill(main.pid, 'SIGTERM');
   }
-  const ids = new Set(seen.map((p) => p.pid));
-  await until(() => !procs().some((p) => ids.has(p.pid)) && family(new Set([child.pid]), app).length === 0, 60000, `every process of ${app} to end`);
+  // Gone: every process seen up (the same pid and start: on Windows an ended
+  // one's pid may be another's a moment on), and every process of the app now.
+  let left = seen;
+  const gone = () => {
+    const all = procs();
+    left = leftOf(all, seen, { roots: roots(all), app, same });
+    return left.length === 0;
+  };
+  await until(gone, 60000, () => `every process of ${app} to end; still running, of the ${seen.length} seen up and what the app runs now:\n${described(left)}\nseen up:\n${described(seen)}`);
   const { code, signal } = await Promise.race([exited, sleep(10000).then(() => ({ code: 'still running', signal: null }))]);
   if (!WIN) assert.equal(code, 0, `the launcher ended with ${code ?? signal}, not 0: its own SIGTERM handler (logs/dist-${label}.app.log)`);
   log(`stopped${WIN ? ' (its tree ended)' : ': exit 0'}, nothing of it left`);
