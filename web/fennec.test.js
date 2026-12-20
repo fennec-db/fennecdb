@@ -1672,6 +1672,53 @@ for (const [what, pages, create, made, doubles] of [
   });
 }
 
+// A `set` grows them too, a row at a time: a key or a vector where its row
+// held none is a key or a node more (`room::row_holds`). Under 64 MiB,
+// `put`s take a table to 1 000 keys short of its 229 376 (2^18 slots, of
+// which hashbrown fills seven eighths; the rows with no key are one,
+// `null`'s), or a graph to 1 000 nodes short of its arrays' 131 072, a
+// power of two; the memory is then filled through
+// `fennec_alloc` but for 6 MiB. Rows set one by one fill either, and the
+// one that would double it past the memory is refused, the module
+// answering on. A `set` writing another field asks neither: rows set by
+// `n` land.
+for (const [what, create, made, target, row] of [
+  ['a @hash table', 'create collection k (key text @hash, n int)', '{ key: "k" + (n + i) }', 228_375, "db.run('set k {key: $1} where id = $2', ['s' + id, id])"],
+  ['a graph', 'create collection k (e vector<4> @hnsw(cosine, m=16, ef_construction=8), n int)', '{ e: [rnd(), rnd(), rnd(), rnd()] }', 130_072, "db.run('set k {e: $1} where id = $2', [[rnd(), rnd(), rnd(), rnd()], id])"],
+]) {
+  test(`${what} a set grows past the module's memory is refused, the module answering on`, { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+    const r = pastMemory(1024, `
+      db.run(${JSON.stringify(create)});
+      let seed = 1;
+      const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32) - 0.5;
+      db.run('put k $1', [Array.from({ length: 6000 }, (_, i) => ({ n: i }))]);
+      let n = 0, put = null;
+      while (put === null && n < ${target}) {
+        const list = Array.from({ length: Math.min(5000, ${target} - n) }, (_, i) => (${made}));
+        put = tried(() => db.run('put k $1', [list]));
+        if (put === null) n += list.length;
+      }
+      const held = [];
+      for (let p; (p = exports.fennec_alloc(1 << 20) >>> 0); ) held.push(p);
+      for (const p of held.splice(-6)) exports.fennec_free(p, 1 << 20);
+      let id = 1, refused = null;
+      for (; refused === null && id <= 6000; id++) refused = tried(() => ${row});
+      const others = tried(() => db.run('set k {n: 1} where id > 6000 and id <= 6100'));
+      const kept = db.rows('get k count')[0].count;
+      const gone = tried(() => db.run('del k where id = 1'));
+      const read = tried(() => db.rows('get k limit 1'));
+      process.stdout.write(JSON.stringify({ capped, n, put, held: held.length, sets: id - 2, refused, others, kept, gone, read, last: db.rows('get k count')[0].count }));
+    `);
+    const said = JSON.stringify(r);
+    assert.equal(r.capped, true, said);
+    assert.deepEqual([r.n, r.put], [target, null], said);
+    assert.ok(r.held > 0, said);
+    assert.match(r.refused, noRoom, said);
+    assert.equal(r.sets, 1000, `refused at the row that would double it: ${said}`);
+    assert.deepEqual([r.others, r.kept, r.gone, r.read, r.last], [null, target + 6000, null, null, target + 5999], said);
+  });
+}
+
 // A compact rebuilds a graph holding tombstones beside the one it replaces,
 // and makes the image it rewrites: under 64 MiB, 126 000 rows of 8
 // dimensions, a quarter of them deleted, stopped the module as the new
@@ -1708,6 +1755,56 @@ for (const journal of [false, true]) {
     if (r.compact !== null) assert.match(r.compact, noRoom, said);
     if (r.small !== null) assert.match(r.small, noRoom, said);
     assert.deepEqual([r.drain, r.near, r.last], [null, 3, r.live + (r.small === null ? 1 : 0)], said);
+  });
+}
+
+// A snapshot writes a graph's record into room asked of the memory whole
+// (`VectorIndex::serialize_graph_into`). Under 64 MiB, the memory filled
+// through `fennec_alloc` -- the system's, never the reserve's -- but for
+// the two mebibytes the image's own chunks take and every other KiB, the
+// record of 47 000 or 48 000 nodes of 8 dimensions has its room from the
+// reserve alone: written on short, the halves made beside it found neither
+// memory nor reserve, and the module stopped. Refused, the page was handed
+// the image up to that record as if whole, `z`, made after it, gone from
+// it. The snapshot throws before any chunk, the database answers on, and
+// with the memory given back its image is whole.
+for (const n of [47_000, 48_000]) {
+  test(`a snapshot of a graph of ${n} nodes whose record only the reserve has room for is refused, never cut short`, { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+    const r = pastMemory(1024, `
+      db.run('create collection k (e vector<8> @hnsw(cosine, m=16, ef_construction=8))');
+      let seed = 1;
+      const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32) - 0.5;
+      for (let at = 0; at < ${n}; at += 2000) {
+        db.run('put k $1', [Array.from({ length: Math.min(2000, ${n} - at) }, () => ({ e: Array.from({ length: 8 }, rnd) }))]);
+      }
+      db.run('create collection z (a int)');
+      db.run('put z $1', [Array.from({ length: 100 }, (_, a) => ({ a }))]);
+      const chunks = [0, 1].map(() => exports.fennec_alloc((1 << 20) + 64) >>> 0);
+      const fill = (size) => {
+        const got = [];
+        for (let p; (p = exports.fennec_alloc(size) >>> 0); ) got.push(p);
+        return got;
+      };
+      const big = fill(65536), small = fill(1024), tiny = fill(16);
+      for (const c of chunks) exports.fennec_free(c, (1 << 20) + 64);
+      for (let i = 0; i < small.length; i += 2) exports.fennec_free(small[i], 1024);
+      let cut = 0;
+      const refused = tried(() => { for (const c of db.snapshotChunks()) cut += c.length; });
+      const kept = db.rows('get k count')[0].count;
+      for (const p of big) exports.fennec_free(p, 65536);
+      for (let i = 1; i < small.length; i += 2) exports.fennec_free(small[i], 1024);
+      for (const p of tiny) exports.fennec_free(p, 16);
+      const image = db.snapshot();
+      const back = await Fennec.open(readFileSync(new URL(${JSON.stringify(new URL('./fennec.wasm', import.meta.url).href)})));
+      back.load(image);
+      const counts = [back.rows('get k count')[0].count, back.rows('get z count')[0].count];
+      process.stdout.write(JSON.stringify({ capped, filled: big.length > 0 && tiny.length > 0, refused, cut, kept, counts }));
+    `);
+    const said = JSON.stringify(r);
+    assert.equal(r.capped, true, said);
+    assert.equal(r.filled, true, said);
+    assert.equal(r.refused, "quota: the module's memory has no room for the image: the database stands", said);
+    assert.deepEqual([r.cut, r.kept, r.counts], [0, n, [n, 100]], said);
   });
 }
 

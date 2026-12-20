@@ -247,7 +247,12 @@ memory has no room for the answer</code>, and so is a first read that would
 build a <code>@hash</code> table it has no room for; the next read tries
 again. Loading an image the memory cannot build its database from is
 refused with <code>the module's memory has no room to load the image</code>,
-the database left empty and the stored image untouched. Other structures
+the database left empty and the stored image untouched. A snapshot whose
+vector graph the memory has no room to write is refused the same way:
+<code>snapshot()</code> and <code>snapshotChunks()</code> throw
+<code>quota: the module's memory has no room for the image</code> before
+any chunk, the database standing, rather than hand back an image cut
+short. Other structures
 that grow past those 4 MiB at once, such as a text index's words, can still
 stop the module. When that happens, every call says so, and the database has to be
 opened again (from
