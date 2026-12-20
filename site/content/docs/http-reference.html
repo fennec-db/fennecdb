@@ -647,6 +647,14 @@ request right after the last chunk. Both ways are held to the same ceiling,
 64 MiB (<code>--max-body</code>), a chunk's size refused the moment it
 would pass it.</p>
 
+<p>A body's JSON is read as RFC 8259 writes it: a <code>\u</code> escape is a
+UTF-16 unit, and a character past the Basic Multilingual Plane is a pair of
+them, read as the one character — <code>"\ud83d\ude00"</code> is 😀, as Python's
+<code>json.dumps</code> and .NET's <code>System.Text.Json</code> write every
+emoji by default. A half alone, or the two in the wrong order, reads as
+U+FFFD, the replacement character, never as an error: what a client cut in
+the middle of a character is stored as broken as it was sent.</p>
+
 <details class="deep"><summary>What a chunked body may hold, and what is refused</summary>
 <ul>
   <li><b>A size</b> is 1 to 16 hex digits on a line of at most 1 KiB; a

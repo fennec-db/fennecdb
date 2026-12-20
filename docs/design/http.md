@@ -1461,6 +1461,77 @@ formatting back into the browser module, which is 1 KB smaller instead.
 `the_byte_walk_reads_as_the_char_walk_did` holds the tokens, positions and
 errors to the old lexer's over 40 000 generated texts.
 
+## Escaped characters
+
+**A `\u` escape is a UTF-16 unit, and a pair of them one character.**
+fennec-core's JSON reader (`json::parse_string`) reads every JSON text a
+server, the native library and the browser module are handed -- a `/query`
+body and its parameters, a REST document, `/batch`'s lines, `/_call`'s, an
+MCP tool's arguments, the router's bodies, an imported `json` or `jsonb`
+cell -- and a character past the Basic Multilingual Plane escaped in one is
+its UTF-16 pair (RFC 8259, section 7): `\ud83d\ude00` is U+1F600. Python's
+`json.dumps` (`ensure_ascii`, on by default) and .NET's `Utf8JsonWriter`
+(its default encoder, in upper case) write every such character so, PHP's
+`json_encode` and `jq -a` too; JavaScript, Go, Swift, Kotlin and Dart send
+it as its UTF-8 bytes. The reader decoded each `\u` alone, a half is no
+character, and each became U+FFFD: every emoji the Python and .NET SDKs
+sent was stored as two U+FFFD, through a parameter, a document, a batch or
+a tool's arguments, and no error said so (an outside review's finding). A
+high half followed by `\u` and a low one is the character they make, read
+out of line (`json::surrogate`) where `char::from_u32` finds no character.
+`an_escaped_surrogate_pair_is_one_character` reads every 97th character
+from U+10000 to U+10FFFF escaped as its pair, lower case and upper, in a
+key, a value, a document and a parameter; the Python and .NET suites send
+one as a parameter and in a REST document and read it back
+(`test_a_character_past_the_bmp_reads_back_as_itself`,
+`ACharacterPastTheBmpReadsBackAsItself`), and both failed against the
+reader before.
+
+*A lone half is U+FFFD, not an error.* A high half with no low one after
+it, a low one alone, the two in the wrong order: each reads as U+FFFD, and
+what follows is read on its own, a refusal of a broken escape after it too.
+Go's `encoding/json` reads one so; `serde_json` refuses it, and
+JavaScript's and Python's readers keep it, which a Rust `String` cannot
+hold. The reader is the one that reads what a file or another system holds
+-- a PostgreSQL `json` column checks a `\u` escape for its four digits
+alone and keeps the text as written, so an import and `--follow` meet a
+lone half as a cell holds it -- and what a file holds is read as it is, the
+root's rule for a vector's components: a broken character there is U+FFFD,
+not a refused import or a stopped mirror. Refusing it on the write paths
+alone was weighed and not done. A client's lone half comes from a string
+cut between its halves -- JavaScript's `JSON.stringify` writes one as its
+escape since ES2019, Python's `json.dumps` a `str` holding one from
+`surrogateescape` -- where the text was broken before it was sent; a 400
+for it narrows what the HTTP API takes, which the [compatibility
+rule](compatibility.md) allows only before 1.0, and the reader would carry
+a flag naming whom it reads for. If wanted, it is decided before 1.0 with
+the reader's other leniencies -- an unknown escape kept as the character it
+escapes, a raw control character in a string -- as the one question of how
+strict the reader is.
+
+*What it costs.* The pair is read where the reader found no character, in a
+function of its own handed the bytes after the escape: read inline, or
+handed the text and the place, the function's registers moved and every
+escape of any other character -- `\n` and `\"` among them -- took two
+instructions more. Measured on an M-series Mac by instructions retired, a
+read of each body 100 times against the reader before (`/usr/bin/time -l`,
+the setup's count taken off): 1 000 documents of raw UTF-8, 1.0 MB with
+three escapes each, 21.03 M instructions a read either way (+-0.1 % between
+binaries); the same written as `json.dumps` writes them, 1.3 MB, 76 `\u`
+escapes a document, 28 of them the halves of 14 pairs, 38.27 M to 36.85 M
+(-3.6 %; cycles -3 to -6 %), each pair one 4-byte character where it was
+two of 3; those with no character past the BMP, every escape one unit,
+32.70 M to 32.60 M (-0.1 %; cycles +0.5 to 1 %); a 116-byte escaped
+`/query` body with two emoji, 8 246 to 8 052 (-2.3 %). A text of 200 000
+escapes, a space after every four, reads in 1.2 % fewer instructions and
+0.9 % more cycles, the loop's registers laid out anew. The browser module
+grew 288 bytes, 153 brotli. The json fuzz target holds every string a text
+it read says to the standard library's decode of its UTF-16 units
+(`char::decode_utf16`, a lone half U+FFFD), and what it read written with
+every character past ASCII escaped to reading back as itself: its round
+trip alone, whose writer escapes none, never met a pair, and the reader
+before failed it within 32 runs.
+
 ## JSON from stored rows
 
 **A plain `get` is written as JSON from the stored documents**
