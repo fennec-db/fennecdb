@@ -357,8 +357,9 @@ export class Fennec {
     return this.#readString(this.#wasm.fennec_version());
   }
 
-  /** The length prefix of a returned buffer. */
+  /** The length prefix of a returned buffer: none, 0, where the module's memory had no room for it (`boxed`). */
   #len(ptr) {
+    if (!ptr) throw new FennecError("quota: the module's memory has no room for the answer: what the statement wrote stands");
     return new DataView(this.#wasm.memory.buffer).getUint32(ptr, true);
   }
 
@@ -863,6 +864,8 @@ export class Fennec {
     } finally {
       if (!owned) this.#wasm.fennec_free(ptr, len);
     }
+    // No room for what the load builds, the database emptied: never taken for bytes that are no database (`loads`).
+    if (r === -1) throw new FennecError("the module's memory has no room to load the image: the database is emptied");
     if (r & 2) {
       const { chunks } = this.#collationState();
       const e = new FennecError('the image needs collation data the module has not been handed');
