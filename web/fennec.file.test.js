@@ -252,9 +252,6 @@ test('writes appended past half the image are folded into a new one', { skip }, 
   assert.equal(again.rows('get docs count')[0].count, 4000);
 });
 
-// The fold's image refused by the module (`snapshotChunks` throws, no room
-// for a graph's record) failed the file, the writes drained for it nowhere:
-// they are appended as they would have been, and folded later.
 // An empty file takes the database's image first. Refused by the module,
 // the open failed with the journal begun: it kept every write after, with
 // no file to drain it. The journal begins once the image is in the file.
@@ -276,6 +273,9 @@ test('an open whose image the module refuses keeps no journal of the writes afte
   assert.deepEqual(again.rows('get docs select n order n'), [{ n: 1 }, { n: 2 }]);
 });
 
+// The fold's image refused by the module (`snapshotChunks` throws, no room
+// for a graph's record) failed the file, the writes drained for it nowhere:
+// they are appended as they would have been, and folded later.
 test('a fold the module refuses appends the writes instead, and the file goes on', { skip }, async () => {
   const dir = fakeDir();
   const db = await open();

@@ -698,49 +698,59 @@ function kick(s) {
 /**
  * The image from now. The module takes it at the first chunk, which is
  * asked for here -- and refused here, where the module has no room for it
- * -- so nothing lands between the caller's drain and it.
+ * -- so nothing lands between the caller's drain and it. A later chunk the
+ * module refuses, or the image found cut short at its last, is thrown as
+ * the flush writes it, and noted in `b.refused`: it is no failure of the
+ * storage, which the flush tells it from (`flushRows`, `flushValues`).
  */
-function snapshot(fennec) {
+function snapshot(fennec, b) {
   if (!fennec.snapshotChunks) return [fennec.snapshot()];
   const it = fennec.snapshotChunks();
   const first = it.next();
   return (function* () {
     if (first.done) return;
     yield first.value;
-    yield* it;
+    try {
+      yield* it;
+    } catch (e) {
+      b.refused = true;
+      throw e;
+    }
   })();
 }
 
 /**
- * The image a flush writes, and the dead record bytes the module holds that
- * it leaves out. An image taken now holds the live records alone, so every
- * dead byte the module holds is one storage no longer does; a `compact`'s
- * has its collections' dead taken out of the module too, and leaves the
- * rest in the image, so storage holds what the module does.
+ * The image a flush writes, the dead record bytes the module holds that it
+ * leaves out, and the writes that follow it. An image taken now holds the
+ * live records alone, so every dead byte the module holds is one storage
+ * no longer does; a `compact`'s has its collections' dead taken out of the
+ * module too, and leaves the rest in the image, so storage holds what the
+ * module does.
  *
  * Null where the module has no room for the image taken now (no room for
  * a graph's record) and the writes can follow the generation stored
  * (`appendable`): `b` holds them as drained, and the flush appends them, as
  * `persist`'s fold in a page does. Thrown, the writes drained were
  * nowhere, and the flush failed the object: every request after refused
- * until it was opened again.
+ * until it was opened again. An image taken now holds the writes `b`
+ * does, which stay in `b` until it is written whole, for a later chunk the
+ * module refuses (`snapshot`).
  */
 function imageOf(s, b, appendable) {
   // The writes the image holds, kept beside it until it is taken.
   absorb(s.fennec, () => b);
-  if (b.image !== true) return [[b.image], 0];
+  if (b.image !== true) return [[b.image], 0, b.log, b.logBytes];
   // Read before the snapshot, which takes the database as it stands.
   const { dead } = held(s.fennec);
   let parts;
   try {
-    parts = snapshot(s.fennec);
+    parts = snapshot(s.fennec, b);
   } catch (e) {
     if (!appendable) throw e;
     b.image = null;
     return null;
   }
-  Object.assign(b, { log: [], logBytes: 0 });
-  return [parts, dead];
+  return [parts, dead, [], 0];
 }
 
 /**
@@ -807,22 +817,36 @@ function flushRows(s, b, appendable) {
   const { storage, key } = s;
   const { sql } = storage;
   const taken = b.image && imageOf(s, b, appendable);
-  if (!taken) {
-    if (b.logBytes === 0) return 0;
-    storage.transactionSync(() => insert(sql, table(key, s.gen), 0, b.log, s.piece, b.logBytes));
-    s.log += b.logBytes;
-    return b.logBytes;
+  if (taken) {
+    try {
+      return imageRows(s, taken);
+    } catch (e) {
+      // A later chunk the module refused: the transaction rolled back,
+      // and the writes the image held follow the generation stored.
+      if (!appendable || !b.refused) throw e;
+      b.image = null;
+    }
   }
-  // A new generation in one transaction: the table made and filled, the
-  // ones before dropped. Storage that stops part way holds the one before.
+  if (b.logBytes === 0) return 0;
+  storage.transactionSync(() => insert(sql, table(key, s.gen), 0, b.log, s.piece, b.logBytes));
+  s.log += b.logBytes;
+  return b.logBytes;
+}
+
+/**
+ * A new generation in one transaction: the table made and filled, the
+ * ones before dropped. Storage that stops part way holds the one before.
+ */
+function imageRows(s, [parts, deadAtImage, after, afterBytes]) {
+  const { storage, key } = s;
+  const { sql } = storage;
   const at = storage.transactionSync(() => {
     const before = generations(sql, key);
     const gen = (before.at(-1) ?? 0) + 1;
     const t = table(key, gen);
     sql.exec(`CREATE TABLE ${t} (id INTEGER PRIMARY KEY, image INTEGER NOT NULL, data BLOB NOT NULL)`);
-    const [parts, deadAtImage] = taken;
     const image = insert(sql, t, 1, parts, s.piece);
-    const log = insert(sql, t, 0, b.log, s.piece, b.logBytes);
+    const log = insert(sql, t, 0, after, s.piece, afterBytes);
     for (const g of before) sql.exec(`DROP TABLE ${table(key, g)}`);
     return { gen, image, log, deadAtImage };
   });
@@ -888,18 +912,32 @@ async function flushValues(s, b, appendable) {
   const { storage, key } = s;
   if (s.gen === null) s.gen = (await storage.get(meta(key)))?.gen ?? 0;
   const taken = b.image && imageOf(s, b, appendable);
-  if (!taken) {
-    if (b.logBytes === 0) return 0;
-    const log = await putAll(storage, key, s.gen, 'l', s.pieces[1], b.log, s.piece, b.logBytes);
-    const record = { v: 1, gen: s.gen, image: [s.pieces[0], s.image], log: [log[0], s.log + log[1]] };
-    await storage.put(meta(key), record);
-    Object.assign(s, { log: record.log[1], pieces: [s.pieces[0], log[0]] });
-    return log[1];
+  if (taken) {
+    try {
+      return await imageValues(s, taken);
+    } catch (e) {
+      // A later chunk the module refused: no record names the pieces the
+      // image put, let go of, and the writes it held follow the
+      // generation stored.
+      if (!appendable || !b.refused) throw e;
+      b.image = null;
+      await drop(storage, key, s.gen + 1);
+    }
   }
+  if (b.logBytes === 0) return 0;
+  const log = await putAll(storage, key, s.gen, 'l', s.pieces[1], b.log, s.piece, b.logBytes);
+  const record = { v: 1, gen: s.gen, image: [s.pieces[0], s.image], log: [log[0], s.log + log[1]] };
+  await storage.put(meta(key), record);
+  Object.assign(s, { log: record.log[1], pieces: [s.pieces[0], log[0]] });
+  return log[1];
+}
+
+/** The next generation, its image and the writes after it, then the record naming it. */
+async function imageValues(s, [parts, deadAtImage, after, afterBytes]) {
+  const { storage, key } = s;
   const gen = s.gen + 1;
-  const [parts, deadAtImage] = taken;
   const image = await putAll(storage, key, gen, 'i', 0, parts, s.piece);
-  const log = await putAll(storage, key, gen, 'l', 0, b.log, s.piece, b.logBytes);
+  const log = await putAll(storage, key, gen, 'l', 0, after, s.piece, afterBytes);
   await storage.put(meta(key), { v: 1, gen, image, log });
   const before = s.gen;
   Object.assign(s, { gen, image: image[1], log: log[1], pieces: [image[0], log[0]], torn: false, deadAtImage });

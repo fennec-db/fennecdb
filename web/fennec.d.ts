@@ -1715,8 +1715,10 @@ export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relatio
    * Restores from a byte image in place of what the database held, and
    * returns how many of its bytes that took: all, or those before a last
    * record a crash cut short. Refused like `run` for collation data. A
-   * refused load leaves the database empty; any load has the next `persist`
-   * store an image, and every live query runs again.
+   * load the module refuses leaves the database empty; any load it is
+   * handed has the next `persist` store an image, and every live query
+   * runs again. Refused before -- no room for the bytes, a length that is
+   * none -- the database stands.
    */
   load(bytes: Uint8Array): number;
   /** `load`, fetching the collation data the image needs. */

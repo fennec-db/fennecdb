@@ -81,8 +81,8 @@
         "budget": 94352
       },
       "brotli": {
-        "measured": 77683,
-        "budget": 78707
+        "measured": 78920,
+        "budget": 79944
       }
     },
     "app-client": {

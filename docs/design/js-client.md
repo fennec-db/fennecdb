@@ -826,7 +826,14 @@ What it found, fixed with it:
   `persist` append the loaded database's writes to the record of the one
   before, and a restore replayed them over its image: `#take` lets go of
   it at every load, and runs every live query before it throws, where a
-  refused load left them showing a database emptied. `persistNow` lets go
+  refused load left them showing a database emptied -- but for a refusal
+  for collation data that `loadAsync` and `loadParts` fetch and load
+  again (`#loading`): run at it, the live queries read the database
+  emptied while the data was fetched and were told their collection was
+  not there, with no `onError` a rejection nothing waited for and in
+  React the error boundary's, before the rows came. They are marked stale
+  there and run once the load lands, or where the fetch gives up
+  (web/fennec.test.js, *a load refused for collation data it fetches*). `persistNow` lets go
   of `stored` before it begins the journal again for an image: an image
   the module refused under another key left the first key's record
   followed by a journal that no longer held the writes since its last
@@ -1052,8 +1059,17 @@ stored, as `persist`'s fold in a page appends its frames (`imageOf`,
 and the one a write a crash cut owes (`torn`), have nothing stored to
 follow and still fail the flush. The writes kept beside an image due are
 those drained since the last flush, a request's or a few, held now until
-the image's first chunk is made, where they were let go of as the image
-was decided. The
+the image is written whole, where they were let go of as the image was
+decided. A later chunk the module refuses -- no room for it, or the image
+found cut short at its last (`snapshotChunks`) -- is thrown inside the
+storage's writes, out of `imageOf`'s reach: it failed the flush still, the
+ninth review's second reading found, while the rule and the docs said a
+refused image fails none. The flush notes it (`snapshot` sets
+`b.refused`) and tells it from a storage error: the SQL transaction has
+rolled back, the values' pieces of the generation no record names are
+dropped, and the writes held beside the image are appended as at the
+first chunk (`integrations/cloudflare/test.js`, a later chunk's refusal,
+and the torn write's image still failing). The
 example
 opens and restores inside `blockConcurrencyWhile` (a cold object sent
 requests at once could open an engine each, appending under the same
