@@ -933,6 +933,11 @@ function fakeLocks() {
   };
 }
 
+/** A token with `claims` that no server verifies: one asking for no token takes any. */
+function fakeJwt(claims) {
+  return `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.c2ln`;
+}
+
 test('multiple tabs: one stream, the others fed by the broadcast', opts, async () => {
   const s = await server();
   const locks = fakeLocks();
@@ -1315,13 +1320,16 @@ test("a follower's stored() is answered by the next leader where the one it aske
 // Tabs of one url and shapes share a leader whatever they persist under. One
 // leading with no store, or another key, answered with its own `stored()`:
 // the follower heard stored, and a reload of its key found no write.
+// Tabs of one account share a leader whatever they persist under; no one's
+// share one only under one key.
 test("a follower's stored() is refused where the tab that leads stores nothing under its key", opts, async () => {
   installIndexedDB();
   const s = await server();
   const locks = fakeLocks();
-  const a = await open(s.url, { leader: 'auto', locks });
+  const token = fakeJwt({ sub: 'alice', exp: 1 });
+  const a = await open(s.url, { leader: 'auto', locks, token });
   await a.ready();
-  const b = await open(s.url, { leader: 'auto', locks, persist: 'mine' });
+  const b = await open(s.url, { leader: 'auto', locks, persist: 'mine', token });
   let c;
   try {
     await b.ready();
@@ -1331,7 +1339,7 @@ test("a follower's stored() is refused where the tab that leads stores nothing u
     await assert.rejects(b.stored(), /^Error: the tab elected to lead stored nothing under mine$/);
     a.close();
     await until(() => b.status()[0].leader, 'b leads');
-    c = await open(s.url, { leader: 'auto', locks, persist: 'theirs' });
+    c = await open(s.url, { leader: 'auto', locks, persist: 'theirs', token });
     await c.ready();
     c.from('tasks').insert({ title: 'from c', status: 'open' }).catch(() => {});
     await assert.rejects(c.stored(), /stored nothing under theirs/);
@@ -1678,42 +1686,236 @@ test('tabs of two accounts each send their own writes and hear their own rows, a
   }
 });
 
-// A tab with no token elects with the tabs of none: their leader sends
-// with none, and hears the rows a server shows anyone. Its first token
-// makes it an account's, and it leaves.
-test("a tab that elected as no one's goes on alone once a token makes it an account's", opts, async () => {
+// A tab with no token elects with the tabs of none under its `persist`
+// key: they share one replica, their leader sends with no token and hears
+// the rows a server shows anyone. The first token handed to any of them
+// makes every one that account's, and they move to its election together,
+// one leader still (js-client.md#one-account).
+test("the tabs elected as no one's are bound by the first token any of them is handed, and move to its election under one leader", opts, async () => {
+  installIndexedDB();
   const s = await server();
   const locks = fakeLocks();
   const posts = { a: 0, b: 0 };
-  let streams = 0;
+  const streams = { a: 0, b: 0 };
+  // Streams open: each ends at its abort, as a server here ends none.
+  const live = { a: 0, b: 0 };
+  const urls = [];
   const counting = (tab) => (u, init) => {
     if (init?.method === 'POST') posts[tab]++;
-    if (String(u).includes('/changes')) streams++;
+    if (String(u).includes('/changes')) {
+      urls.push(`${tab} ${String(u).split('?')[1] ?? ''}`);
+      streams[tab]++;
+      live[tab]++;
+      init.signal?.addEventListener('abort', () => live[tab]--);
+    }
     return fetch(u, init);
   };
-  const claims = (c) => `e30.${Buffer.from(JSON.stringify(c)).toString('base64url')}.c2ln`;
-  const a = await open(s.url, { leader: 'auto', locks, fetch: counting('a') });
+  const a = await open(s.url, { leader: 'auto', locks, fetch: counting('a'), persist: 'tabs' });
   await a.ready();
-  const b = await open(s.url, { leader: 'auto', locks, fetch: counting('b') });
+  const b = await open(s.url, { leader: 'auto', locks, fetch: counting('b'), persist: 'tabs' });
   try {
     await b.ready();
     assert.equal(b.status()[0].leader, false);
     await b.from('tasks').insert({ title: 'before', status: 'open' });
     assert.deepEqual(posts, { a: 1, b: 0 }, 'the leader of no one sends it');
-    // A server that asks for no token takes any.
-    b.setToken(claims({ sub: 'alice', exp: 1 }));
-    assert.equal(b.status()[0].leader, true, 'it leads itself');
-    await b.from('tasks').insert({ title: 'after', status: 'open' });
-    assert.deepEqual(posts, { a: 1, b: 1 }, 'and sends its own writes');
-    await until(() => streams === 2, 'over a stream of its own');
-    assert.equal(a.status()[0].leader, true);
-    b.setToken(claims({ sub: 'alice', exp: 2 }));
-    assert.throws(() => b.setToken(claims({ sub: 'bob', exp: 1 })), /another account/);
-    assert.match(b.status()[0].error, /another account/);
+    // Handed to the follower, the token binds the leader too: a server
+    // that asks for no token takes any. The follower moved first, and
+    // leads its account's election once the leader let go of the store.
+    b.setToken(fakeJwt({ sub: 'alice', exp: 1 }));
+    const asked = b.stored();
+    await until(
+      () => b.status()[0].leader && !a.status()[0].leader && a.status()[0].seeded && !b.status()[0].unkept,
+      "one leader of alice's, which stores, the other tab fed by it",
+    );
+    await asked;
+    assert.throws(() => a.setToken(fakeJwt({ sub: 'bob', exp: 1 })), /another account/, "the tab it bound is alice's");
+    const before = { ...streams };
+    await a.from('tasks').insert({ title: 'after', status: 'open' });
+    assert.equal(posts.a, 1, 'the tab that stepped down sends nothing');
+    assert.equal(posts.b, 1, "alice's leader sends its write");
+    await s.run('put tasks {key: "z", title: "remote", status: "open", priority: 1}');
+    await until(async () => (await a.from('tasks').where('key', 'z').first())?.title === 'remote', 'the change reached the follower');
+    assert.equal(streams.a, before.a, 'over no stream of its own');
+    assert.deepEqual(live, { a: 0, b: 1 }, 'the stream of the tab that stepped down ended');
+    // Its rows and cursor were its leader's: it goes on from them, seeded no more.
+    assert.match(urls.find((u) => u.startsWith('b')), /since=[1-9]/, 'the tab that leads now resumed');
+    await a.stored();
+    for (const t of ['before', 'after']) assert.equal((await s.run(`get tasks where title = "${t}" count`))[0].count, 1, t);
   } finally {
     a.close();
     b.close();
     s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+// A page that takes every token from its provider: the tabs start with
+// none, and the leader's first 401 asks for alice's. Every tab moves to her
+// election with it, one leader sending their writes over one stream.
+test("tabs started with no token follow one leader once the provider hands over their account's", { skip, concurrency: false }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fennec-sync-provider-tabs-'));
+  const secret = 'web-tests-jwt-secret-of-32-bytes-or-more';
+  const policy = join(dir, 'policy.txt');
+  await writeFile(policy, 'notes read,write where owner = $jwt.sub\n');
+  const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 'root', '--jwt-secret', secret, '--policy', policy], 'fennec-http');
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const locks = fakeLocks();
+  const posts = { a: 0, b: 0, c: 0 };
+  const counting = (tab) => (u, init) => {
+    if (init?.method === 'POST') posts[tab]++;
+    return fetch(u, init);
+  };
+  const tabs = [];
+  const tab = async (name) => {
+    const db = await sync({
+      url: s.url,
+      tokenProvider: () => jwt(secret, { sub: 'alice', exp }),
+      local: await Fennec.open(wasm),
+      leader: 'auto',
+      locks,
+      fetch: counting(name),
+      shapes: [{ collection: 'notes' }],
+    });
+    tabs.push(db);
+    return db;
+  };
+  try {
+    const root = client.connect(s.url, { token: 'root' });
+    await root.run('create collection notes (owner text @hash, title text)');
+    await root.run('put notes [{owner: "alice", title: "hers"}, {owner: "bob", title: "his"}]');
+    const [a, b, c] = [await tab('a'), await tab('b'), await tab('c')];
+    await until(
+      () => tabs.filter((t) => t.status()[0].leader).length === 1 && tabs.every((t) => t.status()[0].seeded),
+      'one leader, every tab seeded',
+    );
+    const leader = tabs.find((t) => t.status()[0].leader);
+    const name = 'abc'[tabs.indexOf(leader)];
+    for (const t of tabs) assert.deepEqual((await t.from('notes').rows()).map((r) => r.title), ['hers'], "her rows alone");
+    const sent = { ...posts };
+    await Promise.all([a, b, c].map((t, i) => t.from('notes').insert({ owner: 'alice', title: `by ${'abc'[i]}` })));
+    for (const k of 'abc') assert.equal(posts[k], sent[k] + (k === name ? 3 : 0), `${k}'s posts`);
+    assert.deepEqual(
+      (await root.run('get notes where owner = "alice" order title')).rows.map((r) => r.title),
+      ['by a', 'by b', 'by c', 'hers'],
+    );
+  } finally {
+    for (const db of tabs) db.close();
+    s.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// A tab that moves to its account's election follows a leader that may be
+// further on than the one it followed: it is seeded again by it. Followed
+// on from its own rows, it never heard what changed in between.
+test("tabs that move to their account's election are seeded again by its leader", opts, async () => {
+  installIndexedDB();
+  const s = await server();
+  const locks = fakeLocks();
+  const token = fakeJwt({ sub: 'alice', exp: 1 });
+  const m = await open(s.url, { leader: 'auto', locks, token });
+  await m.ready();
+  const l = await open(s.url, { leader: 'auto', locks, persist: 'tabs' });
+  await l.ready();
+  const f = await open(s.url, { leader: 'auto', locks, persist: 'tabs' });
+  try {
+    await f.ready();
+    assert.deepEqual([m, l, f].map((t) => t.status()[0].leader), [true, true, false]);
+    // No one's leader hears nothing more; alice's does.
+    l.setOnline(false);
+    await s.run('put tasks {key: "z", title: "missed", status: "open", priority: 1}');
+    await until(async () => (await m.from('tasks').where('key', 'z').first())?.title === 'missed', "alice's leader heard it");
+    f.setToken(token);
+    for (const [t, name] of [[f, 'the tab handed the token'], [l, 'the tab it bound']]) {
+      await until(async () => (await t.from('tasks').where('key', 'z').first())?.title === 'missed', `${name} was seeded by alice's leader`);
+    }
+    assert.deepEqual([m, l, f].map((t) => t.status()[0].leader), [true, false, false]);
+  } finally {
+    m.close();
+    l.close();
+    f.close();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+// The writes a tab elected as no one's holds are its account's once a
+// token binds it: those the store kept from a tab that closed, and those a
+// tab that closed handed it, go under its token. Dropped, as a tab that
+// still holds them would hand them over again, they were lost.
+test("a write the store kept from a tab that closed goes under the first token handed to the tab that took the store", opts, async () => {
+  installIndexedDB();
+  const s = await server();
+  const locks = fakeLocks();
+  let down = true;
+  const offline = (u, init) => (init?.method === 'POST' && down ? Promise.reject(new TypeError('fetch failed')) : fetch(u, init));
+  const a = await open(s.url, { leader: 'auto', locks, fetch: offline, persist: 'tabs' });
+  await a.ready();
+  const b = await open(s.url, { leader: 'auto', locks, fetch: offline, persist: 'tabs' });
+  try {
+    await b.ready();
+    a.from('tasks').insert({ title: 'a1', status: 'open' }).catch(() => {});
+    await a.stored();
+    a.close();
+    await until(() => b.status()[0].leader && b.status()[0].pending === 1, 'the next tab took the store and the write in it');
+    b.setToken(fakeJwt({ sub: 'alice', exp: 1 }));
+    down = false;
+    b.setOnline(true);
+    await until(async () => (await s.run('get tasks where title = "a1" count'))[0].count === 1, 'the write landed');
+    assert.equal(b.status()[0].pending, 0);
+  } finally {
+    a.close();
+    b.close();
+    s.close();
+    delete globalThis.indexedDB;
+  }
+});
+
+test("a write a tab that closed handed the leader of no one goes under that leader's first token", opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  let down = true;
+  const offline = (u, init) => (init?.method === 'POST' && down ? Promise.reject(new TypeError('fetch failed')) : fetch(u, init));
+  const a = await open(s.url, { leader: 'auto', locks, fetch: offline });
+  await a.ready();
+  const b = await open(s.url, { leader: 'auto', locks, fetch: offline });
+  try {
+    await b.ready();
+    b.from('tasks').insert({ title: 'b1', status: 'open' }).catch(() => {});
+    await until(() => a.status()[0].pending === 1, 'the leader holds the write');
+    b.close();
+    a.setToken(fakeJwt({ sub: 'alice', exp: 1 }));
+    down = false;
+    a.setOnline(true);
+    await until(async () => (await s.run('get tasks where title = "b1" count'))[0].count === 1, 'the write landed');
+    assert.equal(a.status()[0].pending, 0);
+    assert.equal(a.status()[0].leader, true);
+  } finally {
+    a.close();
+    b.close();
+    s.close();
+  }
+});
+
+// No one's tabs share an election only under one `persist` key: those of
+// two keys are two replicas, which two accounts' tokens may bind.
+test('tabs with no token elect apart under two persist keys', opts, async () => {
+  installIndexedDB();
+  const s = await server();
+  const locks = fakeLocks();
+  const a = await open(s.url, { leader: 'auto', locks, persist: 'one' });
+  const b = await open(s.url, { leader: 'auto', locks, persist: 'two' });
+  try {
+    await Promise.all([a.ready(), b.ready()]);
+    assert.deepEqual([a.status()[0].leader, b.status()[0].leader], [true, true]);
+    a.setToken(fakeJwt({ sub: 'alice', exp: 1 }));
+    b.setToken(fakeJwt({ sub: 'bob', exp: 1 }));
+    await until(() => a.status()[0].leader && b.status()[0].leader, 'each leads its own account');
+  } finally {
+    a.close();
+    b.close();
+    s.close();
+    delete globalThis.indexedDB;
   }
 });
 

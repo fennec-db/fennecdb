@@ -2526,8 +2526,10 @@ export class FennecSync {
   #theirs = null;
   /** Whose the replica is (`accountOf`, `_sync_account`): null until a token is handed over. */
   #account = null;
-  /** The election this tab is in, counted: a lock granted to one it left asks nothing (`#leave`). */
+  /** The election this tab is in, counted: a lock granted to one it left asks nothing (`#move`). */
   #electGen = 0;
+  /** Ends this tab's wait for the key's lock: at its close, and where it leaves the election it waited in. */
+  #storeWait = null;
 
   constructor(local, opts) {
     this.#local = local;
@@ -2816,6 +2818,7 @@ export class FennecSync {
     this.#closed = true;
     replicas.delete(this.#local);
     this.#abort.abort();
+    this.#storeWait?.abort();
     for (const s of this.#shapes.values()) this.#cancel(s);
     for (const w of this.#waits) clearTimeout(w.t);
     this.#waits.clear();
@@ -3279,15 +3282,16 @@ export class FennecSync {
   }
 
   /**
-   * The first token of a replica none was handed to: whose it is from here
-   * on, kept before anything goes under it. A tab that elected as no one's
-   * leaves that election (`#leave`).
+   * The first token of a replica none was handed to -- or, `told`, of the
+   * tab of its election that was handed it -- makes it that account's from
+   * here on, kept before anything goes under it. A tab elected as no one's
+   * moves to its account's election (`#move`).
    */
-  #bind(account) {
+  #bind(account, told = false) {
     this.#account = account;
     this.#local.run(PUT_ACCOUNT, [account]);
     this.#persistSoon();
-    if (this.#chan) this.#leave();
+    if (this.#chan) this.#move(told);
   }
 
   /** The status's error while a token is wanted, by where its ask stands (the core's `Want::message`). */
@@ -4007,14 +4011,16 @@ export class FennecSync {
    * follower's queue again, and the queue its predecessor persisted; the
    * key makes a write sent twice land once.
    */
-  #elect() {
+  #elect(leading = false) {
     // Tabs of one url, shapes and account share a leader, and no others:
     // another filter or projection holds other rows, and another account's
     // leader would send this tab's writes under its own token and feed it
-    // the rows its rules let it read. No token is no one's (''), and a tab
-    // made an account's once it elected so leaves (`#leave`).
+    // the rows its rules let it read. No token is no one's, the tabs of one
+    // `persist` key: they share one replica, which the first token handed
+    // to any of them makes every one's account (`#move`).
     const shapes = [...this.#shapes.values()].sort((a, b) => (a.collection < b.collection ? -1 : 1));
-    const of = digestOf(`${shapes.map((s) => s.fingerprint).join('\n')}\n${this.#account ?? ''}`);
+    const who = this.#account ?? `\0${this.#persistKey ?? ''}`;
+    const of = digestOf(`${shapes.map((s) => s.fingerprint).join('\n')}\n${who}`);
     const name = `fennecdb:${this.#url}:${shapes.map((s) => s.collection).join(',')}:${of}`;
     const gen = ++this.#electGen;
     if (this.#single()) {
@@ -4028,7 +4034,9 @@ export class FennecSync {
       }
       return;
     }
-    this.#leader = false;
+    // A leader that moved leads on till it is elected here or another tab
+    // is (`#stepDown`); any other tab follows till it is elected.
+    if (!leading) this.#leader = false;
     this.#chan = new BroadcastChannel(name);
     this.#chan.onmessage = (e) => {
       this.#onRelay(e.data).catch((err) => this.#onError?.(err));
@@ -4048,13 +4056,16 @@ export class FennecSync {
         this.#theirs = null;
         // The store before the lead: the queue the tab before kept is taken
         // over first, its writes sent before this tab's, and one tab writes
-        // the key at a time, whatever its shapes or url.
-        if (this.#stores()) {
+        // the key at a time, whatever its shapes or url. A leader that moved
+        // here holds it still.
+        if (this.#stores() && !this.#releaseStore) {
           const held = await this.#tryStore();
-          if (gone()) return;
+          // Taken for an election left meanwhile: let go of for the next.
+          let mine = held && this.#releaseStore;
+          if (gone()) return this.#letGoOf(mine);
           if (held) await this.#takeStore();
-          else await this.#awaitStore();
-          if (gone()) return;
+          else if (await this.#awaitStore()) mine = this.#releaseStore;
+          if (gone()) return this.#letGoOf(mine);
         }
         this.#lead();
         // The lock stays with us until the tab closes, or leaves.
@@ -4066,43 +4077,79 @@ export class FennecSync {
   }
 
   /**
-   * A tab elected as no one's that a token made an account's goes on alone,
-   * as `leader: false` does: no tab of another account leads or follows it.
-   * The writes other tabs handed it leave its queue unsent -- they keep
-   * them for the next leader -- never sent under this account.
+   * A tab elected as no one's that a token made an account's moves to that
+   * account's election, and every tab of its election with it: they share
+   * one replica -- one leader sends their writes and feeds their rows, one
+   * store keeps them -- which the first token handed to any of them binds,
+   * as natively a replica started with none is the first token's
+   * (`bound`, which binds a tab no token was handed to). The writes it
+   * holds, its own and those other tabs handed it or the store kept, are
+   * that account's and go under its token: a tab that handed one and lives
+   * hands it to its new leader again, and the key lands it once. It lets go
+   * of the lock or its ask for it (`#electGen`: a lock granted to an
+   * election it left asks nothing). A leader leads on -- its streams, its
+   * sends, its store -- till it is elected in its account's election, or
+   * steps down for a tab elected there before it (`#stepDown`); any other
+   * tab follows from here, seeded again by its new leader.
    */
-  #leave() {
+  #move(told) {
     const chan = this.#chan;
+    if (!told) chan.postMessage({ t: 'bound', a: this.#account });
     this.#chan = null;
     this.#electGen++;
     chan.close();
     this.#release?.();
     this.#release = null;
-    const theirs = this.#queue.filter((op) => op.foreign);
-    if (theirs.length) {
-      this.#queue = this.#queue.filter((op) => !op.foreign);
-      this.#deleteLocal('_sync_queue', theirs.map((op) => op.n));
-    }
     this.#elected = false;
     this.#theirs = null;
-    this.#leader = true;
-    this.#flushing = this.#queue.length > 0;
-    this.#kick();
-    // A follower takes the store once it is let go of, `unkept` saying so
-    // meanwhile -- set before its first await, so the asks below are
-    // refused rather than told stored.
-    if (this.#stores() && !this.#holding) {
-      this.#awaitStore()
-        .then(() => this.#unkept || this.#persistSoon())
-        .catch((e) => this.#onError?.(e));
-    } else this.#persistSoon();
-    // A follower's asks the leader would have answered: its own now.
-    for (const [res, rej] of this.#storing.splice(0)) this.stored().then(res, rej);
+    const leading = this.#leader;
+    if (!leading) this.#follow();
+    this.#elect(leading);
+    // Asked of a tab elected there, which says so (`leader`, `unkept`).
+    if (leading) this.#chan?.postMessage({ t: 'hello' });
+  }
+
+  /**
+   * A leader that moved, told of a tab elected in its new election before
+   * it: it stores what it holds, lets go of the store for that tab -- which
+   * takes its queue over from it -- ends its streams, and follows.
+   */
+  #stepDown() {
+    this.#persistSoon();
+    this.#leader = false;
+    for (const s of this.#shapes.values()) this.#cancel(s);
+    this.#follow();
+    this.#hello();
+  }
+
+  /**
+   * A tab that follows a leader it did not before: its wait for the store
+   * ends, the store it holds is let go of once stored (`#letGo`), its
+   * leader's word is its `stored()`'s, and its rows are its leader's seed
+   * (`#hello`), its own writes' kept.
+   */
+  #follow() {
+    this.#storeWait?.abort();
+    this.#letGo();
+    this.#owner = null;
+    this.#unkept = null;
+    this.#unkeptAgain = false;
+    for (const s of this.#shapes.values()) {
+      s.moved = s.seeded;
+      s.seeded = false;
+    }
   }
 
   /** This tab leads now, the store taken over (`#takeStore`): the others are asked for their queues. */
   #lead() {
     this.#leader = true;
+    // A tab that moved and leads before a seed came goes on from its own
+    // rows: they and its cursor are the leader's it followed, as a tab
+    // that leads after another does.
+    for (const s of this.#shapes.values()) {
+      if (s.moved) s.seeded = true;
+      s.moved = false;
+    }
     this.#flushing = this.#queue.length > 0;
     this.#chan.postMessage({ t: 'leader' });
     this.#kick();
@@ -4122,11 +4169,16 @@ export class FennecSync {
   /** The key's lock, held till `#letGo`: as it stands or (`wait`) once free; false where held or closed. */
   #lockStore(wait) {
     return new Promise((got, failed) => {
-      // A wait the close ends, holding no place in the lock's queue.
-      const opts = wait ? { mode: 'exclusive', signal: this.#abort.signal } : { mode: 'exclusive', ifAvailable: true };
+      // A wait the close ends, or the tab's leaving the election it waits
+      // in (`#follow`), holding no place in the lock's queue.
+      const stop = wait ? (this.#storeWait = new AbortController()) : null;
+      stop?.signal.addEventListener('abort', () => got(false));
+      const opts = wait ? { mode: 'exclusive', signal: stop.signal } : { mode: 'exclusive', ifAvailable: true };
       const asked = this.#locks.request(storeLock(this.#persistKey), opts, (lock) => {
-        if (lock === null || this.#closed) return got(false);
+        if (lock === null || this.#closed || stop?.signal.aborted) return got(false);
         this.#holding = true;
+        // Let go of before by a leader that stepped down: it stores again.
+        this.#fenced = false;
         got(true);
         return new Promise((r) => {
           this.#releaseStore = r;
@@ -4134,7 +4186,7 @@ export class FennecSync {
       });
       // Settled once the lock is free again: what `letting` waits on.
       this.#storeAsk = asked;
-      asked.catch((e) => (this.#closed ? got(false) : failed(e)));
+      asked.catch((e) => (this.#closed || stop?.signal.aborted ? got(false) : failed(e)));
     });
   }
 
@@ -4152,7 +4204,14 @@ export class FennecSync {
   /** Waits for the key's lock held elsewhere, `unkept` saying so, then takes the store over. */
   async #awaitStore() {
     this.#unkeptBy(this.#elsewhere());
-    if (await this.#lockStore(true)) await this.#takeStore();
+    if (!(await this.#lockStore(true))) return false;
+    await this.#takeStore();
+    return true;
+  }
+
+  /** The key's lock this tab took (`mine`, its release), let go of where it holds it still. */
+  #letGoOf(mine) {
+    if (mine && mine === this.#releaseStore) this.#letGo();
   }
 
   /** Why this tab stores nothing, or null; told to the tabs it leads or will (`#theirs`). */
@@ -4348,11 +4407,22 @@ export class FennecSync {
 
   // -------------------------------------------------------------- tabs
 
+  /** The elected leader's alone: one that moved and is not elected yet feeds no tab, its answers given again. */
   #relay(msg) {
-    if (this.#chan && this.#leader) this.#chan.postMessage(msg);
+    if (this.#chan && this.#leader && this.#elected) this.#chan.postMessage(msg);
   }
 
   async #onRelay(msg) {
+    // A tab of this no one's election was handed a token: this one is its account's too (`#move`).
+    if (msg.t === 'bound') {
+      if (!this.#account) this.#bind(msg.a, true);
+      return;
+    }
+    // A leader that moved hears only of a tab elected here before it, for which it steps down.
+    if (this.#leader && !this.#elected) {
+      if (msg.t !== 'leader' && msg.t !== 'unkept') return;
+      this.#stepDown();
+    }
     // A tab that joined, or writes, learns why the one elected stores nothing, waiting to lead or leading.
     if ((msg.t === 'hello' || msg.t === 'op') && this.#elected && this.#unkept) this.#unkeptBy(this.#unkept);
     if (msg.t === 'unkept') {
