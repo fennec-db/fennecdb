@@ -7028,11 +7028,11 @@ fn zeroed(n: usize) -> Option<Vec<u32>> {
 /// Whether the browser module is short of memory -- no reserve where it
 /// holds one, or the reserve given up -- where what a load or a build makes
 /// next unasked would have none to come from: it stops there, and is
-/// refused (`engine/room.rs`'s `stops`). Never natively.
+/// refused (`engine/room.rs`). Never natively.
 #[cfg(target_arch = "wasm32")]
 #[inline(always)]
 fn short() -> bool {
-    crate::engine::stops()
+    crate::engine::short()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

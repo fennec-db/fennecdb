@@ -81,41 +81,15 @@ pub fn read_on() -> Result<()> {
     }
 }
 
-/// Whether the module is short of memory: a block that adds is refused.
+/// Whether the module is short of memory: a block that adds is refused,
+/// and what a load, a build or a first read's table makes stops at its
+/// next collection, row or key -- what it makes a little at a time comes
+/// from the reserve where the memory has no more, and asked between, it
+/// stops before the reserve is gone.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[inline(always)]
 pub(crate) fn short() -> bool {
     SHORT.load(Relaxed)
-}
-
-/// What has the module's allocator take its reserve again in the middle of
-/// a call ([`on_retake`]): fennec-wasm's `Reserve::retake`.
-#[cfg(target_arch = "wasm32")]
-static RETAKE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
-
-/// Sets what [`stops`] asks to take the reserve again: the module's
-/// allocator, at each call (fennec-wasm's `table`).
-pub fn on_retake(f: fn()) {
-    #[cfg(target_arch = "wasm32")]
-    let _ = RETAKE.set(f);
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = f;
-}
-
-/// Whether what a load, a build or a first read's table makes next stops
-/// here, refused: the module short, after its allocator was asked to take
-/// the reserve where it holds none and the memory has come past the size
-/// it holds one from -- a call begun below it held none, and a load handed
-/// an image of 15 MB grew past it and trapped where its memory ended. What
-/// it makes a little at a time comes from the reserve where the memory has
-/// no more, and asked between, it stops before the reserve is gone.
-#[cfg(target_arch = "wasm32")]
-#[inline(never)]
-pub(crate) fn stops() -> bool {
-    if let Some(f) = RETAKE.get() {
-        f();
-    }
-    short()
 }
 
 /// A write into `collection`, refused while the module is short unless the

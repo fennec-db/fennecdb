@@ -1612,26 +1612,30 @@ test("an answer past the module's memory is refused, what the statement wrote st
 // the journal and again into what a drain answers: at 51 MiB of 64 it
 // trapped. The image is made into the journal's own buffer, asked of the
 // memory as it grows, and a drain hands that buffer over: a compact with no
-// room is refused, the journal as it was, and drains as frames.
-test("a compact past the module's memory with the journal on is refused or lands, and the journal drains", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
-  const r = pastMemory(1024, `
-    db.journal();
-    let n = 0, i = 0;
-    while (mib() < 40) { db.run('put tasks $1', [rows(n, 500)]); n += 500; if (++i % 4 === 0) db.drain(); }
-    db.run('del tasks where priority < $1', [n / 2]);
-    const compact = tried(() => db.run('compact'));
-    let drained;
-    const drain = tried(() => { drained = db.drain(); });
-    const small = tried(() => db.run('put tasks $1', [rows(n, 10)]));
-    const again = tried(() => db.drain());
-    process.stdout.write(JSON.stringify({ capped, n, compact, drain, replace: drained?.replace, small, again, last: count() }));
-  `);
-  assert.equal(r.capped, true);
-  if (r.compact !== null) assert.match(r.compact, noRoom);
-  assert.equal(r.drain, null, JSON.stringify(r));
-  assert.equal(r.replace, r.compact === null, 'an image where the compact landed, frames where it was refused');
-  assert.deepEqual([r.small, r.again, r.last], [null, null, r.n / 2 + 10]);
-});
+// room is refused, the journal as it was, and drains as frames. With no
+// journal the image was made whole, to be let go of, and trapped at 40
+// MiB: a sink that keeps nothing counts it.
+for (const journal of [true, false]) {
+  test(`a compact past the module's memory ${journal ? 'with the journal on' : 'with no journal'} is refused or lands${journal ? ', and the journal drains' : ''}`, { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+    const r = pastMemory(1024, `
+      if (${journal}) db.journal();
+      let n = 0, i = 0;
+      while (mib() < 40) { db.run('put tasks $1', [rows(n, 500)]); n += 500; if (${journal} && ++i % 4 === 0) db.drain(); }
+      db.run('del tasks where priority < $1', [n / 2]);
+      const compact = tried(() => db.run('compact'));
+      let drained;
+      const drain = ${journal} ? tried(() => { drained = db.drain(); }) : null;
+      const small = tried(() => db.run('put tasks $1', [rows(n, 10)]));
+      const again = ${journal} ? tried(() => db.drain()) : null;
+      process.stdout.write(JSON.stringify({ capped, n, compact, drain, replace: drained?.replace, small, again, last: count() }));
+    `);
+    assert.equal(r.capped, true);
+    if (r.compact !== null) assert.match(r.compact, noRoom);
+    assert.equal(r.drain, null, JSON.stringify(r));
+    if (journal) assert.equal(r.replace, r.compact === null, 'an image where the compact landed, frames where it was refused');
+    assert.deepEqual([r.small, r.again, r.last], [null, null, r.n / 2 + 10]);
+  });
+}
 
 // A `@hash` table, which the module keeps whole, doubled past the memory at
 // 455 000 keys, 60 MiB of 64; a graph's level-0 links at 131 072 nodes of 4
@@ -1716,8 +1720,8 @@ for (const journal of [false, true]) {
 // after it lands or is refused: never "the module stopped". It stopped
 // under 18 MiB, where a load begun below `RESERVE_FROM`, holding no
 // reserve, grew past it; under 34 to 43 MiB as the graph's arena took its
-// chunks; and at 44, the load landed with its reserve given up, at the
-// first read by key.
+// chunks; at 44, the load landed with its reserve given up, at the first
+// read by key; and, its table built with no look at the reserve, at 51.
 test("an image whose load has no room in the module's memory is refused, never taken for no database", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
   const { Fennec } = await import('./fennec.js');
   const maker = await Fennec.open(wasm);
@@ -1737,7 +1741,7 @@ test("an image whose load has no room in the module's memory is refused, never t
     process.stdout.write(JSON.stringify({ capped, load, key, keyed, write, schemas: db.schemas().map((s) => s.name) }));
   `;
   const seen = new Set();
-  for (const pages of [288, 512, 576, 640, 704, 736, 880, 1536]) {
+  for (const pages of [288, 512, 576, 640, 704, 736, 824, 880, 1536]) {
     const r = pastMemory(pages, body, image);
     const said = JSON.stringify({ pages, ...r });
     assert.equal(r.capped, true, said);
