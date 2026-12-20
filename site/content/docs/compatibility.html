@@ -88,6 +88,16 @@ as a break:</p>
     file holds, an infinity among them, still written as <code>null</code>,
     and a named statement defined with such a number, which keeps its
     meaning (<a href="limits.html#fixed-limits">Limits</a>).</li>
+  <li><b>An escaped emoji is the emoji.</b> Python's <code>json.dumps</code>
+    and .NET's <code>System.Text.Json</code> write a character past the
+    Basic Multilingual Plane as a pair of <code>\u</code> escapes,
+    <code>\ud83d\ude00</code> for 😀, and v0.2.0 read each half as U+FFFD: every
+    emoji the Python and .NET clients sent was stored as two of them. Now
+    the pair is the character. A row written so before the upgrade keeps its
+    U+FFFDs, the character being in no file, and a filter that found it by
+    the same text sent again no longer does: write such rows again from
+    their source (<a href="http-reference.html#bodies">Request
+    bodies</a>).</li>
 </ul>
 
 <h2>Upgrading</h2>
