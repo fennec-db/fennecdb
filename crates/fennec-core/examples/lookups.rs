@@ -36,6 +36,16 @@
 //! chain of three such levels, 200 to a key; and beside them keys each
 //! parent's own -- 20 000 parents of 10 children, 2 000 of 100 -- which
 //! share nothing and must cost what they did.
+//!
+//! A mode `i-...` runs one statement N times (a default a mode) and prints
+//! the instructions a request retired on macOS (`proc_pid_rusage`), for two
+//! builds held to each other by `make instr-compare PKG=fennec-core
+//! EXAMPLE=lookups MODES=i-page,i-required,i-joined-page,i-joined-required,
+//! i-own10,i-own100,i-own100-level`: the `hash` way's page and `required`
+//! count, the `joined` way's (a key that is no `id`, each parent's own),
+//! keys each parent's own of 10 and 100 children under `required` and of
+//! 100 a level picks three from. `i-shared` is one key under `required`
+//! that 2 000 parents share.
 
 use fennec_core::prelude::*;
 use std::time::Instant;
@@ -392,11 +402,85 @@ fn shared() {
     }
 }
 
+/// One statement `n` times, its params turned by `params`: the
+/// instructions a request, on macOS.
+fn instr(what: &str, n: Option<usize>) {
+    let org = |i: usize| vec![Value::Int((i * 37 % ORGS) as i64)];
+    let sku = |i: usize| vec![Value::Int((i % SKUS) as i64)];
+    let none = |_: usize| Vec::new();
+    let way = |name: &str| WAYS.iter().find(|w| w.name == name).unwrap();
+    let required = "get a count lookup b on s = s required where v < 0";
+    let (db, text, params, default): (Database, &str, &dyn Fn(usize) -> Vec<Value>, usize) =
+        match what {
+            "i-page" => (load(way("hash"), 10, 10), way("hash").page, &org, 2_000),
+            "i-required" => (load(way("hash"), 10, 10), way("hash").required, &sku, 40),
+            "i-joined-page" => (load(way("joined"), 10, 10), way("joined").page, &org, 2_000),
+            "i-joined-required" => (
+                load(way("joined"), 10, 10),
+                way("joined").required,
+                &sku,
+                40,
+            ),
+            "i-own10" => (shared_db(20_000, 20_000, 10), required, &none, 40),
+            "i-own100" => (shared_db(2_000, 2_000, 100), required, &none, 40),
+            "i-own100-level" => (
+                shared_db(2_000, 2_000, 100),
+                "get a limit 200 lookup b on s = s order v desc limit 3",
+                &none,
+                400,
+            ),
+            "i-shared" => (shared_db(2_000, 1, 2_000), required, &none, 400),
+            other => panic!("no mode {other}"),
+        };
+    let stmt = fennec_ql::parse_one(text).unwrap();
+    // The first answers, every tenant's, build what a read builds once.
+    for i in 0..ORGS {
+        db.query(&stmt, &params(i)).unwrap();
+    }
+    let n = n.unwrap_or(default);
+    let all: Vec<Vec<Value>> = (0..n).map(params).collect();
+    let before = retired();
+    let s = Instant::now();
+    for p in &all {
+        std::hint::black_box(db.query(&stmt, p).unwrap());
+    }
+    let took = s.elapsed().as_secs_f64() * 1e6 / n as f64;
+    let after = retired();
+    println!("{what}: {n} requests, {took:.1} us a request");
+    if let (Some(i0), Some(i1)) = (before, after) {
+        println!("a request: {:.1} instructions", (i1 - i0) as f64 / n as f64);
+    }
+}
+
+/// The instructions this process retired so far, every thread's
+/// (`proc_pid_rusage`, `RUSAGE_INFO_V4`): the loop runs on this one alone.
+#[cfg(target_os = "macos")]
+fn retired() -> Option<u64> {
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    }
+    // `rusage_info_v4`: a 16-byte uuid, then 35 counters, `ri_instructions`
+    // the 30th.
+    let mut info = [0u64; 37];
+    // SAFETY: `info` is the 37 words of `rusage_info_v4` (above), all that
+    // flavor 4 writes; the call keeps no pointer to it.
+    let r = unsafe { proc_pid_rusage(std::process::id() as i32, 4, info.as_mut_ptr()) };
+    (r == 0).then_some(info[31])
+}
+
+#[cfg(not(target_os = "macos"))]
+fn retired() -> Option<u64> {
+    None
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let what = args.next().unwrap_or_else(|| "all".into());
     if what == "shared" {
         return shared();
+    }
+    if what.starts_with("i-") {
+        return instr(&what, args.next().and_then(|a| a.parse().ok()));
     }
     let per_shop: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(10);
     let per_order: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(10);
