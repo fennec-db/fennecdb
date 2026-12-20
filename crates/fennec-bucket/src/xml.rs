@@ -178,11 +178,11 @@ fn size(t: &[u8]) -> Option<u64> {
 }
 
 /// `<IsTruncated>`: `true` or `false`, and nothing else -- none refused.
-/// S3, R2, MinIO and SeaweedFS each send it on every page; a listing
-/// without it was read as its last page, so a store leaving it out cut a
-/// restore's listing of a line, and its walk of a node's lines, at the
-/// first page, a thousand keys, without a word (an outside review, 20
-/// December 2026).
+/// S3 writes it on every page, and SeaweedFS 4.57 sends it on both
+/// listings (20 December 2026); a page without it was read as the last, so
+/// a store leaving it out cut a restore's listing of a line, and a node
+/// root's walk of its lines, at the first page, a thousand keys, without
+/// a word (an outside review, 20 December 2026).
 fn truncated(x: &[u8]) -> io::Result<bool> {
     match element(x, 0, "IsTruncated").map(|(t, _)| t.trim_ascii()) {
         Some(b"true") => Ok(true),
