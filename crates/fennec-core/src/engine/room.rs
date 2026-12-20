@@ -170,6 +170,23 @@ pub(super) fn list<T>(n: usize) -> Result<Vec<T>> {
     Ok(v)
 }
 
+/// A list for a statement's `n` documents, asked of the memory
+/// ([`exactly`]) where they are many or the module is short. A few, while it
+/// is not, are made as natively: the reserve it holds covers them, as it
+/// covers whatever else the statement makes a little at a time, and the
+/// statement is refused at its first document once it was given up
+/// (`room_for`). Asked of the memory, the two lists of a `put` of one row
+/// took two and a half times what `Vec::with_capacity` does, about 0.6% of
+/// the statement in the module (`docs/design/browser-module.md`).
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+pub(super) fn docs_list<T>(n: usize) -> Result<Vec<T>> {
+    match n <= 16 && !short() {
+        true => Ok(Vec::with_capacity(n)),
+        false => list(n),
+    }
+}
+
 /// Room in `c`'s graphs for the nodes `docs` place, `old` the version a
 /// `set` replaces -- a vector it holds still is no node more -- where they
 /// would double past the memory ([`VectorIndex::room_for_nodes`]):
@@ -187,9 +204,9 @@ pub(super) fn graphs_hold(
 ) -> Result<()> {
     #[cfg(feature = "vector")]
     for (name, ix) in c.vectors.iter_mut() {
-        let placed = |d: &&Document| {
-            matches!(d.get(name), Some(Value::Vector(_)))
-                && !old.is_some_and(|o| same(o.get(name), d.get(name)))
+        let placed = |d: &&Document| match d.get(name) {
+            v @ Some(Value::Vector(_)) => !old.is_some_and(|o| kept(o.get(name), v)),
+            _ => false,
         };
         let n = docs.iter().filter(placed).count();
         if n > 0 && !ix.room_for_nodes(n) {
@@ -201,40 +218,100 @@ pub(super) fn graphs_hold(
     Ok(())
 }
 
-/// Room in `c`'s `@hash` and `@unique` tables for the key `doc` files in
-/// each, where it is not the one `old`, the version a `set` replaces, holds:
-/// the module keeps each table whole (`maps::Sharded`), and a full one
-/// doubles at its next key. Refused, put back, before the row is written,
-/// where the memory has no room to double one. Asked only where a table is
-/// full or `c` keeps a graph ([`row_holds`]).
+/// Room in `c`'s full `@hash` and `@unique` tables for the key `doc` files
+/// in each, where it is not the one `old`, the version a `set` replaces,
+/// holds: the module keeps each table whole (`maps::Sharded`), and a full
+/// one doubles at its next key. Refused, put back, before the row is
+/// written, where the memory has no room to double one. A table with room
+/// for a key more is not asked, nor its keys compared: asking it grows
+/// nothing ([`row_holds`]).
 #[cfg(target_arch = "wasm32")]
 #[inline(never)]
 fn hashes_hold(c: &mut Collection, doc: &Document, old: &Document) -> Result<()> {
     for (name, ix) in c.hashes.iter_mut() {
         let Some(ix) = ix.get_mut() else { continue };
-        if !same(old.at(name), doc.at(name)) && doc.at(name).is_some() && !ix.map.try_reserve(1) {
+        let new = doc.at(name);
+        if ix.map.len() == ix.map.capacity()
+            && new.is_some()
+            && !kept(old.at(name), new)
+            && !ix.map.try_reserve(1)
+        {
             return Err(refused());
         }
     }
     Ok(())
 }
 
-/// Room in `c`'s indexes for what a `set`'s row adds to them, `old` the
-/// version it replaces ([`graphs_hold`], [`hashes_hold`]): in line, a look
-/// at each table's length, and a call only where one is full or a graph
-/// may take a node.
+/// Whether `new` is the value `old` held, as [`same`] finds it, but for a
+/// vector, a text or an int compared as it is first, which encodes neither:
+/// what compares equal so is keyed alike -- `codec::encode_key` keys a
+/// vector's `-0.0` as `0.0`, which `==` finds equal too -- so only values
+/// found apart, a field the row's writer changed, or of another kind, are
+/// keyed. Keyed both, each `set` of a collection keeping a graph encoded
+/// its vector twice and its `@hash` key twice, a field the `set` did not
+/// write as well: 0.5 us a row, 4 to 8.5% of a `set` by key in the module
+/// (`docs/design/browser-module.md`). By `Value`'s own `==` it was 524
+/// bytes of the module more, its comparisons of every kind.
 #[cfg(target_arch = "wasm32")]
 #[inline(always)]
-pub(super) fn row_holds(c: &mut Collection, doc: &Document, old: &Document) -> Result<()> {
+fn kept(old: Option<&Value>, new: Option<&Value>) -> bool {
+    let alike = match (old, new) {
+        (Some(Value::Vector(a)), Some(Value::Vector(b))) => a == b,
+        (Some(Value::Text(a)), Some(Value::Text(b))) => a == b,
+        (Some(Value::Int(a)), Some(Value::Int(b))) => a == b,
+        _ => false,
+    };
+    alike || same(old, new)
+}
+
+/// Room in `c`'s indexes for what a `set`'s row adds to them, `old` the
+/// version it replaces and `assigns` its pairs ([`graphs_hold`],
+/// [`hashes_hold`]): in line, a look at each table's length and at the
+/// fields the pairs write, and a call only where a table is full or a pair
+/// writes a graph's field. A field no pair writes is the one `old` holds
+/// -- the module registers no hook to change it -- so a graph whose field
+/// the `set` leaves takes no node. Asked of each graph at every row, a
+/// `set` of a collection keeping one was 1 to 3% slower in the module
+/// than with no look at its graphs (`docs/design/browser-module.md`).
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+pub(super) fn row_holds(
+    c: &mut Collection,
+    doc: &Document,
+    old: &Document,
+    assigns: &[Assign],
+) -> Result<()> {
+    let graphed = |a: &Assign| {
+        a.at.and_then(|p| c.schema.fields.get(p))
+            .is_some_and(|f| matches!(f.index, IndexKind::Vector(_)))
+    };
+    if assigns.iter().any(graphed) {
+        graphs_hold(c, std::slice::from_ref(doc), Some(old))?;
+    }
     let full = (c.hashes.iter()).any(|(_, ix)| {
         ix.built()
             .is_some_and(|ix| ix.map.len() == ix.map.capacity())
     });
-    if !full && c.vectors.iter().next().is_none() {
-        return Ok(());
+    match full {
+        true => hashes_hold(c, doc, old),
+        false => Ok(()),
     }
-    graphs_hold(c, std::slice::from_ref(doc), Some(old))?;
-    hashes_hold(c, doc, old)
+}
+
+/// [`batch_holds`] for a `put` of one document, asked as it is written, of
+/// the collection the write looks up: in line, a look at each table's
+/// length, and a call only where one is full or a graph may take a node.
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+pub(super) fn doc_holds(c: &mut Collection, doc: &Document) -> Result<()> {
+    let full = (c.hashes.iter()).any(|(_, ix)| {
+        ix.built()
+            .is_some_and(|ix| ix.map.len() == ix.map.capacity())
+    });
+    match full || c.vectors.iter().next().is_some() {
+        true => batch_holds(c, std::slice::from_ref(doc)),
+        false => Ok(()),
+    }
 }
 
 /// Room in `c`'s indexes for what a `put`'s `docs` add, asked once before
@@ -244,7 +321,10 @@ pub(super) fn row_holds(c: &mut Collection, doc: &Document, old: &Document) -> R
 /// statement's keys would make one at a time, which past the memory
 /// trapped at 455 000 keys, 60 MiB of 64. Asked of each document, the
 /// look cost 100 000 rows put 1 000 at a time 0.6% in the module (fastest
-/// of 21); asked of the statement, nothing measurable.
+/// of 21). Asked of the statement, a table grows once for its keys: a
+/// `put` of 20 000 rows 4 to 5% faster than the module without the guard.
+/// A lone document is asked as it is written, of the collection looked up
+/// for it there ([`doc_holds`]).
 #[cfg(target_arch = "wasm32")]
 #[inline(never)]
 pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {

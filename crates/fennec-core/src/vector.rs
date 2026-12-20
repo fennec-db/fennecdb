@@ -5998,7 +5998,23 @@ impl VectorIndex {
         // vectors doubled the buffer as they went in, the record held twice
         // while it moved: 71 MB of room for the P6 soak's 75 MB.
         let after = self.after_lists(n, lw);
+        #[cfg(not(target_arch = "wasm32"))]
         out.reserve(64 + n * (dw + 4));
+        // In the browser module the record's room is asked of the memory
+        // whole, before any of it is written, and where it has none, or
+        // gave the reserve up for it, `out` is let go of, empty, which no
+        // record is (`Database::image_into`): written on short, the halves
+        // the record makes beside it had neither memory nor reserve left,
+        // and a snapshot of 47 000 nodes under 64 MiB trapped.
+        #[cfg(target_arch = "wasm32")]
+        if out
+            .try_reserve_exact(self.record_room(n, lw, dw, after))
+            .is_err()
+            || short()
+        {
+            *out = Vec::new();
+            return;
+        }
         out.push(match kept {
             true => GRAPH_VERSION_ALIASED_KEPT,
             false => GRAPH_VERSION_ALIASED,
@@ -6027,7 +6043,12 @@ impl VectorIndex {
             });
         }
         // A level is a byte: `random_level` stops short of 32.
+        #[cfg(not(target_arch = "wasm32"))]
         out.extend(self.upper.iter().map(|u| u.len() as u8));
+        #[cfg(target_arch = "wasm32")]
+        if !self.levels_into(n, lw, out) {
+            return;
+        }
         for &k in &self.l0_len {
             out.extend_from_slice(&k.to_le_bytes());
         }
@@ -6088,23 +6109,58 @@ impl VectorIndex {
             + self.after_lists(n, lw)) as u64
     }
 
-    /// The most [`Self::serialize_graph_into`] writes of this graph, as
-    /// `record_bound` counts it but with its lists above level 0 as
-    /// they are, each at its longest: the room the browser module asks of
-    /// its memory before the record is made (`Database::image_into`), so
-    /// that the room the record makes for itself as it goes is there.
+    /// The most [`Self::serialize_graph_into`] writes of this graph past what
+    /// `out` holds, as `record_bound` counts it, its lists above level 0
+    /// each at its longest and as many as [`Self::above_room`], `lw`, `dw`
+    /// and `after` the widths and the tail the record is written with: the
+    /// room the browser module asks of its memory before the record is
+    /// made, so that the room the record makes for itself as it goes is
+    /// there. More lists above level 0 are asked for as the levels are
+    /// written ([`Self::levels_into`]), not counted by a walk of every
+    /// node's levels before the record (`docs/design/browser-module.md`).
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn record_room(&self) -> usize {
-        let n = self.doc_ids.len();
-        let lw = link_width(n);
+    fn record_room(&self, n: usize, lw: usize, dw: usize, after: usize) -> usize {
         let mut head = Vec::new();
         self.write_head(&mut head, true);
-        let above: usize = self.upper.iter().map(Vec::len).sum();
         (1 + head.len() + 30 + 2 + 16).max(64)
-            + n * (doc_width(&self.doc_ids) + 4)
+            + n * (dw + 4)
             + n * (1 + lw * self.m0)
-            + above * (3 + lw * self.m0)
-            + self.after_lists(n, lw)
+            + self.above_room(n) * (3 + lw * self.m0)
+            + after
+    }
+
+    /// The lists above level 0 [`Self::record_room`] makes room for: as many
+    /// as `record_bound` counts, twice the `n / (m - 1)` the levels
+    /// `random_level` draws come to on average, and sixteen more.
+    #[cfg(target_arch = "wasm32")]
+    fn above_room(&self, n: usize) -> usize {
+        2 * n / (self.spec.m.max(2) - 1) + 16
+    }
+
+    /// Each node's level written into `out` in the browser module, the
+    /// lists above level 0 counted as they go: room for those past
+    /// [`Self::above_room`] is asked of the memory, and where it has none,
+    /// or gave the reserve up for it, `out` is let go of, empty, which no
+    /// record is (`Database::image_into`) -- `false`, the record refused
+    /// rather than grown past the memory as its lists went in.
+    #[cfg(target_arch = "wasm32")]
+    fn levels_into(&self, n: usize, lw: usize, out: &mut Vec<u8>) -> bool {
+        let mut above = 0usize;
+        out.extend(self.upper.iter().map(|u| {
+            above += u.len();
+            u.len() as u8
+        }));
+        let asked = self.above_room(n);
+        if above <= asked {
+            return true;
+        }
+        let more = (above - asked).saturating_mul(3 + lw * self.m0);
+        let room = (out.capacity() - out.len()).saturating_add(more);
+        if out.try_reserve_exact(room).is_ok() && !short() {
+            return true;
+        }
+        *out = Vec::new();
+        false
     }
 
     /// Each of the `n` nodes' hash halves after a [`HALVES`] byte, a

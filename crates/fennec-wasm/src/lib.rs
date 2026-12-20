@@ -842,14 +842,29 @@ pub extern "C" fn fennec_set_change_capacity(handle: u32, n: u32) {
 /// lets it go before the next is made, so the image is never whole in the
 /// module, nor in the page -- a Durable Object's storage takes it a piece
 /// at a time anyway.
+///
+/// `u32::MAX` where the image was refused for room -- a graph's record the
+/// memory has no room for (`Database::image_into`) -- and `u32::MAX - 1`
+/// for any other refusal, the page's to word (`snapshotChunks`): its error
+/// let go of, the page was handed the image up to the refused record as
+/// if it were whole, and stored it lost every collection after it. The
+/// module's own words in a chunk were 456 bytes of it more.
 #[no_mangle]
 pub extern "C" fn fennec_snapshot_chunks(handle: u32) -> u32 {
     with_slot(handle, |s| {
         let mut out = Chunks::default();
-        let _ = s.db.snapshot_into(&mut out);
-        let n = (out.len as usize).div_ceil(CHUNK);
+        let n = match s.db.snapshot_into(&mut out) {
+            Ok(()) => (out.len as usize).div_ceil(CHUNK) as u32,
+            Err(e) => {
+                out = Chunks::default();
+                match e {
+                    Error::Quota(_) => u32::MAX,
+                    _ => u32::MAX - 1,
+                }
+            }
+        };
         s.chunks = out;
-        n as u32
+        n
     })
     .unwrap_or(0)
 }
