@@ -1687,10 +1687,16 @@ export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relatio
 
   schemas(): SchemaInfo[];
   stats(): unknown;
+  /**
+   * Byte image of the whole database. Throws a `FennecError` (`quota: ...`)
+   * where the module's memory has no room for a graph's record: the
+   * database stands, and no image is cut short.
+   */
   snapshot(): Uint8Array;
   /**
    * The image a mebibyte at a time, each let go of in the module as it is
-   * taken: never twice in the module, nor whole in the page.
+   * taken: never twice in the module, nor whole in the page. Throws as
+   * `snapshot()` does, before the first chunk.
    */
   snapshotChunks(): Generator<Uint8Array>;
   /**

@@ -342,12 +342,14 @@ pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
 
     out.push('[');
     // The browser module's answer doubles as it is written, and doubled past
-    // its memory it trapped: room for 64 KiB more is asked once the rows
-    // come within 64 KiB of its end, and where the memory has none `out` is
-    // let go of, empty, which no answer is -- the statement's answer an
-    // error ([`response_to_string`]). A row wider than that still grows it
-    // unasked. A look at the length a row: reading the capacity too, it
-    // cost an answer of 20 000 small rows 1.5% in the module, this about 1%.
+    // its memory it trapped: once the rows come within 64 KiB of its end
+    // ([`ROW_ROOM`]), room for twice that is asked, and where the memory has
+    // none `out` is let go of, empty, which no answer is -- the statement's
+    // answer an error ([`response_to_string`]). A row wider than 64 KiB
+    // still grows it unasked. A look at the length a row: reading the
+    // capacity too, it cost an answer of 20 000 small rows 1.5% in the
+    // module; this, within 0.3% of the module without it
+    // (`docs/design/browser-module.md`).
     #[cfg(target_arch = "wasm32")]
     let mut mark = 0;
     for (i, row) in rs.rows.iter().enumerate() {
@@ -372,17 +374,23 @@ pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
 #[cfg(target_arch = "wasm32")]
 const ROW_ROOM: usize = 64 << 10;
 
-/// [`ROW_ROOM`] more in `out`, and the length from which it is asked again:
-/// `None`, `out` let go of, where the memory has no room for it.
+/// Twice [`ROW_ROOM`] more in `out`, and the length from which it is asked
+/// again, `ROW_ROOM` short of its end: `None`, `out` let go of, where the
+/// memory has no room for it. Twice, so that the rows write at least
+/// `ROW_ROOM` before the next ask: asked for `ROW_ROOM` alone, the room
+/// left was the mark, the second row passed it, and every answer of two
+/// rows or more grew to 128 KiB by a copy of the first 64 -- 1.2 us an
+/// answer, 19% of a 2-row `get`'s time in the module, 12% of a 10-row
+/// one's (`docs/design/browser-module.md`).
 #[cfg(target_arch = "wasm32")]
 #[cold]
 #[inline(never)]
 fn room_for_rows(out: &mut String) -> Option<usize> {
-    if out.try_reserve(ROW_ROOM).is_err() {
+    if out.try_reserve(2 * ROW_ROOM).is_err() {
         *out = String::new();
         return None;
     }
-    // At least `ROW_ROOM` past the length, which `try_reserve` left.
+    // At least twice `ROW_ROOM` past the length, which `try_reserve` left.
     #[allow(clippy::arithmetic_side_effects)]
     Some(out.capacity() - ROW_ROOM)
 }
