@@ -6223,9 +6223,80 @@ struct Step<'a> {
     parent_pos: Option<usize>,
     /// The level's `where`, bound the first time a row is tested.
     test: std::cell::OnceCell<Filter<'a>>,
+    /// `required`'s answer for each place the rows above led to that took
+    /// more than [`MEMO_PAST`] tests to work out ([`Step::holds`]).
+    memo: std::cell::RefCell<Memo>,
+    /// The children the chain's `required` walks tested, counted on its
+    /// first step whatever the level: what a call is charged
+    /// (`--call-max-rows`) and `explain` says.
+    tested: std::cell::Cell<usize>,
 }
 
-impl Step<'_> {
+/// The tests past which a level's answer for a key is kept for the
+/// statement. A key's answer depends on the key alone -- a level's `where`
+/// reads its child and the parameters (`Step::passes`), never the row above
+/// -- so parents sharing a key share it: without it, 2 000 parents under
+/// one key whose 2 000 children a `required` passes none of tested 4
+/// million children, 120 ms, for an answer of 0 (`make lookup-bench
+/// ARGS=shared`). Kept only past this many, parents that each name their
+/// own few children -- a page of foreign keys -- hash nothing, and a key
+/// answered again unkept costs at most this.
+const MEMO_PAST: usize = 64;
+
+/// Where a row of the level above leads among a level's children, read
+/// once: then walked, and what a [`Memo`] is keyed by.
+enum Kin<'a> {
+    /// No child: a null key, one no bucket holds, one no id can be.
+    None,
+    /// The row an `id` key names, alive or not.
+    One(DocId),
+    /// A `@hash` bucket.
+    Bucket(&'a Bucket),
+    /// The run of an index over several fields these bytes begin.
+    Run(crate::composite::KeyBytes),
+}
+
+/// What a level came to for the places its rows' keys led to: a `@hash`
+/// bucket's by its address -- the statement borrows the index, so a bucket
+/// stays where it is -- and a run's by its prefix. An `id` key's one row is
+/// none of them: it is a probe of its own whatever the parents share. Each
+/// map is made at its first entry, so a lookup that keeps nothing hashes
+/// nothing. A `HashMap<DocId, u32>` is the store's own, one copy of its
+/// code in the browser module.
+#[derive(Default)]
+struct Memo {
+    buckets: Option<HashMap<DocId, u32>>,
+    runs: Option<HashMap<Vec<u8>, u32>>,
+}
+
+impl Memo {
+    fn get(&self, kin: &Kin) -> Option<u32> {
+        match kin {
+            Kin::Bucket(b) => self.buckets.as_ref()?.get(&place(b)).copied(),
+            Kin::Run(k) => self.runs.as_ref()?.get(&k[..]).copied(),
+            Kin::None | Kin::One(_) => None,
+        }
+    }
+
+    fn put(&mut self, kin: &Kin, v: u32) {
+        match kin {
+            Kin::Bucket(b) => {
+                self.buckets.get_or_insert_default().insert(place(b), v);
+            }
+            Kin::Run(k) => {
+                self.runs.get_or_insert_default().insert(k.to_vec(), v);
+            }
+            Kin::None | Kin::One(_) => {}
+        }
+    }
+}
+
+/// A bucket's address, which no other bucket of the statement shares.
+fn place(b: &Bucket) -> DocId {
+    std::ptr::from_ref(b) as usize as DocId
+}
+
+impl<'a> Step<'a> {
     /// The value a row of the level above probes with.
     fn key(&self, id: DocId) -> Result<Value> {
         Ok(match self.parent_pos {
@@ -6234,35 +6305,91 @@ impl Step<'_> {
         })
     }
 
-    /// Fills `out` with the children of the row `id` of the level above:
-    /// ascending, alive and free of duplicates. A key over several fields
-    /// asks its index apart, so a single key's probe -- `key` and
-    /// [`Probe::ids`] over a value -- is the code it was: through one key
+    /// Where the row `parent` of the level above leads. A key over several
+    /// fields is asked apart, so a single key's probe -- `key` and
+    /// [`Probe::kin`] over a value -- is the code it was: through one key
     /// that was a value or an index's bytes, a page of 20 x 3 x 5 by one
     /// `@hash` field ran 1 to 2% longer in quiet runs (`make
     /// lookup-bench`).
-    fn ids(&self, id: DocId, out: &mut Vec<DocId>) -> Result<()> {
+    fn kin(&self, parent: Parent) -> Result<Kin<'a>> {
         if let Probe::Tuple(t) = &self.probe {
-            out.clear();
-            if let Some(k) = t.prefix(self.parent, id)? {
-                t.ids(self.child, &k, out);
-            }
-            return Ok(());
+            let k = match parent {
+                Parent::Doc(id) => t.prefix(self.parent, id)?,
+                Parent::Row(row) => t.prefix_of(row),
+            };
+            return Ok(k.map_or(Kin::None, Kin::Run));
         }
-        self.probe.ids(self.child, &self.key(id)?, out);
-        Ok(())
+        let key = match parent {
+            Parent::Doc(id) => self.key(id)?,
+            Parent::Row(row) => column(row, self.parent_pos),
+        };
+        Ok(self.probe.kin(key))
     }
 
-    /// Whether any live child of the row `id` of the level above satisfies
-    /// `pred`, as `ids` asks.
-    fn any(&self, id: DocId, mut pred: impl FnMut(DocId) -> Result<bool>) -> Result<bool> {
-        if let Probe::Tuple(t) = &self.probe {
-            return match t.prefix(self.parent, id)? {
-                Some(k) => t.any(self.child, &k, &mut pred),
-                None => Ok(false),
-            };
+    /// Fills `out` with the children `kin` holds: ascending, alive and free
+    /// of duplicates.
+    fn children(&self, kin: &Kin, out: &mut Vec<DocId>) {
+        out.clear();
+        match kin {
+            Kin::None => {}
+            Kin::One(id) => {
+                if self.child.store.contains(*id) {
+                    out.push(*id);
+                }
+            }
+            // A bucket can hold ids whose document is gone. It holds them
+            // ascending and each once, so the children come in id order
+            // whatever order they were written in.
+            Kin::Bucket(b) => out.extend(b.iter().filter(|id| self.child.store.contains(*id))),
+            Kin::Run(k) => {
+                if let Probe::Tuple(t) = &self.probe {
+                    t.ids(self.child, k, out);
+                }
+            }
         }
-        self.probe.any(self.child, &self.key(id)?, pred)
+    }
+
+    /// Whether the row `parent` of the level above has a child here that
+    /// survives ([`survives`]): `required`'s question, asked of `steps[depth]`.
+    ///
+    /// The existence pass needs one witness, so it walks a bucket as it lies
+    /// and stops at the first: order and duplicates cannot change the
+    /// answer to "is there one", and on a parent holding 56 374 children
+    /// that is the difference between sorting all of them and reading a
+    /// handful. Each child walked is counted on the chain's first step, the
+    /// levels below too; a place whose answer took more than [`MEMO_PAST`]
+    /// tests is answered from the memo the next time a row leads there.
+    fn holds(&self, steps: &[Step], depth: usize, parent: Parent, ctx: &EvalCtx) -> Result<bool> {
+        let kin = self.kin(parent)?;
+        if let Some(v) = self.memo.borrow().get(&kin) {
+            return Ok(v != 0);
+        }
+        let tally = &steps[0].tested;
+        let from = tally.get();
+        let mut walk = |cid| {
+            tally.set(tally.get() + 1);
+            survives(steps, depth, cid, ctx)
+        };
+        let found = match &kin {
+            Kin::None => false,
+            Kin::One(id) => self.child.store.contains(*id) && walk(*id)?,
+            Kin::Bucket(b) => 'w: {
+                for id in b.iter() {
+                    if self.child.store.contains(id) && walk(id)? {
+                        break 'w true;
+                    }
+                }
+                false
+            }
+            Kin::Run(k) => match &self.probe {
+                Probe::Tuple(t) => t.any(self.child, k, &mut walk)?,
+                _ => false,
+            },
+        };
+        if tally.get().saturating_sub(from) > MEMO_PAST {
+            self.memo.borrow_mut().put(&kin, found as u32);
+        }
+        Ok(found)
     }
 
     /// Whether `id` passes this level's own `where`.
@@ -6279,34 +6406,6 @@ impl Step<'_> {
             )),
             e => e,
         })
-    }
-
-    /// [`Step::ids`] for a row of a level above that answered groups: its
-    /// key is in its columns, at the places `lookup_plan` found.
-    fn ids_of(&self, row: &[Value], out: &mut Vec<DocId>) {
-        out.clear();
-        match &self.probe {
-            Probe::Tuple(t) => {
-                if let Some(k) = t.prefix_of(row) {
-                    t.ids(self.child, &k, out);
-                }
-            }
-            p => p.ids(self.child, &column(row, self.parent_pos), out),
-        }
-    }
-
-    /// [`Step::any`] for a row of a level above that answered groups. The
-    /// test by reference and out of line: its two callers each held a copy,
-    /// 0.8 KB of the browser module.
-    #[inline(never)]
-    fn any_of(&self, row: &[Value], pred: &mut dyn FnMut(DocId) -> Result<bool>) -> Result<bool> {
-        match &self.probe {
-            Probe::Tuple(t) => match t.prefix_of(row) {
-                Some(k) => t.any(self.child, &k, pred),
-                None => Ok(false),
-            },
-            p => p.any(self.child, &column(row, self.parent_pos), pred),
-        }
     }
 
     /// How `explain` says the children were reached.
@@ -6430,7 +6529,9 @@ impl<'r> Parents<'r> {
 ///
 /// It stops at the first survivor at every level, so a row with a thousand
 /// descendants costs what one with a single descendant costs -- the same
-/// property the single-level check has, carried down.
+/// property the single-level check has, carried down -- and a level works
+/// out a key that took long to answer once a statement ([`Step::holds`]),
+/// so the rows that share it cost what one does.
 fn survives(steps: &[Step], depth: usize, id: DocId, ctx: &EvalCtx) -> Result<bool> {
     if !steps[depth].passes(id, ctx)? {
         return Ok(false);
@@ -6441,7 +6542,7 @@ fn survives(steps: &[Step], depth: usize, id: DocId, ctx: &EvalCtx) -> Result<bo
     else {
         return Ok(true);
     };
-    next.any(id, |g| survives(steps, depth + 1, g, ctx))
+    next.holds(steps, depth + 1, Parent::Doc(id), ctx)
 }
 
 /// How `lookup` addresses the child collection.
@@ -6718,98 +6819,40 @@ impl<'a> Probe<'a> {
         }
     }
 
-    /// Whether any live child under `key` satisfies `pred`.
+    /// Where `key` leads: a `@hash` bucket, or the one row an `id` names.
     ///
-    /// `ids` below materialises the bucket -- filtered, sorted, deduped --
-    /// because the collecting pass needs the children in order. The
-    /// existence pass behind `required` does not: it needs one witness, so
-    /// it walks the bucket as it lies and stops at the first. Order and
-    /// duplicates cannot change the answer to "is there one".
-    ///
-    /// On a parent holding 56 374 children that is the difference between
-    /// sorting all of them and reading a handful.
-    fn any(
-        &self,
-        child: &Collection,
-        key: &Value,
-        mut pred: impl FnMut(DocId) -> Result<bool>,
-    ) -> Result<bool> {
+    /// A NULL key matches nothing, not even a stored NULL. A field left out
+    /// of a document is written as NULL and does get a bucket, so without
+    /// this guard every document missing the key would attach to every
+    /// other one -- a cross product over exactly the rows that carry no
+    /// information. It disagrees with `eval`, where `NULL = NULL` is true;
+    /// `on` is not `where`, and this is the rule SQL settled on for the same
+    /// reason.
+    fn kin(&self, key: Value) -> Kin<'a> {
         if key.is_null() {
-            return Ok(false);
+            return Kin::None;
         }
         match self {
-            Probe::Id => {
-                if let Ok(Value::Int(i)) = key.clone().coerce(&DataType::Int) {
-                    if let Ok(id) = DocId::try_from(i) {
-                        if child.store.contains(id) {
-                            return pred(id);
-                        }
-                    }
-                }
-                Ok(false)
-            }
-            Probe::Hash(map, ty) => {
-                let Some(k) = key.clone().key_as(ty) else {
-                    return Ok(false);
-                };
-                // The child's index decides how its key compares: a
-                // `nocase` one finds a parent's value by its fold.
-                let Some(ids) = map.get(&map.key(&k)) else {
-                    return Ok(false);
-                };
-                for id in ids.iter() {
-                    if child.store.contains(id) && pred(id)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            // Asked apart ([`Step::any`]).
-            Probe::Tuple(_) => Ok(false),
-        }
-    }
-
-    /// Fills `out` with the child ids matching `key`: ascending, alive and
-    /// free of duplicates.
-    fn ids(&self, child: &Collection, key: &Value, out: &mut Vec<DocId>) {
-        out.clear();
-        // A NULL key matches nothing, not even a stored NULL. A field left
-        // out of a document is written as NULL and does get a bucket, so
-        // without this guard every document missing the key would attach to
-        // every other one -- a cross product over exactly the rows that
-        // carry no information. It disagrees with `eval`, where `NULL =
-        // NULL` is true; `on` is not `where`, and this is the rule SQL
-        // settled on for the same reason.
-        if key.is_null() {
-            return;
-        }
-        match self {
-            Probe::Id => {
-                if let Ok(Value::Int(i)) = key.clone().coerce(&DataType::Int) {
-                    if i > 0 && child.store.contains(i as DocId) {
-                        out.push(i as DocId);
-                    }
-                }
-            }
+            Probe::Id => match key.coerce(&DataType::Int) {
+                Ok(Value::Int(i)) if i > 0 => Kin::One(i as DocId),
+                _ => Kin::None,
+            },
             Probe::Hash(map, ty) => {
                 // The same conversion the write path used to build the
                 // bucket key, for the reason spelled out in `matching_ids`:
                 // an `int` key has to become `10.0` before it can find
                 // `price = 10.0`. Skipping it lets the mere presence of an
-                // index change the answer.
-                let Some(k) = key.clone().key_as(ty) else {
-                    return;
-                };
-                let Some(ids) = map.get(&map.key(&k)) else {
-                    return;
-                };
-                // A bucket can hold ids whose document is gone. It holds
-                // them ascending and each once, so the children come in id
-                // order whatever order they were written in.
-                out.extend(ids.iter().filter(|id| child.store.contains(*id)));
+                // index change the answer. The child's index decides how
+                // its key compares: a `nocase` one finds a parent's value by
+                // its fold.
+                let map: &'a HashIndex = map;
+                match key.key_as(ty) {
+                    Some(k) => map.get(&map.key(&k)).map_or(Kin::None, Kin::Bucket),
+                    None => Kin::None,
+                }
             }
-            // Asked apart ([`Step::ids`]).
-            Probe::Tuple(_) => {}
+            // Asked apart ([`Step::kin`]).
+            Probe::Tuple(_) => Kin::None,
         }
     }
 }
@@ -15442,6 +15485,8 @@ impl Database {
                 probe,
                 parent_pos,
                 test: std::cell::OnceCell::new(),
+                memo: Default::default(),
+                tested: Default::default(),
             });
             above = match step.folds() {
                 true => Above::Rows(child, &step.aggregate),
@@ -15654,10 +15699,12 @@ impl Database {
                     let n = child.store.len() as u64;
                     let b = cands.map_or(0, Bucket::len) as u64;
                     if (ids.len() as u64).saturating_mul(n) > b.saturating_mul(b) {
-                        // The bucket's children, charged to a call.
+                        // The bucket's children, charged to a call, and
+                        // after them what a `required` level below tested.
                         self.examine(b as usize)?;
                         let parents = ids.len();
                         let mut kept = self.retain_via_children(&steps, ids, cands, ctx)?;
+                        self.charged(&steps)?;
                         kept.truncate(stop.unwrap_or(usize::MAX));
                         plan(|| {
                             format!(
@@ -15674,7 +15721,7 @@ impl Database {
         }
 
         let mut out = Vec::new();
-        let (parents, mut probed, mut tested) = (ids.len(), 0, 0usize);
+        let (parents, mut probed, mut tested) = (ids.len(), 0, 0);
         let stop = stop.unwrap_or(usize::MAX);
         for id in ids {
             if out.len() >= stop {
@@ -15684,23 +15731,22 @@ impl Database {
             // A child only counts if it survives what is below it too: with
             // a `required` level further down, a child that passes its own
             // `where` may still have nothing hanging off it.
-            let kept = steps[0].any(id, |cid| {
-                tested += 1;
-                survives(&steps, 0, cid, ctx)
-            })?;
+            let kept = steps[0].holds(&steps, 0, Parent::Doc(id), ctx)?;
+            // The children it tested, at every level, charged to a call as
+            // a scan's rows are: past the bound the call stops here.
+            tested += self.charged(&steps)?;
             if kept {
                 out.push(id);
             }
         }
-        // The children tested, charged to a call as a scan's rows are.
-        self.examine(tested)?;
         plan(|| {
             let of = match probed < parents {
                 true => format!("{probed} of {parents}"),
                 false => parents.to_string(),
             };
             format!(
-                "required: from the parent side, {of} parents probed in {}, {} kept",
+                "required: from the parent side, {of} parents probed in {}, {tested} children \
+                 tested, {} kept",
                 l.collection,
                 out.len()
             )
@@ -15724,17 +15770,20 @@ impl Database {
     /// level orders them (`keys`), the first `want` in that order: walked
     /// off an index over several fields whose order is the level's, or
     /// probed and put in order. Unordered, every survivor in id order.
+    /// Beside them, the children it tested at every level: what working
+    /// them out cost, which decides whether the level keeps them for the
+    /// next row leading to `kin` ([`MEMO_PAST`]).
     #[allow(clippy::too_many_arguments)]
     fn kept_children(
         &self,
         steps: &[Step],
         depth: usize,
-        parent: Parent,
+        kin: &Kin,
         keys: &[OrderKey],
         want: usize,
         bucket: &mut Vec<DocId>,
         ctx: &EvalCtx,
-    ) -> Result<Vec<DocId>> {
+    ) -> Result<(Vec<DocId>, usize)> {
         let step = &steps[depth];
         let child = step.child;
         let mut kept: Vec<DocId> = Vec::new();
@@ -15748,12 +15797,8 @@ impl Database {
             },
         ) = &step.probe
         {
-            let prefix = match parent {
-                Parent::Doc(pid) => t.prefix(step.parent, pid)?,
-                Parent::Row(row) => t.prefix_of(row),
-            };
-            if let (true, Some(k)) = (want > 0, prefix) {
-                let mut walked = 0usize;
+            let mut walked = 0usize;
+            if let (true, Kin::Run(k)) = (want > 0, kin) {
                 let mut take = |cid| {
                     walked += 1;
                     if child.store.contains(cid) && survives(steps, depth, cid, ctx)? {
@@ -15764,19 +15809,16 @@ impl Database {
                 // Forwards over every part, the run is in the order as it
                 // lies, ties and all; the rest a walk puts in order.
                 match !back && *ties >= t.ix.parts().len() {
-                    true => t.ix.run(&k, &mut take)?,
+                    true => t.ix.run(k, &mut take)?,
                     false => {
-                        t.ix.walk(&[t.span(&k)], t.parts.len(), *back, *ties, &mut take)?
+                        t.ix.walk(&[t.span(k)], t.parts.len(), *back, *ties, &mut take)?
                     }
                 }
                 self.examine(walked)?;
             }
-            return Ok(kept);
+            return Ok((kept, walked + self.charged(steps)?));
         }
-        match parent {
-            Parent::Doc(pid) => step.ids(pid, bucket)?,
-            Parent::Row(row) => step.ids_of(row, bucket),
-        }
+        step.children(kin, bucket);
         // A level's children charged to a call (`--call-max-rows`) as a
         // scan's rows are, before one is tested: a `lookup` is no way
         // around the call's bound.
@@ -15814,7 +15856,17 @@ impl Database {
             kept.sort_unstable();
             kept = order_ids_of(&child.store, &kept, keys, want)?;
         }
-        Ok(kept)
+        Ok((kept, bucket.len() + self.charged(steps)?))
+    }
+
+    /// The children the chain's `required` walks tested since this was
+    /// last asked, whatever their level, charged to a call.
+    fn charged(&self, steps: &[Step]) -> Result<usize> {
+        let n = steps[0].tested.take();
+        if n > 0 {
+            self.examine(n)?;
+        }
+        Ok(n)
     }
 
     /// One level of the chain, then the level below it.
@@ -15861,12 +15913,26 @@ impl Database {
             l.limit.map_or(usize::MAX, |l| l.at(params)),
             l.offset.at(params),
         );
-        let mut groups = Vec::with_capacity(parents.len());
+        let mut groups: Vec<Vec<Row>> = Vec::with_capacity(parents.len());
         let mut bucket: Vec<DocId> = Vec::new();
         let want = offset.saturating_add(limit);
+        // A key's children are the same for every row leading to it: those
+        // that took long to work out are kept, by the group they made.
+        let mut memo = Memo::default();
         for i in 0..parents.len() {
-            let kept =
-                self.kept_children(steps, depth, parents.at(i), &keys, want, &mut bucket, ctx)?;
+            let kin = steps[depth].kin(parents.at(i))?;
+            if let Some(j) = memo.get(&kin) {
+                let again = groups[j as usize].clone();
+                groups.push(again);
+                continue;
+            }
+            let (kept, cost) =
+                self.kept_children(steps, depth, &kin, &keys, want, &mut bucket, ctx)?;
+            if cost > MEMO_PAST {
+                if let Ok(j) = u32::try_from(groups.len()) {
+                    memo.put(&kin, j);
+                }
+            }
             let mut group = Vec::new();
             for cid in kept.into_iter().skip(offset) {
                 if group.len() >= limit {
