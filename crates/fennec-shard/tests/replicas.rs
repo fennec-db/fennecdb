@@ -12,9 +12,9 @@ use fennec_http::tenants::{Replicated, Tenants};
 use fennec_shard::directory::Directory;
 use fennec_shard::{Config, Router};
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const REPL: &str = "tenant-replication";
@@ -388,8 +388,13 @@ fn router() -> u16 {
 }
 
 fn register(port: u16, name: &str, nd: &Node, token: &str, standby: Option<&str>) -> String {
+    record(port, name, &nd.addr, token, standby)
+}
+
+/// [`register`] by the address the router is to reach the node at.
+fn record(port: u16, name: &str, addr: &str, token: &str, standby: Option<&str>) -> String {
     let standby = standby.map_or(String::new(), |s| format!(r#","standby":"{s}""#));
-    let body = format!(r#"{{"addr":"{}","token":"{token}"{standby}}}"#, nd.addr);
+    let body = format!(r#"{{"addr":"{addr}","token":"{token}"{standby}}}"#);
     let (status, body) = call(port, "PUT", &format!("/_shard/nodes/{name}"), &body, None);
     assert_eq!(status, 201, "{body}");
     body
@@ -982,4 +987,331 @@ fn a_standby_is_sent_its_tenants_quota_and_holds_it_after_a_failover() {
     );
     assert_eq!(status, 404);
     drop(n1);
+}
+
+/// What a [`Gate`] holds, how it lets it go, and what its node answered.
+#[derive(Default)]
+struct Gated {
+    /// The start of the request line of the next request to hold.
+    hold: Option<String>,
+    /// Whether that request came, and is held.
+    arrived: bool,
+    /// How the held request goes on once let go: relayed to the node
+    /// (`None` inside), or answered with these bytes in its place.
+    let_go: Option<Option<String>>,
+    /// The request line of each request the node answered, with the
+    /// status it answered, in the order it answered them.
+    answered: Vec<String>,
+}
+
+/// An address standing in for a node's: each request the router sends it
+/// goes on to the node, one connection for each of the router's, but the
+/// one [`Gate::hold`] names, held on its way until the test lets it go --
+/// what the router has out to a node as something else happens.
+struct Gate {
+    addr: String,
+    state: Arc<(Mutex<Gated>, Condvar)>,
+}
+
+impl Gate {
+    fn new(node: &str) -> Gate {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let state = Arc::new((Mutex::new(Gated::default()), Condvar::new()));
+        let (node, shared) = (node.to_string(), Arc::clone(&state));
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(conn) = conn else { return };
+                let (node, shared) = (node.clone(), Arc::clone(&shared));
+                std::thread::spawn(move || Gate::relay(conn, &node, &shared));
+            }
+        });
+        Gate { addr, state }
+    }
+
+    fn relay(mut client: TcpStream, node: &str, state: &(Mutex<Gated>, Condvar)) {
+        let Ok(mut to) = TcpStream::connect(node) else {
+            return;
+        };
+        let (lock, wake) = state;
+        while let Some((head, request)) = message(&mut client) {
+            let line = head.lines().next().unwrap_or("").to_string();
+            let instead = {
+                let mut g = lock.lock().unwrap();
+                if g.hold.as_deref().is_some_and(|h| line.starts_with(h)) {
+                    g.hold = None;
+                    g.arrived = true;
+                    wake.notify_all();
+                    loop {
+                        if let Some(how) = g.let_go.take() {
+                            break how;
+                        }
+                        g = wake.wait(g).unwrap();
+                    }
+                } else {
+                    None
+                }
+            };
+            let answer = match instead {
+                Some(answer) => answer.into_bytes(),
+                None => {
+                    if to.write_all(&request).is_err() {
+                        return;
+                    }
+                    let Some((head, answer)) = message(&mut to) else {
+                        return;
+                    };
+                    let status = head.get(9..12).unwrap_or("").to_string();
+                    lock.lock()
+                        .unwrap()
+                        .answered
+                        .push(format!("{line} {status}"));
+                    wake.notify_all();
+                    answer
+                }
+            };
+            if client.write_all(&answer).is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Holds the next request whose line starts with `line`.
+    fn hold(&self, line: &str) {
+        let mut g = self.state.0.lock().unwrap();
+        g.hold = Some(line.into());
+        (g.arrived, g.let_go) = (false, None);
+    }
+
+    /// Waits for the request [`Gate::hold`] named to come.
+    fn arrived(&self) {
+        let (lock, wake) = &*self.state;
+        let g = lock.lock().unwrap();
+        let (g, _) = wake
+            .wait_timeout_while(g, Duration::from_secs(20), |g| !g.arrived)
+            .unwrap();
+        assert!(g.arrived, "the held request never came");
+    }
+
+    /// Lets the held request go on to the node, or answers it with
+    /// `answer` in the node's place.
+    fn let_go(&self, answer: Option<&str>) {
+        let (lock, wake) = &*self.state;
+        lock.lock().unwrap().let_go = Some(answer.map(str::to_string));
+        wake.notify_all();
+    }
+
+    fn answered(&self) -> Vec<String> {
+        self.state.0.lock().unwrap().answered.clone()
+    }
+
+    /// How many requests whose line starts with `line` the node answered.
+    fn count(&self, line: &str) -> usize {
+        self.answered()
+            .iter()
+            .filter(|l| l.starts_with(line))
+            .count()
+    }
+
+    /// Waits for the node to have answered `n` requests whose line starts
+    /// with `line`.
+    fn awaits(&self, line: &str, n: usize) {
+        let (lock, wake) = &*self.state;
+        let had = |g: &Gated| g.answered.iter().filter(|l| l.starts_with(line)).count();
+        let g = lock.lock().unwrap();
+        let (g, _) = wake
+            .wait_timeout_while(g, Duration::from_secs(20), |g| had(g) < n)
+            .unwrap();
+        assert_eq!(had(&g), n, "{:?}", g.answered);
+    }
+}
+
+/// One HTTP message read off `from`: its head, and all its bytes, the body
+/// by its length. `None` at the stream's end.
+fn message(from: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    let (mut bytes, mut byte) = (Vec::new(), [0u8; 1]);
+    while !bytes.ends_with(b"\r\n\r\n") {
+        match from.read(&mut byte) {
+            Ok(1) => bytes.push(byte[0]),
+            _ => return None,
+        }
+    }
+    let head = String::from_utf8_lossy(&bytes).into_owned();
+    let length = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())?
+        })
+        .unwrap_or(0);
+    let at = bytes.len();
+    bytes.resize(at + length, 0);
+    from.read_exact(&mut bytes[at..]).ok()?;
+    Some((head, bytes))
+}
+
+/// `n1`, `n2` its standby reached through a [`Gate`], and a router: `tags`
+/// names the nodes' directories, `tenants` are placed on `n1`, each with a
+/// row its copy on `n2` holds.
+fn paired_gated(tags: [&str; 2], tenants: &[&str]) -> (Node, Node, Gate, u16) {
+    let n1 = node(tags[0], None);
+    let n2 = node(tags[1], Some(&n1.addr));
+    let gate = Gate::new(&n2.addr);
+    let port = router();
+    record(port, "n1", &n1.addr, &format!("adm-{}", tags[0]), None);
+    record(port, "n2", &gate.addr, &format!("adm-{}", tags[1]), None);
+    record(
+        port,
+        "n1",
+        &n1.addr,
+        &format!("adm-{}", tags[0]),
+        Some("n2"),
+    );
+    for t in tenants {
+        let target = format!("/_shard/tenants/{t}");
+        let (status, body) = call(port, "PUT", &target, r#"{"node":"n1"}"#, None);
+        assert_eq!(status, 201, "{body}");
+        let path = format!("/t/{t}/query");
+        assert_eq!(
+            query(port, &path, "create collection notes (title text)").0,
+            200
+        );
+        assert_eq!(query(port, &path, r#"put notes {title: "one"}"#).0, 200);
+        until(n2.port, &path, "get notes select title", "one");
+    }
+    (n1, n2, gate, port)
+}
+
+/// A pair recorded again -- a token changed, a node added again -- sends
+/// the standby a follow of each tenant on the node, and a failover of the
+/// node beside it promotes the same copies: a follow landing after the
+/// promotion has the promoted copy follow its old primary again, and the
+/// tenant, placed there, refuses every write (403) until an operator
+/// promotes it by hand. Forced in that order -- `acme`'s follow held on its
+/// way to the standby, the failover run, then the follow let go -- it did.
+/// Each follow goes under its tenant's claim, as the failover's promotion
+/// does, so the two come one after the other: the failover leaves `acme`,
+/// held, to its next try (a lease's goes back to it once it is let go), and
+/// `beta`, which it moved meanwhile, is no tenant of `n1`'s to follow when
+/// the loop comes to it, the pair still recorded for `acme`.
+#[test]
+fn a_standbys_follow_never_lands_after_a_failovers_promotion() {
+    let (n1, n2, gate, port) = paired_gated(["fo1", "fo2"], &["acme", "beta"]);
+    gate.hold("POST /_admin/tenants/acme/follow ");
+    let again = {
+        let body = format!(
+            r#"{{"addr":"{}","token":"adm-fo1","standby":"n2"}}"#,
+            n1.addr
+        );
+        std::thread::spawn(move || call(port, "PUT", "/_shard/nodes/n1", &body, None))
+    };
+    gate.arrived();
+    let (_, first) = call(port, "POST", "/_shard/nodes/n1/failover", "", None);
+    gate.let_go(None);
+    let (status, recorded) = again.join().unwrap();
+    assert_eq!(status, 201, "{recorded}");
+    // Whatever follows `n1` has heard from it before the next failover
+    // judges it: a copy told to follow, promoted before it heard, is
+    // refused (409).
+    assert_eq!(
+        query(n1.port, "/t/acme/query", r#"put notes {title: "between"}"#).0,
+        200
+    );
+    until(
+        n2.port,
+        "/t/acme/query",
+        "get notes select title",
+        "between",
+    );
+    let (_, second) = call(port, "POST", "/_shard/nodes/n1/failover", "", None);
+    let said = format!("failover {first}; the pair recorded {recorded}; failover {second}");
+    let answered = gate.answered();
+    for t in ["acme", "beta"] {
+        let path = format!("/t/{t}/query");
+        let (status, body) = query(port, &path, r#"put notes {title: "after"}"#);
+        assert_eq!(status, 200, "{t}: {body}; {said}; n2 answered {answered:?}");
+        let (status, body) = query(n2.port, &path, r#"put notes {title: "on n2"}"#);
+        assert_eq!(status, 200, "{t}: {body}; {said}");
+        let promoted = answered
+            .iter()
+            .rposition(|l| l.starts_with(&format!("POST /_admin/tenants/{t}/promote ")))
+            .unwrap_or_else(|| panic!("{t} was never promoted on n2: {answered:?}"));
+        let follow = format!("POST /_admin/tenants/{t}/follow ");
+        let late = answered[promoted..]
+            .iter()
+            .filter(|l| l.starts_with(&follow))
+            .count();
+        assert_eq!(late, 0, "{t}: {answered:?}; {said}");
+    }
+    assert_eq!(
+        gate.count("POST /_admin/tenants/acme/promote "),
+        1,
+        "{said}"
+    );
+    assert_eq!(
+        gate.count("POST /_admin/tenants/beta/promote "),
+        1,
+        "{said}"
+    );
+    assert!(recorded.contains(r#""unreplicated":[]"#), "{said}");
+}
+
+/// A tenant another operation holds as its pair is recorded -- here a
+/// failover, its promotion on its way to the standby -- is sent no follow
+/// and named unreplicated, and is followed once that operation lets it go,
+/// the tenant still the node's (the promotion refused, as a copy not of the
+/// tenant's lineage is, 409), with no pair recorded again: left to one, a
+/// tenant a quota set held stayed a primary's file no failover could
+/// promote, which the router counted as the standby's copy.
+#[test]
+fn a_tenant_held_as_its_pair_is_recorded_is_followed_once_let_go() {
+    let (n1, _n2, gate, port) = paired_gated(["fh1", "fh2"], &["acme"]);
+    let follow = "POST /_admin/tenants/acme/follow ";
+    let followed = gate.count(follow);
+    gate.hold("POST /_admin/tenants/acme/promote ");
+    let failover =
+        std::thread::spawn(move || call(port, "POST", "/_shard/nodes/n1/failover", "", None));
+    gate.arrived();
+    let body = record(port, "n1", &n1.addr, "adm-fh1", Some("n2"));
+    assert!(body.contains(r#""unreplicated":["acme"]"#), "{body}");
+    assert_eq!(gate.count(follow), followed, "{:?}", gate.answered());
+    let refused = r#"{"error":"tenant `acme` is not the tenant its primary has"}"#;
+    gate.let_go(Some(&format!(
+        "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{refused}",
+        refused.len()
+    )));
+    let (status, body) = failover.join().unwrap();
+    assert_eq!(status, 502, "{body}");
+    assert!(body.contains(r#""promoted":[]"#), "{body}");
+    gate.awaits(follow, followed + 1);
+}
+
+/// A follow the standby does not answer within the router's
+/// `upstream_timeout` is named unreplicated, the claim let go, and may
+/// still land after the router answered: the order a claim gives holds
+/// only for a follow answered in time. A failover promoting the copy in
+/// between has the follow land after the promotion -- forced so in #942's
+/// review, the tenant's writes then answered 403 -- which only the node
+/// can refuse, by a follow older than its promotion.
+#[test]
+fn a_follow_not_answered_in_time_is_named_unreplicated_and_may_land_later() {
+    let (n1, _n2, gate, port) = paired_gated(["ft1", "ft2"], &["acme"]);
+    let follow = "POST /_admin/tenants/acme/follow ";
+    let followed = gate.count(follow);
+    gate.hold(follow);
+    let again = {
+        let body = format!(
+            r#"{{"addr":"{}","token":"adm-ft1","standby":"n2"}}"#,
+            n1.addr
+        );
+        std::thread::spawn(move || call(port, "PUT", "/_shard/nodes/n1", &body, None))
+    };
+    gate.arrived();
+    let (status, body) = again.join().unwrap();
+    assert_eq!(status, 201, "{body}");
+    assert!(body.contains(r#""unreplicated":["acme"]"#), "{body}");
+    assert_eq!(gate.count(follow), followed, "{:?}", gate.answered());
+    gate.let_go(None);
+    gate.awaits(follow, followed + 1);
 }
