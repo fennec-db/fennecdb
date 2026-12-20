@@ -42,9 +42,10 @@ root-to-leaf path, nulls below the first level that ran out); a
 Measured at 22.7 us in process against 0.332 ms for the same
 page as a `/batch` of 21 queries merged on the client.
 
-A level's answer for a key is worked out once a statement. It depends on
-the key alone -- a level's `where` reads its child and the parameters
-(`Step::passes`), never the row above -- so the rows that share a key share
+A level's answer for a key that took more than `MEMO_PAST` (64) tests to
+work out is worked out once a statement. It depends on the key alone -- a
+level's `where` reads its child and the parameters (`Step::passes`), never
+the row above -- so the rows that share a key share
 it: `required`'s verdict (`Step::holds`, kept on the step), a level's kept
 children and a folded level's rows (`run_level`, `fold_level`: the group
 the key made, cloned for the next row that leads to it) are kept by the
@@ -66,9 +67,15 @@ levels below counted. Kept at every key, 20 000 parents of 10 children each
 their own took 10.6 ms under `required` against 8.2 -- a map's insert a
 parent, never read back -- while at 64 nothing is kept there, and a key
 answered again unkept costs at most 64 tests: a statement's tests are
-bounded by its rows and its children, never their product. Where no two
-rows can lead to one place -- the first level's documents keyed by their
-`id`, a page of foreign keys -- a level keeps nothing (`shares`). Each map
+bounded by its rows and its children, never their product -- a call over
+1 000 parents under one key of 10 children is charged 11 000, the 10 each
+time, and under one of 100, 1 100. Where no two rows can lead to one place
+-- the first level's documents keyed by their `id`, a page of foreign keys
+-- a level keeps nothing (`shares`), and nor does `required`'s verdict
+(`Step::holds`): a count of orders, each of whose own lines `required`
+walked past 64, kept an entry an order, a map as long as the collection
+never read back
+(`a_required_level_keeps_nothing_where_no_two_rows_share_a_key`). Each map
 is made at its first entry, so a `lookup` that keeps nothing hashes
 nothing. An address is hashed by `Fx`, a multiply a word, since no one
 writes an address: std's SipHash cost some 520 instructions more an entry,
@@ -89,13 +96,17 @@ a level picking 3 of 100 for 200 parents 3.4%: a key is read once into
 where it leads (`Kin`), where the probe cloned it first, and a child's test
 is in line in each loop that tests one (`survives`, `Step::passes`), where
 it was a call. Every child a `required` walk tests, at
-every level, is charged to a call (`--call-max-rows`) -- the first level's
-alone were -- and `explain`'s `required:` step says how many it tested.
+every level, is charged to a call (`--call-max-rows`) a parent at a time --
+the first level's alone were, once every parent was walked -- so a call past
+its bound stops at the parent that crossed it, and `explain`'s `required:`
+step says how many it tested.
 `tests/lookup_memo.rs` holds each shape -- a bucket's children and a walked
 run's, `required` at one level and three, a folded level, a level hung off
 groups -- to the answer assembled a parent at a time from plain `get`s,
 over keys a hundred parents share and buckets past 64, and the counts to
-each key's bucket once.
+each key's bucket once: `explain`'s, and a call's for a level's `where`, a
+folded level, `required` at one level and two, off groups and from the
+child side, and a key of 10 charged a parent at a time.
 
 ## required
 

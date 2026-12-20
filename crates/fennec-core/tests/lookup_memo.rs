@@ -145,12 +145,38 @@ fn a_chain_of_three_levels_costs_its_buckets_once() {
     );
 }
 
-/// A call is charged every level's tests (`--call-max-rows`), and a key's
-/// once: the scan's 1 000 parents and each bucket's 100 children, whether
-/// a `required` level or a level's own `where` drops them.
+/// A call is charged every level's tests (`--call-max-rows`), and a kept
+/// key's once: the scan's 1 000 parents and each bucket's 100 children,
+/// whether a `required` level or a level's own `where` drops them, a level
+/// folds them, or a `required` level is asked of groups. A key of 10
+/// children, never kept, is worked out again for each parent and charged
+/// each time: 11 000, the bound a call over such keys is sized by.
+/// `required` answered from the child side is charged its bucket and what
+/// the level below it tested.
 #[test]
 fn a_call_is_charged_each_keys_children_once() {
     let mut db = one_key(1_000, 100);
+    run(
+        &mut db,
+        "create collection d (s int @hash, v int);
+         create collection o (k int);
+         create collection l (o int @hash, sku int @hash, t int)",
+    );
+    put(&mut db, "d", 10, |i| format!("{{s: 1, v: {i}}}"));
+    put(&mut db, "o", 1_000, |i| format!("{{k: {i}}}"));
+    put(&mut db, "l", 100, |i| {
+        format!("{{o: {}, sku: 1, t: 1}}", i * 7 + 1)
+    });
+    // `required` answered from the child side: the 100 lines `sku = 1`
+    // names against 1 000 orders.
+    let child_side = "get o count lookup l on o = id required where sku = 1 \
+                      lookup c on t = t required where w < 0";
+    assert_eq!(count(&db, child_side), 0);
+    says(
+        &db,
+        child_side,
+        "required: from the child side, 100 children in a hash bucket, 0 of 1000 parents kept",
+    );
     run(
         &mut db,
         "create statement kept() public as
@@ -159,9 +185,30 @@ fn a_call_is_charged_each_keys_children_once() {
            get a select n lookup b on s = s required select v
              lookup c on t = t required select w where w < 0;
          create statement level() public as
-           get a select n lookup b on s = s select v where v < 0",
+           get a select n lookup b on s = s select v where v < 0;
+         create statement folded() public as
+           get a select n lookup b on s = s select count() as k where v < 0;
+         create statement groups() public as
+           get a select n, min(s) as s group n
+             lookup b on s = s required select v where v < 0;
+         create statement child() public as
+           get o select k lookup l on o = id required select t where sku = 1
+             lookup c on t = t required select w where w < 0;
+         create statement small() public as
+           get a select n lookup d on s = s select v where v < 0;
+         create statement small_required() public as
+           get a select n lookup d on s = s required select v where v < 0",
     );
-    for (name, rows) in [("kept", 1_100), ("deep", 1_200), ("level", 1_100)] {
+    for (name, rows) in [
+        ("kept", 1_100),
+        ("deep", 1_200),
+        ("level", 1_100),
+        ("folded", 1_100),
+        ("groups", 1_100),
+        ("child", 1_200),
+        ("small", 11_000),
+        ("small_required", 11_000),
+    ] {
         db.set_call_max_rows(rows);
         run(&mut db, &format!("call {name}"));
         db.set_call_max_rows(rows - 1);

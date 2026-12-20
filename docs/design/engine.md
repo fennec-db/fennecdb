@@ -453,10 +453,11 @@ postings change in place, and a copy under the lock costs what the read
 spares -- a shared one, copied by the first write to touch it, would have
 that write wait instead, a ledger's `@unique` over its entries a million
 keys -- while a read an index answers is short anyway: a `lookup` among
-them, whose levels test a key's children once a statement however many rows
-share the key ([lookup-and-aggregates.md](lookup-and-aggregates.md#lookup)),
-costs its buckets and not their product, which a level that tested them
-once a row was, under the lock. So `pin` declines a read an index would answer --
+them, whose levels keep a key's answer once working it out tested more than
+64 children, however many rows share the key, and test a smaller key's
+again a row ([lookup-and-aggregates.md](lookup-and-aggregates.md#lookup)),
+costs its buckets and its rows and not their product, which a level that
+tested them once a row was, under the lock. So `pin` declines a read an index would answer --
 an equality or `in` over a `@hash` field, a range or a one-key `order`
 over a `@sorted` one, a facet the buckets or the ranges count, an inner
 `get` on a hashed field, `expired()`, `match`, `near`, `lookup` -- and one
