@@ -941,7 +941,9 @@ fennec prune --tenants s3://backups/n1 --keep 7d --s3-endpoint $R2 --key-file /s
     writes go out as one object that often while they come, 32 puts out at
     once and a tenant's one at a time, rolled up every ten minutes. Images
     of each tenant's end, every <code>--image-every</code>, are taken from
-    the node one tenant at a time beside the stream.</li>
+    the node one tenant at a time beside the stream, of each tenant written
+    since its last; one that fails is tried again at the next, the tenant
+    written again or not.</li>
   <li><b>Disk:</b> an image the node sends on the stream waits in the
     system's temporary directory (<code>$TMPDIR</code>) for its put, those
     waiting held to 4 GiB: give it 4 GiB and the largest tenant's image, on

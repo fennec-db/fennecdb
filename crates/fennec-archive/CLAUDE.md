@@ -90,7 +90,10 @@ stream has said anything of the tenant. A tenant's current line is the highest-n
 record of the other kind is found, and a writer refuses a line of another
 kind (`Line::open_or_make`). No key under a root is a proper prefix of
 another (`root::tests`), and fennec deletes no line record, `.start`,
-claim or `fennec-line`. An idle tenant costs no request. A root follows
+claim or `fennec-line`. An idle tenant costs no request, and a written
+one is owed its image until one is put: its mark taken only as the image
+is asked for, while reads are open, and put back where it fails
+(`images_beside`). A root follows
 one node: a holder whose predecessor on the chain of starts named another
 node in its claim (`host_with_node`) puts nothing, ends its generation and
 refuses naming both (`NodeMoved`, the shell's exit 2), unless told the

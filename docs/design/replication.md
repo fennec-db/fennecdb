@@ -4205,7 +4205,22 @@ tenant's writes go out as a segment every `put_every` through 32 workers,
 a tenant at most one put out at a time (`one_tenants_slow_put_holds_up_no_other`);
 the writes received and not put are held to 256 MiB, and the writers'
 spills to 64 MiB across tenants, the largest rolled up early
-(`the_spill_is_held_to_its_budget`). Stopped, every tenant's writes are
+(`the_spill_is_held_to_its_budget`). Every `image_every` the images
+beside take each tenant written since its last image, in turn, on a
+stream of its own, and an idle one costs nothing. A written tenant is owed
+its image until one is put: its mark is taken only as the image is asked
+for, while reads are open, and put back where the image fails, the next
+pass taking it; a pass that finds reads closed waits for them, one they
+closed under goes on once they open
+(`a_failed_image_is_taken_at_the_next_pass`). Until 20 December 2026 the
+mark was taken before reads were asked and went with an image that
+failed, so a lease's moment of lapse or one stream the node refused left
+a tenant written once unimaged until it was written again: its restore
+replaying every segment since, `keep` letting go of none of them. CI's
+`windows (http)` job met it, or the prune test's own count, read after
+the write was archived and so missing an image put before it, once in two
+weeks as `prune_keeps_records_and_starts` waiting a minute for an image;
+that test now waits for an image at its write's change. Stopped, every tenant's writes are
 put, every put returns, each begun line's `.end` goes, then the manifest,
 then the root's `.end` (`the_roots_end_follows_every_put`). The threads
 are the fence's two, the stream, the images beside, a ticker and the 32
