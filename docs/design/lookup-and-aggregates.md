@@ -42,6 +42,57 @@ root-to-leaf path, nulls below the first level that ran out); a
 Measured at 22.7 us in process against 0.332 ms for the same
 page as a `/batch` of 21 queries merged on the client.
 
+A level's answer for a key is worked out once a statement. It depends on
+the key alone -- a level's `where` reads its child and the parameters
+(`Step::passes`), never the row above -- so the rows that share a key share
+it: `required`'s verdict (`Step::holds`, kept on the step), a level's kept
+children and a folded level's rows (`run_level`, `fold_level`: the group
+the key made, cloned for the next row that leads to it) are kept by the
+place the key led to (`Kin`) -- a `@hash` bucket by its address, which no
+other bucket of the statement shares while the statement borrows the index,
+and a run of an index over several fields by its prefix. An `id` key's one
+row is not kept: it is one probe whatever the parents share, and the level
+below keeps its own. A level walked a key's children once a row instead,
+and a `required` level below multiplied that again, all of it under the
+read lock, since a `lookup` is never pinned ([engine.md](engine.md#pinned-reads)):
+`get a lookup b on status = status required where <false>` tested |a| x
+|bucket| children for an answer of none, from any token that reads two
+collections sharing a `@hash` value. 2 000 parents under one key whose
+2 000 children `required` passes none of took 120 ms, and take 0.24; a
+level whose `where` passes none of them 118 ms, and 0.32; three such levels
+of 200, 208 ms, and 0.04 (`make lookup-bench ARGS=shared`). What is kept is
+a key whose working out tested more than `MEMO_PAST` (64) children, the
+levels below counted. Kept at every key, 20 000 parents of 10 children each
+their own took 10.6 ms under `required` against 8.2 -- a map's insert a
+parent, never read back -- while at 64 nothing is kept there, and a key
+answered again unkept costs at most 64 tests: a statement's tests are
+bounded by its rows and its children, never their product. Where no two
+rows can lead to one place -- the first level's documents keyed by their
+`id`, a page of foreign keys -- a level keeps nothing (`shares`). Each map
+is made at its first entry, so a `lookup` that keeps nothing hashes
+nothing. An address is hashed by `Fx`, a multiply a word, since no one
+writes an address: std's SipHash cost some 520 instructions more an entry,
+0.8% of a `required` over 2 000 parents of 100 children each their own. A
+prefix, which a row's values write, keeps std's random keys, as an index's
+map does. Keys each a parent's own are not slower for it: in instructions
+a request against main, six identities a build (`make instr-compare
+PKG=fennec-core EXAMPLE=lookups
+MODES=i-page,i-required,i-joined-page,i-joined-required,i-own10,i-own100,i-own100-level`),
+the `hash` page of 20 x 3 x 5 retires 1.3% fewer and its `required` count
+2.8%, the `joined` page 3.2% and its count 5.9%, `required` over 20 000
+parents of 10 children each their own 0.2% and over 2 000 of 100 0.9%, and
+a level picking 3 of 100 for 200 parents 3.4%: a key is read once into
+where it leads (`Kin`), where the probe cloned it first, and a child's test
+is in line in each loop that tests one (`survives`, `Step::passes`), where
+it was a call. Every child a `required` walk tests, at
+every level, is charged to a call (`--call-max-rows`) -- the first level's
+alone were -- and `explain`'s `required:` step says how many it tested.
+`tests/lookup_memo.rs` holds each shape -- a bucket's children and a walked
+run's, `required` at one level and three, a folded level, a level hung off
+groups -- to the answer assembled a parent at a time from plain `get`s,
+over keys a hundred parents share and buckets past 64, and the counts to
+each key's bucket once.
+
 ## required
 
 **`required` is the other half, and it is a pass.** `lookup ... required`

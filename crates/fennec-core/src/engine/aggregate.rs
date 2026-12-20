@@ -1355,6 +1355,7 @@ impl Database {
         // it: those that took long to work out are kept, by the group they
         // made, beside how many children they folded.
         let (mut memo, mut folded) = (Memo::default(), Vec::with_capacity(parents.len()));
+        let keeps = shares(steps, depth, parents);
         for i in 0..parents.len() {
             let kin = steps[depth].kin(parents.at(i))?;
             if let Some(j) = memo.get(&kin) {
@@ -1390,7 +1391,7 @@ impl Database {
                 }],
             };
             answered += rows.len();
-            if cost > MEMO_PAST {
+            if keeps && cost > MEMO_PAST {
                 if let Ok(j) = u32::try_from(groups.len()) {
                     memo.put(&kin, j);
                 }

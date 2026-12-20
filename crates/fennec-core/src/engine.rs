@@ -6261,11 +6261,14 @@ enum Kin<'a> {
 /// stays where it is -- and a run's by its prefix. An `id` key's one row is
 /// none of them: it is a probe of its own whatever the parents share. Each
 /// map is made at its first entry, so a lookup that keeps nothing hashes
-/// nothing. A `HashMap<DocId, u32>` is the store's own, one copy of its
-/// code in the browser module.
+/// nothing. An address is hashed by `Fx`, a multiply a word: no one writes
+/// an address, and std's SipHash cost some 520 instructions more an entry
+/// kept and read, 0.8% of a `required` over 2 000 parents of 100 children
+/// each their own. A prefix, which a row's values write, is hashed by
+/// std's random keys, as an index's map is.
 #[derive(Default)]
 struct Memo {
-    buckets: Option<HashMap<DocId, u32>>,
+    buckets: Option<HashMap<DocId, u32, std::hash::BuildHasherDefault<crate::maps::Fx>>>,
     runs: Option<HashMap<Vec<u8>, u32>>,
 }
 
@@ -6289,6 +6292,17 @@ impl Memo {
             Kin::None | Kin::One(_) => {}
         }
     }
+}
+
+/// Whether two of `parents` can lead `steps[depth]` to one place: not
+/// where they are the first level's rows, each a document once, and the
+/// key is (or holds) their `id`.
+fn shares(steps: &[Step], depth: usize, parents: Parents) -> bool {
+    let by_id = match &steps[depth].probe {
+        Probe::Tuple(t) => t.parts.iter().any(|(pos, _)| pos.is_none()),
+        _ => steps[depth].parent_pos.is_none(),
+    };
+    !(depth == 0 && by_id && matches!(parents, Parents::Ids(_)))
 }
 
 /// A bucket's address, which no other bucket of the statement shares.
@@ -6359,16 +6373,30 @@ impl<'a> Step<'a> {
     /// handful. Each child walked is counted on the chain's first step, the
     /// levels below too; a place whose answer took more than [`MEMO_PAST`]
     /// tests is answered from the memo the next time a row leads there.
+    ///
+    /// Out of line: [`survives`] is in line in every loop that tests a
+    /// child, and this -- recursive, and walked only where a `required`
+    /// level is below -- stays one copy rather than one in each.
+    #[inline(never)]
     fn holds(&self, steps: &[Step], depth: usize, parent: Parent, ctx: &EvalCtx) -> Result<bool> {
         let kin = self.kin(parent)?;
         if let Some(v) = self.memo.borrow().get(&kin) {
             return Ok(v != 0);
         }
-        let tally = &steps[0].tested;
-        let from = tally.get();
+        // Counted here, and added to the chain's tally once: the levels
+        // below add theirs as they run.
+        let (tally, mut n) = (&steps[0].tested, 0usize);
+        let below = tally.get();
+        // [`survives`], its level below found once rather than once a
+        // child.
+        let next = (steps.get(depth + 1)).filter(|n| n.l.required && !self.l.folds());
         let mut walk = |cid| {
-            tally.set(tally.get() + 1);
-            survives(steps, depth, cid, ctx)
+            n += 1;
+            Ok(self.passes(cid, ctx)?
+                && match next {
+                    Some(next) => next.holds(steps, depth + 1, Parent::Doc(cid), ctx)?,
+                    None => true,
+                })
         };
         let found = match &kin {
             Kin::None => false,
@@ -6386,13 +6414,21 @@ impl<'a> Step<'a> {
                 _ => false,
             },
         };
-        if tally.get().saturating_sub(from) > MEMO_PAST {
+        let cost = n + tally.get().saturating_sub(below);
+        tally.set(tally.get() + n);
+        if cost > MEMO_PAST {
             self.memo.borrow_mut().put(&kin, found as u32);
         }
         Ok(found)
     }
 
-    /// Whether `id` passes this level's own `where`.
+    /// Whether `id` passes this level's own `where`. In line wherever a
+    /// child is tested: asked by [`Step::holds`] beside [`survives`], it was
+    /// kept out of line, a call more a child -- 22 to 33 instructions, a
+    /// `required` count 1.4% and a level over buckets of 100 3.8% past what
+    /// they retired before (`make instr-compare PKG=fennec-core
+    /// EXAMPLE=lookups`).
+    #[inline(always)]
     fn passes(&self, id: DocId, ctx: &EvalCtx) -> Result<bool> {
         let Some(f) = &self.l.filter else {
             return Ok(true);
@@ -6532,6 +6568,13 @@ impl<'r> Parents<'r> {
 /// property the single-level check has, carried down -- and a level works
 /// out a key that took long to answer once a statement ([`Step::holds`]),
 /// so the rows that share it cost what one does.
+///
+/// In line in each loop that tests a child -- a level's bucket, its walk,
+/// `required`'s child side: called, it was a call a child, 35 to 42
+/// instructions, and in line a level over 200 parents of 100 children each
+/// their own and the `required` count of `make lookup-bench` retire 3.4%
+/// and 2.8% fewer than before this was kept a key a statement.
+#[inline(always)]
 fn survives(steps: &[Step], depth: usize, id: DocId, ctx: &EvalCtx) -> Result<bool> {
     if !steps[depth].passes(id, ctx)? {
         return Ok(false);
@@ -15721,7 +15764,7 @@ impl Database {
         }
 
         let mut out = Vec::new();
-        let (parents, mut probed, mut tested) = (ids.len(), 0, 0);
+        let (parents, mut probed) = (ids.len(), 0);
         let stop = stop.unwrap_or(usize::MAX);
         for id in ids {
             if out.len() >= stop {
@@ -15731,14 +15774,13 @@ impl Database {
             // A child only counts if it survives what is below it too: with
             // a `required` level further down, a child that passes its own
             // `where` may still have nothing hanging off it.
-            let kept = steps[0].holds(&steps, 0, Parent::Doc(id), ctx)?;
-            // The children it tested, at every level, charged to a call as
-            // a scan's rows are: past the bound the call stops here.
-            tested += self.charged(&steps)?;
-            if kept {
+            if steps[0].holds(&steps, 0, Parent::Doc(id), ctx)? {
                 out.push(id);
             }
         }
+        // The children tested, at every level, charged to a call as a
+        // scan's rows are.
+        let tested = self.charged(&steps)?;
         plan(|| {
             let of = match probed < parents {
                 true => format!("{probed} of {parents}"),
@@ -15860,13 +15902,14 @@ impl Database {
     }
 
     /// The children the chain's `required` walks tested since this was
-    /// last asked, whatever their level, charged to a call.
+    /// last asked, whatever their level, charged to a call. In line, a
+    /// level with no `required` below it asks a cell and goes on.
+    #[inline(always)]
     fn charged(&self, steps: &[Step]) -> Result<usize> {
-        let n = steps[0].tested.take();
-        if n > 0 {
-            self.examine(n)?;
+        match steps[0].tested.take() {
+            0 => Ok(0),
+            n => self.examine(n).map(|()| n),
         }
-        Ok(n)
     }
 
     /// One level of the chain, then the level below it.
@@ -15917,8 +15960,10 @@ impl Database {
         let mut bucket: Vec<DocId> = Vec::new();
         let want = offset.saturating_add(limit);
         // A key's children are the same for every row leading to it: those
-        // that took long to work out are kept, by the group they made.
-        let mut memo = Memo::default();
+        // that took long to work out are kept, by the group they made --
+        // but where no two rows can share a key: the first level's parents
+        // by their `id`.
+        let (mut memo, keeps) = (Memo::default(), shares(steps, depth, parents));
         for i in 0..parents.len() {
             let kin = steps[depth].kin(parents.at(i))?;
             if let Some(j) = memo.get(&kin) {
@@ -15928,7 +15973,7 @@ impl Database {
             }
             let (kept, cost) =
                 self.kept_children(steps, depth, &kin, &keys, want, &mut bucket, ctx)?;
-            if cost > MEMO_PAST {
+            if keeps && cost > MEMO_PAST {
                 if let Ok(j) = u32::try_from(groups.len()) {
                     memo.put(&kin, j);
                 }
