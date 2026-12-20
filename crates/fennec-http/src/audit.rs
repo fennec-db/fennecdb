@@ -1,11 +1,13 @@
 //! The audit log, and the wait after a refused token.
 //!
 //! `--audit <path>` appends a JSON line an event to the file: an HTTP
-//! request refused for its token (401), a request to `/_admin/` or
-//! `/_shard/` that changes something, and a statement that changes the
-//! schema -- `create`, `drop`, `alter`, `compact` -- by its shape, the
-//! literals left out as `/_stats/statements` leaves them. Each line says
-//! when, over what and from where:
+//! request refused for its token (401) or, by a server asking no token,
+//! for where it came from (403, [`refused_foreign`]), a request an admin
+//! route -- `/_admin/`, `/_shard/` -- answered that changes something, and
+//! a statement that changes the schema -- `create`, `drop`, `alter`,
+//! `compact` -- by its shape, the literals left out as
+//! `/_stats/statements` leaves them. Each line says when, over what and
+//! from where:
 //!
 //! ```text
 //! {"at":"2026-10-01T09:30:12.041Z","event":"refused","level":"warn","proto":"http","peer":"10.0.0.7:53112","request_id":"9f2c41d07ab35e18","method":"POST","path":"/query","reason":"the token names no audience (aud) this server takes"}
@@ -1011,6 +1013,31 @@ pub fn http(req: &crate::http::Request, status: u16, peer: Option<std::net::Sock
             ],
         );
     }
+}
+
+/// A request refused for where it comes from before any route was chosen
+/// -- a server asking no token answers only under this machine's name and
+/// to its own origin (fennec-http's `open_refusal`, a token-less router's
+/// twin) -- its `refused` line, `why` as its 403 says it, `http_status`
+/// telling it from a token's 401. No route answered it, so it is no
+/// `admin` line, whatever its path; a rebound page's write at `/_admin/`
+/// is one such. No wait and no `fennec_refused_total`: nothing in it is a
+/// credential to guess, and the count is of tokens refused.
+#[cold]
+pub fn refused_foreign(req: &crate::http::Request, why: &str) {
+    if !on() {
+        return;
+    }
+    let path = req.target.split('?').next().unwrap_or("");
+    event(
+        "refused",
+        &[
+            ("method", Field::Text(req.method.name())),
+            ("path", Field::Text(path)),
+            ("reason", Field::Text(why)),
+            ("http_status", Field::Int(403)),
+        ],
+    );
 }
 
 /// A webhook event's 401 ([`hook_refused`]): its `refused` line, naming

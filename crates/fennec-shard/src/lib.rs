@@ -2402,6 +2402,9 @@ impl Router {
                 };
                 if let Some(why) = refused {
                     let route = route_of(&req);
+                    // Its `refused` line, as a node's `open_refusal` writes
+                    // one: no route answered it, `/_shard/` or another.
+                    fennec_http::audit::refused_foreign(&req, &why);
                     let resp = self.cors(Response::error(403, &why));
                     fennec_http::audit::http(&req, resp.status, peer);
                     metrics::counted(route, resp.status);

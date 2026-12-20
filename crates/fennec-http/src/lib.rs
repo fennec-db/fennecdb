@@ -1066,7 +1066,13 @@ fn open_refusal(cfg: &Config, backend: &Backend, req: &Request) -> Option<Respon
     // nothing to an open node itself, and this holds a router from before,
     // whose one mark is this one. A router on loopback alone sends the
     // other mark, and `--insecure` says the network may reach it.
+    //
+    // Each refusal is its `refused` line (`audit::refused_foreign`): no
+    // route answered it, so no route's line -- an `admin` one -- is
+    // written for it, and a rebound page's write at `/_admin/` would
+    // otherwise leave no line anywhere.
     if !cfg.insecure && audit::routed_past_loopback() {
+        audit::refused_foreign(req, OPEN_BEHIND_A_ROUTER);
         return Some(Response::error(403, OPEN_BEHIND_A_ROUTER));
     }
     cors::foreign(
@@ -1075,7 +1081,10 @@ fn open_refusal(cfg: &Config, backend: &Backend, req: &Request) -> Option<Respon
         cfg.tls.is_some(),
         req,
     )
-    .map(|why| Response::error(403, &why))
+    .map(|why| {
+        audit::refused_foreign(req, &why);
+        Response::error(403, &why)
+    })
 }
 
 /// Why a request was not read whole: its head or its framing refused
@@ -1444,11 +1453,12 @@ fn serve_connection(
         // node's replication token: a body with no end, as a replica's
         // stream is, which takes the connection over. By its first segment,
         // as every route reads a path: by its text's start, `/_replicationX`
-        // went there and `//_replication/` did not. Its segments are made
-        // only past [`own_path`]'s look, which a tenant's `/t/` fails at
-        // its first letter.
+        // went there and `//_replication/` did not. The first segment
+        // alone, made with no `Vec` (`Request::first_segment`), and only
+        // past [`own_path`]'s look, which a tenant's `/t/` fails at its
+        // first letter.
         if let Backend::Tenants(tenants) = backend {
-            if own_path(&req) && req.segments().first() == Some(&"_replication") {
+            if own_path(&req) && req.first_segment() == Some("_replication") {
                 if node_stream(&mut out, tenants, cfg, &req, peer) {
                     continue;
                 }

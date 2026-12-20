@@ -264,10 +264,16 @@ fn a_requests_id_is_in_its_answer_and_every_line_it_wrote() {
 /// The `admin` lines of `log`: each one's request id, method, path and
 /// status.
 fn admin_lines(log: &std::path::Path) -> Vec<(String, String, String, i64)> {
+    lines_of(log, "admin")
+}
+
+/// The lines of `log` of `event`: each one's request id, method, path and
+/// status.
+fn lines_of(log: &std::path::Path, event: &str) -> Vec<(String, String, String, i64)> {
     let written = std::fs::read_to_string(log).unwrap_or_default();
     json_lines(&written)
         .iter()
-        .filter(|l| text(l, "event") == Some("admin"))
+        .filter(|l| text(l, "event") == Some(event))
         .map(|l| {
             let status = l.iter().find(|(k, _)| k == "http_status");
             (
@@ -439,5 +445,90 @@ fn an_admin_mark_is_its_requests_alone() {
             "/_admin/tenants/x".to_string(),
             404
         )]
+    );
+}
+
+#[test]
+fn a_request_refused_before_any_route_is_a_refused_line() {
+    // A node asking no token for its tenants answers only under this
+    // machine's name and to its own origin (`open_refusal`), before any
+    // route is chosen: its 403 is no route's, so no `admin` line, and is
+    // the `refused` line the rule asks of a refusal -- another site's
+    // page writing at `/_admin/` left no line anywhere once the `admin`
+    // line was the route's. An image's import is refused before its body is read,
+    // by the same check, and writes the same line.
+    let dir = tmp("refused-open", "tenants");
+    let audit = tmp("refused-open", "audit.log");
+    let server = start(&[
+        "--dir",
+        dir.to_str().unwrap(),
+        "--admin-token",
+        ADMIN,
+        "--audit",
+        audit.to_str().unwrap(),
+        "--auth-delay",
+        "0",
+    ]);
+    let mut c = server.http().with_token(ADMIN);
+    assert_eq!(c.ask("PUT", "/_admin/tenants/acme", "").status, 201);
+    let page = ("Origin", "https://rebind.example");
+    let cases: &[(&str, &str, &str)] = &[
+        ("POST", "/_admin/tenants/acme/freeze", ""),
+        ("DELETE", "//_admin/tenants/acme", ""),
+        ("POST", "/t/acme/query", r#"{"query":"get notes"}"#),
+    ];
+    for (i, &(method, target, body)) in cases.iter().enumerate() {
+        let id = format!("case-{i}");
+        let a = c
+            .try_ask(method, target, body, &[("X-Request-Id", &id), page])
+            .unwrap();
+        assert_eq!(a.status, 403, "{method} {target}: {}", a.body);
+    }
+    let mut import = server.http().with_token(ADMIN);
+    let a = import
+        .try_ask(
+            "PUT",
+            "/_admin/tenants/copy/file",
+            "not an image",
+            &[("X-Request-Id", "import"), page],
+        )
+        .unwrap();
+    assert_eq!(a.status, 403, "{}", a.body);
+    // The import's connection ends with its refusal: its line is waited
+    // for; the rest were written before their answers, on one connection.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lines_of(&audit, "refused").iter().any(|l| l.0 == "import") {
+        assert!(Instant::now() < deadline, "no refused line for the import");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut want: Vec<(String, String, String, i64)> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, &(method, target, _))| (format!("case-{i}"), method.into(), target.into(), 403))
+        .collect();
+    want.push((
+        "import".into(),
+        "PUT".into(),
+        "/_admin/tenants/copy/file".into(),
+        403,
+    ));
+    assert_eq!(lines_of(&audit, "refused"), want);
+    // Each names why, as its 403 says it.
+    let written = std::fs::read_to_string(&audit).unwrap();
+    for l in json_lines(&written)
+        .iter()
+        .filter(|l| text(l, "event") == Some("refused"))
+    {
+        let why = text(l, "reason").unwrap_or("");
+        assert!(why.contains("rebind.example"), "{why}");
+    }
+    // The tenant made before them is the one admin line.
+    assert_eq!(
+        admin_lines(&audit)
+            .into_iter()
+            .map(|l| l.2)
+            .collect::<Vec<_>>(),
+        ["/_admin/tenants/acme"]
     );
 }
