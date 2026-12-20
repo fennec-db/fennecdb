@@ -804,6 +804,14 @@ export class Fennec {
       return;
     }
     const n = this.#wasm.fennec_snapshot_chunks(this.#handle);
+    // Refused: -1 (`u32::MAX`) a graph's record the module's memory has no
+    // room for, -2 anything else. Taken for a count, a page stored the
+    // image cut at that record as if whole.
+    if (n < 0) {
+      throw new FennecError(n === -1
+        ? "quota: the module's memory has no room for the image: the database stands"
+        : 'the module could not make the image: the database stands');
+    }
     for (let i = 0; i < n; i++) yield this.#readBytes(this.#wasm.fennec_snapshot_chunk(this.#handle));
   }
 

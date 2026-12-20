@@ -6001,12 +6001,16 @@ impl VectorIndex {
         #[cfg(not(target_arch = "wasm32"))]
         out.reserve(64 + n * (dw + 4));
         // In the browser module the record's room is asked of the memory
-        // whole, before any of it is written, and where it has none `out` is
-        // let go of, empty, which no record is (`Database::image_into`).
+        // whole, before any of it is written, and where it has none, or
+        // gave the reserve up for it, `out` is let go of, empty, which no
+        // record is (`Database::image_into`): written on short, the halves
+        // the record makes beside it had neither memory nor reserve left,
+        // and a snapshot of 47 000 nodes under 64 MiB trapped.
         #[cfg(target_arch = "wasm32")]
         if out
             .try_reserve_exact(self.record_room(n, lw, dw, after))
             .is_err()
+            || short()
         {
             *out = Vec::new();
             return;
@@ -6112,10 +6116,8 @@ impl VectorIndex {
     /// room the browser module asks of its memory before the record is
     /// made, so that the room the record makes for itself as it goes is
     /// there. More lists above level 0 are asked for as the levels are
-    /// written ([`Self::levels_into`]). Asked before the record, its lists
-    /// above level 0 counted by a walk of every node's levels and its ids'
-    /// width by a walk of the ids, the room cost a snapshot of 10 000 nodes
-    /// 0.03 ms of its 6.5 (`docs/design/browser-module.md`).
+    /// written ([`Self::levels_into`]), not counted by a walk of every
+    /// node's levels before the record (`docs/design/browser-module.md`).
     #[cfg(target_arch = "wasm32")]
     fn record_room(&self, n: usize, lw: usize, dw: usize, after: usize) -> usize {
         let mut head = Vec::new();
@@ -6137,10 +6139,10 @@ impl VectorIndex {
 
     /// Each node's level written into `out` in the browser module, the
     /// lists above level 0 counted as they go: room for those past
-    /// [`Self::above_room`] is asked of the memory, and where it has none
-    /// `out` is let go of, empty, which no record is
-    /// (`Database::image_into`) -- `false`, the record refused rather than
-    /// grown past the memory as its lists went in.
+    /// [`Self::above_room`] is asked of the memory, and where it has none,
+    /// or gave the reserve up for it, `out` is let go of, empty, which no
+    /// record is (`Database::image_into`) -- `false`, the record refused
+    /// rather than grown past the memory as its lists went in.
     #[cfg(target_arch = "wasm32")]
     fn levels_into(&self, n: usize, lw: usize, out: &mut Vec<u8>) -> bool {
         let mut above = 0usize;
@@ -6154,7 +6156,7 @@ impl VectorIndex {
         }
         let more = (above - asked).saturating_mul(3 + lw * self.m0);
         let room = (out.capacity() - out.len()).saturating_add(more);
-        if out.try_reserve_exact(room).is_ok() {
+        if out.try_reserve_exact(room).is_ok() && !short() {
             return true;
         }
         *out = Vec::new();
