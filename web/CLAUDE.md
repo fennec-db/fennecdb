@@ -126,8 +126,11 @@ account's store stores nothing there and adopts none of its writes. Tabs
 elect by the url, a digest of every shape's fingerprint and the account
 (`#elect`), never the collections alone: a tab of another filter took the
 leader's rows as its own shape's, and one of another account had its writes
-sent under the leader's token. A tab elected as no one's leaves at its
-first token (`#leave`). The scenario file holds the account in both runners.
+sent under the leader's token. No one's tabs elect under one `persist` key,
+and the first token any is handed binds them all (`bound`): they move to
+its election, a leader leading on till elected or stepping down for one
+elected first, the writes they hold sent under it (`#move`). The scenario
+file holds the account in both runners.
 A key's chunks are `key#` and nine digits
 (`isChunk`): nothing reads or deletes another key's records but one named
 so, which the docs say to avoid. `unpersist` deletes one key's store,

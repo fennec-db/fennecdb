@@ -406,6 +406,21 @@ other agents made), once at a start and at each token handed over, nothing
 on a request; the library's code grew 4 288 bytes (`__text` 2 429 528 ->
 2 433 816), its file not at all (3 233 488 bytes, 16 KiB pages).
 
+An account is coarser than the server's caller, at a cost taken knowingly.
+The server judges a write, and keys its `Idempotency-Key`, by the whole
+authority of its token (`Scope::authority`: `iss`, `sub`, the tenant and
+role claims and every claim a rule reads): two tokens of one `sub` with
+other roles are one account here, so a replica keeps its queue across a
+role refreshed, a page's tabs of both share a leader, each write judged by
+the role of the token it goes under, and one whose answer was lost, sent
+again under the other, can land twice. And every opaque token is one
+account: a file synced to one server under its `--token`, its writes
+unsent, and started against another under that server's own sends them
+there, since the url is no part of the account -- a file or `persist` key
+per server is the app's, as one per account is. A finer account would
+refuse a replica the token it was refreshed to, another role the same
+person was granted, or its server's token rotated.
+
 ## Sync scenarios
 
 **The browser's sync and the native core are held to one scenario file.**

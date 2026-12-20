@@ -525,9 +525,12 @@ native core does (`fennec_abi::sync::account`, [native-and-sync.md](native-and-s
 a JWT's `iss` and `sub`, read without verifying it, as a digest (`jwt:`
 and FNV-1a's 64 bits, `accountOf`); any other token is the server's own,
 one account whatever its text; no token names none. A start whose token
-names another account than the one kept is refused before anything is
-written or sent, the store as it stands with its unsent writes (`start`,
-before the sync's collections are made); `setToken` with one throws and
+names another account than the one kept is refused before a write is sent
+or a stream opened, and before anything of the replica is written, the
+store as it stands with its unsent writes (`start`, before the sync's
+collections are made) -- `sync()` asks a `schema`'s plan under the token
+first (`checked`), and a tab storing alone claims the store before it reads
+it (`claim`), as every replica does; `setToken` with one throws and
 takes it no more than one never given, the requests going on under the
 token held and the status's error saying why -- or, where a token is
 wanted, the ask failed as a provider's that handed over none
@@ -556,15 +559,41 @@ either account's IndexedDB and join the channel, so this is no escalation
 and kept, for an honest page with two filters or two accounts open.
 
 A tab started with no token, over a replica none was handed to, elects with
-the tabs of no one (`''`): their leader sends with no token, so they hear
-only what a server shows anyone. Its first token makes it an account's,
-and it leaves that election (`#leave`): it lets go of the lock or its ask
-for it (`#electGen`: a lock granted to an election it left asks nothing),
-closes the channel, drops from its queue the writes the other tabs handed
-it -- they keep them, and hand them to the next leader -- and goes on alone,
-as `leader: false` does, taking the store once it is free. Kept in that
-election, it would send the writes of a tab that becomes another account's
-under its own token.
+the tabs of no one under its `persist` key (the name's digest takes `\0`
+and the key for the account): they share one replica -- one leader sends
+their writes with no token and feeds them the rows a server shows anyone,
+one store keeps them. The first token handed to any of them binds them all,
+as natively a replica started with none is the first token's: the tab binds
+(`#bind`), tells the others (`bound`, which binds a tab no token was handed
+to) and they move to the account's election (`#move`). Each lets go of the
+lock or its ask for it (`#electGen`, counted again by `#elect`: a lock
+granted to an election it left asks nothing; taken, the tab led on its
+account's channel beside that election's leader, and three tabs never came
+to one). Its queue goes with it -- its own writes, those
+the store kept and those other tabs handed it -- under the account's token;
+a tab that handed one and lives hands it to its new leader again, and the
+key, one account's, lands it once. A leader leads on, its streams, sends
+and store as they were, till it is elected there (`#elect(true)`, the store
+step passed over while it holds the store), or hears of a tab elected
+before it (`leader` or `unkept`, which its `hello` asks for) and steps down
+(`#stepDown`): it stores what it holds, ends its streams and lets go of the
+store for that tab, which takes its queue over from it. Till then it feeds
+no tab (`#relay` is the elected leader's alone). Any other tab follows
+(`#follow`): its wait for the store ends (`#storeWait`, an
+`AbortController` a wait), a store its old election's step took is let go of
+(`#letGoOf`), and it is seeded again by its new leader, which may be further
+on than the one it followed; elected before a seed came, it goes on from its
+own rows and cursor, which were its old leader's (`moved`).
+
+The first round of this change (a review of it) had a tab elected as no
+one's leave that election alone at its first token, dropping the writes
+other tabs had handed it on the belief that they held them still: a write
+the store kept from a tab that closed, or a tab that closed had handed it,
+was lost, which is the usual offline case of a page that starts with no
+token and takes its tokens from `tokenProvider`; and every tab of such a
+page went on alone with streams of its own -- three tabs, three streams
+where one did -- since a follower sends nothing, is refused nothing, and is
+asked for no token.
 
 Rejected: a digest of an opaque token as its account, which the plan named
 -- `fennec-server` takes one token that is no JWT, its own `--token`, held
@@ -576,7 +605,11 @@ one `persist` key for every account would leave unset, and which the token
 already names; a check of each channel message's fingerprint, which the
 name makes needless; tabs with no account running alone from their start,
 which would end the shared leader of every page on a server that asks for
-no token; and clearing the queue at another account's token, which loses
+no token; no one's election kept by its tabs once bound, its leader the
+first account's, which would bind a tab started later with no token, and
+two elections of one account where some tabs start with its token; a tab
+moving alone, whose writes handed before would go under the first account
+by its old leader and under its own by it, twice where they differ; and clearing the queue at another account's token, which loses
 the first account's writes its next sign-in would send. The digest costs
 14 us for a 352-byte token and 7 us for the election's name of three
 shapes in Node 26 (median of seven runs of 20 000, under a load of 4 to 7

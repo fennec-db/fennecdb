@@ -359,7 +359,8 @@ account of the first token it is handed -- a JWT's <code>iss</code> and
 <code>sub</code>, read without verifying it (the server verifies; a token
 refreshed is the same account's), any other token the server's own -- and
 refuses another's. Started with another account's token,
-<code>sync()</code> rejects before anything is sent, the replica kept as it
+<code>sync()</code> rejects before a write is sent or a stream opened (with
+<code>schema</code>, its plan is asked first), the replica kept as it
 stands with its unsent writes; <code>setToken</code> with one throws and
 sends nothing under it, the requests going on with the token held; a
 <code>tokenProvider</code> handing one over fails the ask
@@ -372,9 +373,11 @@ the replica and keeps it while <code>status()</code> says
 <code>pending</code> writes, for that account's next sign-in to send under
 the keys they kept; deleting it (<code>unpersist</code>) loses them. Tabs
 share a leader only within one url, set of shapes and account: a tab of
-another filter or another account leads its own, and one started with no
-token, over a replica none was handed to, goes on alone once its first
-token makes it an account's.</p>
+another filter or another account leads its own. Tabs started with no
+token, over a replica none was handed to, share one under one
+<code>persist</code> key, and the first token handed to any of them makes
+every one that account's: they move to its leader together, and the writes
+they hold go under its token.</p>
 
 <p><b>A <code>require</code>'s reason.</b> A write given
 <code>{ require: 1, reason: 'the task was taken' }</code> sends its <code>else

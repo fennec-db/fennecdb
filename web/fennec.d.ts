@@ -1979,9 +1979,10 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
    * `false` turns off multi-tab leader election: each tab sends its own
    * writes over its own streams, and a `persist` key is stored by one of
    * them at a time. With it, tabs of one url, set of shapes and account
-   * share a leader, and no others; a tab started with no token, over a
-   * replica none was handed to, goes on alone once its first token makes
-   * it an account's.
+   * share a leader, and no others. Tabs started with no token, over a
+   * replica none was handed to, share one under one `persist` key, and the
+   * first token handed to any of them makes every one that account's:
+   * they move to its leader together, the writes they hold sent under it.
    */
   leader?: 'auto' | false;
   /**
@@ -2126,7 +2127,8 @@ export declare class FennecSync<S extends AnySchema<S> = Schema, Rel extends Rel
    * the wait. Another account's throws and is not taken: nothing is sent
    * under it, and the status's error says so -- its `token` reading
    * `failed` where one was wanted. Another account closes this replica and
-   * opens its own, under another `persist` key or file.
+   * opens its own, under another `persist` key or file. The first token of
+   * a tab started with none binds the tabs it shares a leader with too.
    */
   setToken(token: string): void;
   /**
