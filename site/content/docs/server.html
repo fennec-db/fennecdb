@@ -159,7 +159,9 @@ every row. It answers a page in a browser only from its own origin (the studio)
 or the one <code>--http-cors</code> names; another site's page is refused before
 anything it sent runs. curl, the SDKs and other servers send no
 <code>Origin</code> and are unaffected. To reach the server by another name, give
-it a token; <code>/_health</code> answers under any name.</p>
+it a token; <code>/_health</code> answers under any name. Each such refusal
+is a <code>refused</code> line in the <a href="/docs/monitoring#audit">audit
+log</a>.</p>
 
 <p id="behind-a-proxy">Behind a reverse proxy, the same holds for the name the
 proxy was reached by:</p>

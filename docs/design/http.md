@@ -977,7 +977,8 @@ of a build to the next: the process's start, its setup and its end.
 
 **Refusals and schema changes are logged; a refusal waits**
 (`fennec_http::audit`, `--audit`, `--auth-delay`). A JSON line an event: an
-HTTP 401, a statement whose shape starts with
+HTTP 401, a token-less server's 403 for where a request came from, a
+statement whose shape starts with
 `create`/`drop`/`alter`/`compact` -- found where `statements::record` shapes
 every statement, so no literal reaches the log -- and a
 `/_admin/` or `/_shard/` request that changes something. Who is a
@@ -1041,30 +1042,61 @@ again in the audit was turned down: `route_tenant` rewrites it, so
 `/t/<t>/_admin/x` would have been an admin line. Decoding the target was
 turned down too: it costs an allocation for each audited write. The line's
 `path` is still the target as sent, as every line's is. A request refused
-before a route is chosen writes no admin line, since it changed nothing:
-`open_refusal`'s 403 and a router's without `--token`. Before, a path
+before a route is chosen writes no admin line, since no route answered
+it: `open_refusal`'s 403 and a router's without `--token`. Before, a path
 alone wrote one there, and a file's server wrote one for `PUT /_admin/x`,
-a path it has no route for. A 401 is its `refused` line, as before. A
-node's stream of every tenant is chosen by its first segment the same
-way (review 17, 184): `starts_with("/_replication")` sent `/_replicationX`
-to it, and `//_replication/tenants` to `route_tenant`'s 404.
+a path it has no route for. Such a refusal is its `refused` line instead
+(`audit::refused_foreign`), whatever its path, as the rule asks of a
+refusal: judged by the route alone, a page of another origin or a
+rebound name writing at `/_admin/` or `/_shard/` left no line anywhere,
+where the text's look had written an admin one (the review of #959). The
+line names the 403's words as its `reason` and carries `http_status`,
+which tells it from a token's 401. It does not wait and is not in
+`fennec_refused_total`: the wait slows guesses, and a name or an origin
+is no secret to guess; the count is of tokens refused. A 401 is its
+`refused` line, as before. A node's stream
+of every tenant is chosen by its first segment the same way (review 17,
+184): `starts_with("/_replication")` sent `/_replicationX` to it, and
+`//_replication/tenants` to `route_tenant`'s 404. The first segment is
+made with no `Vec` (`Request::first_segment`): asked of `segments()`, it
+allocated on every request whose path starts with an underscore, past
+`own_path`'s look, and cost a node's `/_admin/` request 700 to 1000
+instructions, 1.8 to 2.5% (callgrind, the review of #959), a router's
+per-tenant read of a query across tenants among them.
 `tests/logs.rs`'s `an_admin_line_is_the_routes_whatever_its_path_spells`
 (fennec-server) sends each spelling, the reads that stay unwritten, a
 tenant's path naming `_admin`, a streamed import and both replication
 paths, and holds the lines to the routes. `tests/admin_lines.rs`
 (fennec-shard) does the same for the router's. Each fails with its mark
 taken out, with the read's mark kept, or with the text's look put back.
+`a_request_refused_before_any_route_is_a_refused_line` (fennec-server)
+sends a node asking no token for its tenants two `/_admin/` writes, a
+tenant's query and a streamed import from another origin, and
+`a_routers_refusal_before_any_route_is_a_refused_line` (fennec-shard) a
+token-less router two `/_shard/` writes; each holds the `refused` lines
+to the requests and finds no `admin` line among them, and fails with
+`refused_foreign` writing nothing.
 `an_admin_mark_is_its_requests_alone` sends a node with no
 `--admin-token` an `/_admin/` request and then a tenant's on the same
 connection, and fails with `audit::http` letting go of `HOOKED` alone.
-It costs a request nothing measurable. `audit::http` now reads the flags
-once, where it read them once or twice, and its four compares of the path
-are gone. A tenant's path still passes the stream's look at one byte. On
-macOS, `make instr-compare EXAMPLE=served MODES=file,node,put,pipelined`
-against main (8 identities a build, 7 rounds, the load under 2.8) read a
-request through a served connection at +0.14% on a file's server, -0.31%
-on a node, -0.11% for a node's `PUT` and -0.22% pipelined, each inside 2
-SE.
+A data request pays nothing measurable for it. `audit::http` now reads
+the flags once, where it read them once or twice, and its four compares
+of the path are gone. A tenant's path still passes the stream's look at
+one byte. On macOS, `make instr-compare EXAMPLE=served
+MODES=file,node,put,pipelined` against main (8 identities a build, 7
+rounds, the load under 2.8) read a request through a served connection at
++0.14% on a file's server, -0.31% on a node, -0.11% for a node's `PUT`
+and -0.22% pipelined, each inside 2 SE. Those modes send no `/_admin/`
+request, and it was that request the `Vec` of `segments()` cost
+(above). With `first_segment`, a node's `/_admin/` request measured
+against main on macOS -- 9 re-signed identities a build, 16 requests a
+write on one connection, the median of 7 rounds of 2000 each, the load
+at 3.0 at most, beside a control of main's own code under identities of
+its own -- read `POST /_admin/tenants/<t>/query` at +91 +/- 338
+instructions (1 SE, +0.12%; the control -190 +/- 275), `GET
+/_admin/tenants` at -1 094 +/- 1 342 (the control +1 243 +/- 2 252) and a
+tenant's get at +302 +/- 251 (the control +450 +/- 221): each inside
+what the same code read.
 
 The count is an address's, and a kind's (`audit::Kind`): a good token
 clears the count of refusals of its own kind alone. It was every count of
