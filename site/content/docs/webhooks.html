@@ -468,7 +468,12 @@ promotion could take the event from, the 2xx waits too for that replica's
 stream to have sent the block, up to the time a durable write waits for
 its replicas. Past it the answer is 503 with <code>Retry-After</code>: the
 event is taken and on disk, and the sender's next try is answered from its
-key once the replica holds it. An archiver's stream is no replica a
+key once the replica's stream has sent it. The wait is for the bytes to
+reach the stream's socket, not for the replica to apply or sync them: a
+machine or power loss of the primary right after the 2xx, with a failover
+after it, can still lose an event the sender will not send again, where a
+crash of the process cannot (<a
+href="/docs/replication#what-a-failover-loses">What a failover loses</a>). An archiver's stream is no replica a
 promotion takes over, and is not waited for. On a node of tenants the
 replica waited for is the tenant's own: its pair's standby, or its
 <code>--replicas</code> copy — never a <a

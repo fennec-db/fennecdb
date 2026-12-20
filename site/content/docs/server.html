@@ -842,7 +842,10 @@ that reads one builds it, and pays for it. <code>fennec-server</code> builds
 them after the open instead, beside the first requests, one at a time: the
 port opens as soon as before, and the first search finds its index built.
 <code>--warm products,orders.status</code> names the collections and fields
-to warm, <code>--warm off</code> none.</p>
+to warm, <code>--warm off</code> none. A statement that is not warmed for
+builds every unbuilt index it reads under one hold, one after another, and a
+write to that database waits for the sum of the builds; warm-up holds one
+index at a time.</p>
 
 <details class="deep"><summary>How warm-up builds indexes beside reads, measured</summary>
 <p>Each index is built under the read lock on its own, so reads go on beside
