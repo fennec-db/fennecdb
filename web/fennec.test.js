@@ -4265,6 +4265,49 @@ test('a load refused part way leaves the database empty, and every live query ru
   }
 });
 
+// A load refused for collation data the module has not got empties the
+// database too, and `loadAsync` and `loadParts` fetch the data and load
+// again. Run at the refusal, the live queries read the database emptied
+// while the data was fetched: told their collection was not there --
+// with no `onError` a rejection nothing waits for, in React the error
+// boundary's -- before the rows came. They run once the load lands, or
+// where the fetch gives up.
+test('a load refused for collation data it fetches runs the live queries once it lands', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { Fennec } = await import('./fennec.js');
+  const collation = async (name) => {
+    await settle();
+    return readFile(new URL(`./collate/${name}.bin`, import.meta.url));
+  };
+  const src = await Fennec.open(wasm, { collation });
+  src.run('create collection todos (title text collate und @sorted)');
+  await src.from('todos').insert([{ title: 'Ελλάδα' }, { title: 'abc' }]);
+  const image = src.snapshot();
+  for (const how of ['loadAsync', 'loadParts']) {
+    const db = await Fennec.open(wasm, { collation });
+    db.run('create collection todos (title text)');
+    db.run('put todos {title: "mine"}');
+    const live = watch(db, 'get todos order title');
+    await settle();
+    await (how === 'loadAsync' ? db.loadAsync(image) : db.loadParts(image.length, () => [image]));
+    await settle();
+    assert.deepEqual(live.seen, [['mine'], ['abc', 'Ελλάδα']], how);
+  }
+  const offline = await Fennec.open(wasm, {
+    collation: async () => {
+      throw new Error('offline');
+    },
+  });
+  offline.run('create collection todos (title text)');
+  offline.run('put todos {title: "mine"}');
+  const live = watch(offline, 'get todos order title');
+  await settle();
+  await assert.rejects(offline.loadAsync(image), /offline/);
+  await settle();
+  assert.equal(live.seen.length, 2, `ran where the fetch gave up: ${JSON.stringify(live.seen)}`);
+  assert.match(String(live.seen[1]), /^error: .*todos/);
+});
+
 // A load replaced only the collections the image named, the rest kept
 // beside them under the ids each database gave its own: two databases that
 // each made one collection both call it 1, and the journal's frames name a

@@ -843,14 +843,19 @@ export class Fennec {
    * last record a crash cut short. An image whose collated text needs
    * collation data the module has not been handed is refused, as `run`
    * refuses a statement (`e.collation`): `restore` fetches it and loads the
-   * image again. A refused load leaves the database empty.
+   * image again. A load the module refuses leaves the database empty.
    */
   load(bytes) {
+    return this.#load(bytes, false);
+  }
+
+  /** `load`, `again` where a refusal for collation data is fetched for and loaded again (`#loading`). */
+  #load(bytes, again) {
     if (!(bytes instanceof Uint8Array)) throw new FennecError('load takes the image as a Uint8Array');
     const len = bytes.length;
     const ptr = this.#room(len);
     this.#into(ptr, len, bytes);
-    return this.#take(ptr, len);
+    return this.#take(ptr, len, again);
   }
 
   /**
@@ -866,7 +871,7 @@ export class Fennec {
   }
 
   /** Loads the image at `ptr`, an allocation of `len` the module takes, in place of the database. */
-  #take(ptr, len) {
+  #take(ptr, len, again) {
     // Another database whatever the module answers: kept, `persist` appended
     // its writes to the record of the one before. The next stores an image.
     stored.delete(this);
@@ -883,10 +888,14 @@ export class Fennec {
     }
     // Another database now, or an empty one, whose counter may stand where
     // a live query's cursor did: every live query runs again, whatever the
-    // ring says -- before a refusal too, or they showed rows gone.
+    // ring says -- before a refusal too, or they showed rows gone. But for
+    // one for collation data the caller fetches to load again: run while
+    // it was fetched, they read the database emptied, told their
+    // collection was not there, and run once the load lands or gives up.
+    const fetching = again && r !== -1 && (r & 2) !== 0;
     if (this.#lives?.size) {
       this.#lives.stale();
-      this.#touch();
+      if (!fetching) this.#touch();
     }
     // No room for what the load builds, the database emptied: never taken for bytes that are no database (`loads`).
     if (r === -1) throw new FennecError("the module's memory has no room to load the image: the database is emptied");
@@ -901,12 +910,29 @@ export class Fennec {
 
   /** `load`, fetching the collation data the image needs and loading it again. */
   async loadAsync(bytes) {
-    for (;;) {
-      try {
-        return this.load(bytes);
-      } catch (e) {
-        if (!e.collation || !(await this.#fetched(e.collation))) throw e;
+    return this.#loading(() => this.#load(bytes, true));
+  }
+
+  /**
+   * `load()` again until it lands, the collation data each refusal names
+   * fetched first. The live queries a refusal for it left stale run where
+   * this gives up, against the database the refusal emptied.
+   */
+  async #loading(load) {
+    let emptied = false;
+    try {
+      for (;;) {
+        try {
+          return await load();
+        } catch (e) {
+          if (!e.collation) throw e;
+          emptied = true;
+          if (!(await this.#fetched(e.collation))) throw e;
+        }
       }
+    } catch (e) {
+      if (emptied && this.#lives?.size) this.#touch();
+      throw e;
     }
   }
 
@@ -919,13 +945,7 @@ export class Fennec {
    * bytes go.
    */
   async loadParts(length, parts) {
-    for (;;) {
-      try {
-        return await this.#loadParts(length, parts());
-      } catch (e) {
-        if (!e.collation || !(await this.#fetched(e.collation))) throw e;
-      }
-    }
+    return this.#loading(() => this.#loadParts(length, parts()));
   }
 
   async #loadParts(length, parts) {
@@ -950,7 +970,7 @@ export class Fennec {
       this.#wasm.fennec_free(ptr, length);
       throw e;
     }
-    return this.#take(ptr, length);
+    return this.#take(ptr, length, true);
   }
 
   /**
