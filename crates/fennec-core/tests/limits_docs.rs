@@ -147,6 +147,21 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             ]),
         ),
         row(
+            "characters of a word match ... fuzzy or prefix reads loosely",
+            vec![n(fennec_core::text::MAX_LOOSE_CHARS)],
+            "text::MAX_LOOSE_CHARS",
+            Held::Driven(&[
+                (
+                    "crates/fennec-core/tests/fuzzy.rs",
+                    "a_word_read_loosely_holds_255_characters_at_most",
+                ),
+                (
+                    "crates/fennec-core/tests/fuzzy.rs",
+                    "a_long_indexed_word_is_walked_as_deep_as_the_query",
+                ),
+            ]),
+        ),
+        row(
             "edits fuzzy N takes",
             vec![query::MAX_FUZZY as f64],
             "query::MAX_FUZZY",
