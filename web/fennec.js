@@ -2191,10 +2191,63 @@ const SYNC_STATE = [
   'create collection if not exists _sync_queue (path text, body text, key text, undo text, label text)',
   'create collection if not exists _sync_temps (collection text, key text, op int, until int)',
   'create collection if not exists _sync_history (collection text, history text)',
+  'create collection if not exists _sync_account (account text)',
 ];
 const PUT_SHAPE = 'put _sync_shapes {id: $1, collection: $2, shape: $3, cursor: $4, seeded: $5}';
 const PUT_OP = 'put _sync_queue {id: $1, path: $2, body: $3, key: $4, undo: $5, label: $6}';
 const PUT_TEMP = 'put _sync_temps {id: $1, collection: $2, key: $3, op: $4, until: $5}';
+/** Whose the replica is: the account of the first token it held (`accountOf`). */
+const PUT_ACCOUNT = 'put _sync_account {id: 1, account: $1}';
+/** The account of every token that is no JWT: the server's own (`fennec_abi::sync::account::SERVER`). */
+const SERVER_ACCOUNT = 'server';
+/** The refusal of another account's token, in the native core's words (`account::FOREIGN`). */
+const FOREIGN =
+  "a token of another account than the replica's is refused: a replica is one account's, and sends its " +
+  "writes and opens its streams under no other's; close it and open that account's own replica (another " +
+  'file or persist key)';
+
+/**
+ * The account `token` names, null for none, as the native core reads it
+ * (`fennec_abi::sync::account::of`): a JWT -- three parts, the middle one a
+ * JSON object -- is its `iss` and `sub`, read unverified, as a digest
+ * (`jwt:` and 16 hex digits): the server verifies, this tells two accounts
+ * apart, and a token refreshed is the same account's whatever its `exp`.
+ * Any other is the server's own token, which the server holds to one
+ * authority whatever its text: a digest of it would refuse a replica its
+ * own server's token once rotated (js-client.md#one-account).
+ */
+function accountOf(token) {
+  if (!token) return null;
+  const parts = String(token).split('.');
+  let claims = null;
+  if (parts.length === 3 && /^[A-Za-z0-9_-]*=*$/.test(parts[1]) && parts[1].replace(/=+$/, '').length % 4 !== 1) {
+    try {
+      const b64 = parts[1].replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/');
+      const bytes = Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+      claims = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } catch {
+      claims = null;
+    }
+  }
+  if (!claims || typeof claims !== 'object' || Array.isArray(claims)) return SERVER_ACCOUNT;
+  return `jwt:${digestOf(JSON.stringify([claims.iss ?? null, claims.sub ?? null]))}`;
+}
+
+/** The account a replica keeps (`_sync_account`), null for none: one no token was handed to, or an older client's. */
+function keptAccount(db) {
+  try {
+    return db.run('get _sync_account where id = 1').rows?.[0]?.account ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** FNV-1a over 64 bits of `text`'s UTF-8, as 16 hex digits: it tells two names apart, and is no secret. */
+function digestOf(text) {
+  let h = 0xcbf29ce484222325n;
+  for (const b of new TextEncoder().encode(text)) h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
+  return h.toString(16).padStart(16, '0');
+}
 /**
  * The history a shape's cursor is of, as its last seed named it after the
  * last part's rows (`"history":"<term>-<id>"`, none for the root's): a
@@ -2450,6 +2503,14 @@ export class FennecSync {
   /** This tab holds the election: its followers are told why it stores nothing (`#unkeptBy`), and say it. */
   #elected = false;
   #theirs = null;
+  /**
+   * Whose the replica is (`accountOf`): the account `_sync_account` keeps,
+   * or the first token's it held; null until one is handed over. A token
+   * of another is refused (`start`, `setToken`).
+   */
+  #account = null;
+  /** The election this tab is in, counted: a lock granted to one it left asks nothing (`#leave`). */
+  #electGen = 0;
 
   constructor(local, opts) {
     this.#local = local;
@@ -2570,6 +2631,16 @@ export class FennecSync {
 
   /** A new token: the requests from here on carry it, and what a 401 stopped goes on. */
   setToken(token) {
+    // Another account's is taken no more than one never given: nothing
+    // goes under it, the status says why -- where a token is wanted, as the
+    // provider's failure, which `setOnline(true)` asks again -- and the
+    // call throws (js-client.md#one-account).
+    const named = accountOf(token || null);
+    if (named && this.#account && named !== this.#account) {
+      this.#foreign();
+      throw new FennecError(FOREIGN);
+    }
+    if (named && !this.#account) this.#bind(named);
     // Another token than the one held: a 401 to what was sent with that one
     // is no longer a refusal of the token held. The same one handed over
     // again keeps its number, and is asked about again where refused again.
@@ -3142,8 +3213,13 @@ export class FennecSync {
         (t) => {
           this.#providing = false;
           if (this.#closed) return;
-          if (t) this.setToken(t);
-          else this.#tokenFailed('it handed over no token');
+          if (!t) return this.#tokenFailed('it handed over no token');
+          // Another account's: the ask failed, `onError` told.
+          try {
+            this.setToken(t);
+          } catch (e) {
+            this.#onError?.(e);
+          }
         },
         (e) => {
           this.#providing = false;
@@ -3165,6 +3241,36 @@ export class FennecSync {
     if (!this.#paused || this.#stage !== 'asked') return;
     this.#stage = 'failed';
     this.#tokenWhy = why;
+  }
+
+  /**
+   * Another account's token was handed over (`FOREIGN`): where one is
+   * wanted the ask failed, as a provider's that handed over none, and
+   * `setOnline(true)` asks again; otherwise the status's error says so, the
+   * sync going on under the token it holds (the core's `Sync::foreign`).
+   */
+  #foreign() {
+    if (this.#paused && this.#want) {
+      this.#stage = 'failed';
+      this.#tokenWhy = FOREIGN;
+      for (const w of this.#waits) {
+        if (w.what !== 'token') continue;
+        clearTimeout(w.t);
+        this.#waits.delete(w);
+      }
+    } else this.#setFault(FOREIGN, 0, false);
+  }
+
+  /**
+   * The first token of a replica none was handed to: whose it is from here
+   * on, kept before anything goes under it. A tab that elected as no one's
+   * leaves that election (`#leave`).
+   */
+  #bind(account) {
+    this.#account = account;
+    this.#local.run(PUT_ACCOUNT, [account]);
+    this.#persistSoon();
+    if (this.#chan) this.#leave();
   }
 
   /** The status's error while a token is wanted, by where its ask stands (the core's `Want::message`). */
@@ -3780,11 +3886,19 @@ export class FennecSync {
         if (this.#holding) await this.#claimFirst();
       }
       await this.#loadPersist();
+      // Whose the replica is, read before anything is written or sent:
+      // started under another account's token it is refused as it stands,
+      // its unsent writes kept for its own account's next start.
+      const kept = keptAccount(this.#local);
+      const named = accountOf(this.#token);
+      if (kept && named && kept !== named) throw new FennecError(FOREIGN);
+      this.#account = kept ?? named;
     } catch (e) {
       this.close();
       throw e;
     }
     for (const text of SYNC_STATE) this.#local.run(text);
+    if (this.#account && !keptAccount(this.#local)) this.#local.run(PUT_ACCOUNT, [this.#account]);
     this.#load();
     // A seed of several parts the page ended in the middle of landing: what
     // it wrote of the shape goes before anything reads it -- reads answer
@@ -3877,7 +3991,15 @@ export class FennecSync {
    * key makes a write sent twice land once.
    */
   #elect() {
-    const name = `fennecdb:${this.#url}:${[...this.#shapes.keys()].join(',')}`;
+    // Tabs of one url, shapes and account share a leader, and no others:
+    // another filter or projection holds other rows, and another account's
+    // leader would send this tab's writes under its own token and feed it
+    // the rows its rules let it read. No token is no one's (''), and a tab
+    // made an account's once it elected so leaves (`#leave`).
+    const shapes = [...this.#shapes.values()].sort((a, b) => (a.collection < b.collection ? -1 : 1));
+    const of = digestOf(`${shapes.map((s) => s.fingerprint).join('\n')}\n${this.#account ?? ''}`);
+    const name = `fennecdb:${this.#url}:${shapes.map((s) => s.collection).join(',')}:${of}`;
+    const gen = ++this.#electGen;
     if (this.#single()) {
       // A single tab (or Node): no leader election needed. One that found
       // its key's lock held takes the store over once it is let go of.
@@ -3900,9 +4022,11 @@ export class FennecSync {
     // and a one-shot hello would go unanswered forever.
     this.#hello();
     this.#kick();
+    // Granted to an election this tab has left since, the lock is let go.
+    const gone = () => this.#closed || gen !== this.#electGen;
     this.#locks
       .request(name, { mode: 'exclusive' }, async () => {
-        if (this.#closed) return;
+        if (gone()) return;
         this.#elected = true;
         this.#theirs = null;
         // The store before the lead: the queue the tab before kept is taken
@@ -3910,18 +4034,56 @@ export class FennecSync {
         // the key at a time, whatever its shapes or url.
         if (this.#stores()) {
           const held = await this.#tryStore();
-          if (this.#closed) return;
+          if (gone()) return;
           if (held) await this.#takeStore();
           else await this.#awaitStore();
-          if (this.#closed) return;
+          if (gone()) return;
         }
         this.#lead();
-        // The lock stays with us until the tab closes.
+        // The lock stays with us until the tab closes, or leaves.
         return new Promise((r) => {
           this.#release = r;
         });
       })
       .catch((e) => this.#onError?.(e));
+  }
+
+  /**
+   * This tab elected as no one's -- started with no token, over a replica
+   * none was handed to -- and its first token made it an account's: it
+   * leaves that election and goes on alone, as `leader: false` does, so no
+   * tab of another account leads it or follows it. Rows came to it there
+   * only while its leader held no token, which binds a tab and makes it
+   * leave too; the writes other tabs handed it are theirs to hand the next
+   * leader, and leave its queue unsent, never sent under this account.
+   */
+  #leave() {
+    const chan = this.#chan;
+    this.#chan = null;
+    this.#electGen++;
+    chan.close();
+    this.#release?.();
+    this.#release = null;
+    const theirs = this.#queue.filter((op) => op.foreign);
+    if (theirs.length) {
+      this.#queue = this.#queue.filter((op) => !op.foreign);
+      this.#deleteLocal('_sync_queue', theirs.map((op) => op.n));
+    }
+    this.#elected = false;
+    this.#theirs = null;
+    this.#leader = true;
+    this.#flushing = this.#queue.length > 0;
+    this.#kick();
+    // A follower takes the store once it is let go of, `unkept` saying so
+    // meanwhile -- set before its first await, so the asks below are
+    // refused rather than told stored.
+    if (this.#stores() && !this.#holding) {
+      this.#awaitStore()
+        .then(() => this.#unkept || this.#persistSoon())
+        .catch((e) => this.#onError?.(e));
+    } else this.#persistSoon();
+    // A follower's asks the leader would have answered: its own now.
+    for (const [res, rej] of this.#storing.splice(0)) this.stored().then(res, rej);
   }
 
   /** This tab leads now, the store taken over (`#takeStore`): the others are asked for their queues. */
@@ -4016,6 +4178,11 @@ export class FennecSync {
       // Claimed first: a write of the replica before lands before the read, or not at all.
       this.#owner = await claim(this.#persistKey);
       if (await restore(other, this.#persistKey, { cryptoKey: this.#cryptoKey })) {
+        // Another account's, or an account's to a tab no token was handed
+        // to: its writes go under no other token, and nothing is stored
+        // over them.
+        const theirs = keptAccount(other);
+        if (theirs && theirs !== this.#account) throw new FennecError(`it is another account's: ${FOREIGN}`);
         for (const r of other.run('get _sync_queue').rows ?? []) this.#adopt(r);
       }
       if (!sameStore(stored.get(other), stored.get(this.#local))) stored.delete(this.#local);
@@ -4184,7 +4351,7 @@ export class FennecSync {
         this.#kick();
       } else if (msg.t === 'stored') {
         // Posted after the asking tab's ops; tabs share a leader whatever they persist under.
-        const tell = (m) => this.#closed || this.#chan.postMessage({ t: 'kept', id: msg.id, m });
+        const tell = (m) => this.#closed || this.#chan?.postMessage({ t: 'kept', id: msg.id, m });
         const none = `the tab elected to lead stored nothing under ${msg.k}`;
         if (!this.#stores() || msg.k !== this.#persistKey) tell(none);
         else this.stored().then(() => tell(), (e) => tell(e?.message || none));

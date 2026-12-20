@@ -1581,6 +1581,142 @@ test('a new leader sends what the tabs before it had not', opts, async () => {
   }
 });
 
+// Tabs share a leader by the url, each shape's fingerprint and the account
+// (js-client.md#one-account). Named by the collections alone, a tab of
+// another filter followed and kept the leader's rows as its own shape, and
+// a tab of another account had its writes sent under the leader's token.
+test('tabs with two filters on one collection each keep their own rows, over a stream each', opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  let streams = 0;
+  const count = (u, init) => {
+    if (String(u).includes('/changes')) streams++;
+    return fetch(u, init);
+  };
+  const shapes = (status) => [{ collection: 'tasks', where: { status }, key: 'key' }];
+  const titles = async (db) => (await db.from('tasks').order('key').rows()).map((r) => r.title);
+  const a = await open(s.url, { leader: 'auto', locks, fetch: count, shapes: shapes('open') });
+  const b = await open(s.url, { leader: 'auto', locks, fetch: count, shapes: shapes('closed') });
+  try {
+    await Promise.all([a.ready(), b.ready()]);
+    assert.equal(streams, 2, 'each filter its own stream');
+    assert.deepEqual([a.status()[0].leader, b.status()[0].leader], [true, true]);
+    assert.deepEqual(await titles(a), ['one', 'two']);
+    assert.deepEqual(await titles(b), ['three']);
+    await s.run('put tasks {key: "d", title: "four", status: "closed", priority: 9}');
+    await until(async () => (await b.from('tasks').count()) === 2, 'the closed row reached its tab');
+    assert.deepEqual(await titles(a), ['one', 'two'], 'and not the other');
+  } finally {
+    a.close();
+    b.close();
+    s.close();
+  }
+});
+
+test('tabs of two accounts each send their own writes and hear their own rows, and tabs of one share a leader', { skip, concurrency: false }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fennec-sync-accounts-'));
+  const secret = 'web-tests-jwt-secret-of-32-bytes-or-more';
+  const policy = join(dir, 'policy.txt');
+  await writeFile(policy, 'notes read,write where owner = $jwt.sub\n');
+  const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 'root', '--jwt-secret', secret, '--policy', policy], 'fennec-http');
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const locks = fakeLocks();
+  const posts = { a: 0, b: 0, c: 0 };
+  let streams = 0;
+  const counting = (tab) => (u, init) => {
+    if (init?.method === 'POST') posts[tab]++;
+    if (String(u).includes('/changes')) streams++;
+    return fetch(u, init);
+  };
+  const tabs = [];
+  // Each tab a token of its own: an `exp` apart is another token of one account.
+  const tab = async (name, sub) => {
+    const db = await sync({
+      url: s.url,
+      token: await jwt(secret, { sub, exp: exp + tabs.length }),
+      local: await Fennec.open(wasm),
+      leader: 'auto',
+      locks,
+      fetch: counting(name),
+      shapes: [{ collection: 'notes' }],
+    });
+    tabs.push(db);
+    return db;
+  };
+  const titles = async (db) => (await db.from('notes').order('title').rows()).map((r) => r.title);
+  try {
+    const root = client.connect(s.url, { token: 'root' });
+    await root.run('create collection notes (owner text @hash, title text)');
+    await root.run('put notes [{owner: "alice", title: "hers"}, {owner: "bob", title: "his"}]');
+    const a = await tab('a', 'alice');
+    await a.ready();
+    const b = await tab('b', 'bob');
+    await b.ready();
+    assert.equal(streams, 2, 'each account its own stream');
+    assert.deepEqual([a.status()[0].leader, b.status()[0].leader], [true, true]);
+    assert.deepEqual(await titles(b), ['his'], "bob's tab is fed none of alice's rows");
+    await b.from('notes').insert({ owner: 'bob', title: 'by bob' });
+    await a.from('notes').insert({ owner: 'alice', title: 'by alice' });
+    assert.deepEqual(posts, { a: 1, b: 1, c: 0 }, 'each account sends its own writes');
+
+    // A second tab of alice's, with a token of its own: it follows her leader.
+    const c = await tab('c', 'alice');
+    await c.ready();
+    assert.equal(c.status()[0].leader, false);
+    assert.deepEqual(await titles(c), ['by alice', 'hers']);
+    await c.from('notes').insert({ owner: 'alice', title: 'by her second tab' });
+    assert.deepEqual(posts, { a: 2, b: 1, c: 0 }, "her leader sends her second tab's write");
+    assert.equal(streams, 2, 'and opens no stream for it');
+    assert.deepEqual(
+      (await root.run('get notes order title')).rows.map((r) => `${r.owner}: ${r.title}`),
+      ['alice: by alice', 'bob: by bob', 'alice: by her second tab', 'alice: hers', 'bob: his'],
+    );
+  } finally {
+    for (const db of tabs) db.close();
+    s.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// A tab with no token elects with the tabs of none: their leader sends
+// with none, and hears the rows a server shows anyone. Its first token
+// makes it an account's, and it leaves.
+test("a tab that elected as no one's goes on alone once a token makes it an account's", opts, async () => {
+  const s = await server();
+  const locks = fakeLocks();
+  const posts = { a: 0, b: 0 };
+  let streams = 0;
+  const counting = (tab) => (u, init) => {
+    if (init?.method === 'POST') posts[tab]++;
+    if (String(u).includes('/changes')) streams++;
+    return fetch(u, init);
+  };
+  const claims = (c) => `e30.${Buffer.from(JSON.stringify(c)).toString('base64url')}.c2ln`;
+  const a = await open(s.url, { leader: 'auto', locks, fetch: counting('a') });
+  await a.ready();
+  const b = await open(s.url, { leader: 'auto', locks, fetch: counting('b') });
+  try {
+    await b.ready();
+    assert.equal(b.status()[0].leader, false);
+    await b.from('tasks').insert({ title: 'before', status: 'open' });
+    assert.deepEqual(posts, { a: 1, b: 0 }, 'the leader of no one sends it');
+    // A server that asks for no token takes any.
+    b.setToken(claims({ sub: 'alice', exp: 1 }));
+    assert.equal(b.status()[0].leader, true, 'it leads itself');
+    await b.from('tasks').insert({ title: 'after', status: 'open' });
+    assert.deepEqual(posts, { a: 1, b: 1 }, 'and sends its own writes');
+    await until(() => streams === 2, 'over a stream of its own');
+    assert.equal(a.status()[0].leader, true);
+    b.setToken(claims({ sub: 'alice', exp: 2 }));
+    assert.throws(() => b.setToken(claims({ sub: 'bob', exp: 1 })), /another account/);
+    assert.match(b.status()[0].error, /another account/);
+  } finally {
+    a.close();
+    b.close();
+    s.close();
+  }
+});
+
 // A tab that took the lead went on from the store as it had read it at its
 // start: its first chunk took the place of the leader's next, and the
 // leader's after it stayed -- read after this tab's, a row the leader wrote
@@ -3120,6 +3256,90 @@ test("a replica's tokenProvider is handed why a token is wanted", { skip, concur
     for (const d of opened) d.close();
     s.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// A replica is one account's (js-client.md#one-account): kept through a
+// sign-out for its unsent writes, it refuses another account's start -- the
+// store as it stands, nothing sent -- and another's token handed over, the
+// provider's among them; its own account's next start sends the writes.
+test("a replica refuses another account's start and token, its store and unsent writes kept for its own", { skip, concurrency: false }, async () => {
+  installIndexedDB();
+  const dir = await mkdtemp(join(tmpdir(), 'fennec-sync-account-'));
+  const secret = 'web-tests-jwt-secret-of-32-bytes-or-more';
+  const policy = join(dir, 'policy.txt');
+  await writeFile(policy, 'notes read,write where owner = $jwt.sub\n');
+  const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 'root', '--jwt-secret', secret, '--policy', policy], 'fennec-http');
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const as = (sub, n = 0) => jwt(secret, { sub, exp: exp + n });
+  const opened = [];
+  const start = async (token, more = {}) => {
+    const db = await sync({
+      url: s.url,
+      token,
+      local: await Fennec.open(wasm),
+      leader: false,
+      persist: 'notes',
+      shapes: [{ collection: 'notes' }],
+      ...more,
+    });
+    opened.push(db);
+    return db;
+  };
+  try {
+    const root = client.connect(s.url, { token: 'root' });
+    await root.run('create collection notes (owner text @hash, title text)');
+    await root.run('put notes [{owner: "alice", title: "hers"}, {owner: "bob", title: "his"}]');
+    const first = await start(await as('alice'), { fetch: flaky({ on: 'refused' }).fetch });
+    await first.ready();
+    first.from('notes').insert({ owner: 'alice', title: 'unsent' }).catch(() => {});
+    assert.equal(first.status()[0].pending, 1);
+    await first.stored();
+    first.close();
+
+    // Bob signs in over her replica: refused before anything is sent.
+    const asked = [];
+    const bob = await as('bob');
+    await assert.rejects(
+      start(bob, { fetch: (u, init) => (asked.push(String(u)), fetch(u, init)) }),
+      /another account/,
+    );
+    assert.deepEqual(asked, [], 'nothing asked of the server');
+
+    // Hers again, another token: her write goes, under her token.
+    const again = await start(await as('alice', 1));
+    assert.equal(again.status()[0].pending, 1, 'her unsent write was kept');
+    await again.pushed();
+    assert.deepEqual((await root.run('get notes where title = "unsent" select owner')).rows, [{ owner: 'alice' }]);
+    await until(
+      async () => (await again.from('notes').order('title').rows()).map((r) => r.title).join() === 'hers,unsent',
+      'her rows',
+    );
+
+    // Bob's token handed over: it throws, nothing goes under it, and the
+    // status says why; a write after goes under hers, which the rule `owner
+    // = $jwt.sub` takes.
+    assert.throws(() => again.setToken(bob), /another account/);
+    assert.match(again.status()[0].error, /another account/);
+    await again.from('notes').insert({ owner: 'alice', title: 'after' });
+    assert.equal((await root.run('get notes where title = "after" and owner = "alice" count')).rows[0].count, 1);
+    again.close();
+
+    // A provider handing over bob's: the ask failed, `onError` told.
+    const told = [];
+    const third = await start(await as('alice', 2), { tokenProvider: () => bob, onError: (e) => told.push(e.message) });
+    await third.ready();
+    third.setToken(await jwt(secret, { sub: 'alice', exp: Math.floor(Date.now() / 1000) - 5 }));
+    third.setOnline(false);
+    third.setOnline(true);
+    await until(() => third.status()[0].token?.stage === 'failed', 'the ask failed');
+    assert.match(third.status()[0].error, /another account/);
+    assert.ok(told.some((m) => /another account/.test(m)), 'onError was told');
+  } finally {
+    for (const db of opened) db.close();
+    s.close();
+    await rm(dir, { recursive: true, force: true });
+    delete globalThis.indexedDB;
   }
 });
 
