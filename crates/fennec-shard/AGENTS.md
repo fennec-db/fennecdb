@@ -10,16 +10,20 @@ The router's invariants -- tenants and leases, regions and the global entry, rea
 each.](../../docs/design/tenants.md#scaling-out-by-tenant)** The tenant comes from
 the path, never the query; the router forwards bytes, parsing none; the
 registry opens a file under its lock and closes it on its last `Arc` alone,
-never while its follower or anything beside it holds the database: no two
-`Database`s share a file. A release, and the shutdown, let the database go
+never while its follower or anything beside it holds the database, looked
+at again just before the tenant goes (`close_with`): no two `Database`s
+share a file. A release, a close and the shutdown let the database go
 first (`held::let_go`), before any ask for its lock, where a rebuild
 waiting to place its graph holds readers back -- a follow, and a refused
-copy's delete, before they look at the copy, taking it back where the
-tenant stays open: a rebuild of a
+copy's delete, before they look at the copy, a close once its look found
+no holder, each taking it back where the tenant stays open: a rebuild of a
 worn graph beside it, and a compact rebuilding its graphs, give up rather
-than hold the file's lock past it. A copy a failover may promote stays open once
+than hold the file's lock past it, one picked up before a take-back at its
+next step all the same (`held::stops_since`). A copy a failover may promote stays open once
 opened, its follower running or not, and the node's scrape counts it
-(`fennec_copies_disconnected`). A tenant's role is its file's, not the node's
+(`fennec_copies_disconnected`); a promotion and a follow keeping the copy
+open steer its follower one at a time (`Tenant::steering`), the last
+whole, never a primary with its follower running. A tenant's role is its file's, not the node's
 `--replica-of`; a move is `freeze` (an exclusive gate, held shared by
 whatever writes rows -- a request, a scheduled run, a sweep's batch
 (`Fence`): no write lands after the export), copy (relayed as it comes, never held:

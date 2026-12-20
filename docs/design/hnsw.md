@@ -876,7 +876,12 @@ rebuild of 20 000 x 768 out, seconds on a phone, an ANR or a watchdog's
 kill. So do a tenant's release -- a delete, a follow, a take-back -- and a
 node's or a file server's shutdown (`held::let_go`), and a shutdown's lock
 kept to the exit, which the rebuild would wait for for good
-(`held::stops`). The node's shutdown looks at its open tenants without
+(`held::stops_since`). A server's compacter marks its pickup
+(`held::mark`), and a let-go given and taken back before the rebuild's
+next look stops it all the same: read as it stood at each look, a close
+refused by the compact it let go of took its word back before the
+compact looked, and the compact placed its graph and rewrote the file
+([tenants.md](tenants.md#scaling-out-by-tenant)). The node's shutdown looks at its open tenants without
 waiting on a slot busy opening, closing or releasing, and a release
 refused meanwhile takes its let-go back; neither escapes, since the
 shutdown then takes each slot's lock and marks its tenant kept to the
