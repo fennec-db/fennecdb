@@ -129,17 +129,21 @@ pub fn keep_held(what: &str, db: &Arc<RwLock<Database>>, bytes: Option<Bytes>) {
                 let memory = policy.map(|p| fennec_core::engine::memory(&p));
                 let mut looked = Vec::with_capacity(kept.len());
                 for (what, db, bytes) in kept {
+                    // Marked before the pickup: a let-go from here on
+                    // stops the compact and the rebuild below, taken back
+                    // before their next look or not (`held::stops_since`).
+                    let since = crate::held::mark();
                     if let Some(db) = crate::held::beside(&db) {
                         if let (Some(policy), Some(memory)) = (policy, memory) {
                             let quota = bytes.map_or(0, |b| b());
                             let policy = quota_policy(&db, quota).unwrap_or(policy);
-                            compact(&what, &db, &policy, memory);
+                            compact(&what, &db, since, &policy, memory);
                         }
                         // After the compact, on its thread: a compact due
                         // rebuilds every worn graph itself, and a rebuild
                         // running beside it would hold off a quota's
                         // compact (`maintaining`) for its whole build.
-                        rebuild(&what, &db);
+                        rebuild(&what, &db, since);
                         looked.push(what);
                     }
                 }
@@ -188,9 +192,11 @@ pub fn keep_held(what: &str, db: &Arc<RwLock<Database>>, bytes: Option<Bytes>) {
 /// whose lock is taken passed over until the next look. It gives up at its
 /// next step once the database is let go of -- a tenant released for a
 /// delete or a follow, one closing, the shutdown -- rather than hold it,
-/// and its file's lock, for the whole build (`held::stops`); the graph
-/// stands as the writes left it, and nothing is said.
-pub(crate) fn rebuild(what: &str, db: &Arc<RwLock<Database>>) {
+/// and its file's lock, for the whole build: let go at any instant since
+/// `since`, the compacter's pickup, even if taken back before that step
+/// (`held::stops_since`); the graph stands as the writes left it, and
+/// nothing is said.
+pub(crate) fn rebuild(what: &str, db: &Arc<RwLock<Database>>, since: crate::held::Mark) {
     let due = match db.try_read() {
         Ok(g) => g.rebuild_due(),
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().rebuild_due(),
@@ -200,7 +206,7 @@ pub(crate) fn rebuild(what: &str, db: &Arc<RwLock<Database>>) {
         return;
     }
     let t = Instant::now();
-    let stop = || crate::held::stops(db);
+    let stop = || crate::held::stops_since(db, since);
     let Some((r, holds)) = Database::rebuild_worn_until(db, &stop) else {
         return;
     };
@@ -361,20 +367,27 @@ pub(crate) fn said_beside(what: &str, done: std::fmt::Arguments, took: Duration,
 /// their files grow with every update their primary sends -- and an image
 /// a replica adopts meanwhile ends the compact at its next look rather
 /// than be written over, logged as given up, no refusal ([`taken`]). Its
-/// graph phase gives up at its next step once the database is let go of,
-/// as a rebuild does (`held::stops`), and the compact ends there, nothing
-/// written and nothing said: it rebuilds every graph with a tombstone,
-/// worn or not, and a delete or the shutdown otherwise waited the build
-/// out.
+/// graph phase gives up at its next step once the database is let go of
+/// at any instant since `since`, the compacter's pickup, as a rebuild does
+/// (`held::stops_since`), and the compact ends there, nothing written and
+/// nothing said: it rebuilds every graph with a tombstone, worn or not,
+/// and a delete, a close or the shutdown otherwise waited the build out.
 pub(crate) fn compact(
     what: &str,
     db: &Arc<RwLock<Database>>,
+    since: crate::held::Mark,
     policy: &CompactPolicy,
     memory: Memory,
 ) {
     let before = db.read().unwrap_or_else(|e| e.into_inner()).garbage().file;
     let t = Instant::now();
-    let stop = || crate::held::stops(db);
+    let stop = || {
+        // A test's hold at each of the compact's looks, between two of its
+        // steps.
+        #[cfg(test)]
+        crate::tenants::held_at(&format!("{what}#stop"));
+        crate::held::stops_since(db, since)
+    };
     let Some((r, holds)) = compact_when_due_until(db, policy, memory, &stop) else {
         return;
     };

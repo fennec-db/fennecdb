@@ -9,7 +9,7 @@
 pub use fennec_abi::held::Writing;
 use fennec_core::engine::Prepared;
 use fennec_core::prelude::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak};
 
 /// The databases whose write lock a node's shutdown keeps to the process's
@@ -33,38 +33,104 @@ pub(crate) fn kept_to_exit(db: &Arc<RwLock<Database>>) {
 /// The databases their holder let go of -- a tenant released for a delete,
 /// a follow or a take-back, one closing, a server shutting down -- whose
 /// rebuild beside them, or compact in its graph phase, gives up at its next
-/// step ([`stops`]) rather than hold them, and their files' locks, for the
-/// whole build: a delete then waited `RELEASE_WAIT` for the lock and
+/// step ([`stops_since`]) rather than hold them, and their files' locks,
+/// for the whole build: a delete then waited `RELEASE_WAIT` for the lock and
 /// answered 500, and a create of the name after it too. As [`KEPT`],
-/// `Weak`s.
-static LET_GO: Mutex<Vec<Weak<RwLock<Database>>>> = Mutex::new(Vec::new());
+/// `Weak`s, each with its last word: said, or taken back, and when.
+static LET_GO: Mutex<Vec<(Weak<RwLock<Database>>, Word)>> = Mutex::new(Vec::new());
 /// Whether [`LET_GO`] holds any: a process that let none go takes no lock
 /// to look.
 static ANY_LET_GO: AtomicBool = AtomicBool::new(false);
+/// The words on a let-go so far, said and taken back, every database's:
+/// each word's number, and what a holder's [`mark`] reads.
+static WORDS: AtomicU64 = AtomicU64::new(0);
+
+/// A database's let-go as its last word left it: `said` until taken back,
+/// `at` that word's number.
+#[derive(Clone, Copy)]
+struct Word {
+    said: bool,
+    at: u64,
+}
+
+/// Where a holder of a database stood among the words on a let-go when it
+/// picked the database up ([`mark`]): every word after it is its own to
+/// heed, taken back or not ([`stops_since`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Mark(u64);
+
+/// The mark of a holder picking a database up now: taken before the pickup,
+/// so that no word between the two is missed.
+pub fn mark() -> Mark {
+    Mark(WORDS.load(Ordering::SeqCst))
+}
+
+/// Gives `db`'s let-go its next word, under [`LET_GO`]'s lock: numbered in
+/// the order the words are given.
+fn word(gone: &mut Vec<(Weak<RwLock<Database>>, Word)>, db: &Arc<RwLock<Database>>, said: bool) {
+    gone.retain(|(w, _)| w.strong_count() > 0);
+    let word = Word {
+        said,
+        at: WORDS.fetch_add(1, Ordering::SeqCst) + 1,
+    };
+    match gone
+        .iter_mut()
+        .find(|(w, _)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(db)))
+    {
+        Some((_, w)) => *w = word,
+        // A take-back with nothing said before it has nothing to tell.
+        None if !said => {}
+        None => gone.push((Arc::downgrade(db), word)),
+    }
+}
 
 /// Notes that `db`'s holder lets it go: a rebuild under way beside it, or
 /// a compact's graph phase, gives up at its next step, and none begins.
 pub fn let_go(db: &Arc<RwLock<Database>>) {
     let mut gone = LET_GO.lock().unwrap_or_else(|e| e.into_inner());
-    gone.retain(|w| w.strong_count() > 0);
-    gone.push(Arc::downgrade(db));
+    word(&mut gone, db, true);
     ANY_LET_GO.store(true, Ordering::Release);
 }
 
-/// Takes [`let_go`]'s note back: a release refused, the database goes on.
-/// A shutdown's note goes with it, which the shutdown's [`kept_to_exit`]
-/// gives again before it takes the database's lock (`Tenants::shutdown_with`).
+/// Takes [`let_go`]'s note back: a release or a close refused, the database
+/// goes on, and a rebuild or a compact picked up from here on runs. One
+/// already holding the database still gives up at its next step, however
+/// late it comes ([`stops_since`]). A shutdown's note goes with it, which
+/// the shutdown's [`kept_to_exit`] gives again before it takes the
+/// database's lock (`Tenants::shutdown_with`).
 pub fn taken_back(db: &Arc<RwLock<Database>>) {
     let mut gone = LET_GO.lock().unwrap_or_else(|e| e.into_inner());
-    gone.retain(|w| w.strong_count() > 0 && !std::ptr::eq(w.as_ptr(), Arc::as_ptr(db)));
+    word(&mut gone, db, false);
 }
 
-/// Whether a rebuild beside `db`, or a compact's graph phase, gives up:
-/// its holder let it go ([`let_go`]), or the shutdown keeps its lock to the
-/// exit ([`kept_to_exit`]), where the rebuild would wait for that lock for
-/// good.
+/// Whether `db` is let go of now ([`let_go`], not taken back), or its lock
+/// kept to the exit ([`kept_to_exit`]): what a holder picking it up now
+/// meets.
 pub fn stops(db: &Arc<RwLock<Database>>) -> bool {
-    listed(&LET_GO, &ANY_LET_GO, db) || listed(&KEPT, &ANY_KEPT, db)
+    stops_since(db, Mark(u64::MAX))
+}
+
+/// Whether a rebuild beside `db`, or a compact's graph phase, picked up at
+/// `since` ([`mark`]) gives up: `db` is let go of, or was at any instant
+/// since -- a let-go taken back before its next look is heeded all the
+/// same -- or the shutdown keeps its lock to the exit ([`kept_to_exit`]),
+/// where the rebuild would wait for that lock for good. Read as it stood
+/// at the look alone, the word reached only a look between the let-go and
+/// its take-back: a close refused by the compact it let go of took it back
+/// as the compact waited for the lock to place its graph -- Windows' lock
+/// woke the close's read with the compact, and the close's checkpoint took
+/// it next -- and the compact, looking after, placed it and rewrote the
+/// file, holding the tenant open to its end.
+pub fn stops_since(db: &Arc<RwLock<Database>>, since: Mark) -> bool {
+    let let_go = ANY_LET_GO.load(Ordering::Acquire)
+        && LET_GO
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(w, word)| {
+                std::ptr::eq(w.as_ptr(), Arc::as_ptr(db)) && (word.said || word.at > since.0)
+            });
+    let_go || listed(&KEPT, &ANY_KEPT, db)
 }
 
 /// Whether `list`, written once `any` is, holds `db`.

@@ -39,6 +39,13 @@ use std::time::{Duration, Instant};
 
 mod syncs;
 
+/// A test's hold by name ([`syncs::held`]) for a seam outside this module:
+/// the compacter's compact at each of its looks (`link::compact`).
+#[cfg(test)]
+pub(crate) fn held_at(name: &str) {
+    syncs::held::pass(name);
+}
+
 /// Ceiling on a tenant name. It becomes a file name, so it is also kept to
 /// a character set no file system treats specially.
 pub const MAX_NAME: usize = 64;
@@ -5876,7 +5883,12 @@ mod tests {
         t: Arc<Tenant>,
         stop: impl FnOnce() -> R + Send + 'static,
     ) -> (bool, std::thread::JoinHandle<R>) {
-        stopping_beside(t, |db| crate::link::rebuild("worn", db), true, stop)
+        stopping_beside(
+            t,
+            |db| crate::link::rebuild("worn", db, crate::held::mark()),
+            true,
+            stop,
+        )
     }
 
     /// [`stopping_a_rebuild`] of what `run` runs beside the database: a
@@ -5974,6 +5986,11 @@ mod tests {
     /// dead, as a quota's policy is, and given up in its graph phase:
     /// nothing written, its dead records where they were.
     fn compacting(db: &Arc<RwLock<Database>>) {
+        compacting_as("worn", db);
+    }
+
+    /// [`compacting`], named `what`: its looks held at `<what>#stop`.
+    fn compacting_as(what: &str, db: &Arc<RwLock<Database>>) {
         let policy = fennec_core::engine::CompactPolicy {
             ratio: f64::MIN_POSITIVE,
             floor: 1,
@@ -5983,7 +6000,7 @@ mod tests {
             room: None,
             faulting: false,
         };
-        crate::link::compact("worn", db, &policy, memory);
+        crate::link::compact(what, db, crate::held::mark(), &policy, memory);
         let dead = db.read().unwrap().garbage().dead();
         assert!(dead > 0, "the file was compacted");
     }
@@ -6067,6 +6084,66 @@ mod tests {
         let kept = compact.join().unwrap();
         assert_eq!(closing.join().unwrap(), 0, "closed past the compact");
         assert!(!crate::held::stops(&db), "a close refused left its let-go");
+        assert_eq!(graph(&kept.read().unwrap()), (300, 600), "a graph placed");
+        drop((kept, db));
+        assert_eq!(reg.close_idle(Duration::ZERO), 1);
+        reg.get(name).expect("opened again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// [`an_idle_close_stops_a_compact_begun_after_its_look`] with the
+    /// compact's next look after the close's take-back: the compact, begun
+    /// after the close's look, is held between two of its looks while the
+    /// close lets go, finds it at its second look and takes its let-go back.
+    /// The order Windows' lock gave that test (job 156008874281): its
+    /// unlock wakes a waiting reader with the writer, the close's read and
+    /// then its checkpoint's write took the lock ahead of the compact
+    /// waiting to place, and the compact looked once the close had taken
+    /// its let-go back. Read as it stood at the look, the let-go was gone:
+    /// the compact placed its graph and rewrote the file, the tenant held
+    /// open to its end.
+    #[test]
+    fn an_idle_close_stops_a_compact_that_looks_after_its_take_back() {
+        let dir = scratch("close-late");
+        let reg = Arc::new(Tenants::new(&dir).unwrap());
+        // A name of its own: the holds below are the process's.
+        let name = "close-late";
+        let t = worn_tenant(&reg, name, None);
+        let graph = |db: &Database| {
+            let ix = &db.collection("docs").unwrap().vectors["v"];
+            (ix.len(), ix.dead())
+        };
+        assert_eq!(graph(&t.read()), (300, 600));
+        let weak = Arc::downgrade(&t.db);
+        drop(t);
+        let (looked, stop) = (format!("{name}#looked"), format!("{name}#stop"));
+        syncs::held::hold(&looked);
+        let closing = {
+            let reg = Arc::clone(&reg);
+            std::thread::spawn(move || reg.close_idle(Duration::ZERO))
+        };
+        assert!(
+            syncs::held::waiting(&looked, Duration::from_secs(30)),
+            "never the close looking at the tenant's holders"
+        );
+        let db = weak.upgrade().expect("closed before its let-go");
+        syncs::held::hold(&stop);
+        let compact = {
+            let db = Arc::clone(&db);
+            std::thread::spawn(move || {
+                compacting_as(name, &db);
+                db
+            })
+        };
+        assert!(
+            syncs::held::waiting(&stop, Duration::from_secs(30)),
+            "never the compact looking at its stop"
+        );
+        syncs::held::release(&looked);
+        assert_eq!(closing.join().unwrap(), 0, "closed past the compact");
+        assert!(!crate::held::stops(&db), "a close refused left its let-go");
+        syncs::held::release(&stop);
+        let kept = compact.join().unwrap();
         assert_eq!(graph(&kept.read().unwrap()), (300, 600), "a graph placed");
         drop((kept, db));
         assert_eq!(reg.close_idle(Duration::ZERO), 1);
