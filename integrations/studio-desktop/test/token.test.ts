@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keychainName, sealToken, serveItemName, servedToken, tokenFor, type KeyStore } from "../src/bun/token.ts";
+import { keychainName, oneAtATime, sealToken, serveItemName, servedToken, tokenFor, type KeyStore } from "../src/bun/token.ts";
 
 const prod = "https://prod.example.com";
 const staging = "https://staging.example.com";
@@ -65,4 +65,90 @@ test("New token replaces it; a file moved is another file, and gets a token of i
 test("a Keychain that refuses the token: no token comes back, so no server is started with one it does not hold", async () => {
 	const keys: KeyStore = { get: async () => null, set: async () => Promise.reject(new Error("denied")), delete: async () => {} };
 	await assert.rejects(servedToken(keys, "db1", "/a/shop.fennec", () => "t"), /denied/);
+});
+
+/**
+ * A store as Windows' Credential Manager behaves: a delete or a write that
+ * another call overlaps is answered and not kept. Each call is held open until
+ * the test lets it go (`finish`), so what overlaps is the test's to say.
+ */
+function credentialManager(items: Map<string, string>) {
+	const open: { what: string; done: () => void }[] = [];
+	const call = (what: string, apply: () => void) =>
+		new Promise<void>((resolve) => {
+			const overlapped = open.length > 0;
+			open.push({
+				what,
+				done: () => {
+					// Lost when another call was open when it started, or opened since.
+					if (!overlapped && open.length === 1) apply();
+					resolve();
+				},
+			});
+		});
+	const keys: KeyStore = {
+		get: async (n) => (await call(`get ${n}`, () => {}), items.get(n) ?? null),
+		set: (n, v) => call(`set ${n}`, () => void items.set(n, v)),
+		delete: (n) => call(`delete ${n}`, () => void items.delete(n)),
+	};
+	/** Settles the first open call, once the calls asked for so far have started. */
+	const finish = async () => {
+		await new Promise(setImmediate);
+		const first = open[0]!;
+		first.done();
+		open.shift();
+		await new Promise(setImmediate);
+		return first.what;
+	};
+	return { keys, open: () => open.map((c) => c.what), finish };
+}
+
+test("calls side by side lose a delete on Windows; one at a time, in the order asked, they lose nothing", async () => {
+	// The launcher's reads of the other connections beside a removal's delete (remote.mjs's "every item is gone").
+	const side = new Map([["connection:a", "x"], ["connection:b", "y"]]);
+	const raw = credentialManager(side);
+	const both = Promise.all([raw.keys.get("connection:a"), raw.keys.delete("connection:b")]);
+	await new Promise(setImmediate);
+	assert.deepEqual(raw.open(), ["get connection:a", "delete connection:b"], "both under way at once");
+	await raw.finish();
+	await raw.finish();
+	await both;
+	assert.ok(side.has("connection:b"), "the delete was answered and not kept");
+
+	const items = new Map([["connection:a", "x"], ["connection:b", "y"]]);
+	const cm = credentialManager(items);
+	const keys = oneAtATime(cm.keys);
+	const asked = Promise.all([keys.get("connection:a"), keys.delete("connection:b"), keys.set("connection:c", "z"), keys.get("connection:b")]);
+	await new Promise(setImmediate);
+	assert.deepEqual(cm.open(), ["get connection:a"], "the first alone");
+	assert.equal(await cm.finish(), "get connection:a");
+	assert.deepEqual(cm.open(), ["delete connection:b"], "the next once it settled");
+	assert.equal(await cm.finish(), "delete connection:b");
+	assert.equal(await cm.finish(), "set connection:c");
+	assert.equal(await cm.finish(), "get connection:b");
+	assert.deepEqual(await asked, ["x", undefined, undefined, null]);
+	assert.deepEqual([...items], [["connection:a", "x"], ["connection:c", "z"]]);
+});
+
+test("a call that fails is its caller's alone: the next still runs", async () => {
+	const ran: string[] = [];
+	const keys = oneAtATime({
+		get: async (n) => (ran.push(`get ${n}`), "t"),
+		set: () => {
+			ran.push("set");
+			// Thrown, not returned: win32.ts's write throws where CredWriteW fails.
+			throw new Error("CredWriteW failed");
+		},
+		delete: async () => {
+			ran.push("delete");
+			throw new Error("denied");
+		},
+	});
+	const set = keys.set("connection:a", "v");
+	const del = keys.delete("connection:a");
+	const get = keys.get("connection:a");
+	await assert.rejects(set, /CredWriteW failed/);
+	await assert.rejects(del, /denied/);
+	assert.equal(await get, "t");
+	assert.deepEqual(ran, ["set", "delete", "get connection:a"]);
 });

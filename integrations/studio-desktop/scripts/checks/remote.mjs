@@ -103,7 +103,11 @@ assert.equal(form.value, `wrong token|${remote.origin}|`, 'the form is filled in
 // Forget token: the saved token goes, the connection stays (a blank token field only ever means keep it).
 const forget = await evalIn('launcher', `const b = document.getElementById('forget-token'); const offered = !b.hidden; b.click(); return offered`);
 assert.equal(forget.value, true, 'the edit form offers Forget token for a connection that has one');
-await until(() => !keychainHas(bad), 10000, 'the token forgotten');
+// The app's answer first (the button goes once it came), then the store: on
+// Windows `cmdkey`'s read beside the app's delete can lose the delete, which
+// a poll would then wait out (secrets.ts).
+await until(async () => (await evalIn('launcher', `return document.getElementById('forget-token').hidden`)).value === true, 10000, 'the forget answered');
+assert.ok(!keychainHas(bad), 'the token forgotten');
 assert.ok(state().connections.some((c) => c.id === bad), 'the connection stays');
 n = lines().length;
 cmd({ cmd: 'secret', id: bad });

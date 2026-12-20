@@ -25,6 +25,28 @@ export type KeyStore = {
 };
 
 /**
+ * `keys` with its calls made one at a time, in the order asked: each starts
+ * once every earlier one has settled, a failed one too. Windows' Credential
+ * Manager loses a delete or a write that another call of the same process
+ * overlaps, a read included, and still answers it done: the launcher's reads
+ * of every connection beside a removal's delete left the removed token in
+ * the store (secrets.ts).
+ */
+export function oneAtATime(keys: KeyStore): KeyStore {
+	let last: Promise<unknown> = Promise.resolve();
+	const turn = <T>(call: () => Promise<T>): Promise<T> => {
+		const run = last.then(call);
+		last = run.catch(() => {});
+		return run;
+	};
+	return {
+		get: (name) => turn(() => keys.get(name)),
+		set: (name, value) => turn(() => keys.set(name, value)),
+		delete: (name) => turn(() => keys.delete(name)),
+	};
+}
+
+/**
  * The token a served database's server is started with: the one kept for its
  * file, or, if there is none for it (never served, moved, `fresh` asked for by
  * "New token"), one made by `make` and kept before it is used, so a server never

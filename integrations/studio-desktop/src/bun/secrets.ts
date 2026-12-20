@@ -9,7 +9,16 @@
 //   - Windows: Bun writes every item with CRED_PERSIST_ENTERPRISE, which roams
 //     with a domain profile to every machine the user signs in to. The app
 //     writes the same item (`<service>/<name>`, the same bytes) itself, kept on
-//     this machine (win32.ts), and reads and deletes it through Bun.
+//     this machine (win32.ts), and reads and deletes it through Bun. Its
+//     calls go one at a time (token.ts's `oneAtATime`): Credential Manager
+//     loses a delete or a write that another call of the process overlaps,
+//     and answers it done. A removed connection's token stayed in the store,
+//     its delete answered, beside the launcher's reads of the others
+//     (`remote`'s "every item is gone": three runs on the Windows runners,
+//     none on macOS or Linux). Bun.secrets runs each call on a pool thread of
+//     its own, with no lock. A probe on both runners lost 41 and 128 of 1 500
+//     deletes made beside reads of other items, none of 3 000 made one at a
+//     time (docs/design/integrations.md).
 //   - Linux: libsecret says neither "no store" nor "no keyring" in time: a
 //     service that never answers held every call 25 s, and with no default
 //     collection `get` answered null, as if nothing were saved. The store is
@@ -21,6 +30,7 @@
 // it to every user, which is the one place this app never puts a token.
 
 import { askSecretService, storeRefusal } from "./secretservice.ts";
+import { type KeyStore, oneAtATime } from "./token.ts";
 
 // The app's identifier (the test variant has its own), so the checks never read
 // or write a real install's items.
@@ -45,8 +55,7 @@ async function storeThere(): Promise<void> {
 	if (!answer.ok) throw new Error(storeRefusal(answer));
 }
 
-export const secrets = {
-	kind: process.platform === "darwin" ? "the macOS Keychain" : process.platform === "win32" ? "Windows' Credential Manager" : "the Secret Service (GNOME Keyring or KWallet)",
+const store: KeyStore = {
 	async get(name: string): Promise<string | null> {
 		await storeThere();
 		return (await bunStore().get({ service: SERVICE, name })) ?? null;
@@ -60,4 +69,12 @@ export const secrets = {
 		await storeThere();
 		await bunStore().delete({ service: SERVICE, name });
 	},
+};
+
+export const secrets = {
+	kind: process.platform === "darwin" ? "the macOS Keychain" : process.platform === "win32" ? "Windows' Credential Manager" : "the Secret Service (GNOME Keyring or KWallet)",
+	// Windows' alone: the loss is Credential Manager's, and in turn Linux's
+	// bounded ask before each call (3 s where no service answers) would add up
+	// across a list of connections.
+	...(process.platform === "win32" ? oneAtATime(store) : store),
 };

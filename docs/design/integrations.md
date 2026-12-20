@@ -1065,6 +1065,36 @@ applies to.
   `remote` asks `cmdkey` that the saved token is kept on this machine.
   On both Windows runners `cmdkey` lists the app's item as "Local machine
   persistence" and one Bun wrote with none, and Bun reads the app's back.
+  Its calls go one at a time (`token.ts`'s `oneAtATime`, Windows alone):
+  Credential Manager loses a delete or a write that another call of the
+  process overlaps, a read of another item too, and answers it done, and Bun
+  runs each call on a pool thread of its own with no lock. `remote` failed so
+  three times (2026-11-13 on x64, 11-14 and 12-20 on arm64, in some 700
+  desktop runs since, two Windows jobs each; no run on macOS or Linux): every removal reported,
+  `cmdkey` still listing one item. In the 12-20 run it was a connection whose
+  window was open: the window's close sends the launcher to read the other
+  connections' items for its list (`overview`, a read of each at once) as the
+  removal's delete starts. No notice of a failure was given: a lost delete,
+  not a refused one. A probe on both runners with Bun 1.4.0 (a branch of its
+  own, never merged; run 50685963889, 2026-12-21) wrote an item as the app
+  does and deleted it beside eight reads of other items: the item stayed in
+  41 of 1 500 trials on arm64 and 128 of 1 500 on x64, every delete answered
+  `true` and `cmdkey` still listing it, and as often under four busy threads
+  (12 and 103); a read of the same item beside its delete lost it too (1 and
+  111), a `CredDeleteW` made on the JS thread beside Bun's pool reads as well
+  (8 and 159), so the loss is the store's, not Bun's. The same calls one at
+  a time lost none in 3 000 on either. Bun's own fix, a lock around every
+  `Cred*` call (oven-sh/bun #42263, with a C++ probe and no Bun losing
+  deletes in 22 of 30 trials, and nothing once reads took the lock too), was
+  closed unmerged; the app's own write (`CredWriteW` through FFI) would be
+  outside such a lock anyway. Not on macOS or Linux: neither lost an item,
+  and in turn Linux's bounded ask before each call (3 s where no service
+  answers) would add up across a list. A check of the item after the delete
+  was not taken: a read beside another call is itself a trigger, and an item
+  can come back after a read that saw it gone. Another process's calls, which
+  no lock of the app's orders, still race the app's: the checks ask `cmdkey`
+  only once the app has answered its write or delete (`remote`'s Forget token
+  waits for the launcher's answer, not polling `cmdkey` beside the delete).
   On Linux libsecret answered neither "no store" nor "no keyring" in
   time (25 s a call where the service never answered; `get` null with no
   default collection). The app asks first, itself, over the session bus's
