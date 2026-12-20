@@ -187,19 +187,50 @@ impl Archiver {
     }
 
     fn wait_said(&self, what: &str) {
-        until(&format!("the archiver did not say `{what}`"), || {
+        self.until(&format!("the archiver did not say `{what}`"), || {
             self.said(what)
+        });
+    }
+
+    /// Waits until `cond` holds, [`BOUND`] at most, a failure naming
+    /// everything the archiver said: what it waited on and could not do.
+    fn until(&self, what: &str, cond: impl FnMut() -> bool) {
+        until_else(cond, || {
+            let said = self.said.lock().unwrap().join("\n  ");
+            format!("{what}; the archiver said:\n  {said}")
         });
     }
 }
 
 /// Waits until `cond` holds, [`BOUND`] at most.
-fn until(what: &str, mut cond: impl FnMut() -> bool) {
+fn until(what: &str, cond: impl FnMut() -> bool) {
+    until_else(cond, || what.to_string());
+}
+
+/// Waits until `cond` holds, [`BOUND`] at most, failing with `why`.
+fn until_else(mut cond: impl FnMut() -> bool, why: impl FnOnce() -> String) {
     let deadline = Instant::now() + BOUND;
     while !cond() {
-        assert!(Instant::now() < deadline, "{what}");
+        if Instant::now() >= deadline {
+            panic!("{}", why());
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// The changes of the images in the line `label`, by their keys.
+fn images_in(m: &MemObjects, label: &str) -> Vec<u64> {
+    let prefix = format!("{label}/image-");
+    m.keys()
+        .iter()
+        .filter_map(|k| {
+            k.strip_prefix(prefix.as_str())?
+                .split('-')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect()
 }
 
 fn has(m: &MemObjects, key: &str) -> bool {
@@ -1305,15 +1336,15 @@ fn prune_keeps_records_and_starts() {
     archived(&o, "acme", None, seq(&acme));
     for i in 0..3 {
         write(&acme, 10 + i);
-        archived(&o, "acme", None, seq(&acme));
-        let images = || {
-            m.keys()
-                .iter()
-                .filter(|k| k.starts_with("acme/image-"))
-                .count()
-        };
-        let had = images();
-        until("no image beside", || images() > had);
+        let at = seq(&acme);
+        archived(&o, "acme", None, at);
+        // The image this write earns, at its change at least: a count of
+        // images read once the write is archived misses the image put
+        // between its segment and that read, and waits for one more that
+        // never comes.
+        a.until(&format!("no image at change {at} beside"), || {
+            images_in(&m, "acme").iter().any(|&s| s >= at)
+        });
     }
     a.finish().unwrap();
     let a2 = archiver(Arc::clone(&o), None, &n.url, options(&d));
@@ -1337,6 +1368,153 @@ fn prune_keeps_records_and_starts() {
         restored(&o, "acme", None, &d),
         rows(&acme.db.read().unwrap())
     );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A written tenant is owed its image until one is put: the node refusing
+/// the image's own stream, the tenant written before and not after, the
+/// image a pass could not take is taken at the next. Mutation: the
+/// tenant's mark of a write not imaged let go of with the failed image.
+#[test]
+fn a_failed_image_is_taken_at_the_next_pass() {
+    let d = scratch("image-again");
+    let n = node(&d.join("node"), None);
+    let acme = made(&n, "acme", 3);
+    let p = proxy(&n.url);
+    let m = MemObjects::new();
+    let c = m.client();
+    let o = obj(&c);
+    let mut na = options(&d);
+    na.archiving.image_every = Duration::from_millis(200);
+    let a = archiver(Arc::clone(&o), None, &p.url, na);
+    archived(&o, "acme", None, seq(&acme));
+    // A pass held in its image's put, the tenant's mark of the write it
+    // images taken.
+    c.hold_puts("acme/image-");
+    write(&acme, 10);
+    archived(&o, "acme", None, seq(&acme));
+    a.until("no image waited for its put", || c.held() >= 1);
+    // A write that pass never sees, and the node's door shut to a new
+    // stream, the main one kept: the next pass's image fails.
+    write(&acme, 11);
+    let at = seq(&acme);
+    archived(&o, "acme", None, at);
+    p.open.store(false, Ordering::SeqCst);
+    c.let_puts_go();
+    a.wait_said("tenant `acme`: image: ");
+    p.open.store(true, Ordering::SeqCst);
+    a.until(&format!("no image at change {at}"), || {
+        images_in(&m, "acme").iter().any(|&s| s >= at)
+    });
+    a.finish().unwrap();
+    assert_eq!(
+        restored(&o, "acme", None, &d),
+        rows(&acme.db.read().unwrap())
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A pass the root's lease lapses under goes on once reads open: the pass
+/// held in `acme`'s image put while `beta` is written, the root's renewal
+/// held past the lease, `acme`'s put let go; `beta`, written before and
+/// not after, is imaged once the lease holds again. Mutation: the mark
+/// taken before reads are asked and let go of while they are closed.
+#[test]
+fn a_pass_a_lapse_cuts_goes_on_once_reads_open() {
+    let d = scratch("image-lapse");
+    let n = node(&d.join("node"), None);
+    let acme = made(&n, "acme", 3);
+    let beta = made(&n, "beta", 3);
+    let m = MemObjects::new();
+    let c = m.client();
+    let o = obj(&c);
+    let mut na = options(&d);
+    na.archiving.image_every = Duration::from_millis(200);
+    let a = archiver(Arc::clone(&o), None, &n.url, na);
+    archived(&o, "acme", None, seq(&acme));
+    archived(&o, "beta", None, seq(&beta));
+    // A pass held in `acme`'s image put, `beta` after it in the pass.
+    c.hold_puts("acme/image-");
+    write(&acme, 10);
+    archived(&o, "acme", None, seq(&acme));
+    a.until("no image of acme waited for its put", || c.held() >= 1);
+    write(&beta, 10);
+    let at = seq(&beta);
+    archived(&o, "beta", None, at);
+    // The settle pass done first: each of its ops asks the gate, which a
+    // lapse longer than `wait` shuts for good.
+    a.wait_said("settled every line");
+    // The root's renewal held: the lease is out a lease after the renewal
+    // was sent at the latest, and a sleep never ends early.
+    c.hold_puts(".node/lease/");
+    a.until("no renewal of the root waited for its put", || {
+        c.held() >= 2
+    });
+    std::thread::sleep(T.valid);
+    c.let_go_of("acme/image-");
+    a.wait_said("the pass goes on from tenant `beta` once it is");
+    c.let_go_of(".node/lease/");
+    a.until(&format!("no image of beta at change {at}"), || {
+        images_in(&m, "beta").iter().any(|&s| s >= at)
+    });
+    a.finish().unwrap();
+    assert_eq!(
+        restored(&o, "beta", None, &d),
+        rows(&beta.db.read().unwrap())
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A tenant the stream says is gone from the node is asked no image, its
+/// write not imaged or not: the pass held in `acme`'s image put while
+/// `gone` is written and deleted on the node, that pass and the next ask
+/// the node nothing of it. Mutation: a gone tenant asked at every pass,
+/// the node answering 404, its mark put back each time.
+#[test]
+fn a_tenant_gone_from_the_node_is_asked_no_image() {
+    let d = scratch("image-gone");
+    let n = node(&d.join("node"), None);
+    let acme = made(&n, "acme", 3);
+    let gone = made(&n, "gone", 3);
+    let m = MemObjects::new();
+    let c = m.client();
+    let o = obj(&c);
+    let mut na = options(&d);
+    na.archiving.image_every = Duration::from_millis(200);
+    let a = archiver(Arc::clone(&o), None, &n.url, na);
+    archived(&o, "acme", None, seq(&acme));
+    archived(&o, "gone", None, seq(&gone));
+    // A pass held in `acme`'s image put, `gone` after it in the pass.
+    c.hold_puts("acme/image-");
+    write(&acme, 10);
+    archived(&o, "acme", None, seq(&acme));
+    a.until("no image of acme waited for its put", || c.held() >= 1);
+    write(&gone, 10);
+    archived(&o, "gone", None, seq(&gone));
+    drop(gone);
+    n.tenants.delete("gone").unwrap();
+    a.wait_said("tenant `gone` is no longer on the node");
+    // A write the stream takes after `gone`'s end: the stream is past it.
+    write(&acme, 11);
+    let at = seq(&acme);
+    archived(&o, "acme", None, at);
+    c.let_puts_go();
+    a.until(&format!("no image of acme at change {at}"), || {
+        images_in(&m, "acme").iter().any(|&s| s >= at)
+    });
+    let asked: Vec<String> = a
+        .said
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.starts_with("tenant `gone`: image"))
+        .cloned()
+        .collect();
+    assert!(
+        asked.is_empty(),
+        "the node was asked for gone's image: {asked:?}"
+    );
+    a.finish().unwrap();
     let _ = std::fs::remove_dir_all(&d);
 }
 
