@@ -4,12 +4,14 @@
 
 Fixed:
 
-- A replica's requests and streams are bounded in time: 30 s for a
-  request's answer head and each piece of its body, 90 s for a stream's.
-  Past either the request is aborted and its connection closed; a write
-  goes again under its key, a stream opens again from its cursor. A proxy
-  that took a write and never answered held it, and every write behind it,
-  until the app went offline and online again.
+- A replica's requests and streams are bounded in time: 30 s for each
+  64 KiB of a request's body to go, for its answer's head once the body
+  went and for each piece of the answer, 90 s for a stream's head and
+  pieces; a large write over a slow uplink is bounded by its progress, not
+  its length. Past a bound the request is aborted and its connection
+  closed; a write goes again under its key, a stream opens again from its
+  cursor. A proxy that took a write and never answered held it, and every
+  write behind it, until the app went offline and online again.
 - `setOnline(false)` while a stream connects closes it as it connects,
   where it opened anyway and stayed open beside the next.
 - A call after `close()` -- `changes`, `sync`, `flush`, `checkpoint`,

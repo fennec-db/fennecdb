@@ -649,8 +649,10 @@ cursor -- harmless, a round trip each time. A connection that goes silent
 the network changed -- is given up by the replica itself, with no
 <code>setOnline</code> from the app: a stream with no head or piece of its
 body for 90 s, past four keepalives, opens again from its cursor, and a
-write whose answer's head or next piece is 30 s late (Swift's: 90 s) goes
-again under its key, which the server answers as the first time.
+write that sends nothing for 30 s, or whose answer's head or next piece is
+30 s late (Swift's: 90 s), goes again under its key, which the server
+answers as the first time. A large write over a slow uplink still lands:
+the bound is on a pause, not on the whole upload.
 fennecdb's own HTTP client, the
 server's, dials <code>https://</code> as well as <code>http://</code>
 (<a href="/docs/server#dialing-https">Dialing HTTPS</a>) and is not used on a

@@ -385,10 +385,11 @@ until the binding says it closed, timing neither out: a request with no
 answer held every write behind it, a stream with no head its shape. Kotlin
 bounds the connect at 10 s and each read at 30 s for a request, 90 s for a
 stream (`readTimeout`); Swift each wait at 90 s
-(`timeoutIntervalForRequest`); Dart a request's head and each piece of its
-body at 30 s and a stream's at 90 s (`_head`, `_body`, the stream's
-`Stream.timeout`), the connect at 10 s -- the server's keepalive comes
-every 20 s, so 90 s is past four. Past a bound the request is aborted and
+(`timeoutIntervalForRequest`); Dart each piece of a request's body, sent
+or read, and its head once the body went at 30 s, and a stream's head and
+pieces at 90 s (`_send`, `_body`, the stream's `Stream.timeout`), the
+connect at 10 s -- the server's keepalive comes every 20 s, so 90 s is
+past four. Past a bound the request is aborted and
 its connection closed: a write is status 0, sent again under its key after
 the backoff and answered as the first time if the first reached the
 server, and a stream is closed, opened again from its cursor. Dart's
@@ -399,8 +400,25 @@ the queue. A body read cancelled closes its connection, which `HttpClient`
 cannot reuse with a body unread. The bounds are on a gap, not the whole:
 a body trickling a piece inside each is held, as `FennecRemote` and
 Kotlin's `readTimeout` hold it; a cap on an answer's bytes is planned in
-every runner at once. A stream is marked before it connects (`_opening`):
-the core cancels a stream it dropped -- `setOnline(false)`, which an app
+every runner at once. An upload is bounded so too: a body past 64 KiB goes
+a piece at a time, each flushed within the bound of the one before --
+`flush` completes once the socket took the piece, so it waits as the
+network drains -- and the last goes with the close, the head's bound
+starting from it; 64 KiB in 30 s is 17 kbit/s, under EDGE's uplink. A
+body of one piece or less goes as before, with the close. The first
+round bounded the close whole, which covers the upload, the server's work
+and the head together: a write of a mebibyte over a 256 kbit/s uplink
+takes 33 s, so it was cut on every try and never landed while the uplink
+stayed slow, every write behind it waiting; a 32 MB body to a socket read
+without pause was cut at a 3 s bound with 21 of its 32 MiB read. Kotlin's
+`readTimeout` starts once its body is written, its socket's writes
+unbounded. What the kernel's send buffer holds once the last piece went
+still crosses the uplink inside the head's bound, as it does inside
+Kotlin's: a buffer of a mebibyte drains in 30 s at 280 kbit/s. A piece's
+flush is raced with the request's `done`, which an abort -- the replica
+stopping -- fails at once: alone, the flush it cut waited out the bound,
+a timer outliving the close by up to 30 s. A stream is marked before it
+connects (`_opening`): the core cancels a stream it dropped -- `setOnline(false)`, which an app
 calls as it leaves the screen -- and a cancel coming while it connects,
 which found nothing to cancel, takes the mark, so once connected it is
 aborted unsent. Opened anyway, it was a stream the core no longer knew,
@@ -415,16 +433,35 @@ a stream with no head and then a 503 whose body stalls (both closed, a
 third opened), a write whose body stalls after its head (sent again under
 the same key, pushed, the row on the server once), a stream cancelled
 while a gated `connectionFactory` holds its connect (the connection closed
-with no byte sent), and the replica used after its close. Taking out the
-abort, the body's bound or the cancel's check fails its test. The bounds
-cost about a microsecond a request, the timer over the head and each
-piece: a POST and its answer over a kept connection to a server in the
-same process, read as `_request` read them before and as `_head` and
-`_body` read them now, rounds of 5 000 alternated, AOT on an arm64 Mac at
-a 1-minute load near 3 -- a median of 62.29 us before and 62.74 after
-over seven rounds, 47.46 and 48.67 over two in a faster stretch. A write's
-round trip to a server is milliseconds, and the app does not wait for it:
-its write returns once the replica holds it. The worker's closed check
+with no byte sent), the replica used after its close, and a write of a
+mebibyte over a connection `connectionFactory` paces at 512 KiB/s
+(`_Paced`) under a bound of 1 s, which lands on its first try and,
+stopped after a quarter, is cut at the bound and lands from the next try
+under its key; with the close bounded whole, neither lands. Taking out
+the abort, the body's bound, a piece's bound or the cancel's check fails
+its test. The bounds cost about a microsecond a request, the timer over
+the head and each piece: a POST and its answer over a kept connection to
+a server in the same process, read as `_request` read them before and as
+the first round's `_head` and `_body` read them, rounds of 5 000
+alternated, AOT on an arm64 Mac at a 1-minute load near 3 -- a median of
+62.29 us before and 62.74 after over seven rounds, 47.46 and 48.67 over
+two in a faster stretch. A write's round trip to a server is
+milliseconds, and the app does not wait for it: its write returns once
+the replica holds it. A body of one piece or less goes as it went: a POST
+of 200 bytes to a server on an isolate of its own, `_open` and `_send` as
+they are against the first round's, eleven rounds of 5 000 alternated in
+both orders at a load near 2.3, a median of 75.17 us before and 75.07
+after. A body past it pays its pieces, 4 to 6 us each, every flush a
+write to the socket and a turn of the event loop: a mebibyte, rounds of
+200, 2 860 us before and 2 917 after over four steady rounds, medians of
+2 926 and 3 016 over eleven, +2 to 3% on loopback; it takes 84 ms to
+cross 100 Mbit/s, where the pieces are 0.1%, and they are what lands it
+over a slow uplink. `_open` adds a body of one piece itself and returns
+the request alone: returned with its body as a record, a request of 200
+bytes cost 1.2 us more. A generator paced by a timer re-armed at each
+piece cost a mebibyte 50 us where the flushes cost 87, the two measured
+in one run; its timer and generator were judged not worth 37 us a
+mebibyte. The worker's closed check
 costs a call nothing measured: 30 000 `changes(0)` a round, 7.15 us
 before and 7.11 after over seven rounds, 5.48 and 5.51 over three.
 
