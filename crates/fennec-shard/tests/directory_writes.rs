@@ -17,13 +17,30 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// Refuses, as a failing disk would, every write a directory makes to
-/// collection `.0` -- a row put, or one deleted -- while `.1` holds.
-pub(crate) struct Refuse(&'static str, Arc<AtomicBool>);
+/// collection `coll` -- a row put, or one deleted -- while `on` holds; and
+/// where `gone` is kept, every write to any collection once one to `coll`
+/// was refused, as a database stops taking writes at a storage error
+/// (`Database::failure`) and a router stopped there takes none.
+pub(crate) struct Refuse {
+    coll: &'static str,
+    on: Arc<AtomicBool>,
+    gone: Option<Arc<AtomicBool>>,
+}
 
 impl Refuse {
     fn refusing(&self, coll: &str) -> Result<()> {
-        match coll == self.0 && self.1.load(Ordering::SeqCst) {
-            true => Err(Error::Io("the directory's disk is gone".into())),
+        let refused = || Err(Error::Io("the directory's disk is gone".into()));
+        if !self.on.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if coll == self.coll {
+            if let Some(g) = &self.gone {
+                g.store(true, Ordering::SeqCst);
+            }
+            return refused();
+        }
+        match self.gone.as_ref().is_some_and(|g| g.load(Ordering::SeqCst)) {
+            true => refused(),
             false => Ok(()),
         }
     }
@@ -52,7 +69,11 @@ impl Plugin for Refuse {
         "refuse"
     }
     fn init(&self, reg: &mut Registry) -> Result<()> {
-        reg.register_hook(Arc::new(Refuse(self.0, Arc::clone(&self.1))));
+        reg.register_hook(Arc::new(Refuse {
+            coll: self.coll,
+            on: Arc::clone(&self.on),
+            gone: self.gone.clone(),
+        }));
         Ok(())
     }
 }
@@ -60,8 +81,27 @@ impl Plugin for Refuse {
 /// Has the directory `db` refuse every write to `coll` until the switch
 /// it answers is turned off.
 pub(crate) fn refuse(db: &Arc<RwLock<Database>>, coll: &'static str) -> Arc<AtomicBool> {
+    refusing(db, coll, None)
+}
+
+/// [`refuse`], and every write after the first refused to `coll`: the
+/// directory's disk gone at that write, which is where a router stopped
+/// between two writes leaves its directory.
+pub(crate) fn refuse_from(db: &Arc<RwLock<Database>>, coll: &'static str) -> Arc<AtomicBool> {
+    refusing(db, coll, Some(Arc::new(AtomicBool::new(false))))
+}
+
+fn refusing(
+    db: &Arc<RwLock<Database>>,
+    coll: &'static str,
+    gone: Option<Arc<AtomicBool>>,
+) -> Arc<AtomicBool> {
     let on = Arc::new(AtomicBool::new(true));
-    let plugin = Refuse(coll, Arc::clone(&on));
+    let plugin = Refuse {
+        coll,
+        on: Arc::clone(&on),
+        gone,
+    };
     db.write().unwrap().install_plugin(&plugin).unwrap();
     on
 }
@@ -103,4 +143,65 @@ fn a_create_whose_lineage_the_directory_refuses_places_nothing() {
     assert_eq!(status, 201, "{body}");
     assert_eq!(rows(&db, "lineages", "acme"), 1);
     assert_eq!(rows(&db, "files", "acme"), 1);
+}
+
+/// A create records its quota in its placement's block: the directory's
+/// disk gone at the quota leaves the name unplaced and the file taken
+/// back. Written after the placement, the placement had landed, the
+/// removal taking the tenant back met the disk gone too, and the tenant
+/// stayed placed on a node that held no file of it, a create sent again
+/// refused 409 -- as a router stopped between the two writes left it.
+#[test]
+fn a_create_whose_quota_the_directory_refuses_places_nothing() {
+    let n1 = node("unquoted1", None);
+    let (port, db) = router_with(false);
+    register(port, "n1", &n1, "adm-unquoted1", None);
+    let refusing = refuse_from(&db, "quotas");
+    let made = r#"{"node":"n1","quota":{"rows":3}}"#;
+    let (status, body, _) = call(port, "PUT", "/_shard/tenants/acme", &[], made);
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("the directory's disk is gone"), "{body}");
+    let (_, listed, _) = call(port, "GET", "/_shard/tenants", &[], "");
+    assert_eq!(listed, "[]");
+    assert!(n1.tenants.names().is_empty(), "{:?}", n1.tenants.names());
+
+    refusing.store(false, Ordering::SeqCst);
+    let (status, body, _) = call(port, "PUT", "/_shard/tenants/acme", &[], made);
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(rows(&db, "quotas", "acme"), 1);
+}
+
+/// A create clears, in its block, what its name kept of a tenant before
+/// it: a quota, a hook set and a replica a router left under a name it
+/// forgot, as one did while a removal was a statement at a time, are none
+/// of the new tenant's. Kept, its standby and its replica were sent the
+/// old quota, and its hooks were counted behind for good.
+#[test]
+fn a_create_clears_what_its_name_kept_of_a_tenant_before_it() {
+    let n1 = node("remade1", None);
+    let (port, db) = router_with(false);
+    register(port, "n1", &n1, "adm-remade1", None);
+    {
+        let mut g = db.write().unwrap();
+        for sql in [
+            "create collection if not exists hook_sets \
+             (tenant text @hash, names text, version text, behind text)",
+            r#"put quotas {tenant: 'acme', quota: '{"rows":3}'}"#,
+            "put hook_sets {tenant: 'acme', names: 'stripe', version: '00000000000000a1', \
+             behind: 'n2'}",
+            "put replicas {tenant: 'acme', node: 'n2'}",
+        ] {
+            g.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+        }
+    }
+    let kept = ["quotas", "hook_sets", "replicas"];
+    for coll in kept {
+        assert_eq!(rows(&db, coll, "acme"), 1, "{coll}");
+    }
+    let made = r#"{"node":"n1"}"#;
+    let (status, body, _) = call(port, "PUT", "/_shard/tenants/acme", &[], made);
+    assert_eq!(status, 201, "{body}");
+    for coll in kept {
+        assert_eq!(rows(&db, coll, "acme"), 0, "{coll} kept the name's row");
+    }
 }

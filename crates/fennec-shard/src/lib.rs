@@ -6339,11 +6339,20 @@ impl Router {
         // Its lineage beside its placement: its read replicas are bound to
         // it, and a tenant made again under the name has another.
         let lineage = text_at(&made, "lineage").map(str::to_owned);
+        // The quota, recorded beside the placement: what every node the
+        // tenant is placed on later is sent.
+        let quota = quota.filter(|q| !q.is_empty()).map(|q| q.json());
         // Bound first: an `if let`'s guard lives through its block, the DELETE's round trip too.
         // Its identity beside the placement, which an attach finding the
-        // file there once a failover took the tenant off names, and its
-        // lineage: one block. The lineage written after the placement and
-        // refused, the file was taken back and the placement stayed.
+        // file there once a failover took the tenant off names, its lineage
+        // and its quota: one block. The lineage written after the placement
+        // and refused, the file was taken back and the placement stayed; a
+        // router stopped before the quota, or its disk gone there, left the
+        // tenant placed with none, on a node it was never sent one, and the
+        // create sent again was refused 409. A name's hook set and replica
+        // are dropped in it as well: none is the new tenant's, and a router
+        // from before removals were one block left them under a name it
+        // forgot.
         let placed = self.write_dir().place_with(
             tenant,
             &name,
@@ -6351,7 +6360,9 @@ impl Router {
             directory::Beside {
                 instance: Some(ids.first().copied()),
                 lineage: Some(lineage.as_deref()),
-                ..directory::Beside::default()
+                quota: Some(quota.as_deref()),
+                hooks: Some(None),
+                no_replica: true,
             },
         );
         if let Err(e) = placed {
@@ -6366,29 +6377,21 @@ impl Router {
             return Err(internal(e));
         }
         self.lease_now(&name);
-        // The quota, before anything is written: the tenant takes its first
-        // write held to it. Recorded here first, which is what every node
-        // the tenant is placed on later is sent; one the node refuses takes
-        // the tenant back off it, as a schema refused does.
-        if let Some(set) = quota.filter(|q| !q.is_empty()) {
-            let json = set.json();
-            let sent = self
-                .write_dir()
-                .set_quota(tenant, Some(&json))
-                .map_err(internal);
-            let sent = sent.and_then(|_| {
-                expect(
-                    self.pool.call(
-                        &n.addr,
-                        "PUT",
-                        &format!("/_admin/tenants/{tenant}/quota"),
-                        &n.token,
-                        json.as_bytes(),
-                    ),
-                    200,
-                    &name,
-                )
-            });
+        // The quota, sent before anything is written: the tenant takes its
+        // first write held to it. One the node refuses takes the tenant
+        // back off it, as a schema refused does.
+        if let Some(json) = &quota {
+            let sent = expect(
+                self.pool.call(
+                    &n.addr,
+                    "PUT",
+                    &format!("/_admin/tenants/{tenant}/quota"),
+                    &n.token,
+                    json.as_bytes(),
+                ),
+                200,
+                &name,
+            );
             if let Err(e) = sent {
                 self.take_back(
                     tenant,
@@ -7187,7 +7190,8 @@ impl Router {
     /// a node from before lineages says none. Then the history the
     /// promotion forked (`"history"`), which the copy promoted at the next
     /// failover must hold. `from`, the node the tenant was failed over
-    /// off, goes into the placement's own statement (`failed_from`).
+    /// off, goes into the placement's own statement (`failed_from`), and
+    /// all of it into one block ([`Directory::place_promoted`]).
     fn promoted(
         &self,
         tenant: &str,
@@ -7197,19 +7201,17 @@ impl Router {
     ) -> fennec_core::error::Result<()> {
         let fields = fields_of(answer);
         let said = |key: &str| text_at(&fields, key).map(str::to_owned);
-        let mut dir = self.write_dir();
-        // The lineage first, rarely another: the placement and the history
-        // then go in one block, one sync, as the placement alone did.
-        match (said("lineage"), dir.lineage(tenant)) {
-            (Some(l), None) => dir.set_lineage(tenant, Some(&l))?,
-            (Some(l), Some(known)) if known != l => dir.succeed_lineage(tenant, &l)?,
-            _ => {}
-        }
-        // The identity the promotion minted, unsynced beside the placement:
-        // the file an attach finds once a failover takes the tenant off it.
-        let instance = instances_at(&fields).first().copied();
-        dir.note_placed(tenant, to, instance)?;
-        dir.place_promoted(tenant, to, said("history").as_deref(), from)
+        let (lineage, history) = (said("lineage"), said("history"));
+        // The placement, and in its block the identity the promotion minted
+        // -- the file an attach finds once a failover takes the tenant off
+        // it -- the lineage, rarely another, and the history: one sync, as
+        // the placement alone was.
+        let promoted = directory::Promoted {
+            instance: Some(instances_at(&fields).first().copied()),
+            lineage: lineage.as_deref(),
+            history: history.as_deref(),
+        };
+        self.write_dir().place_promoted(tenant, to, from, promoted)
     }
 }
 

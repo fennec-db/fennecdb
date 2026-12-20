@@ -1218,7 +1218,9 @@ fn a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone() {
 /// router's `fennec_router_files_left`, and taken back by its node at the
 /// next repair once it answers. The release's answer unread, the move said
 /// `true`, and the frozen file stayed on its node unnoted, which no repair
-/// reached.
+/// reached. The tenant arrived in us by a move, whose taking in records no
+/// identity: only the one its freeze answered names the file there, and
+/// noted with none, the repair never took it back.
 #[test]
 fn a_source_that_would_not_go_after_a_move_across_regions_is_said_and_noted() {
     let w = World::new("left");
@@ -1236,9 +1238,19 @@ fn a_source_that_would_not_go_after_a_move_across_regions_is_said_and_noted() {
     );
     let (status, answer) = shard(w.global, "PUT", "/_shard/nodes/us3", &body);
     assert_eq!(status, 201, "{answer}");
-    let body = r#"{"region":"us","node":"us3","schema":"create collection notes (title text)"}"#;
+    // Made in eu and moved to us3: us's directory has no identity of its
+    // file but the one the freeze out of us answers.
+    let body = r#"{"region":"eu","schema":"create collection notes (title text)"}"#;
     let (status, answer) = shard(w.global, "PUT", "/_shard/tenants/acme", body);
     assert_eq!(status, 201, "{answer}");
+    let (status, body) = shard(
+        w.global,
+        "POST",
+        "/_shard/tenants/acme/move",
+        r#"{"region":"us","to":"us3"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(us3.dir.join("acme.fennec").exists(), "{body}");
     assert_eq!(query(w.global, "acme", r#"put notes {title: "us"}"#).0, 200);
     let files_left = || {
         let (_, scrape) = shard(w.us, "GET", "/_metrics", "");

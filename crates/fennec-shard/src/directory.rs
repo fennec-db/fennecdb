@@ -136,9 +136,12 @@ const SCHEMA: [&str; 13] = [
     // slot as a reclaim is: a node back from a failover has its old primary
     // follow the tenant's new one, as before identities, while a file
     // another router placed since -- a live primary -- carries another or
-    // none. Written unsynced, beside a placement: lost to a crash, the file
-    // is reported instead. Read where asked, never mapped; a router from
-    // before it neither reads nor writes it.
+    // none. Written in the block of the placement it goes with
+    // (`place_with`, `place_promoted`); where no placement here goes with
+    // it -- a replica's, a move's frozen source -- unsynced, the write
+    // after it syncing it: lost to a crash, the file is reported instead.
+    // Read where asked, never mapped; a router from before it neither
+    // reads nor writes it.
     FILES,
 ];
 
@@ -184,6 +187,21 @@ pub struct Beside<'a> {
     /// Its replica's record dropped: a tenant leaving this directory's
     /// region, whose copies here go.
     pub no_replica: bool,
+}
+
+/// What a promotion's answer said beside the placement it records, in its
+/// block ([`Directory::place_promoted`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Promoted<'a> {
+    /// The identity the promotion minted for the file, where `Some` -- none
+    /// known, `Some(None)` ([`Directory::note_placed`]).
+    pub instance: Option<Option<u64>>,
+    /// The lineage its node says the promoted file is of: recorded where it
+    /// is another, the one before kept as one the tenant was
+    /// ([`Directory::succeed_lineage`]).
+    pub lineage: Option<&'a str>,
+    /// The history the promotion forked ([`Directory::set_history`]).
+    pub history: Option<&'a str>,
 }
 
 /// A statement of a directory's block and its parameters.
@@ -1109,18 +1127,26 @@ impl Directory {
 
     /// Records `tenant` placed on `node` as a promotion there left it, the
     /// node `from` it was failed over off (`failed_from`, [`FailedOver`]),
-    /// and the history that promotion forked ([`Self::set_history`]): one
-    /// block, one sync -- the history a statement of its own was a second
-    /// fsync for every tenant a failover promotes, under the router's
-    /// write lock. `from` goes in the placement's own statement, so a
-    /// router following the directory reads the two together or neither.
+    /// and what the promotion said beside it ([`Promoted`]): the identity
+    /// it minted, the lineage the promoted file is of where it is another
+    /// ([`Self::succeed_lineage`]) and the history it forked
+    /// ([`Self::set_history`]). One block, one sync -- the history a
+    /// statement of its own was a second fsync for every tenant a failover
+    /// promotes, under the router's write lock, and another lineage synced
+    /// before the placement, a crash between the two left the lineage
+    /// naming the promoted file and the placement the node it was promoted
+    /// off. `from` goes in the placement's own statement, so a router
+    /// following the directory reads the two together or neither.
     pub fn place_promoted(
         &mut self,
         tenant: &str,
         node: &str,
-        history: Option<&str>,
         from: Option<&str>,
+        said: Promoted<'_>,
     ) -> Result<()> {
+        if said.instance.is_some() && !self.made("files") {
+            self.run(FILES, &[])?;
+        }
         let kept = self.keeps_failed_from();
         let place = match (self.exists(tenant), kept) {
             (true, true) => "set tenants {node: $2, state: $3, failed_from: $4} where name = $1",
@@ -1136,12 +1162,28 @@ impl Directory {
         if kept {
             params.push(from.map_or(Value::Null, |f| Value::Text(f.into())));
         }
-        let mut stmts = vec![(place, params.clone())];
-        stmts.extend(history.and_then(|h| self.history_change(tenant, h)));
+        let mut stmts = Vec::with_capacity(5);
+        if let Some(id) = said.instance {
+            stmts.extend(files_rows(tenant, node, id));
+        }
+        stmts.push((place, params.clone()));
+        // Another lineage is a record of its own, the history forked in it.
+        let succeeded = (said.lineage)
+            .and_then(|l| self.succeeded(tenant, l))
+            .map(|l| Lineage {
+                history: said.history.map(str::to_string),
+                ..l
+            });
+        match &succeeded {
+            Some(l) => stmts.extend(self.lineage_rows(tenant, Some(l))),
+            None => stmts.extend(said.history.and_then(|h| self.history_change(tenant, h))),
+        }
         self.write_block(&stmts)?;
         put_tenant(&mut self.tenants, &mut self.homes, tenant.into(), &params);
-        if let Some(h) = history {
-            self.history_noted(tenant, h);
+        match (succeeded, said.history) {
+            (Some(l), _) => drop(self.lineages.insert(tenant.into(), l)),
+            (None, Some(h)) => self.history_noted(tenant, h),
+            (None, None) => {}
         }
         Ok(())
     }
@@ -1172,9 +1214,18 @@ impl Directory {
     /// of kept among those it was: the same tenant, its primary promoted
     /// from an older file of it, or an older file of it put in its place.
     pub fn succeed_lineage(&mut self, tenant: &str, lineage: &str) -> Result<()> {
+        match self.succeeded(tenant, lineage) {
+            None => Ok(()),
+            Some(l) => self.put_lineage(tenant, Some(l)),
+        }
+    }
+
+    /// `tenant`'s lineage record once its primary is of `lineage`
+    /// ([`Self::succeed_lineage`]): `None` where it is already.
+    fn succeeded(&self, tenant: &str, lineage: &str) -> Option<Lineage> {
         let mut l = self.lineages.get(tenant).cloned().unwrap_or_default();
         if l.now == lineage {
-            return Ok(());
+            return None;
         }
         if !l.now.is_empty() && !l.was.contains(&l.now) {
             l.was.push(std::mem::take(&mut l.now));
@@ -1183,7 +1234,7 @@ impl Directory {
         l.now = lineage.to_string();
         // Another file's: the history the one before forked is not in it.
         l.history = None;
-        self.put_lineage(tenant, Some(l))
+        Some(l)
     }
 
     /// `tenant`'s lineage record replaced, its old row and the new one in
@@ -1316,8 +1367,10 @@ impl Directory {
 
     /// Records the identity `tenant`'s file on `node` carries, as its node
     /// answered the call that made or changed it -- or forgets it, `None`
-    /// -- unsynced: the placement written at once after it syncs it, and
-    /// lost, the file is reported, never followed ([`FILES`]).
+    /// -- unsynced: the write at once after it -- a replica's record, a
+    /// release's block -- syncs it, and lost, the file is reported, never
+    /// followed ([`FILES`]). A placement writes its file's in its own block
+    /// ([`Self::place_with`], [`Self::place_promoted`]).
     pub fn note_placed(&mut self, tenant: &str, node: &str, id: Option<u64>) -> Result<()> {
         if !self.made("files") {
             self.run(FILES, &[])?;
@@ -2301,8 +2354,11 @@ mod tests {
         assert_eq!(d.history("acme").as_deref(), Some("aaaaaaaa000000bb"));
         assert_eq!(d.lineage("acme").as_deref(), Some("aaaaaaaa"));
         // A promotion's placement and history, in one block.
-        d.place_promoted("acme", "n2", Some("aaaaaaaa000000ff"), Some("n1"))
-            .unwrap();
+        let forked = Promoted {
+            history: Some("aaaaaaaa000000ff"),
+            ..Promoted::default()
+        };
+        d.place_promoted("acme", "n2", Some("n1"), forked).unwrap();
         d.reload().unwrap();
         assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n2"));
         assert_eq!(d.history("acme").as_deref(), Some("aaaaaaaa000000ff"));
@@ -2620,7 +2676,8 @@ mod tests {
         let mut d = Directory::in_memory();
         d.place("acme", "n1", State::Active).unwrap();
         assert_eq!(left(&d), Value::Null);
-        d.place_promoted("acme", "n2", None, Some("n1")).unwrap();
+        d.place_promoted("acme", "n2", Some("n1"), Promoted::default())
+            .unwrap();
         assert_eq!(left(&d), Value::Text("n1".into()));
         assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n2"));
         d.place("acme", "n3", State::Moving).unwrap();
@@ -2636,7 +2693,8 @@ mod tests {
         let mut d = Directory::load(Arc::new(RwLock::new(db))).unwrap();
         assert!(d.keeps_failed_from());
         assert_eq!(left(&d), Value::Null);
-        d.place_promoted("acme", "n2", None, Some("n1")).unwrap();
+        d.place_promoted("acme", "n2", Some("n1"), Promoted::default())
+            .unwrap();
         assert_eq!(left(&d), Value::Text("n1".into()));
     }
 
@@ -3187,5 +3245,64 @@ mod tests {
             .unwrap();
         assert_eq!(d.home("acme"), Some("us"));
         assert_eq!(rows_of(&d, "acme")[1..], [1, 0, 0, 0, 0]);
+    }
+
+    /// A promotion lands whole: its placement, the identity it minted, the
+    /// lineage its node says the promoted file is of and the history it
+    /// forked, one block -- a refused placement leaves the tenant on the
+    /// node it was promoted off, of the lineage it had. Another lineage
+    /// synced before the placement, as a promotion by force wrote it, a
+    /// crash between the two left the lineage naming the promoted file and
+    /// the placement the node it was promoted off.
+    #[test]
+    fn a_promotion_lands_with_its_lineage_or_not_at_all() {
+        let mut d = Directory::in_memory();
+        for n in ["n1", "n2"] {
+            d.set_node(n, node(n)).unwrap();
+        }
+        let made = Beside {
+            instance: Some(Some(0xa1)),
+            lineage: Some(Some("aaaaaaaa")),
+            ..Beside::default()
+        };
+        d.place_with("acme", "n1", State::Active, made).unwrap();
+        let promoted = Promoted {
+            instance: Some(Some(0xb2)),
+            lineage: Some("bbbbbbbb"),
+            history: Some("bbbbbbbb000000ff"),
+        };
+        let refusing = refuse(&d, "tenants");
+        let refused = d.place_promoted("acme", "n2", Some("n1"), promoted);
+        assert!(matches!(refused, Err(Error::Io(_))), "{refused:?}");
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n1"));
+            assert_eq!(d.lineage("acme").as_deref(), Some("aaaaaaaa"));
+            assert!(d.former_lineages("acme").is_empty());
+            assert_eq!(d.history("acme"), None);
+            assert_eq!(d.placed_instance("acme", "n2"), None);
+        }
+
+        refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+        d.place_promoted("acme", "n2", Some("n1"), promoted)
+            .unwrap();
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n2"));
+            assert_eq!(d.lineage("acme").as_deref(), Some("bbbbbbbb"));
+            assert_eq!(d.former_lineages("acme"), ["aaaaaaaa"]);
+            assert_eq!(d.history("acme").as_deref(), Some("bbbbbbbb000000ff"));
+            assert_eq!(d.placed_instance("acme", "n2"), Some(0xb2));
+        }
+        // The same lineage said again: no record of it written, the history
+        // the promotion forked set on it.
+        let again = Promoted {
+            lineage: Some("bbbbbbbb"),
+            history: Some("bbbbbbbb000000fe"),
+            ..Promoted::default()
+        };
+        d.place_promoted("acme", "n1", Some("n2"), again).unwrap();
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert_eq!(d.former_lineages("acme"), ["aaaaaaaa"]);
+            assert_eq!(d.history("acme").as_deref(), Some("bbbbbbbb000000fe"));
+        }
     }
 }
