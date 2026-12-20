@@ -355,9 +355,11 @@ Chrome 158 a chunk's transaction took 0.11 ms p50 alone and 0.14 ms with the
 read before it (1 200 of each, in turns, at a load of 4 another agent
 made). A plain `persist` reads nothing more.
 
-The election's lock is named by the url and the collections, so two
-replicas under one `persist` key -- other shapes, another url, or two tabs
-with `leader: false` -- each led and stored there, each chunk after its
+The election's lock was named by the url and the collections -- by the
+url, the shapes' fingerprints and the account now ([One
+account](#one-account)) -- so two replicas under one `persist` key -- other
+shapes, another url or account, or two tabs with `leader: false` -- each
+led and stored there, each chunk after its
 own: the store spliced, then never restored. A replica stores its key only
 holding the key's own lock (`storeLock`, `fennecdb/persist:<key>`, a name
 no election's can be). A tab with no election asks for it as it stands
@@ -514,6 +516,75 @@ gzipped, minified. The third's grew it by 0.7 KB, nearly all comments,
 0.3 KB gzipped and 0.2 KB brotli (284, 88 and 74 KB; 363 KB brotli with
 the module), and by 28 bytes minified.
 
+### One account
+
+**A replica is one account's, and tabs share a leader only within one url,
+set of shapes and account.** A replica keeps the account of the first
+token it holds in `_sync_account`, beside its cursors and its queue, as the
+native core does (`fennec_abi::sync::account`, [native-and-sync.md](native-and-sync.md#one-account)):
+a JWT's `iss` and `sub`, read without verifying it, as a digest (`jwt:`
+and FNV-1a's 64 bits, `accountOf`); any other token is the server's own,
+one account whatever its text; no token names none. A start whose token
+names another account than the one kept is refused before anything is
+written or sent, the store as it stands with its unsent writes (`start`,
+before the sync's collections are made); `setToken` with one throws and
+takes it no more than one never given, the requests going on under the
+token held and the status's error saying why -- or, where a token is
+wanted, the ask failed as a provider's that handed over none
+(`#foreign`), which `setOnline(true)` asks again; a `tokenProvider`'s
+answer of one is that failure, `onError` told. A replica no token was
+handed to is bound by the first, written before anything goes under it
+(`#bind`). A tab taking the lead from a store another account's tab wrote
+stores nothing there and adopts none of its writes (`#takeStore`,
+`unkept`).
+
+The election's channel and lock are named by the url, the collections in
+order, and a digest of every shape's fingerprint -- the url, the filter
+and the projection, as the cursor's guard at `#load` reads them -- and the
+account (`#elect`). Named by the url and the collections alone (an outside
+review's items 24 and 25), a tab of another filter on one collection
+followed the first tab's leader, took its seed as its own shape's -- its
+cursor stored under its own fingerprint, so it kept those rows as its own
+after it led and across reloads, and never seeded its own -- and a tab of
+another account was fed the rows the leader's rules let it read and had its
+writes sent under the leader's token, judged by the leader's rules, stamped
+with its `sub` and kept in its store; an `Idempotency-Key` is its caller's
+(`idempotent.rs`), so a write whose answer was lost, sent again by a next
+leader of another account, landed twice. The same origin's scripts can read
+either account's IndexedDB and join the channel, so this is no escalation
+(SECURITY.md names the origin as the boundary): it is wrong data, silent
+and kept, for an honest page with two filters or two accounts open.
+
+A tab started with no token, over a replica none was handed to, elects with
+the tabs of no one (`''`): their leader sends with no token, so they hear
+only what a server shows anyone. Its first token makes it an account's,
+and it leaves that election (`#leave`): it lets go of the lock or its ask
+for it (`#electGen`: a lock granted to an election it left asks nothing),
+closes the channel, drops from its queue the writes the other tabs handed
+it -- they keep them, and hand them to the next leader -- and goes on alone,
+as `leader: false` does, taking the store once it is free. Kept in that
+election, it would send the writes of a tab that becomes another account's
+under its own token.
+
+Rejected: a digest of an opaque token as its account, which the plan named
+-- `fennec-server` takes one token that is no JWT, its own `--token`, held
+to one authority (`Who::Full`) and one caller's keys, so a digest would
+refuse a replica its own server's token once rotated, and every scenario
+handing `t1` after `t0` (28 of them) would have been another account's; a
+caller-named `account` option (that review's item 27), which an app keeping
+one `persist` key for every account would leave unset, and which the token
+already names; a check of each channel message's fingerprint, which the
+name makes needless; tabs with no account running alone from their start,
+which would end the shared leader of every page on a server that asks for
+no token; and clearing the queue at another account's token, which loses
+the first account's writes its next sign-in would send. The digest costs
+14 us for a 352-byte token and 7 us for the election's name of three
+shapes in Node 26 (median of seven runs of 20 000, under a load of 4 to 7
+other agents made, `accountOf` and `digestOf` copied out of the file), once at a start and at each token
+handed over. `fennec.js` grew 183 325 -> 190 206 bytes, 57.3 -> 59.5 KB
+gzipped, 49.2 -> 50.9 KB brotli (most of it comments), and 58.1 -> 60.2 KB
+minified by esbuild; the browser module did not change.
+
 ### What a reload keeps
 
 A replica's write is applied in the call and queued in its `_sync_queue`,
@@ -566,8 +637,8 @@ fresh id on the same channel after them -- a channel delivers one sender's
 messages in order, and the leader handles `op` and `stored` before its
 first `await` -- and the leader answers `kept` once its own `stored()`
 settled, the failure's message with it. The ask carries the follower's key
-(`k`): tabs of one url and shapes share a leader whatever they persist
-under (the election's name holds no key), and one storing nothing under
+(`k`): tabs of one url, shapes and account share a leader whatever they
+persist under (the election's name holds no key), and one storing nothing under
 that key -- no `persist`, another key, a file -- answers that it stored
 nothing there, as it does a failure with an empty message, which `kept`
 would read as none. Answered by its own `stored()`, which resolves at once

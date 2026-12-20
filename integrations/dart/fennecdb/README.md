@@ -98,7 +98,11 @@ never completes holds the sync, `token` reading `TokenStage.asked`, until
 the app hands a token over itself with `setToken`. A file is one account's
 -- its path names the account, and it is never opened for another -- and
 signing out keeps it, for that account's next sign-in to send its
-`pending` writes.
+`pending` writes. The replica holds it to the account of the first token it
+was handed (a JWT's `iss` and `sub`, any other token the server's own):
+`openSynced` with another account's token fails, the file kept as it
+stands, and `setToken` with one sends nothing under it, the status's error
+saying so.
 
 While a token is wanted `replica.status.token` says so: its `stage`
 (`delayed` while the wait before the next ask runs, `asked`, `failed`) and

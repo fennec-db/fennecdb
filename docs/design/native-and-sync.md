@@ -368,12 +368,50 @@ bytes larger; off, the module is the size it was, 512 400 bytes. Dart's is
 `Fennec.openSynced`, since a static `sync` cannot sit beside the instance's
 fsync `sync()`.
 
+### One account
+
+**A replica is one account's: a start or a token of another is refused.**
+`Sync::start` reads `_sync_account` before it writes anything: a start
+whose token names another account than the one kept is an error, the file
+as it stands with its queue, for that account's next start to send; one
+the replica holds none for -- never handed a token, or made before this --
+binds it, in the block that makes the sync's collections. A token handed
+over later (`{"token":..}`, `Sync::handed`) naming another account is taken
+no more than one never given: nothing is sent under it, the streams go on
+under the token held, and the status says so -- where a token is wanted, as
+the ask failed (`Stage::Failed`, `{"online":true}` asking again), the
+provider's answer and the app's own alike, since a binding's `setToken`
+goes to the sync's queue and cannot throw back; otherwise as its error
+(`Sync::foreign`, `account::FOREIGN`). The first token of a replica started
+with none binds it before anything goes under it.
+
+An account is read as the server tells tokens apart (`sync::account::of`):
+a JWT -- three parts, the middle one a JSON object -- is its `iss` and
+`sub`, read without verifying it, as a digest (`jwt:` and FNV-1a's 64
+bits), so a token refreshed is its account's whatever its `exp`; any other
+token is the server's own, one account whatever its text, since
+`fennec-server` takes one token that is no JWT and holds it to one
+authority; no token names none. The base64url reader is the module's own,
+held to every length, padded or not, and to bytes outside its alphabet; a
+JSON payload goes through the core's reader. The page reads tokens the
+same (`accountOf`, [js-client.md](js-client.md#one-account)), and the
+scenario file holds both (`a replica is its token's account...`, `the
+server's own token is one account...`). Before (an outside review's items
+27 and 28), a file reopened under another account's token sent the first
+account's queue under it and kept its rows: a shape's fingerprint guards
+the cursor and not the queue, so another filter reseeded and still sent
+the old writes. The read costs 1.8 us for a 280-byte JWT (release build,
+median of seven runs of 20 000 on aarch64-apple-darwin, beside a load of 4
+other agents made), once at a start and at each token handed over, nothing
+on a request; the library's code grew 4 288 bytes (`__text` 2 429 528 ->
+2 433 816), its file not at all (3 233 488 bytes, 16 KiB pages).
+
 ## Sync scenarios
 
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 124 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 126 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the

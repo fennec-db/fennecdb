@@ -482,11 +482,18 @@ providers fail. An app that hands its tokens over with
 <code>setToken</code> rather than a provider does so at asked.</p>
 
 <p>A replica belongs to one account: its file's path names the account,
-and it is never opened for another, or the next account signing in on the
-device sends the writes left in it under its own token and is shown its
-rows. Signing out, an app closes the replica and keeps the file while its
-status says <code>pending</code> writes, for that account's next sign-in to
-send; deleting it loses them.</p>
+and the replica holds it to the account of the first token it was handed
+-- a JWT's <code>iss</code> and <code>sub</code>, read without verifying
+it, any other token the server's own. Opened with another account's token,
+<code>sync</code> fails before anything is sent, the file kept as it stands
+with its unsent writes; a token of another account handed to
+<code>setToken</code>, or by the provider, is not taken -- nothing is sent
+under it, and the status's error says so, its <code>token</code> reading
+<code>failed</code> where one was wanted. Without it the next account
+signing in on the device would send the writes left in the file under its
+own token and be shown its rows. Signing out, an app closes the replica and
+keeps the file while its status says <code>pending</code> writes, for that
+account's next sign-in to send; deleting it loses them.</p>
 
 <div class="langs" data-langs>
 

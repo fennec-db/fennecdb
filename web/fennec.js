@@ -2629,7 +2629,11 @@ export class FennecSync {
     }));
   }
 
-  /** A new token: the requests from here on carry it, and what a 401 stopped goes on. */
+  /**
+   * A new token of the replica's account: the requests from here on carry
+   * it, and what a 401 stopped goes on. Another account's throws, taken no
+   * more than one never given.
+   */
   setToken(token) {
     // Another account's is taken no more than one never given: nothing
     // goes under it, the status says why -- where a token is wanted, as the
@@ -4638,7 +4642,8 @@ function normalizeShape(raw, url) {
  *              asked for a new one when the server answers 401
  * - `persist`  IndexedDB key: the replica, its cursors and its unsent writes,
  *              one account's -- the key names it, and a replica is never
- *              opened for another. A store there that does not restore --
+ *              opened for another: it keeps the account of the first
+ *              token it is handed, and refuses another's start or token. A store there that does not restore --
  *              another `cryptoKey`, or none -- refuses the sync, kept as it
  *              stands with its unsent writes; only none stored is seeded
  *              (`unpersist` deletes one). One replica stores a key at a

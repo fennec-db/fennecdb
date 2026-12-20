@@ -456,7 +456,10 @@ class Fennec {
   /// own requests to the issuer and fail. One that never completes holds the
   /// sync, `token` [TokenStage.asked], until the app hands a token over
   /// itself (`setToken`). [path] is one account's: a replica is never opened
-  /// for another.
+  /// for another, and keeps the account of the first token it is handed -- a
+  /// JWT's `iss` and `sub`, any other token the server's own -- so a start
+  /// with another account's token fails, the file kept as it stands with its
+  /// unsent writes.
   /// A function of no argument is no longer taken (before 1.0 it was):
   /// `(_) => refresh()` for it.
   static Future<Fennec> openSynced({

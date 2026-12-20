@@ -156,7 +156,12 @@ int32_t fennec_warm(uint64_t handle, const uint8_t *only, size_t only_len, char 
  * issuer refuses to issue one: the server keeps no list of revoked tokens.
  * A file is one account's -- its path names the account, and it is never
  * opened for another -- and a sign-out keeps it, for that account's next
- * sign-in to send its pending writes. A 401 to a request sent with a token
+ * sign-in to send its pending writes. The sync keeps the account of the
+ * first token it held (a JWT's iss and sub, read unverified; any other
+ * token the server's own): fennec_sync_start with another account's token
+ * fails, the file as it stands, and {"token":..} naming another is not
+ * taken -- nothing is sent under it, the status's error saying so, its
+ * token "failed" where one was wanted. A 401 to a request sent with a token
  * since replaced is sent again with the new one, no action. One ask is out
  * at a time: a binding answers it with {"token":..}, or with
  * {"token_failed":"why"} where its provider threw or handed over none --

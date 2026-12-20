@@ -280,9 +280,13 @@ class Replica {
     await wait;
   }
 
-  /// A fresh token, for the requests and streams from here on: what a `401`
-  /// stopped goes on, whatever the status's `token` says -- a provider that
-  /// never returned among them, called no second time meanwhile.
+  /// A fresh token of the replica's account, for the requests and streams
+  /// from here on: what a `401` stopped goes on, whatever the status's
+  /// `token` says -- a provider that never returned among them, called no
+  /// second time meanwhile. Another account's is not taken: nothing is sent
+  /// under it and the status's error says so, its `token`
+  /// [TokenStage.failed] where one was wanted. Another account closes this
+  /// replica and opens its own file.
   void setToken(String token) {
     _token = token;
     _signalJson({'token': token});

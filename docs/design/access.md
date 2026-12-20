@@ -1421,7 +1421,12 @@ account, and it is never opened for another. Kept through a sign-out for
 its writes' sake, a replica opened under one key for every account would,
 on a browser two people share, have sent the first's queue under the
 second's token and shown the second the first's rows: `sync({persist:
-'tasks', token: B})` restores what A left. Signing out closes the replica
+'tasks', token: B})` restored what A left. Both syncs hold it now: a
+replica keeps the account of the first token it held -- a JWT's `iss` and
+`sub`, read unverified, any other token the server's own -- and a start or
+a token of another is refused, the replica kept as it stands
+([native-and-sync.md](native-and-sync.md#one-account),
+[js-client.md](js-client.md#one-account)). Signing out closes the replica
 and keeps it, for that account's next sign-in to send under the keys its
 writes kept; deleting it loses them.
 
