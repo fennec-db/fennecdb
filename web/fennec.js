@@ -4086,8 +4086,8 @@ export class FennecSync {
    * holds, its own and those other tabs handed it or the store kept, are
    * that account's and go under its token: a tab that handed one and lives
    * hands it to its new leader again, and the key lands it once. It lets go
-   * of the lock or its ask for it (`#electGen`: a lock granted to an
-   * election it left asks nothing). A leader leads on -- its streams, its
+   * of the lock or its ask for it (`#electGen`, counted again by `#elect`:
+   * a lock granted to an election it left asks nothing). A leader leads on -- its streams, its
    * sends, its store -- till it is elected in its account's election, or
    * steps down for a tab elected there before it (`#stepDown`); any other
    * tab follows from here, seeded again by its new leader.
@@ -4096,7 +4096,6 @@ export class FennecSync {
     const chan = this.#chan;
     if (!told) chan.postMessage({ t: 'bound', a: this.#account });
     this.#chan = null;
-    this.#electGen++;
     chan.close();
     this.#release?.();
     this.#release = null;

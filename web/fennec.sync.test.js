@@ -1741,6 +1741,12 @@ test("the tabs elected as no one's are bound by the first token any of them is h
     assert.match(urls.find((u) => u.startsWith('b')), /since=[1-9]/, 'the tab that leads now resumed');
     await a.stored();
     for (const t of ['before', 'after']) assert.equal((await s.run(`get tasks where title = "${t}" count`))[0].count, 1, t);
+    // The lock of no one's election, granted to the tab that left it, is
+    // let go of: its close lets go of alice's, and her other tab leads.
+    b.close();
+    await until(() => a.status()[0].leader && !a.status()[0].unkept, "alice's other tab leads, and stores, once her leader closed");
+    await a.from('tasks').insert({ title: 'last', status: 'open' });
+    assert.equal((await s.run('get tasks where title = "last" count'))[0].count, 1);
   } finally {
     a.close();
     b.close();
@@ -1863,6 +1869,10 @@ test("a write the store kept from a tab that closed goes under the first token h
     b.setOnline(true);
     await until(async () => (await s.run('get tasks where title = "a1" count'))[0].count === 1, 'the write landed');
     assert.equal(b.status()[0].pending, 0);
+    // Elected in alice's election with the store it held, it stores on.
+    await until(() => !b.status()[0].unkept, 'it stores');
+    await b.from('tasks').insert({ title: 'b1', status: 'open' });
+    await b.stored();
   } finally {
     a.close();
     b.close();
