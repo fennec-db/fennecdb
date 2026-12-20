@@ -377,9 +377,14 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         // router holds it nowhere. A token that takes a tenant's whole
         // image (`GET .../file`) learns nothing more by reading it, and the
         // read refuses every statement that writes.
-        (Method::Post, ["tenants", t, "query"]) => tenants
-            .get(t)
-            .map(|tenant| crate::admin_query(&tenant, cfg, req)),
+        // No `admin` line: the router's `POST /_shard/query` is the line
+        // (`audit::admin_read`), and this arm's method is in its pattern.
+        (Method::Post, ["tenants", t, "query"]) => {
+            crate::audit::admin_read();
+            tenants
+                .get(t)
+                .map(|tenant| crate::admin_query(&tenant, cfg, req))
+        }
         (Method::Post, ["tenants", t, "freeze"]) => tenants.freeze_as(t).map(|id| {
             Response::json(
                 200,

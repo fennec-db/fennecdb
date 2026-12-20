@@ -137,9 +137,10 @@ thread_local! {
     // no name.
     static UNWOKEN: RefCell<Option<(String, &'static str)>> = const { RefCell::new(None) };
     // What the statements bound to the writes of the request this thread
-    // serves left for its lines ([`TOLD`], [`HELD`]), and whether it is a
-    // webhook event refused before its signature verified ([`HOOKED`]): a
-    // `Cell` a request looks at, reset as it starts, the rest held in
+    // serves left for its lines ([`TOLD`], [`HELD`]), whether it is a
+    // webhook event refused before its signature verified ([`HOOKED`]),
+    // and whether an admin route answers it ([`ADMIN`]): a `Cell` a
+    // request looks at, reset as it starts, the rest held in
     // [`HELD_BOUND`] where something is.
     static BOUND: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     // The binding that refused a scoped writer's write and the engine's
@@ -162,6 +163,11 @@ const HELD: u8 = 2;
 /// never the tokens'. A bit of the flags every request resets already, so
 /// a request that is no event pays nothing for it.
 const HOOKED: u8 = 4;
+/// [`BOUND`]: the route that answers the request is an admin one -- a
+/// node's `/_admin/`, a router's `/_shard/` -- as the router chose it
+/// ([`admin_route`]), its `admin` line written where it changes something.
+/// A bit of the flags every request resets, as [`HOOKED`] is.
+const ADMIN: u8 = 8;
 
 /// [`VERIFIED`]: a token other than a JWT was verified -- the server's, the
 /// admin's, a replication or a scrape's.
@@ -224,6 +230,29 @@ pub fn refused_as(kind: Kind) {
 pub fn hook_refused(why: &'static str) {
     REASON.with(|r| r.set(Some(why)));
     BOUND.with(|b| b.set(b.get() | HOOKED));
+}
+
+/// The request this thread serves is answered by an admin route -- a
+/// node's `/_admin/` (`route_tenant`; an image's import before it), a
+/// router's `/_shard/` -- marked where the route is chosen, from the
+/// path's decoded segments: [`http`] writes its `admin` line where its
+/// method changes something, and lets the mark go. Read off the target's
+/// text instead, `//_admin/...`, `/%5Fadmin/...` and `/_admin%2Ftenants%2F<t>`
+/// ran under the admin token and wrote no line; off the path
+/// `route_tenant` rewrites, `/t/<t>/_admin/x` would have written one.
+pub fn admin_route() {
+    BOUND.with(|b| b.set(b.get() | ADMIN));
+}
+
+/// The admin route answering the request this thread serves reads, though
+/// its method is `POST`: a tenant's read for a router's query across
+/// tenants (`POST /_admin/tenants/<t>/query`), no `admin` line -- one
+/// fan-out over a thousand tenants would be a thousand lines on the nodes,
+/// and the router's `POST /_shard/query` is the line. Asked by the arm
+/// that answers it, so the path under another method -- `PUT` or `DELETE
+/// /_admin/tenants/query`, a tenant named `query` -- is the change it is.
+pub fn admin_read() {
+    BOUND.with(|b| b.set(b.get() & !ADMIN));
 }
 
 /// A router's answer of `status` to `req`, forwarded from a node for the
@@ -904,14 +933,19 @@ fn changes_schema(one: &str) -> bool {
 }
 
 /// An HTTP request answered with `status`: refused for its token (401), it
-/// waits and is logged; one that changes a node's tenants or a router's
-/// placement is logged. Nothing here starts a count again: the status says
-/// nothing of whether a token was verified, and only [`verified`] does.
+/// waits and is logged; one an admin route answered ([`admin_route`]) that
+/// changes a node's tenants or a router's placement is logged. Nothing
+/// here starts a count again: the status says nothing of whether a token
+/// was verified, and only [`verified`] does.
 pub fn http(req: &crate::http::Request, status: u16, peer: Option<std::net::SocketAddr>) {
     use crate::http::Method;
     let ip = peer.map(|p| p.ip());
     let path = req.target.split('?').next().unwrap_or("");
-    if status == 401 && BOUND.with(|b| b.replace(b.get() & !HOOKED)) & HOOKED != 0 {
+    // The request's own marks let go of here, its line written: a server
+    // with no router's mark starts no request's flags again (`begin`), and
+    // one request's route would be the next's on the connection.
+    let flags = BOUND.with(|b| b.replace(b.get() & !(HOOKED | ADMIN)));
+    if status == 401 && flags & HOOKED != 0 {
         hook_line(req, named().or(ip));
         return;
     }
@@ -951,16 +985,17 @@ pub fn http(req: &crate::http::Request, status: u16, peer: Option<std::net::Sock
             ],
         );
     }
-    if BOUND.with(|b| b.get()) & HELD != 0 {
+    if flags & HELD != 0 {
         bound_line(req, path, status);
     }
-    let admin = path.starts_with("/_admin/") || path.starts_with("/_shard/");
-    // A tenant's read for a router's query across tenants changes nothing,
-    // though it is a `POST`: one fan-out over a thousand tenants would be
-    // a thousand lines on the nodes. The router's own `POST /_shard/query`
-    // is the line, its request id the one every node's read carries.
-    let read = path.starts_with("/_admin/tenants/") && path.ends_with("/query");
-    if admin && !read && on() && !matches!(req.method, Method::Get | Method::Head | Method::Options)
+    // The route that answered judges, not the target's text: the routers
+    // read the path's decoded segments, empty ones skipped. A tenant's read
+    // for a router's query across tenants took its mark back
+    // ([`admin_read`]); the router's own `POST /_shard/query` is the line,
+    // its request id the one every node's read carries.
+    if flags & ADMIN != 0
+        && on()
+        && !matches!(req.method, Method::Get | Method::Head | Method::Options)
     {
         event(
             "admin",

@@ -2473,7 +2473,12 @@ impl Router {
                 // A query across tenants is traced as a forward is: its
                 // calls to the nodes are its spans, and the nodes' hang
                 // under them. The rest of `/_shard/` is not.
+                // Either is the audit's `admin` line where it changes
+                // something, by this route: never by the target's text,
+                // which `//_shard/` and `/%5Fshard/` spell otherwise
+                // (`audit::admin_route`).
                 Some(&"_shard") if fanout::asked(&req) => {
+                    fennec_http::audit::admin_route();
                     fennec_http::trace::begin(&req);
                     let resp = self.cors(self.admin(&req));
                     let status = resp.status;
@@ -2481,7 +2486,10 @@ impl Router {
                     fennec_http::trace::end(status);
                     keep
                 }
-                Some(&"_shard") => answer(&mut out, Route::Shard, self.cors(self.admin(&req))),
+                Some(&"_shard") => {
+                    fennec_http::audit::admin_route();
+                    answer(&mut out, Route::Shard, self.cors(self.admin(&req)))
+                }
                 // The studio's files go without, as a node's do: pages
                 // opened, never fetched from another origin. Written as
                 // `answer` writes, the file from where it is kept rather

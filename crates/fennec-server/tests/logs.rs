@@ -260,3 +260,143 @@ fn a_requests_id_is_in_its_answer_and_every_line_it_wrote() {
         );
     }
 }
+
+/// The `admin` lines of `log`: each one's request id, method, path and
+/// status.
+fn admin_lines(log: &std::path::Path) -> Vec<(String, String, String, i64)> {
+    let written = std::fs::read_to_string(log).unwrap_or_default();
+    json_lines(&written)
+        .iter()
+        .filter(|l| text(l, "event") == Some("admin"))
+        .map(|l| {
+            let status = l.iter().find(|(k, _)| k == "http_status");
+            (
+                text(l, "request_id").unwrap_or("").to_string(),
+                text(l, "method").unwrap_or("").to_string(),
+                text(l, "path").unwrap_or("").to_string(),
+                match status {
+                    Some((_, Value::Int(s))) => *s,
+                    _ => -1,
+                },
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_admin_line_is_the_routes_whatever_its_path_spells() {
+    // The audit judges an admin request by the route that answered it,
+    // which every router chooses from the path's decoded segments, empty
+    // ones skipped: judged by the target's text, `//_admin/...`,
+    // `/%5Fadmin/...` and `/_admin%2F...` ran under the admin token and
+    // wrote no line, and `PUT`/`DELETE` of a tenant or a hook named
+    // `query` were taken for the read a router's query across tenants
+    // sends. The read stays no line, by its route and its method.
+    let dir = tmp("admin-lines", "tenants");
+    let audit = tmp("admin-lines", "audit.log");
+    let server = start(&[
+        "--dir",
+        dir.to_str().unwrap(),
+        "--admin-token",
+        ADMIN,
+        "--replication-token",
+        "logs-replication",
+        "--audit",
+        audit.to_str().unwrap(),
+        "--auth-delay",
+        "0",
+    ]);
+    let mut c = server.http().with_token(ADMIN);
+    let hook = r#"{"scheme":"stripe","secrets":["whsec_a_secret_stripe_shows"]}"#;
+    let read = r#"{"query":"get notes"}"#;
+    // Method, target, body, status, and whether it is an admin line.
+    let cases: &[(&str, &str, &str, u16, bool)] = &[
+        ("PUT", "/_admin/tenants/acme", "", 201, true),
+        ("PUT", "/%5Fadmin/tenants/b", "", 201, true),
+        ("PUT", "/_admin%2Ftenants%2Fc", "", 201, true),
+        ("DELETE", "//_admin/tenants/b", "", 204, true),
+        ("DELETE", "/%5fadmin//tenants/c/", "", 204, true),
+        ("PUT", "/_admin/tenants/query", "", 201, true),
+        ("DELETE", "/_admin/tenants/query", "", 204, true),
+        ("PUT", "/_admin/tenants/acme/hooks/query", hook, 200, true),
+        ("DELETE", "//_admin/tenants/acme/hooks/query", "", 200, true),
+        (
+            "POST",
+            "/t/acme/query",
+            r#"{"query":"create collection notes (title text)"}"#,
+            200,
+            false,
+        ),
+        ("POST", "/_admin/tenants/acme/query", read, 200, false),
+        ("POST", "//_admin/tenants/acme/query", read, 200, false),
+        ("GET", "//_admin/tenants", "", 200, false),
+        // A tenant's path whose rest names `_admin`: `route_tenant`
+        // rewrites it to `/_admin/x`, which is no admin route there.
+        ("POST", "/t/acme/_admin/x", "{}", 403, false),
+    ];
+    for (i, &(method, target, body, status, _)) in cases.iter().enumerate() {
+        let id = format!("case-{i}");
+        let a = c
+            .try_ask(method, target, body, &[("X-Request-Id", &id)])
+            .unwrap();
+        assert_eq!(a.status, status, "{method} {target}: {}", a.body);
+    }
+
+    // An image's import, its body read as it comes: chosen from its head
+    // before any other route, and the route's line all the same.
+    let mut import = server.http().with_token(ADMIN);
+    let a = import
+        .try_ask(
+            "PUT",
+            "//_admin/tenants/copy/file",
+            "not an image",
+            &[("X-Request-Id", "import")],
+        )
+        .unwrap();
+    assert!(
+        a.status >= 400 && a.status != 401,
+        "{}: {}",
+        a.status,
+        a.body
+    );
+    let import_status = a.status as i64;
+
+    // A node's stream of every tenant is its first segment's, as every
+    // route reads a path: `/_replicationX` is no route of it, and
+    // `//_replication/tenants` is, asking its token.
+    let mut open = server.http();
+    assert_eq!(open.ask("GET", "/_replicationX", "").status, 404);
+    assert_eq!(open.ask("POST", "//_replication/tenants", "").status, 401);
+
+    // A request after them on the connection: each line before it is
+    // written, as a connection's requests are answered in turn. The
+    // import's connection may have ended with its refusal: its line is
+    // waited for.
+    assert_eq!(c.ask("GET", "/_health", "").status, 200);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !admin_lines(&audit).iter().any(|l| l.0 == "import") {
+        assert!(Instant::now() < deadline, "no admin line for the import");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut want: Vec<(String, String, String, i64)> = cases
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.4)
+        .map(|(i, &(method, target, _, status, _))| {
+            (
+                format!("case-{i}"),
+                method.into(),
+                target.into(),
+                status as i64,
+            )
+        })
+        .collect();
+    want.push((
+        "import".into(),
+        "PUT".into(),
+        "//_admin/tenants/copy/file".into(),
+        import_status,
+    ));
+    assert_eq!(admin_lines(&audit), want);
+}
