@@ -2028,6 +2028,7 @@ mod tests {
             (r#""\ud83d""#, "\u{fffd}"),
             (r#""\ude00""#, "\u{fffd}"),
             (r#""\ude00\ud83d""#, "\u{fffd}\u{fffd}"),
+            (r#""\ude00\ude00""#, "\u{fffd}\u{fffd}"),
             (r#""\ud83d\ud83d\ude00""#, "\u{fffd}😀"),
             (r#""\ud83dx\ude00""#, "\u{fffd}x\u{fffd}"),
             (r#""\ud83d\n""#, "\u{fffd}\n"),
