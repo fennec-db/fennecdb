@@ -265,13 +265,27 @@ fn kept(old: Option<&Value>, new: Option<&Value>) -> bool {
 }
 
 /// Room in `c`'s indexes for what a `set`'s row adds to them, `old` the
-/// version it replaces ([`graphs_hold`], [`hashes_hold`]): in line, a look
-/// at each table's length, and a call only where one is full or a graph
-/// may take a node.
+/// version it replaces and `assigns` its pairs ([`graphs_hold`],
+/// [`hashes_hold`]): in line, a look at each table's length and at the
+/// fields the pairs write, and a call only where a table is full or a pair
+/// writes a graph's field. A field no pair writes is the one `old` holds
+/// -- the module registers no hook to change it -- so a graph whose field
+/// the `set` leaves takes no node. Asked of each graph at every row, a
+/// `set` of a collection keeping one was 1 to 3% slower in the module
+/// than with no look at its graphs (`docs/design/browser-module.md`).
 #[cfg(target_arch = "wasm32")]
 #[inline(always)]
-pub(super) fn row_holds(c: &mut Collection, doc: &Document, old: &Document) -> Result<()> {
-    if c.vectors.iter().next().is_some() {
+pub(super) fn row_holds(
+    c: &mut Collection,
+    doc: &Document,
+    old: &Document,
+    assigns: &[Assign],
+) -> Result<()> {
+    let graphed = |a: &Assign| {
+        a.at.and_then(|p| c.schema.fields.get(p))
+            .is_some_and(|f| matches!(f.index, IndexKind::Vector(_)))
+    };
+    if assigns.iter().any(graphed) {
         graphs_hold(c, std::slice::from_ref(doc), Some(old))?;
     }
     let full = (c.hashes.iter()).any(|(_, ix)| {

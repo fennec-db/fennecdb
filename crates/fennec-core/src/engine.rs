@@ -17112,7 +17112,7 @@ impl Database {
         // And in the browser module, room in the indexes for what the row
         // adds to them (`room.rs`).
         #[cfg(target_arch = "wasm32")]
-        room::row_holds(c, &doc, &old)?;
+        room::row_holds(c, &doc, &old, assigns)?;
         // An update makes a duplicate as a put does: `set email = "a"`
         // over two documents is refused at the second. A value rows past
         // their time hold is let go of with them, as a `put`'s is
