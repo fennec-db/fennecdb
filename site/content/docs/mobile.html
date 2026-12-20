@@ -650,7 +650,8 @@ the network changed -- is given up by the replica itself, with no
 <code>setOnline</code> from the app: a stream with no head or piece of its
 body for 90 s, past four keepalives, opens again from its cursor, and a
 write whose answer's head or next piece is 30 s late (Swift's: 90 s) goes
-again under its key, which the server answers as the first time. fennecdb's own HTTP client, the
+again under its key, which the server answers as the first time.
+fennecdb's own HTTP client, the
 server's, dials <code>https://</code> as well as <code>http://</code>
 (<a href="/docs/server#dialing-https">Dialing HTTPS</a>) and is not used on a
 device.</p>
@@ -898,8 +899,8 @@ database while reads and writes go on. Every binding makes its calls
 off the main thread, since any of them may wait -- for the lock, an fsync, a
 whole open.</p>
 
-<p>Dart is the exception to the first: a database's calls run one at a
-time on the isolate it keeps, so a read there waits for the calls before
+<p>In Dart a read does not run beside other calls: a database's calls run
+one at a time on the isolate it keeps, so a read there waits for the calls before
 it -- the whole of <code>warm()</code>, a durable write's fsync, a
 <code>checkpoint()</code>, the sync's own work -- and writes arriving
 together never share an fsync. Swift's concurrent queue and Kotlin's

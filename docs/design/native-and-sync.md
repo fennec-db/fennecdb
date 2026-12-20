@@ -416,7 +416,17 @@ third opened), a write whose body stalls after its head (sent again under
 the same key, pushed, the row on the server once), a stream cancelled
 while a gated `connectionFactory` holds its connect (the connection closed
 with no byte sent), and the replica used after its close. Taking out the
-abort, the body's bound or the cancel's check fails its test.
+abort, the body's bound or the cancel's check fails its test. The bounds
+cost about a microsecond a request, the timer over the head and each
+piece: a POST and its answer over a kept connection to a server in the
+same process, read as `_request` read them before and as `_head` and
+`_body` read them now, rounds of 5 000 alternated, AOT on an arm64 Mac at
+a 1-minute load near 3 -- a median of 62.29 us before and 62.74 after
+over seven rounds, 47.46 and 48.67 over two in a faster stretch. A write's
+round trip to a server is milliseconds, and the app does not wait for it:
+its write returns once the replica holds it. The worker's closed check
+costs a call nothing measured: 30 000 `changes(0)` a round, 7.15 us
+before and 7.11 after over seven rounds, 5.48 and 5.51 over three.
 
 ## Sync scenarios
 
