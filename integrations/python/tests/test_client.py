@@ -1,5 +1,8 @@
 """The client alone: a statement, a batch, and a refusal with its status."""
 
+import json
+import urllib.request
+
 import pytest
 
 from conftest import TOKEN, URL, fresh
@@ -22,6 +25,33 @@ def test_a_statement_and_a_batch(client):
             {"title": "a"},
             {"title": "b"},
         ]
+    finally:
+        client.query(f"drop collection if exists {name}")
+
+
+def test_a_character_past_the_bmp_reads_back_as_itself(client):
+    """json.dumps escapes every character past ASCII, one past the BMP as
+    its UTF-16 pair (ensure_ascii, on by default): the server reads the
+    pair as the one character it says, in a parameter and in a REST
+    document alike, where it once stored each half as U+FFFD."""
+    text = "kargo \U0001f69a \U0001f600 \U0001d11e \u00e7"
+    assert "\\ud83d\\ude9a" in json.dumps(text)
+    name = fresh("emoji")
+    client.query(f"create collection {name} (title text, n int)")
+    try:
+        client.query(f"put {name} {{title: $1, n: 1}}", [text])
+        headers = {"Content-Type": "application/json"}
+        if TOKEN:
+            headers["Authorization"] = f"Bearer {TOKEN}"
+        body = json.dumps({"title": text, "n": 2}).encode()
+        req = urllib.request.Request(f"{URL}/{name}", data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            assert r.status in (200, 201)
+        assert client.query(f"get {name} select title order n") == [
+            {"title": text},
+            {"title": text},
+        ]
+        assert len(client.query(f"get {name} where title = $1", [text])) == 2
     finally:
         client.query(f"drop collection if exists {name}")
 
