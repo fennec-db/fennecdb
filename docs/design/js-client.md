@@ -620,6 +620,13 @@ minified by esbuild, 21.2 -> 21.9 KB gzipped so: the client a page loads
 with it (`tools/size-budgets.json`'s `client`) 299.8 -> 306.9 KB, 93.0 KB
 gzipped and 78.3 KB brotli. The browser module did not change by a byte
 (885 513 bytes before and after, built at the base and with the change).
+The tabs bound together and moving cost `fennec.js` 190 419 -> 193 779
+bytes (59 463 -> 60 531 gzipped, 50 990 -> 51 847 brotli), most of it
+comments, and 60 797 -> 61 324 bytes minified by esbuild 0.28.2 (22 148 ->
+22 323 gzipped so); the client 306 912 -> 310 272 bytes, 95 216 -> 96 249
+gzipped and 80 205 -> 81 013 brotli, its budget measured again. Nothing of
+it runs on a request or a write: `bound`, a move and a step-down happen
+once in a tab's life, at its first token.
 
 ### What a reload keeps
 
