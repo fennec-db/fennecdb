@@ -109,12 +109,15 @@ pub struct Hub {
     /// missed is a request never answered in the test's time.
     #[cfg(test)]
     poll_ms: AtomicU64,
-    /// The waits begun on a group's `Condvar`, and those it gave back:
-    /// what a test counts a stir's wakes by.
-    #[cfg(test)]
-    waits_begun: AtomicUsize,
+    /// The waits that came back to a telling of their group
+    /// ([`Group::tell`]), and those that came back to none -- at their
+    /// time, or woken by the platform of its own: Windows' `Condvar`
+    /// (`WaitOnAddress`) returns with nothing told. A test counts a stir's
+    /// wakes by the first ([`Hub::came_back`]).
     #[cfg(test)]
     wakes: AtomicUsize,
+    #[cfg(test)]
+    unasked: AtomicUsize,
 }
 
 /// The change a hub's streams have been told of, and their waits for the
@@ -132,12 +135,33 @@ struct Mark {
 }
 
 /// Streams that wait on one `Condvar`: a stir wakes its own group alone.
+#[derive(Default)]
 struct Group {
     cv: Arc<Condvar>,
     /// Its streams ([`Member`]), and how many of them wait now: a group
     /// none waits in is not told.
     members: usize,
     waiting: usize,
+    /// The times it was told, and its waits a telling reached that have
+    /// not come back yet: a wait that comes back with its group told since
+    /// it began came back to a telling, any other to none
+    /// ([`Hub::came_back`]).
+    #[cfg(test)]
+    tellings: u64,
+    #[cfg(test)]
+    owed: usize,
+}
+
+impl Group {
+    /// Wakes every stream waiting in the group: one call.
+    fn tell(&mut self) {
+        #[cfg(test)]
+        {
+            self.tellings += 1;
+            self.owed = self.waiting;
+        }
+        self.cv.notify_all();
+    }
 }
 
 /// The streams a `Condvar` of a hub holds at most. A stream's client that
@@ -209,11 +233,7 @@ impl Hub {
         let group = match m.groups.iter().position(|g| g.members < GROUP) {
             Some(g) => g,
             None => {
-                m.groups.push(Group {
-                    cv: Arc::default(),
-                    members: 0,
-                    waiting: 0,
-                });
+                m.groups.push(Group::default());
                 m.groups.len() - 1
             }
         };
@@ -295,9 +315,9 @@ impl Hub {
     /// its streams to a turn that found nothing. On the watcher's thread,
     /// under its lock: it takes the hub's and tells one `Condvar`.
     fn stir(&self, group: usize) {
-        let m = self.marked();
-        if let Some(g) = m.groups.get(group).filter(|g| g.waiting > 0) {
-            g.cv.notify_all();
+        let mut m = self.marked();
+        if let Some(g) = m.groups.get_mut(group).filter(|g| g.waiting > 0) {
+            g.tell();
         }
     }
 
@@ -328,7 +348,7 @@ impl Hub {
             };
             m.groups[member.group].waiting += 1;
             #[cfg(test)]
-            self.waits_begun.fetch_add(1, Ordering::SeqCst);
+            let tellings = m.groups[member.group].tellings;
             m = member
                 .cv
                 .wait_timeout(m, left)
@@ -336,6 +356,20 @@ impl Hub {
                 .0;
             m.groups[member.group].waiting -= 1;
             #[cfg(test)]
+            self.came_back(&mut m.groups[member.group], tellings);
+        }
+    }
+
+    /// A wait in `g`, begun when it had been told `tellings` times, came
+    /// back: to a telling made since ([`Group::tell`]), or to none. Under
+    /// the hub's lock, so a wait a telling reached comes back to it however
+    /// the platform woke it.
+    #[cfg(test)]
+    fn came_back(&self, g: &mut Group, tellings: u64) {
+        if g.tellings == tellings {
+            self.unasked.fetch_add(1, Ordering::SeqCst);
+        } else {
+            g.owed -= 1;
             self.wakes.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -473,8 +507,8 @@ impl Mark {
     /// Every waiting stream told to look: one call a group one waits in.
     fn tell(&mut self) {
         self.told = self.told.wrapping_add(1);
-        for g in self.groups.iter().filter(|g| g.waiting > 0) {
-            g.cv.notify_all();
+        for g in self.groups.iter_mut().filter(|g| g.waiting > 0) {
+            g.tell();
         }
     }
 }
@@ -3274,12 +3308,18 @@ mod tests {
     /// ends its stream's wait alone. Every stream on the hub's one
     /// `Condvar`, each of a wave's closes woke a hub of 1 000 streams to
     /// turns that found nothing: 1.56 ms of the node's CPU a close. Here
-    /// two groups wait; a stir wakes the first -- 32 wakes, 64 with the
-    /// stir telling the whole hub -- and ends one wait, the 31 woken with
-    /// it waiting on, 32 ended were a wake ending each; a write ends every
-    /// wait, each group told, a group a stir woke too. The waits are two
-    /// minutes long, so a wake missed is a wait not ended in the test's
-    /// minute, never one its time ended.
+    /// two groups wait; a stir tells the first alone -- 32 wakes, 64 with
+    /// the stir telling the whole hub -- and ends one wait, the 31 woken
+    /// with it waiting on; a write ends every wait, each group told, a
+    /// group a stir woke too. A wake is counted where a telling made it
+    /// (`Hub::came_back`): the platform wakes a wait of its own as well --
+    /// Windows' `Condvar` (`WaitOnAddress`) returns with nothing told --
+    /// and every return counted as the stir's, a Windows runner's stir woke
+    /// 96 waits of 64. The platform's wakes here come before the stir and
+    /// after it, each wait's once, and end none. The waits are two minutes
+    /// long, so a wake missed is a wait not ended in the test's minute,
+    /// never one its time ended; a failed assertion closes the hub, or the
+    /// scope, joining the waits, held the test that long.
     #[test]
     fn a_stir_wakes_its_group_and_ends_its_streams_wait_alone() {
         fn until(what: &str, done: impl Fn() -> bool) {
@@ -3289,14 +3329,46 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+        /// Each wait woken once, as the platform may wake it: nothing told.
+        fn platform_wakes(hub: &Hub) {
+            for g in &hub.marked().groups {
+                g.cv.notify_all();
+            }
+        }
+        /// Closes its hub as it drops, a failed assertion's unwinding too:
+        /// every wait ends.
+        struct Closing<'a>(&'a Hub);
+        impl Drop for Closing<'_> {
+            fn drop(&mut self) {
+                self.0.close();
+            }
+        }
         let hub = Hub::new();
         let n = 2 * GROUP;
         let members: Vec<Member> = (0..n).map(|_| hub.join()).collect();
-        assert_eq!(hub.marked().groups.len(), 2, "{n} streams in groups");
+        {
+            let m = hub.marked();
+            assert_eq!(m.groups.len(), 2, "{n} streams in groups");
+            assert!(!Arc::ptr_eq(&m.groups[0].cv, &m.groups[1].cv));
+            for (i, member) in members.iter().enumerate() {
+                assert_eq!(member.group, i / GROUP, "stream {i}'s group");
+                assert!(
+                    Arc::ptr_eq(&member.cv, &m.groups[member.group].cv),
+                    "stream {i} waits on its group's Condvar"
+                );
+            }
+        }
+        // Each group's waits, counted under the hub's lock as one begins
+        // and until it is back: a wait the platform woke is counted still.
+        let waiting = || {
+            let m = hub.marked();
+            m.groups.iter().map(|g| g.waiting).collect::<Vec<_>>()
+        };
         let moved: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
         let ended = AtomicUsize::new(0);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::scope(|s| {
+            let _closing = Closing(&hub);
             for (i, (member, moved)) in members.iter().zip(&moved).enumerate() {
                 let (hub, ended, tx) = (&hub, &ended, tx.clone());
                 s.spawn(move || {
@@ -3305,24 +3377,36 @@ mod tests {
                     let _ = tx.send((i, seq));
                 });
             }
-            until("every stream waiting", || {
-                hub.waits_begun.load(Ordering::SeqCst) == n
+            until("every stream waiting", || waiting() == [GROUP, GROUP]);
+            platform_wakes(&hub);
+            // Each back to its wait, or a wait one ended.
+            until("the platform's wakes back", || {
+                hub.unasked.load(Ordering::SeqCst) >= n
+                    && (waiting() == [GROUP, GROUP] || ended.load(Ordering::SeqCst) > 0)
             });
+            assert_eq!(
+                ended.load(Ordering::SeqCst),
+                0,
+                "the platform's wakes ended waits"
+            );
             moved[0].store(true, Ordering::SeqCst);
             hub.stir(members[0].group);
-            // Its group woken, and each woken stream's wait ended or begun
-            // again.
+            platform_wakes(&hub);
+            // Every wait the stir told back to it, the stirred stream's
+            // ended.
             until("the stirred group woken", || {
-                // The wakes first: a wait begins before it wakes.
-                let woken = hub.wakes.load(Ordering::SeqCst);
-                let begun = hub.waits_begun.load(Ordering::SeqCst);
-                woken >= GROUP && begun - woken + ended.load(Ordering::SeqCst) == n
+                ended.load(Ordering::SeqCst) == 1 && hub.marked().groups.iter().all(|g| g.owed == 0)
             });
+            let tellings: Vec<u64> = hub.marked().groups.iter().map(|g| g.tellings).collect();
+            assert_eq!(tellings, [1, 0], "a stir told its stream's group alone");
+            // Each wait of its group, the stirred stream's too unless the
+            // platform woke that one to its flag first.
             let woken = hub.wakes.load(Ordering::SeqCst);
-            // A wake the platform makes of its own, and as many again.
             assert!(
-                woken <= GROUP + 4,
-                "a stir for one stream woke {woken} of {n} streams' waits"
+                (GROUP - 1..=GROUP).contains(&woken),
+                "a stir for one stream woke {woken} of {n} streams' waits \
+                 (the platform {})",
+                hub.unasked.load(Ordering::SeqCst)
             );
             let ended_by_stir = ended.load(Ordering::SeqCst);
             assert_eq!(
@@ -3344,7 +3428,10 @@ mod tests {
         });
         drop(members);
         let m = hub.marked();
-        assert!(m.groups.iter().all(|g| g.members == 0 && g.waiting == 0));
+        assert!(m
+            .groups
+            .iter()
+            .all(|g| g.members == 0 && g.waiting == 0 && g.owed == 0));
     }
 
     /// A stream of a token whose read rule names the fields it shows is
