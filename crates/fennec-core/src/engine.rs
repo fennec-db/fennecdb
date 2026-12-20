@@ -58,7 +58,9 @@ mod hooked;
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod maintenance;
 mod room;
-pub use room::{asked_back, read_on, set_short};
+pub use room::{asked_back, no_room_for_answer, read_on, refused as past_memory, set_short};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use room::holds;
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -2522,7 +2524,18 @@ impl Block {
         }
         let w = claim_width(claim);
         let (h, n) = head(checked_kind(REC_BLOCK, w), 0, len + w + SUM);
+        #[cfg(not(target_arch = "wasm32"))]
         let mut out = Vec::with_capacity(n + len + w + SUM);
+        // In the browser module the copy is asked of the memory, and where
+        // it has no room the record is empty, which no record is: `land`
+        // refuses the block, put back, where the copy past the reserve
+        // trapped (`room.rs`).
+        #[cfg(target_arch = "wasm32")]
+        let mut out = Vec::new();
+        #[cfg(target_arch = "wasm32")]
+        if out.try_reserve_exact(n + len + w + SUM).is_err() {
+            return std::borrow::Cow::Owned(out);
+        }
         out.extend_from_slice(&h[..n]);
         let mut start = HEAD_ROOM;
         for &(kind, cid, end) in &self.heads {
@@ -9593,6 +9606,14 @@ impl Database {
                 Ok(())
             })
         };
+        // An image the module's journal has no room for is refused before
+        // it takes any of it: the stores hold what they held, the journal
+        // its frames, the page what it stored -- the rewrite refused, no
+        // storage error (`room.rs`).
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e @ Error::Quota(_)) = r {
+            return Err(e);
+        }
         self.storage(r)?;
         self.rewrote(len);
         let r = self.sink_mut().sync();
@@ -10962,6 +10983,10 @@ impl Database {
             #[cfg(not(target_arch = "wasm32"))]
             let writes = b.notes.len() as u64;
             let record = b.record(claim);
+            #[cfg(target_arch = "wasm32")]
+            if record.is_empty() {
+                return Err(room::refused());
+            }
             let r = self.handing().record(seq, &record);
             // Where its frames are in the file, for the handover: the
             // stores hold them as the record does.
@@ -10972,6 +10997,14 @@ impl Database {
             }
             (r, record.len())
         };
+        // The module's journal refuses a record its memory has no room for
+        // before it takes any of it (fennec-wasm's `JournalSink`): the
+        // block is put back, the journal as it was, and no storage error
+        // stops the writes after it.
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e @ Error::Quota(_)) = r {
+            return Err(e);
+        }
         self.storage(r)?;
         Ok(len)
     }
@@ -13066,9 +13099,13 @@ impl Database {
                 built
             }
         };
+        // Made with `try_reserve_exact`, as `build_docs` grows it: a
+        // statement's hundreds of thousands of documents past the reserve
+        // are refused (`room.rs`).
         #[cfg(target_arch = "wasm32")]
         let built = {
-            let mut built = Vec::with_capacity(docs.len());
+            let mut built = Vec::new();
+            room::exactly(&mut built, docs.len())?;
             build_docs(&schema, collection, docs, docs_param, &ctx, &mut built)?;
             built
         };
@@ -13138,6 +13175,8 @@ impl Database {
             #[cfg(target_arch = "wasm32")]
             room::room_for(collection)?;
             let mut c = self.collections.get_mut(collection).unwrap();
+            #[cfg(target_arch = "wasm32")]
+            room::indexes_hold(c)?;
             let mark = c.store.mark();
             // The row an upsert sets rather than the document written.
             let mut held = None;
@@ -16916,6 +16955,8 @@ impl Database {
         #[cfg(target_arch = "wasm32")]
         room::room_for(collection)?;
         let c = self.collections.get_mut(collection).unwrap();
+        #[cfg(target_arch = "wasm32")]
+        room::indexes_hold(c)?;
         // Read once: the row the expressions read is the one the indexes
         // take out. Read twice, as it was, a `set` of a constant over
         // 100 000 rows decoded each of them again.
@@ -17191,6 +17232,14 @@ impl Database {
                 Ok(())
             })
         };
+        // An image the module's journal has no room for is refused before
+        // it takes any of it: the stores hold what they held, the journal
+        // its frames, the page what it stored -- the rewrite refused, no
+        // storage error (`room.rs`).
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e @ Error::Quota(_)) = r {
+            return Err(e);
+        }
         self.storage(r)?;
         self.rewrote(len);
         #[cfg(not(target_arch = "wasm32"))]
@@ -18396,6 +18445,9 @@ fn build_docs(
     }
     if let Some(i) = docs_param {
         let given = documents_in(collection, i, ctx.params)?;
+        #[cfg(target_arch = "wasm32")]
+        room::exactly(built, given.len())?;
+        #[cfg(not(target_arch = "wasm32"))]
         built.reserve(given.len());
         for members in given {
             #[cfg(target_arch = "wasm32")]

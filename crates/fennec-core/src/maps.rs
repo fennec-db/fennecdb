@@ -470,6 +470,14 @@ impl<K: Hash + Eq, V> Sharded<K, V> {
     pub fn clear(&mut self) {
         self.one.clear();
     }
+
+    /// Whether the table holds `n` keys more, grown for them where it does
+    /// not: `false` where the memory has no room to grow it, rather than
+    /// the abort a full table's insert makes (`engine/room.rs`).
+    #[inline]
+    pub fn try_reserve(&mut self, n: usize) -> bool {
+        self.one.try_reserve(n).is_ok()
+    }
 }
 
 /// A word at a time: the running hash turned five bits, the word mixed in,

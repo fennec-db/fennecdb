@@ -357,7 +357,11 @@ export class Fennec {
     return this.#readString(this.#wasm.fennec_version());
   }
 
-  /** The length prefix of a returned buffer. */
+  /**
+   * The length prefix of a returned buffer. Its top bit says the module's
+   * memory had no room for the answer, which is then an error's JSON
+   * (`NO_ROOM` in fennec-wasm): no length has it.
+   */
   #len(ptr) {
     return new DataView(this.#wasm.memory.buffer).getUint32(ptr, true);
   }
@@ -370,11 +374,15 @@ export class Fennec {
    */
   #readBytes(at) {
     const ptr = at >>> 0;
-    const len = this.#len(ptr);
+    const word = this.#len(ptr);
+    const len = word & MAX_LEN;
     // Copies, and has to: the array outlives the buffer freed on the next
     // line, and a view into wasm memory would read whatever lands there next.
     const out = new Uint8Array(this.#wasm.memory.buffer, ptr + 4, len).slice();
     this.#wasm.fennec_free(ptr, 4 + len);
+    // No room for the bytes asked for: an image's chunk or a drain refused,
+    // never read as one.
+    if (word !== len) throw new FennecError(JSON.parse(dec.decode(out)).message);
     return out;
   }
 
@@ -384,7 +392,8 @@ export class Fennec {
   // is megabytes of pure waste. The decode must finish before the free.
   #readString(at) {
     const ptr = at >>> 0;
-    const len = this.#len(ptr);
+    // An answer the memory had no room for is an error's JSON, read as any.
+    const len = this.#len(ptr) & MAX_LEN;
     const out = dec.decode(new Uint8Array(this.#wasm.memory.buffer, ptr + 4, len));
     this.#wasm.fennec_free(ptr, 4 + len);
     return out;
@@ -852,6 +861,15 @@ export class Fennec {
 
   /** Loads the image at `ptr`, an allocation of `len` the module takes. */
   #take(ptr, len) {
+    // Room asked again for about the image before it loads: what a load
+    // makes beside it -- a graph's vectors copied into its arena, one a
+    // record does not hold built again node by node, the indexes the first
+    // read builds -- comes to as much, and made past the memory it trapped
+    // (`roomIn`). Refused, the database is as it was.
+    if (!roomIn(this, len)) {
+      this.#wasm.fennec_free(ptr, len);
+      throw new FennecError(`no room for an image of ${len} bytes: the module's memory cannot grow to hold it twice, as a load may; the database is as it was`);
+    }
     // The module keeps the bytes it is handed and reads the documents out
     // of them, rather than copy each into memory of its own: 10 000 rows of
     // 768 dimensions restored held 97 MB, and hold 66. One from before

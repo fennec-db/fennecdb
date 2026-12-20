@@ -97,13 +97,28 @@ pub(crate) fn room_for(collection: &str) -> Result<()> {
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[cold]
 #[inline(never)]
-pub(crate) fn refused() -> Error {
+pub fn refused() -> Error {
+    no_room("the write: it is put back")
+}
+
+/// What a statement that ran is answered where the module's memory has no
+/// room for its answer (`json::rows_array_into`): what it wrote stands.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cold]
+#[inline(never)]
+pub fn no_room_for_answer() -> Error {
+    no_room("the answer: what the statement wrote stands")
+}
+
+/// The module's memory, in MiB, has no room for `what`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn no_room(what: &str) -> Error {
     #[cfg(target_arch = "wasm32")]
     let pages = core::arch::wasm32::memory_size(0);
     #[cfg(not(target_arch = "wasm32"))]
     let pages = 0;
     Error::Quota(format!(
-        "the module's memory, {} MiB, has no room for the write: it is put back",
+        "the module's memory, {} MiB, has no room for {what}",
         pages / 16
     ))
 }
@@ -123,6 +138,53 @@ pub(super) fn frames_hold(frames: &mut Vec<u8>, more: usize) -> Result<()> {
         true => Ok(()),
         false => Err(refused()),
     }
+}
+
+/// Whether `v` has room for `more` elements more, doubled for them where it
+/// has not: `false` where the memory has no room to double it, the reserve
+/// given up first. What comes to double past the reserve in the module asks
+/// it before it grows, and is refused rather than trap.
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+pub(crate) fn holds<T>(v: &mut Vec<T>, more: usize) -> bool {
+    v.capacity() - v.len() >= more || v.try_reserve(more).is_ok()
+}
+
+/// `v` grown to hold `more` elements more, exactly, or the statement
+/// refused where the memory has no room for them: the list of a
+/// statement's documents, made before any is written.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(super) fn exactly<T>(v: &mut Vec<T>, more: usize) -> Result<()> {
+    v.try_reserve_exact(more).map_err(|_| refused())
+}
+
+/// Room in `c`'s indexes for one document more, asked with [`room_for`]
+/// before its id is handed out: refused, put back, where one of them would
+/// double past the memory -- a graph's arrays a node grows
+/// ([`VectorIndex::room_for_node`]), a `@hash` or `@unique` table, which the
+/// module keeps whole (`maps::Sharded`). Doubled past it, each trapped: a
+/// graph's level-0 links, 128 bytes a node at `m = 16`, first at 32 768
+/// nodes, and the table of a `@hash` field at 76 MiB of 128. Asked only
+/// where one is full, as the write would grow it: a look at its length a
+/// document an index.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(super) fn indexes_hold(c: &mut Collection) -> Result<()> {
+    #[cfg(feature = "vector")]
+    for (_, ix) in c.vectors.iter_mut() {
+        if !ix.room_for_node() {
+            return Err(refused());
+        }
+    }
+    for (_, ix) in c.hashes.iter_mut() {
+        if let Some(ix) = ix.get_mut() {
+            if !ix.map.try_reserve(1) {
+                return Err(refused());
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Database {

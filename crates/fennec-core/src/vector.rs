@@ -4291,6 +4291,18 @@ impl VectorIndex {
         node
     }
 
+    /// Room for one node more in the arrays a node grows, where they would
+    /// double past the browser module's reserve: its level-0 links,
+    /// `m0` places a node, and its upper levels' lists -- `false` where the
+    /// memory has no room to double one, the write refused rather than the
+    /// module trapped (`engine/room.rs`). They double at the same node
+    /// counts; the ids, the lengths and the tombstones beside them, 7 bytes
+    /// a node against the links' 4 a place, meet the memory after them.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn room_for_node(&mut self) -> bool {
+        crate::engine::holds(&mut self.l0, self.m0) && crate::engine::holds(&mut self.upper, 1)
+    }
+
     pub fn insert(&mut self, doc: DocId, raw: &[f32]) {
         if raw.len() != self.dim {
             return;
