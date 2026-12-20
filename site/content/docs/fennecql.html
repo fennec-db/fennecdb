@@ -669,6 +669,15 @@ the clock — as it does from a definition a clock that far ahead made: the
 latest slot runs once, and each after it as it comes. A replacement starts
 its schedule again from its own landing.</p>
 
+<p>A schedule runs the latest slot; it is not a job queue. A slot passed over
+while the server was down, and a slot held for a tenant's quota, a lease or a
+storage error until the next slot came, is not run later: the next slot
+supersedes it, and it is counted as skipped. A statement that must cover
+every period (an invoice a month, a reconciliation a day) keeps the last
+period it finished in a row of its own, and works the range from there up to
+<code>slot()</code> in each run, writing the mark in the same block as its
+results. Then a missed slot costs a longer run, never a lost period.</p>
+
 <p>Who refused decides whether a slot is spent. A refusal the statement
 makes — a guard's <code>require</code> unmet, a broken statement, a unique
 value taken, <code>--call-max-rows</code>, a statement bound to its writes

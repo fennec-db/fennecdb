@@ -218,6 +218,8 @@ and the second traps (`memory access out of bounds`). The tests take 130
 and 150 ms, the second's mostly its process starting. #840's first push said the null pointer was past a
 test, the module's memory growing to 4 GiB; its review found Node's cap.
 
+**Natively an open needs room for its graphs, and short of it the process ends.** The restore asks for its arena fallibly, since a crafted record's count is not to be believed, and a record whose arena the allocator refuses is built again from the vectors. That rebuild reserves with the infallible `ix.reserve(store.len())` (`VectorIndex::reserve`; the browser module's is `try_reserve`, and refuses the load with `room::refused`), so a machine short of memory for the field's own vectors aborts there instead of returning an error: native builds are not short of room by assumption (`room.rs`), and Linux usually kills the process first. `--max-memory` does not cover the open: it is asked before a write that grows the data, not while a file opens.
+
 ## Flat graph records
 
 **A graph record is laid out flat.** Versions 7, an image's, and 8, a

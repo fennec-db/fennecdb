@@ -279,7 +279,9 @@ written with them, and the other way round: <code>sutlac</code> and
 another word as written as well, beside its fold: a word typed with its
 accents finds the word written with those accents, one typed without them
 finds every spelling, and one typed with accents no document writes it with
-finds every spelling too.</p>
+finds every spelling too. The dotless <code>ı</code> is folded to <code>i</code>
+here as everywhere, so <code>accents</code> keeps it apart from nothing:
+<code>kız</code> and <code>kiz</code> stay one word.</p>
 
 <pre data-lang="fennecql"><code>create collection articles (title text @text(accents), body text @text(accents, prefix=6))
 

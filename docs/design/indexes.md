@@ -1071,7 +1071,7 @@ would keep the order it had without it. `stats` and `memory_bytes` count
 what is built -- counted by building, every metrics scrape would build them
 all. With one `@hash` field, 100 000 x 128 opens in 21.9 ms against 31.0,
 and the browser module loads 20 000 x 128 with a hash, an ordered and a text
-index in 19.0 ms against 41.8; the first read of each pays its build. It
+index in 19.0 ms against 41.8; the first read of each pays its build. A statement builds every unbuilt index it reads, one after another under one read hold, so on a cold tenant its writes wait for the sum of those builds; only `warm` builds each under a hold of its own, and a write waits out one index at most. It
 cost the module 0.7 KB brotli, most of it a builder and a cell a kind. Nor
 does an open list a collection's ids where nothing is built from its
 documents (`rebuild_indexes_with`): listed for every collection, they were
