@@ -98,6 +98,12 @@ file or a node holds a tenant's secrets. The router's
 <code>fennecdb.router_tenants_hooks_behind</code>, a gauge, arrives through
 <code>^router_.*$</code>.</p>
 
+<p>The process's memory arrives as <code>fennecdb.process_resident_memory_bytes</code>,
+and its cgroup's charge and limit as <code>fennecdb.cgroup_memory_bytes</code> and
+<code>fennecdb.cgroup_memory_limit_bytes</code>, sent in a cgroup v2 alone
+— a container, a pod, a systemd unit — the limit where one is set
+(<a href="/docs/monitoring#memory">Memory against a container</a>).</p>
+
 <details class="deep"><summary>How metric names and labels arrive in Datadog</summary>
 <p>A counter loses its <code>_total</code> and arrives as a count,
 <code>fennecdb.&lt;name&gt;.count</code>; a gauge arrives under its name. A

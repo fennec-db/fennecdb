@@ -335,6 +335,34 @@ tests:
         alertname: FennecNoThreadForConnection
         exp_alerts: []
 
+  # A cgroup near its limit: a node's past nine tenths for five minutes,
+  # paged; a router's under it, and a node's past it for less than five,
+  # not; a process with no limit, only its charge sampled, not.
+  - interval: 1m
+    input_series:
+      - series: 'fennec_cgroup_memory_bytes{job="fennecdb-node",instance="n1:8081"}'
+        values: '950x10'
+      - series: 'fennec_cgroup_memory_limit_bytes{job="fennecdb-node",instance="n1:8081"}'
+        values: '1000x10'
+      - series: 'fennec_cgroup_memory_bytes{job="fennecdb-node",instance="n2:8081"}'
+        values: '500 500 500 500 990x6'
+      - series: 'fennec_cgroup_memory_limit_bytes{job="fennecdb-node",instance="n2:8081"}'
+        values: '1000x10'
+      - series: 'fennec_cgroup_memory_bytes{job="fennecdb-router",instance="r1:8090"}'
+        values: '850x10'
+      - series: 'fennec_cgroup_memory_limit_bytes{job="fennecdb-router",instance="r1:8090"}'
+        values: '1000x10'
+      - series: 'fennec_cgroup_memory_bytes{job="fennecdb-node",instance="n3:8081"}'
+        values: '5000x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: FennecMemoryNearLimit
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "n1:8081", job: fennecdb-node}
+            exp_annotations:
+              summary: "n1:8081's cgroup holds 95% of its memory limit, its page cache left out: near the OOM killer"
+              runbook: deploy/RUNBOOK.md#installing-a-machine
+
   # A failover that left a tenant on its node: the review's sequence.
   # eu-a's failover fails at 2m, one tenant left on it, and eu-a answers
   # again at 20m; eu-c is failed over at 30m with a tenant left, failed over
@@ -496,3 +524,46 @@ tests:
             exp_annotations:
               summary: "r2:8090 trails its primary by 6 s"
               runbook: deploy/RUNBOOK.md#a-copy-not-following
+
+  # A compact refused at every look (every 5 s, 12 a minute) alerts once it
+  # has stood 20 minutes; a single refusal, tried again and run at the next
+  # look, does not.
+  - interval: 1m
+    input_series:
+      - series: 'fennec_auto_compactions_refused_total{job="fennecdb-node",instance="n1:8081"}'
+        values: '0+12x40'
+      - series: 'fennec_auto_compactions_refused_total{job="fennecdb-node",instance="n2:8081"}'
+        values: '0 1x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: FennecCompactionsRefused
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: FennecCompactionsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "n1:8081"}
+            exp_annotations:
+              summary: "n1:8081 has been refused its compactions for 20 minutes: its log says why"
+              runbook: deploy/RUNBOOK.md#errors-and-refusals
+
+  # A volume losing 50 MB a minute from 10 GB is full in about three hours
+  # and alerts; one that stays put, or loses 1 MB a minute, does not.
+  - interval: 1m
+    input_series:
+      - series: 'fennec_disk_free_bytes{job="fennecdb-node",instance="n1:8081"}'
+        values: '10000000000-50000000x120'
+      - series: 'fennec_disk_free_bytes{job="fennecdb-node",instance="n2:8081"}'
+        values: '10000000000x120'
+      - series: 'fennec_disk_free_bytes{job="fennecdb-node",instance="n3:8081"}'
+        values: '10000000000-1000000x120'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FennecDiskFilling
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: FennecDiskFilling
+        exp_alerts:
+          - exp_labels: {severity: warning, job: fennecdb-node, instance: "n1:8081"}
+            exp_annotations:
+              summary: "The volume holding n1:8081's data fills within four hours at the last hour's pace"
+              runbook: deploy/RUNBOOK.md#errors-and-refusals

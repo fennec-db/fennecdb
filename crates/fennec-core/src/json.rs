@@ -713,6 +713,10 @@ fn parse_value(s: &str, i: &mut usize) -> Result<Value> {
 /// [`crate::value::MAX_JSON_DEPTH`] it is refused, where the recursion
 /// would otherwise take the stack down with a deep enough text.
 fn parse_value_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
+    // The browser module stops reading where the call gave its reserve up:
+    // a value at a time, made a few bytes each (`engine/room.rs`).
+    #[cfg(target_arch = "wasm32")]
+    crate::engine::read_on()?;
     skip_ws(s, i);
     let b = s.as_bytes();
     let c = *b

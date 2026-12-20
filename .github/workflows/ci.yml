@@ -871,6 +871,23 @@ jobs:
             scheduled::a_scheduler_s_failure_ends_the_server_with_1 \
             | tee /dev/stderr | grep -q 'test result: ok. 1 passed'
 
+      # A real full disk (crates/fennec-server/tests/small_fs.rs): a 256 MiB
+      # tmpfs where the kernel itself answers ENOSPC -- a server's writes
+      # refused once it fills, every answered one kept, and its compact on
+      # its own refused before it writes. Without FENNEC_SMALL_FS the tests
+      # skip, so they run here, both passes asked for; `make enospc-test`
+      # runs the same in Docker.
+      - name: A full disk, for real
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          small="$RUNNER_TEMP/small"
+          mkdir -p "$small"
+          sudo mount -t tmpfs -o size=256m tmpfs "$small"
+          sudo chown "$(id -u):$(id -g)" "$small"
+          FENNEC_SMALL_FS="$small" cargo test -p fennec-server --test all small_fs:: -- --test-threads 1 \
+            | tee /dev/stderr | grep -q 'test result: ok. 2 passed'
+          sudo umount "$small"
+
       # fennec studio (`--studio`) in the runner's Chrome against the debug
       # fennec-server `make test` built: signed in with the server's token
       # and as one user of a policy, a scroll through 100 000 rows held to

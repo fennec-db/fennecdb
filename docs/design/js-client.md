@@ -1300,6 +1300,33 @@ side in ABBA turns:
 | 100 000 rows (15 parts) | 310 -> 298 ms | 24.8 -> 24.8 MB | 190.2 -> 127.3 MB | 222.5 -> 164.7 MB |
 | 300 000 rows (45 parts) | 882 -> 856 ms | 68.7 -> 68.7 MB | 366.9 -> 260.4 MB | 393.0 -> 293.3 MB |
 
+**A seed the module's memory cannot hold is refused before it lands.**
+Past the memory the module refuses a write rather than trap
+([browser-module.md](browser-module.md#past-the-memory)), but a landing
+refused half way empties its shape and leaves the memory, which never
+shrinks, holding the dead rows of the parts that landed. So `#landSeed`
+first asks whether the memory can grow by the seed's text's bytes
+(`roomIn`: allocated through `fennec_alloc`, which never takes the module's
+reserve, a gibibyte a piece, and freed): a row stored, its indexes with
+it, holds about as many bytes as its text or more -- 300 000 rows of 155
+bytes, 46.7 MB of text, held 68.7 MB -- so a seed the memory cannot grow
+that far is past it. Refused so, `onError` is handed an error naming the
+seed's size and the module's memory, and the replica keeps its rows, its
+cursor and its writes not yet answered. One that passes and still runs out is refused by
+the module at the statement that ran out, and its shape emptied, as any
+statement refused half way empties it. Under a memory capped at 32 MiB,
+`web/fennec.sync.test.js` holds both: 45.4 MiB of rows refused before any
+lands, and 40 000 rows of a 256-dim vector -- 20 MiB of text, 40 of `f32`s
+-- refused as they land, the shape emptied. The pages the ask grows stay
+for the seed: from `sync()` to `ready()`, 300 000 rows of 170 bytes left
+main's module at 75.8 MiB asked so against 84.4 not asked.
+
+A stream refused for the memory -- the seed's refusal or the module's,
+`pastMemory` -- opens again at `setOnline(true)` alone: waiting makes no
+room, and each try fetched the whole shape again, once a second where it
+connected first (`attempt` is 0 again at every connect), 45 MiB a second
+in the test before it waited.
+
 ## Retries
 
 **A client sends a request again only where it cannot have run or may run

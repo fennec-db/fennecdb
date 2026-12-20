@@ -162,33 +162,6 @@ async function ring(m: MadeTest) {
 
 const orders = (m: MadeTest, keeper: string) => h.op(m.name).rows('get orders select key, round where keeper = $1', [keeper]);
 
-/**
- * IndexedDB's writes the page has open, counted: the replica stores its
- * queue after a write, in the background, and a test reloads once nothing
- * is left to store.
- */
-function watchIdb() {
-  const g = globalThis as any;
-  g.idbOpen = 0;
-  g.idbDone = 0;
-  const tx = IDBDatabase.prototype.transaction;
-  IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: any[]) {
-    const t = (tx as any).apply(this, args);
-    if (args[1] === 'readwrite') {
-      g.idbOpen++;
-      let ended = false;
-      const end = () => {
-        if (ended) return;
-        ended = true;
-        g.idbOpen--;
-        g.idbDone++;
-      };
-      for (const k of ['complete', 'abort', 'error']) t.addEventListener(k, end);
-    }
-    return t;
-  } as any;
-}
-
 interface Seen {
   url: string;
   method: string;
@@ -214,7 +187,6 @@ async function tab(p: Person, m: MadeTest): Promise<Tab> {
   // tsx names the functions it compiles with a helper of its own, which a
   // function sent into the page would call: there it names nothing.
   await page.evaluateOnNewDocument('globalThis.__name = (f) => f;');
-  await page.evaluateOnNewDocument(watchIdb);
   await page.goto(`${app}/#play=${m.name}`, { waitUntil: 'domcontentloaded' });
   await ready(page);
   return t;
@@ -271,11 +243,17 @@ async function kindle(page: Page, sub: string): Promise<{ key: string; dst: numb
   return o;
 }
 
-/** Once the page wrote to IndexedDB since `done` and has nothing left open there, after one of its own ticks (the pill, every 500 ms). */
-async function stored(page: Page, done: number) {
-  await page.evaluate(() => new Promise<void>((r) => new MutationObserver((_, o) => (o.disconnect(), r())).observe(document.getElementById('pill')!, { childList: true, characterData: true, subtree: true })));
-  await page.waitForFunction((d: number) => (globalThis as any).idbDone > d && (globalThis as any).idbOpen === 0, { timeout: 15_000, polling: 50 }, done);
-}
+/**
+ * Once every write the page made so far is in IndexedDB, what a reload
+ * keeps: the replica stores its queue after a write, in the background,
+ * and `stored()` (fennecdb #915) says when. Waiting instead for a tick of
+ * the page's with no write to IndexedDB open guessed at it, as Rookery's
+ * tests did before (examples/collab, gap 22).
+ */
+const stored = (page: Page, what: string) =>
+  page.evaluate(() => (globalThis as any).wickfen.replica.stored()).catch((e: Error) => {
+    throw new Error(`${what} never stored: ${e.message}`);
+  });
 
 /** The keys the page's store holds under `prefix`: the image and its chunks. */
 const keysUnder = (page: Page, prefix: string) =>
@@ -327,10 +305,9 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     const m = await seat(P.sub);
     const A = await tab(P, m);
     net.cut();
-    const done = await A.page.evaluate(() => (globalThis as any).idbDone);
     const mine = await kindle(A.page, P.sub);
     await pill(A.page, 'offline · 1 waiting');
-    await stored(A.page, done);
+    await stored(A.page, 'the order given offline');
     assert.deepEqual(await orders(m, P.sub), [], 'nothing reached the server offline');
     const at = A.page.url();
     assert.match(at, /#play=m-/);
@@ -398,10 +375,9 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     const m = await seat(P.sub, { last: 1 });
     const A = await tab(P, m);
     const key = `wickfen:${P.sub}:${m.name}`;
-    const done = await A.page.evaluate(() => (globalThis as any).idbDone);
     await kindle(A.page, P.sub);
     await A.page.evaluate(() => (globalThis as any).wickfen.replica.pushed());
-    await stored(A.page, done);
+    await stored(A.page, 'the match');
     const before = await keysUnder(A.page, key);
     assert.ok(before >= 1, `the match is stored under its key while it is played (${before})`);
     await ring(m);

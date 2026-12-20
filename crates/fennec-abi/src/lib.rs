@@ -76,6 +76,11 @@ impl From<Error> for Refused {
 pub fn prepare(sql: &str, params_src: &str, vectors: &[u8]) -> Result<Prepared> {
     let params = json::parse_params(params_src).and_then(|p| with_vectors(p, vectors))?;
     let stmts = fennec_ql::parse(sql)?;
+    // In the browser module, refused where the reading gave the reserve up
+    // after the readers' last look: the call asks it back before it runs
+    // the statement, which would then read on with no reserve.
+    #[cfg(target_arch = "wasm32")]
+    fennec_core::engine::read_on()?;
     Ok(Prepared { stmts, params })
 }
 

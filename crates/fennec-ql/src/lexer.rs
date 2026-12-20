@@ -1659,6 +1659,8 @@ fn lex_with(
                 )));
             }
         };
+        #[cfg(target_arch = "wasm32")]
+        room(&mut out)?;
         out.push(Token { tok, pos: start });
     }
     // The characters the text holds, at most its length.
@@ -1666,11 +1668,29 @@ fn lex_with(
     {
         chars += b[counted..].iter().filter(|&&x| x & 0xC0 != 0x80).count();
     }
+    #[cfg(target_arch = "wasm32")]
+    room(&mut out)?;
     out.push(Token {
         tok: Tok::Eof,
         pos: chars,
     });
     Ok(out)
+}
+
+/// The browser module's token list grown by one place as it doubles, or the
+/// statement refused before it runs: where the memory has no room to double
+/// it -- doubled past it, the list of 8 000 rows' `put` trapped at 24 MiB
+/// of 32, going to 262 144 places -- and once the call gave the module's
+/// reserve up (`fennec_core`'s `engine/room.rs`), to the tokens' own text.
+/// The list is the largest array a reading makes: the parser's hold fewer
+/// places, each no larger.
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+fn room(out: &mut Vec<Token>) -> Result<()> {
+    if out.len() == out.capacity() && out.try_reserve(1).is_err() {
+        fennec_core::engine::set_short(true);
+    }
+    fennec_core::engine::read_on()
 }
 
 // The tests count their inputs freely: no bytes of theirs come from outside.

@@ -134,6 +134,112 @@ pub fn assume(room: Option<Option<u64>>) {
     ASSUMED.with(|a| a.set(room));
 }
 
+/// The process's resident memory as the system counts it: what it
+/// allocated and touched, and the pages of the files it maps that it has
+/// read -- which the system takes back first, so a mapped database's grows
+/// with what was read of it. `/proc/self/statm` on Linux, `task_info` on
+/// macOS and iOS, the working set on Windows; `None` elsewhere. Asked of the
+/// system each call, for `/_metrics`.
+pub fn resident() -> Option<u64> {
+    imp::resident()
+}
+
+/// What a process's cgroup holds against its memory limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Charge {
+    /// What the group is charged less its page cache -- `memory.current`
+    /// less `memory.stat`'s `file`, as [`room`] counts it: the pages the
+    /// kernel takes back first as the group nears its limit are not what
+    /// brings the OOM killer.
+    pub bytes: u64,
+    /// The group's limit (`memory.max`), where one is set.
+    pub limit: Option<u64>,
+}
+
+/// The charge of the process's cgroup v2 group whose limit leaves it the
+/// least room -- the limit that binds first: a container's `--memory`, a
+/// unit's `MemoryMax=`, wherever it is set from the process's group up to
+/// the root -- or of its own group where none sets one. `None` outside a
+/// cgroup v2 (a v1 host, a machine that is not Linux). Asked of the system
+/// each call, for `/_metrics`.
+pub fn charge() -> Option<Charge> {
+    imp::charge()
+}
+
+/// cgroup v2's memory files, read under the root given: the system's
+/// `/sys/fs/cgroup`, or a test's tree.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+mod cgroup {
+    use super::Charge;
+    use std::path::{Path, PathBuf};
+
+    pub fn read_u64(path: &Path) -> Option<u64> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    pub fn stat(path: &Path, keys: &[&str]) -> Option<u64> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let mut sum = None;
+        for l in text.lines() {
+            let mut it = l.split_whitespace();
+            if let (Some(k), Some(v)) = (it.next(), it.next()) {
+                if keys.contains(&k) {
+                    sum = Some(sum.unwrap_or(0) + v.parse::<u64>().ok()?);
+                }
+            }
+        }
+        sum
+    }
+
+    /// The process's group under `root`, from `own`, what
+    /// `/proc/self/cgroup` says: `None` where it names no v2 group.
+    fn own_dir(root: &Path, own: &str) -> Option<PathBuf> {
+        let path = own.lines().find_map(|l| l.strip_prefix("0::"))?;
+        Some(root.join(path.trim_start_matches('/')))
+    }
+
+    /// What the group at `dir` is charged less its page cache.
+    fn charged(dir: &Path) -> Option<u64> {
+        let current = read_u64(&dir.join("memory.current"))?;
+        let file = stat(&dir.join("memory.stat"), &["file"]).unwrap_or(0);
+        Some(current.saturating_sub(file))
+    }
+
+    /// The group from the process's up to `root` whose limit leaves the
+    /// least room: its charge and its limit. A group with no limit says
+    /// "max", which does not parse, and is passed by unread.
+    pub fn bound(root: &Path, own: &str) -> Option<(u64, u64)> {
+        let mut dir = own_dir(root, own)?;
+        let mut least: Option<(u64, u64)> = None;
+        loop {
+            if let Some(max) = read_u64(&dir.join("memory.max")) {
+                if let Some(bytes) = charged(&dir) {
+                    let room = |(b, m): (u64, u64)| m.saturating_sub(b);
+                    if least.is_none_or(|l| room((bytes, max)) < room(l)) {
+                        least = Some((bytes, max));
+                    }
+                }
+            }
+            if dir == root || !dir.pop() {
+                break;
+            }
+        }
+        least
+    }
+
+    /// [`super::charge`], under `root`.
+    pub fn charge(root: &Path, own: &str) -> Option<Charge> {
+        if let Some((bytes, limit)) = bound(root, own) {
+            return Some(Charge {
+                bytes,
+                limit: Some(limit),
+            });
+        }
+        let bytes = charged(&own_dir(root, own)?)?;
+        Some(Charge { bytes, limit: None })
+    }
+}
+
 #[cfg(target_vendor = "apple")]
 mod imp {
     /// `vm_statistics64`, `HOST_VM_INFO64`'s answer: counts of pages.
@@ -168,7 +274,29 @@ mod imp {
 
     const HOST_VM_INFO64: i32 = 4;
 
+    /// `mach_task_basic_info`, `MACH_TASK_BASIC_INFO`'s answer: three
+    /// sizes, two `time_value_t`s (seconds and microseconds), a policy and
+    /// a suspend count. The header packs it to 4, which moves none of these
+    /// fields: 48 bytes either way.
+    #[repr(C)]
+    #[derive(Default)]
+    struct TaskBasicInfo {
+        virtual_size: u64,
+        resident_size: u64,
+        resident_size_max: u64,
+        user_time: [i32; 2],
+        system_time: [i32; 2],
+        policy: i32,
+        suspend_count: i32,
+    }
+
+    const MACH_TASK_BASIC_INFO: u32 = 20;
+
     extern "C" {
+        /// The task's own port, which `mach_task_self()` reads: set before
+        /// `main` and never again.
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, info: *mut i32, count: *mut u32) -> i32;
         fn mach_host_self() -> u32;
         fn host_statistics64(host: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
         fn host_page_size(host: u32, size: *mut usize) -> i32;
@@ -235,11 +363,37 @@ mod imp {
         let held = (apps + s.wire_count as u64 + s.compressor_page_count as u64) * page as u64;
         Some(memsize.saturating_sub(held))
     }
+
+    pub fn resident() -> Option<u64> {
+        let mut info = TaskBasicInfo::default();
+        let mut count = (std::mem::size_of::<TaskBasicInfo>() / 4) as u32;
+        // SAFETY: `info` is writable and 8-aligned, past the 4 the header
+        // asks; `count` says its length in the 4-byte units the call counts
+        // in (`MACH_TASK_BASIC_INFO_COUNT`, 12), and the call writes no more
+        // than `count` of them. `mach_task_self_` is read, never written.
+        let r = unsafe {
+            task_info(
+                mach_task_self_,
+                MACH_TASK_BASIC_INFO,
+                (&mut info as *mut TaskBasicInfo).cast(),
+                &mut count,
+            )
+        };
+        (r == 0).then_some(info.resident_size)
+    }
+
+    pub fn charge() -> Option<super::Charge> {
+        None
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod imp {
+    use super::cgroup::{self, read_u64, stat};
     use std::path::Path;
+
+    /// Where the system mounts cgroup v2's tree.
+    const CGROUP: &str = "/sys/fs/cgroup";
 
     pub fn room() -> Option<u64> {
         let system = mem_available();
@@ -267,18 +421,9 @@ mod imp {
     /// memory controller; `None` with no limit anywhere.
     fn cgroup_room() -> Option<u64> {
         let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-        if let Some(path) = own.lines().find_map(|l| l.strip_prefix("0::")) {
-            let mut dir = Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
-            let mut least: Option<u64> = None;
-            loop {
-                if let Some(r) = v2_room(&dir) {
-                    least = Some(least.map_or(r, |l| l.min(r)));
-                }
-                if dir == Path::new("/sys/fs/cgroup") || !dir.pop() {
-                    break;
-                }
-            }
-            return least;
+        if own.lines().any(|l| l.starts_with("0::")) {
+            let (bytes, limit) = cgroup::bound(Path::new(CGROUP), &own)?;
+            return Some(limit.saturating_sub(bytes));
         }
         let path = own.lines().find_map(|l| {
             let mut parts = l.splitn(3, ':');
@@ -297,30 +442,23 @@ mod imp {
         v1_room(&dir)
     }
 
-    fn read_u64(path: &Path) -> Option<u64> {
-        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    pub fn charge() -> Option<super::Charge> {
+        let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        cgroup::charge(Path::new(CGROUP), &own)
     }
 
-    fn stat(path: &Path, keys: &[&str]) -> Option<u64> {
-        let text = std::fs::read_to_string(path).ok()?;
-        let mut sum = None;
-        for l in text.lines() {
-            let mut it = l.split_whitespace();
-            if let (Some(k), Some(v)) = (it.next(), it.next()) {
-                if keys.contains(&k) {
-                    sum = Some(sum.unwrap_or(0) + v.parse::<u64>().ok()?);
-                }
-            }
+    /// `/proc/self/statm`'s second field, the pages resident: a line of
+    /// seven numbers the kernel writes without walking the mappings, as
+    /// `/proc/self/status` and `smaps` do.
+    pub fn resident() -> Option<u64> {
+        extern "C" {
+            fn getpagesize() -> i32;
         }
-        sum
-    }
-
-    fn v2_room(dir: &Path) -> Option<u64> {
-        // "max" for none, which does not parse.
-        let max = read_u64(&dir.join("memory.max"))?;
-        let current = read_u64(&dir.join("memory.current"))?;
-        let file = stat(&dir.join("memory.stat"), &["file"]).unwrap_or(0);
-        Some(max.saturating_sub(current.saturating_sub(file)))
+        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+        let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+        // SAFETY: the call takes nothing and reads no memory of ours.
+        let page = unsafe { getpagesize() };
+        Some(pages * u64::try_from(page).ok()?)
     }
 
     fn v1_room(dir: &Path) -> Option<u64> {
@@ -347,6 +485,14 @@ mod imp {
 )))]
 mod imp {
     pub fn room() -> Option<u64> {
+        None
+    }
+
+    pub fn resident() -> Option<u64> {
+        None
+    }
+
+    pub fn charge() -> Option<super::Charge> {
         None
     }
 }
@@ -404,8 +550,32 @@ mod imp {
     const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x100;
     const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x200;
 
+    /// `PROCESS_MEMORY_COUNTERS`: a length, the page faults, then sizes.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemory {
+        cb: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged_pool: usize,
+        quota_paged_pool: usize,
+        quota_peak_non_paged_pool: usize,
+        quota_non_paged_pool: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        /// psapi's `GetProcessMemoryInfo`, which kernel32 has exported
+        /// under this name since Windows 7: no other library to link.
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut ProcessMemory,
+            cb: u32,
+        ) -> i32;
         fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
         fn QueryInformationJobObject(
             job: *mut c_void,
@@ -433,6 +603,26 @@ mod imp {
             return None;
         }
         Some(job_limit().map_or(s.avail_phys, |l| l.min(s.avail_phys)))
+    }
+
+    /// The working set: Windows' resident memory, the pages of the files
+    /// it maps among them as on Linux and macOS.
+    pub fn resident() -> Option<u64> {
+        let mut m = ProcessMemory {
+            cb: std::mem::size_of::<ProcessMemory>() as u32,
+            ..ProcessMemory::default()
+        };
+        // SAFETY: the struct is the call's, its length passed and held in
+        // `cb` as the call asks; the process's pseudo-handle needs no
+        // closing.
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, m.cb) };
+        (ok != 0).then_some(m.working_set as u64)
+    }
+
+    /// A job's limit is on what its processes commit, not on a charge the
+    /// system reports as a cgroup's: none here.
+    pub fn charge() -> Option<super::Charge> {
+        None
     }
 
     /// The least memory limit the job the process is in sets, if it is in
@@ -475,5 +665,146 @@ mod tests {
             let r = super::room().expect("the system says");
             assert!(r > 0 && r < 1 << 50, "{r}");
         }
+    }
+
+    /// The process's resident memory as another reader of the same counter
+    /// tells it, read between two of ours and within half and twice them:
+    /// the binary's other tests allocate as this one runs. And its cgroup's
+    /// charge, where its group is charged, holds at least half the
+    /// process's own anonymous pages. These reach `resident`'s and
+    /// `charge`'s calls of the system in the sanitized tests (`make
+    /// sanitize`, docs/design/conventions.md#sanitizers), which run no
+    /// test of fennec-http's, whose `tests/resident.rs` holds the gauge.
+    #[test]
+    fn the_resident_memory_is_what_the_system_tells_of_the_process() {
+        /// `/proc/self/status`'s line `key`, in bytes.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        fn status(key: &str) -> u64 {
+            let text = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = text.lines().find_map(|l| l.strip_prefix(key)).unwrap();
+            let kb: u64 = line.split_whitespace().next().unwrap().parse().unwrap();
+            kb * 1024
+        }
+
+        /// What the system's other reader says, in bytes.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        fn told() -> Option<u64> {
+            Some(status("VmRSS:"))
+        }
+        #[cfg(target_os = "macos")]
+        fn told() -> Option<u64> {
+            let pid = std::process::id().to_string();
+            let out = std::process::Command::new("ps")
+                .args(["-o", "rss=", "-p", &pid])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let kb: u64 = String::from_utf8(out.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            Some(kb * 1024)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        fn told() -> Option<u64> {
+            None
+        }
+
+        #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
+        {
+            let before = super::resident().expect("the system says");
+            let other = told();
+            let after = super::resident().expect("the system says");
+            for r in [before, after] {
+                // A test binary's code and threads, and less than a machine.
+                assert!(r > 1 << 20 && r < 1 << 50, "{r}");
+            }
+            if let Some(other) = other {
+                let (lo, hi) = (before.min(after) / 2, before.max(after) * 2);
+                assert!(
+                    (lo..=hi).contains(&other),
+                    "ours {before} and {after}, the system's {other}"
+                );
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+            let charged = own
+                .lines()
+                .find_map(|l| l.strip_prefix("0::"))
+                .is_some_and(|g| {
+                    let dir =
+                        std::path::Path::new("/sys/fs/cgroup").join(g.trim_start_matches('/'));
+                    dir.join("memory.current").exists()
+                });
+            match super::charge() {
+                Some(c) => {
+                    let anon = status("RssAnon:");
+                    assert!(c.bytes >= anon / 2, "{c:?}, the process's own {anon}");
+                }
+                None => assert!(!charged, "{own}: a charged group read as none"),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        assert_eq!(super::charge(), None);
+    }
+
+    /// A cgroup v2 tree under `root`: each group's path, its `memory.max`,
+    /// `memory.current` and `memory.stat`'s `file`, in MiB.
+    fn tree(root: &std::path::Path, groups: &[(&str, Option<u64>, u64, u64)]) {
+        const MIB: u64 = 1 << 20;
+        let _ = std::fs::remove_dir_all(root);
+        for (path, max, current, file) in groups {
+            let dir = root.join(path);
+            std::fs::create_dir_all(&dir).unwrap();
+            let max = max.map_or("max".to_string(), |m| (m * MIB).to_string());
+            std::fs::write(dir.join("memory.max"), format!("{max}\n")).unwrap();
+            std::fs::write(dir.join("memory.current"), format!("{}\n", current * MIB)).unwrap();
+            let stat = format!("anon 12345\nfile {}\nkernel 678\n", file * MIB);
+            std::fs::write(dir.join("memory.stat"), stat).unwrap();
+        }
+    }
+
+    /// The charge is of the group whose limit leaves the least room, which
+    /// is neither the process's own group nor the one with the least
+    /// limit, less its page cache; with no limit up the tree, the process's
+    /// own group's, with none; and nothing where the process names no v2
+    /// group. [`super::room`] reads the same group's room.
+    #[test]
+    fn the_charge_is_the_binding_group_s_less_its_page_cache() {
+        use super::{cgroup, Charge};
+        const MIB: u64 = 1 << 20;
+        let root = std::env::temp_dir().join(format!("fennecdb-cgroup-{}", std::process::id()));
+        // A node's 4 GiB nearly taken by others (200 MiB of room), the
+        // pod's 1 GiB half taken (512), the container under no limit.
+        tree(
+            &root,
+            &[
+                ("kubepods", Some(4096), 4000, 104),
+                ("kubepods/pod", Some(1024), 600, 88),
+                ("kubepods/pod/ctr", None, 500, 50),
+            ],
+        );
+        let own = "0::/kubepods/pod/ctr\n";
+        let binding = Charge {
+            bytes: 3896 * MIB,
+            limit: Some(4096 * MIB),
+        };
+        assert_eq!(cgroup::charge(&root, own), Some(binding));
+        assert_eq!(cgroup::bound(&root, own), Some((3896 * MIB, 4096 * MIB)));
+
+        tree(&root, &[("a", None, 10, 4), ("a/b", None, 7, 3)]);
+        let unbound = Charge {
+            bytes: 4 * MIB,
+            limit: None,
+        };
+        assert_eq!(cgroup::charge(&root, "0::/a/b\n"), Some(unbound));
+        assert_eq!(cgroup::bound(&root, "0::/a/b\n"), None);
+        // A v1 host names its controllers, and no `0::` group.
+        assert_eq!(cgroup::charge(&root, "4:memory:/a/b\n"), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

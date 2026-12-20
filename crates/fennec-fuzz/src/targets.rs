@@ -2662,6 +2662,12 @@ fn bucket_xml_seeds() -> Vec<Vec<u8>> {
         list(&format!("{}{}", c("p/b", "1"), c("p/a", "1")), "<IsTruncated>false</IsTruncated>"),
         list(&c("q/a", "1"), ""),
         list(&c("p/&#x41;&#66;", "1"), "<IsTruncated>true</IsTruncated>"),
+        // A sign before a reference's digits, which Rust's integer readers
+        // took (fixed 19 December 2026), a CDATA section and a comment
+        // holding an element; a page of nothing that names a next.
+        list(&c("p/&#+65;&#x+41;", "1"), "<IsTruncated>false</IsTruncated>"),
+        list(&c("p/<![CDATA[a]]>", "1"), "<!-- <Contents><Key>p/z</Key></Contents> -->"),
+        list("", "<IsTruncated>true</IsTruncated><NextContinuationToken>t-61</NextContinuationToken>"),
         "<InitiateMultipartUploadResult><Bucket>b</Bucket><Key>p/i</Key><UploadId>VXBsb2FkIElE</UploadId></InitiateMultipartUploadResult>".to_string(),
         "<CompleteMultipartUploadResult><ETag>&quot;e-3&quot;</ETag></CompleteMultipartUploadResult>".to_string(),
         "\n\n   <Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>".to_string(),

@@ -430,9 +430,10 @@ pub(crate) mod tests {
         let (head, body) = v.req.split_once("\n\n").unwrap_or((&v.req, ""));
         let mut lines = head.split('\n');
         let first = lines.next().unwrap();
-        let mut f = first.split(' ');
-        let method = f.next().unwrap();
-        let target = f.next().unwrap();
+        // `<method> <target> HTTP/1.1`, the target as the suite writes it:
+        // `get-space`'s holds a space.
+        let (method, rest) = first.split_once(' ').unwrap();
+        let target = rest.rsplit_once(' ').unwrap().0;
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let mut pairs: Vec<(String, String)> = Vec::new();
         for kv in query.split('&').filter(|s| !s.is_empty()) {
@@ -509,11 +510,16 @@ pub(crate) mod tests {
     /// AWS's SigV4 suite (botocore's copy) and S3's worked examples: each
     /// canonical request, string to sign and `Authorization` as AWS wrote
     /// them. The S3 examples name their key `AKIAIOSFODNN7EXAMPLE`, which
-    /// the file writes as the suite's, so one credential line serves.
+    /// the file writes as the suite's, so one credential line serves. Every
+    /// case the file holds is read (24 of the suite, 4 of S3's): the query
+    /// sorted by `name=value` joined fails `get-vanilla-query-order-encoded`
+    /// (`-` sorts before `=`), by its names alone `-order-key`, a path
+    /// encoded twice `get-space`, and a path's `$` kept as URL libraries
+    /// keep a sub-delimiter `get-special-character` alone.
     #[test]
     fn the_signer_meets_aws_vectors() {
         let vs = vectors();
-        assert!(vs.len() >= 8, "{} vectors", vs.len());
+        assert_eq!(vs.len(), 28, "{} vectors", vs.len());
         for v in &vs {
             let (creq, sts, authz) = sign_vector(v);
             assert_eq!(creq, v.creq, "{}: canonical request", v.name);

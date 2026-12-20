@@ -59,7 +59,7 @@ which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (566.8 KB, 196.0 brotli, against 851.8 and 294.3 with
+module with none (566.8 KB, 196.0 brotli, against 858.5 and 294.3 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
@@ -280,6 +280,126 @@ written 1 000 a request held 100 MB and holds 58, written as text 130 and
 7.0 ms, and builds and searches as fast (`make wasm-speed`), for 768
 bytes brotli. `web/fennec.test.js` holds an index over three chunks to the
 exact search, before and after an image.
+
+## Past the memory
+
+**A write past the module's memory is refused, never a trap.** A page's
+module has the memory its browser lets it grow to and no more, and never
+gives any back. A `Vec` the memory cannot grow for calls
+`handle_alloc_error`, which aborts -- in WebAssembly a trap, after which
+`guarded` stops every database of the module, the page's in-memory data
+lost. Under a capped memory (`--wasm-max-mem-pages=512`, 32 MiB) a replica
+seeded from a server holding 100 000 rows of 470 bytes trapped at 24 MiB:
+the store's segment, doubling from 4 MiB to its 8 MiB bound plus a frame,
+asked 8 389 040 bytes the memory had no room for.
+
+So the module's allocator (`Reserve` in fennec-wasm) holds 4 MiB aside once
+its memory is 16 MiB, and gives it up for an allocation the system has no
+room for, which is then made from it; the engine, told it is short
+(`set_short`, `engine/room.rs`), refuses the next document a `put` or a
+`set` would write (`room_for`, in `build_docs`, `put_with`'s loop and
+`set_row`) and every block that adds as it lands (`land`, by the quota's
+`grows`), the block put back as any failed one is. The reserve bounds what
+it has to hold to the rest of one document's write, the putting back and
+the answer. Each call into a database takes the reserve back first
+(`table()`), from the memory the refused block gave back; while it cannot,
+every block that adds is refused. Only 4 MiB free in one piece takes it
+back, and what a refused block gave back may not be in one piece: under a
+memory capped at 64 MiB and filled 500 rows at a time, the first refusal
+left the module short for good, deletes or not, before this change and
+after -- a page past its memory may have to open its database again to
+write. The memory is counted there in pages: at
+wasm32's 65 536, 4 GiB, its bytes are a 32-bit `usize`'s 0, and a module
+grown there that once gave its reserve up never took it back, refusing
+every write that adds from then on. What only takes away lands, and the
+database's own `_` collections: a landing the memory stopped empties its
+shape and writes its `_sync_shapes` row, as a server's quota lets a tenant
+delete its way back.
+
+What reads a statement or its parameters comes before any document is
+written, and holds as much as they are again or more: the reserve does not
+bound it. Under a memory capped at 32 MiB, a `put` of 8 000 rows of 470
+bytes from the builder -- 0.5 MB of text, 3.4 MB of parameters -- at 24 MiB
+trapped as its token list doubled to 262 144 places, and one of 19 000 rows
+as 8.8 MB of parameters at 23 trapped in the JSON's values, made a few bytes
+at a time through the reserve and past it. So the readers -- fennec-ql's
+lexer at each token, its parser at each expression, the JSON reader at each
+value -- ask `read_on`, refused once the call gave the reserve up
+(`SPENT`, set as it is given up and cleared as each call asks it back,
+`asked_back`), and `fennec_abi::prepare` asks it once more at its end: the
+call asks the reserve back again before it runs the statement. `SHORT`
+alone would not do: a module that cannot take its reserve back stays short
+from call to call, and reads and deletes, which take little, must run.
+Across 90 such writes, `insert` and `put` from 1 000 to 25 000 rows at 17
+to 29 MiB of 32, the module trapped 18 times before and none after.
+
+What asks more than the reserve at once falls back where the memory has no
+room to double it. A segment is sealed short of 8 MiB and another begun
+(`Store::land_sealed`), a `Mark` putting a block that sealed one back as
+one that filled it; the id index and the documents' maps grow by what the
+write needs and leave the module short (`doubled_or_short`), so every write
+that needs them to grow again is refused. The token list and a block's
+frames grow by `try_reserve`, the statement refused where they cannot
+(`frames_hold`, which keeps room for the claim and the sum `Block::record`
+closes the frames with in place): a `put` of 12 000 rows at 39 MiB of 64
+trapped as its frames doubled from 4 MiB to 8. Each is asked only in the branch
+that grows: asked of every frame, the segment's `Arc` looked at twice, it
+cost a 300 000-row seed 2% (1 137 to 1 160 ms at the median). A structure
+that comes to double past 4 MiB in the module owes the same; what remains --
+a hash table's or the graph's arrays, a read's answer copied out by `boxed`,
+the record a block of several collections is copied into as it lands, a
+persisted page's journal (its tail, and the image a rewrite copies), the
+list of one statement's hundreds of thousands of documents -- can still
+stop the module where the memory has no room for it, which then says to
+open the database again.
+
+`fennec_alloc`, the page's buffers, hands out the system's memory and never
+the reserve's: a text, a parameter or an image the memory cannot hold is
+refused before anything runs (`#write`, `#room`), and a sync's seed asks
+whether the memory can grow by its text's bytes before its first write
+(`roomIn`, [js-client.md](js-client.md#seeds-in-parts)), the replica left as
+it was. Pages grown for that ask stay for the seed that asked. Natively
+`Reserve` is the global allocator too, holding no reserve -- only the
+module's calls take one -- so a buffer `fennec_alloc` makes with `System`
+is freed through the allocator that made it (`fennec_free`, the `Vec`
+`fennec_load_owned` makes of it), as in the module: left natively to std's
+own allocator, the system's too at run time, Miri read the pair as two
+heaps, undefined behaviour (`make miri`).
+
+*What it costs.* The module: 878 201 bytes against 878 214 raw, 364 581
+against 364 735 gzip -9, 301 498 against 301 596 brotli -q 11 (main, then
+this, `make wasm` on macOS); built without its `#[global_allocator]` the
+same tree's is 6 221 bytes larger. 200 000 rows in 1 000-row puts, each module in one
+Node process alternately: 490.6 ms on main against 489.9 (median of 11).
+A 300 000-row seed of 170 bytes a row from `sync()` to `ready()`: 1 135.0
+against 1 143.0 ms (median of 15 alternate rounds, Node on an M1, load
+under 2), the module at 85.8 MiB against 84.4 after it. The readers' looks
+and the token list's and frames' fallbacks: 879 179 bytes against 878 214
+raw, 365 190 against 364 735 gzip -9, 301 937 against 301 596 brotli -q 11;
+the same seed 938.1 against 936.5 ms (median of 15 alternate rounds, load
+2.5 to 2.9). The allocator's retry written as a loop, its reserve an
+`AtomicPtr` -- a static `Sync` with no `unsafe impl` -- and an answer's
+buffer made in the block that fills it: 879 140 bytes against 879 179 raw,
+365 179 against 365 197 gzip -9, 301 767 against 301 847 brotli -q 11; the
+retry handed a closure it called twice was 879 443, the call written twice
+879 178. Each is compiled into the module alone: a native build reads
+and writes as it did. A page whose memory stays under 16 MiB holds no
+reserve and pays nothing.
+
+*Rejected.* A reserve of a fraction of the memory, which would cover every
+doubling: an eighth is 12.5% of what a page past its memory could hold,
+taken from the pages it is for. Checking room at each statement for what it
+might need: an index's doubling is not known before it is asked for, and a
+check that grows the memory grows it for good. Landing a seed in one block,
+which would put it back whole: the block's undo held 168.9 MB against 68.7
+([js-client.md](js-client.md#seeds-in-parts)). Fallible allocation through
+the store and the indexes (`try_reserve` and a `Result` at every push): the
+write path of every build for what only the module meets; the arrays
+found to double past the reserve take it, the rest the reserve covers. A
+check at a call's start for room in proportion to its text and parameters:
+a reading takes from about their size to many times it by its shape, a
+token a place of the list whatever its text's length, so the check either
+refuses what fits or passes what does not.
 
 ## The module's bytes held
 

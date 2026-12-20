@@ -1153,12 +1153,22 @@ pub fn merge(into: &mut BTreeMap<String, Family>, scrape: &str) {
     }
 }
 
+/// Families every scrape declares and only some machines sample: the
+/// cgroup's (`fennec_http::metrics`' `process_memory`), read in a cgroup v2
+/// alone and the limit where one is set. They carry no label, so a dump
+/// made where none is read is the one made where they are.
+const SAMPLED_WHERE_READ: [&str; 2] = [
+    "fennec_cgroup_memory_bytes",
+    "fennec_cgroup_memory_limit_bytes",
+];
+
 /// The metrics dump: every family with its type and labels. A family no
-/// scrape showed a sample of fails: its labels are not known.
+/// scrape showed a sample of fails, its labels not known, but
+/// [`SAMPLED_WHERE_READ`]'s.
 pub fn metrics_json(families: &BTreeMap<String, Family>) -> String {
     let unsampled: Vec<&str> = families
         .iter()
-        .filter(|(_, f)| f.samples == 0)
+        .filter(|(n, f)| f.samples == 0 && !SAMPLED_WHERE_READ.contains(&n.as_str()))
         .map(|(n, _)| n.as_str())
         .collect();
     assert!(

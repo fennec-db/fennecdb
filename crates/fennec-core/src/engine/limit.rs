@@ -92,46 +92,6 @@ impl Database {
         };
         limit(self, &landing).map_err(Error::Quota)
     }
-
-    /// Whether the writes of `b` from its `from`th on -- those whose frames
-    /// it still holds -- write a document into a collection of the app's or
-    /// change a schema other than by a drop. Stops at the first that does:
-    /// a `put`'s first frame.
-    pub(super) fn grows(&self, b: &Block, from: usize) -> bool {
-        let mut start = HEAD_ROOM;
-        let mut last: Option<(u32, bool)> = None;
-        for &(kind, cid, end) in &b.heads[from.min(b.heads.len())..] {
-            let op = b.frames.get(start).copied();
-            start = end;
-            let adds = match kind {
-                REC_DATA => op == Some(crate::store::OP_PUT),
-                REC_DROP => false,
-                // A slot's mark keeps a run's place, never room the
-                // tenant's rows take: a purge carrying one is let through.
-                super::REC_STATEMENT => op != Some(super::stored::OP_MARK),
-                _ => true,
-            };
-            if !adds {
-                continue;
-            }
-            let own = match last {
-                Some((c, own)) if c == cid => own,
-                _ => {
-                    let own = self
-                        .collections
-                        .values()
-                        .find(|c| c.id == cid)
-                        .is_some_and(|c| crate::declared::own(&c.schema.name));
-                    last = Some((cid, own));
-                    own
-                }
-            };
-            if !own {
-                return true;
-            }
-        }
-        false
-    }
 }
 
 impl Database {

@@ -243,6 +243,225 @@ test('a landing of parts cut short empties the shape as the replica opens', opts
   }
 });
 
+/**
+ * A process of its own running `script`, an ES module's text, with its
+ * module memory capped at `pages` (`--wasm-max-mem-pages` caps every memory
+ * of a process), handed `args`; its stdout read a line at a time.
+ */
+function capped(pages, script, args) {
+  const proc = spawn(process.execPath, [`--wasm-max-mem-pages=${pages}`, '--input-type=module', '-e', script, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+  alive.add(proc);
+  let stderr = '';
+  proc.stderr.on('data', (d) => (stderr += d));
+  const out = proc.stdout.setEncoding('utf8')[Symbol.asyncIterator]();
+  let buf = '';
+  const line = async () => {
+    for (;;) {
+      const at = buf.indexOf('\n');
+      if (at >= 0) {
+        const l = buf.slice(0, at);
+        buf = buf.slice(at + 1);
+        return l;
+      }
+      const { value, done } = await out.next();
+      if (done) assert.fail(`the child ended: ${stderr}`);
+      buf += value;
+    }
+  };
+  const close = () => {
+    alive.delete(proc);
+    proc.kill('SIGKILL');
+  };
+  return { proc, line, close };
+}
+
+/** What a capped child imports: the client and the module, by URL. */
+const childImports = `
+  import { readFileSync } from 'node:fs';
+  import { sync, Fennec } from ${JSON.stringify(new URL('./fennec.js', import.meta.url).href)};
+  const wasm = readFileSync(new URL(${JSON.stringify(new URL('./fennec.wasm', import.meta.url).href)}));
+  let capped = false;
+  try { new WebAssembly.Memory({ initial: 0 }).grow(513); } catch { capped = true; }
+  // The module's memory, as its instance hands it out, for its size in MiB:
+  // fennecdb's alone. Node 22's fetch instantiates its HTTP parser (llhttp)
+  // through this too, at the first request: taken as the last instance's,
+  // the gauge read the parser's 3 pages, and a page filling to 20 MiB wrote
+  // on until the memory itself was full.
+  const instantiate = WebAssembly.instantiate;
+  let memory;
+  WebAssembly.instantiate = async (...a) => {
+    const r = await instantiate(...a);
+    const { exports } = r.instance ?? r;
+    if (exports.fennec_alloc) memory = exports.memory;
+    return r;
+  };
+  const mib = () => memory.buffer.byteLength / 2 ** 20;
+  const noWrites = (url, init = {}) => (init.method ?? 'GET') !== 'GET' ? Promise.reject(new TypeError('fetch failed')) : fetch(url, init);
+`;
+
+// A page's module has the memory its browser lets it grow to, and no more:
+// a seed or a write past it ended the module (a trap), every database in it
+// lost. Node caps the memory for a whole process (`--wasm-max-mem-pages`),
+// so the replica runs in a process of its own, capped at 512 pages (32 MiB),
+// told by its stdin when to come back online: seeded, its write kept
+// pending by a fetch that sends no write, it goes offline while the server takes 48
+// MiB of rows -- past the ring, so it is seeded again -- and once back, the
+// seed is refused before anything of it lands: its error names the memory,
+// the replica holds its rows, cursor and pending write as they were, the
+// module answers, and the stream waits for `setOnline(true)` rather than
+// fetch the whole shape again. Then the page writes 500 rows at a time to
+// 20 MiB, and 8 000 at once: 3.7 MB of text, whose token list, doubling to
+// 6.3 MB, and values, made a few bytes at a time, trapped -- read past the
+// memory, the statement is refused before it runs, and the module answers
+// on, a write that takes away landing and the next that fits too.
+test("a seed or a write past the module's memory is refused, the replica as it was", opts, async () => {
+  const s = await server(['--changes', '64']);
+  const child = `${childImports}
+    import { createInterface } from 'node:readline';
+    const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+    let opened = 0;
+    const errors = [];
+    let refused;
+    const seen = new Promise((res) => { refused = res; });
+    const counted = (url, init) => {
+      if (String(url).includes('/tasks/changes')) opened++;
+      return noWrites(url, init);
+    };
+    const local = await Fennec.open(wasm);
+    const db = await sync({
+      url: process.argv[1], local, leader: false, fetch: counted,
+      shapes: [{ collection: 'tasks', where: { status: 'open' }, key: 'key' }],
+      // The first error the network made none of: its writes are sent nowhere.
+      onError: (e) => { if (!/fetch failed/.test(e.message)) errors.push(e.message) === 1 && refused(); },
+    });
+    await db.ready();
+    db.from('tasks').insert({ key: 'p', title: 'pending', status: 'open', priority: 9 }).catch(() => {});
+    const state = () => ({
+      keys: local.rows('get tasks select key order key limit 10').map((r) => r.key),
+      n: local.rows('get tasks count')[0].count,
+      cursor: db.status()[0].cursor,
+      seeded: db.status()[0].seeded,
+      pending: db.status()[0].pending,
+    });
+    const before = state();
+    db.setOnline(false);
+    process.stdout.write('offline\\n');
+    await lines.next();
+    db.setOnline(true);
+    await seen;
+    const refusedAt = Date.now();
+    const after = state();
+    const status = db.status()[0];
+    const row = (i) => ({ key: 'w' + i, title: 'w'.repeat(400) + i, status: 'open', priority: i });
+    // A write's promise settles once the server answers, which none is:
+    // one the replica refused has settled before the next task.
+    const local1 = (p) => Promise.race([p.then(() => null, (e) => e.message), new Promise((res) => setImmediate(() => res(null)))]);
+    let landed = 0, warmRefused = null;
+    while (mib() < 20 && !warmRefused) {
+      warmRefused = await local1(db.from('tasks').insert(Array.from({ length: 500 }, (_, i) => row(landed + i))));
+      if (!warmRefused) landed += 500;
+    }
+    const beforeWrite = state();
+    const at = mib();
+    const writeRefused = await local1(db.from('tasks').insert(Array.from({ length: 8000 }, (_, i) => row(landed + i))));
+    const afterWrite = state();
+    const gone = await local1(db.from('tasks').where('key', '=', 'w0').delete());
+    const small = await local1(db.from('tasks').insert({ key: 'q', title: 'q', status: 'open', priority: 1 }));
+    // The stream's first wait is 250 ms and a third more at most: a stream
+    // that went again on its own has by a second past the refusal.
+    await new Promise((res) => setTimeout(res, Math.max(0, 1000 - (Date.now() - refusedAt))));
+    process.stdout.write(JSON.stringify({
+      capped, before, after, error: errors[0], status: status.error, connected: status.connected,
+      opened, landed, warmRefused, at, writeRefused, beforeWrite, afterWrite, gone, small, last: state(),
+    }) + '\\n');
+    db.close();
+    process.exit(0);
+  `;
+  const { proc, line, close } = capped(512, child, [s.url]);
+  try {
+    assert.equal(await line(), 'offline');
+    for (let i = 0; i < 100_000; i += 5_000) {
+      const docs = [];
+      for (let j = i; j < i + 5_000; j++) docs.push({ key: `k${j}`, title: `${'t'.repeat(400)}${j}`, status: 'open', priority: j });
+      await s.run('put tasks $1', [docs]);
+    }
+    proc.stdin.write('go\n');
+    const r = JSON.parse(await line());
+    assert.equal(r.capped, true, 'the child is capped: a memory grown past it is refused');
+    assert.deepEqual(r.before.keys, ['a', 'b', 'p']);
+    assert.equal(r.before.pending, 1);
+    assert.ok(r.before.cursor > 0 && r.before.seeded, JSON.stringify(r.before));
+    assert.match(r.error, /^the seed of `tasks` is \d+\.\d MiB of rows, past what the module's memory can grow to hold: the replica is kept as it was$/);
+    assert.deepEqual(r.after, r.before, 'the replica as it was');
+    assert.match(r.status, /the module's memory/);
+    assert.equal(r.connected, false);
+    assert.equal(r.opened, 2, 'the stream opened at the start and once back online, and not again after the refusal');
+    assert.equal(r.warmRefused, null, `${r.landed} rows landed, the memory at ${r.at} MiB`);
+    assert.ok(r.at >= 20 && r.beforeWrite.n === r.landed + 3, `${r.landed} rows landed, the memory at ${r.at} MiB`);
+    assert.match(r.writeRefused, /^quota: the module's memory, \d+ MiB, has no room for the write: it is put back$/);
+    assert.deepEqual(r.afterWrite, r.beforeWrite, 'the write past the memory put back whole');
+    assert.equal(r.gone, null, 'a write that takes away lands');
+    assert.equal(r.small, null, 'a write that fits lands after it');
+    assert.equal(r.last.n, r.afterWrite.n, 'one row deleted, one written');
+    assert.equal(r.last.pending, r.afterWrite.pending + 2);
+  } finally {
+    close();
+    s.close();
+  }
+});
+
+// A seed whose text the memory has room for, landing more than it: 40 000
+// rows of a 256-dim vector are 20 MiB of text and 40 of `f32`s. The landing
+// runs out a part in: refused there by the module, never a trap -- doubled
+// from 4 MiB to 8, the store's segment trapped where the memory had no room
+// for it -- and the shape is emptied, never half seeded, the module
+// answering on and the stream waiting for `setOnline(true)`.
+test("a seed that runs out of the module's memory as it lands empties the shape, the module answering on", opts, async () => {
+  const s = await server();
+  await s.run('create collection vecs (key text @hash, e vector<256>)');
+  const zero = Array(256).fill(0);
+  for (let i = 0; i < 40_000; i += 5_000) {
+    await s.run('put vecs $1', [Array.from({ length: 5_000 }, (_, j) => ({ key: `v${i + j}`, e: zero }))]);
+  }
+  const child = `${childImports}
+    let opened = 0, refused;
+    const errors = [];
+    const seen = new Promise((res) => { refused = res; });
+    const local = await Fennec.open(wasm);
+    const db = await sync({
+      url: process.argv[1], local, leader: false,
+      fetch: (url, init) => { if (String(url).includes('/vecs/changes')) opened++; return noWrites(url, init); },
+      shapes: [{ collection: 'vecs', key: 'key' }],
+      onError: (e) => { if (!/fetch failed/.test(e.message)) errors.push(e.message) === 1 && refused(); },
+    });
+    await seen;
+    const at = Date.now();
+    await new Promise((res) => setTimeout(res, 1000));
+    const { cursor, seeded, connected } = db.status()[0];
+    process.stdout.write(JSON.stringify({
+      capped, error: errors[0], cursor, seeded, connected, opened, took: Date.now() - at,
+      n: local.rows('get vecs count')[0].count,
+      shape: local.rows('get _sync_shapes select cursor, seeded'),
+    }) + '\\n');
+    db.close();
+    process.exit(0);
+  `;
+  const { line, close } = capped(512, child, [s.url]);
+  try {
+    const r = JSON.parse(await line());
+    assert.equal(r.capped, true);
+    assert.match(r.error, /^quota: the module's memory, \d+ MiB, has no room for the write: it is put back$/);
+    assert.equal(r.n, 0, 'the shape emptied, never half seeded');
+    assert.deepEqual([r.cursor, r.seeded, r.connected], [0, false, false]);
+    assert.deepEqual(r.shape, [{ cursor: 0, seeded: false }]);
+    assert.ok(r.took >= 1000);
+    assert.equal(r.opened, 1, 'not opened again on its own');
+  } finally {
+    close();
+    s.close();
+  }
+});
+
 // A named statement is the server's: the replica holds its shapes' rows, not
 // the statements, so its local database refuses a call in the sync's words
 // and the call goes through the HTTP client -- what it wrote comes back
@@ -1243,6 +1462,50 @@ test('two replicas increment offline, and both land: the server holds +2, and bo
         "the server's sum on the replica",
       );
     }
+  } finally {
+    a.close();
+    b.close();
+    s.close();
+  }
+});
+
+// integrations/sync-scenarios.json holds what a replica shows in between,
+// over a scripted server; this holds where a real one and both replicas end.
+test('two replicas write the same rows, one of them offline: the server and both end at the write answered last', opts, async () => {
+  const s = await server();
+  await s.run('put tasks {key: "d", title: "four", status: "open", priority: 7}');
+  const [a, b] = [await open(s.url), await open(s.url)];
+  const shown = async (r) => (await r.from('tasks').select('key', 'title').order('key').rows()).map((x) => `${x.key}=${x.title}`);
+  try {
+    await a.ready();
+    await b.ready();
+    a.setOnline(false);
+    // a, offline: a set, a delete and a set, each shown at once.
+    a.from('tasks').where('key', 'a').update({ title: 'mine' }).catch(() => {});
+    a.from('tasks').where('key', 'b').delete().catch(() => {});
+    a.from('tasks').where('key', 'd').update({ title: 'mine' }).catch(() => {});
+    assert.deepEqual(await shown(a), ['a=mine', 'd=mine']);
+    // b, online, over the same rows: each answered before a's.
+    await b.from('tasks').where('key', 'a').update({ title: 'theirs' });
+    await b.from('tasks').where('key', 'b').update({ title: 'theirs' });
+    await b.from('tasks').where('key', 'd').delete();
+    assert.deepEqual(
+      (await s.run('get tasks where status = "open" select key, title order by key')).map((x) => `${x.key}=${x.title}`),
+      ['a=theirs', 'b=theirs'],
+    );
+    a.setOnline(true);
+    await a.pushed();
+    // a's are answered last: its set over b's set, its delete over b's
+    // set, and its set over the row b deleted, which writes no row.
+    const ends = ['a=mine'];
+    assert.deepEqual(
+      (await s.run('get tasks where status = "open" select key, title order by key')).map((x) => `${x.key}=${x.title}`),
+      ends,
+    );
+    for (const r of [a, b]) {
+      await until(async () => JSON.stringify(await shown(r)) === JSON.stringify(ends), 'the server\'s rows on the replica');
+    }
+    assert.equal(a.status()[0].pending, 0);
   } finally {
     a.close();
     b.close();

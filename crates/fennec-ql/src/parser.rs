@@ -5908,6 +5908,10 @@ impl Parser {
     }
 
     fn expr(&mut self) -> Result<Expr> {
+        // The browser module stops reading where the call gave its reserve
+        // up: each value a document's (`engine/room.rs`).
+        #[cfg(target_arch = "wasm32")]
+        fennec_core::engine::read_on()?;
         self.deepen()?;
         let outer = self.scope();
         let out = self.or_expr();

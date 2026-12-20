@@ -141,3 +141,9 @@ path = "tests/message_peak.rs"
 [[test]]
 name = "wipe"
 path = "tests/wipe.rs"
+
+# Apart: the resident memory it reads is the process's own, which another
+# test's allocations would move.
+[[test]]
+name = "resident"
+path = "tests/resident.rs"

@@ -491,6 +491,19 @@ pub(super) fn free_bytes(f: &File) -> Option<u64> {
     (done >= 0).then(|| info[1].saturating_mul(unit))
 }
 
+/// [`free_bytes`] of the volume the directory `dir` is on, through a
+/// handle that asks no access to it -- the volume's sizes need none -- with
+/// backup semantics, as a directory is opened.
+#[cfg(target_pointer_width = "64")]
+pub(super) fn free_in(dir: &Path) -> Option<u64> {
+    let f = OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .ok()?;
+    free_bytes(&f)
+}
+
 /// `FILE_REMOTE_PROTOCOL_INFO`, 116 bytes, where the redirector answers it.
 fn remote_protocol(f: &File) -> io::Result<[u32; 29]> {
     let mut info = [0u32; 29];

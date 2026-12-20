@@ -117,6 +117,9 @@ impl Sink for Holding {
     fn side(&self) -> Option<std::path::PathBuf> {
         self.sink.side()
     }
+    fn free_bytes(&self) -> Option<u64> {
+        self.sink.free_bytes()
+    }
     fn image_side(&self) -> Option<std::path::PathBuf> {
         self.sink.image_side()
     }
@@ -1360,6 +1363,10 @@ mod tests {
                 self.note("side");
                 None
             }
+            fn free_bytes(&self) -> Option<u64> {
+                self.note("free_bytes");
+                None
+            }
             fn image_side(&self) -> Option<std::path::PathBuf> {
                 self.note("image_side");
                 None
@@ -1405,6 +1412,7 @@ mod tests {
         assert!(s.syncing());
         s.land(1, &[], b"").unwrap();
         s.side();
+        s.free_bytes();
         s.image_side();
         s.adopt(
             std::path::Path::new("x"),
@@ -1429,6 +1437,7 @@ mod tests {
             "syncing",
             "land",
             "side",
+            "free_bytes",
             "image_side",
             "adopt",
             "sync_existing",

@@ -1536,6 +1536,86 @@
       ]
     },
     {
+      "name": "two clients set one row, one of them offline: back online its write goes before the streams, so the other's value never shows, and the row ends at the write answered last",
+      "covers": "sync.html#optimistic and mobile.html#sync: the other client's set lands at change 4 while this replica is offline; writes left from before go before the streams open again, and a stream resumed sends each row as it stands, so the replica shows its own value throughout and ends where the server does, at its own write, answered last at 5",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "online", "online": false, "expect": {"requests": [], "streams": []}},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "mine"}, "where": {"key": "a"}}, "expect": {
+          "requests": [], "pending": 1, "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2, "title": "two"}]}}},
+        {"do": "online", "online": true, "expect": {
+          "requests": [{"method": "POST", "path": "/query", "key": "<w1>", "body": [{"query": "set tasks {title: $1} where key = $2", "params": ["mine", "a"]}]}],
+          "streams": [], "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2, "title": "two"}]}}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {
+          "pending": 0, "streams": [{"path": "/tasks/changes?status=eq.open&since=3"}], "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2, "title": "two"}]}}},
+        {"do": "change", "seq": 5, "puts": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "mine"}], "dels": [], "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2, "title": "two"}]}}}
+      ]
+    },
+    {
+      "name": "two clients set one row, one of them offline: where its first send fails the streams open beside the write, the other's value shows until its own comes back, and the row ends at the write answered last",
+      "covers": "sync.html#optimistic and mobile.html#sync: the flip the docs name -- a row the stream brings while a write over it waits shows the server's value, the other client's set at change 4, until the write reaches the server and the stream brings the row back changed; its answer alone changes no row. The replica's write is answered last, at 5, and is where the server and the replica end. Pending rebase (a queued write applied again over the rows the stream brings) changes the steps in between, the replica showing its own value throughout; the end stays",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "online", "online": false},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "mine"}, "where": {"key": "a"}}, "expect": {
+          "requests": [], "pending": 1, "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2, "title": "two"}]}}},
+        {"do": "online", "online": true, "expect": {"requests": [{"key": "<w1>"}], "streams": []}},
+        {"do": "answer", "status": 0, "expect": {
+          "pending": 1, "streams": [{"path": "/tasks/changes?status=eq.open&since=3"}], "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2, "title": "two"}]}}},
+        {"do": "change", "seq": 4, "puts": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "theirs"}], "dels": [], "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1, "title": "theirs"}, {"id": 2, "title": "two"}]}}},
+        {"do": "fire", "expect": {"requests": [{"key": "<w1>", "body": [{"query": "set tasks {title: $1} where key = $2", "params": ["mine", "a"]}]}],
+          "pending": 1, "rows": {"tasks": [{"id": 1, "title": "theirs"}, {"id": 2, "title": "two"}]}}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 1, "title": "theirs"}, {"id": 2, "title": "two"}]}}},
+        {"do": "change", "seq": 5, "puts": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "mine"}], "dels": [], "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2, "title": "two"}]}}}
+      ]
+    },
+    {
+      "name": "a row one client deletes offline while another sets it shows the other's value until the delete comes back, then goes",
+      "covers": "sync.html#optimistic: the flip with a delete waiting -- the other client's set at change 4 brings the row back while this replica's delete of it waits, and the row goes once the stream brings the delete, answered last at 5, which is where the server and the replica end. Pending rebase changes the steps in between, the row gone throughout; the end stays",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "online", "online": false},
+        {"do": "write", "write": {"delete": "tasks", "where": {"key": "a"}}, "expect": {
+          "requests": [], "pending": 1, "rows": {"tasks": [{"id": 2, "title": "two"}]}}},
+        {"do": "online", "online": true, "expect": {"requests": [{"key": "<w1>"}], "streams": []}},
+        {"do": "answer", "status": 0, "expect": {
+          "pending": 1, "streams": [{"path": "/tasks/changes?status=eq.open&since=3"}], "rows": {"tasks": [{"id": 2, "title": "two"}]}}},
+        {"do": "change", "seq": 4, "puts": [{"id": 1, "key": "a", "priority": 1, "status": "open", "title": "theirs"}], "dels": [], "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 1, "title": "theirs"}, {"id": 2, "title": "two"}]}}},
+        {"do": "fire", "expect": {"requests": [{"key": "<w1>", "body": [{"query": "del tasks where key = $1", "params": ["a"]}]}], "pending": 1}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 1, "title": "theirs"}, {"id": 2, "title": "two"}]}}},
+        {"do": "change", "seq": 5, "puts": [], "dels": [1], "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 2, "title": "two"}]}}}
+      ]
+    },
+    {
+      "name": "a row one client sets offline while another deletes it stays gone: a set answered last writes only a row that is there",
+      "covers": "sync.html#optimistic: the other client's delete at change 4 reaches the replica while its set waits, and the set, answered after it at 5, reaches no row on the server, so nothing brings the row back: the server and the replica end without it. Pending rebase leaves this one as it is, a set applied again over no row writing none",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "online", "online": false},
+        {"do": "write", "write": {"update": "tasks", "set": {"title": "mine"}, "where": {"key": "a"}}, "expect": {
+          "requests": [], "pending": 1, "rows": {"tasks": [{"id": 1, "title": "mine"}, {"id": 2, "title": "two"}]}}},
+        {"do": "online", "online": true, "expect": {"requests": [{"key": "<w1>"}], "streams": []}},
+        {"do": "answer", "status": 0, "expect": {
+          "pending": 1, "streams": [{"path": "/tasks/changes?status=eq.open&since=3"}]}},
+        {"do": "change", "seq": 4, "puts": [], "dels": [1], "expect": {
+          "pending": 1, "rows": {"tasks": [{"id": 2, "title": "two"}]}}},
+        {"do": "fire", "expect": {"requests": [{"key": "<w1>"}], "pending": 1}},
+        {"do": "answer", "status": 200, "seq": 5, "expect": {
+          "pending": 0, "rows": {"tasks": [{"id": 2, "title": "two"}]}}}
+      ]
+    },
+    {
       "name": "a restart keeps its pending writes, their keys and its cursor",
       "covers": "mobile.html#sync and sync.html#persist: an app closed with writes unsent sends them when it opens again, in order, each once",
       "steps": [

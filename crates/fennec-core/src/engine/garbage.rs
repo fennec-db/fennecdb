@@ -38,6 +38,26 @@ pub struct Garbage {
     pub kept: u64,
 }
 
+/// The words a compact refused for want of room on its volume begins with
+/// ([`Database::compact_room`]): a server answers it 507, and its
+/// compacter counts and logs it as every refusal it meets, logged once
+/// while one stands whatever its numbers.
+pub const NO_ROOM: &str = "no room to compact";
+
+/// The room a compact leaves free beyond its new file, at least: 16 MiB,
+/// a few seconds of steady writes, where an eighth of a small file is
+/// less -- or the new file's own size, where that is less still: a 1 MiB
+/// file on a phone's last 10 MiB is compacted, its copy about 2 ms at 2.1 s
+/// a gigabyte ([`Database::compact_room`]).
+#[cfg(not(target_arch = "wasm32"))]
+const ROOM_LEAST: u64 = 16 << 20;
+
+/// The most a record's frame takes beyond its body: its kind, its
+/// collection's id and its length as varints, a checked record's width
+/// byte and its sum.
+#[cfg(not(target_arch = "wasm32"))]
+const RECORD_MOST: u64 = 1 + 5 + 10 + 1 + 4;
+
 impl Garbage {
     /// The bytes a compact would give back now.
     pub fn dead(&self) -> u64 {
@@ -223,6 +243,105 @@ impl Database {
     /// the lock, the whole of it.
     pub fn last_compact_held(&self) -> std::time::Duration {
         self.swap_held
+    }
+
+    /// What a compact of `which` -- every collection where `None` -- asks
+    /// of the volume before it writes: its new file at most, and the room
+    /// kept free beyond it, an eighth of it and [`ROOM_LEAST`] at least.
+    /// `(file, kept free)`.
+    ///
+    /// The file is what `image_into` writes, bounded from the counts the
+    /// database keeps, no record read: the collections compacted their
+    /// live records, every other one each of its records, dead or alive --
+    /// a `compact small` copied all of a `big` written over twice -- each
+    /// with the index of its records' places behind its counter
+    /// ([`crate::store::Store::image_bound`]) and its graphs' records
+    /// (`VectorIndex::record_bound`), and the schemas, statements and
+    /// frames. Not what the last compact kept beside the documents
+    /// ([`Garbage::kept`]): none after an open, where the index alone was
+    /// 18 of a new file's 80.8 MB at 6 000 000 ints, and the compact met
+    /// `ENOSPC` with the room its documents asked for.
+    ///
+    /// The old file stands until the new one is in place, and the writes
+    /// made meanwhile land in both: in the old file as they come, in the
+    /// new one as the compact catches up with them. A compact takes about
+    /// 2.1 s a gigabyte, so the eighth holds writes at a steady 30 MB/s
+    /// through it, and it grows with the file as the compact's time does,
+    /// where `fs::release`'s fixed gigabyte is the room between two looks.
+    /// With none, a compact that fits to the byte left the database's own
+    /// appends the volume's last bytes, and one of them refused is a
+    /// storage error, which stops every write until the file is opened
+    /// again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn compact_room(&self, which: Option<&str>) -> (u64, u64) {
+        let mut file = (MAGIC.len() + image_head(0).len()) as u64;
+        if self.history.following || !self.history.lineage.is_empty() {
+            file += RECORD_MOST + self.history.encode().len() as u64;
+        }
+        for name in &self.order {
+            let c = &self.collections[name];
+            let compacted = !matches!(which, Some(w) if w != name);
+            // Its schema, its counter and its data record.
+            file += 3 * RECORD_MOST + c.schema.encode().len() as u64 + 10;
+            file = file.saturating_add(c.store.image_bound(compacted));
+            for (field, ix) in &c.vectors {
+                if !ix.is_empty() {
+                    let named = 10 + field.len() as u64;
+                    file = file.saturating_add(RECORD_MOST + named + ix.record_bound());
+                }
+            }
+        }
+        for st in self.statements.iter() {
+            #[cfg(feature = "statements")]
+            let mark = self.mark_record(st).map_or(0, |m| m.len());
+            #[cfg(not(feature = "statements"))]
+            let mark = st.last.as_deref().map_or(0, |m| m.len());
+            file += 2 * RECORD_MOST + (st.encode().len() + mark) as u64;
+        }
+        (file, (file / 8).max(ROOM_LEAST.min(file)))
+    }
+
+    /// Refuses a compact of `which` whose new file the volume has no room
+    /// for ([`Self::compact_room`]): asked before its graph phase, again
+    /// before its rewrite beside the database begins, and under the lock
+    /// before any store changes -- one `statvfs` each. Where the sink
+    /// cannot say ([`Sink::free_bytes`]: the browser module, a sink in
+    /// memory, a file system that does not answer), the compact goes on as
+    /// it always did.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn room_to_compact(&self, which: Option<&str>) -> Result<()> {
+        match self.disk_free() {
+            Some(free) => self.room_in(which, free),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the room [`Self::compact_room`] asks for is in `free`
+    /// bytes: refused otherwise as an [`Error::Io`] naming both, before
+    /// anything is written, the database as it was.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn room_in(&self, which: Option<&str>, free: u64) -> Result<()> {
+        let (file, kept) = self.compact_room(which);
+        let need = file.saturating_add(kept);
+        if free >= need {
+            return Ok(());
+        }
+        Err(Error::Io(format!(
+            "{NO_ROOM}: its new file takes up to {file} bytes beside the old one and {kept} more \
+             are kept free for the writes meanwhile, {need} in all, and the volume has {free} free"
+        )))
+    }
+
+    /// The bytes free on the volume holding the database's file, as a
+    /// compact asks them ([`Sink::free_bytes`]): a server's
+    /// `fennec_disk_free_bytes`. `None` where there is no file, or the
+    /// volume does not say.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn disk_free(&self) -> Option<u64> {
+        self.sink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .free_bytes()
     }
 
     /// Whether a `create index` or a `compact` is running beside the
@@ -415,5 +534,342 @@ impl Drop for Compactor {
                 let _ = t.join();
             }
         }
+    }
+}
+
+/// A compact asks its volume for its room ([`Database::room_to_compact`])
+/// before it writes: a volume as full as each test needs, said by
+/// `fs::FREE` on the test's thread, never one filled.
+#[cfg(all(
+    test,
+    feature = "std-fs",
+    any(unix, windows),
+    target_pointer_width = "64"
+))]
+mod room_tests {
+    use super::*;
+    use crate::engine::unwinding::Scratch;
+    use crate::schema::{Field, Schema};
+    use crate::value::DataType;
+    use std::path::Path;
+
+    /// What `dir` holds, by name, and the file's bytes.
+    fn beside(dir: &Path, file: &Path) -> (Vec<String>, Vec<u8>) {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("read")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        (names, std::fs::read(file).expect("the file"))
+    }
+
+    /// The volume as `fs::free_in` says it, until the guard goes.
+    struct Free;
+    impl Free {
+        fn says(n: u64) -> Free {
+            crate::fs::FREE.with(|f| f.set(Some(n)));
+            Free
+        }
+    }
+    impl Drop for Free {
+        fn drop(&mut self) {
+            crate::fs::FREE.with(|f| f.set(None));
+        }
+    }
+
+    fn put(db: &mut Database, id: i64, body: &str) -> Result<Response> {
+        db.execute(&Statement::Put {
+            collection: "docs".into(),
+            docs: vec![vec![
+                ("id".into(), Expr::Lit(Value::Int(id))),
+                ("body".into(), Expr::Lit(Value::Text(body.into()))),
+            ]],
+            docs_param: None,
+            insert: false,
+            if_absent: false,
+            else_set: None,
+            require: None,
+            pick: None,
+        })
+    }
+
+    /// A file of `rows` rows, each written twice: half of it dead.
+    fn written(path: &Path, rows: i64) -> Database {
+        let mut db = crate::fs::open(path).expect("open");
+        let schema = Schema::new("docs", vec![Field::new("body", DataType::Text)]).expect("schema");
+        db.execute(&Statement::CreateCollection {
+            schema,
+            if_not_exists: false,
+        })
+        .expect("made");
+        for round in 0..2 {
+            for id in 1..=rows {
+                put(&mut db, id, &format!("{round}{}", "x".repeat(300))).expect("put");
+            }
+        }
+        db.sync().expect("sync");
+        db
+    }
+
+    /// The refusal's words, for the room a compact of every collection of
+    /// `db` asks and `free` bytes.
+    fn refusal(db: &Database, free: u64) -> String {
+        let (file, kept) = db.compact_room(None);
+        assert_eq!(kept, file.min(ROOM_LEAST), "a small file keeps the least");
+        format!(
+            "{NO_ROOM}: its new file takes up to {file} bytes beside the old one and {kept} more \
+             are kept free for the writes meanwhile, {} in all, and the volume has {free} free",
+            file + kept
+        )
+    }
+
+    /// The bytes of the file at `path`.
+    fn len(path: &Path) -> u64 {
+        std::fs::metadata(path).expect("the file").len()
+    }
+
+    /// `rows` documents into `collection`, made with `fields` where it is
+    /// not yet, each from its id, ten thousand a statement.
+    fn many(
+        db: &mut Database,
+        collection: &str,
+        fields: Vec<Field>,
+        rows: std::ops::RangeInclusive<i64>,
+        doc: impl Fn(i64) -> Vec<(String, Expr)>,
+    ) {
+        if db.collection(collection).is_err() {
+            let schema = Schema::new(collection, fields).expect("schema");
+            db.execute(&Statement::CreateCollection {
+                schema,
+                if_not_exists: false,
+            })
+            .expect("made");
+        }
+        let ids: Vec<i64> = rows.collect();
+        for part in ids.chunks(10_000) {
+            db.execute(&Statement::Put {
+                collection: collection.into(),
+                docs: part
+                    .iter()
+                    .map(|&id| {
+                        let mut d = vec![("id".to_string(), Expr::Lit(Value::Int(id)))];
+                        d.extend(doc(id));
+                        d
+                    })
+                    .collect(),
+                docs_param: None,
+                insert: false,
+                if_absent: false,
+                else_set: None,
+                require: None,
+                pick: None,
+            })
+            .expect("put");
+        }
+    }
+
+    /// The room a compact asks holds the file it writes -- each
+    /// collection's index behind its counter and its graphs' records
+    /// counted, none of which the last compact's `kept` holds after an
+    /// open, 0 then -- and stays near it where the documents are many and
+    /// small: 150 000 ints, and a graph of 3 000 vectors, each compacted
+    /// after an open. With the live bytes and `kept` alone, the first
+    /// asked 1.33 MB for a file of 1.78 -- here 1.84 -- and the second
+    /// 0.07 MB for one of 0.27, its graph never in the file before.
+    #[test]
+    fn the_room_a_compact_asks_after_an_open_holds_its_index_and_graphs() {
+        use crate::schema::{IndexKind, VectorIndexSpec};
+        use crate::value::VecPrec;
+        let scratch = Scratch::new("fennecdb-room-open");
+        let int = |id: i64| vec![("n".to_string(), Expr::Lit(Value::Int(id * 7)))];
+        let point = |id: i64| {
+            let v = vec![(id % 97) as f32, (id % 89) as f32, (id % 13) as f32, 1.0];
+            vec![("v".to_string(), Expr::Lit(Value::Vector(v)))]
+        };
+        type Fill<'a> = &'a dyn Fn(&mut Database);
+        let shapes: [(&str, Fill); 2] = [
+            ("ints", &|db| {
+                let n = vec![Field::new("n", DataType::Int)];
+                many(db, "ints", n.clone(), 1..=150_000, int);
+                many(db, "ints", n, 1..=75_000, int);
+            }),
+            ("graph", &|db| {
+                let v = vec![Field::new("v", DataType::Vector(4, VecPrec::F32))
+                    .indexed(IndexKind::Vector(VectorIndexSpec::default().resolved()))];
+                many(db, "graph", v.clone(), 1..=3_000, point);
+                many(db, "graph", v, 1..=1_000, point);
+            }),
+        ];
+        for (shape, fill) in shapes {
+            let path = scratch.0.join(format!("{shape}.fennec"));
+            {
+                let mut db = crate::fs::open(&path).expect("open");
+                fill(&mut db);
+                db.sync().expect("sync");
+            }
+            let mut db = crate::fs::open(&path).expect("open again");
+            assert_eq!(db.garbage().kept, 0, "{shape}: an open keeps none");
+            let (file, _) = db.compact_room(None);
+            db.execute(&Statement::Compact(None)).expect("compacted");
+            let wrote = len(&path);
+            assert!(file >= wrote, "{shape}: {file} asked for a file of {wrote}");
+            if shape == "ints" {
+                assert!(file - wrote < wrote / 20, "{shape}: {file} for {wrote}");
+            }
+        }
+    }
+
+    /// A compact naming one collection copies every other whole, dead
+    /// records and all, and asks room for them: `big`, written over twice,
+    /// beside a `small` of ten rows. Counted live, `compact small` asked
+    /// 1.03 MB and wrote 3.09, and on a volume between the two met
+    /// `ENOSPC` under the lock, which fails the database.
+    #[test]
+    fn a_compact_naming_one_collection_asks_room_for_the_others_whole() {
+        let scratch = Scratch::new("fennecdb-room-named");
+        let path = scratch.0.join("g.fennec");
+        let body = |round: i64| {
+            move |id: i64| {
+                let text = format!("{round}{id}{}", "x".repeat(500));
+                vec![("body".to_string(), Expr::Lit(Value::Text(text)))]
+            }
+        };
+        let fields = || vec![Field::new("body", DataType::Text)];
+        let mut db = crate::fs::open(&path).expect("open");
+        for round in 0..3 {
+            many(&mut db, "big", fields(), 1..=2_000, body(round));
+        }
+        many(&mut db, "small", fields(), 1..=10, body(0));
+        db.sync().expect("sync");
+        let big = db.collection("big").expect("big").store.total_bytes() as u64;
+        let (file, _) = db.compact_room(Some("small"));
+        assert!(file >= big, "{file} asked, {big} of `big` copied");
+        db.execute(&Statement::Compact(Some("small".into())))
+            .expect("compacted");
+        let wrote = len(&path);
+        assert!(file >= wrote, "{file} asked for a file of {wrote}");
+        // Every collection compacted asks the live bytes alone.
+        assert!(db.compact_room(None).0 < big / 2);
+    }
+
+    /// A `compact` under the lock -- the shell's, an embedding `execute`'s
+    /// -- with a byte less than its room is refused naming the room asked
+    /// and the room free, before any store changes: nothing written
+    /// beside the file, the file as it was, no compaction counted, and the
+    /// database taking writes. With the room to the byte, it runs.
+    #[test]
+    fn a_compact_under_the_lock_is_refused_where_its_file_would_not_fit() {
+        let scratch = Scratch::new("fennecdb-room-lock");
+        let path = scratch.0.join("g.fennec");
+        let mut db = written(&path, 200);
+        let g = db.garbage();
+        let (file, kept) = db.compact_room(None);
+        assert!(g.dead() > 0 && file > 0, "{g:?}");
+        let stood = beside(&scratch.0, &path);
+        let short = file + kept - 1;
+        let free = Free::says(short);
+        match db.execute(&Statement::Compact(None)) {
+            Err(Error::Io(m)) => assert_eq!(m, refusal(&db, short)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            beside(&scratch.0, &path),
+            stood,
+            "nothing written beside it"
+        );
+        assert_eq!((db.compactions(), db.garbage()), (0, g));
+        assert!(db.failure().is_none(), "{:?}", db.failure());
+        drop(free);
+        let _free = Free::says(file + kept);
+        db.execute(&Statement::Compact(None))
+            .expect("room to the byte");
+        assert_eq!(db.compactions(), 1);
+        assert!(db.garbage().file < g.file, "{:?}", db.garbage());
+        put(&mut db, 1, "after").expect("writes go on");
+    }
+
+    /// A `compact` beside the database -- a server's statement -- is
+    /// refused before its graph phase where its file would not fit, and
+    /// asked again as its side file is made: room taken by the writes
+    /// during the graph phase refuses it there, no side file left.
+    #[test]
+    fn a_compact_beside_the_database_asks_before_its_graphs_and_its_file() {
+        let scratch = Scratch::new("fennecdb-room-beside");
+        let path = scratch.0.join("g.fennec");
+        let db = std::sync::RwLock::new(written(&path, 200));
+        let (file, kept) = db.read().expect("lock").compact_room(None);
+        let words = |free| refusal(&db.read().expect("lock"), free);
+        let stood = beside(&scratch.0, &path);
+        let short = file + kept - 1;
+        {
+            let _free = Free::says(short);
+            let mut graphs = 0;
+            let r = Database::maintain_with(&db, &Statement::Compact(None), &mut || graphs += 1);
+            match r {
+                Some(Err(Error::Io(m))) => assert_eq!(m, words(short)),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(graphs, 0, "refused before its graph phase");
+        }
+        assert_eq!(
+            beside(&scratch.0, &path),
+            stood,
+            "nothing written beside it"
+        );
+        // Room at the first look, none as the side file is made.
+        let _free = Free::says(file + kept);
+        let mut looked = 0;
+        let r = Database::maintain_with(&db, &Statement::Compact(None), &mut || {
+            looked += 1;
+            crate::fs::FREE.with(|f| f.set(Some(short)));
+        });
+        assert_eq!(looked, 1, "refused before its rewrite's `during`");
+        match r {
+            Some(Err(Error::Io(m))) => assert_eq!(m, words(short)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(beside(&scratch.0, &path), stood, "no side file left");
+        let mut g2 = db.write().expect("lock");
+        assert_eq!((g2.compactions(), g2.failure()), (0, None));
+        put(&mut g2, 1, "after").expect("writes go on");
+    }
+
+    /// A host's compact on its own (`compact_when_due`, the native
+    /// library's `Compactor`, a server's compacter) meets the same refusal,
+    /// and the database stays due: the next look asks again, and once the
+    /// volume has the room the compact runs. A volume that cannot be asked
+    /// compacts as before.
+    #[test]
+    fn a_compact_on_its_own_is_refused_and_runs_once_there_is_room() {
+        let scratch = Scratch::new("fennecdb-room-due");
+        let path = scratch.0.join("g.fennec");
+        let db = std::sync::RwLock::new(written(&path, 200));
+        let (file, kept) = db.read().expect("lock").compact_room(None);
+        let words = refusal(&db.read().expect("lock"), 0);
+        let policy = CompactPolicy {
+            ratio: 0.4,
+            floor: 1,
+            memory: false,
+        };
+        let stood = beside(&scratch.0, &path);
+        {
+            let _free = Free::says(0);
+            for _ in 0..2 {
+                match compact_when_due(&db, &policy) {
+                    Some(Err(Error::Io(m))) => assert_eq!(m, words),
+                    other => panic!("{other:?}"),
+                }
+            }
+            assert_eq!(beside(&scratch.0, &path), stood);
+            let g2 = db.read().expect("lock");
+            assert!(g2.compact_due(&policy), "still due");
+            assert_eq!((g2.compactions(), g2.failure()), (0, None));
+        }
+        {
+            let _free = Free::says(file + kept);
+            assert!(matches!(compact_when_due(&db, &policy), Some(Ok(_))));
+        }
+        assert_eq!(db.read().expect("lock").compactions(), 1);
+        assert!(crate::fs::FREE.with(|f| f.get()).is_none());
     }
 }

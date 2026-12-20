@@ -41,7 +41,11 @@ part into a collated collection (`#landSeed`), put back for the data it
 lacks; several there fetch it all first. In a file (`openFile`), which
 holds each statement as it lands, the shape's row says `LANDING` until the
 cursor is written; an open finding it, or a write refused half way,
-empties the shape before anything reads it (`#emptyShape`).
+empties the shape before anything reads it (`#emptyShape`). A seed whose
+text the module's memory cannot grow to hold is refused before its first
+write, the replica as it was (`roomIn`), and a stream refused for the
+module's memory opens again at `setOnline(true)` alone: waiting makes no
+room.
 **[A page's IndexedDB calls share one connection, and let it go when
 asked.](../docs/design/js-client.md#in-real-browsers)** `persist`,
 `restore`, `putState` and `getState` reach the store through `inStore`, on

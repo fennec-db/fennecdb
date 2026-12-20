@@ -172,7 +172,12 @@ token's in process against 2.2-2.9 on main, a field list 2.3-2.8 against
 3.0-3.7, a transition 2.2-2.6, answering its row 4.1-4.9 against 4.6-5.6;
 over HTTP 5.0 us of 45 under a plain rule, 5.7-5.9 a field list, 6.1-6.8
 a transition and 8.7-9.3 answering, main's 5.1, 5.8-6.0 and 8.5-9.0 (`make
-policy-bench`, three runs each in turns). The browser module registers no
+policy-bench`, three runs each in turns). Run once more on 2026-12-19 (main
+after #925, an Apple M1 with 8 GiB, macOS 26.7, the load 2.0 as it began),
+the server token's `set` took 25.2 us over HTTP, 3.0 more under a plain
+rule, 3.5 a field list, 3.8 a transition and 4.8 answering; in process
+0.68, 1.05, 0.93 and 1.79 us more than its 1.21: the figures
+http-access.html quotes. The browser module registers no
 hook and has the `answering` loop `cfg`'d out: the size it was.
 A list claim goes after `in` (`room in $jwt.rooms` is read as `in
 [$jwt.rooms]`, which `bind` spreads; SQL's `room = any($jwt.rooms)`, which

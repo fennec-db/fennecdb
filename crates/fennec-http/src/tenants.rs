@@ -3404,6 +3404,7 @@ impl Tenants {
         Stats {
             tenants: names.len(),
             disk,
+            disk_free: fennec_core::fs::free_in(&self.dir),
             open,
             unlinked,
             node_streams: self.streams.as_ref().map(|s| s.connected()),
@@ -3725,6 +3726,9 @@ pub mod refusals {
 pub struct Stats {
     pub tenants: usize,
     pub disk: u64,
+    /// The bytes free on the volume holding `--dir`, which every tenant's
+    /// file is on: one `statvfs` a scrape. `None` where it does not say.
+    pub disk_free: Option<u64>,
     /// `(name, memory_bytes, frozen)`
     pub open: Vec<(String, usize, bool)>,
     /// The open tenants' vectors still to be linked into their graphs

@@ -5887,12 +5887,7 @@ impl VectorIndex {
         // graph's record and short of a worn one's, whose tombstones'
         // vectors doubled the buffer as they went in, the record held twice
         // while it moved: 71 MB of room for the P6 soak's 75 MB.
-        let after = self.deleted_count * self.data.stored_len(self.dim)
-            + 8
-            + self.aliases.len() * (lw + 8)
-            + 1
-            + 4 * n
-            + 8;
+        let after = self.after_lists(n, lw);
         out.reserve(64 + n * (dw + 4));
         out.push(match kept {
             true => GRAPH_VERSION_ALIASED_KEPT,
@@ -5939,6 +5934,48 @@ impl VectorIndex {
             put_le(out, doc, 8);
         }
         self.put_halves(n, read, out);
+    }
+
+    /// The bytes a record of `n` nodes takes after its lists: each
+    /// tombstone's vector, the aliases and their count, the halves, and
+    /// the eight a link is written whole in before its cut.
+    fn after_lists(&self, n: usize, lw: usize) -> usize {
+        self.deleted_count * self.data.stored_len(self.dim)
+            + 8
+            + self.aliases.len() * (lw + 8)
+            + 1
+            + 4 * n
+            + 8
+    }
+
+    /// The most [`Self::serialize_graph_into`] writes of this graph, or of
+    /// the one a compact rebuilds from it, from its counts and no list
+    /// read: what a compact asks its volume room for besides the documents
+    /// (`Database::compact_room`). Every node's ids, flags, level and
+    /// level-0 length, its level-0 list at its longest -- `m0` links of the
+    /// record's width, past which a list is cut -- and what follows the
+    /// lists, tombstones' vectors and all. The lists above level 0 are a
+    /// node in `m - 1` on average, by the levels `random_level` draws:
+    /// twice that many and sixteen more are counted, each at its longest,
+    /// as a rebuild draws them afresh. A graph linked at 100 000 x 768
+    /// wrote 72 bytes a node, against 122 here at `m` 16 -- 2% of a file
+    /// of 3 KB documents -- and one whose nodes wait to be linked far less,
+    /// which a compact under the lock links as it rebuilds it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn record_bound(&self) -> u64 {
+        let n = self.doc_ids.len();
+        let lw = link_width(n);
+        let mut head = Vec::new();
+        self.write_head(&mut head, true);
+        let above = 2 * n / (self.spec.m.max(2) - 1) + 16;
+        // The version, the head, three varints and the two widths, and a
+        // kept record's claim and sum.
+        let fixed = 1 + head.len() + 30 + 2 + 16;
+        (fixed
+            + n * (doc_width(&self.doc_ids) + 4)
+            + n * (1 + lw * self.m0)
+            + above * (3 + lw * self.m0)
+            + self.after_lists(n, lw)) as u64
     }
 
     /// Each of the `n` nodes' hash halves after a [`HALVES`] byte, a
@@ -6958,6 +6995,48 @@ mod tests {
         let r = ix.search(&[10.2, 0.0], 3, None, |_| true);
         assert_eq!(r[0].0, 10);
         assert_eq!(ix.len(), 200);
+    }
+
+    /// [`VectorIndex::record_bound`] holds the record a graph writes, and
+    /// the one a graph built afresh from its live nodes writes -- what a
+    /// compact under the lock rebuilds -- at every `m`, the levels above 0
+    /// many where `m` is small, with tombstones and with none.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_record_bound_holds_the_record_and_its_rebuild() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        for (m, nodes) in [(2, 3_000u64), (4, 2_000), (8, 1), (8, 5), (16, 4_000)] {
+            let spec = VectorIndexSpec { m, ..spec() };
+            let mut ix = VectorIndex::new(4, spec);
+            let mut vectors = Vec::new();
+            for doc in 0..nodes {
+                let v = [next(), next(), next(), next()];
+                ix.insert(doc, &v);
+                vectors.push(v);
+            }
+            let whole = ix.serialize_graph().len() as u64;
+            assert!(ix.record_bound() >= whole, "m {m}, {nodes}: {whole}");
+            for doc in (0..nodes).step_by(3) {
+                ix.remove(doc);
+            }
+            let (bound, worn) = (ix.record_bound(), ix.serialize_graph().len() as u64);
+            assert!(bound >= worn, "m {m}, {nodes} worn: {bound} < {worn}");
+            let mut fresh = VectorIndex::new(4, spec);
+            for doc in (0..nodes).filter(|d| d % 3 != 0) {
+                fresh.insert(doc, &vectors[doc as usize]);
+            }
+            let rebuilt = fresh.serialize_graph().len() as u64;
+            assert!(
+                bound >= rebuilt,
+                "m {m}, {nodes} rebuilt: {bound} < {rebuilt}"
+            );
+        }
     }
 
     /// limits.html's "bulk insert batch": a sixteenth of the graph, held

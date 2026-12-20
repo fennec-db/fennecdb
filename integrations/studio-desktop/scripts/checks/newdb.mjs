@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { STUDIO_MS, assertClean, CASE_BLIND, cmd, D, evalIn, lines, procs, quit, R, startApp, step, textOf, until, waitFor, waitStudio, log } from './lib.mjs';
+import { STUDIO_MS, assertClean, CASE_BLIND, cmd, D, evalIn, lines, procs, quit, R, startApp, step, textOf, until, waitFor, waitLauncher, waitStudio, log } from './lib.mjs';
 
 assertClean('before');
 const FOLDER = join(R, 'new-here');
@@ -17,8 +17,10 @@ const app = startApp('newdb', { FENNEC_DESKTOP_LAUNCHER: '1' });
 await waitFor((l) => l.what === 'ready', 60000, 'ready');
 // Drawn with what the main process answered (the bundled server's version, which only its answer
 // fills in): its page asks it through the RPC bridge, and on Windows a click before that bridge
-// is up went nowhere, the new-database window never asked for.
-await waitFor((l) => l.what === 'page-text' && l.key === 'launcher' && /New database/.test(l.text) && /Bundled server fennec-server/.test(l.text), 20000, 'the launcher drawn with the main process\'s answer');
+// is up went nowhere, the new-database window never asked for. Its page loaded first, as a cold
+// browser's first load is waited for: one 20 s wait for both timed out with the page's own
+// script not yet loaded (lib.mjs's waitLauncher).
+await waitLauncher();
 
 step('the launcher\'s button opens the window');
 let n = lines().length;

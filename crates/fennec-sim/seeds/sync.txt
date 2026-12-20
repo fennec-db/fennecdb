@@ -2,6 +2,8 @@
 # request that pinned it>`, a line each. A seed that failed is pinned by the
 # pull request that fixed it, and runs in every `make sim` and every pull
 # request's `sim` job from then on (crates/fennec-sim/CLAUDE.md).
+# Since #928 80 and 317 draw the other client's writes over the app's rows:
+# their faults as pinned, those writes new (H2 and F3 are held by tests).
 245 3000 sim-sync-real-stream: --request-rate refilled by the system's clock, and a setup --sync off lost
 317 3000 stream-run: a server back from a power loss numbered its next writes with changes the app's stream already had, and a resume past them was answered from the ring
 80 3000 sim-model-draw: a refused write's rows reached the next write's undo in a std set's order (H2)

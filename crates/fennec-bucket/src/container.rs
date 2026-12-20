@@ -2,11 +2,14 @@
 //! endpoint (docs/design/crates.md#the-bucket-client). Where no key pair is
 //! in the environment and `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` names a
 //! path on the container agent (`http://169.254.170.2`), or
-//! `AWS_CONTAINER_CREDENTIALS_FULL_URI` a URL -- sent
-//! `AWS_CONTAINER_AUTHORIZATION_TOKEN` as its `Authorization` where that is
-//! set -- a GET there answers a key pair, a session token and when they
-//! expire, as JSON; the bucket asks again five minutes before then
-//! ([`EARLY`]). EC2's IMDSv2 and STS's web identity are not read.
+//! `AWS_CONTAINER_CREDENTIALS_FULL_URI` a URL -- sent as its
+//! `Authorization` what `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`'s file
+//! holds where that is set, read again at every fetch (EKS Pod Identity's
+//! token, which the kubelet rotates in place), else
+//! `AWS_CONTAINER_AUTHORIZATION_TOKEN`, as the AWS SDKs take them -- a GET
+//! there answers a key pair, a session token and when they expire, as JSON;
+//! the bucket asks again five minutes before then ([`EARLY`]). EC2's IMDSv2
+//! and STS's web identity are not read.
 //!
 //! - **Bounded.** A fetch is dialed within [`FETCH`] and answered within
 //!   what is left of it, however the endpoint trickles its bytes; its
@@ -28,7 +31,9 @@
 //!   never grown, so no copy is freed unwiped -- and handed to a `Secret`.
 //!   A refusal names the field and what is wrong with it, never a byte of
 //!   the answer; the endpoint is named by its host and port alone, its
-//!   path (a task's id) and token never.
+//!   path (a task's id) and token never. A token file is read into a
+//!   buffer made once to [`TOKEN_FILE_MOST`] and wiped after the request
+//!   is sent; a refusal of it names the variable, never a byte of it.
 
 #![deny(clippy::arithmetic_side_effects)]
 
@@ -55,6 +60,10 @@ pub const AGAIN: i64 = 10;
 pub const NESTED_MOST: usize = 32;
 /// The longest path or token read from the environment.
 const NAMED_MOST: usize = 4096;
+/// The most a token file may hold: EKS Pod Identity's, a service account's
+/// JWT, is about a kilobyte.
+pub const TOKEN_FILE_MOST: usize = 16 << 10;
+const TOKEN_FILE: &str = "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE";
 
 /// What a fetch answered: the key pair and its token, and when they expire
 /// in seconds after 1970.
@@ -71,6 +80,16 @@ impl fmt::Debug for Fetched {
     }
 }
 
+/// What a fetch is sent as its `Authorization`.
+enum Auth {
+    None,
+    /// `AWS_CONTAINER_AUTHORIZATION_TOKEN`, read once.
+    Token(Secret),
+    /// `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`: the file read at every
+    /// fetch, its token rotated in place.
+    File(std::path::PathBuf),
+}
+
 /// Where the container's credentials are asked for.
 pub struct Endpoint {
     /// What is dialed: `host:port`, or `https://host:port`.
@@ -78,7 +97,7 @@ pub struct Endpoint {
     /// The `Host` a request names.
     host: String,
     path: String,
-    auth: Option<Secret>,
+    auth: Auth,
     within: Duration,
 }
 
@@ -90,6 +109,66 @@ impl fmt::Debug for Endpoint {
 
 fn graphic(s: &str) -> bool {
     !s.is_empty() && s.len() <= NAMED_MOST && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Whether a token may go in a header: printable ASCII and spaces, no
+/// line's end to start another field with.
+fn fits_header(t: &[u8]) -> bool {
+    t.iter().all(|b| (b' '..=b'~').contains(b))
+}
+
+/// The token a file holds, read into `buf` -- made once to its bound and
+/// one more byte, never grown -- its ends' white space taken off (a line's
+/// end a writer left): where in `buf` it lies.
+fn read_token(path: &std::path::Path, buf: &mut [u8]) -> io::Result<std::ops::Range<usize>> {
+    let refused = |why: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{TOKEN_FILE}'s file {why}"),
+        )
+    };
+    let mut f = std::fs::File::open(path)
+        .map_err(|e| io::Error::new(e.kind(), format!("{TOKEN_FILE}'s file: {e}")))?;
+    let mut n = 0usize;
+    while let Some(rest) = buf.get_mut(n..).filter(|r| !r.is_empty()) {
+        match f.read(rest) {
+            Ok(0) => break,
+            Ok(got) => {
+                // `got <= rest.len()`, what is left of `buf` past `n`.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    n += got;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("{TOKEN_FILE}'s file: {e}"),
+                ))
+            }
+        }
+    }
+    if n > TOKEN_FILE_MOST {
+        return Err(refused(&format!("is past {TOKEN_FILE_MOST} bytes")));
+    }
+    let held = buf.get(..n).unwrap_or_default();
+    let start = held
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(n);
+    let end = held
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(start, |i| i.saturating_add(1));
+    let token = buf.get(start..end).unwrap_or_default();
+    if token.is_empty() {
+        return Err(refused("is empty"));
+    }
+    if !fits_header(token) {
+        return Err(refused("holds a character no header may"));
+    }
+    Ok(start..end)
 }
 
 impl Endpoint {
@@ -142,15 +221,23 @@ impl Endpoint {
                  (169.254.170.2, 169.254.170.23, fd00:ec2::23): name an https:// URL"
             ));
         }
-        let auth = match set("AWS_CONTAINER_AUTHORIZATION_TOKEN") {
-            Some(t) if t.len() > NAMED_MOST || t.bytes().any(|b| !(b' '..=b'~').contains(&b)) => {
+        // The file before the variable, as the AWS SDKs take them: EKS Pod
+        // Identity names the file alone.
+        let auth = match (set(TOKEN_FILE), set("AWS_CONTAINER_AUTHORIZATION_TOKEN")) {
+            (Some(file), unused) => {
+                // Wiped as it drops, as a token taken is.
+                drop(unused.map(Secret::from));
+                Auth::File(file.into())
+            }
+            (None, Some(t)) if t.len() > NAMED_MOST || !fits_header(t.as_bytes()) => {
                 let mut t = t;
                 fennec_http::crypto::wipe_text(&mut t);
                 return Err(
                     "AWS_CONTAINER_AUTHORIZATION_TOKEN holds a character no header may".into(),
                 );
             }
-            t => t.map(Secret::from),
+            (None, Some(t)) => Auth::Token(Secret::from(t)),
+            (None, None) => Auth::None,
         };
         let host = match tls {
             true => authority.strip_suffix(":443"),
@@ -194,6 +281,18 @@ impl Endpoint {
 
     fn fetch_from(&self) -> io::Result<Fetched> {
         let start = Instant::now();
+        // Read before a byte is sent: a file that cannot be read asks
+        // nothing. Wiped as it drops, the request sent or not.
+        let mut file = WipedBuf(Vec::new());
+        let auth: &[u8] = match &self.auth {
+            Auth::None => &[],
+            Auth::Token(t) => t.as_bytes(),
+            Auth::File(path) => {
+                file.0 = vec![0; TOKEN_FILE_MOST.saturating_add(1)];
+                let at = read_token(path, &mut file.0)?;
+                file.0.get(at).unwrap_or_default()
+            }
+        };
         let s = dial::connect(&self.dial, self.within)?;
         let left = self.within.saturating_sub(start.elapsed());
         if left.is_zero() {
@@ -201,7 +300,6 @@ impl Endpoint {
         }
         let mut conn = Timed::new(s);
         conn.begin(left, 0);
-        let auth = self.auth.as_deref().unwrap_or_default();
         let mut head = Vec::with_capacity(
             128usize
                 .saturating_add(self.path.len())
@@ -217,9 +315,9 @@ impl Endpoint {
         ] {
             head.extend_from_slice(part.as_bytes());
         }
-        if self.auth.is_some() {
+        if !matches!(self.auth, Auth::None) {
             head.extend_from_slice(b"authorization: ");
-            head.extend_from_slice(auth.as_bytes());
+            head.extend_from_slice(auth);
             head.extend_from_slice(b"\r\n");
         }
         head.extend_from_slice(b"\r\n");
@@ -324,6 +422,15 @@ impl Drop for Bounded {
         let cap = self.bytes.capacity();
         self.bytes.resize(cap, 0);
         wipe(&mut self.bytes);
+    }
+}
+
+/// Bytes wiped as they drop: a token file's.
+struct WipedBuf(Vec<u8>);
+
+impl Drop for WipedBuf {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
     }
 }
 
@@ -790,11 +897,43 @@ mod tests {
             ]))
         };
         let e = full("http://127.0.0.1:9/creds").unwrap().unwrap();
-        assert_eq!(e.auth.as_deref(), Some("AUTHMARKER"));
+        assert!(matches!(&e.auth, Auth::Token(t) if &**t == "AUTHMARKER"));
         assert!(!format!("{e:?}").contains("AUTHMARKER"));
         assert!(full("http://169.254.170.23/get").unwrap().is_some());
         assert!(full("http://[fd00:ec2::23]/get").unwrap().is_some());
+        assert!(full("http://[FD00:EC2::23]:80/get").unwrap().is_some());
         assert!(full("http://localhost:8080/get").unwrap().is_some());
+        assert!(full("http://[::1]:8080/get").unwrap().is_some());
+        // Over plain HTTP, nothing else: a name that begins or ends like
+        // the agent's, the agent's address as a user's, its neighbours, EC2's
+        // metadata, an address written another way.
+        for u in [
+            "http://169.254.170.2.example/get",
+            "http://169.254.170.2@evil.example/get",
+            "http://127.0.0.1:80@evil.example/get",
+            "http://evil.example#@127.0.0.1/get",
+            "http://169.254.170.3/get",
+            "http://169.254.169.254/get",
+            "http://[fd00:ec2::24]/get",
+            "http://[::ffff:127.0.0.1]/get",
+            "http://localhost.example/get",
+            "http://0.0.0.0/get",
+            "http://2130706433/get",
+        ] {
+            assert!(full(u).is_err(), "{u}");
+        }
+        // The token's file before the token, as the SDKs take them.
+        let e = Endpoint::from_env(&env(&[
+            (
+                "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                "http://169.254.170.23/v1/credentials",
+            ),
+            ("AWS_CONTAINER_AUTHORIZATION_TOKEN", "AUTHMARKER"),
+            ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "/var/run/token"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert!(matches!(&e.auth, Auth::File(f) if f == std::path::Path::new("/var/run/token")));
         let e = full("http://metadata.example/SECRETPATH").unwrap_err();
         assert!(e.contains("https://") && !e.contains("SECRETPATH"), "{e}");
         assert!(full("http://127.0.0.1:9").is_err(), "no path");

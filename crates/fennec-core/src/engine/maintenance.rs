@@ -1370,6 +1370,12 @@ impl Database {
             }
             _ => None,
         };
+        // A compact the volume has no room for is refused before its graph
+        // phase: past it, each graph with a tombstone was rebuilt for a
+        // rewrite that could not be written, at every look of a server's.
+        if matches!(which, Rebuild::Compact(_)) {
+            self.room_to_compact(named)?;
+        }
         let every = matches!(which, Rebuild::Compact(None));
         let (floor, seq) = (self.worn_floor, self.changes.seq());
         let mut due = Vec::new();
@@ -1611,7 +1617,11 @@ impl Database {
     #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     fn begin_beside(&self, which: Option<&str>, replaced: &Replaced) -> Result<Option<Beside>> {
         self.may_write(true)?;
-        let Some(path) = self.sink.lock().unwrap_or_else(|e| e.into_inner()).side() else {
+        let (path, free) = {
+            let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
+            (sink.side(), sink.free_bytes())
+        };
+        let Some(path) = path else {
             return Ok(None);
         };
         // An image adopted since the graph phase -- an adoption waiting on
@@ -1627,6 +1637,11 @@ impl Database {
             }
             None => self.order.iter().map(String::as_str).collect(),
         };
+        // Asked again as the side file is made: the writes made during the
+        // graph phase, 50 s at 100 000 x 768, took the room it found.
+        if let Some(free) = free {
+            self.room_in(which, free)?;
+        }
         let side = crate::fs::SideFile::create(&path)?;
         let mut parts = Vec::with_capacity(self.order.len());
         for name in &self.order {

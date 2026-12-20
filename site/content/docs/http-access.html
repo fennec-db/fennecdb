@@ -372,9 +372,9 @@ orders  update(status, delivered_at, run_at, claim)  where courier = $jwt.sub an
     A rule naming <code>new.</code> grants <code>update</code> alone — a
     read, an insert or a delete has no row after, or none before — and
     one granting more stops the server at startup. A scoped
-    <code>set</code> of one row over HTTP on loopback took 5.0 µs more
-    than the server token's 45 µs under a plain rule, 5.7–5.9 under a
-    field list and 6.1–6.8 under a transition
+    <code>set</code> of one row over HTTP on loopback took 3.0 µs more
+    than the server token's 25.2 µs under a plain rule, 3.5 under a
+    field list and 3.8 under a transition, at the median on an Apple M1
     (<a href="https://github.com/fennec-db/fennecdb/tree/main/crates/fennec-http/examples/policy.rs"><code>make
     policy-bench</code></a>).</li>
   <li><b><code>append-only</code></b> is a line of its own,

@@ -32,6 +32,28 @@ them again pins what they read and the rows written since alone
 
 ### Storage
 
+**[A write past the module's memory is refused, never a
+trap.](../../../../docs/design/browser-module.md#past-the-memory)** The
+browser module's allocator holds a 4 MiB reserve once its memory is 16 MiB
+(fennec-wasm's `Reserve`, counted in pages): an allocation the memory cannot
+grow for is made from it, and the module is short (`room.rs`) until a call
+into it takes the reserve back. Meanwhile each further document of a `put`
+or a `set` (`room_for`, before its id is handed out) and every block that
+adds, as it lands (`land`), is refused and put back; what only takes away,
+and the database's own collections, land. What reads a statement or its
+parameters -- fennec-ql's lexer and parser, the JSON reader, then
+`fennec_abi::prepare` -- asks `read_on` as it goes, refused once the call
+gave the reserve up. What doubles past the reserve falls back rather than
+trap: a segment is sealed short (`land_sealed`), the id index and the
+documents' maps grow by what the write needs (`doubled_or_short`), the token
+list and a block's frames (`frames_hold`) by `try_reserve` or the statement
+is refused -- a structure that comes to double past 4 MiB in the module owes
+the same. `fennec_alloc` hands out the system's memory, never the
+reserve's, so a text or a seed the memory cannot hold is refused before it
+runs (`roomIn`). `web/fennec.sync.test.js` holds a seed and a write past a
+capped memory, `web/fennec.test.js` a statement read past it and a module at
+4 GiB.
+
 **[Writes are handed over to the mapped file.](../../../../docs/design/storage.md#handover)**
 Past `HANDOVER_AT` or `HANDOVER_DOCS`, `Database::hand_over` points the
 stores at it, never with a block open, the file the same byte for byte; on
@@ -119,7 +141,19 @@ copy reads each primary's write as it was made (`Schema::read_written`),
 refusing one made by other places. From the first store it changes until
 each points at the new file, a panic, a store refusing or a file the sink
 cannot map fails the database (`compact_unwound`, `repoint`); a refusal the
-server's compaction meets again is logged once and counted.
+server's compaction meets again is logged once and counted. A compact
+[asks its volume for its room](../../../../docs/design/storage.md#a-compact-asks-for-its-room)
+before it writes -- its graph phase, its side file, under the lock before
+any store changes (`Database::room_to_compact`, `Sink::free_bytes`, which
+every sink wrapping a file's passes on) -- the file it writes, bounded
+from the counts kept, never `kept`, which an open zeroes: the collections
+it names live, every other whole, each one's index behind its counter and
+its graphs' records (`Database::compact_room`, `Store::image_bound`,
+`VectorIndex::record_bound`, each tested to hold what is written), and an
+eighth more, 16 MiB at least or the file's size; short of it, refused as
+`Error::Io` naming both (`NO_ROOM`, 507), nothing written and the database
+not failed, logged once by its kind. A volume that does not say compacts
+as before.
 
 The file a compact, a checkpoint or an adopted image replaced is [let go
 of in steps](../../../../docs/design/storage.md#a-replaced-file-let-go-of-in-steps)

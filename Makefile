@@ -24,7 +24,7 @@ SCHEMA ?= 1
 STUDIO_SERVER ?=
 WASM_FEATURES = $(if $(FEATURES)$(filter 0,$(SCHEMA)),--no-default-features --features "$(if $(filter none,$(FEATURES)),,$(if $(FEATURES),$(FEATURES),full)) $(if $(filter 0,$(SCHEMA)),,schema)",)
 
-.PHONY: all test test-js sim sim-test upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden bucket-layout-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench browser-speed web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test
+.PHONY: all test test-js sim sim-test upgrade-check compat-check openapi-lint openapi-check openapi-golden api-check api-golden bucket-layout-golden sync-scenarios-check float-test fennecql-corpus fuzz fuzz-smoke fuzz-toolchain fuzz-seeds sanitize miri miri-toolchain builder-golden docs-builder schema-golden types types-check docs-types ffi ffi-bench sync-bench swift-test kotlin-test dart-test wasm wasm-lite wasm-min wasm-sizes wasm-speed wasm-exact-speed size-report packages version agents-md studio-test browser-test studio-desktop studio-desktop-dist studio-desktop-test studio-highlight statements-bench gzip-bench replay-bench hook-bench perf-gate perf-gate-io instr-compare file-bench browser-speed web serve server node shard shard-bench schedule-bench quota-bench request-rate-bench fence-bench tls-bench tls-dial-bench policy-bench wake-bench jwt-bench replica-bench node-archive-bench node-sync-bench concurrency-bench requests-bench mcp-bench pages-bench recon-bench seed-bench roundtrip-bench load-bench maintenance-bench churn-bench compact-bench open-bench opens-bench reopen-bench quant-bench scale-bench ycsb mirror-bench counters-bench queue-bench nearest-bench geo-bench small bench sweep collate-bench subquery-bench composite-bench lookup-bench ttl-bench growth-bench search-bench fuzzy-bench text-memory nocase-bench analytics-bench lists-bench stress-test enospc-test
 	python-test go-test dotnet-test languages-test examples-test recipes-test react-test langchain-test ai-sdk-test mcp-test cloudflare-test cloudflare-bench entry-bench \
 	compare beir import-test follow-bench \
 	pgvector-up pgvector-down pgvector-tls docker docker-run docker-compact docker-down grafana-check slow-client-check deploy-check drill chaos memory clean \
@@ -1437,14 +1437,19 @@ maintenance-bench:
 ## A vector collection written over -- 20 000 x 16 updated 500 000 times, the
 ## P6 soak's `docs` -- with nothing rebuilding its graph, then with a keeper
 ## rebuilding it beside the writer once its tombstones outnumber its live
-## nodes: the graph's nodes, heap and record, and each rebuild's time and
-## holds of the lock (crates/fennec-core/examples/churn.rs; CHURN_RATE
-## updates a second, 2 000 unless set; about five minutes).
+## nodes: the graph's nodes, heap and record, each rebuild's time and holds
+## of the lock, and at each look recall@10 of 200 `near`s against `exact`
+## and their p50 and p99 (crates/fennec-core/examples/churn.rs; CHURN_DIM
+## dimensions, 16 unless set, past 16 spanned by 16 hashed numbers;
+## CHURN_RATE updates a second, 2 000 unless set; about five minutes at 16).
+## A rebuild the writer outran ends its run, exit status 3: at 768
+## dimensions 2 000 a second did, 500 did not (CHURN_RATE=500).
+CHURN_DIM ?= 16
 CHURN_RATE ?= 2000
 churn-bench:
 	$(CARGO) build --release -p fennec-core --example churn
-	./target/release/examples/churn 20000 500000 16 none 0
-	./target/release/examples/churn 20000 500000 16 rebuild $(CHURN_RATE)
+	./target/release/examples/churn 20000 500000 $(CHURN_DIM) none 0
+	./target/release/examples/churn 20000 500000 $(CHURN_DIM) rebuild $(CHURN_RATE)
 
 ## `highlight()`, `snippet()` and `facet` over 100 000 documents: a row's
 ## marks against `match` alone, a facet by the buckets and by the scan, and
@@ -1801,3 +1806,19 @@ clean:
 ## LOGDIR (under /tmp) as tools/stress-test.sh says. Needs Docker.
 stress-test:
 	ITER="$(ITER)" CRATE="$(CRATE)" TIMEOUT="$(TIMEOUT)" BUSY="$(BUSY)" CPUS="$(CPUS)" IMAGE="$(IMAGE)" LOGDIR="$(LOGDIR)" ./tools/stress-test.sh
+
+## The full-disk tests (crates/fennec-server/tests/small_fs.rs), where the
+## kernel itself answers ENOSPC: a server's writes refused once its volume
+## fills, every answered one kept, and its compact on its own refused before
+## it writes. In a Linux container of the pinned rust image on a 256 MiB
+## tmpfs FENNEC_SMALL_FS names, the sources read-only, the cargo home and
+## target directory in the Docker volume fennec-enospc-<arch>, kept for the
+## next run. CI's Linux test job runs them on a tmpfs of its own. Needs
+## Docker
+ENOSPC_IMAGE = rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea
+enospc-test:
+	docker run --rm --init --tmpfs /small:size=256m \
+	  -v "$(CURDIR)":/src:ro -v fennec-enospc-$$(uname -m):/cache -w /src \
+	  -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target -e CARGO_TERM_COLOR=never \
+	  -e RUSTUP_TOOLCHAIN=$$(python3 tools/toolchain_check.py --release) -e FENNEC_SMALL_FS=/small \
+	  $(ENOSPC_IMAGE) cargo test --locked -p fennec-server --test all small_fs:: -- --test-threads 1

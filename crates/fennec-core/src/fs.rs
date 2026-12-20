@@ -1626,6 +1626,15 @@ impl Sink for FileSink {
         Some(beside(&self.path, "beside"))
     }
 
+    /// The volume the side file goes to: the file's directory's.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn free_bytes(&self) -> Option<u64> {
+        match self.path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => free_in(dir),
+            _ => free_in(Path::new(".")),
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn image_side(&self) -> Option<PathBuf> {
         Some(beside(&self.path, "taking"))
@@ -2986,6 +2995,41 @@ fn free_bytes(file: &File) -> Option<u64> {
     )))]
     {
         let _ = file;
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`free_in`] says on this thread, where a test sets it: a
+    /// volume as full as the test needs, with no volume filled.
+    pub(crate) static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The bytes the volume holding the directory `dir` gives this process
+/// ([`free_bytes`]), asked through a handle to the directory opened for the
+/// asking alone: what a compact asks before it writes its new file beside
+/// the database ([`Sink::free_bytes`]), and `/_metrics` of a server's
+/// volume. Never through a sink's own handle, whose lock a durability
+/// holds through its fsync, and never the database's file opened again by
+/// its name, which on Windows a rename over it would meet. `None` where
+/// the directory cannot be opened or the volume does not say.
+pub fn free_in(dir: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(free) = FREE.with(|f| f.get()) {
+        return Some(free);
+    }
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    {
+        free_bytes(&File::open(dir).ok()?)
+    }
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    {
+        windows::free_in(dir)
+    }
+    #[cfg(not(all(any(unix, windows), target_pointer_width = "64")))]
+    {
+        let _ = dir;
         None
     }
 }

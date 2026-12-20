@@ -21,6 +21,7 @@ mod primaries;
 mod providers;
 mod scheduled;
 mod shutdown;
+mod small_fs;
 mod start;
 mod stdin;
 mod studio;

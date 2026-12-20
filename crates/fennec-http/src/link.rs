@@ -18,7 +18,7 @@
 
 use fennec_core::engine::{
     compact_when_due_until, ended_by_image, CompactPolicy, Holds, Memory, AUTO_COMPACT_FLOOR,
-    AUTO_COMPACT_RATIO,
+    AUTO_COMPACT_RATIO, NO_ROOM,
 };
 use fennec_core::prelude::{Database, Error, Response};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -289,6 +289,19 @@ fn gone_refusals(refused: &mut Vec<(String, String)>, looked: &[String]) {
     refused.retain(|(what, _)| looked.contains(what));
 }
 
+/// What of a refusal's words tells whether it is news: one for room on
+/// the volume ([`NO_ROOM`]) by that alone, its numbers -- its new file's
+/// bytes and the volume's free ones, which every write and every other
+/// file moves -- left out. Compared whole, a server short of room under
+/// 20 writes a second logged it again at every look, 5 s apart, and a
+/// node as many lines as it had such tenants.
+fn refusal_kind(why: &str) -> &str {
+    match why.find(NO_ROOM) {
+        Some(at) => &why[..at + NO_ROOM.len()],
+        None => why,
+    }
+}
+
 /// Whether `what`'s refusal `why` is news: not the one logged last for it.
 /// `None` takes the one logged off, as a compact that ran does.
 fn refusal_is_news(what: &str, why: Option<&str>) -> bool {
@@ -372,13 +385,15 @@ pub(crate) fn said_beside(what: &str, done: std::fmt::Arguments, took: Duration,
 /// (`held::stops_since`), and the compact ends there, nothing written and
 /// nothing said: it rebuilds every graph with a tombstone, worn or not,
 /// and a delete, a close or the shutdown otherwise waited the build out.
+/// How it took the compact's end, `None` where none was due or it gave up
+/// in its graph phase.
 pub(crate) fn compact(
     what: &str,
     db: &Arc<RwLock<Database>>,
     since: crate::held::Mark,
     policy: &CompactPolicy,
     memory: Memory,
-) {
+) -> Option<Taken> {
     let before = db.read().unwrap_or_else(|e| e.into_inner()).garbage().file;
     let t = Instant::now();
     let stop = || {
@@ -388,10 +403,8 @@ pub(crate) fn compact(
         crate::tenants::held_at(&format!("{what}#stop"));
         crate::held::stops_since(db, since)
     };
-    let Some((r, holds)) = compact_when_due_until(db, policy, memory, &stop) else {
-        return;
-    };
-    taken(what, db, r.map(|_| before), t.elapsed(), &holds);
+    let (r, holds) = compact_when_due_until(db, policy, memory, &stop)?;
+    Some(taken(what, db, r.map(|_| before), t.elapsed(), &holds))
 }
 
 /// How [`compact`] took a compact's end, handed back for a test to read:
@@ -399,7 +412,7 @@ pub(crate) fn compact(
 /// a compaction's own ([`said_beside`]) -- `None` for a refusal logged
 /// already.
 #[derive(Debug, PartialEq)]
-enum Taken {
+pub(crate) enum Taken {
     Compacted,
     GivenUp(String),
     Refused(Option<String>),
@@ -451,11 +464,12 @@ fn taken(
         // is copied as it is), but a refusal that stands -- a location
         // outside the file it maps, a side file the disk will not take --
         // would be met every look: counted each time, and logged once in
-        // its words until it changes or a compact runs.
+        // its words until it changes or a compact runs -- one for room
+        // until its kind does, whatever its numbers (`refusal_kind`).
         Err(e) => {
             AUTO_COMPACTIONS_REFUSED.fetch_add(1, Ordering::Relaxed);
             let why = e.to_string();
-            let line = refusal_is_news(what, Some(&why)).then(|| {
+            let line = refusal_is_news(what, Some(refusal_kind(&why))).then(|| {
                 format!(
                     "{what}: could not compact: {why} (tried again at every look, logged again \
                      once the refusal changes)"
@@ -495,6 +509,86 @@ mod tests {
         assert_eq!(refused, [entry("tenant a"), entry("db.fennec")]);
         super::gone_refusals(&mut refused, &[]);
         assert!(refused.is_empty());
+    }
+
+    /// A compact on its own whose new file the volume has no room for is
+    /// refused before its graph phase -- nothing written beside the file --
+    /// counted at every look and logged once in its words, which name the
+    /// room asked and the room free, the database as it was: a sink whose
+    /// volume says it has 64 bytes. Logged once though a write between two
+    /// looks changed the room the next one asked.
+    #[test]
+    fn a_compact_with_no_room_is_refused_counted_and_logged_once() {
+        use super::{compact, Taken, AUTO_COMPACTIONS_REFUSED, NO_ROOM};
+        use fennec_core::engine::{CompactPolicy, Memory, Sink};
+        use fennec_core::prelude::Database;
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::{Arc, RwLock};
+        struct Full(std::path::PathBuf);
+        impl Sink for Full {
+            fn append(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+                Ok(())
+            }
+            fn rewrite(&mut self, _: &[u8]) -> fennec_core::error::Result<()> {
+                panic!("a compact with no room wrote its file")
+            }
+            fn side(&self) -> Option<std::path::PathBuf> {
+                Some(self.0.clone())
+            }
+            fn free_bytes(&self) -> Option<u64> {
+                Some(64)
+            }
+        }
+        let side = std::env::temp_dir().join(format!("fennec-link-full-{}", std::process::id()));
+        let mut db = Database::with_sink(Box::new(Full(side.clone())));
+        for q in [
+            "create collection docs (n int)",
+            "put docs {n: 1}",
+            "put docs {id: 1, n: 2}",
+        ] {
+            db.execute(&fennec_ql::parse_one(q).expect("parsed"))
+                .expect("ran");
+        }
+        let (file, kept) = db.compact_room(None);
+        let db = Arc::new(RwLock::new(db));
+        let policy = CompactPolicy {
+            ratio: 0.0,
+            floor: 0,
+            memory: false,
+        };
+        let what = "a test's full volume";
+        let refused = AUTO_COMPACTIONS_REFUSED.load(Relaxed);
+        let first = compact(what, &db, crate::held::mark(), &policy, Memory::default());
+        assert_eq!(
+            first,
+            Some(Taken::Refused(Some(format!(
+                "{what}: could not compact: io error: {NO_ROOM}: its new file takes up to {file} \
+                 bytes beside the old one and {kept} more are kept free for the writes meanwhile, \
+                 {} in all, and the volume has 64 free (tried again at every look, logged again \
+                 once the refusal changes)",
+                file + kept
+            ))))
+        );
+        assert!(AUTO_COMPACTIONS_REFUSED.load(Relaxed) > refused);
+        let refused = AUTO_COMPACTIONS_REFUSED.load(Relaxed);
+        // A write moves the room the next look asks, and the next look
+        // meets the refusal again: counted, not logged.
+        db.write()
+            .expect("lock")
+            .execute(&fennec_ql::parse_one("put docs {n: 3}").expect("parsed"))
+            .expect("written");
+        let asked = db.read().expect("lock").compact_room(None).0;
+        assert_ne!(asked, file, "the room asked moved");
+        assert_eq!(
+            compact(what, &db, crate::held::mark(), &policy, Memory::default()),
+            Some(Taken::Refused(None))
+        );
+        assert!(AUTO_COMPACTIONS_REFUSED.load(Relaxed) > refused);
+        let g2 = db.read().expect("lock");
+        assert_eq!((g2.compactions(), g2.failure()), (0, None));
+        assert!(!side.exists(), "nothing written beside the file");
+        drop(g2);
+        super::refusal_is_news(what, None);
     }
 
     /// A compact an image ended is logged as given up and counted as no

@@ -88,8 +88,11 @@ No outside audit has been made of this code, and 1.0 does not wait for
 one. In its place a review independent of the code's author went over the
 hand-written cryptography and sealed files, the tokens at the HTTP edge
 and the router, the PostgreSQL and SQLite readers, and replication and
-both C ABIs; each finding fixed was fixed with a test that fails without
-the fix, and those still open are named, with their place in the code, in
+both C ABIs, and in a second round the S3 client the server's archive in
+a bucket goes through (its SigV4 signing, a container's credentials and
+the readers of a store's answers); each finding fixed was fixed with a
+test that fails without the fix, and those still open are named, with
+their place in the code, in
 the rows of the [threat model](docs/design/security.md#the-boundaries)
 they belong to. What an outside audit would take -- the files, their sizes,
 the vectors and fuzzing that hold them, and the questions to start from --
