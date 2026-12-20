@@ -125,8 +125,9 @@ by the next stream admitted with keep-alive lines ten minutes apart; a
 failed ring by `a_ring_that_did_not_go_out_is_tried_again_at_the_next`
 and `a_watch_whose_own_ring_failed_is_let_go`, a
 stir by `a_stir_wakes_its_group_and_ends_its_streams_wait_alone`, which
-counts a wake a telling made (`Hub::came_back`), never one the platform
-makes of its own: Windows' `Condvar` returns with nothing told.
+counts a wake a ring made -- a group's `Condvar` is reached by
+`bell::Bell::notify_all` alone -- never one the platform makes of its own:
+Windows' `Condvar` returns with nothing told.
 
 **[`--tls-cert` and `--tls-key` make a listener HTTPS
 alone](../../../../docs/design/http.md#tls)**, `--metrics` too, each handshake on its
