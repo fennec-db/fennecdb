@@ -3586,17 +3586,32 @@ test("a tab taking the lead from another account's store stores nothing there an
   try {
     const root = client.connect(s.url, { token: 'root' });
     await root.run('create collection notes (owner text @hash, title text)');
-    // Her stream held till bob's tab read the key: she stores nothing before.
-    let go;
-    const read = new Promise((r) => (go = r));
-    const down = flaky({ on: 'refused' });
-    const theirs = async (u, init) => {
-      if (String(u).includes('/changes')) await read;
-      return down.fetch(u, init);
+    // Her tab takes the key's lock first, and stores nothing till bob's tab
+    // has read the key empty. Started together, the first to the lock was
+    // whichever start ran ahead -- its module compiled first, its store read
+    // first -- and where his was, hers waited for the key as his does below,
+    // and its `ready()` with it, till his tab closed: beside busy loops the
+    // test hung one run in 34 and one in 50, and on macOS CI. Her stream
+    // held instead did not keep her from storing: she stores as she leads.
+    let took;
+    let read;
+    const tookKey = new Promise((r) => (took = r));
+    const hisRead = new Promise((r) => (read = r));
+    const hers = {
+      request: (name, opts, fn) =>
+        locks.request(name, opts, async (lock) => {
+          if (name === 'fennecdb/persist:shared' && lock !== null) {
+            took();
+            await hisRead;
+          }
+          return fn(lock);
+        }),
     };
-    const starting = start('alice', { fetch: theirs });
+    const down = flaky({ on: 'refused' });
+    const starting = start('alice', { fetch: down.fetch, locks: hers });
+    await Promise.race([tookKey, starting.then(() => tookKey)]);
     const b = await start('bob');
-    go();
+    read();
     const a = await starting;
     await a.ready();
     assert.equal(a.status()[0].leader, true);
