@@ -3710,6 +3710,73 @@ waking to wait on -- 130.1, -1.9 and 34.1 ms of CPU for 100 closes, the
 write behind them 20.1, 9.6 and 24.0 ms at its last stream, since each
 stir of a wave woke again every thread back in its wait.
 
+**A stir's test counts the wakes a ring made.**
+`a_stir_wakes_its_group_and_ends_its_streams_wait_alone` waits 64 streams
+in two groups, stirs one and counts the waits woken. It counted every
+return of a wait, and on 19 December a Windows runner's stir "woke 96 of 64
+streams' waits" (`windows (http)`, job 155976408184, one failure in 30 runs
+of that job since the test came with #925; none in the Linux and macOS
+jobs). Rust's `Condvar` on Windows is `WaitOnAddress`, which Microsoft
+documents as allowed to return with nothing told, and the base's test
+counted every return. The log holds the count alone; 96 is consistent with
+the stir's 32 and one such return of each of the 64 waits: the base's test
+with every wait woken once before the stir, nothing told, and its first
+look after the stir 15.6 ms later (a Windows `Sleep(1)`), failed with "woke
+96 of 64" on an M1; looked at sooner, it failed with 48, 64 or 65, a count
+whose snapshot of begun and woken waits came out whole before the stir's
+wakes were in. Another split fits the log too and is not ruled out: the
+stir's wake of its group's address returning the other group's 32 waits as
+well, which would be a Windows stir waking threads of other groups. No test
+here can tell that from the platform's own wakes; the test holds what the
+code rings, and the close wave's saving on Windows is not measured. Not a
+wait's time -- its waits are two minutes and the count came within the
+look's minute -- nor a group placed otherwise: `Hub::join` fills groups by
+count alone. The job took 120 s because the assertion failed inside
+`thread::scope`, which joins the 63 waits left before the panic goes on. A
+count of waits begun held a second such failure: it passes `n` at a
+platform's wake, and a look for it equal to `n` would have waited its
+minute out.
+
+The test now counts what the code rings. A group's `Condvar` sits in a
+module of its own (`bell::Bell`), so nothing else in `sse.rs` reaches it:
+every wake of a group, a stir's, a write's or one written anywhere else, is
+`Bell::notify_all`, which in test builds counts its rings and takes the
+waits on it then as owed. A wait that comes back, under the hub's lock,
+with its bell rung since it began came back to a ring, any other to none: a
+stream holds the hub's lock whenever it is not in its wait, so a wait a
+ring reached comes back to it however the platform woke it. The one wake
+not counted is the test's own, as the platform's (`Bell::platform_wake`,
+test builds alone). Counted first where a group was told (`Group::tell`), a
+stir that told its group and woke another group's `Condvar` directly
+passed, the other group's 32 waits taken for the platform's, where the base
+had failed it; written so now, that wake is a ring, and the test fails. The
+test waits for every wait a ring reached to be back (`owed`), so a ring of
+another group is counted, not raced; reads each group's waits under the
+lock for "every stream waiting"; wakes every wait itself before the stir
+and the other group's as the stir rings, as the platform may; and holds
+that the stir rang its group alone, woke each of its waits -- the stirred
+stream's too, unless a platform's wake brought it to its flag first -- and
+none of the other group's, and ended that stream's wait alone, its own ring
+the one wake its group had after it. A failed assertion closes the hub
+(`Hub::close`), so the test ends then. It fails with the stir ringing every
+group, ringing none, ringing its group and waking the other's `Condvar`
+directly (the review's mutation, which the head before this passed in
+0.01 s), a wait ended at any wake, every stream on the first group's
+`Condvar`, one group a hub, and a bell that counts a ring and wakes no one,
+each in a second but a missing ring, which fails at the look's minute
+(61 s; 121 s where the close rings no one either). In `docker run --cpus=3`
+beside four busy loops (Linux, aarch64) the base's test passed 300 runs of
+300 -- Linux's futex `Condvar` made no such wake there -- and failed both
+runs with the platform's wakes injected, 120 s each; this test passed 1 000
+of 1 000, the platform's wakes in each. The release build's code is
+unchanged: `Bell` holds the `Condvar` alone and its calls are the
+`Condvar`'s, and fennec-http's release assembly (one codegen unit,
+aarch64), base and this, holds the same 2 842 functions and 609 346
+instructions, none differing once labels, constants' and exception tables'
+numbers, symbols' hashes and impls' indices are taken out and `Arc<Bell>`'s
+`drop_slow` is read as `Arc<Condvar>`'s, the one name that moved -- so the
+close wave was not measured again.
+
 ## Dialing HTTPS
 
 **Every HTTP dial takes HTTPS by its URL** (`fennec_http::dial`). An

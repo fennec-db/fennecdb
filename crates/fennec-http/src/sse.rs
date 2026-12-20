@@ -67,7 +67,7 @@ use fennec_core::prelude::*;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// The point that announces writes to waiting subscribers.
@@ -109,12 +109,6 @@ pub struct Hub {
     /// missed is a request never answered in the test's time.
     #[cfg(test)]
     poll_ms: AtomicU64,
-    /// The waits begun on a group's `Condvar`, and those it gave back:
-    /// what a test counts a stir's wakes by.
-    #[cfg(test)]
-    waits_begun: AtomicUsize,
-    #[cfg(test)]
-    wakes: AtomicUsize,
 }
 
 /// The change a hub's streams have been told of, and their waits for the
@@ -133,12 +127,99 @@ struct Mark {
 
 /// Streams that wait on one `Condvar`: a stir wakes its own group alone.
 struct Group {
-    cv: Arc<Condvar>,
+    cv: Arc<Bell>,
     /// Its streams ([`Member`]), and how many of them wait now: a group
     /// none waits in is not told.
     members: usize,
     waiting: usize,
 }
+
+/// A group's `Condvar`, in a module of its own: nothing else in this file
+/// reaches the `Condvar`, so every wake of a group, from anywhere, is a
+/// [`Bell::notify_all`]. A test counts a stir's wakes by its rings: a
+/// count of every wait's return took the platform's wakes for the stir's
+/// -- Windows' `Condvar` (`WaitOnAddress`) returns with nothing told, and
+/// a Windows runner's stir "woke 96 of 64" -- and a count of what a group
+/// was told missed a stir waking another group's `Condvar` directly
+/// (docs/design/http.md, "Closed streams"). A release build holds the
+/// `Condvar` alone.
+mod bell {
+    #[cfg(test)]
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Condvar, LockResult, MutexGuard, WaitTimeoutResult};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    pub(super) struct Bell {
+        cv: Condvar,
+        #[cfg(test)]
+        pub(super) counts: Counts,
+    }
+
+    /// A bell's rings and its waits, each moved under the hub's lock, as
+    /// every ring and wait of the hub's is: the times it rang, its waits
+    /// now, those a ring reached and not back yet, and the waits back to a
+    /// ring and back to none -- at their time, or woken by the platform.
+    #[cfg(test)]
+    #[derive(Default)]
+    pub(super) struct Counts {
+        pub(super) rung: AtomicUsize,
+        waits: AtomicUsize,
+        pub(super) owed: AtomicUsize,
+        pub(super) woken: AtomicUsize,
+        pub(super) unasked: AtomicUsize,
+    }
+
+    impl Bell {
+        /// Wakes every stream waiting on it.
+        pub(super) fn notify_all(&self) {
+            #[cfg(test)]
+            {
+                let c = &self.counts;
+                c.rung.fetch_add(1, SeqCst);
+                c.owed.store(c.waits.load(SeqCst), SeqCst);
+            }
+            self.cv.notify_all();
+        }
+
+        /// [`Condvar::wait_timeout`]. In a test a wait that comes back with
+        /// its bell rung since it began came back to a ring, any other to
+        /// none: a stream holds the hub's lock but in its wait, so a wait a
+        /// ring reached is counted to it however the platform woke it.
+        pub(super) fn wait_timeout<'a, T>(
+            &self,
+            guard: MutexGuard<'a, T>,
+            dur: Duration,
+        ) -> LockResult<(MutexGuard<'a, T>, WaitTimeoutResult)> {
+            #[cfg(test)]
+            let rung = {
+                self.counts.waits.fetch_add(1, SeqCst);
+                self.counts.rung.load(SeqCst)
+            };
+            let back = self.cv.wait_timeout(guard, dur);
+            #[cfg(test)]
+            {
+                let c = &self.counts;
+                c.waits.fetch_sub(1, SeqCst);
+                if c.rung.load(SeqCst) == rung {
+                    c.unasked.fetch_add(1, SeqCst);
+                } else {
+                    c.owed.fetch_sub(1, SeqCst);
+                    c.woken.fetch_add(1, SeqCst);
+                }
+            }
+            back
+        }
+
+        /// Each wait on it woken, nothing rung: what Windows' `Condvar`
+        /// may do of its own. A test's, and the one wake not counted.
+        #[cfg(test)]
+        pub(super) fn platform_wake(&self) {
+            self.cv.notify_all();
+        }
+    }
+}
+use bell::Bell;
 
 /// The streams a `Condvar` of a hub holds at most. A stream's client that
 /// moves stirs its group: on one `Condvar` a hub of 1 000 streams woke all
@@ -327,16 +408,12 @@ impl Hub {
                 None => timeout,
             };
             m.groups[member.group].waiting += 1;
-            #[cfg(test)]
-            self.waits_begun.fetch_add(1, Ordering::SeqCst);
             m = member
                 .cv
                 .wait_timeout(m, left)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
             m.groups[member.group].waiting -= 1;
-            #[cfg(test)]
-            self.wakes.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -484,7 +561,7 @@ impl Mark {
 struct Member<'a> {
     hub: &'a Hub,
     group: usize,
-    cv: Arc<Condvar>,
+    cv: Arc<Bell>,
 }
 
 impl Drop for Member<'_> {
@@ -3274,12 +3351,20 @@ mod tests {
     /// ends its stream's wait alone. Every stream on the hub's one
     /// `Condvar`, each of a wave's closes woke a hub of 1 000 streams to
     /// turns that found nothing: 1.56 ms of the node's CPU a close. Here
-    /// two groups wait; a stir wakes the first -- 32 wakes, 64 with the
-    /// stir telling the whole hub -- and ends one wait, the 31 woken with
-    /// it waiting on, 32 ended were a wake ending each; a write ends every
-    /// wait, each group told, a group a stir woke too. The waits are two
-    /// minutes long, so a wake missed is a wait not ended in the test's
-    /// minute, never one its time ended.
+    /// two groups wait; a stir rings the first's bell alone -- 32 wakes, 64
+    /// with the stir ringing the whole hub -- and ends one wait, the 31
+    /// woken with it waiting on; a write ends every wait, each group rung,
+    /// a group a stir woke too. A wake is counted where a ring made it
+    /// (`bell::Bell`, every wake of a group's `Condvar` but the platform's):
+    /// the platform wakes a wait of its own as well -- Windows' `Condvar`
+    /// (`WaitOnAddress`) returns with nothing told -- and every return
+    /// counted as the stir's, a Windows runner's stir "woke 96 of 64". The
+    /// platform here wakes every wait before the stir and the other
+    /// group's as the stir rings, ending none; the stir's own ring wakes
+    /// its group. The waits are two minutes long, so a wake missed is a
+    /// wait not ended in the test's minute, never one its time ended; a
+    /// failed assertion closes the hub, or the scope, joining the waits,
+    /// held the test that long.
     #[test]
     fn a_stir_wakes_its_group_and_ends_its_streams_wait_alone() {
         fn until(what: &str, done: impl Fn() -> bool) {
@@ -3289,14 +3374,47 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+        /// Closes its hub as it drops, a failed assertion's unwinding too:
+        /// every wait ends.
+        struct Closing<'a>(&'a Hub);
+        impl Drop for Closing<'_> {
+            fn drop(&mut self) {
+                self.0.close();
+            }
+        }
         let hub = Hub::new();
         let n = 2 * GROUP;
         let members: Vec<Member> = (0..n).map(|_| hub.join()).collect();
-        assert_eq!(hub.marked().groups.len(), 2, "{n} streams in groups");
+        {
+            let m = hub.marked();
+            assert_eq!(m.groups.len(), 2, "{n} streams in groups");
+            assert!(!Arc::ptr_eq(&m.groups[0].cv, &m.groups[1].cv));
+            for (i, member) in members.iter().enumerate() {
+                assert_eq!(member.group, i / GROUP, "stream {i}'s group");
+                assert!(
+                    Arc::ptr_eq(&member.cv, &m.groups[member.group].cv),
+                    "stream {i} waits on its group's Condvar"
+                );
+            }
+        }
+        // Each group's waits, counted under the hub's lock as one begins
+        // and until it is back: a wait the platform woke is counted still.
+        let waiting = || {
+            let m = hub.marked();
+            m.groups.iter().map(|g| g.waiting).collect::<Vec<_>>()
+        };
+        // One of each group's bell's counts, read under the hub's lock.
+        let counted = |count: fn(&bell::Counts) -> &AtomicUsize| {
+            let m = hub.marked();
+            (m.groups.iter())
+                .map(|g| count(&g.cv.counts).load(Ordering::SeqCst))
+                .collect::<Vec<_>>()
+        };
         let moved: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
         let ended = AtomicUsize::new(0);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::scope(|s| {
+            let _closing = Closing(&hub);
             for (i, (member, moved)) in members.iter().zip(&moved).enumerate() {
                 let (hub, ended, tx) = (&hub, &ended, tx.clone());
                 s.spawn(move || {
@@ -3305,24 +3423,38 @@ mod tests {
                     let _ = tx.send((i, seq));
                 });
             }
-            until("every stream waiting", || {
-                hub.waits_begun.load(Ordering::SeqCst) == n
+            until("every stream waiting", || waiting() == [GROUP, GROUP]);
+            for g in &hub.marked().groups {
+                g.cv.platform_wake();
+            }
+            // Each back to its wait, or a wait one ended.
+            until("the platform's wakes back", || {
+                counted(|c| &c.unasked).iter().sum::<usize>() >= n
+                    && (waiting() == [GROUP, GROUP] || ended.load(Ordering::SeqCst) > 0)
             });
+            assert_eq!(
+                ended.load(Ordering::SeqCst),
+                0,
+                "the platform's wakes ended waits"
+            );
             moved[0].store(true, Ordering::SeqCst);
             hub.stir(members[0].group);
-            // Its group woken, and each woken stream's wait ended or begun
-            // again.
+            hub.marked().groups[1].cv.platform_wake();
+            // Every wait a ring reached back, the stirred stream's ended:
+            // a stir's ring of another group is counted, not raced.
             until("the stirred group woken", || {
-                // The wakes first: a wait begins before it wakes.
-                let woken = hub.wakes.load(Ordering::SeqCst);
-                let begun = hub.waits_begun.load(Ordering::SeqCst);
-                woken >= GROUP && begun - woken + ended.load(Ordering::SeqCst) == n
+                ended.load(Ordering::SeqCst) == 1 && counted(|c| &c.owed) == [0, 0]
             });
-            let woken = hub.wakes.load(Ordering::SeqCst);
-            // A wake the platform makes of its own, and as many again.
+            let rung = counted(|c| &c.rung);
+            assert_eq!(rung, [1, 0], "a stir rang its stream's group alone");
+            // Each wait of its group, the stirred stream's too unless the
+            // platform woke that one to its flag first.
+            let woken = counted(|c| &c.woken);
             assert!(
-                woken <= GROUP + 4,
-                "a stir for one stream woke {woken} of {n} streams' waits"
+                (GROUP - 1..=GROUP).contains(&woken[0]) && woken[1] == 0,
+                "a stir for one stream woke {woken:?} of {n} streams' waits \
+                 (the platform {:?})",
+                counted(|c| &c.unasked)
             );
             let ended_by_stir = ended.load(Ordering::SeqCst);
             assert_eq!(
@@ -3343,8 +3475,9 @@ mod tests {
             }
         });
         drop(members);
-        let m = hub.marked();
-        assert!(m.groups.iter().all(|g| g.members == 0 && g.waiting == 0));
+        assert!(hub.marked().groups.iter().all(|g| g.members == 0
+            && g.waiting == 0
+            && g.cv.counts.owed.load(Ordering::SeqCst) == 0));
     }
 
     /// A stream of a token whose read rule names the fields it shows is
