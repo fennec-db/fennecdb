@@ -187,9 +187,9 @@ pub(super) fn graphs_hold(
 ) -> Result<()> {
     #[cfg(feature = "vector")]
     for (name, ix) in c.vectors.iter_mut() {
-        let placed = |d: &&Document| {
-            matches!(d.get(name), Some(Value::Vector(_)))
-                && !old.is_some_and(|o| same(o.get(name), d.get(name)))
+        let placed = |d: &&Document| match d.get(name) {
+            v @ Some(Value::Vector(_)) => !old.is_some_and(|o| kept(o.get(name), v)),
+            _ => false,
         };
         let n = docs.iter().filter(placed).count();
         if n > 0 && !ix.room_for_nodes(n) {
@@ -201,22 +201,42 @@ pub(super) fn graphs_hold(
     Ok(())
 }
 
-/// Room in `c`'s `@hash` and `@unique` tables for the key `doc` files in
-/// each, where it is not the one `old`, the version a `set` replaces, holds:
-/// the module keeps each table whole (`maps::Sharded`), and a full one
-/// doubles at its next key. Refused, put back, before the row is written,
-/// where the memory has no room to double one. Asked only where a table is
-/// full or `c` keeps a graph ([`row_holds`]).
+/// Room in `c`'s full `@hash` and `@unique` tables for the key `doc` files
+/// in each, where it is not the one `old`, the version a `set` replaces,
+/// holds: the module keeps each table whole (`maps::Sharded`), and a full
+/// one doubles at its next key. Refused, put back, before the row is
+/// written, where the memory has no room to double one. A table with room
+/// for a key more is not asked, nor its keys compared: asking it grows
+/// nothing ([`row_holds`]).
 #[cfg(target_arch = "wasm32")]
 #[inline(never)]
 fn hashes_hold(c: &mut Collection, doc: &Document, old: &Document) -> Result<()> {
     for (name, ix) in c.hashes.iter_mut() {
         let Some(ix) = ix.get_mut() else { continue };
-        if !same(old.at(name), doc.at(name)) && doc.at(name).is_some() && !ix.map.try_reserve(1) {
+        let new = doc.at(name);
+        if ix.map.len() == ix.map.capacity()
+            && new.is_some()
+            && !kept(old.at(name), new)
+            && !ix.map.try_reserve(1)
+        {
             return Err(refused());
         }
     }
     Ok(())
+}
+
+/// Whether `new` is the value `old` held, as [`same`] finds it, but by `==`
+/// first, which encodes neither: what `==` finds equal is keyed alike --
+/// `codec::encode_key` keys `-0.0` as `0.0`, and a sparse vector holds no
+/// zero -- so only values it finds apart are keyed, a field the row's
+/// writer changed. Keyed both, each `set` of a collection keeping a graph
+/// encoded its vector twice and its `@hash` key twice, a field the `set`
+/// did not write as well: 0.5 us a row, 4 to 8.5% of a `set` by key in the
+/// module (`docs/design/browser-module.md`).
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+fn kept(old: Option<&Value>, new: Option<&Value>) -> bool {
+    old == new || same(old, new)
 }
 
 /// Room in `c`'s indexes for what a `set`'s row adds to them, `old` the
@@ -226,15 +246,17 @@ fn hashes_hold(c: &mut Collection, doc: &Document, old: &Document) -> Result<()>
 #[cfg(target_arch = "wasm32")]
 #[inline(always)]
 pub(super) fn row_holds(c: &mut Collection, doc: &Document, old: &Document) -> Result<()> {
+    if c.vectors.iter().next().is_some() {
+        graphs_hold(c, std::slice::from_ref(doc), Some(old))?;
+    }
     let full = (c.hashes.iter()).any(|(_, ix)| {
         ix.built()
             .is_some_and(|ix| ix.map.len() == ix.map.capacity())
     });
-    if !full && c.vectors.iter().next().is_none() {
-        return Ok(());
+    match full {
+        true => hashes_hold(c, doc, old),
+        false => Ok(()),
     }
-    graphs_hold(c, std::slice::from_ref(doc), Some(old))?;
-    hashes_hold(c, doc, old)
 }
 
 /// Room in `c`'s indexes for what a `put`'s `docs` add, asked once before
@@ -244,7 +266,10 @@ pub(super) fn row_holds(c: &mut Collection, doc: &Document, old: &Document) -> R
 /// statement's keys would make one at a time, which past the memory
 /// trapped at 455 000 keys, 60 MiB of 64. Asked of each document, the
 /// look cost 100 000 rows put 1 000 at a time 0.6% in the module (fastest
-/// of 21); asked of the statement, nothing measurable.
+/// of 21). Asked of the statement, a table grows once for its keys: a
+/// `put` of 20 000 rows 4 to 5% faster than the module without the guard.
+/// A lone document is asked as it is written, of the collection looked up
+/// for it there (`put_with`).
 #[cfg(target_arch = "wasm32")]
 #[inline(never)]
 pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {
