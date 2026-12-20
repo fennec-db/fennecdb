@@ -17322,18 +17322,11 @@ impl Database {
         // rebuilt: nothing else ever takes one out, every rewrite of a
         // document with a vector leaves one, and they crowd the beam `near`
         // walks (a `limit 10` answered 4 rows once enough had gathered).
-        #[cfg(target_arch = "wasm32")]
-        let was_short = room::short();
+        // A graph the module's memory had no room to build again stands as
+        // it was (`build_graph`), and with the reserve given up the rewrite
+        // is refused at its record, asked of the memory (`image_into`).
         if graphs {
             self.rebuild_graphs_here(targets);
-        }
-        // A graph the module's memory had no room to build again stands as
-        // it was, and where its build gave the reserve up the compact is
-        // refused before the rewrite, which would go on with none
-        // (`build_graph`).
-        #[cfg(target_arch = "wasm32")]
-        if room::short() && !was_short {
-            return Err(room::refused());
         }
         // After compaction the persisted image is rewritten from scratch.
         let compacting: &[String] = if mapped { targets } else { &[] };

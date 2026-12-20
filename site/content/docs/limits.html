@@ -238,7 +238,9 @@ replica is kept as it was. What grows past those 4 MiB at once asks the
 memory first: a vector graph's arrays and a <code>@hash</code> table as a
 write grows them, a statement of hundreds of thousands of rows, the journal
 a persisted page keeps between saves and the image a <code>compact</code>
-writes into it, are refused the same way, the write put back. A read whose
+writes into it, are refused the same way, the write put back, and so is a
+<code>compact</code> or <code>create index</code> that builds a vector
+graph again, the graph kept as it was. A read whose
 answer the memory has no room for is refused with <code>quota: the module's
 memory has no room for the answer</code>, and so is a first read that would
 build a <code>@hash</code> table it has no room for; the next read tries

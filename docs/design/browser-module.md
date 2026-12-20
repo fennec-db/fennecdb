@@ -371,6 +371,12 @@ the memory before it grows, and refused where the memory has no room:
   past a look at each table's length only where one is full or the
   collection keeps a graph. Refused, the write is put back. Asked of each
   document, the tables' look cost 100 000 rows put 1 000 at a time 0.6%.
+  A graph's arrays grow to a power of two of nodes, as one node at a time
+  grows them (`nodes_hold`): grown by what each `put` asked, they doubled at
+  multiples of the first `put`'s nodes, and puts of 3 000 vectors were
+  refused from 96 000 nodes under 48 MiB with 16 MiB free, where main's
+  module grew them at 131 072. The `put` refused is now the one that passes
+  131 072, where main's module trapped.
 - *A page's journal.* A compact with the journal on built its image by
   doubling, copied it into the journal (`bytes.to_vec()`), and a drain
   joined it and the frames into a third buffer that `boxed` copied again:
@@ -385,16 +391,51 @@ the memory before it grows, and refused where the memory has no room:
   refused, its stores compacted in memory and the journal's frames as they
   were -- records, which an image followed by them reads as the same
   database.
-- *A load.* An image of 120 000 rows of 16 dimensions is 15 MB; its load,
-  building the graph again from the rows, asked 15 MiB of links at once
-  (`VectorIndex::reserve`) and trapped at 32 MiB. Asked of the memory
-  (`VectorIndex::try_reserve`), the load is refused: `fennec_load` answers
-  -1 and empties the database, as it does for collation data it lacks --
-  never 1, which `restore`'s `loads` takes for bytes that are no database
-  and lets go of. At 48 MiB the load lands and the first read by the
-  `@hash` key built the table whole and trapped: built asking `try_reserve`
-  (`hash_of`), that read is refused and the table kept unbuilt, so the next
-  read builds it again (`Collection::hash`).
+- *A load.* An image of 120 000 rows of 16 dimensions is 15 MB; its load
+  builds as much again and more -- the graph's level-0 links, 15 MiB at
+  once, its arena's 1 MiB chunks, the lists of rows it builds them from or
+  the arrays it reads a graph record into -- and the first read by the
+  `@hash` key builds the table whole. Asked only for the links, the load
+  was refused at 32 MiB, but the review's sweep of memories met it
+  stopping the module under 34 to 43 MiB as the arena took its chunks, and
+  at 44 at the first read by key. Each large piece is now asked of the
+  memory: the arena's chunks at the rows each will hold
+  (`Rows::try_reserve`, through `VectorIndex::try_reserve`), the lists of
+  rows (`room::list`), a record's arrays as `Read::new` makes them. What the
+  load makes a little at a time comes from the reserve, and it stops once
+  the module is short -- at each collection, row and its end, before and
+  after a graph record (`room::short`) -- refused: `fennec_load` answers -1
+  and empties the database, as it does for collation data it lacks, never
+  1, which `restore`'s `loads` takes for bytes that are no database and
+  lets go of. A load that gave the reserve up is refused rather than leave
+  the module with none. A call that begins below 16 MiB holds no reserve:
+  the 15 MB image, copied in, left the memory at 15.6 MiB, and the load
+  grew past 16 with none, trapping under 16 to 18, 35, 42 to 43.5 and 47
+  MiB (steps of 512 KiB). A load takes the reserve from its start where its image, counted
+  again for what it builds, brings the memory to 16 MiB, and is refused
+  before it takes anything where the memory has no room for it
+  (fennec-wasm's `loading`). The first read by key walks the ids rather
+  than list them, asks the table before it doubles and stops once the
+  module is short (`hash_of`, which with no look at the reserve trapped at
+  51 MiB as a key's run grew): refused, the table kept unbuilt, the next
+  read builds it again (`Collection::hash`). Met at every memory from 15 to
+  80 MiB in steps of 256 KiB, the load is refused to 47 MiB, lands from
+  47.25 with the read by key refused to 62.5, and answers it from 62.75;
+  never "the module stopped".
+- *A compact of a graph.* A compact rebuilds a graph holding tombstones
+  beside the one it replaces (`build_graph`, `create index`'s too), and
+  rewrites the image: under 64 MiB, 126 000 rows of 8 dimensions with a
+  quarter deleted trapped as the new graph's arrays were reserved, and then
+  as the image took the graph's record -- with no journal made whole only
+  to be let go of (the `Sink` trait's `rewrite_with`), and a compact of
+  documents alone so at 40 MiB of 64. The new graph is asked of the memory
+  as a load's is, and stops once the module is short, the graph standing
+  as it was. A graph record's room is asked whole before it is made, and
+  once the module is short the rewrite is refused there
+  (`VectorIndex::record_room`, its lists above level 0 counted as they
+  are), the stores compacted in memory as where the journal refuses the
+  image; a sink that keeps nothing counts the image rather than make it
+  (`NullSink`, `Counted`).
 - *One statement's documents.* The list of a `put`'s documents, the list
   of those it wrote, and the record a block of several collections is
   copied into as it lands are made by `try_reserve_exact` (`exactly`,
@@ -403,8 +444,13 @@ the memory before it grows, and refused where the memory has no room:
 Each is compiled into the module alone. What still doubles unasked is
 smaller than the reserve or follows one of these: a row wider than every
 one before it, the lists a graph's batch links with, a text index's words,
-an ordered index -- the reserve covers those to 4 MiB, and past it the
-module still says to open the database again. A replica's apply that the
+an ordered index, a record's tombstones and aliases as a load reads them --
+the reserve covers those to 4 MiB, and past it the module still says to
+open the database again. A `put` or a `set` that begins below 16 MiB holds
+no reserve for that call: one statement that takes a page's module from
+under 16 MiB to its browser's end can still stop it. A mid-call taking of
+the reserve where a call grew past 16 MiB was tried and dropped: no
+memory of a sweep of 261, nor any test, needed it once loads take it. A replica's apply that the
 journal refuses fails the database as a storage error, rather than put the
 records back: its cursor and the records it landed before would have to be
 told apart. The review's suggestion for the load -- the page asking room
