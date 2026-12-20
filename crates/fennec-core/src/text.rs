@@ -1100,9 +1100,8 @@ impl TextIndex {
                 let n = w.chars().count();
                 if n > MAX_LOOSE_CHARS {
                     let how = if loose.fuzzy > 0 { "fuzzy" } else { "prefix" };
-                    let head = w.char_indices().nth(16).map_or(&w[..], |(at, _)| &w[..at]);
                     return Err(Error::Query(format!(
-                        "`match ... {how}` reads a word of {n} characters (`{head}...`), and a \
+                        "`match ... {how}` reads a word of {n} characters, and a \
                          word read loosely holds {MAX_LOOSE_CHARS} at most: refused rather than cut"
                     )));
                 }
