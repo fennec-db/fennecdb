@@ -570,9 +570,11 @@ fn under_accents_a_word_typed_with_them_reads_its_spelling() {
 }
 
 /// Every way a statement reads its words loosely: ranked, as a filter
-/// beside `order` and `count`, with a facet, with `highlight()`.
-const LOOSE_FORMS: [&str; 8] = [
+/// beside `order` and `count`, with a facet, with `highlight()`, and
+/// ranking no row at all.
+const LOOSE_FORMS: [&str; 9] = [
     "get d select n match body $1 fuzzy limit 10",
+    "get d select n match body $1 prefix limit 0",
     "get d select n match body $1 fuzzy 1 limit 10",
     "get d select n match body $1 prefix limit 10",
     "get d select n match body $1 fuzzy prefix limit 10",
