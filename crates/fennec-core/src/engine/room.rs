@@ -158,19 +158,15 @@ pub(super) fn exactly<T>(v: &mut Vec<T>, more: usize) -> Result<()> {
     v.try_reserve_exact(more).map_err(|_| refused())
 }
 
-/// A list for `n` items: in the browser module asked of its memory at
-/// once, the statement or the load refused where it has no room for it,
-/// rather than doubled as items come, past the memory and the reserve --
-/// the rows a load builds a graph or an ordered index from. Natively an
-/// empty list, grown as items come.
+/// A list for `n` items, asked of the browser module's memory at once, the
+/// statement or the load refused where it has no room for it, rather than
+/// doubled as items come, past the memory and the reserve: the rows a load
+/// or a build makes a graph or an ordered index from.
+#[cfg(target_arch = "wasm32")]
 #[inline(always)]
 pub(super) fn list<T>(n: usize) -> Result<Vec<T>> {
-    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
     let mut v = Vec::new();
-    #[cfg(target_arch = "wasm32")]
     exactly(&mut v, n)?;
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = n;
     Ok(v)
 }
 

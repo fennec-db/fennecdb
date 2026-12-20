@@ -527,6 +527,24 @@ struct Read<'a> {
 // The record's reader: every sum of what it read bounded or checked.
 #[deny(clippy::arithmetic_side_effects)]
 impl<'a> Read<'a> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn new(count: usize, m0: usize) -> Option<Read<'a>> {
+        Some(Read {
+            l0: zeroed(count.checked_mul(m0)?)?, // first: refused, nothing to let go
+            docs: Vec::with_capacity(count),
+            flags: Vec::with_capacity(count),
+            l0_len: Vec::with_capacity(count),
+            upper: Vec::with_capacity(count),
+            tombs: Vec::new(),
+            aliases: Vec::new(),
+            halves: None,
+        })
+    }
+
+    /// The same in the browser module, each array asked of its memory as
+    /// the links are: past it, made unasked once the links took the
+    /// reserve, they trapped a load of 120 000 nodes under 34 MiB.
+    #[cfg(target_arch = "wasm32")]
     fn new(count: usize, m0: usize) -> Option<Read<'a>> {
         Some(Read {
             l0: zeroed(count.checked_mul(m0)?)?, // first: refused, nothing to let go
@@ -6541,7 +6559,11 @@ impl VectorIndex {
         lookup: &Lookup<'_>,
     ) -> Option<VectorIndex> {
         let count = read.docs.len();
-        if entry.is_some_and(|e| e as usize >= count) || short() {
+        if entry.is_some_and(|e| e as usize >= count) {
+            return None;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if short() {
             return None;
         }
         self.by_doc.reserve(count);
@@ -6587,6 +6609,7 @@ impl VectorIndex {
                 return None;
             }
         }
+        #[cfg(target_arch = "wasm32")]
         if short() {
             return None;
         }
@@ -7028,33 +7051,20 @@ fn zeroed(n: usize) -> Option<Vec<u32>> {
 /// Whether the browser module is short of memory -- no reserve where it
 /// holds one, or the reserve given up -- where what a load or a build makes
 /// next unasked would have none to come from: it stops there, and is
-/// refused (`engine/room.rs`). Never natively.
+/// refused (`engine/room.rs`).
 #[cfg(target_arch = "wasm32")]
 #[inline(always)]
 fn short() -> bool {
     crate::engine::short()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[inline(always)]
-fn short() -> bool {
-    false
-}
-
-/// A list with room for `n` items: in the browser module asked of its
-/// memory, `None` where it has none, as a record's links are ([`zeroed`]);
-/// natively made, as before.
+/// A list with room for `n` items, asked of the browser module's memory:
+/// `None` where it has none, as a record's links are ([`zeroed`]).
 #[cfg(target_arch = "wasm32")]
 #[inline(always)]
 fn room<T>(n: usize) -> Option<Vec<T>> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).is_ok().then_some(v)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[inline(always)]
-fn room<T>(n: usize) -> Option<Vec<T>> {
-    Some(Vec::with_capacity(n))
 }
 
 /// Whether `v`, `width` slots a node, has room for `n` nodes more, grown

@@ -9368,16 +9368,19 @@ impl Database {
             return Err(room::refused());
         }
         let store = &c.store;
-        let restored = VectorIndex::restore_graph(bytes, dim, prec, |doc, out| {
+        let Some(ix) = VectorIndex::restore_graph(bytes, dim, prec, |doc, out| {
             store.read_vector_into(doc, pos, out).unwrap_or(false)
-        });
+        }) else {
+            #[cfg(target_arch = "wasm32")]
+            if room::short() {
+                return Err(room::refused());
+            }
+            return Ok(false);
+        };
         #[cfg(target_arch = "wasm32")]
         if room::short() {
             return Err(room::refused());
         }
-        let Some(ix) = restored else {
-            return Ok(false);
-        };
         // Built with other parameters -- another quantization, whose arena
         // holds other codes -- it is not this index's graph.
         if ix.spec != spec {
@@ -9588,12 +9591,18 @@ impl Database {
                     .field_pos(f)
                     .filter(|&p| schema.fields[p].collate.is_some())
                 {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    sorted_ix.push((p, ix, Vec::new()));
+                    #[cfg(target_arch = "wasm32")]
                     sorted_ix.push((p, ix, room::list(ids.len())?));
                 }
             }
             let mut vector_ix = Vec::new();
             for (f, ix) in vectors.iter_mut() {
                 if let Some(p) = schema.field_pos(f).filter(|_| !kept(f)) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    vector_ix.push((p, ix, Vec::new()));
+                    #[cfg(target_arch = "wasm32")]
                     vector_ix.push((p, ix, room::list(ids.len())?));
                 }
             }
@@ -17490,26 +17499,31 @@ fn hash_of(
     fold: Option<CaseFold>,
 ) -> Result<HashIndex> {
     let mut ix = HashIndex::folding(fold);
-    // The ids walked in the browser module rather than listed: a list made
-    // past its memory trapped (`IdIndex::ids`).
-    #[cfg(target_arch = "wasm32")]
-    let ids = store.iter_ids();
     #[cfg(not(target_arch = "wasm32"))]
-    let ids = store.ids();
-    for id in ids {
+    for id in store.ids() {
         let v = match keys {
             None => store.read_field(id, pos)?,
             Some(keys) => store.read_path(id, pos, keys)?,
         };
         if let Some(v) = v {
-            // The module's table, built whole as a read first asks for it,
-            // doubles past its memory, and its keys and runs are made a
-            // little at a time: the table asked before it doubles, and the
-            // build refused once the module is short -- with no reserve, or
-            // the reserve given up -- rather than trap, as a `@hash`
-            // field's of 120 000 keys did at 48 MiB once loaded, and at 44
-            // with the reserve a load had given up (`room.rs`).
-            #[cfg(target_arch = "wasm32")]
+            ix.add(ix.key(&v), id);
+        }
+    }
+    // In the browser module the ids are walked rather than listed -- a list
+    // made past its memory trapped (`IdIndex::ids`) -- and the table, built
+    // whole as a read first asks for it, doubles past the memory as its keys
+    // and runs are made a little at a time: it is asked before it doubles,
+    // and the build refused once the module is short -- with no reserve, or
+    // the reserve given up -- rather than trap, as a `@hash` field's of
+    // 120 000 keys did at 48 MiB once loaded, at 44 with the reserve a load
+    // had given up, and at 51 as a key's run grew (`room.rs`).
+    #[cfg(target_arch = "wasm32")]
+    for id in store.iter_ids() {
+        let v = match keys {
+            None => store.read_field(id, pos)?,
+            Some(keys) => store.read_path(id, pos, keys)?,
+        };
+        if let Some(v) = v {
             if !ix.map.try_reserve(1) || room::short() {
                 return Err(room::no_room_for_answer());
             }
