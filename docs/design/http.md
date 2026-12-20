@@ -3710,6 +3710,54 @@ waking to wait on -- 130.1, -1.9 and 34.1 ms of CPU for 100 closes, the
 write behind them 20.1, 9.6 and 24.0 ms at its last stream, since each
 stir of a wave woke again every thread back in its wait.
 
+**A stir's test counts the wakes a telling made.**
+`a_stir_wakes_its_group_and_ends_its_streams_wait_alone` waits 64 streams
+in two groups, stirs one and counts the waits woken. It counted every
+return of a wait, and on 19 December a Windows runner's stir "woke 96 of 64
+streams' waits" (`windows (http)`, job 155976408184, one failure in 30 runs
+of that job since the test came with #925; none in the Linux and macOS
+jobs). Rust's `Condvar` on Windows is `WaitOnAddress`, which Microsoft
+documents as allowed to return with nothing told, and 96 is the stir's 32
+and one such return of each of the 64 waits: the base's test with every
+wait woken once before the stir, nothing told, and its first look after
+the stir 15.6 ms later (a Windows `Sleep(1)`), failed with "woke 96 of 64"
+on an M1; looked at sooner, it failed with 48, 64 or 65, a count whose
+snapshot of begun and woken waits came out whole before the stir's wakes
+were in. Not a wait's time -- its waits are two minutes and the count came
+within the look's minute -- nor a group placed otherwise: `Hub::join` fills
+groups by count alone. The job took 120 s because the assertion failed
+inside `thread::scope`, which joins the 63 waits left before the panic
+goes on. A count of waits begun held a second such failure: it passes `n`
+at a platform's wake, and a look for it equal to `n` would have waited its
+minute out.
+
+The test now counts what the code decides. A group counts its tellings in
+test builds (`Group::tell`, the one `notify_all` a stir and a write make),
+and a wait that comes back, under the hub's lock, with its group told since
+it began came back to a telling, any other to none (`Hub::came_back`): a
+stream holds the hub's lock whenever it is not in its wait, so a wait a
+telling reached comes back to it however the platform woke it. It waits
+for every wait a telling
+reached to be back (`Group::owed`), so a stir that woke another group is
+counted, not raced; reads each group's waits under the lock for "every
+stream waiting"; wakes every wait itself before the stir and after it, as
+the platform may; and holds that the stir told its group alone, woke each
+of its waits -- the stirred stream's too, unless a platform's wake brought
+it to its flag first -- and ended that stream's wait alone. A failed
+assertion closes the hub (`Hub::close`), so the test ends then. It fails
+with the stir telling every group, telling none, a wait ended at any wake,
+every stream on the first group's `Condvar` and one group a hub, each in 4
+to 13 s. In `docker run --cpus=3` beside four busy loops (Linux, aarch64)
+the base's test passed 300 runs of 300 -- Linux's futex `Condvar` made no
+such wake there -- and failed both runs with the platform's wakes injected, 120 s
+each; this test passed 1 000 of 1 000, the platform's wakes in each. The
+release build's code is unchanged: the counting is `cfg(test)`, and
+`Group::tell` is the `notify_all` it wraps -- fennec-http's release
+assembly (one codegen unit, aarch64), base and branch, holds the same 2 842
+functions with the same instructions, once labels, constants' numbers and
+impls' indices in the symbols are taken out, so the close wave was not
+measured again.
+
 ## Dialing HTTPS
 
 **Every HTTP dial takes HTTPS by its URL** (`fennec_http::dial`). An
