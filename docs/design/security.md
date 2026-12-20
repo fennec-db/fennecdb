@@ -1160,10 +1160,15 @@ sends, and the credentials a container's endpoint hands over.
 archive's move to buckets (13 December): `read_head` (an answer's head
 held to 16 KiB and 100 fields, a length given twice unlike, or in two forms,
 refused) and `read_body` (a body by its length or its chunks, held to the
-most the request takes, whatever the head announced); `list_page` and
-`error` (a key listed must lie inside the prefix asked, after the key
-asked and in order, a page holds a bounded count of them and the listing
-a bounded total; an error is its code and message alone, quoted and cut);
+most the request takes, whatever the head announced); `list_page`,
+`uploads_page` and `error` (a key listed must lie inside the prefix
+asked, after the key asked and in order, a page holds a bounded count of
+them and the listing a bounded total; a page must say whether it is the
+last, and one that is not where the next starts -- a page of uploads
+both the key and the upload id; a key or an upload id listed holds no
+control character, as a key the client writes holds none, and text no
+character XML does not allow, raw or as a reference; an error is its code
+and message alone, quoted and cut);
 `scrubbed` (the secret and the token taken out of any text of the store's
 before it reaches an error or a log line, `Secret` printing `Secret(..)`
 and wiping itself); `signing_key` (SigV4 by hand over `crypto.rs`, about
@@ -1207,9 +1212,16 @@ to a header's bytes, never parsed; a store naming a new page of nothing
 for ever is refused only past 4 194 304 of them, each request within its
 bound; an informational `1xx` answer is refused, where RFC
 9110 has a client read past one, and none is asked for (no `Expect` is
-sent); a listing that leaves out `<IsTruncated>` is read as its last page,
-and an XML comment holding an element read as that element -- the store's
-own bytes, which it could as well write plainly; a store that answers truthfully
+sent); an XML comment holding an element is read as that element -- the
+store's own bytes, which it could as well write plainly; a listing of
+uploads is held to its prefix, its size and the walk's bounds and not to
+order -- each upload is judged by its key alone, under the root and an
+older generation's, aborted by its id and never deleted, and AWS lists a
+key's uploads in the order they began, which a check by id would refuse
+-- so uploads listed out of order, or markers that go back, have the walk
+list again within its bounds and abort an upload twice at worst, the
+second answered 404 and taken as done, and what a store could hide that
+way it could as well leave out; a store that answers truthfully
 in form and falsely in content (an object's bytes other than those put, an
 older object, a listing leaving a key out) is not detected apart from the
 sums and seals of what the archive's own reader checks; the server's

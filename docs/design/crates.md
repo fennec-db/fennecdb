@@ -382,11 +382,14 @@ fields; a `1xx`, a folded line, two lengths unlike, a length beside
 chunks and a coding other than `chunked` refused; a body by its length or
 its chunks, refused once it would pass the most its caller takes, by its
 length before a byte of it is read; never to the connection's close) and
-`xml.rs` (a page held to 4 MiB and 1 000 entries, each key to 1 024 bytes,
-inside the prefix and after the key before it; text with XML's entities
-and character references, a reference's digits alone -- `&#+65;` was read
-as `A` until the review's second round -- anything else refused; an
-error's code a word)
+`xml.rs` (a page held to 4 MiB and 1 000 entries and to saying whether it
+is the last, one that is not to naming where the next starts -- a page of
+uploads both its key and its upload id; each key or upload id listed to
+1 024 bytes and no control character, each key inside the prefix, a
+listing's keys each after the key before it; text with XML's entities and
+character references, a reference's digits alone -- `&#+65;` was read
+as `A` until the review's second round -- and every character one XML
+allows, anything else refused; an error's code a word)
 deny `clippy::arithmetic_side_effects` at their tops
 ([conventions.md](conventions.md#arithmetic)), and are fuzzed:
 `bucket_answer` and `bucket_xml` ([conventions.md](conventions.md#fuzzing)).
@@ -405,12 +408,50 @@ archive's prune leaves a run of them at the head of its segments that
 grows at each prune -- in the bucket the docs advise for an archive --
 so prune, restore and verify of an old archive would have been refused;
 a loop is now refused as soon as a name comes back, and only a store
-naming a new page for ever meets the count -- a listing of uploads
-alike, and to byte order across its pages: R2 lists a key after a longer one it
+naming a new page for ever meets the count; a listing of uploads is
+walked under the same bounds. A listing of keys is held to byte order
+across its pages too: R2 lists a key after a longer one it
 begins where the longer one's next byte is at or below `9` (measured 14
 December 2026), and that listing is refused, never read in R2's order --
 a line writes no such pair, so R2's listing of a line is in byte order
-([replication.md](replication.md#an-archive-in-a-bucket)).
+([replication.md](replication.md#an-archive-in-a-bucket)). A listing of
+uploads is held to its prefix, its size and the walk's bounds, not to
+order: each upload is judged by its key alone -- under the root, an older
+generation's, aborted by its id and never deleted -- and AWS lists a
+key's uploads in the order they began where the stand-in lists them by
+id, so a check of their order would refuse AWS's; uploads listed out of
+order, or markers that go back, have the walk list again within its
+bounds, and an upload aborted twice is answered 404, taken as done.
+
+**What a page must say** (an outside review, 20 December 2026). A page
+that left `<IsTruncated>` out was read as the last: S3 writes it on every
+page, but a store that did not would cut a restore's listing of a line,
+or a node root's of its lines, at its first thousand keys without a
+word, and restore an older state. It is refused, as a value other than
+`true` or `false` was. A page of uploads cut short that names no upload
+id to go on from was sent on with an empty marker, which a store reads
+as none -- the page's last key's later uploads skipped -- or as given,
+every upload of that key listed and aborted again; it is refused, as a
+missing key marker was, so a store that never sends it has its uploads
+left for its own lifecycle rule rather than half cleaned. A key or an
+upload id listed holding a control character -- `&#1;`, `&#10;` or a raw
+escape -- is refused, as `Bucket::full` refuses a key the client writes:
+XML allows a tab, a line feed and a carriage return, and a key a line's
+reader refused went into the error by name, and on into the log, where a
+line feed forged a line; a reference to a character XML does not allow
+(`&#1;`, `&#xFFFE;`) is refused wherever text is read, as `&#0;` was.
+Each has an `xml.rs` test and a `bucket_xml` seed. SeaweedFS 4.57 sends
+every field these ask for (20 December 2026, by `curl` and by
+`a_listing_crosses_its_pages`): `<IsTruncated>` on both listings, a
+`<NextContinuationToken>` and, on a page of uploads cut short, both
+markers, the id one naming the upload after which the key's next comes.
+R2's page of uploads cut short is not yet seen; a store that left the id
+marker out would have its cleanup refused. SeaweedFS answers a listing of
+uploads that asks no number with up to 10 000 (`<MaxUploads>10000`),
+past the 1 000 a page is held to, so more than 1 000 uploads under one
+prefix there would have the cleanup refused too; the client asks
+`max-uploads` only where told (`Bucket::page_size`) until R2 is seen to
+take it.
 
 **The stand-in.** `src/stand_in.rs`, behind `stand-in`, and its example
 binary (`examples/stand_in.rs`: port 0 of the loopback address, `listening
@@ -418,7 +459,8 @@ on: http://<address>` on stderr, the key pair in `AWS_*`). Path-style PUT,
 GET with a range, HEAD, DELETE, ListObjectsV2 (`prefix`, `start-after`,
 `continuation-token`, `max-keys`, its page size settable to test the
 pages; in R2's order unless a test asks for bytes, `StandIn::list_in`), the
-multipart calls and ListMultipartUploads -- each part but the
+multipart calls and ListMultipartUploads (`prefix`, `key-marker`,
+`upload-id-marker`, `max-uploads`, a key's uploads by id) -- each part but the
 last at least 5 MiB and the same size, as S3 and R2 hold them --
 `If-None-Match: *` on a PUT and a completion, `If-Match` (412, 404 on a
 missing key), user metadata. Every signature is checked from the bytes as
@@ -452,9 +494,15 @@ the secrets; `tests/store.rs` runs every call against a real store named by
 `FENNEC_BUCKET_URL` and `FENNEC_BUCKET_ENDPOINT`, ignored unless asked for
 -- run on 13 December 2026 against SeaweedFS (`chrislusf/seaweedfs`) in
 Docker, its own local key pair, on a port Docker picked: the probe, every
-call and a three-part object passed -- and `a_create_only_race_has_one_winner`
+call and a three-part object passed -- `a_create_only_race_has_one_winner`
 holds a store's conditional create to one winner among eight racers, 25
-rounds. They are the two ignored tests `tools/skips-allowlist.json` counts
+rounds, and `a_listing_crosses_its_pages` lists keys and uploads across a
+store's pages: a bucket told a page size (`Bucket::page_size`) asks for
+it, `max-keys` and `max-uploads`, so seven keys and six uploads cross
+pages of two by the store's own tokens and markers, where every other
+test lists less than a page (untold, it asks for 1 000 keys and no number
+of uploads, S3's 1 000; `client.rs` holds the knob to the stand-in). They
+are the four ignored tests `tools/skips-allowlist.json` counts
 for the crate, on Linux and macOS alike, run weekly against SeaweedFS by
 `s3-compat.yml` with the bucket tests of the server and the shell
 ([durability.md](durability.md#where-each-guarantee-is-held)).
