@@ -1516,16 +1516,17 @@ escape of any other character -- `\n` and `\"` among them -- took two
 instructions more. Measured on an M-series Mac by instructions retired, a
 read of each body 100 times against the reader before (`/usr/bin/time -l`,
 the setup's count taken off): 1 000 documents of raw UTF-8, 1.0 MB with
-three escapes each, 21.03 M instructions a read either way (+-0.1 % between
-binaries); the same written as `json.dumps` writes them, 1.3 MB, 76 `\u`
-escapes a document, 28 of them the halves of 14 pairs, 38.27 M to 36.85 M
-(-3.6 %; cycles -3 to -6 %), each pair one 4-byte character where it was
-two of 3; those with no character past the BMP, every escape one unit,
-32.70 M to 32.60 M (-0.1 %; cycles +0.5 to 1 %); a 116-byte escaped
-`/query` body with two emoji, 8 246 to 8 052 (-2.3 %). A text of 200 000
-escapes, a space after every four, reads in 1.2 % fewer instructions and
-0.9 % more cycles, the loop's registers laid out anew. The browser module
-grew 288 bytes, 153 brotli. The json fuzz target holds every string a text
+three escapes each, 21.03 M to 21.02 M instructions a read (-0.04 %, two
+binaries of one source differing by about +-0.15 %); the same written as
+`json.dumps` writes them, 1.3 MB, 76 `\u` escapes a document, 28 of them
+the halves of 14 pairs, 38.27 M to 36.85 M (-3.6 %; cycles -3 to -6 %),
+each pair one 4-byte character where it was two of 3; those with no
+character past the BMP, every escape one unit, 32.70 M to 32.60 M (-0.1 %;
+cycles +0.5 to 1 %); a 116-byte escaped `/query` body with two emoji,
+8 246 to 8 052 (-2.3 %). A text of 200 000 escapes, a space after every
+four, reads in 35.18 M instructions to 34.78 M (-1.1 %) and 0.9 % more
+cycles, the loop's registers laid out anew. The browser module grew 288
+bytes, 153 brotli. The json fuzz target holds every string a text
 it read says to the standard library's decode of its UTF-16 units
 (`char::decode_utf16`, a lone half U+FFFD), and what it read written with
 every character past ASCII escaped to reading back as itself: its round

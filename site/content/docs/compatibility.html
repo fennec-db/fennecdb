@@ -97,7 +97,10 @@ as a break:</p>
     U+FFFDs, the character being in no file, and a filter that found it by
     the same text sent again no longer does: write such rows again from
     their source (<a href="http-reference.html#bodies">Request
-    bodies</a>).</li>
+    bodies</a>). A named statement those clients defined with such a
+    character in its text keeps the U+FFFDs in its literal too, which no
+    row written after the upgrade matches: define it again with
+    <code>create or replace statement</code>.</li>
 </ul>
 
 <h2>Upgrading</h2>
