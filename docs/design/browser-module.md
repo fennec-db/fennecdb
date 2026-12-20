@@ -536,7 +536,7 @@ stopped at 62 of them. The native build is still main's to the byte:
 the perf gate's program has one `__text`, 3 383 296 bytes, one SHA-256,
 with this and on main. In the module, each pair alternately in one Node
 process, 21 rounds, both orders averaged -- whichever module a process
-loads second read 2.5% slower, main's against itself 0.3% at most: against
+loads second read up to 2.5% slower, main's against itself 0.3% at most: against
 the previous round, 100 000 rows put 1 000 at a time, a `set` of 20 000
 and five answers of 20 000 rows within 0.4%, 10 000 vectors of 16
 dimensions put 1 000 at a time 0.7% faster; against main, puts +0.7%,
