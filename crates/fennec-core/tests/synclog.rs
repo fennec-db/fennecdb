@@ -560,6 +560,146 @@ fn a_log_is_applied_once() {
     assert_eq!(crate::unforked_len(&path, at), at);
 }
 
+/// A recovery killed partway, in a process of its own: the system kills
+/// it at a file size limit, whose `rlim_t` is 64 bits where pointers are.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+mod killed {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+
+    /// Where [`recovers_until_killed`] finds the file it opens and the byte
+    /// past which a write kills it: `<file>\n<byte>`.
+    const RECOVER_IN: &str = "FENNEC_TEST_RECOVER_IN";
+
+    /// The code [`recovers_until_killed`] exits with where its open ended
+    /// unkilled.
+    const UNKILLED: i32 = 86;
+
+    /// The signal the system kills a process with at a write past its file
+    /// size limit, Linux's and macOS's alike.
+    const SIGXFSZ: i32 = 25;
+
+    /// The other process [`a_recovery_killed_partway_is_applied_again_whole`]
+    /// starts: an open to write, its recovery of the log killed by the system
+    /// at its first write past the byte it is given -- `RLIMIT_FSIZE`, whose
+    /// `SIGXFSZ` ends a process that does not catch it, after a write that
+    /// reaches the limit is cut there -- so the kill falls between two of the
+    /// log's entries, or inside one, as the parent names. No core is written.
+    /// Nothing in a test run of its own.
+    #[test]
+    fn recovers_until_killed() {
+        let Some(asked) = std::env::var_os(RECOVER_IN) else {
+            return;
+        };
+        let asked = asked.into_string().unwrap();
+        let (path, byte) = asked.split_once('\n').unwrap();
+        #[repr(C)]
+        struct Rlimit {
+            cur: u64,
+            max: u64,
+        }
+        extern "C" {
+            fn setrlimit(resource: i32, limit: *const Rlimit) -> i32;
+        }
+        // Linux's and macOS's numbers alike; `rlim_t` is 64 bits on both
+        // where pointers are.
+        const RLIMIT_FSIZE: i32 = 1;
+        const RLIMIT_CORE: i32 = 4;
+        for (resource, to) in [(RLIMIT_CORE, 0), (RLIMIT_FSIZE, byte.parse().unwrap())] {
+            let limit = Rlimit { cur: to, max: to };
+            // SAFETY: `limit` is a live `struct rlimit` of the platform's
+            // layout, read by the call alone; lowering a limit needs no
+            // privilege.
+            assert_eq!(unsafe { setrlimit(resource, &limit) }, 0);
+        }
+        if fs::open(Path::new(path)).is_err() {
+            // The write refused at the limit fails the open, and the kill
+            // sent with it is the thread's on Linux but the process's on
+            // macOS, taken by whichever thread the system picks: exiting
+            // at once raced it there (1 case of 14 one run). The wait is
+            // the kill's, bounded where the open failed for another reason.
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        std::process::exit(UNKILLED);
+    }
+
+    /// A recovery killed partway -- a process killed, or the machine cut,
+    /// while the open puts the log's entries back -- leaves the first entries
+    /// written into the file, the next one torn or not at all, and the log's
+    /// header in force: it is wiped only once the file is synced
+    /// (`synclog::recover`). The next open applies the log again whole, every
+    /// write it held there, and wipes the header -- under the device the
+    /// header names and under another (a cut, then a boot that numbered the
+    /// disk otherwise), where the file's bytes past the generation's start
+    /// must be the log's or zeros. Each kill falls after `k` entries of 20,
+    /// `torn` bytes into the next; the file is checked for what the kill left
+    /// before the open, and so again with those bytes zeros, the length kept:
+    /// what a cut, which may lose the data where the length reached the disk,
+    /// leaves of them. Mutation: the header wiped before the entries are
+    /// written (each kill left the rows of `k` entries).
+    #[test]
+    fn a_recovery_killed_partway_is_applied_again_whole() {
+        const N: usize = 20;
+        let dir = Dir::new("killed");
+        for renumber in [false, true] {
+            for (k, torn) in [(0, 0), (1, 0), (1, 5), (N - 1, 0)] {
+                for lost in [false, true] {
+                    if lost && k == 0 && torn == 0 {
+                        continue;
+                    }
+                    let case = format!("k {k}, torn {torn}, renumbered {renumber}, lost {lost}");
+                    let path = dir
+                        .0
+                        .join(format!("db-{renumber}-{k}-{torn}-{lost}.fennec"));
+                    let mut db = fs::open(&path).unwrap();
+                    run(&mut db, "create collection t (n int)");
+                    durable(&mut db);
+                    for i in 0..N {
+                        run(&mut db, &format!("put t {{n: {i}}}"));
+                        durable(&mut db);
+                    }
+                    let whole = std::fs::read(&path).unwrap();
+                    let at = power_loss(db, &path, 0);
+                    if renumber {
+                        on_another_device(&path);
+                    }
+                    let stop = if k == 0 { at } else { end_of_entries(&path, k) } + torn;
+                    let killed = Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "synclog::killed::recovers_until_killed"])
+                        .args(["--nocapture", "--test-threads=1"])
+                        .env(RECOVER_IN, format!("{}\n{stop}", path.display()))
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .unwrap();
+                    assert_eq!(killed.signal(), Some(SIGXFSZ), "{case}: {killed:?}");
+                    let mut left = std::fs::read(&path).unwrap();
+                    assert_eq!(left.len() as u64, stop, "{case}: where the kill fell");
+                    assert!(left == whole[..left.len()], "{case}: the entries written");
+                    if lost {
+                        left[at as usize..].fill(0);
+                        std::fs::write(&path, &left).unwrap();
+                    }
+                    let in_force = base(&path);
+                    let mut db = fs::open(&path).unwrap();
+                    assert_eq!(count(&mut db), N, "{case}");
+                    assert_eq!(in_force, Some(at), "{case}: the log the kill left");
+                    assert_eq!(base(&path), None, "{case}: the header is wiped");
+                    assert!(
+                        crate::unforked(std::fs::read(&path).unwrap(), &whole) == whole,
+                        "{case}: the file"
+                    );
+                    drop(db);
+                }
+            }
+        }
+    }
+}
+
 /// A database held to its process's exit, never dropped -- a server's,
 /// which keeps its write lock to `process::exit` -- lets the log go when
 /// asked (`Database::close_log`), the file synced: the drop that let it go

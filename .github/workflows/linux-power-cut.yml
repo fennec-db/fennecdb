@@ -64,6 +64,10 @@ on:
       - 'crates/fennec-core/src/engine.rs'
       - 'crates/fennec-core/src/engine/handover.rs'
       - 'crates/fennec-core/src/engine/maintenance.rs'
+      # Whether a swap's image is whole, which an open renames in where a cut
+      # left the file gone, and when a compact's rename is due.
+      - 'crates/fennec-core/src/engine/whole.rs'
+      - 'crates/fennec-core/src/engine/garbage.rs'
       - 'crates/fennec-abi/src/lock.rs'
       - 'crates/fennec-server/src/durability.rs'
       - 'crates/fennec-http/src/replication.rs'
