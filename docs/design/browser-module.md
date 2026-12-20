@@ -586,7 +586,7 @@ was traced by a CPU profile and by a build with that guard compiled out.
   (`room::kept`; what it finds equal is keyed alike), and asks a table only
   where it is full. By `Value`'s own `==` the comparison was 524 bytes more.
   Compared so at every row, the graph's vector with itself, a `set` by
-  `n` still read +1.2 to +2.9% from A (a review's 150 rounds each way), and
+  `n` still read +0.4 to +2.9% from A (a review's 150 rounds each way), and
   a build with `row_holds` compiled out 0.9 to 2.8% faster than with it:
   the graphs are now asked only where a pair of the `set` writes a graph's
   field (`row_holds`, the pairs' positions in the schema), a field no pair
