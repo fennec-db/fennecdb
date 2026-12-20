@@ -1076,6 +1076,7 @@ cost the module 0.7 KB brotli, most of it a builder and a cell a kind. Nor
 does an open list a collection's ids where nothing is built from its
 documents (`rebuild_indexes_with`): listed for every collection, they were
 2.1 ms of a million rows' open.
+A statement builds every unbuilt index it reads, one after another under one read hold, so on a cold tenant its writes wait for the sum of those builds; only `warm` builds each under a hold of its own, and a write waits out one index at most.
 
 ## warm
 

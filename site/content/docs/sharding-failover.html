@@ -436,6 +436,10 @@ history and it starts taking them — the same promotion a replica of a
 database gets, and the same rule after it: the old primary rejoins with
 <code>--replica-of</code> pointed at the new one, or its file is refused.</p>
 
+<p>The directory holds every node's admin token as written, so a standby's
+copy does too. Trust the standby's disk as much as the router's, and seal any
+backup of the file with <code>fennec backup --key-file</code>.</p>
+
 <p>A standby is behind by whatever the last directory change has not reached
 it yet, which is one write and a sync: placements change when someone places,
 moves or deletes a tenant, not when clients read and write. Nothing of the
