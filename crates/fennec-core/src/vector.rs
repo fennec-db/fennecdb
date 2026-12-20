@@ -3831,6 +3831,27 @@ impl VectorIndex {
     }
 
     /// Reserves room up front for a known capacity (bulk loading).
+    /// [`Self::reserve`] in the browser module, each array asked of its
+    /// memory: `false` where it has no room for one, the load that asks
+    /// refused rather than the module trapped (`engine/room.rs`). A load
+    /// building the graph of 120 000 rows of 16 dimensions asked 15 MiB of
+    /// level-0 links at once, which a memory capped at 32 MiB had no room
+    /// for. The documents' map grows by what it needs, or leaves the
+    /// module short (`doubled_or_short`).
+    #[cfg(target_arch = "wasm32")]
+    pub fn try_reserve(&mut self, n: usize) -> bool {
+        let fits = self.data.try_reserve(n, self.dim)
+            && self.doc_ids.try_reserve_exact(n).is_ok()
+            && self.l0.try_reserve_exact(n.saturating_mul(self.m0)).is_ok()
+            && self.l0_len.try_reserve_exact(n).is_ok()
+            && self.upper.try_reserve_exact(n).is_ok()
+            && self.deleted.try_reserve_exact(n).is_ok();
+        if fits {
+            self.by_doc.reserve(n);
+        }
+        fits
+    }
+
     pub fn reserve(&mut self, n: usize) {
         self.data.reserve(n, self.dim);
         self.doc_ids.reserve(n);
@@ -4291,16 +4312,22 @@ impl VectorIndex {
         node
     }
 
-    /// Room for one node more in the arrays a node grows, where they would
-    /// double past the browser module's reserve: its level-0 links,
-    /// `m0` places a node, and its upper levels' lists -- `false` where the
-    /// memory has no room to double one, the write refused rather than the
-    /// module trapped (`engine/room.rs`). They double at the same node
-    /// counts; the ids, the lengths and the tombstones beside them, 7 bytes
-    /// a node against the links' 4 a place, meet the memory after them.
+    /// Room for `n` nodes more in every array [`Self::alloc_links`] grows,
+    /// each grown for them where it is short: `false` where the memory has
+    /// no room to double one, the write refused rather than the module
+    /// trapped (`engine/room.rs`). They double at the same node counts, the
+    /// level-0 links first and widest -- 128 bytes a node at `m = 16`,
+    /// doubled past the module's 4 MiB reserve at 32 768 nodes -- and the
+    /// ids, upper levels, lengths and tombstones beside them, 23 bytes a
+    /// node, after.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn room_for_node(&mut self) -> bool {
-        crate::engine::holds(&mut self.l0, self.m0) && crate::engine::holds(&mut self.upper, 1)
+    pub(crate) fn room_for_nodes(&mut self, n: usize) -> bool {
+        use crate::engine::holds;
+        holds(&mut self.l0, self.m0.saturating_mul(n))
+            && holds(&mut self.upper, n)
+            && holds(&mut self.doc_ids, n)
+            && holds(&mut self.l0_len, n)
+            && holds(&mut self.deleted, n)
     }
 
     pub fn insert(&mut self, doc: DocId, raw: &[f32]) {

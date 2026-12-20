@@ -236,7 +236,7 @@ impl ImageOut for Taking<'_> {
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
         let head = if self.0.is_empty() { HEAD } else { 0 };
         if self.0.try_reserve(head + bytes.len()).is_err() {
-            return Err(fennec_core::engine::past_memory());
+            return Err(fennec_core::engine::refused());
         }
         self.0.resize(self.0.len() + head, 0);
         self.0.extend_from_slice(bytes);
@@ -442,77 +442,41 @@ pub unsafe extern "C" fn fennec_free(ptr: *mut u8, len: usize) {
     unsafe { dealloc(ptr, Layout::from_size_align_unchecked(len, 1)) }
 }
 
-/// Produces a `[u32 len][payload]` buffer and gives up ownership.
+/// Produces a `[u32 len][payload]` buffer and gives up ownership: null
+/// where the module's memory has no room for it, which the page reads as
+/// that refusal (`#len` in web/fennec.js).
 fn boxed(payload: &[u8]) -> *mut u8 {
     boxed_by(&RESERVE, payload)
 }
 
-/// What an export answers where the module's memory has no room for its
-/// own answer: an error, its length's top bit set ([`NO_ROOM`]).
-const NO_ROOM_ANSWER: &[u8] =
-    b"{\"kind\":\"error\",\"message\":\"quota: the module's memory has no room for the answer\"}";
-
-/// The bit of a returned buffer's length saying it holds [`NO_ROOM_ANSWER`]
-/// rather than what the export answers: no length has it, `fennec_alloc`
-/// and `boxed` making none past `isize::MAX`. A page reads an answer of
-/// JSON as the error it is, and one of bytes -- an image's chunk, what a
-/// drain took -- as no such bytes (`#readBytes`).
-const NO_ROOM: u32 = 1 << 31;
-
-/// [`boxed`] through `a`: a buffer of `payload`, or where `a` has no room
-/// for it, of [`NO_ROOM_ANSWER`] ([`no_room_by`]). Aborting there, as it
-/// did, a read's answer the memory could hold once and not twice stopped
-/// the module, every database in it -- and an answer is made once the
-/// statement ran, what it wrote standing.
+/// [`boxed`] through `a`. Null rather than the abort it was: an answer is
+/// made once its statement ran, and one the memory held once and not
+/// twice -- the rows, then their copy here -- stopped the module, every
+/// database in it, what the statement wrote with them. Written through the
+/// null, as before the abort, the copies went over the module's address 0,
+/// the bottom of its stack.
 fn boxed_by(a: &impl GlobalAlloc, payload: &[u8]) -> *mut u8 {
-    let ptr = room_by(a, payload.len());
-    if ptr.is_null() {
-        return no_room_by(a);
-    }
-    // SAFETY: `ptr` is a fresh allocation of 4 bytes and `payload.len()`
-    // (`room_by`), which nothing else points at: the length's 4 bytes, then
-    // the payload's from 4. `payload` is memory already borrowed, which a
-    // fresh allocation cannot overlap.
-    unsafe { std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr.add(4), payload.len()) };
-    ptr
-}
-
-/// A buffer of `a`'s for `len` bytes and their length before them, written:
-/// null where `a` has no room, or `len` is past what a layout may be.
-fn room_by(a: &impl GlobalAlloc, len: usize) -> *mut u8 {
-    // At most `isize::MAX`, which `len` of a slice is, and 4 more.
-    let total = len.saturating_add(4);
+    // At most `isize::MAX`, a slice's length, and 4 more.
+    let total = payload.len().saturating_add(4);
     if total > isize::MAX as usize {
         return std::ptr::null_mut();
     }
-    // SAFETY: an alignment of 1 is a power of two, and `total`, from 4, at
-    // most `isize::MAX` (above): the layout's conditions, of no size 0.
-    let ptr = unsafe { a.alloc(Layout::from_size_align_unchecked(total, 1)) };
-    if !ptr.is_null() {
-        // SAFETY: `ptr` is a fresh allocation of `total` bytes, from 4.
-        unsafe { std::ptr::copy_nonoverlapping((len as u32).to_le_bytes().as_ptr(), ptr, 4) };
-    }
-    ptr
-}
-
-/// [`NO_ROOM_ANSWER`] boxed, its length's top bit set: a few bytes, which
-/// a reserve given up leaves. Only no room for those aborts -- written
-/// through the null, a module's address 0, they went over the bottom of
-/// its stack.
-#[cold]
-#[inline(never)]
-fn no_room_by(a: &impl GlobalAlloc) -> *mut u8 {
-    let ptr = room_by(a, NO_ROOM_ANSWER.len());
-    if ptr.is_null() {
-        std::process::abort();
-    }
-    // SAFETY: as `boxed_by`'s, the answer a constant; and the length's last
-    // byte, the top one, is the buffer's fourth (`room_by`).
+    // SAFETY: an alignment of 1 is a power of two, and `total`, from 4,
+    // at most `isize::MAX` (above): the layout's conditions, of no size 0.
+    // The global allocator's, the reserve's where the memory has no room.
+    // `ptr`, not null, is then a fresh allocation of `total` bytes that
+    // nothing else points at: the length's 4 bytes, then the payload's
+    // `payload.len()` from 4, end at `total`. `payload` is memory already
+    // borrowed, which a fresh allocation cannot overlap.
     unsafe {
-        std::ptr::copy_nonoverlapping(NO_ROOM_ANSWER.as_ptr(), ptr.add(4), NO_ROOM_ANSWER.len());
-        *ptr.add(3) |= (NO_ROOM >> 24) as u8;
+        let ptr = a.alloc(Layout::from_size_align_unchecked(total, 1));
+        if !ptr.is_null() {
+            let len_bytes = (payload.len() as u32).to_le_bytes();
+            std::ptr::copy_nonoverlapping(len_bytes.as_ptr(), ptr, 4);
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr.add(4), payload.len());
+        }
+        ptr
     }
-    ptr
 }
 
 /// The text JavaScript handed over, read where it lies: the page's buffer
@@ -915,7 +879,11 @@ pub extern "C" fn fennec_journal(handle: u32, off: u32) {
 #[no_mangle]
 pub extern "C" fn fennec_drain(handle: u32) -> *mut u8 {
     let taken = with_slot(handle, |s| {
-        let mut j = s.journal.as_ref()?.lock().unwrap_or_else(|e| e.into_inner());
+        let mut j = s
+            .journal
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         Some(std::mem::take(&mut *j))
     })
     .flatten();
@@ -923,8 +891,7 @@ pub extern "C" fn fennec_drain(handle: u32) -> *mut u8 {
         return boxed(&[0]);
     };
     // Its length and its kind in the room before them, `HEAD` bytes; the
-    // length at most `isize::MAX`, a `Vec`'s, which a `u32` holds in the
-    // module, and short of `NO_ROOM`.
+    // length at most `isize::MAX`, a `Vec`'s, which a `u32` holds.
     let len = (bytes.len() - 4) as u32;
     bytes[..4].copy_from_slice(&len.to_le_bytes());
     bytes[4] = u8::from(image);
@@ -938,7 +905,9 @@ pub extern "C" fn fennec_drain(handle: u32) -> *mut u8 {
 /// been handed -- a bit a chunk from bit 2, a chunk's bit its place in
 /// `fennec_collation`'s list. Its `@sorted` indexes were then built comparing
 /// without it, so the database is emptied, to be loaded again once the
-/// module has it.
+/// module has it. -1, the database emptied too, when the module's memory had
+/// no room for what the load builds: never 1, which a page takes for bytes
+/// that are no database and lets go of (`loads` in web/fennec.js).
 ///
 /// # Safety
 /// `ptr` must be valid and `len` bytes long.
@@ -953,16 +922,25 @@ pub unsafe extern "C" fn fennec_load(handle: u32, ptr: *const u8, len: usize) ->
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
     collate::take_missing();
     loaded(with_slot(handle, |s| {
-        s.loaded = s.db.load(bytes).ok()?;
-        Some(missing(s))
+        let r = s.db.load(bytes);
+        took(s, r)
     }))
 }
 
-/// The collation data a load found missing, the database emptied when it
-/// did: its `@sorted` indexes were built without it.
-fn missing(s: &mut Slot) -> u32 {
-    let missing = s.db.collation_missing() | collate::take_missing();
-    if missing != 0 {
+/// What a load into `s` answers: the collation data it found missing, the
+/// database emptied when it did -- its `@sorted` indexes were built without
+/// it -- and when the module's memory had no room for what the load builds,
+/// of which it held part.
+fn took(s: &mut Slot, r: Result<usize>) -> Result<u32> {
+    let missing = match &r {
+        Ok(n) => {
+            s.loaded = *n;
+            s.db.collation_missing() | collate::take_missing()
+        }
+        Err(Error::Quota(_)) => 0,
+        Err(_) => return r.map(|_| 0),
+    };
+    if missing != 0 || r.is_err() {
         let mut empty = Database::new();
         empty.set_change_capacity(s.db.change_capacity());
         if let Some(j) = &s.journal {
@@ -970,15 +948,16 @@ fn missing(s: &mut Slot) -> u32 {
         }
         s.db = empty;
     }
-    missing
+    r.map(|_| missing)
 }
 
 /// What `fennec_load` and `fennec_load_owned` answer, written once for both.
-fn loaded(out: Option<Option<u32>>) -> i32 {
-    match out.flatten() {
-        Some(0) => 0,
-        Some(missing) => (2 | missing << 2) as i32,
-        None => 1,
+fn loaded(out: Option<Result<u32>>) -> i32 {
+    match out {
+        Some(Ok(0)) => 0,
+        Some(Ok(missing)) => (2 | missing << 2) as i32,
+        Some(Err(Error::Quota(_))) => -1,
+        _ => 1,
     }
 }
 
@@ -1003,8 +982,8 @@ pub unsafe extern "C" fn fennec_load_owned(handle: u32, ptr: *mut u8, len: usize
     let base: fennec_core::store::Base = Arc::new(bytes);
     collate::take_missing();
     loaded(with_slot(handle, |s| {
-        s.loaded = s.db.load_mapped(base).ok()?;
-        Some(missing(s))
+        let r = s.db.load_mapped(base);
+        took(s, r)
     }))
 }
 
@@ -1271,6 +1250,32 @@ mod tests {
         assert!(!p.is_null());
         // SAFETY: `fennec_alloc(3)`'s, freed once.
         unsafe { fennec_free(p, 3) };
+    }
+
+    /// An answer the memory has no room for is a null, which the page reads
+    /// as that refusal (`#len` in web/fennec.js): never the abort it was,
+    /// which stopped the module once its statement had run, nor a write
+    /// through the null. One that fits is its length and its bytes.
+    #[test]
+    fn an_answer_the_memory_has_no_room_for_is_a_null() {
+        let a = Budget(Cell::new(64));
+        assert!(
+            boxed_by(&a, &[7; 61]).is_null(),
+            "65 bytes past a budget of 64"
+        );
+        assert_eq!(a.0.get(), 64, "nothing taken");
+        let p = boxed_by(&a, b"abc");
+        assert!(!p.is_null());
+        // SAFETY: `boxed_by`'s buffer of 7 bytes, made through `a` with an
+        // alignment of 1: read, then freed once with that layout.
+        unsafe {
+            assert_eq!(
+                std::slice::from_raw_parts(p, 7),
+                &[3, 0, 0, 0, b'a', b'b', b'c']
+            );
+            a.dealloc(p, Layout::from_size_align_unchecked(7, 1));
+        }
+        assert_eq!(a.0.get(), 64);
     }
 
     /// Modes 3 and 4 describe the database and take no request: their text

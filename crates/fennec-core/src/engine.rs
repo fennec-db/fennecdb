@@ -58,9 +58,11 @@ mod hooked;
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod maintenance;
 mod room;
-pub use room::{asked_back, no_room_for_answer, read_on, refused as past_memory, set_short};
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "vector"))]
 pub(crate) use room::holds;
+#[cfg(target_arch = "wasm32")]
+pub use room::no_room_for_answer;
+pub use room::{asked_back, read_on, refused, set_short};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -4426,6 +4428,16 @@ impl Collection {
             return Ok(None);
         };
         let fold = self.schema.indexed(field).and_then(|f| f.case_fold());
+        // A table the module's memory had no room for is not kept: the read
+        // is refused, and the next builds it again (`hash_of`).
+        #[cfg(target_arch = "wasm32")]
+        if d.0.get().is_none() {
+            let built = hash_of(&self.store, pos, keys, fold);
+            if let Err(e @ Error::Quota(_)) = built {
+                return Err(e);
+            }
+            return d.or_build(|| built).map(Some);
+        }
         d.or_build(|| hash_of(&self.store, pos, keys, fold))
             .map(Some)
     }
@@ -9430,7 +9442,14 @@ impl Database {
                 }
                 *ix = VectorIndex::with_precision(ix.dim, ix.spec, ix.precision());
                 // The document count is known, so the arena is sized in one go.
+                #[cfg(not(target_arch = "wasm32"))]
                 ix.reserve(c.store.len());
+                // Asked of the module's memory, the load refused where it has
+                // no room (`room.rs`).
+                #[cfg(target_arch = "wasm32")]
+                if !ix.try_reserve(c.store.len()) {
+                    return Err(room::refused());
+                }
             }
             // The hash, text, ordered and sparse indexes are left for the
             // documents to fill when a statement first reads each
@@ -13161,6 +13180,10 @@ impl Database {
         let prepared = ready.is_some();
         #[cfg(target_arch = "wasm32")]
         let prepared = false;
+        // Room in the graphs for every vector the statement writes, which
+        // they take in one batch after its documents (`room.rs`).
+        #[cfg(target_arch = "wasm32")]
+        room::graphs_hold(self.collections.get_mut(collection).unwrap(), &built, None)?;
         for (i, mut doc) in built.into_iter().enumerate() {
             #[cfg(target_arch = "wasm32")]
             let _ = i;
@@ -13176,7 +13199,7 @@ impl Database {
             room::room_for(collection)?;
             let mut c = self.collections.get_mut(collection).unwrap();
             #[cfg(target_arch = "wasm32")]
-            room::indexes_hold(c)?;
+            room::hashes_hold(c, &doc, None)?;
             let mark = c.store.mark();
             // The row an upsert sets rather than the document written.
             let mut held = None;
@@ -16955,8 +16978,6 @@ impl Database {
         #[cfg(target_arch = "wasm32")]
         room::room_for(collection)?;
         let c = self.collections.get_mut(collection).unwrap();
-        #[cfg(target_arch = "wasm32")]
-        room::indexes_hold(c)?;
         // Read once: the row the expressions read is the one the indexes
         // take out. Read twice, as it was, a `set` of a constant over
         // 100 000 rows decoded each of them again.
@@ -16988,6 +17009,13 @@ impl Database {
         if payload.len() > crate::store::payload_most() || c.crowded(0) {
             crate::store::payload_fits(payload.len())
                 .and_then(|()| nodes_past(c, &doc, Some(&old), &[]))?;
+        }
+        // And in the browser module, room in the indexes for what the row
+        // adds to them (`room.rs`).
+        #[cfg(target_arch = "wasm32")]
+        {
+            room::graphs_hold(c, std::slice::from_ref(&doc), Some(&old))?;
+            room::hashes_hold(c, &doc, Some(&old))?;
         }
         // An update makes a duplicate as a put does: `set email = "a"`
         // over two documents is refused at the second. A value rows past
@@ -17361,6 +17389,14 @@ fn hash_of(
             Some(keys) => store.read_path(id, pos, keys)?,
         };
         if let Some(v) = v {
+            // The module's table, built whole as a read first asks for it,
+            // doubles past its memory: refused rather than trap, as a
+            // `@hash` field's of 120 000 keys did at 48 MiB once loaded
+            // (`room.rs`).
+            #[cfg(target_arch = "wasm32")]
+            if !ix.map.try_reserve(1) {
+                return Err(room::no_room_for_answer());
+            }
             ix.add(ix.key(&v), id);
         }
     }

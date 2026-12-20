@@ -320,10 +320,7 @@ pub struct Children<'a> {
 /// This loop had two copies before -- here and in the HTTP endpoint's
 /// `rows_json` -- and `lookup` would have made a third place to forget, so
 /// both now come through here.
-///
-/// In the browser module, `false` where the memory had no room for the
-/// rows, `out` let go of ([`Fit`]).
-pub fn rows_array_into(out: &mut String, rs: &ResultSet) -> Fit {
+pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
     // A SQL join's rows are flat ([`ResultSet::answered`]).
     let rs = &*rs.answered();
     // One cursor per nested level: the index of the next row to be emitted
@@ -344,53 +341,36 @@ pub fn rows_array_into(out: &mut String, rs: &ResultSet) -> Fit {
     let mut cursors = vec![0usize; depth];
 
     out.push('[');
-    // The browser module's answer doubles as it is written: room for the
-    // widest row yet is asked before each, and where the memory has none
-    // the answer is let go of, `false`, the statement's answer an error
-    // ([`response_to_string`]), where doubled past the memory it trapped.
-    // A row wider than every one before it still doubles unasked.
+    // The browser module's answer doubles as it is written, and doubled past
+    // its memory it trapped: room for the widest row yet, 64 KiB at the
+    // least, is asked before each, and where the memory has none `out` is
+    // let go of, empty, which no answer is -- the statement's answer an
+    // error ([`response_to_string`]). A row wider than every one before it
+    // still grows it unasked.
     #[cfg(target_arch = "wasm32")]
-    let mut widest = ROW_ROOM;
+    let mut widest = 64 << 10;
     for (i, row) in rs.rows.iter().enumerate() {
         #[cfg(target_arch = "wasm32")]
         let at = out.len();
         #[cfg(target_arch = "wasm32")]
         if out.try_reserve(widest).is_err() {
             *out = String::new();
-            return false;
+            return;
         }
         if i > 0 {
             out.push(',');
         }
         let children = rs.nested.as_ref().map(|n| Children { level: n, group: i });
         row_object_into(out, &rs.columns, row, children, &mut cursors, 0);
+        // `out` only grows.
         #[cfg(target_arch = "wasm32")]
+        #[allow(clippy::arithmetic_side_effects)]
         {
             widest = widest.max(out.len() - at);
         }
     }
     out.push(']');
-    FIT
 }
-
-/// What writing an answer's rows says: natively nothing, in the browser
-/// module whether its memory had room for them ([`rows_array_into`]).
-#[cfg(not(target_arch = "wasm32"))]
-pub type Fit = ();
-#[cfg(target_arch = "wasm32")]
-pub type Fit = bool;
-
-/// [`Fit`]'s answer where the rows were written.
-#[cfg(not(target_arch = "wasm32"))]
-const FIT: Fit = ();
-#[cfg(target_arch = "wasm32")]
-const FIT: Fit = true;
-
-/// The room the browser module's answer is asked for before a row, at the
-/// least: 64 KiB, which the answer's doubling asks anyway once it is past
-/// them, so a row as wide as that never doubles it unasked.
-#[cfg(target_arch = "wasm32")]
-const ROW_ROOM: usize = 64 << 10;
 
 /// One row as a JSON object: its columns, the score when `near` produced
 /// one, and the children `lookup` attached -- each of which carries its own
@@ -446,7 +426,7 @@ pub fn row_object_into(
     out.push('}');
 }
 
-pub fn result_set_into(out: &mut String, rs: &ResultSet) -> Fit {
+pub fn result_set_into(out: &mut String, rs: &ResultSet) {
     let rs = &*rs.answered();
     out.push_str("{\"columns\":[");
     for (i, c) in rs.columns.iter().enumerate() {
@@ -456,15 +436,14 @@ pub fn result_set_into(out: &mut String, rs: &ResultSet) -> Fit {
         escape_into(out, c);
     }
     out.push_str("],\"rows\":");
-    #[cfg(not(target_arch = "wasm32"))]
     rows_array_into(out, rs);
+    // No room for the rows in the module's memory ([`rows_array_into`]).
     #[cfg(target_arch = "wasm32")]
-    if !rows_array_into(out, rs) {
-        return false;
+    if out.is_empty() {
+        return;
     }
     facets_into(out, rs);
     out.push('}');
-    FIT
 }
 
 /// `,"facets":{"brand":[{"value":"acme","count":12},...],...}` after the
@@ -501,12 +480,11 @@ pub fn response_to_string(r: &Response) -> String {
     match r {
         Response::Rows(rs) => {
             out.push_str("{\"kind\":\"rows\",\"result\":");
-            #[cfg(not(target_arch = "wasm32"))]
             result_set_into(&mut out, rs);
-            // The statement ran: what it wrote stands, and its answer is
-            // an error saying the memory had no room for it.
+            // The statement ran: what it wrote stands, and its answer is an
+            // error saying the module's memory had no room for it.
             #[cfg(target_arch = "wasm32")]
-            if !result_set_into(&mut out, rs) {
+            if out.is_empty() {
                 return error_to_string(&crate::engine::no_room_for_answer());
             }
             out.push('}');
