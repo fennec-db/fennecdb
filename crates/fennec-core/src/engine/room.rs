@@ -88,6 +88,36 @@ pub(crate) fn short() -> bool {
     SHORT.load(Relaxed)
 }
 
+/// What has the module's allocator take its reserve again in the middle of
+/// a call ([`on_retake`]): fennec-wasm's `Reserve::retake`.
+#[cfg(target_arch = "wasm32")]
+static RETAKE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Sets what [`stops`] asks to take the reserve again: the module's
+/// allocator, at each call (fennec-wasm's `table`).
+pub fn on_retake(f: fn()) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = RETAKE.set(f);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = f;
+}
+
+/// Whether what a load, a build or a first read's table makes next stops
+/// here, refused: the module short, after its allocator was asked to take
+/// the reserve where it holds none and the memory has come past the size
+/// it holds one from -- a call begun below it held none, and a load handed
+/// an image of 15 MB grew past it and trapped where its memory ended. What
+/// it makes a little at a time comes from the reserve where the memory has
+/// no more, and asked between, it stops before the reserve is gone.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(crate) fn stops() -> bool {
+    if let Some(f) = RETAKE.get() {
+        f();
+    }
+    short()
+}
+
 /// A write into `collection`, refused while the module is short unless the
 /// collection is the database's own (`declared::own`).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -139,20 +169,10 @@ pub(super) fn frames_hold(frames: &mut Vec<u8>, more: usize) -> Result<()> {
     // The claim's four bytes, cut back to its width, then the sum's.
     #[allow(clippy::arithmetic_side_effects)]
     let more = more + 4 + SUM;
-    match holds(frames, more) {
+    match frames.capacity() - frames.len() >= more || frames.try_reserve(more).is_ok() {
         true => Ok(()),
         false => Err(refused()),
     }
-}
-
-/// Whether `v` has room for `more` elements more, doubled for them where it
-/// has not: `false` where the memory has no room to double it, the reserve
-/// given up first. What comes to double past the reserve in the module asks
-/// it before it grows, and is refused rather than trap.
-#[cfg(target_arch = "wasm32")]
-#[inline(always)]
-pub(crate) fn holds<T>(v: &mut Vec<T>, more: usize) -> bool {
-    v.capacity() - v.len() >= more || v.try_reserve(more).is_ok()
 }
 
 /// `v` grown to hold `more` elements more, exactly, or the statement
@@ -162,6 +182,22 @@ pub(crate) fn holds<T>(v: &mut Vec<T>, more: usize) -> bool {
 #[inline(never)]
 pub(super) fn exactly<T>(v: &mut Vec<T>, more: usize) -> Result<()> {
     v.try_reserve_exact(more).map_err(|_| refused())
+}
+
+/// A list for `n` items: in the browser module asked of its memory at
+/// once, the statement or the load refused where it has no room for it,
+/// rather than doubled as items come, past the memory and the reserve --
+/// the rows a load builds a graph or an ordered index from. Natively an
+/// empty list, grown as items come.
+#[inline(always)]
+pub(super) fn list<T>(n: usize) -> Result<Vec<T>> {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
+    let mut v = Vec::new();
+    #[cfg(target_arch = "wasm32")]
+    exactly(&mut v, n)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = n;
+    Ok(v)
 }
 
 /// Room in `c`'s graphs for the nodes `docs` place, `old` the version a

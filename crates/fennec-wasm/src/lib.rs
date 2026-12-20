@@ -37,9 +37,13 @@ thread_local! {
 /// the closure as `dyn` the work moved into each caller with the glue
 /// around it, 319 bytes more.
 fn table() -> &'static mut Vec<Option<Slot>> {
-    // Every call reaching a database takes the reserve back first.
+    // Every call reaching a database takes the reserve back first, and
+    // what a load or a build makes asks it again as it goes.
     #[cfg(target_arch = "wasm32")]
-    RESERVE.take(core::arch::wasm32::memory_size(0));
+    {
+        fennec_core::engine::on_retake(|| RESERVE.retake(core::arch::wasm32::memory_size(0)));
+        RESERVE.take(core::arch::wasm32::memory_size(0));
+    }
     // SAFETY: as above -- nothing else holds the table while an export
     // runs, and an export lets go of it before it returns.
     unsafe { &mut *HANDLES.with(UnsafeCell::get) }
@@ -329,24 +333,42 @@ impl<A: GlobalAlloc> Reserve<A> {
         true
     }
 
+    /// Takes the reserve back at a call into the module ([`Self::retake`]),
+    /// and has what reads its statement read on until it is given up.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    fn take(&self, pages: usize) {
+        self.retake(pages);
+        fennec_core::engine::asked_back();
+    }
+
     /// Takes the reserve where none is held and the memory, `pages` of 64
     /// KiB, is at least [`RESERVE_FROM`]: no longer short once one is
     /// held -- an array the memory could not double for leaves the module
     /// short with its reserve held (`store.rs`'s `doubled_or_short`), and
-    /// the next write that needs it doubled is refused again. Compared in
-    /// pages: at wasm32's 65 536, 4 GiB, the bytes are a `usize`'s 0, and
-    /// a module there never took its reserve back.
+    /// the next write that needs it doubled is refused again -- and short
+    /// where the memory has no room for one, as once it gave one up. Asked
+    /// at each call ([`Self::take`]) and by what a load or a build makes as
+    /// it goes (`fennec_core::engine`'s `stops`): a load handed an image of
+    /// 15 MB began below `RESERVE_FROM`, holding none, grew past it, and
+    /// trapped where its memory ended. Compared in pages: at wasm32's
+    /// 65 536, 4 GiB, the bytes are a `usize`'s 0, and a module there never
+    /// took its reserve back.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    fn take(&self, pages: usize) {
-        fennec_core::engine::asked_back();
-        if self.held.load(Relaxed).is_null() && pages >= RESERVE_FROM >> 16 {
+    fn retake(&self, pages: usize) {
+        if pages >= RESERVE_FROM >> 16 {
+            fennec_core::engine::set_short(!self.hold());
+        }
+    }
+
+    /// Whether the reserve is held, taken now where it was not.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    fn hold(&self) -> bool {
+        if self.held.load(Relaxed).is_null() {
             // SAFETY: the reserve's layout is not of size 0.
             let held = unsafe { self.inner.alloc(RESERVE_LAYOUT) };
             self.held.store(held, Relaxed);
         }
-        if !self.held.load(Relaxed).is_null() {
-            fennec_core::engine::set_short(false);
-        }
+        !self.held.load(Relaxed).is_null()
     }
 }
 
@@ -922,7 +944,7 @@ pub unsafe extern "C" fn fennec_load(handle: u32, ptr: *const u8, len: usize) ->
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
     collate::take_missing();
     loaded(with_slot(handle, |s| {
-        let r = s.db.load(bytes);
+        let r = loading(len).and_then(|()| s.db.load(bytes));
         took(s, r)
     }))
 }
@@ -982,9 +1004,31 @@ pub unsafe extern "C" fn fennec_load_owned(handle: u32, ptr: *mut u8, len: usize
     let base: fennec_core::store::Base = Arc::new(bytes);
     collate::take_missing();
     loaded(with_slot(handle, |s| {
-        let r = s.db.load_mapped(base);
+        let r = loading(len).and_then(|()| s.db.load_mapped(base));
         took(s, r)
     }))
+}
+
+/// Whether a load of an image of `len` bytes may begin: the reserve held
+/// from its start where the memory, the image counted again for what the
+/// load builds of it, comes past `RESERVE_FROM`, and the load refused,
+/// before it takes anything, where the memory has no room for it -- the
+/// module short no longer than the call. Begun holding none, a load of 15
+/// MB grew past `RESERVE_FROM` as it took the documents in, and under 18
+/// MiB trapped there, before any of what it builds asked.
+#[cfg(target_arch = "wasm32")]
+fn loading(len: usize) -> Result<()> {
+    let reach = core::arch::wasm32::memory_size(0).saturating_add(len >> 16);
+    match reach < RESERVE_FROM >> 16 || RESERVE.hold() {
+        true => Ok(()),
+        false => Err(fennec_core::engine::refused()),
+    }
+}
+
+/// Natively every load may begin: no reserve is held.
+#[cfg(not(target_arch = "wasm32"))]
+fn loading(_: usize) -> Result<()> {
+    Ok(())
 }
 
 /// The bytes the last `fennec_load` took: all of them, or those before a

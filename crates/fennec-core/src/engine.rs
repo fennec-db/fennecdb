@@ -58,11 +58,12 @@ mod hooked;
 pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod maintenance;
 mod room;
-#[cfg(all(target_arch = "wasm32", feature = "vector"))]
-pub(crate) use room::holds;
 #[cfg(target_arch = "wasm32")]
 pub use room::no_room_for_answer;
-pub use room::{asked_back, read_on, refused, set_short};
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(not(feature = "vector"), allow(unused_imports))]
+pub(crate) use room::stops;
+pub use room::{asked_back, on_retake, read_on, refused, set_short};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -3786,6 +3787,35 @@ impl Sink for NullSink {
         Ok(())
     }
     fn rewrite(&mut self, _bytes: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    /// In the browser module the image counted and not made: made, a
+    /// compact's held the database again in memory to let it go, and past
+    /// the memory it trapped -- 126 000 rows of 8 dimensions under 64 MiB.
+    #[cfg(target_arch = "wasm32")]
+    fn rewrite_with(
+        &mut self,
+        image: &mut dyn FnMut(&mut dyn ImageOut) -> Result<()>,
+    ) -> Result<()> {
+        image(&mut Counted(0))
+    }
+}
+
+/// An image's bytes counted as they are written, and none kept: what a
+/// sink that writes nowhere is handed ([`NullSink`]).
+#[cfg(target_arch = "wasm32")]
+struct Counted(u64);
+
+#[cfg(target_arch = "wasm32")]
+impl ImageOut for Counted {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.0 += bytes.len() as u64;
+        Ok(())
+    }
+    fn at(&self) -> u64 {
+        self.0
+    }
+    fn patch(&mut self, _: u64, _: &[u8]) -> Result<()> {
         Ok(())
     }
 }
@@ -8140,6 +8170,18 @@ impl Database {
                     continue;
                 }
                 let mut payload = Vec::new();
+                // In the browser module the record's room is asked of the
+                // memory at once, as long as it can be: grown unasked, a
+                // compact's trapped past the memory (`room.rs`).
+                #[cfg(target_arch = "wasm32")]
+                if room::stops()
+                    || payload
+                        .try_reserve_exact(field.len() + 10 + ix.record_room())
+                        .is_err()
+                    || room::stops()
+                {
+                    return Err(room::refused());
+                }
                 crate::codec::encode_str(&mut payload, field);
                 ix.serialize_graph_into(false, &mut payload);
                 put_record(out, REC_GRAPH, c.id, &payload)?;
@@ -9317,10 +9359,23 @@ impl Database {
         if !c.vectors.contains_key(field) {
             return Ok(false);
         }
+        // In the browser module a graph is restored with its arrays asked
+        // of the memory, and the load refused once the module is short,
+        // before or after: a record refused for room is not one to build
+        // again from the documents (`room.rs`).
+        #[cfg(target_arch = "wasm32")]
+        if room::stops() {
+            return Err(room::refused());
+        }
         let store = &c.store;
-        let Some(ix) = VectorIndex::restore_graph(bytes, dim, prec, |doc, out| {
+        let restored = VectorIndex::restore_graph(bytes, dim, prec, |doc, out| {
             store.read_vector_into(doc, pos, out).unwrap_or(false)
-        }) else {
+        });
+        #[cfg(target_arch = "wasm32")]
+        if room::stops() {
+            return Err(room::refused());
+        }
+        let Some(ix) = restored else {
             return Ok(false);
         };
         // Built with other parameters -- another quantization, whose arena
@@ -9360,6 +9415,20 @@ impl Database {
     ) -> Result<()> {
         let later = crate::vector::UNLINKED && self.defer_links;
         for name in self.order.clone() {
+            // In the browser module what a load builds is asked of the
+            // memory where it is large -- a graph's arrays, its arena's
+            // chunks, the lists of its rows -- and what it makes a little at
+            // a time comes from the reserve where the memory has no more:
+            // the load is refused once it gave the reserve up, at the next
+            // collection, row or the end, before anything it makes after
+            // would trap with no reserve left (`room.rs`). Under memories
+            // of 34 to 43 MiB the graph of 120 000 rows of 16 dimensions
+            // trapped in its arena's chunks, and at 44 the load landed with
+            // the reserve gone, and the first read by key trapped.
+            #[cfg(target_arch = "wasm32")]
+            if room::stops() {
+                return Err(room::refused());
+            }
             let c = self.collections.get_mut(&name).unwrap();
             let fields: Vec<String> = c.vectors.keys().cloned().collect();
             let from = |field: &str| {
@@ -9519,13 +9588,13 @@ impl Database {
                     .field_pos(f)
                     .filter(|&p| schema.fields[p].collate.is_some())
                 {
-                    sorted_ix.push((p, ix, Vec::new()));
+                    sorted_ix.push((p, ix, room::list(ids.len())?));
                 }
             }
             let mut vector_ix = Vec::new();
             for (f, ix) in vectors.iter_mut() {
                 if let Some(p) = schema.field_pos(f).filter(|_| !kept(f)) {
-                    vector_ix.push((p, ix, Vec::new()));
+                    vector_ix.push((p, ix, room::list(ids.len())?));
                 }
             }
             // In field order, as `read_fields` wants them; walked rather than
@@ -9548,6 +9617,10 @@ impl Database {
             // One field has one index, so each value is taken by one of them.
             let mut vals = Vec::with_capacity(positions.len());
             for id in ids {
+                #[cfg(target_arch = "wasm32")]
+                if room::stops() {
+                    return Err(room::refused());
+                }
                 if !store.read_fields(id, &places, &mut vals)? {
                     continue;
                 }
@@ -9596,6 +9669,10 @@ impl Database {
                     }
                 }
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if room::stops() {
+            return Err(room::refused());
         }
         Ok(())
     }
@@ -17248,6 +17325,14 @@ impl Database {
         if graphs {
             self.rebuild_graphs_here(targets);
         }
+        // A graph the module's memory had no room to build again stands as
+        // it was, and where the reserve is gone -- given up by its build --
+        // the compact is refused before the rewrite, which would go on with
+        // none (`build_graph`).
+        #[cfg(target_arch = "wasm32")]
+        if graphs && room::stops() {
+            return Err(room::refused());
+        }
         // After compaction the persisted image is rewritten from scratch.
         let compacting: &[String] = if mapped { targets } else { &[] };
         let mut placed = Vec::new();
@@ -17357,11 +17442,32 @@ fn build_graph(c: &mut Collection, pos: usize, spec: crate::schema::VectorIndexS
     let DataType::Vector(dim, prec) = c.schema.fields[pos].ty else {
         return Err(Error::Type(format!("field `{field}` is not vector<N>")));
     };
+    // In the browser module the graph beside the one it replaces is asked
+    // of the memory, and the rows read for it as a load's are: refused
+    // where it has no room, or once the module is short, the graph kept as
+    // it stood. Reserved unasked, a compact of 126 000 rows of 8
+    // dimensions, a quarter of them deleted, trapped under 64 MiB.
+    #[cfg(target_arch = "wasm32")]
+    if room::stops() {
+        return Err(room::refused());
+    }
     let mut ix = VectorIndex::with_precision(dim, spec, prec);
     let ids: Vec<DocId> = c.store.ids();
+    #[cfg(not(target_arch = "wasm32"))]
     ix.reserve(ids.len());
+    #[cfg(not(target_arch = "wasm32"))]
     let mut items: Vec<(DocId, Vec<f32>)> = Vec::with_capacity(ids.len());
+    #[cfg(target_arch = "wasm32")]
+    let mut items: Vec<(DocId, Vec<f32>)> = room::list(ids.len())?;
+    #[cfg(target_arch = "wasm32")]
+    if !ix.try_reserve(ids.len()) {
+        return Err(room::refused());
+    }
     for id in &ids {
+        #[cfg(target_arch = "wasm32")]
+        if room::stops() {
+            return Err(room::refused());
+        }
         if let Some(Value::Vector(v)) = c.store.read_field(*id, pos)? {
             items.push((*id, v));
         }
@@ -17372,6 +17478,10 @@ fn build_graph(c: &mut Collection, pos: usize, spec: crate::schema::VectorIndexS
     // collection of more rows than the bound sharing vectors was refused
     // where its nodes fit.
     ix.insert_held(&items, false, field)?;
+    #[cfg(target_arch = "wasm32")]
+    if room::stops() {
+        return Err(room::refused());
+    }
     c.vectors.insert(field.clone(), ix);
     Ok(())
 }
@@ -17385,18 +17495,27 @@ fn hash_of(
     fold: Option<CaseFold>,
 ) -> Result<HashIndex> {
     let mut ix = HashIndex::folding(fold);
-    for id in store.ids() {
+    // The ids walked in the browser module rather than listed: a list made
+    // past its memory trapped (`IdIndex::ids`).
+    #[cfg(target_arch = "wasm32")]
+    let ids = store.iter_ids();
+    #[cfg(not(target_arch = "wasm32"))]
+    let ids = store.ids();
+    for id in ids {
         let v = match keys {
             None => store.read_field(id, pos)?,
             Some(keys) => store.read_path(id, pos, keys)?,
         };
         if let Some(v) = v {
             // The module's table, built whole as a read first asks for it,
-            // doubles past its memory: refused rather than trap, as a
-            // `@hash` field's of 120 000 keys did at 48 MiB once loaded
-            // (`room.rs`).
+            // doubles past its memory, and its keys and runs are made a
+            // little at a time: the table asked before it doubles, and the
+            // build refused once the module is short -- with no reserve, or
+            // the reserve given up -- rather than trap, as a `@hash`
+            // field's of 120 000 keys did at 48 MiB once loaded, and at 44
+            // with the reserve a load had given up (`room.rs`).
             #[cfg(target_arch = "wasm32")]
-            if !ix.map.try_reserve(1) {
+            if !ix.map.try_reserve(1) || room::stops() {
                 return Err(room::no_room_for_answer());
             }
             ix.add(ix.key(&v), id);

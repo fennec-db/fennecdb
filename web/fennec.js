@@ -359,7 +359,7 @@ export class Fennec {
 
   /** The length prefix of a returned buffer: none, 0, where the module's memory had no room for it (`boxed`). */
   #len(ptr) {
-    if (!ptr) throw new FennecError("the module's memory has no room for the answer: what the statement wrote stands");
+    if (!ptr) throw new FennecError("quota: the module's memory has no room for the answer: what the statement wrote stands");
     return new DataView(this.#wasm.memory.buffer).getUint32(ptr, true);
   }
 
