@@ -236,8 +236,19 @@ class Replica {
   String? _token;
   final Future<String> Function(TokenRefusal refusal)? _provider;
   final HttpClient _client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+
+  /// How long a request waits for its answer's head and for each piece of
+  /// its body (30 s, Kotlin's), and a stream for its head and each piece
+  /// (90 s: the server's keepalive comes every 20 s). Past either the
+  /// request is aborted, its connection closed: a write goes again under its
+  /// key, a stream opens again from its cursor.
+  final Duration _requestBound, _streamBound;
   final _requests = <int, HttpClientRequest>{};
   final _streams = <int, StreamSubscription<List<int>>>{};
+
+  /// Streams connecting, which a cancel takes out of here: connected, one
+  /// cancelled meanwhile is aborted unsent.
+  final _opening = <int>{};
   final _statuses = StreamController<SyncStatus>.broadcast();
   final _refusals = StreamController<Refusal>.broadcast();
   var _status = SyncStatus._starting;
@@ -248,7 +259,7 @@ class Replica {
   /// time.
   var _providing = false;
 
-  Replica._(this._db, String url, this._token, this._provider)
+  Replica._(this._db, String url, this._token, this._provider, this._requestBound, this._streamBound)
       : _url = url.endsWith('/') ? url.substring(0, url.length - 1) : url;
 
   /// The status the sync last gave, which never waits.
@@ -261,11 +272,15 @@ class Replica {
   Stream<Refusal> get refusals => _refusals.stream;
 
   /// The status once everything told the sync before this call is in it --
-  /// a write just made among its pending ones.
-  Future<SyncStatus> refresh() => _serial(() async {
-        await _reload();
-        return _status;
-      });
+  /// a write just made among its pending ones. Refused once the database
+  /// was closed, as its calls are.
+  Future<SyncStatus> refresh() async {
+    if (_db._closed) throw FennecException(FennecCode.misuse, 'the database was closed');
+    return _serial(() async {
+      await _reload();
+      return _status;
+    });
+  }
 
   /// Completes once every shape has had its seed: at once for a replica
   /// opened again, which resumes where it stopped.
@@ -275,7 +290,13 @@ class Replica {
   Future<void> pushed() => _until((s) => s.pending == 0);
 
   Future<void> _until(bool Function(SyncStatus) done) async {
-    final wait = statuses.firstWhere(done);
+    // The statuses end at the close: a wait under way ends refused, as a
+    // call made after it is, not with an empty stream's StateError. Its
+    // error is ignored where nothing awaits it -- the status was already
+    // there, or the close came first -- and still reaches an await.
+    final wait = statuses.firstWhere(done,
+        orElse: () => throw FennecException(FennecCode.misuse, 'the database was closed'))
+      ..ignore();
     if (done(await refresh())) return;
     await wait;
   }
@@ -360,6 +381,7 @@ class Replica {
         case 'stream':
           _stream(id, a);
         case 'cancel':
+          _opening.remove(id);
           _streams.remove(id)?.cancel();
           _requests.remove(id)?.abort();
         case 'wait':
@@ -434,18 +456,43 @@ class Replica {
     return req;
   }
 
-  /// A request, its answer handed on in turn.
+  /// [req] sent, and its answer's head within [bound]: past it the request
+  /// is aborted, its connection closed -- a timeout alone left the socket
+  /// open until the server answered or the replica stopped.
+  static Future<HttpClientResponse> _head(HttpClientRequest req, Duration bound) =>
+      req.close().timeout(bound, onTimeout: () {
+        final e = TimeoutException('no answer within $bound', bound);
+        req.abort(e);
+        throw e;
+      });
+
+  /// [res]'s body, each piece within [bound] of the one before -- a gap, not
+  /// the whole, as `FennecRemote` and Kotlin's `readTimeout` bound it. Past
+  /// it the read is cancelled, which closes the connection.
+  static Future<List<int>> _body(HttpClientResponse res, Duration bound) => res
+      .timeout(bound,
+          onTimeout: (sink) => sink.addError(TimeoutException('no piece of the answer within $bound', bound)))
+      .fold<List<int>>(<int>[], (all, piece) => all..addAll(piece));
+
+  /// A request, its answer handed on in turn: one with no head, or a body
+  /// stalled, past [_requestBound] is status 0, which the core sends again
+  /// under the write's key. Unbounded, a proxy that took a write and never
+  /// answered held every write behind it, the core sending one at a time.
   void _request(int id, Map<String, Object?> a) {
     () async {
       var status = 0, seq = 0;
       List<int> body;
       try {
         final req = await _open(a);
+        if (_stopped) {
+          req.abort();
+          return;
+        }
         _requests[id] = req;
-        final res = await req.close().timeout(const Duration(seconds: 30));
+        final res = await _head(req, _requestBound);
         status = res.statusCode;
         seq = int.tryParse(res.headers.value('fennec-seq') ?? '') ?? 0;
-        body = await res.fold<List<int>>(<int>[], (all, piece) => all..addAll(piece));
+        body = await _body(res, _requestBound);
       } catch (e) {
         status = 0;
         body = utf8.encode('$e');
@@ -455,23 +502,41 @@ class Replica {
     }();
   }
 
-  /// A stream, each piece handed on in turn as it comes.
+  /// A stream, each piece handed on in turn as it comes; its head, a
+  /// refusal's body and each piece after bounded by [_streamBound].
   void _stream(int id, Map<String, Object?> a) {
     () async {
+      // Marked before it connects: the core cancels a stream it dropped --
+      // `setOnline(false)`, which an app calls as it leaves the screen --
+      // and a cancel coming while this one connects finds it here.
+      _opening.add(id);
+      final HttpClientRequest req;
       try {
-        final req = await _open(a);
+        req = await _open(a);
+      } catch (e) {
+        if (_opening.remove(id) && !_stopped) _serial(() => _feed(_kClosed, id, bytes: utf8.encode('$e')));
+        return;
+      }
+      // Cancelled while it connected, or the replica stopped: given up
+      // unsent. Opened anyway, it was a stream the core no longer knew,
+      // kept open by the keepalive beside the one opened in its place.
+      if (!_opening.remove(id) || _stopped) {
+        req.abort();
+        return;
+      }
+      try {
         _requests[id] = req;
-        final res = await req.close();
+        final res = await _head(req, _streamBound);
         _requests.remove(id);
         if (res.statusCode != 200) {
-          final body = await res.fold<List<int>>(<int>[], (all, piece) => all..addAll(piece));
+          final body = await _body(res, _streamBound);
           _serial(() => _feed(_kOpened, id, status: res.statusCode, bytes: body));
           return;
         }
         _serial(() => _feed(_kOpened, id, status: 200));
         // The server's keepalive comes every 20 s: a silence past it is a
         // connection gone.
-        _streams[id] = res.timeout(const Duration(seconds: 90)).listen(
+        _streams[id] = res.timeout(_streamBound).listen(
           (piece) => _serial(() => _feed(_kBytes, id, bytes: piece)),
           onError: (Object e) {
             _streams.remove(id)?.cancel();
@@ -500,6 +565,8 @@ Future<Fennec> _openSynced({
   required String path,
   int flags = 0,
   Future<String> Function(TokenRefusal refusal)? tokenProvider,
+  Duration request = const Duration(seconds: 30),
+  Duration stream = const Duration(seconds: 90),
 }) async {
   final db = await Fennec.open(path, flags: flags);
   try {
@@ -512,7 +579,7 @@ Future<Fennec> _openSynced({
       'shapes': [for (final s in shapes) s._json()],
     });
     final first = Fennec._answer(await db._worker.call('syncStart', [db._handle, config]));
-    final replica = Replica._(db, url, token, tokenProvider);
+    final replica = Replica._(db, url, token, tokenProvider, request, stream);
     db._replica = replica;
     replica._serial(() => replica._perform(first));
     return db;
@@ -521,3 +588,15 @@ Future<Fennec> _openSynced({
     rethrow;
   }
 }
+
+/// [Fennec.openSynced] with the transport's bounds given: [request] a
+/// request's, [stream] a stream's. Not exported: the tests shorten them to
+/// meet them in milliseconds.
+Future<Fennec> openSyncedBounded({
+  required String url,
+  required List<Shape> shapes,
+  required String path,
+  required Duration request,
+  required Duration stream,
+}) =>
+    _openSynced(url: url, shapes: shapes, path: path, request: request, stream: stream);
