@@ -435,11 +435,14 @@ test("a seed that runs out of the module's memory as it lands empties the shape,
       onError: (e) => { if (!/fetch failed/.test(e.message)) errors.push(e.message) === 1 && refused(); },
     });
     await seen;
-    const at = Date.now();
+    // A second for the stream to open again on its own, which it must not.
+    // How long the timer took is not asserted: Node fires it by the loop's
+    // cached clock, so Date.now() can read 999 ms after a 1000 ms timer
+    // (seen in a merge group, 20 Dec).
     await new Promise((res) => setTimeout(res, 1000));
     const { cursor, seeded, connected } = db.status()[0];
     process.stdout.write(JSON.stringify({
-      capped, error: errors[0], cursor, seeded, connected, opened, took: Date.now() - at,
+      capped, error: errors[0], cursor, seeded, connected, opened,
       n: local.rows('get vecs count')[0].count,
       shape: local.rows('get _sync_shapes select cursor, seeded'),
     }) + '\\n');
@@ -454,7 +457,6 @@ test("a seed that runs out of the module's memory as it lands empties the shape,
     assert.equal(r.n, 0, 'the shape emptied, never half seeded');
     assert.deepEqual([r.cursor, r.seeded, r.connected], [0, false, false]);
     assert.deepEqual(r.shape, [{ cursor: 0, seeded: false }]);
-    assert.ok(r.took >= 1000);
     assert.equal(r.opened, 1, 'not opened again on its own');
   } finally {
     close();
