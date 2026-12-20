@@ -1267,7 +1267,7 @@ impl Database {
         };
         let mut keep = |row: &[Value]| -> Result<bool> {
             let steps = steps.as_deref().unwrap_or_default();
-            steps[0].holds(steps, 0, Parent::Row(row), &ctx)
+            steps[0].held(steps, 0, Parent::Row(row), &ctx)
         };
         let required = steps.as_ref().is_some_and(|s| s[0].l.required);
         let keep: Keep = match required {
@@ -1344,7 +1344,7 @@ impl Database {
         let below = steps.get(depth + 1).filter(|s| s.l.required);
         let mut keep = |row: &[Value]| -> Result<bool> {
             match below {
-                Some(s) => s.holds(steps, depth + 1, Parent::Row(row), ctx),
+                Some(s) => s.held(steps, depth + 1, Parent::Row(row), ctx),
                 None => Ok(true),
             }
         };

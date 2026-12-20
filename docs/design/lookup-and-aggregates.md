@@ -95,11 +95,30 @@ parents of 10 children each their own 0.2% and over 2 000 of 100 0.9%, and
 a level picking 3 of 100 for 200 parents 3.4%: a key is read once into
 where it leads (`Kin`), where the probe cloned it first, and a child's test
 is in line in each loop that tests one (`survives`, `Step::passes`), where
-it was a call. Every child a `required` walk tests, at
-every level, is charged to a call (`--call-max-rows`) a parent at a time --
-the first level's alone were, once every parent was walked -- so a call past
-its bound stops at the parent that crossed it, and `explain`'s `required:`
-step says how many it tested.
+it was a call. An outside harness found two shapes of keys each a parent's
+own slower all the same, both put back. A walked page over an index of two
+fields (`lookup d on k = k order x desc limit 3`, 5 children a parent) ran
+3.2% past main: `Memo::get` made a key's `Vec` a parent before it asked
+whether anything was kept, and makes none now where nothing was. A
+`required` count over 20 000 parents of 3 children each their own ran 1.45%
+past main, some 40 instructions a parent -- `Step::holds` a call a parent,
+the memo borrowed and asked -- and 1.95% once its walk was charged a parent
+at a time. `holds` is now in line natively in the first level's loop, its
+one copy out of line (`Step::held`) the levels below's, the groups' and the
+browser module's (1.7 KB of the native binary, 20 bytes of the module); the
+memo is asked only once its flag says it kept something (`Step::kept`); and
+the walk is charged a parent at a time only inside a call held to a bound.
+In instructions against main, by that harness (six identities a build,
+three rounds, a second build of main beside it within 0.2% of main's but a
+`get` by id, 1.2%), the `required` count retires 0.72% fewer, keyed by a
+field 0.62%, a page with `required` 0.48%, over 2 000 parents of 100
+children 0.99%, a level picking 3 of 100 3.25%, a page by `id` 0.51%, a
+chain of two 0.31%, a folded level 0.25%, and the walked page, a level off
+groups and a `get` with no `lookup` read as main's. Every child a `required`
+walk tests, at every level, is charged to a call (`--call-max-rows`) -- the
+first level's alone were, once every parent was walked -- a parent at a time
+where the call is bounded, so a call past its bound stops at the parent that
+crossed it, and `explain`'s `required:` step says how many it tested.
 `tests/lookup_memo.rs` holds each shape -- a bucket's children and a walked
 run's, `required` at one level and three, a folded level, a level hung off
 groups -- to the answer assembled a parent at a time from plain `get`s,

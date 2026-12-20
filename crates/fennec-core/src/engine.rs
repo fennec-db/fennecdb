@@ -6227,6 +6227,9 @@ struct Step<'a> {
     /// more than [`MEMO_PAST`] tests to work out and another row may lead
     /// to ([`Step::holds`], [`shares`]).
     memo: std::cell::RefCell<Memo>,
+    /// Whether `memo` kept anything: where nothing was, a parent reads a
+    /// flag, not the memo borrowed and asked.
+    kept: std::cell::Cell<bool>,
     /// The children the chain's `required` walks tested, counted on its
     /// first step whatever the level: what a call is charged
     /// (`--call-max-rows`) and `explain` says.
@@ -6405,14 +6408,24 @@ impl<'a> Step<'a> {
     /// tests is answered from the memo the next time a row leads there,
     /// where one can ([`shares`]).
     ///
-    /// Out of line: [`survives`] is in line in every loop that tests a
-    /// child, and this -- recursive, and walked only where a `required`
-    /// level is below -- stays one copy rather than one in each.
-    #[inline(never)]
+    /// Out of line ([`Step::held`]) wherever a level below or a group asks:
+    /// [`survives`] is in line in every loop that tests a child, and this --
+    /// recursive, and walked only where a `required` level is below -- stays
+    /// one copy rather than one in each. Natively it is in line in the one
+    /// loop that asks it of every parent, the first level's
+    /// (`retain_with_children_to`): called there, a `required` count over
+    /// 20 000 parents of 3 children each their own retired 1.95% more
+    /// instructions than when each child was asked in that loop, some 55 a
+    /// parent, and in line 0.7% fewer, for 1.7 KB of the binary. The browser
+    /// module keeps one copy.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn holds(&self, steps: &[Step], depth: usize, parent: Parent, ctx: &EvalCtx) -> Result<bool> {
         let kin = self.kin(parent)?;
-        if let Some(v) = self.memo.borrow().get(&kin) {
-            return Ok(v != 0);
+        if self.kept.get() {
+            if let Some(v) = self.memo.borrow().get(&kin) {
+                return Ok(v != 0);
+            }
         }
         // Counted here, and added to the chain's tally once: the levels
         // below add theirs as they run.
@@ -6425,7 +6438,7 @@ impl<'a> Step<'a> {
             n += 1;
             Ok(self.passes(cid, ctx)?
                 && match next {
-                    Some(next) => next.holds(steps, depth + 1, Parent::Doc(cid), ctx)?,
+                    Some(next) => next.held(steps, depth + 1, Parent::Doc(cid), ctx)?,
                     None => true,
                 })
         };
@@ -6452,8 +6465,17 @@ impl<'a> Step<'a> {
         // order, a map as long as the collection, none of it read back.
         if cost > MEMO_PAST && shares(steps, depth, matches!(parent, Parent::Doc(_))) {
             self.memo.borrow_mut().put(&kin, found as u32);
+            self.kept.set(true);
         }
         Ok(found)
+    }
+
+    /// [`Step::holds`] out of line: one copy natively for every caller but
+    /// the first level's loop, and the levels below it.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+    #[cfg_attr(target_arch = "wasm32", inline(always))]
+    fn held(&self, steps: &[Step], depth: usize, parent: Parent, ctx: &EvalCtx) -> Result<bool> {
+        self.holds(steps, depth, parent, ctx)
     }
 
     /// Whether `id` passes this level's own `where`. In line wherever a
@@ -6619,7 +6641,7 @@ fn survives(steps: &[Step], depth: usize, id: DocId, ctx: &EvalCtx) -> Result<bo
     else {
         return Ok(true);
     };
-    next.holds(steps, depth + 1, Parent::Doc(id), ctx)
+    next.held(steps, depth + 1, Parent::Doc(id), ctx)
 }
 
 /// How `lookup` addresses the child collection.
@@ -15563,6 +15585,7 @@ impl Database {
                 parent_pos,
                 test: std::cell::OnceCell::new(),
                 memo: Default::default(),
+                kept: Default::default(),
                 tested: Default::default(),
             });
             above = match step.folds() {
@@ -15800,6 +15823,12 @@ impl Database {
         let mut out = Vec::new();
         let (parents, mut probed, mut tested) = (ids.len(), 0, 0);
         let stop = stop.unwrap_or(usize::MAX);
+        // Inside a call held to `--call-max-rows`, the children tested are
+        // charged a parent at a time, so a call past its bound stops at the
+        // parent that crossed it, not after every one; elsewhere once, as
+        // a cell taken and a counter read a parent were 0.5% of a
+        // `required` count over 20 000 parents of 3 children each.
+        let bounded = self.call_room() != usize::MAX;
         for id in ids {
             if out.len() >= stop {
                 break;
@@ -15812,10 +15841,12 @@ impl Database {
                 out.push(id);
             }
             // The children tested, at every level, charged to a call as a
-            // scan's rows are: a parent at a time, so a call past its bound
-            // stops at the parent that crossed it, not after every one.
-            tested += self.charged(&steps)?;
+            // scan's rows are.
+            if bounded {
+                tested += self.charged(&steps)?;
+            }
         }
+        tested += self.charged(&steps)?;
         plan(|| {
             let of = match probed < parents {
                 true => format!("{probed} of {parents}"),
