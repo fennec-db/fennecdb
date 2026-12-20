@@ -406,10 +406,11 @@ pub(crate) fn verified(
     }
 }
 
-/// Waits for a standby to hold write `upto`, where the server feeds one a
-/// promotion could take it from -- a file's server's replica, a tenant's
-/// pair standby or `--replicas` copy, never an archiver nor a read replica,
-/// which mark their streams -- `false` past `SENT_WAIT`.
+/// Waits for a standby's stream to have sent write `upto`, where the
+/// server feeds one a promotion could take it from -- a file's server's
+/// replica, a tenant's pair standby or `--replicas` copy, never an
+/// archiver nor a read replica, which mark their streams -- `false` past
+/// `SENT_WAIT`.
 fn standby_holds(feed: Option<&Feed>, upto: u64) -> bool {
     feed.is_none_or(|f| f.standby_sent(upto, SENT_WAIT))
 }
@@ -1238,9 +1239,9 @@ fn answer(key: &str, taken: u32) -> String {
 
 /// A duplicate found under the read lock: answered as its first taking
 /// was, once the database's durability -- the key's block among it -- ran
-/// with no lock held and a standby holds it, as the first's answer waited
-/// for. After a storage error, the refusal every write meets: whether the
-/// disk kept the first taking, no one here knows.
+/// with no lock held and a standby has been sent it, as the first's answer
+/// waited for. After a storage error, the refusal every write meets:
+/// whether the disk kept the first taking, no one here knows.
 fn replayed(
     db: &Arc<RwLock<Database>>,
     feed: Option<&Feed>,
@@ -1270,8 +1271,8 @@ fn replayed(
 }
 
 /// A held key's answer -- `Idempotent-Replayed`, `Fennec-Seq` where the
-/// database stands at `at` -- once `durability` ran and a standby holds
-/// the block that took the key ([`HeldKey::seq`](fennec_core::engine::HeldKey)).
+/// database stands at `at` -- once `durability` ran and a standby has been
+/// sent the block that took the key ([`HeldKey::seq`](fennec_core::engine::HeldKey)).
 fn held_answer(
     db: &Arc<RwLock<Database>>,
     feed: Option<&Feed>,

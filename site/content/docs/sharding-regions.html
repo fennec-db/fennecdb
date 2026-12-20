@@ -244,8 +244,11 @@ that let go of the tenant notes the frozen copy as a file left on that node:
 <code>fennec_router_files_left</code> counts it, every repair lists it under
 <code>left</code>, and its node takes it back at the next repair once it
 answers (<a href="sharding-failover.html#replicas-of-their-own">Replicas of
-their own</a>). A replica or a standby's copy there that would not go is
-noted the same way.</p>
+their own</a>). A replica there that would not go is noted the same way. A
+standby's copy that would not go is noted too, but with no identity, so no
+repair takes it back: an operator removes it by hand, then runs a repair
+(<a href="sharding-failover.html#replicas-of-their-own">the same
+section</a>, <code>deploy/RUNBOOK.md</code>, <i>Files left on nodes</i>).</p>
 
 <p><b>Forwarding.</b> A router asked for a tenant its own directory does not
 place looks it up in the global directory — its own, or its copy — and

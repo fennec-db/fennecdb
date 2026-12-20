@@ -34,10 +34,11 @@ node predating the route not compared, the move going on), the flip --
 one block with the target's identity and the hook set it holds -- the
 source deleted once the standbys were sent it (`standbys_sent`). A
 directory change is one block: a placement with what goes beside it, its
-file's identity, lineage, quota and hook set, and a tenant forgotten with
-all of them (`Directory::place_with`, `remove_tenant`), never a statement
-synced apart, after which a crash or a refusal leaves a placement without
-its records or a name with another's. A create or an
+file's identity, lineage, quota and hook set -- a promotion's too
+(`place_promoted`), a create dropping what its name kept -- and a tenant
+forgotten with all of them (`Directory::place_with`, `remove_tenant`),
+never a statement synced apart, after which a crash or a refusal leaves a
+placement without its records or a name with another's. A create or an
 install answers once the file and its name in the directory are durable
 (`made_durable`, `fs::sync_dir`); either failing is a 500 that takes the
 file back under `<file>.lock` (`take_back_made`), never one its open took

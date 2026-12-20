@@ -863,9 +863,13 @@ reading of the file.
 
 **A placement and what goes beside it land in one block, and a tenant is
 forgotten in one** (`Directory::place_with`, `Directory::remove_tenant`,
-`Beside`). A create writes its file's identity, its placement and its
-lineage; a move's flip the target's identity, the placement and the hook
-set the target holds; a tenant taken in from another region its
+`Beside`, `Directory::place_promoted`). A create writes its file's
+identity, its placement, its lineage and its quota, and drops what its
+name kept of a tenant before it -- a quota, a hook set, a replica; a
+promotion its placement, the identity it minted, the lineage its node
+names where it is another and the history it forked (`Promoted`); a move's
+flip the target's identity, the placement and the hook set the target
+holds; a tenant taken in from another region its
 placement, lineage, quota and hook set; a move across regions' flip the
 placement or the home and the same records, or their drop where the
 tenant leaves the global directory's region ([regions.md](regions.md#region-directories));
@@ -891,16 +895,29 @@ the region it left. A move within one recorded its target's hook set after
 the flip, a refusal logged and the move answered 200: a tenant no record
 named before then sent no set to the standby and the replica made after
 it. A create wrote its lineage after its placement: refused, the file was
-taken back and the placement stayed, on a node holding no file. Making
-each create clear a name's stale records first was weighed and not taken:
-a write more at every create, and a router following the directory still
-read a removed tenant's quota and replica between the two records.
+taken back and the placement stayed, on a node holding no file. Its
+review found two more: a create recorded its quota after its placement,
+and a promotion of another lineage synced the lineage before its
+placement, so a router stopped between the two left a tenant placed with
+no quota on a node never sent one -- the create sent again refused 409 --
+or a lineage naming the promoted file and a placement naming the node it
+was promoted off. A removal in one block leaves no new records under a
+name; a create dropping its name's in its own block -- no sync more, a
+quota's and a replica's row dropped only where the maps, read from the
+file, know one, as `set_quota` and `set_replica` drop them -- clears those a
+router from before left. Clearing at a create alone was not taken: a
+router following the directory would read a removed tenant's quota and
+replica until its name was made again.
 
-*Held by* `a_tenant_is_forgotten_whole_or_not_at_all` and
-`a_placement_lands_with_what_goes_beside_it_or_not_at_all` (the directory,
-a plugin refusing the block's last statement: every row in place and the
+*Held by* `a_tenant_is_forgotten_whole_or_not_at_all`,
+`a_placement_lands_with_what_goes_beside_it_or_not_at_all` and
+`a_promotion_lands_with_its_lineage_or_not_at_all` (the directory, a
+plugin refusing one of the block's statements: every row in place and the
 maps read again saying what they said), and through the router by
 `a_create_whose_lineage_the_directory_refuses_places_nothing`,
+`a_create_whose_quota_the_directory_refuses_places_nothing` (every write
+refused from the quota's on, as a disk gone stops them),
+`a_create_clears_what_its_name_kept_of_a_tenant_before_it`,
 `a_move_whose_hook_set_the_directory_does_not_take_is_undone` and
 `a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone`;
 each fails with its records written a block apiece. Not yet whole: a
@@ -933,7 +950,16 @@ node's own fsyncs and the image's copy most of what they cost.
 code 10 624: `place_with` 5.3 KB, the lineage's statements, `copies` and the
 notes of what a move across regions left, less `note_placed`,
 `set_hook_set` and `put_lineage`, which build their statements by the same
-helpers now.
+helpers now. The review's two more, on the same machine and file, 100
+each, five ABAB turns a side at loads of 2.0-2.8, medians: a create with a
+quota 8.93 -> 4.00 ms and a promotion of another lineage 8.97 -> 4.00, one
+sync each where there were two; a create without one and a promotion of
+the same lineage stayed at the fsync's 4-5 ms. In process over an
+in-memory directory, which no sync hides, 2 000 each: a create 7.6 -> 8.7
+us -- the hook set's delete, where `hook_sets` is made; a quota's and a
+replica's cost nothing where the maps know none -- one with a quota 9.0 ->
+10.0, a promotion of another lineage 12.0 -> 9.8 and of the same 8.5 ->
+8.3.
 
 ### A move's copies compared
 

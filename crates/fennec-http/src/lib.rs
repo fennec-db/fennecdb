@@ -6838,7 +6838,7 @@ mod tests {
     /// replica's stream that has not sent the event's block within
     /// `SENT_WAIT` makes its answer a 503 with `Retry-After`, the block
     /// landed and its key kept, and the event sent again is answered from
-    /// its key once the standby holds it -- never a 2xx a failover to that
+    /// its key once the standby has been sent it -- never a 2xx a failover to that
     /// standby would make a lie -- the block that took the key, not the
     /// database's latest change. An archiver's stream is no standby: no
     /// promotion takes an event from it. Counted by the answers, never the
@@ -6930,7 +6930,7 @@ mod tests {
         assert_eq!(body, r#"{"event":"evt_2","taken":1}"#);
         // A replay waits for the block that took its key, never the
         // database's latest: a write since, which the standby was never
-        // sent, holds back no replay of an event the standby holds.
+        // sent, holds back no replay of an event the standby was sent.
         let later = fennec_ql::parse_one("put orders {ref: 'o-3', status: 'open'}").unwrap();
         db.write().unwrap().execute(&later).unwrap();
         assert!(db.read().unwrap().change_seq() > seq);
@@ -6942,9 +6942,9 @@ mod tests {
 
     /// A tenant's event, verified against the secrets its node keeps beside
     /// its file and taken in its database: its 2xx waits for a standby of
-    /// the tenant's to hold it -- 503 with `Retry-After` past `SENT_WAIT`
+    /// the tenant's to be sent it -- 503 with `Retry-After` past `SENT_WAIT`
     /// otherwise, the block landed and its key kept, the event sent again
-    /// answered from its key once the standby holds it -- and a stream
+    /// answered from its key once the standby has been sent it -- and a stream
     /// marked as no standby's (a read replica's, an archiver's) is none it
     /// waits for. Its lease lapsing after its block landed is `outcome:
     /// unknown`, never the 2xx a failover meanwhile would make a lie; the

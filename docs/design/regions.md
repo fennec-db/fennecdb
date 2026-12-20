@@ -97,7 +97,11 @@ reported gone -- and the releasing router, as the global router for a
 region it keeps, notes each copy that stays, the source under the identity
 its freeze answered, as a file left (`remove_copies`, `left_on`): counted
 by `fennec_router_files_left` and taken back by its node at the next repair
-(`a_source_that_would_not_go_after_a_move_across_regions_is_said_and_noted`). A router relays a change it does not keep once (`regional_admin`),
+(`a_source_that_would_not_go_after_a_move_across_regions_is_said_and_noted`,
+its tenant arrived in that region by a move, whose taking in records no
+identity: the freeze's is the only one naming the file, and noted with
+none, no repair took it back). A standby's copy that stays is noted with
+no identity, which no repair takes back: an operator removes it. A router relays a change it does not keep once (`regional_admin`),
 a region's to the global router, the global router's to the region's under
 `Fennec-Global`, which is carried out and never relayed on; a deployment
 whose regions keep none returns before reading a body (`route_global`), as
