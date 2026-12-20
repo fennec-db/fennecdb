@@ -13206,13 +13206,12 @@ impl Database {
                 built
             }
         };
-        // Made with `try_reserve_exact`, as `build_docs` grows it: a
-        // statement's hundreds of thousands of documents past the reserve
-        // are refused (`room.rs`).
+        // Asked of the memory where they are many, as `build_docs` grows
+        // it: a statement's hundreds of thousands of documents past the
+        // reserve are refused (`room::docs_list`).
         #[cfg(target_arch = "wasm32")]
         let built = {
-            let mut built = Vec::new();
-            room::exactly(&mut built, docs.len())?;
+            let mut built = room::docs_list(docs.len())?;
             build_docs(&schema, collection, docs, docs_param, &ctx, &mut built)?;
             built
         };
@@ -13265,11 +13264,9 @@ impl Database {
         // whether the collection keeps a graph made them 10 and 983.
         #[cfg(not(target_arch = "wasm32"))]
         let mut written: Vec<Document> = Vec::with_capacity(built.len());
-        // In the module asked of the memory, as the list of them is.
+        // In the module made as the list of them is (`room::docs_list`).
         #[cfg(target_arch = "wasm32")]
-        let mut written: Vec<Document> = Vec::new();
-        #[cfg(target_arch = "wasm32")]
-        room::exactly(&mut written, built.len())?;
+        let mut written: Vec<Document> = room::docs_list(built.len())?;
         #[cfg(not(target_arch = "wasm32"))]
         let prepared = ready.is_some();
         #[cfg(target_arch = "wasm32")]
@@ -13300,7 +13297,7 @@ impl Database {
             let mut c = self.collections.get_mut(collection).unwrap();
             #[cfg(target_arch = "wasm32")]
             if lone {
-                room::batch_holds(c, std::slice::from_ref(&doc))?;
+                room::doc_holds(c, &doc)?;
             }
             let mark = c.store.mark();
             // The row an upsert sets rather than the document written.
