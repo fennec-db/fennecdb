@@ -454,7 +454,10 @@ events:</p>
     (<a href="/docs/http-access#wakes">Waking a bound statement</a>). The
     token of either checked out, so neither adds to the wait below.</li>
   <li><b>A request to <code>/_admin/</code> or <code>/_shard/</code> that
-    changes something</b>, with its status. <code>fennec-shard</code> takes
+    changes something</b>, with its status, judged by the route that
+    answered it however its path is spelled (<code>//_admin/</code>,
+    <code>/%5Fadmin/</code>); its <code>path</code> is the one the client
+    sent. <code>fennec-shard</code> takes
     <code>--audit</code> as well. A <a href="sharding-tenants.html#across-tenants">query
     across tenants</a> (<code>POST /_shard/query</code>) is one too: it reads
     every tenant's rows, which is what an audit log is kept for. The read it

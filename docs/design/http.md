@@ -1017,6 +1017,48 @@ builds), every median stayed inside the runs' spread. `tests/audit.rs` (fennec-h
 count where it was, a good token to the others and see it cleared, and
 fail with the inference put back.
 
+An `admin` line is the route's that answered the request, never the
+target's text (`audit::admin_route`). Each router chooses a route from
+the path's decoded segments, empty ones skipped, and the arm that takes
+`/_admin/` -- `route_tenant`'s, and an image's import, answered before
+it -- and the router's two `/_shard/` arms mark the request as they take
+it, a bit of the flags each request starts again (`BOUND`), which
+`audit::http` reads and lets go of as it writes the line. The audit read
+`/_admin/` or `/_shard/` at the start of the target as sent: with the
+admin token, `DELETE //_admin/tenants/<t>`, `/%5Fadmin/...`,
+`/_admin%2Ftenants%2F<t>` and the router's `//_shard/...` and
+`/%5Fshard/...` ran and wrote no line (outside review 17, 182 and 181).
+It also told the read a router's query across tenants sends each node by
+a path ending `/query`, whatever its method, so `PUT` and `DELETE
+/_admin/tenants/query` -- a tenant may be named `query` -- and a hook
+named `query` wrote none. That read now takes the mark back in its own
+arm, `POST` in its pattern (`audit::admin_read`). Splitting `req.path`
+again in the audit was turned down: `route_tenant` rewrites it, so
+`/t/<t>/_admin/x` would have been an admin line. Decoding the target was
+turned down too: it costs an allocation for each audited write. The line's
+`path` is still the target as sent, as every line's is. A request refused
+before a route is chosen writes no admin line, since it changed nothing:
+`open_refusal`'s 403 and a router's without `--token`. Before, a path
+alone wrote one there, and a file's server wrote one for `PUT /_admin/x`,
+a path it has no route for. A 401 is its `refused` line, as before. A
+node's stream of every tenant is chosen by its first segment the same
+way (review 17, 184): `starts_with("/_replication")` sent `/_replicationX`
+to it, and `//_replication/tenants` to `route_tenant`'s 404.
+`tests/logs.rs`'s `an_admin_line_is_the_routes_whatever_its_path_spells`
+(fennec-server) sends each spelling, the reads that stay unwritten, a
+tenant's path naming `_admin`, a streamed import and both replication
+paths, and holds the lines to the routes. `tests/admin_lines.rs`
+(fennec-shard) does the same for the router's. Each fails with its mark
+taken out, with the read's mark kept, or with the text's look put back.
+It costs a request nothing measurable. `audit::http` now reads the flags
+once, where it read them once or twice, and its four compares of the path
+are gone. A tenant's path still passes the stream's look at one byte. On
+macOS, `make instr-compare EXAMPLE=served MODES=file,node,put,pipelined`
+against main (8 identities a build, 7 rounds, the load under 2.8) read a
+request through a served connection at +0.14% on a file's server, -0.31%
+on a node, -0.11% for a node's `PUT` and -0.22% pipelined, each inside 2
+SE.
+
 The count is an address's, and a kind's (`audit::Kind`): a good token
 clears the count of refusals of its own kind alone. It was every count of
 the address, so a client holding any good token -- a JWT an app hands every
