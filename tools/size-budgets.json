@@ -51,8 +51,8 @@
         "budget": 270468
       },
       "brotli": {
-        "measured": 224460,
-        "budget": 226144
+        "measured": 226535,
+        "budget": 228235
       }
     },
     "fennec-min.wasm": {
@@ -62,12 +62,12 @@
         "budget": 584717
       },
       "gzip": {
-        "measured": 239540,
-        "budget": 241337
+        "measured": 241533,
+        "budget": 243345
       },
       "brotli": {
-        "measured": 200701,
-        "budget": 202207
+        "measured": 202478,
+        "budget": 203997
       }
     },
     "client": {

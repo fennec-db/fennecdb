@@ -32,8 +32,8 @@
 //!
 //! What else grows past the reserve at once asks the memory before it
 //! grows, and is refused where it has no room, never a trap: a graph's
-//! arrays and a `@hash` table as a write grows them ([`graphs_hold`],
-//! [`hashes_hold`]), a statement's lists of documents ([`exactly`]), a
+//! arrays and a `@hash` table as a write grows them ([`batch_holds`],
+//! [`row_holds`]), a statement's lists of documents ([`exactly`]), a
 //! block's record, a page's journal (fennec-wasm's `JournalSink`), a load's
 //! graph arrays and the table a first read builds, and a read's answer
 //! ([`no_room_for_answer`]).
@@ -196,26 +196,57 @@ pub(super) fn graphs_hold(
 }
 
 /// Room in `c`'s `@hash` and `@unique` tables for the key `doc` files in
-/// each, `old` the version a `set` replaces -- a key it holds still is none
-/// more: the module keeps each table whole (`maps::Sharded`), and a full
-/// one doubles at its next key. Asked before the document is written, and
-/// refused, put back, where the memory has no room to double one: doubled
-/// past it, a table trapped at 455 000 keys, 60 MiB of 64. Of a table that
-/// has room, a look at its length.
+/// each, where it is not the one `old`, the version a `set` replaces, holds:
+/// the module keeps each table whole (`maps::Sharded`), and a full one
+/// doubles at its next key. Refused, put back, before the row is written,
+/// where the memory has no room to double one. Asked only where a table is
+/// full or `c` keeps a graph ([`row_holds`]).
 #[cfg(target_arch = "wasm32")]
 #[inline(never)]
-pub(super) fn hashes_hold(
-    c: &mut Collection,
-    doc: &Document,
-    old: Option<&Document>,
-) -> Result<()> {
+fn hashes_hold(c: &mut Collection, doc: &Document, old: &Document) -> Result<()> {
     for (name, ix) in c.hashes.iter_mut() {
-        // Full, its length its capacity, before the key is looked at.
-        let Some(ix) = ix.get_mut().filter(|ix| ix.map.len() == ix.map.capacity()) else {
-            continue;
-        };
-        let adds = doc.at(name).is_some() && !old.is_some_and(|o| same(o.at(name), doc.at(name)));
-        if adds && !ix.map.try_reserve(1) {
+        let Some(ix) = ix.get_mut() else { continue };
+        if !same(old.at(name), doc.at(name)) && doc.at(name).is_some() && !ix.map.try_reserve(1) {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
+/// Room in `c`'s indexes for what a `set`'s row adds to them, `old` the
+/// version it replaces ([`graphs_hold`], [`hashes_hold`]): in line, a look
+/// at each table's length, and a call only where one is full or a graph
+/// may take a node.
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+pub(super) fn row_holds(c: &mut Collection, doc: &Document, old: &Document) -> Result<()> {
+    let full = (c.hashes.iter()).any(|(_, ix)| {
+        ix.built()
+            .is_some_and(|ix| ix.map.len() == ix.map.capacity())
+    });
+    if !full && c.vectors.iter().next().is_none() {
+        return Ok(());
+    }
+    graphs_hold(c, std::slice::from_ref(doc), Some(old))?;
+    hashes_hold(c, doc, old)
+}
+
+/// Room in `c`'s indexes for what a `put`'s `docs` add, asked once before
+/// any is written: its graphs for the nodes they place ([`graphs_hold`]),
+/// and each `@hash` or `@unique` table for as many keys more as there are
+/// documents, grown for them now where it has less -- the doubling the
+/// statement's keys would make one at a time, which past the memory
+/// trapped at 455 000 keys, 60 MiB of 64. Asked of each document, the
+/// look cost 100 000 rows put 1 000 at a time 0.6% in the module (fastest
+/// of 21); asked of the statement, nothing measurable.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {
+    graphs_hold(c, docs, None)?;
+    let n = docs.len();
+    for (_, ix) in c.hashes.iter_mut() {
+        let Some(ix) = ix.get_mut() else { continue };
+        if ix.map.capacity() - ix.map.len() < n && !ix.map.try_reserve(n) {
             return Err(refused());
         }
     }

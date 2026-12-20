@@ -342,34 +342,49 @@ pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
 
     out.push('[');
     // The browser module's answer doubles as it is written, and doubled past
-    // its memory it trapped: room for the widest row yet, 64 KiB at the
-    // least, is asked before each, and where the memory has none `out` is
+    // its memory it trapped: room for 64 KiB more is asked once the rows
+    // come within 64 KiB of its end, and where the memory has none `out` is
     // let go of, empty, which no answer is -- the statement's answer an
-    // error ([`response_to_string`]). A row wider than every one before it
-    // still grows it unasked.
+    // error ([`response_to_string`]). A row wider than that still grows it
+    // unasked. A look at the length a row: reading the capacity too, it
+    // cost an answer of 20 000 small rows 1.5% in the module, this about 1%.
     #[cfg(target_arch = "wasm32")]
-    let mut widest = 64 << 10;
+    let mut mark = 0;
     for (i, row) in rs.rows.iter().enumerate() {
         #[cfg(target_arch = "wasm32")]
-        let at = out.len();
-        #[cfg(target_arch = "wasm32")]
-        if out.capacity() - out.len() < widest && out.try_reserve(widest).is_err() {
-            *out = String::new();
-            return;
+        if out.len() >= mark {
+            match room_for_rows(out) {
+                Some(m) => mark = m,
+                None => return,
+            }
         }
         if i > 0 {
             out.push(',');
         }
         let children = rs.nested.as_ref().map(|n| Children { level: n, group: i });
         row_object_into(out, &rs.columns, row, children, &mut cursors, 0);
-        // `out` only grows.
-        #[cfg(target_arch = "wasm32")]
-        #[allow(clippy::arithmetic_side_effects)]
-        {
-            widest = widest.max(out.len() - at);
-        }
     }
     out.push(']');
+}
+
+/// The room the browser module's answer holds before each row it writes
+/// ([`rows_array_into`]).
+#[cfg(target_arch = "wasm32")]
+const ROW_ROOM: usize = 64 << 10;
+
+/// [`ROW_ROOM`] more in `out`, and the length from which it is asked again:
+/// `None`, `out` let go of, where the memory has no room for it.
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+fn room_for_rows(out: &mut String) -> Option<usize> {
+    if out.try_reserve(ROW_ROOM).is_err() {
+        *out = String::new();
+        return None;
+    }
+    // At least `ROW_ROOM` past the length, which `try_reserve` left.
+    #[allow(clippy::arithmetic_side_effects)]
+    Some(out.capacity() - ROW_ROOM)
 }
 
 /// One row as a JSON object: its columns, the score when `near` produced

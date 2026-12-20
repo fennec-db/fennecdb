@@ -13187,9 +13187,10 @@ impl Database {
         #[cfg(target_arch = "wasm32")]
         let prepared = false;
         // Room in the graphs for every vector the statement writes, which
-        // they take in one batch after its documents (`room.rs`).
+        // they take in one batch after its documents, and in the tables for
+        // its keys (`room.rs`).
         #[cfg(target_arch = "wasm32")]
-        room::graphs_hold(self.collections.get_mut(collection).unwrap(), &built, None)?;
+        room::batch_holds(self.collections.get_mut(collection).unwrap(), &built)?;
         for (i, mut doc) in built.into_iter().enumerate() {
             #[cfg(target_arch = "wasm32")]
             let _ = i;
@@ -13204,8 +13205,6 @@ impl Database {
             #[cfg(target_arch = "wasm32")]
             room::room_for(collection)?;
             let mut c = self.collections.get_mut(collection).unwrap();
-            #[cfg(target_arch = "wasm32")]
-            room::hashes_hold(c, &doc, None)?;
             let mark = c.store.mark();
             // The row an upsert sets rather than the document written.
             let mut held = None;
@@ -17019,10 +17018,7 @@ impl Database {
         // And in the browser module, room in the indexes for what the row
         // adds to them (`room.rs`).
         #[cfg(target_arch = "wasm32")]
-        {
-            room::graphs_hold(c, std::slice::from_ref(&doc), Some(&old))?;
-            room::hashes_hold(c, &doc, Some(&old))?;
-        }
+        room::row_holds(c, &doc, &old)?;
         // An update makes a duplicate as a put does: `set email = "a"`
         // over two documents is refused at the second. A value rows past
         // their time hold is let go of with them, as a `put`'s is

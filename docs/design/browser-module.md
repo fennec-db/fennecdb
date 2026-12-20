@@ -52,14 +52,14 @@ alone.
 ## Language features
 
 **The rest of the language is features too, and the smallest module is
-196 KB brotli.** `language` is what a page may go without past the
+198 KB brotli.** `language` is what a page may go without past the
 indexes: `geo` (`distance`, `within`, `near` over a point and `@geo`,
 which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 (which marks what `match` found, so needs `text`) and `analytics` (the
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (566.8 KB, 196.0 brotli, against 858.5 and 294.3 with
+module with none (566.8 KB, 197.7 brotli, against 858.5 and 294.3 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
@@ -353,20 +353,24 @@ the memory before it grows, and refused where the memory has no room:
 
 - *A read's answer.* `get tasks` of 16 500 rows of 470 bytes at 23 MiB of
   32 trapped as its JSON doubled, or as `boxed` copied it out. The rows are
-  written with room for the widest row yet asked before each, 64 KiB at the
-  least (`json::rows_array_into`): with none, the answer is an error,
+  written with 64 KiB of room asked once they come within 64 KiB of the
+  answer's end, a look at its length a row (`json::rows_array_into`; asked
+  of its capacity too, the look cost 20 000 small rows 1.5%): with none,
+  the answer is an error,
   `quota: the module's memory has no room for the answer`, and what the
   statement wrote stands. `boxed` answers null where it has no room, which
   the page reads as that refusal (`#len`), where it aborted.
 - *A graph's arrays and a `@hash` table.* The level-0 links, 128 bytes a
   node at `m = 16`, doubled past the memory at 131 072 nodes of 4
   dimensions under 48 MiB; a `@hash` table, which the module keeps whole
-  (`maps::Sharded`), at 455 000 keys, 60 MiB of 64. A `put` asks its graphs
-  once for every node its batch places (`graphs_hold`, before any document
-  is written), each document asks the tables it files a key in
-  (`hashes_hold`, a look at the table's length unless it is full), and a
-  `set` asks both for its row, a vector or a key the row holds still asking
-  nothing. Refused, the write is put back.
+  (`maps::Sharded`), at 455 000 keys, 60 MiB of 64. A `put` asks once,
+  before any document is written (`batch_holds`): its graphs for every node
+  its batch places, and each table for as many keys more as it has
+  documents, grown for them now where it has less. A `set` asks for its row
+  (`row_holds`), a vector or a key the row holds still asking nothing, and
+  past a look at each table's length only where one is full or the
+  collection keeps a graph. Refused, the write is put back. Asked of each
+  document, the tables' look cost 100 000 rows put 1 000 at a time 0.6%.
 - *A page's journal.* A compact with the journal on built its image by
   doubling, copied it into the journal (`bytes.to_vec()`), and a drain
   joined it and the frames into a third buffer that `boxed` copied again:
@@ -443,6 +447,31 @@ retry handed a closure it called twice was 879 443, the call written twice
 879 178. Each is compiled into the module alone: a native build reads
 and writes as it did. A page whose memory stays under 16 MiB holds no
 reserve and pays nothing.
+
+The review's guards (the list above): the module 879 134 bytes against
+882 805 raw, 365 164 against 366 600 gzip -9, 301 849 against 302 858
+brotli -q 11 (main, then this, `make wasm` on macOS; Ubuntu 24.04's brotli
+1.1.0 and zlib give the same); without the indexes +2 669, +1 037 and
++1 036, with no feature +2 735, +1 104 and +1 064 (`make size-report
+BASE=origin/main`). The most of it: the graphs' and tables' looks
+(`graphs_hold` 474 bytes, `batch_holds` 195, `hashes_hold` 168, and 345
+and 196 in `execute_inner` and `set_row` that call them), the load's
+arrays asked (`VectorIndex::try_reserve`, 218), the database a refused
+load empties (`took`, 101 more than `missing`), the answer's room
+(`String::try_reserve`, 177) and the first read's table kept unbuilt
+(`Collection::hash`, 155). It buys a page that writes, compacts, reads,
+loads or indexes past its memory a refusal where it lost every database
+of the module. The client: 298 499 bytes against 298 920.
+The native build is the same code to the byte: the perf gate's program
+(`cargo build --release -p fennec-http --example gate --features
+fennec-abi/sync`, on macOS) has one `__text`, 3 383 296 bytes, one
+SHA-256, on main and with this. In the module, main's and this one
+alternately in one Node process, 21 rounds, fastest: 100 000 rows put
+1 000 at a time 173.3 against 172.8 ms, a `set` of 20 000 rows 31.4
+against 31.4, 10 000 vectors of 16 dimensions put 1 000 at a time 1 120.0
+against 1 114.3 (a batch grows its graph's arrays once), five answers of
+20 000 rows 71.0 against 71.4 (+0.6%; medians +0.8%). The same rounds of
+main against itself differ by 0.1% at most.
 
 *Rejected.* A reserve of a fraction of the memory, which would cover every
 doubling: an eighth is 12.5% of what a page past its memory could hold,
