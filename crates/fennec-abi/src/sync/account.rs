@@ -129,13 +129,22 @@ mod tests {
     fn a_jwt_is_its_issuer_and_subject_whatever_else_it_claims() {
         let alice = of(&jwt(r#"{"sub":"alice","exp":1}"#)).unwrap();
         assert!(alice.starts_with("jwt:") && alice.len() == 20, "{alice}");
-        assert_eq!(of(&jwt(r#"{"exp":2,"sub":"alice","role":"x"}"#)), Some(alice.clone()));
+        assert_eq!(
+            of(&jwt(r#"{"exp":2,"sub":"alice","role":"x"}"#)),
+            Some(alice.clone())
+        );
         assert_ne!(of(&jwt(r#"{"sub":"bob","exp":1}"#)), Some(alice.clone()));
-        assert_ne!(of(&jwt(r#"{"iss":"https://a.test/","sub":"alice"}"#)), Some(alice.clone()));
+        assert_ne!(
+            of(&jwt(r#"{"iss":"https://a.test/","sub":"alice"}"#)),
+            Some(alice.clone())
+        );
         // A subject that is a number is another than its digits as text.
         assert_ne!(of(&jwt(r#"{"sub":42}"#)), of(&jwt(r#"{"sub":"42"}"#)));
         // The scenario file's tokens, which the page reads the same.
-        assert_eq!(of("e30.eyJzdWIiOiJhbGljZSIsImV4cCI6MX0.c2ln"), Some(alice.clone()));
+        assert_eq!(
+            of("e30.eyJzdWIiOiJhbGljZSIsImV4cCI6MX0.c2ln"),
+            Some(alice.clone())
+        );
         assert_eq!(of("e30.eyJzdWIiOiJhbGljZSIsImV4cCI6Mn0.c2ln"), Some(alice));
     }
 
