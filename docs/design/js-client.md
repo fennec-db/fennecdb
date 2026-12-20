@@ -581,9 +581,12 @@ the first account's writes its next sign-in would send. The digest costs
 14 us for a 352-byte token and 7 us for the election's name of three
 shapes in Node 26 (median of seven runs of 20 000, under a load of 4 to 7
 other agents made, `accountOf` and `digestOf` copied out of the file), once at a start and at each token
-handed over. `fennec.js` grew 183 325 -> 190 206 bytes, 57.3 -> 59.5 KB
-gzipped, 49.2 -> 50.9 KB brotli (most of it comments), and 58.1 -> 60.2 KB
-minified by esbuild; the browser module did not change.
+handed over. `fennec.js` grew 183 325 -> 190 419 bytes, 57.3 -> 59.5 KB
+gzipped, 49.2 -> 51.0 KB brotli, most of it comments, and 58.1 -> 60.4 KB
+minified by esbuild, 21.2 -> 21.9 KB gzipped so: the client a page loads
+with it (`tools/size-budgets.json`'s `client`) 299.8 -> 306.9 KB, 93.0 KB
+gzipped and 78.3 KB brotli. The browser module did not change by a byte
+(885 513 bytes before and after, built at the base and with the change).
 
 ### What a reload keeps
 

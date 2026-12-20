@@ -2232,14 +2232,10 @@ const FOREIGN =
   'file or persist key)';
 
 /**
- * The account `token` names, null for none, as the native core reads it
- * (`fennec_abi::sync::account::of`): a JWT -- three parts, the middle one a
- * JSON object -- is its `iss` and `sub`, read unverified, as a digest
- * (`jwt:` and 16 hex digits): the server verifies, this tells two accounts
- * apart, and a token refreshed is the same account's whatever its `exp`.
- * Any other is the server's own token, which the server holds to one
- * authority whatever its text: a digest of it would refuse a replica its
- * own server's token once rotated (js-client.md#one-account).
+ * The account `token` names, null for none, as `fennec_abi::sync::account::of`
+ * reads it: a JWT's `iss` and `sub`, unverified, as a digest -- a token
+ * refreshed is its account's -- and any other token the server's own, one
+ * account whatever its text (js-client.md#one-account).
  */
 function accountOf(token) {
   if (!token) return null;
@@ -2528,11 +2524,7 @@ export class FennecSync {
   /** This tab holds the election: its followers are told why it stores nothing (`#unkeptBy`), and say it. */
   #elected = false;
   #theirs = null;
-  /**
-   * Whose the replica is (`accountOf`): the account `_sync_account` keeps,
-   * or the first token's it held; null until one is handed over. A token
-   * of another is refused (`start`, `setToken`).
-   */
+  /** Whose the replica is (`accountOf`, `_sync_account`): null until a token is handed over. */
   #account = null;
   /** The election this tab is in, counted: a lock granted to one it left asks nothing (`#leave`). */
   #electGen = 0;
@@ -2657,13 +2649,9 @@ export class FennecSync {
   /**
    * A new token of the replica's account: the requests from here on carry
    * it, and what a 401 stopped goes on. Another account's throws, taken no
-   * more than one never given.
+   * more than one never given (`#foreign`).
    */
   setToken(token) {
-    // Another account's is taken no more than one never given: nothing
-    // goes under it, the status says why -- where a token is wanted, as the
-    // provider's failure, which `setOnline(true)` asks again -- and the
-    // call throws (js-client.md#one-account).
     const named = accountOf(token || null);
     if (named && this.#account && named !== this.#account) {
       this.#foreign();
@@ -4078,13 +4066,10 @@ export class FennecSync {
   }
 
   /**
-   * This tab elected as no one's -- started with no token, over a replica
-   * none was handed to -- and its first token made it an account's: it
-   * leaves that election and goes on alone, as `leader: false` does, so no
-   * tab of another account leads it or follows it. Rows came to it there
-   * only while its leader held no token, which binds a tab and makes it
-   * leave too; the writes other tabs handed it are theirs to hand the next
-   * leader, and leave its queue unsent, never sent under this account.
+   * A tab elected as no one's that a token made an account's goes on alone,
+   * as `leader: false` does: no tab of another account leads or follows it.
+   * The writes other tabs handed it leave its queue unsent -- they keep
+   * them for the next leader -- never sent under this account.
    */
   #leave() {
     const chan = this.#chan;
