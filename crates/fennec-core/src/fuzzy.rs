@@ -428,7 +428,10 @@ impl Dictionary {
 
     /// The words within `k` edits of `w` -- with `prefix`, the words one
     /// of whose prefixes is -- each with its distance, `w` itself among
-    /// them; `false` once they pass `cap`.
+    /// them; `false` once they pass `cap`. The walk goes a level a
+    /// character, `w`'s and `k` more at most, whatever the words hold, so
+    /// its caller holds `w` to [`crate::text::MAX_LOOSE_CHARS`]
+    /// (`TextIndex::loose_read`).
     pub fn near<'a>(
         &'a self,
         w: &str,
