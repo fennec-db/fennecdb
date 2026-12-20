@@ -673,10 +673,14 @@ its schedule again from its own landing.</p>
 while the server was down, and a slot held for a tenant's quota, a lease or a
 storage error until the next slot came, is not run later: the next slot
 supersedes it, and it is counted as skipped. A statement that must cover
-every period (an invoice a month, a reconciliation a day) keeps the last
-period it finished in a row of its own, and works the range from there up to
-<code>slot()</code> in each run, writing the mark in the same block as its
-results. Then a missed slot costs a longer run, never a lost period.</p>
+every period (an invoice a month, a reconciliation a day) marks the rows
+themselves, so that a later run finds what an earlier one missed:
+<code>set orders {billed: slot()} where billed = null and at &lt; slot()</code>
+covers every order made before this slot, however many slots were skipped. A
+body cannot read a mark from another row to bound a range (a comparison takes
+no query but after <code>in</code>), and takes no parameters; work that needs
+one row a period belongs to a client job that reads its own mark. Then a
+missed slot costs a longer run, never a lost period.</p>
 
 <p>Who refused decides whether a slot is spent. A refusal the statement
 makes — a guard's <code>require</code> unmet, a broken statement, a unique
