@@ -1808,6 +1808,149 @@ for (const n of [47_000, 48_000]) {
   });
 }
 
+// The image's own parts -- record heads, schemas, a graph's record -- are
+// written into mebibyte parts, a graph's record copied in from the room it
+// was asked for whole. Made unasked, the copy is the record a second time:
+// under 64 MiB, a free block of a mebibyte, the record of 60 000 nodes
+// (7.1 MB) and 4 to 6 MiB more beside it, the rest of the memory filled,
+// had the record's room and not its copy, which spent the reserve and
+// stopped the module. Each part asks first, and the image is refused.
+test("a snapshot whose graph's record has room and its copy none is refused, never stopping the module", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+  const r = pastMemory(1024, `
+    db.run('create collection k (e vector<8> @hnsw(cosine, m=32, ef_construction=64))');
+    let seed = 1;
+    const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32) - 0.5;
+    for (let at = 0; at < 60000; at += 2000) {
+      db.run('put k $1', [Array.from({ length: 2000 }, () => ({ e: Array.from({ length: 8 }, rnd) }))]);
+    }
+    db.run('create collection z (a int)');
+    db.run('put z $1', [Array.from({ length: 100 }, (_, a) => ({ a }))]);
+    // The graph's record's length, walked off the record heads of an image
+    // taken now: a kind, a collection and a length, the last two varints.
+    const image = db.snapshot();
+    let at = 25, graph = 0;
+    const varint = () => {
+      for (let v = 0, m = 1; ; m *= 128) {
+        const b = image[at++];
+        v += (b & 0x7f) * m;
+        if (b < 0x80) return v;
+      }
+    };
+    while (at < image.length) {
+      const kind = image[at++] & 0x1f;
+      varint();
+      const len = varint();
+      if (kind === 4) graph = len;
+      at += len;
+    }
+    const fill = (size) => {
+      const got = [];
+      for (let p; (p = exports.fennec_alloc(size) >>> 0); ) got.push(p);
+      return got;
+    };
+    const points = [];
+    for (const beside of [4, 5, 6]) {
+      const block = (1 << 20) + graph + beside * (1 << 20);
+      const hole = exports.fennec_alloc(block) >>> 0;
+      const big = fill(65536), small = fill(1024), tiny = fill(16);
+      exports.fennec_free(hole, block);
+      const refused = tried(() => [...db.snapshotChunks()]);
+      const kept = db.rows('get k count')[0].count;
+      for (const p of big) exports.fennec_free(p, 65536);
+      for (const p of small) exports.fennec_free(p, 1024);
+      for (const p of tiny) exports.fennec_free(p, 16);
+      points.push({ hole: hole > 0, filled: big.length > 0 && tiny.length > 0, refused, kept });
+    }
+    const back = await Fennec.open(readFileSync(new URL(${JSON.stringify(new URL('./fennec.wasm', import.meta.url).href)})));
+    back.load(db.snapshot());
+    const counts = [back.rows('get k count')[0].count, back.rows('get z count')[0].count];
+    process.stdout.write(JSON.stringify({ capped, graph, points, counts }));
+  `);
+  const said = JSON.stringify(r);
+  assert.equal(r.capped, true, said);
+  assert.ok(r.graph > 5 * 2 ** 20, `a record past what the reserve holds: ${said}`);
+  const refused = "quota: the module's memory has no room for the image: the database stands";
+  assert.deepEqual(r.points, Array(3).fill({ hole: true, filled: true, refused, kept: 60000 }), said);
+  assert.deepEqual(r.counts, [60000, 100], said);
+});
+
+// A chunk of the image is made in the buffer it goes out in, its room
+// asked first. Made unasked, under 16 MiB -- where the module holds no
+// reserve -- a chunk the memory had no room for stopped the module; now
+// the image is refused at it and let go of, and the module answers.
+test('a chunk of the image the memory has no room for refuses the image, never stopping the module', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+  const r = pastMemory(240, `
+    db.run('create collection t (n int, s text)');
+    for (let at = 0; at < 6000; at += 1000) {
+      db.run('put t $1', [Array.from({ length: 1000 }, (_, i) => ({ n: at + i, s: 'w'.repeat(500) }))]);
+    }
+    const fill = (size) => {
+      const got = [];
+      for (let p; (p = exports.fennec_alloc(size) >>> 0); ) got.push(p);
+      return got;
+    };
+    const chunks = db.snapshotChunks();
+    const first = chunks.next().value.length;
+    const big = fill(65536), small = fill(1024), tiny = fill(16);
+    const second = tried(() => chunks.next());
+    const rowsLeft = db.rows('get t count')[0].count;
+    for (const p of big) exports.fennec_free(p, 65536);
+    for (const p of small) exports.fennec_free(p, 1024);
+    for (const p of tiny) exports.fennec_free(p, 16);
+    const back = await Fennec.open(readFileSync(new URL(${JSON.stringify(new URL('./fennec.wasm', import.meta.url).href)})));
+    back.load(db.snapshot());
+    process.stdout.write(JSON.stringify({ capped, mib: mib(), first, filled: big.length > 0 && tiny.length > 0, second, rowsLeft, back: back.rows('get t count')[0].count }));
+  `);
+  const said = JSON.stringify(r);
+  assert.equal(r.capped, true, said);
+  assert.ok(r.mib < 16, `no reserve held: ${said}`);
+  assert.deepEqual(
+    [r.first, r.filled, r.second, r.rowsLeft, r.back],
+    [2 ** 20, true, "quota: the module's memory has no room for the image: the database stands", 6000, 6000],
+    said,
+  );
+});
+
+// The page holds the image to the length its head says: one cut short --
+// as a module whose refused record it let go of unsaid cut it, its head
+// saying its body is empty -- is thrown in the place of its last chunk,
+// never handed out whole, before a caller storing chunks as they come
+// commits them.
+test("an image not as long as its head says is never handed out, nor stored", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const instantiate = WebAssembly.instantiate;
+  // A module whose first chunk's head says the body is empty.
+  WebAssembly.instantiate = async (...a) => {
+    const r = await instantiate(...a);
+    const ex = (r.instance ?? r).exports;
+    let first = true;
+    const fennec_snapshot_chunks = (h) => ((first = true), ex.fennec_snapshot_chunks(h));
+    const fennec_snapshot_chunk = (h) => {
+      const p = ex.fennec_snapshot_chunk(h) >>> 0;
+      if (first && p) new DataView(ex.memory.buffer).setBigUint64(p + 4 + 8 + 9, 0n, true);
+      first = false;
+      return p;
+    };
+    return { module: r.module, instance: { exports: { ...ex, fennec_snapshot_chunks, fennec_snapshot_chunk } } };
+  };
+  let db;
+  try {
+    db = await Fennec.open(wasm);
+  } finally {
+    WebAssembly.instantiate = instantiate;
+  }
+  db.run('create collection t (n int, s text)');
+  db.run('put t $1', [Array.from({ length: 3000 }, (_, n) => ({ n, s: 'w'.repeat(500) }))]);
+  const cut = /^the module's image is cut short: \d+ bytes, its head says 25$/;
+  assert.throws(() => db.snapshot(), { message: cut });
+  let handed = 0;
+  assert.throws(() => {
+    for (const c of db.snapshotChunks()) handed += c.length;
+  }, { message: cut });
+  assert.equal(handed, 2 ** 20, 'every chunk but the last');
+  assert.deepEqual(db.rows('get t count'), [{ count: 3000 }], 'the database stands');
+});
+
 // Loaded, an image of 120 000 rows of 16 dimensions is 15 MB, and the load
 // builds as much again and more: its graph's arrays and arena, the lists of
 // rows it builds them from, and, at the first read by key, the `@hash`
@@ -4083,6 +4226,70 @@ test('a load runs every live query, the counter where it was or not', { skip: wa
   db.load(image);
   await settle();
   assert.deepEqual(live.seen, [['mine'], ['theirs']]);
+});
+
+// A load applies each record as it reads it and builds the indexes after.
+// Refused part way -- a frame that does not read (the walk), a vector no
+// graph can be built of (the index build after it) -- it left part of the
+// image beside what the database held, the later collections' indexes
+// built empty and the change ring reset, and the page threw before any
+// live query ran again: they showed rows no longer there. Refused, the
+// database is left empty, and every live query runs again before the
+// refusal is thrown.
+test('a load refused part way leaves the database empty, and every live query runs again', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const past = [0x80, 0x80, 0x80, 0x10];
+  const text = [4, 7, ...Buffer.from('zqzqabc')];
+  for (const [decl, frame] of [
+    // A frame claiming 2^32 + 9 bytes, read as the walk reaches it.
+    ['c (t text)', [1, 1, 0x89, ...past, ...text]],
+    // A vector field's text claiming 2^32 + 3 bytes, read as its graph is built.
+    ['c (e vector<2> @hnsw(cosine))', [1, 1, 9, 4, 0x83, ...past, ...Buffer.from('abc')]],
+  ]) {
+    const other = await liveDb();
+    other.run(`create collection ${decl}`);
+    const image = new Uint8Array(Buffer.concat([Buffer.from(other.snapshot()), checkedRecord(3, 1, frame)]));
+    const db = await liveDb();
+    db.run('create collection todos (title text)');
+    db.run('put todos {title: "mine"}');
+    const live = watch(db, db.from('todos'));
+    await settle();
+    assert.throws(() => db.load(image), /could not load image/, decl);
+    // Before anything else is asked of the database: a statement after
+    // runs them too.
+    await settle();
+    assert.equal(live.seen.length, 2, `ran again: ${JSON.stringify(live.seen)}`);
+    assert.match(String(live.seen[1]), /^error: .*todos/, decl);
+    assert.deepEqual(db.schemas(), [], `nothing of either database is left: ${decl}`);
+    db.run('create collection after (n int)');
+    assert.deepEqual(db.schemas().map((s) => s.name), ['after'], 'written to after');
+  }
+});
+
+// A load replaced only the collections the image named, the rest kept
+// beside them under the ids each database gave its own: two databases that
+// each made one collection both call it 1, and the journal's frames name a
+// collection by its id -- persisted, a restore replayed one's writes into
+// the other. A load replaces the database whole, what it held let go of
+// first, so it never stands beside the image in memory either.
+test('a load replaces the database whole, a collection the image does not name with it', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const db = await liveDb();
+  db.run('create collection mine (n int)');
+  db.run('put mine {n: 1}');
+  const other = await liveDb();
+  other.run('create collection theirs (n int)');
+  other.run('put theirs {n: 2}');
+  db.load(other.snapshot());
+  assert.deepEqual(db.schemas().map((s) => s.name), ['theirs']);
+  assert.deepEqual(db.rows('get theirs select n'), [{ n: 2 }]);
+  // Its writes after, as a page's journal keeps them, land in the image's
+  // collection under its id.
+  const image = db.snapshot();
+  db.journal();
+  db.run('put theirs {n: 3}');
+  const back = await liveDb();
+  back.load(new Uint8Array(Buffer.concat([Buffer.from(image), Buffer.from(db.drain().bytes)])));
+  assert.deepEqual(back.schemas().map((s) => s.name), ['theirs']);
+  assert.deepEqual(back.rows('get theirs select n order n'), [{ n: 2 }, { n: 3 }]);
 });
 
 test("a live query's error goes to its onError, else the database's", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {

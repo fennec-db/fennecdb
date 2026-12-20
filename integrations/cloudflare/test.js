@@ -241,6 +241,51 @@ each('a checkpoint writes the writes since into a new image', async (make, kind)
   assert.deepEqual(rows(await back(storage)), rows(db));
 });
 
+// An image the module has no room to make -- a vector graph's record past
+// its memory: `snapshotChunks` throws at its first chunk -- failed the
+// flush, the writes it drained nowhere: every request after was refused
+// until the object opened the database again. A fold in a request and a
+// checkpoint append the writes instead after the generation stored, and
+// the next image, the module with room again, holds them all. The first
+// image, which nothing stored can be followed by, still fails.
+each('an image the module has no room for appends the writes instead, and the object goes on', async (make, kind) => {
+  const storage = make();
+  const db = await open();
+  db.run('create collection t (n int, s text, e vector<8> @hnsw(cosine))');
+  db.run(many(200, 0, 'a'));
+  await persist(db, storage);
+  const gen = async () => (kind === 'sql' ? storage.tables()[0] : (await storage.get('fennec:meta')).gen);
+  const first = await gen();
+  let asked = 0;
+  db.snapshotChunks = function* () {
+    asked++;
+    throw new Error("quota: the module's memory has no room for the image: the database stands");
+  };
+  // Past the fold, in a request.
+  db.run(many(400, 200, 'b'));
+  assert.ok((await persist(db, storage)) > 0);
+  assert.equal(asked, 1, 'the fold asked for an image');
+  // And a checkpoint: no image, the writes stored.
+  db.run(many(10, 600, 'c'));
+  assert.equal(await checkpoint(db, storage, { min: 1 }), 0);
+  assert.equal(asked, 2);
+  assert.equal(await gen(), first, 'the generation stored, the writes after it');
+  assert.deepEqual(rows(await back(storage)), rows(db));
+  // With room again, the next fold writes the image, every write in it.
+  delete db.snapshotChunks;
+  db.run(many(10, 700, 'd'));
+  assert.ok((await checkpoint(db, storage, { min: 1 })) > 0);
+  assert.notEqual(await gen(), first);
+  assert.deepEqual(rows(await back(storage)), rows(db));
+  // A database's first image has nothing stored to follow.
+  const fresh = await open();
+  fresh.run('create collection t (n int, s text, e vector<8> @hnsw(cosine))');
+  fresh.snapshotChunks = function* () {
+    throw new Error("quota: the module's memory has no room for the image: the database stands");
+  };
+  await assert.rejects(persist(fresh, make()), /no room for the image/);
+});
+
 each('databases under two keys are kept apart', async (make) => {
   const storage = make();
   const a = await open();

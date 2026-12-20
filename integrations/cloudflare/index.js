@@ -122,6 +122,11 @@ const released = new WeakSet();
  * A flush that fails leaves the storage as it was, and the database ahead
  * of it: every call after rejects, and the database has to be opened
  * again and restored, as the writes since the last flush were never kept.
+ * An image the module has no room to make (a vector graph's record past
+ * its memory) fails none: the writes go out after the generation stored,
+ * as they would have without the image, and the next flush past `FOLD`
+ * tries it again -- but for the first image, and the one a write a crash
+ * cut owes, which nothing can follow.
  */
 export function persist(fennec, storage, options = {}) {
   const [s, fresh] = stateOf(fennec, storage, options);
@@ -139,7 +144,8 @@ export function persist(fennec, storage, options = {}) {
  * one reach `min` bytes (64 KiB by default): a restore then takes the graphs
  * as they were rather than link every vector written since, one after
  * another. A Durable Object can call it from an alarm, when no request
- * waits. Resolves to the bytes written, 0 when it wrote no image.
+ * waits. Resolves to the bytes written, 0 when it wrote no image -- as
+ * where the module had no room for it, the writes since stored as they are.
  */
 export function checkpoint(fennec, storage, options = {}) {
   const { min = FLOOR } = options;
@@ -155,7 +161,8 @@ export function checkpoint(fennec, storage, options = {}) {
   const b = batch(s);
   whole(b);
   kick(s);
-  return b.done;
+  // The writes alone, where the module had no room for the image.
+  return b.done.then((n) => (b.image ? n : 0));
 }
 
 /**
@@ -362,6 +369,8 @@ export async function maintain(fennec, storage, options = {}) {
     const b = s.next;
     kick(s);
     wrote = await b.done;
+    // The writes alone, where the module had no room for the image.
+    if (!b.image) wrote = 0;
   } else await settled(s);
   if (reload) s.reloadAsked = true;
   const next = swept.more ? now : sweepAt(fennec, s, now, options);
@@ -615,9 +624,13 @@ function batch(s) {
   return b;
 }
 
-/** An image due in `b`, which holds whatever writes it held. */
+/**
+ * An image due in `b`, taken at the flush, unless a `compact`'s waits
+ * there: it holds whatever writes `b` holds, which stay beside it for the
+ * flush to append should the module have no room for it (`imageOf`).
+ */
 function whole(b) {
-  Object.assign(b, { image: true, log: [], logBytes: 0 });
+  b.image ??= true;
 }
 
 /** The writes since the last drain into the flush `into()` gives; false when there were none. */
@@ -625,14 +638,11 @@ function absorb(fennec, into) {
   const { replace, bytes } = fennec.drain();
   if (!replace && bytes.length === 0) return false;
   const b = into();
-  // An image taken at the flush holds them already.
-  if (b.image !== true) {
-    // A `compact`'s image, which the writes after it follow.
-    if (replace) Object.assign(b, { image: bytes, log: [], logBytes: 0 });
-    else {
-      b.log.push(bytes);
-      b.logBytes += bytes.length;
-    }
+  // A `compact`'s image, which the writes after it follow.
+  if (replace) Object.assign(b, { image: bytes, log: [], logBytes: 0 });
+  else {
+    b.log.push(bytes);
+    b.logBytes += bytes.length;
   }
   return true;
 }
@@ -666,7 +676,11 @@ function kick(s) {
     absorb(s.fennec, () => b);
     const fold = s.alarmed ? BACKSTOP : FOLD;
     if (s.torn || (b.image === null && s.log + b.logBytes > Math.max(s.image * fold, FLOOR))) whole(b);
-    const n = s.sql ? flushRows(s, b) : await flushValues(s, b);
+    // Writes may follow the generation this state stored or restored --
+    // none before its first image, and not one a crash cut, whose torn
+    // write the next would be read back as the rest of.
+    const appendable = s.gen !== null && !s.torn;
+    const n = s.sql ? flushRows(s, b, appendable) : await flushValues(s, b, appendable);
     await s.storage.sync?.();
     return n;
   })();
@@ -682,12 +696,11 @@ function kick(s) {
 }
 
 /**
- * The image from now, the writes drained before it let go of: it holds
- * them. The module takes the image at the first chunk, which is asked for
- * here, so nothing lands between the drain and it.
+ * The image from now. The module takes it at the first chunk, which is
+ * asked for here -- and refused here, where the module has no room for it
+ * -- so nothing lands between the caller's drain and it.
  */
 function snapshot(fennec) {
-  fennec.drain();
   if (!fennec.snapshotChunks) return [fennec.snapshot()];
   const it = fennec.snapshotChunks();
   const first = it.next();
@@ -704,12 +717,30 @@ function snapshot(fennec) {
  * dead byte the module holds is one storage no longer does; a `compact`'s
  * has its collections' dead taken out of the module too, and leaves the
  * rest in the image, so storage holds what the module does.
+ *
+ * Null where the module has no room for the image taken now (no room for
+ * a graph's record) and the writes can follow the generation stored
+ * (`appendable`): `b` holds them as drained, and the flush appends them, as
+ * `persist`'s fold in a page does. Thrown, the writes drained were
+ * nowhere, and the flush failed the object: every request after refused
+ * until it was opened again.
  */
-function imageOf(s, b) {
+function imageOf(s, b, appendable) {
+  // The writes the image holds, kept beside it until it is taken.
+  absorb(s.fennec, () => b);
   if (b.image !== true) return [[b.image], 0];
   // Read before the snapshot, which takes the database as it stands.
   const { dead } = held(s.fennec);
-  return [snapshot(s.fennec), dead];
+  let parts;
+  try {
+    parts = snapshot(s.fennec);
+  } catch (e) {
+    if (!appendable) throw e;
+    b.image = null;
+    return null;
+  }
+  Object.assign(b, { log: [], logBytes: 0 });
+  return [parts, dead];
 }
 
 /**
@@ -772,10 +803,11 @@ function insert(sql, t, image, parts, size, hint) {
   return cut.end();
 }
 
-function flushRows(s, b) {
+function flushRows(s, b, appendable) {
   const { storage, key } = s;
   const { sql } = storage;
-  if (!b.image) {
+  const taken = b.image && imageOf(s, b, appendable);
+  if (!taken) {
     if (b.logBytes === 0) return 0;
     storage.transactionSync(() => insert(sql, table(key, s.gen), 0, b.log, s.piece, b.logBytes));
     s.log += b.logBytes;
@@ -788,7 +820,7 @@ function flushRows(s, b) {
     const gen = (before.at(-1) ?? 0) + 1;
     const t = table(key, gen);
     sql.exec(`CREATE TABLE ${t} (id INTEGER PRIMARY KEY, image INTEGER NOT NULL, data BLOB NOT NULL)`);
-    const [parts, deadAtImage] = imageOf(s, b);
+    const [parts, deadAtImage] = taken;
     const image = insert(sql, t, 1, parts, s.piece);
     const log = insert(sql, t, 0, b.log, s.piece, b.logBytes);
     for (const g of before) sql.exec(`DROP TABLE ${table(key, g)}`);
@@ -852,10 +884,11 @@ async function putAll(storage, key, gen, part, first, parts, size, hint) {
  * way holds the last whole one: a Durable Object combines the puts of a
  * call into one atomic write, and this does not lean on it.
  */
-async function flushValues(s, b) {
+async function flushValues(s, b, appendable) {
   const { storage, key } = s;
   if (s.gen === null) s.gen = (await storage.get(meta(key)))?.gen ?? 0;
-  if (!b.image) {
+  const taken = b.image && imageOf(s, b, appendable);
+  if (!taken) {
     if (b.logBytes === 0) return 0;
     const log = await putAll(storage, key, s.gen, 'l', s.pieces[1], b.log, s.piece, b.logBytes);
     const record = { v: 1, gen: s.gen, image: [s.pieces[0], s.image], log: [log[0], s.log + log[1]] };
@@ -864,7 +897,7 @@ async function flushValues(s, b) {
     return log[1];
   }
   const gen = s.gen + 1;
-  const [parts, deadAtImage] = imageOf(s, b);
+  const [parts, deadAtImage] = taken;
   const image = await putAll(storage, key, gen, 'i', 0, parts, s.piece);
   const log = await putAll(storage, key, gen, 'l', 0, b.log, s.piece, b.logBytes);
   await storage.put(meta(key), { v: 1, gen, image, log });

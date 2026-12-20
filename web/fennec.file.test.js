@@ -255,6 +255,27 @@ test('writes appended past half the image are folded into a new one', { skip }, 
 // The fold's image refused by the module (`snapshotChunks` throws, no room
 // for a graph's record) failed the file, the writes drained for it nowhere:
 // they are appended as they would have been, and folded later.
+// An empty file takes the database's image first. Refused by the module,
+// the open failed with the journal begun: it kept every write after, with
+// no file to drain it. The journal begins once the image is in the file.
+test('an open whose image the module refuses keeps no journal of the writes after', { skip }, async () => {
+  const dir = fakeDir();
+  const db = await open();
+  db.run('create collection docs (n int)');
+  db.snapshot = () => {
+    throw new FennecError("quota: the module's memory has no room for the image: the database stands");
+  };
+  await assert.rejects(openFile(db, 'j.fennec', { dir }), /no room for the image/);
+  delete db.snapshot;
+  db.run('put docs {n: 1}');
+  assert.equal(db.drain().bytes.length, 0, 'nothing kept for a drain');
+  const file = await openFile(db, 'j.fennec', { dir });
+  db.run('put docs {n: 2}');
+  file.close();
+  const { db: again } = await reopen(dir, 'j.fennec');
+  assert.deepEqual(again.rows('get docs select n order n'), [{ n: 1 }, { n: 2 }]);
+});
+
 test('a fold the module refuses appends the writes instead, and the file goes on', { skip }, async () => {
   const dir = fakeDir();
   const db = await open();
