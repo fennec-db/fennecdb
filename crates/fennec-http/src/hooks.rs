@@ -1306,8 +1306,10 @@ fn held_answer(
 }
 
 /// `durability` run with no lock held -- the fsync, the streams keeping
-/// up -- then a standby holding write `upto`: the refusal to answer in the
-/// 2xx's place otherwise, a failed fsync's 500 or a standby's 503.
+/// up -- then a standby's stream having sent write `upto`: the refusal to
+/// answer in the 2xx's place otherwise, a failed fsync's 500 or a standby's
+/// 503. Sent, not held: no standby acknowledges what it read, and a
+/// primary's machine lost after the 2xx may take the event with it.
 fn durable(
     db: &Arc<RwLock<Database>>,
     feed: Option<&Feed>,
@@ -1319,8 +1321,8 @@ fn durable(
     if !standby_holds(feed, upto) {
         return Err(Response::retry_after(
             503,
-            "the event is taken and on disk, and no standby holds it yet: send it again, and \
-             it is answered from its key once one does",
+            "the event is taken and on disk, and no standby has been sent it yet: send it \
+             again, and it is answered from its key once one has",
             1,
         ));
     }
