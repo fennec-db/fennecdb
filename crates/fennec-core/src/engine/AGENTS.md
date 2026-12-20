@@ -128,8 +128,10 @@ at its next step, placing no graph (`rebuild_worn_until`), and a host's
 compact in its graph phase, which then writes nothing and never begins
 its rewrite (`compact_when_due_until`) -- a rewrite begun runs to its end,
 but for an image adopted meanwhile -- each stop latched in
-`graphs_online`, a word taken back holding: the `Compactor`'s drop, a
-tenant's release, a shutdown (`held::let_go`, `held::stops`).
+`graphs_online`, a word taken back holding, a server's heard from its
+pickup, taken back before its look or not: the `Compactor`'s drop, a
+tenant's release or close, a shutdown (`held::let_go`,
+`held::stops_since`).
 
 **[A file compacts itself once half of it is dead](../../../../docs/design/storage.md#compaction)**
 and 64 MB: `CompactPolicy` is the one rule, run beside the database by

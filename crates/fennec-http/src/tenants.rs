@@ -3439,9 +3439,10 @@ impl Tenants {
         // release or a close refused meanwhile takes its tenant's let-go back
         // (`held::taken_back`). Neither escapes: the loop below takes every
         // slot's lock, and marks its tenant kept to the exit before it
-        // takes the write lock, which `held::stops` reads as it reads a
-        // let-go -- such a rebuild gives up there, having run on only
-        // through the syncs of the tenants before it. Waited for here, a
+        // takes the write lock, which `held::stops_since` reads as it reads
+        // a let-go -- such a rebuild gives up there, having run on only
+        // through the syncs of the tenants before it; one picked up before
+        // the take-back gives up at its next step anyway. Waited for here, a
         // release's `RELEASE_WAIT` held every other tenant's let-go back.
         for t in self.open_tenants() {
             crate::held::let_go(&t.db);

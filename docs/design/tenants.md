@@ -155,9 +155,10 @@ rebuilds its graphs, every one with a tombstone, before it writes the
 file: it then writes nothing; one writing the file finishes, as before.
 First means before any ask for the
 database's lock: a rebuild that has built its graph waits for the write
-lock to place it, and each platform's lock -- the futex and queue locks
-of Rust's `std`, Windows's SRW lock -- holds a reader asking after a
-waiting writer back behind it. A follow looked under the read lock at
+lock to place it, and each platform's lock -- Rust's `std` builds its
+futex lock on Linux and on Windows, over `WaitOnAddress` there, and its
+queue lock on macOS -- holds a reader asking after a waiting writer back
+behind it. A follow looked under the read lock at
 whether its copy followed that node already, and let go only after: it
 waited out the place, and the rebuild, never told, placed a graph into a
 database going. Where a read held the lock until the let-go, as the test
@@ -211,11 +212,58 @@ go and still held (a debug build, timed over 100 000 pairs at a load of
 close refused once it has let go -- a copy a failover may promote, a feed
 not sent, a holder at the second look -- takes it back, each refusal held
 by a test (`a_close_refused_after_its_let_go_takes_it_back` the first
-two), and makes a rebuild or a compact under way give up if it looks at
-its stop in that window, begun again at the next look 5 s on; it looks
-every 1 024 documents, a quarter of a second at 100 000 x 768, and the
-window is a read of the lock, or the close's syncs where the holder came
-after the look.
+two), and a rebuild or a compact picked up before the take-back gives up
+at its next look all the same, begun again at the next look 5 s on.
+
+That word was first read as it stood at each look, so it reached a holder
+only through a look between the let-go and its take-back: a compact or a
+rebuild whose next look came after the close had taken it back -- between
+two looks, a graph's build, a round's chunk, 1 024 documents apart, or
+waiting for the lock -- ran on to its end, the tenant held open through
+its graph phase and its rewrite. CI met that order on a Windows runner
+(job 156008874281, 20 December 2026, the train of #938 with #939, #940
+and #942): `an_idle_close_stops_a_compact_begun_after_its_look` holds a
+read lock until the compact waits for the write lock to place its graph,
+lets the close go, and drops its read once it sees the let-go. The
+close's read of what its copy follows, and then its checkpoint's write,
+took the lock ahead of the compact; the close found the compact at its
+second look and took its let-go back; and the compact, looking under the
+write lock after, placed its graph and rewrote the file (its log line:
+`put in place 103.6µs`, a swap of 35.7 ms), the test failing at `the file
+was compacted`. Rust's `std` lock on Windows is the futex lock Linux's
+is, but `WakeByAddressSingle` does not say whether it woke a thread
+(`sys/sync/futex/windows.rs`, `futex_wake` answering `false`), so an
+unlock with a writer and a reader waiting wakes both
+(`sys/sync/rwlock/futex.rs`, `wake_writer_or_readers`) and either may
+take the lock; each unlock after clears the waiting bits, and the close's
+next ask takes the lock while the compact, woken, waits to run. On Linux
+the writer is woken alone and the close's read waits behind it, and the
+test passed 400 runs of 400 beside three busy loops in `docker run
+--cpus=3`, and on macOS's queue lock #938's 40 of 40. A holder
+now marks where it picked the database up (`held::mark`, the compacter's
+before `held::beside`), and its stop is a let-go said at any instant
+since, taken back or not (`held::stops_since`): each word on a let-go is
+numbered, and a database's last word is kept beside it for as long as it
+lives, one entry for each database let go of at least once. A holder
+picked up after the take-back runs, as before. Forced on every system --
+the compact held between two of its looks (a `cfg(test)` hold in
+`link::compact`) while the close lets go, finds it at its second look and
+takes its let-go back
+(`an_idle_close_stops_a_compact_that_looks_after_its_take_back`) -- the
+compact placed its graph and rewrote the file on every run before, 20 of
+20 in Linux beside the busy loops and the one on macOS, and gives up on
+every run now, 100 of 100 in each, and the test CI failed passes 400 of
+400 in Linux and 100 of 100 on macOS. What it costs: a word's number, and a
+database's entry kept past its take-back. In a release build of the same
+code (`rustc -O`, a stand-in for the database, three runs steady to a
+few nanoseconds at a load of 3.1 on 8 cores), a let-go and its take-back
+took 22 ns before and 24 now with nothing else let go, and a look 9 ns
+and 8; beside 1 000 entries -- databases let go and still held before,
+let go once and taken back now, the entries the change keeps -- the pair
+took 1.15 us and 1.93, and a look walking them all 0.68 us and 0.47. A
+node whose 1 000 open tenants were each let go once pays about 2 us more
+at a close, against its 3.1 ms, and half a microsecond at a look, which
+comes once every 1 024 documents a rebuild links.
 
 The integration test of an idle close
 (`an_idle_tenant_closes_and_reopens_with_its_data`, `tests/tenants.rs`)

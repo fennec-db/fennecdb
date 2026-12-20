@@ -18,7 +18,8 @@ waiting to place its graph holds readers back -- a follow, and a refused
 copy's delete, before they look at the copy, a close once its look found
 no holder, each taking it back where the tenant stays open: a rebuild of a
 worn graph beside it, and a compact rebuilding its graphs, give up rather
-than hold the file's lock past it. A copy a failover may promote stays open once
+than hold the file's lock past it, one picked up before a take-back at its
+next step all the same (`held::stops_since`). A copy a failover may promote stays open once
 opened, its follower running or not, and the node's scrape counts it
 (`fennec_copies_disconnected`); a promotion and a follow keeping the copy
 open steer its follower one at a time (`Tenant::steering`), the last
