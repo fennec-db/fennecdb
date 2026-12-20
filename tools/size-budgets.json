@@ -32,23 +32,23 @@
         "budget": 885734
       },
       "gzip": {
-        "measured": 364691,
-        "budget": 367427
+        "measured": 368077,
+        "budget": 370838
       },
       "brotli": {
-        "measured": 301317,
-        "budget": 303577
+        "measured": 303971,
+        "budget": 306251
       }
     },
     "fennec-lite.wasm": {
       "of": "make wasm-lite: without the indexes or the schema check, a test build no package ships",
       "raw": {
-        "measured": 641623,
-        "budget": 646436
+        "measured": 646846,
+        "budget": 651698
       },
       "gzip": {
-        "measured": 268454,
-        "budget": 270468
+        "measured": 270828,
+        "budget": 272860
       },
       "brotli": {
         "measured": 226535,
@@ -58,8 +58,8 @@
     "fennec-min.wasm": {
       "of": "make wasm-min: with no feature, a test build no package ships",
       "raw": {
-        "measured": 580364,
-        "budget": 584717
+        "measured": 585608,
+        "budget": 590001
       },
       "gzip": {
         "measured": 241533,

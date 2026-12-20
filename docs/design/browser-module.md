@@ -59,7 +59,7 @@ which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (566.8 KB, 197.7 brotli, against 858.5 and 294.3 with
+module with none (571.9 KB, 197.7 brotli, against 858.5 and 296.8 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
@@ -119,9 +119,9 @@ schema check, search -- `match`, `highlight` and `snippet`, facets,
 `near` with its graph, `fuse` -- and the standard query features. A
 plugin is an extra one kind of app needs: geo, sparse vectors, a
 language's collation, `bucket` and the HLL sketches. Held to that rule
-the core is about 275 KB brotli and the extras about 19 together (`geo`
+the core is about 277 KB brotli and the extras about 19 together (`geo`
 5.5, `collate` 8.1, `sparse` 1.0, `bucket` and the sketches 4.9), 7% of
-the full module's 294: too little to pay for modules built ahead
+the full module's 297: too little to pay for modules built ahead
 for sets of features and a choice of one per page, let alone a module a
 plugin loaded beside the engine, which would carry its own copy of the
 standard library's allocator and panic machinery and reach into the write
@@ -518,6 +518,31 @@ against 31.4, 10 000 vectors of 16 dimensions put 1 000 at a time 1 120.0
 against 1 114.3 (a batch grows its graph's arrays once), five answers of
 20 000 rows 71.0 against 71.4 (+0.6%; medians +0.8%). The same rounds of
 main against itself differ by 0.1% at most.
+
+The review's second round -- a load, a graph's compact and a graph's
+growth at every memory: the module 885 513 bytes against main's 879 134
+raw (+6 379), 368 077 against 365 164 gzip -9 (+2 913), 303 971 against
+301 849 brotli -q 11 (+2 122); without the indexes +3 756, +1 464 and
++1 391, with no feature +3 813, +1 566 and +1 530 (`make size-report
+BASE=origin/main`). Of the round's own +2 708, +1 477 and +1 113: the
+arena's chunks asked (`Arena::try_reserve`, 1 292 bytes, a copy for each
+of `f32`, `f16` and `int8`), a record's arrays asked (`Read::new`, 507),
+the load's rows and checks (`rebuild_indexes_with`, 482), the graph
+record's room (`image_into`, 250, and `VectorIndex::record_room`), and the
+nodes' growth (`graphs_hold`, 720 with the previous round's). It buys a
+page that loads, compacts or grows a graph past its memory a refusal at
+every memory a sweep of 261 met, where the previous round's module still
+stopped at 62 of them. The native build is still main's to the byte:
+the perf gate's program has one `__text`, 3 383 296 bytes, one SHA-256,
+with this and on main. In the module, each pair alternately in one Node
+process, 21 rounds, both orders averaged -- whichever module a process
+loads second read 2.5% slower, main's against itself 0.3% at most: against
+the previous round, 100 000 rows put 1 000 at a time, a `set` of 20 000
+and five answers of 20 000 rows within 0.4%, 10 000 vectors of 16
+dimensions put 1 000 at a time 0.7% faster; against main, puts +0.7%,
+sets +0.8%, answers +2.2% (the previous round's look at an answer's
+length, measured there at +0.6% one way round), vectors 1.2% faster
+(fastest of each).
 
 *Rejected.* A reserve of a fraction of the memory, which would cover every
 doubling: an eighth is 12.5% of what a page past its memory could hold,
