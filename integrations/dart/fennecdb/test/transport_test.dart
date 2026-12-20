@@ -1,12 +1,15 @@
 // The replica's transport against a stub on loopback, port 0, in front of a
 // real fennec-server (the binary `make dart-test` builds; FENNEC_SERVER names
 // another): a request or a stream with no head, a write whose body stalls
-// after its head, a stream cancelled while it connects, and a replica used
-// after its database closed. The bounds are shortened (`openSyncedBounded`)
+// after its head, a write sent over an uplink slower than its bound, or one
+// that stops, a stream cancelled while it connects, and a replica used after
+// its database closed. The bounds are shortened (`openSyncedBounded`)
 // to be met in milliseconds; every wait is for an event, bounded by [wait].
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:fennecdb/fennecdb.dart';
 import 'package:fennecdb/src/fennec.dart' show openSyncedBounded;
@@ -14,6 +17,11 @@ import 'package:test/test.dart';
 
 /// The bound a test meets, and the one it does not.
 const bound = Duration(milliseconds: 400), long = Duration(seconds: 60);
+
+/// The bound a write over [_Uplink] meets: a piece of 64 KiB takes it 125 ms.
+const second = Duration(seconds: 1);
+
+const mebibyte = 1 << 20;
 
 /// How long a test waits for what must happen.
 const wait = Duration(seconds: 10);
@@ -62,12 +70,16 @@ class Upstream {
   }
 }
 
-/// A request as the stub took it, and, held, when its client closed it.
+/// A request as the stub took it, and, held or cut, when its client closed
+/// it.
 class Took {
   final String method, path;
   final String? key;
   final _watch = Stopwatch()..start();
   final closed = Completer<Duration>();
+
+  /// Its body cut short by its client.
+  var cut = false;
   Took(this.method, this.path, this.key);
 
   void _closed() {
@@ -110,8 +122,16 @@ class Stub {
   }
 
   Future<void> _take(HttpRequest r) async {
-    final body = await r.fold<List<int>>(<int>[], (all, piece) => all..addAll(piece));
     final t = Took(r.method, r.uri.path, r.headers.value('idempotency-key'));
+    final List<int> body;
+    try {
+      body = await r.fold<List<int>>(<int>[], (all, piece) => all..addAll(piece));
+    } on Exception {
+      took.add(t..cut = true);
+      _arrived.add(t);
+      t._closed();
+      return;
+    }
     final nth = took.where((o) => o.method == t.method && o.path == t.path).length + 1;
     took.add(t);
     _arrived.add(t);
@@ -164,6 +184,21 @@ Future<String> scratch(String name) async =>
     '${(await Directory.systemTemp.createTemp('fennecdb-dart-$name')).path}/app.fennec';
 
 const open = Shape('tasks', where: {'status': 'open'}, key: 'key');
+
+/// Once the replica made its collection from the server's schemas.
+Future<void> made(Fennec db) async {
+  for (var i = 0;; i++) {
+    try {
+      await db.from('tasks').count();
+      return;
+    } on FennecException {
+      if (i == 1000) fail('the replica never made its collection');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+}
+
+bool posts(Took t) => t.method == 'POST';
 
 bool changes(Took t) => t.path.endsWith('/changes');
 
@@ -226,18 +261,8 @@ void main() {
       if (s.error != null) failures.add(s.error!.status);
     });
     try {
-      // The collection made from the server's schemas, the stream held.
-      for (var i = 0;; i++) {
-        try {
-          await db.from('tasks').count();
-          break;
-        } on FennecException {
-          if (i == 1000) fail('the replica never made its collection');
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-      }
+      await made(db);
       await db.from('tasks').insert({'key': 'd', 'title': 'four', 'status': 'open', 'priority': 2});
-      bool posts(Took t) => t.method == 'POST';
       final first = await stub.nth(posts, 1);
       await first.closed.future.timeout(wait);
       final again = await stub.nth(posts, 2);
@@ -248,6 +273,52 @@ void main() {
       expect((await up!.run('get tasks where key = "d"')).rows, hasLength(1));
     } finally {
       await watching.cancel();
+      await db.close();
+      await stub.close();
+    }
+  });
+
+  // A write of a mebibyte over an uplink of 512 KiB a second, two of its
+  // bounds to go: each piece goes well within the bound and the head's comes
+  // once the last went, so it lands on its first try. Bounded whole, it was
+  // cut on every try and never landed while the uplink stayed slow.
+  test('a write slower to send than its bound, still going, lands on its first try', () async {
+    final stub = await Stub.start(up!.url, (_, path, __) => path.endsWith('/changes') ? silent : forward);
+    final db = await HttpOverrides.runWithHttpOverrides(
+        () async => openSyncedBounded(
+            url: stub.url, shapes: [open], path: await scratch('uplink'), request: second, stream: long),
+        _Uplink(512 * 1024));
+    try {
+      await made(db);
+      await db.from('tasks').insert({'key': 'e', 'title': 'x' * mebibyte, 'status': 'open', 'priority': 3});
+      await db.replica!.pushed().timeout(wait);
+      expect((await stub.nth(posts, 1)).cut, isFalse);
+      expect((await up!.run('get tasks where key = "e"')).rows, hasLength(1));
+    } finally {
+      await db.close();
+      await stub.close();
+    }
+  });
+
+  // The write's uplink stops after a quarter of its body: the piece it holds
+  // is given up at the bound, the connection closed, and the write goes
+  // again under its key.
+  test('a write whose sending stops is given up at its bound and goes again', () async {
+    final stub = await Stub.start(up!.url, (_, path, __) => path.endsWith('/changes') ? silent : forward);
+    final db = await HttpOverrides.runWithHttpOverrides(
+        () async => openSyncedBounded(
+            url: stub.url, shapes: [open], path: await scratch('stopped'), request: second, stream: long),
+        _Uplink(512 * 1024, stop: mebibyte ~/ 4));
+    try {
+      await made(db);
+      await db.from('tasks').insert({'key': 'f', 'title': 'x' * mebibyte, 'status': 'open', 'priority': 3});
+      final first = await stub.nth(posts, 1);
+      expect(first.cut, isTrue);
+      final again = await stub.nth(posts, 2);
+      expect(again.key, first.key);
+      await db.replica!.pushed().timeout(wait);
+      expect((await up!.run('get tasks where key = "f"')).rows, hasLength(1));
+    } finally {
       await db.close();
       await stub.close();
     }
@@ -330,4 +401,97 @@ class _Gate extends HttpOverrides {
       await open.future;
       return Socket.startConnect(InternetAddress.loopbackIPv4, _sink.port);
     };
+}
+
+/// A slow uplink: each connection's request goes [rate] bytes a second, and
+/// the first write's stops once [stop] bytes went, held until its client
+/// lets the connection go.
+class _Uplink extends HttpOverrides {
+  final int rate;
+  final int? stop;
+  var _stopped = false;
+  _Uplink(this.rate, {this.stop});
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => super.createHttpClient(context)
+    ..connectionFactory = (uri, proxyHost, proxyPort) async {
+      final write = uri.path == '/query' || uri.path == '/batch';
+      final halt = write && !_stopped ? stop : null;
+      if (halt != null) _stopped = true;
+      return ConnectionTask.fromSocket(Socket.connect(uri.host, uri.port).then((s) => _Paced(s, rate, halt)), () {});
+    };
+}
+
+/// [_socket] with what is added to it paced at [_rate] bytes a second, and,
+/// past [_halt] bytes, held until it is destroyed: the HTTP client waits on
+/// [addStream] as it waits on a socket the network drains.
+class _Paced extends Stream<Uint8List> implements Socket {
+  final Socket _socket;
+  final int _rate;
+  final int? _halt;
+  final _gone = Completer<void>();
+  var _sent = 0;
+  _Paced(this._socket, this._rate, this._halt);
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) async {
+    const step = 16 * 1024;
+    await for (final chunk in stream) {
+      for (var at = 0; at < chunk.length; at += step) {
+        if (_halt != null && _sent >= _halt) await _gone.future;
+        if (_gone.isCompleted) return;
+        final end = min(at + step, chunk.length);
+        _socket.add(chunk.sublist(at, end));
+        _sent += end - at;
+        await Future<void>.delayed(Duration(microseconds: (end - at) * 1000000 ~/ _rate));
+      }
+    }
+  }
+
+  @override
+  void destroy() {
+    if (!_gone.isCompleted) _gone.complete();
+    _socket.destroy();
+  }
+
+  @override
+  StreamSubscription<Uint8List> listen(void Function(Uint8List)? onData,
+          {Function? onError, void Function()? onDone, bool? cancelOnError}) =>
+      _socket.listen(onData, onError: onError, onDone: onDone, cancelOnError: cancelOnError);
+  @override
+  Encoding get encoding => _socket.encoding;
+  @override
+  set encoding(Encoding value) => _socket.encoding = value;
+  @override
+  void write(Object? object) => _socket.write(object);
+  @override
+  void writeln([Object? object = '']) => _socket.writeln(object);
+  @override
+  void writeCharCode(int charCode) => _socket.writeCharCode(charCode);
+  @override
+  void writeAll(Iterable<Object?> objects, [String separator = '']) => _socket.writeAll(objects, separator);
+  @override
+  void add(List<int> data) => _socket.add(data);
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) => _socket.addError(error, stackTrace);
+  @override
+  Future<void> flush() => _socket.flush();
+  @override
+  Future<void> close() => _socket.close();
+  @override
+  Future<void> get done => _socket.done;
+  @override
+  int get port => _socket.port;
+  @override
+  InternetAddress get address => _socket.address;
+  @override
+  InternetAddress get remoteAddress => _socket.remoteAddress;
+  @override
+  int get remotePort => _socket.remotePort;
+  @override
+  bool setOption(SocketOption option, bool enabled) => _socket.setOption(option, enabled);
+  @override
+  Uint8List getRawOption(RawSocketOption option) => _socket.getRawOption(option);
+  @override
+  void setRawOption(RawSocketOption option) => _socket.setRawOption(option);
 }

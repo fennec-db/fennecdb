@@ -237,11 +237,12 @@ class Replica {
   final Future<String> Function(TokenRefusal refusal)? _provider;
   final HttpClient _client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
 
-  /// How long a request waits for its answer's head and for each piece of
-  /// its body (30 s, Kotlin's), and a stream for its head and each piece
-  /// (90 s: the server's keepalive comes every 20 s). Past either the
-  /// request is aborted, its connection closed: a write goes again under its
-  /// key, a stream opens again from its cursor.
+  /// How long a request waits for each piece of its body to go, its
+  /// answer's head once the body went and each piece of the answer (30 s,
+  /// Kotlin's), and a stream for its head and each piece (90 s: the server's
+  /// keepalive comes every 20 s). Past either the request is aborted, its
+  /// connection closed: a write goes again under its key, a stream opens
+  /// again from its cursor.
   final Duration _requestBound, _streamBound;
   final _requests = <int, HttpClientRequest>{};
   final _streams = <int, StreamSubscription<List<int>>>{};
@@ -442,26 +443,50 @@ class Replica {
     if (!_statuses.isClosed) _statuses.add(_status);
   }
 
-  Future<HttpClientRequest> _open(Map<String, Object?> a) async {
+  /// The request [a] asks for, its headers set, and the body [_send] sends.
+  Future<(HttpClientRequest, Uint8List?)> _open(Map<String, Object?> a) async {
     final req = await _client.openUrl(a['method'] as String? ?? 'GET', Uri.parse(a['url'] as String));
     (a['headers'] as Map<String, Object?>? ?? const {}).forEach((k, v) => req.headers.set(k, v as String));
     final body = a['body'] as String?;
-    if (body != null) {
-      // Sent with its length, which every hop takes: the global entry
-      // refuses a body past a mebibyte without one.
-      final bytes = utf8.encode(body);
-      req.contentLength = bytes.length;
-      req.add(bytes);
-    }
-    return req;
+    if (body == null) return (req, null);
+    // Sent with its length, which every hop takes: the global entry refuses
+    // a body past a mebibyte without one.
+    final bytes = utf8.encode(body);
+    req.contentLength = bytes.length;
+    return (req, bytes);
   }
 
-  /// [req] sent, and its answer's head within [bound]: past it the request
-  /// is aborted, its connection closed -- a timeout alone left the socket
-  /// open until the server answered or the replica stopped.
-  static Future<HttpClientResponse> _head(HttpClientRequest req, Duration bound) =>
-      req.close().timeout(bound, onTimeout: () {
-        final e = TimeoutException('no answer within $bound', bound);
+  /// The piece a body past it goes in: 64 KiB a bound, 30 s, is 17 kbit/s,
+  /// under EDGE's uplink.
+  static const _piece = 64 * 1024;
+
+  /// [req] sent with [body], and its answer's head: a body past a [_piece]
+  /// goes a piece at a time, each taken by the socket within [bound] of the
+  /// one before, and the last goes with the close, the head within [bound]
+  /// of it -- an upload is bounded by its progress, not its length, as
+  /// Kotlin's `readTimeout` starts once its body is written. Bounded whole,
+  /// a write slower to send than the bound was cut on every try and never
+  /// landed. Past a bound the request is aborted, its connection closed: a
+  /// timeout alone left the socket open until the server answered or the
+  /// replica stopped.
+  static Future<HttpClientResponse> _send(HttpClientRequest req, Uint8List? body, Duration bound) async {
+    if (body != null) {
+      var at = 0;
+      for (; body.length - at > _piece; at += _piece) {
+        req.add(Uint8List.sublistView(body, at, at + _piece));
+        // Beside the answer's future, which an abort -- the replica stopped
+        // -- ends at once: the flush it cut would wait out the bound.
+        await _within(Future.any([req.flush(), req.done]), req, bound, 'no piece of the request sent');
+      }
+      req.add(at == 0 ? body : Uint8List.sublistView(body, at));
+    }
+    return _within(req.close(), req, bound, 'no answer');
+  }
+
+  /// [step] within [bound], or [req] aborted, saying [what] was not done.
+  static Future<T> _within<T>(Future<T> step, HttpClientRequest req, Duration bound, String what) =>
+      step.timeout(bound, onTimeout: () {
+        final e = TimeoutException('$what within $bound', bound);
         req.abort(e);
         throw e;
       });
@@ -483,13 +508,13 @@ class Replica {
       var status = 0, seq = 0;
       List<int> body;
       try {
-        final req = await _open(a);
+        final (req, sent) = await _open(a);
         if (_stopped) {
           req.abort();
           return;
         }
         _requests[id] = req;
-        final res = await _head(req, _requestBound);
+        final res = await _send(req, sent, _requestBound);
         status = res.statusCode;
         seq = int.tryParse(res.headers.value('fennec-seq') ?? '') ?? 0;
         body = await _body(res, _requestBound);
@@ -511,8 +536,9 @@ class Replica {
       // and a cancel coming while this one connects finds it here.
       _opening.add(id);
       final HttpClientRequest req;
+      final Uint8List? sent;
       try {
-        req = await _open(a);
+        (req, sent) = await _open(a);
       } catch (e) {
         if (_opening.remove(id) && !_stopped) _serial(() => _feed(_kClosed, id, bytes: utf8.encode('$e')));
         return;
@@ -526,7 +552,7 @@ class Replica {
       }
       try {
         _requests[id] = req;
-        final res = await _head(req, _streamBound);
+        final res = await _send(req, sent, _streamBound);
         _requests.remove(id);
         if (res.statusCode != 200) {
           final body = await _body(res, _streamBound);
