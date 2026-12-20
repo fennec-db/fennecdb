@@ -1689,14 +1689,16 @@ export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relatio
   stats(): unknown;
   /**
    * Byte image of the whole database. Throws a `FennecError` (`quota: ...`)
-   * where the module's memory has no room for a graph's record: the
-   * database stands, and no image is cut short.
+   * where the module's memory has no room for a graph's record, or for a
+   * chunk of it: the database stands, and no image is cut short -- one not
+   * as long as its head says is thrown rather than handed out.
    */
   snapshot(): Uint8Array;
   /**
    * The image a mebibyte at a time, each let go of in the module as it is
    * taken: never twice in the module, nor whole in the page. Throws as
-   * `snapshot()` does, before the first chunk.
+   * `snapshot()` does: before the first chunk, at a chunk the memory has no
+   * room for, or in the place of the last where the image is cut short.
    */
   snapshotChunks(): Generator<Uint8Array>;
   /**
@@ -1710,9 +1712,11 @@ export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relatio
    */
   drain(): { replace: boolean; bytes: Uint8Array };
   /**
-   * Restores from a byte image, and returns how many of its bytes that took:
-   * all, or those before a last record a crash cut short. Refused like `run`
-   * for collation data.
+   * Restores from a byte image in place of what the database held, and
+   * returns how many of its bytes that took: all, or those before a last
+   * record a crash cut short. Refused like `run` for collation data. A
+   * refused load leaves the database empty; any load has the next `persist`
+   * store an image, and every live query runs again.
    */
   load(bytes: Uint8Array): number;
   /** `load`, fetching the collation data the image needs. */

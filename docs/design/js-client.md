@@ -817,6 +817,40 @@ What it found, fixed with it:
   319 gzip and 278 brotli as served (26 gzip minified), the client 73.10
   KiB gzip, 61.92 brotli and 235 KiB raw; a `restore` adds a promise
   reaction and `openFile` two, no request, and `persist` is unchanged.
+- (The ninth outside review, items 92 to 94, and our reading of it.) A
+  load added the image's collections to what the database held, under the
+  ids the image gave them, and a refusal for its bytes left part of the
+  image applied (browser-module.md, *A load*): the module now empties the
+  database before a load and on any refusal. The page let go of `stored`
+  only in `restore`, so a `db.load()` of a persisted database had the next
+  `persist` append the loaded database's writes to the record of the one
+  before, and a restore replayed them over its image: `#take` lets go of
+  it at every load, and runs every live query before it throws, where a
+  refused load left them showing a database emptied. `persistNow` lets go
+  of `stored` before it begins the journal again for an image: an image
+  the module refused under another key left the first key's record
+  followed by a journal that no longer held the writes since its last
+  persist, and the next chunk under it lacked them. `openFile` begins the
+  journal once the image is in an empty file: begun before an image the
+  module refused, it kept every write after with no file to drain it.
+  `snapshotChunks` holds the image to the length its head says, thrown in
+  the place of its last chunk where it is not, and takes a null chunk (no
+  room for it in the module) for the image refused. `restore` no longer
+  opens a new handle for a database holding what its schema made
+  (`emptied`): the load replaces it in its slot, its change ring's
+  capacity kept. Each holds a test that fails with its change undone
+  (`web/fennec.test.js`, `web/fennec.persist.test.js`,
+  `web/fennec.file.test.js`). The client as served grows 846 bytes, 279
+  gzip and 233 brotli (93 328 bytes gzip, past its budget by 147: its
+  figure in tools/size-budgets.json and the docs' 90 KB move to 91); the
+  module 349 bytes, 245 gzip and 85 brotli. Measured in Node against main
+  (the scratchpad's modbench, 40 rounds a side, both orders, each paired
+  with a run of one build against itself, the load 2.3 to 2.7 on 8 cores
+  and the same from the rounds under 2.5 alone): a snapshot of the read
+  database 0.6 and 0.7% faster, its chunks made in the buffer they go out
+  in, a copy each fewer; `persist` of 200 puts -0.5 and +1.4% against
+  noise of 1.7; a load of a 3.9 ms image -0.3 and +0.2% against 0.6; a
+  `restore` 5.3 and 1.0% faster, no handle closed and opened.
 - A file past the quota: Chrome's file system throws QuotaExceededError,
   Firefox's writes nothing and says so by its count, which the file now
   names as the origin out of room. Either way the write is refused, every
@@ -1004,7 +1038,23 @@ requests to land, it cost a lone write 3.2 ms p50 against 1.4; this way
 2.0-2.3 against the 2.4-3.1 before. A flush that fails leaves the storage
 as it was and every `persist` on that database rejecting after: the
 example lets it go and the next request restores, where it answered 400
-and kept the write in memory for the next image to store. The example
+and kept the write in memory for the next image to store. An image the
+module refuses -- a vector graph's record past its memory, which since #952
+throws at the first chunk rather than cut the image -- failed the flush
+so, the writes it had drained nowhere: an object near its memory was
+refused every request until it was opened again. A flush now keeps the
+writes it drains beside an image due (`whole` no longer lets them go, and
+`absorb` keeps them when one is), takes the image's first chunk before its
+transaction, and where it is refused appends them to the generation
+stored, as `persist`'s fold in a page appends its frames (`imageOf`,
+`appendable`); the next flush past the fold tries the image again, and a
+`checkpoint` or `maintain` that wrote none says 0. A state's first image,
+and the one a write a crash cut owes (`torn`), have nothing stored to
+follow and still fail the flush. The writes kept beside an image due are
+those drained since the last flush, a request's or a few, held now until
+the image's first chunk is made, where they were let go of as the image
+was decided. The
+example
 opens and restores inside `blockConcurrencyWhile` (a cold object sent
 requests at once could open an engine each, appending under the same
 indices; `wrangler dev` never showed it in a burst of 128),

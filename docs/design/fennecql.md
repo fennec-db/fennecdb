@@ -1005,9 +1005,10 @@ apply; `sync` follows (the server owns a replica's schema); `connect`
 follows, or applies with `migrate: true`; Python's, Go's and .NET's
 `schema(...)`, Swift's `Fennec.schema(...)`, Kotlin's and Dart's
 `schema(...)` (JNI's `schema`, Dart's worker op) take the text. A `load`
-adds an image's collections to what a database holds, so one that holds
-only what its schema made, and nothing since, is emptied before a restore
-or an openFile loads into it (`untouched`). `integrations/schema-golden.json`
+replaces what a database holds (the browser module empties it first), and
+the schema is checked again after a restore; `openFile` refuses a
+database that holds collections but for one holding only what its schema
+made, and nothing since, which it empties first (`untouched`). `integrations/schema-golden.json`
 holds declarations, texts and plans (`make schema-golden` writes it
 through the module; `fennec-abi`'s tests run every case natively, the JSON
 and the FennecQL form of each). The check costs an open of 10 collections

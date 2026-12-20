@@ -58,21 +58,24 @@ and the image a compact makes into it (fennec-wasm's `JournalSink`, a drain
 handing its buffer over; a sink keeping nothing counts it), the graph a
 load, a compact or `create index` builds -- arrays, arena chunks, rows
 (`VectorIndex::try_reserve`, `room::list`) -- and its record's room,
-refused where that ask leaves the module short, and a snapshot refused so
+refused where that ask leaves the module short, the image's own parts
+and each chunk handed out (fennec-wasm's `Chunks`), and a snapshot refused so
 throws in the page, never an image cut short (`fennec_snapshot_chunks`). What
 those and the table a first read builds (`hash_of`, kept unbuilt) make a
 little at a time comes from the reserve: each stops once short at the next
 collection, row or key (`stops`, the reserve taken again where the call
 grew past 16 MiB; a load takes it from its start where its image would),
-a load answering -1, the database emptied, never 1, which `restore` takes
-for no database. A read's answer is an error (`rows_array_into`) and
+a load answering -1, never 1, which `restore` takes
+for no database. A load replaces the database, emptied before it begins
+and by any refusal (`emptied`, `took`), never a swap holding both. A read's answer is an error (`rows_array_into`) and
 `boxed` answers null (`#len`), never an abort. `fennec_alloc` hands out the
 system's memory, never the reserve's, so a text or a seed the memory cannot
 hold is refused before it runs (`roomIn`). `web/fennec.sync.test.js` holds a
 seed and a write past a capped memory, `web/fennec.test.js` a statement
 read past it, a module at 4 GiB, and an answer, a compact, a table and a
 graph a `put` or a `set` grows, a graph's compact, a snapshot's graph
-record only the reserve has room for and a load at eight memories past it.
+record only the reserve has room for, its copy and a chunk past it, a load
+at eight memories past it and one refused part way.
 A guard asks
 only where what it guards can grow; one on a path every read or write of a
 kind takes is measured in the module against the module without it, both

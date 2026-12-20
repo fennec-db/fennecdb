@@ -52,10 +52,10 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 /**
- * Where a database opened with a schema stood once it was made: a load
- * (`restore`, `openFile`) adds the image's collections to what a database
- * holds, so one holding what its schema made and nothing since is emptied
- * first, and the one loaded checked instead.
+ * Where a database opened with a schema stood once it was made: `openFile`
+ * refuses to load into a database that holds collections, but for one
+ * holding what its schema made and nothing since, which it empties first,
+ * and checks the one loaded instead.
  */
 const untouched = new WeakMap();
 const replaceable = (f) => untouched.get(f) === f.changeSeq;
@@ -806,19 +806,15 @@ export class Fennec {
     // room for, -2 anything else. Taken for a count, a page stored the
     // image cut at that record as if whole.
     if (n < 0) throw new FennecError(n === -1 ? noRoom : 'the module could not make the image: the database stands');
-    let end;
-    let got = 0;
-    for (let i = 0; i < n; i++) {
+    for (let i = 0, got = 0, end; i < n; i++) {
       const p = (w.fennec_snapshot_chunks ? w.fennec_snapshot_chunk : w.fennec_snapshot)(this.#handle);
-      // A chunk the memory had no room for: the module let the image go.
+      // Null: no room for the chunk, the image let go of.
       if (!p) throw new FennecError(noRoom);
       const chunk = this.#readBytes(p);
       end ??= imageEnd(chunk);
       got += chunk.length;
-      // An image not as long as its head says -- one cut at a refused
-      // record says its body is empty -- is never handed out whole: thrown
-      // in the place of its last chunk, before a caller storing them as
-      // they come commits them.
+      // Not as long as its head says -- cut at a refused record, its body
+      // said empty -- thrown in the place of its last chunk, never stored.
       if (i === n - 1 && end >= 0 && end !== got) throw new FennecError(`the module's image is cut short: ${got} bytes, its head says ${end}`);
       yield chunk;
     }
@@ -869,15 +865,10 @@ export class Fennec {
     return ptr;
   }
 
-  /**
-   * Loads the image at `ptr`, an allocation of `len` the module takes, in
-   * place of the database: refused, it leaves the database empty.
-   */
+  /** Loads the image at `ptr`, an allocation of `len` the module takes, in place of the database. */
   #take(ptr, len) {
-    // Another database whatever the module answers, whose writes the
-    // record `persist` keeps does not follow: the next persist stores an
-    // image. Kept, it appended the loaded database's writes to the record
-    // of the one before, and a restore replayed them over its image.
+    // Another database whatever the module answers: kept, `persist` appended
+    // its writes to the record of the one before. The next stores an image.
     stored.delete(this);
     // The module keeps the bytes it is handed and reads the documents out
     // of them, rather than copy each into memory of its own: 10 000 rows of
@@ -890,10 +881,9 @@ export class Fennec {
     } finally {
       if (!owned) this.#wasm.fennec_free(ptr, len);
     }
-    // Another database now, or none where the load was refused, whose
-    // counter may stand where a live query's cursor did: every live query
-    // runs again, whatever the ring says -- before a refusal is thrown,
-    // which left them showing the rows of a database emptied.
+    // Another database now, or an empty one, whose counter may stand where
+    // a live query's cursor did: every live query runs again, whatever the
+    // ring says -- before a refusal too, or they showed rows gone.
     if (this.#lives?.size) {
       this.#lives.stale();
       this.#touch();
@@ -1507,9 +1497,8 @@ async function persistNow(fennec, key, opts, owner = null) {
   // restore nothing. Then an image, even with nothing written since, and
   // over a store restored as version 1 (no `tag`).
   if (s?.key !== key || s.ck !== ck || s.db !== shared?.db || (ck && !s.tag)) {
-    // The journal begun again lets go of the writes since the last
-    // persist: kept past an image the module refuses, `stored` had the
-    // next persist under its key append a chunk without them.
+    // The journal begun again drops the writes since the last persist:
+    // kept past a refused image, the next chunk under its key lacked them.
     stored.delete(fennec);
     fennec.journal();
     image = fennec.snapshot();
@@ -1662,10 +1651,8 @@ async function restoreNow(fennec, key, opts) {
   }
   // Closed while the record was read: the load would find no database.
   alive(fennec, 'restore');
-  // The load replaces the database, what its schema made with the rest, or
-  // refused leaves it empty, the journal holding writes of the one gone;
-  // `persist` drained that journal after the image of the one gone. The
-  // next stores an image (`#take` lets go of `stored`).
+  // The load replaces the database, or refused empties it: `#take` lets go
+  // of `stored`, and the next persist stores an image.
   try {
     await fennec.loadAsync(bytes);
     fennec.journal();
@@ -2018,9 +2005,8 @@ async function openFileNow(fennec, name, opts) {
     let size = main.getSize();
     let image;
     if (size === 0) {
-      // The journal once the image is in the file, nothing written
-      // between: begun before an image the module refused, or the file
-      // refused, it held every write after with no file to drain it.
+      // The journal once the image is in the file: begun before a refused
+      // image, it held every write after with no file to drain it.
       const snap = filled(fennec.snapshot());
       overwrite(main, snap);
       fennec.journal();
