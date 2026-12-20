@@ -527,6 +527,7 @@ struct Read<'a> {
 // The record's reader: every sum of what it read bounded or checked.
 #[deny(clippy::arithmetic_side_effects)]
 impl<'a> Read<'a> {
+    #[cfg(not(target_arch = "wasm32"))]
     fn new(count: usize, m0: usize) -> Option<Read<'a>> {
         Some(Read {
             l0: zeroed(count.checked_mul(m0)?)?, // first: refused, nothing to let go
@@ -534,6 +535,23 @@ impl<'a> Read<'a> {
             flags: Vec::with_capacity(count),
             l0_len: Vec::with_capacity(count),
             upper: Vec::with_capacity(count),
+            tombs: Vec::new(),
+            aliases: Vec::new(),
+            halves: None,
+        })
+    }
+
+    /// The same in the browser module, each array asked of its memory as
+    /// the links are: past it, made unasked once the links took the
+    /// reserve, they trapped a load of 120 000 nodes under 34 MiB.
+    #[cfg(target_arch = "wasm32")]
+    fn new(count: usize, m0: usize) -> Option<Read<'a>> {
+        Some(Read {
+            l0: zeroed(count.checked_mul(m0)?)?, // first: refused, nothing to let go
+            docs: room(count)?,
+            flags: room(count)?,
+            l0_len: room(count)?,
+            upper: room(count)?,
             tombs: Vec::new(),
             aliases: Vec::new(),
             halves: None,
@@ -1848,23 +1866,68 @@ impl<T> Rows<T> {
     /// the chunks are there to avoid.
     pub(crate) fn reserve(&mut self, _: usize) {}
 
-    /// The chunk the next row of `width` goes into, with room for it.
-    /// Apart from [`RowsOf::push_row`], which is compiled for every
-    /// iterator it is handed: in it, the module grew 0.6 KB brotli.
-    fn room(&mut self, width: usize) -> Option<&mut Vec<T>> {
-        if width == 0 {
-            return None;
-        }
+    /// Rows a chunk of `width` holds, as a power of two: set by the first
+    /// row or reserve.
+    fn shift_for(&mut self, width: usize) {
         if self.chunks.is_empty() {
             let rows = (ROWS_CHUNK / (width * size_of::<T>())).max(1);
             self.shift = usize::BITS - 1 - rows.leading_zeros();
         }
+    }
+
+    /// Room for `rows` rows of `width` more, asked of the allocator chunk
+    /// by chunk, each of exactly the rows it will hold: `false` where it
+    /// gives one none, the build that asks refused rather than the module
+    /// trapped at the chunk a row would have made (`engine/room.rs`). A
+    /// count a build knows: grown no more than its rows make it.
+    pub(crate) fn try_reserve(&mut self, rows: usize, width: usize) -> bool {
+        if width == 0 {
+            return true;
+        }
+        self.shift_for(width);
+        let per = 1usize << self.shift;
+        let want = self.rows.saturating_add(rows);
+        let mut at = self.rows >> self.shift;
+        while at.saturating_mul(per) < want {
+            if at == self.chunks.len() {
+                if self.chunks.try_reserve(1).is_err() || self.starts.try_reserve(1).is_err() {
+                    return false;
+                }
+                self.chunks.push(Vec::new());
+                self.starts.push(std::ptr::null());
+            }
+            let need = (want - at * per).min(per) * width;
+            let Some(c) = self.chunks.get_mut(at) else {
+                return false;
+            };
+            if c.capacity() < need && c.try_reserve_exact(need - c.len()).is_err() {
+                return false;
+            }
+            // Moved, it starts where it went.
+            if let Some(s) = self.starts.get_mut(at) {
+                *s = c.as_ptr();
+            }
+            at += 1;
+        }
+        true
+    }
+
+    /// The chunk the next row of `width` goes into, with room for it: the
+    /// chunk of row [`Self::rows`], one [`Self::try_reserve`] made ahead or
+    /// one made now. Apart from [`RowsOf::push_row`], which is compiled for
+    /// every iterator it is handed: in it, the module grew 0.6 KB brotli.
+    fn room(&mut self, width: usize) -> Option<&mut Vec<T>> {
+        if width == 0 {
+            return None;
+        }
+        self.shift_for(width);
         let full = (1 << self.shift) * width;
-        if self.chunks.last().is_none_or(|c| c.len() >= full) {
+        let at = self.rows >> self.shift;
+        if at == self.chunks.len() {
             self.chunks.push(Vec::new());
             self.starts.push(std::ptr::null());
         }
-        let last = self.chunks.last_mut()?;
+        let last = self.chunks.get_mut(at)?;
         // Doubled as a `Vec` would be, but never past the chunk. Not
         // `clamp`, whose check of its bounds formats them with `Debug`:
         // `width` is never past `full`.
@@ -1875,11 +1938,12 @@ impl<T> Rows<T> {
         Some(last)
     }
 
-    /// Notes a row pushed into the last chunk, which starts at `start`.
+    /// Notes a row pushed into the chunk of row [`Self::rows`], which
+    /// starts at `start`.
     fn landed(&mut self, whole: bool, start: *const T) {
         // A row cut short would leave the next one straddling two places.
         assert!(whole);
-        if let Some(s) = self.starts.last_mut() {
+        if let Some(s) = self.starts.get_mut(self.rows >> self.shift) {
             *s = start;
         }
         self.rows += 1;
@@ -1896,7 +1960,8 @@ impl<T: Copy> RowsOf<T> for Rows<T> {
         let at = (i & ((1 << self.shift) - 1)) * width;
         // SAFETY: row `i` was pushed, so its chunk is `starts[i >> shift]`
         // and holds the `width` values from `at`; a chunk is never moved
-        // once a row is in it but by `push_row`, which notes where it went.
+        // once a row is in it but by `push_row` or `try_reserve`, which
+        // note where it went.
         unsafe {
             std::slice::from_raw_parts(self.starts.get_unchecked(i >> self.shift).add(at), width)
         }
@@ -2257,18 +2322,23 @@ impl Arena {
         }
     }
 
-    /// The same in the browser module: float and `int8` slots are chunks
-    /// asked as rows come ([`Rows::reserve`] takes nothing), and a `bit`
-    /// arena's words are asked of the allocator first, refused where it
-    /// gives none ([`bit_words`]), as natively.
+    /// The same in the browser module: float and `int8` slots are the
+    /// chunks the rows will fill, each asked of the allocator at its size
+    /// ([`Rows::try_reserve`]), and a `bit` arena's words are asked first,
+    /// refused where it gives none ([`bit_words`]), as natively. Asked as
+    /// rows came, the chunks of a load's graph past the memory trapped:
+    /// 120 000 rows of 16 dimensions under 36 to 43 MiB.
     #[cfg(target_family = "wasm")]
-    #[inline(always)]
     fn try_reserve(&mut self, nodes: usize, dim: usize) -> bool {
         if !bit_words(self, nodes) {
             return false;
         }
-        self.reserve(nodes, dim);
-        true
+        match self {
+            Arena::F32(d) => d.try_reserve(nodes, dim),
+            Arena::F16(d) => d.try_reserve(nodes, dim),
+            Arena::I8(c, s) => s.try_reserve_exact(nodes).is_ok() && c.try_reserve(nodes, dim),
+            Arena::Bit(b) => b.cells.try_reserve_exact(nodes).is_ok(),
+        }
     }
 
     /// What a node's code adds to every product it estimates: `κ` over bit
@@ -3830,6 +3900,29 @@ impl VectorIndex {
         }
     }
 
+    /// [`Self::reserve`] in the browser module, each array asked of its
+    /// memory, the arena's chunks among them: `false` where it has no room
+    /// for one, the load or the build that asks refused rather than the
+    /// module trapped (`engine/room.rs`). A load building the graph of
+    /// 120 000 rows of 16 dimensions asked 15 MiB of level-0 links at once,
+    /// which a memory capped at 32 MiB had no room for. The documents' map
+    /// grows by what it needs, or leaves the module short
+    /// (`doubled_or_short`).
+    #[cfg(target_arch = "wasm32")]
+    pub fn try_reserve(&mut self, n: usize) -> bool {
+        let fits = self.data.try_reserve(n, self.dim)
+            && self.doc_ids.try_reserve_exact(n).is_ok()
+            && self.l0.try_reserve_exact(n.saturating_mul(self.m0)).is_ok()
+            && self.l0_len.try_reserve_exact(n).is_ok()
+            && self.upper.try_reserve_exact(n).is_ok()
+            && self.deleted.try_reserve_exact(n).is_ok()
+            && !short();
+        if fits {
+            self.by_doc.reserve(n);
+        }
+        fits
+    }
+
     /// Reserves room up front for a known capacity (bulk loading).
     pub fn reserve(&mut self, n: usize) {
         self.data.reserve(n, self.dim);
@@ -4289,6 +4382,23 @@ impl VectorIndex {
             vec![Vec::new(); level]
         });
         node
+    }
+
+    /// Room for `n` nodes more in every array [`Self::alloc_links`] grows,
+    /// each grown for them where it is short: `false` where the memory has
+    /// no room to double one, the write refused rather than the module
+    /// trapped (`engine/room.rs`). They double at the same node counts, the
+    /// level-0 links first and widest -- 128 bytes a node at `m = 16`,
+    /// doubled past the module's 4 MiB reserve at 32 768 nodes -- and the
+    /// ids, upper levels, lengths and tombstones beside them, 23 bytes a
+    /// node, after.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn room_for_nodes(&mut self, n: usize) -> bool {
+        nodes_hold(&mut self.l0, self.m0, n)
+            && nodes_hold(&mut self.upper, 1, n)
+            && nodes_hold(&mut self.doc_ids, 1, n)
+            && nodes_hold(&mut self.l0_len, 1, n)
+            && nodes_hold(&mut self.deleted, 1, n)
     }
 
     pub fn insert(&mut self, doc: DocId, raw: &[f32]) {
@@ -5978,6 +6088,25 @@ impl VectorIndex {
             + self.after_lists(n, lw)) as u64
     }
 
+    /// The most [`Self::serialize_graph_into`] writes of this graph, as
+    /// `record_bound` counts it but with its lists above level 0 as
+    /// they are, each at its longest: the room the browser module asks of
+    /// its memory before the record is made (`Database::image_into`), so
+    /// that the room the record makes for itself as it goes is there.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn record_room(&self) -> usize {
+        let n = self.doc_ids.len();
+        let lw = link_width(n);
+        let mut head = Vec::new();
+        self.write_head(&mut head, true);
+        let above: usize = self.upper.iter().map(Vec::len).sum();
+        (1 + head.len() + 30 + 2 + 16).max(64)
+            + n * (doc_width(&self.doc_ids) + 4)
+            + n * (1 + lw * self.m0)
+            + above * (3 + lw * self.m0)
+            + self.after_lists(n, lw)
+    }
+
     /// Each of the `n` nodes' hash halves after a [`HALVES`] byte, a
     /// tombstone's 0: the ones a restore kept, or read off the table's
     /// slots, where a node's half is beside it -- or, with neither at hand,
@@ -6433,6 +6562,10 @@ impl VectorIndex {
         if entry.is_some_and(|e| e as usize >= count) {
             return None;
         }
+        #[cfg(target_arch = "wasm32")]
+        if short() {
+            return None;
+        }
         self.by_doc.reserve(count);
         let mut dead = 0;
         for (node, (&doc, &flag)) in read.docs.iter().zip(&read.flags).enumerate() {
@@ -6475,6 +6608,10 @@ impl VectorIndex {
             if self.stored(&raw) != self.stored_of(node) {
                 return None;
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if short() {
+            return None;
         }
         if let Some(halves) = read.halves {
             self.keep_halves(halves, &read.flags);
@@ -6911,12 +7048,54 @@ fn zeroed(n: usize) -> Option<Vec<u32>> {
     Some(unsafe { Vec::from_raw_parts(at, n, n) })
 }
 
+/// Whether the browser module is short of memory -- no reserve where it
+/// holds one, or the reserve given up -- where what a load or a build makes
+/// next unasked would have none to come from: it stops there, and is
+/// refused (`engine/room.rs`).
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+fn short() -> bool {
+    crate::engine::short()
+}
+
+/// A list with room for `n` items, asked of the browser module's memory:
+/// `None` where it has none, as a record's links are ([`zeroed`]).
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+fn room<T>(n: usize) -> Option<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).is_ok().then_some(v)
+}
+
+/// Whether `v`, `width` slots a node, has room for `n` nodes more, grown
+/// for them where it has not: to a power of two of nodes, where one node at
+/// a time grows it (`alloc_links`), so that a write's nodes come to double
+/// it at the counts they did. Grown by what a write's nodes ask, the room
+/// was a multiple of its first `put`'s: puts of 3 000 vectors were refused
+/// at 96 000 nodes under 48 MiB, where one at a time grew it at 131 072.
+/// `false` where the memory has no room for it (`engine/room.rs`).
+#[cfg(target_arch = "wasm32")]
+fn nodes_hold<T>(v: &mut Vec<T>, width: usize, n: usize) -> bool {
+    if v.capacity() - v.len() >= width.saturating_mul(n) {
+        return true;
+    }
+    let Some(nodes) = (v.len() / width.max(1))
+        .saturating_add(n)
+        .checked_next_power_of_two()
+    else {
+        return false;
+    };
+    v.try_reserve(nodes.saturating_mul(width).saturating_sub(v.len()))
+        .is_ok()
+}
+
 /// A `bit` arena's room for `nodes` codes in the browser module
 /// ([`Arena::try_reserve`]): its words asked of the allocator as `reserve`
 /// asks them, but `false` where it gives none or their bytes pass a `usize`
 /// or `isize::MAX`; any other arena's room is given. The words given take
 /// the place of the arena's, of which one a restore made anew holds none
-/// (`fill_in_turn`, the one caller). Reserved, a crafted record's count
+/// (`fill_in_turn`, and a load's or a build's `VectorIndex::try_reserve`).
+/// Reserved, a crafted record's count
 /// trapped the module, and the page's database was gone until it reloaded.
 /// Asked so, the module is 100 bytes longer and its gzip 64; by
 /// `try_reserve_exact`, 123 and 79; zeroed, 110 and 88 (docs/design/hnsw.md).

@@ -171,6 +171,23 @@ async function drag(page: Page, key: string, dx: number, dy: number, hold = fals
   if (!hold) await page.mouse.up();
 }
 
+/**
+ * The write a drop of the card by `dx` makes (app.js's `move`), made by the
+ * page's replica itself, and in its queue when this returns -- not landed.
+ * For a test whose subject is not the pointer, in a window just opened:
+ * Chrome now and then takes the first pointer events sent to such a window
+ * as at its corner. Test 6's drag went down on the header at (0, 0), its
+ * moves on from there, and wrote nothing (3 runs in 40 of that test under
+ * load); a move sent later landed where it was sent.
+ */
+async function nudge(page: Page, key: string, dx: number) {
+  await page.evaluate(async (k: string, d: number) => {
+    const { db, me } = (globalThis as any).rookery;
+    const r = await db.from('items').where('key', k).first();
+    void db.from('items').where('key', k).update({ x: r.x + d, pos_op: `${me}.${Date.now().toString(36)}`, pos_by: me });
+  }, key, dx);
+}
+
 async function rectX(page: Page, key: string): Promise<number> {
   await page.waitForSelector(box(key), { timeout: 15_000 });
   return page.$eval(box(key), (el) => Number(el.getAttribute('x')));
@@ -365,7 +382,7 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     const onEnd = () => order.push('stream closed');
     relay.on('request', onAsk);
     relay.on('stream closed', onEnd);
-    await drag(wins[2], c.key, 10, 0);
+    await nudge(wins[2], c.key, 10);
     await wins[2].waitForFunction(() => (globalThis as any).rookery.db.status()[0].pending === 1, { polling: 50 });
     // Held in the browser, not by the server: one of the page's own ticks
     // passes with it pending, and without the budget it would have gone.
@@ -383,7 +400,7 @@ describe('browsers', { skip: CHROME ? false : 'CHROME_PATH names no Chrome' }, (
     const Q = await person('b6', 'Hal');
     const tabs = [await tab(Q, 'b6', 'lab', true), await tab(Q, 'b6', 'lab', true), await tab(Q, 'b6', 'lab', true)];
     await until(() => itemStreams() === 1 && cursorStreams() === 3, 'four streams for three windows');
-    await drag(tabs[2], c.key, 10, 0);
+    await nudge(tabs[2], c.key, 10);
     await until(async () => (await lines(c.key)).length === 2, 'the write landed with every window still open');
     assert.equal(itemStreams() + cursorStreams(), 4);
     await done();

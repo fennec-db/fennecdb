@@ -234,12 +234,22 @@ bookkeeping keep working. To make this work, the module sets 4 MiB aside once it
 memory reaches 16 MiB, so the last 4 MiB the browser would allow are kept
 for finishing a write cleanly. A <a href="sync.html#seeds-in-parts">synced
 seed</a> the memory cannot hold is refused before any of it lands, and the
-replica is kept as it was. One allocation larger than those 4 MiB that the
-memory has no room for can still stop the module: a large index table, a
-read's answer being copied out, a write of more than 4 MiB to several
-collections at once, the journal a persisted page keeps between saves, or a
-single statement of hundreds of thousands of rows. When that happens, every
-call says so, and the database has to be opened again (from
+replica is kept as it was. What grows past those 4 MiB at once asks the
+memory first: a vector graph's arrays and a <code>@hash</code> table as a
+write grows them, a statement of hundreds of thousands of rows, the journal
+a persisted page keeps between saves and the image a <code>compact</code>
+writes into it, are refused the same way, the write put back, and so is a
+<code>compact</code> or <code>create index</code> that builds a vector
+graph again, the graph kept as it was. A read whose
+answer the memory has no room for is refused with <code>quota: the module's
+memory has no room for the answer</code>, and so is a first read that would
+build a <code>@hash</code> table it has no room for; the next read tries
+again. Loading an image the memory cannot build its database from is
+refused with <code>the module's memory has no room to load the image</code>,
+the database left empty and the stored image untouched. Other structures
+that grow past those 4 MiB at once, such as a text index's words, can still
+stop the module. When that happens, every call says so, and the database has to be
+opened again (from
 <a href="sync.html#persisting-the-replica"><code>persist</code></a> or its
 file).</p>
 

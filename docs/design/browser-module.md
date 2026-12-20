@@ -52,14 +52,14 @@ alone.
 ## Language features
 
 **The rest of the language is features too, and the smallest module is
-196 KB brotli.** `language` is what a page may go without past the
+198 KB brotli.** `language` is what a page may go without past the
 indexes: `geo` (`distance`, `within`, `near` over a point and `@geo`,
 which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 (which marks what `match` found, so needs `text`) and `analytics` (the
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (566.8 KB, 196.0 brotli, against 858.5 and 294.3 with
+module with none (571.9 KB, 197.7 brotli, against 858.5 and 296.8 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
@@ -119,9 +119,9 @@ schema check, search -- `match`, `highlight` and `snippet`, facets,
 `near` with its graph, `fuse` -- and the standard query features. A
 plugin is an extra one kind of app needs: geo, sparse vectors, a
 language's collation, `bucket` and the HLL sketches. Held to that rule
-the core is about 275 KB brotli and the extras about 19 together (`geo`
+the core is about 277 KB brotli and the extras about 19 together (`geo`
 5.5, `collate` 8.1, `sparse` 1.0, `bucket` and the sketches 4.9), 7% of
-the full module's 294: too little to pay for modules built ahead
+the full module's 297: too little to pay for modules built ahead
 for sets of features and a choice of one per page, let alone a module a
 plugin loaded beside the engine, which would carry its own copy of the
 standard library's allocator and panic machinery and reach into the write
@@ -345,13 +345,121 @@ closes the frames with in place): a `put` of 12 000 rows at 39 MiB of 64
 trapped as its frames doubled from 4 MiB to 8. Each is asked only in the branch
 that grows: asked of every frame, the segment's `Arc` looked at twice, it
 cost a 300 000-row seed 2% (1 137 to 1 160 ms at the median). A structure
-that comes to double past 4 MiB in the module owes the same; what remains --
-a hash table's or the graph's arrays, a read's answer copied out by `boxed`,
-the record a block of several collections is copied into as it lands, a
-persisted page's journal (its tail, and the image a rewrite copies), the
-list of one statement's hundreds of thousands of documents -- can still
-stop the module where the memory has no room for it, which then says to
-open the database again.
+that comes to double past 4 MiB in the module owes the same.
+
+What the reserve still left able to stop the module, found by the outside
+review of 19 December and each met under a capped memory, is now asked of
+the memory before it grows, and refused where the memory has no room:
+
+- *A read's answer.* `get tasks` of 16 500 rows of 470 bytes at 23 MiB of
+  32 trapped as its JSON doubled, or as `boxed` copied it out. The rows are
+  written with 64 KiB of room asked once they come within 64 KiB of the
+  answer's end, a look at its length a row (`json::rows_array_into`; asked
+  of its capacity too, the look cost 20 000 small rows 1.5%): with none,
+  the answer is an error,
+  `quota: the module's memory has no room for the answer`, and what the
+  statement wrote stands. `boxed` answers null where it has no room, which
+  the page reads as that refusal (`#len`), where it aborted.
+- *A graph's arrays and a `@hash` table.* The level-0 links, 128 bytes a
+  node at `m = 16`, doubled past the memory at 131 072 nodes of 4
+  dimensions under 48 MiB; a `@hash` table, which the module keeps whole
+  (`maps::Sharded`), at 455 000 keys, 60 MiB of 64. A `put` asks once,
+  before any document is written (`batch_holds`): its graphs for every node
+  its batch places, and each table for as many keys more as it has
+  documents, grown for them now where it has less. A `set` asks for its row
+  (`row_holds`), a vector or a key the row holds still asking nothing, and
+  past a look at each table's length only where one is full or the
+  collection keeps a graph. Refused, the write is put back. Asked of each
+  document, the tables' look cost 100 000 rows put 1 000 at a time 0.6%.
+  A graph's arrays grow to a power of two of nodes, as one node at a time
+  grows them (`nodes_hold`): grown by what each `put` asked, they doubled at
+  multiples of the first `put`'s nodes, and puts of 3 000 vectors were
+  refused from 96 000 nodes under 48 MiB with 16 MiB free, where main's
+  module grew them at 131 072. The `put` refused is now the one that passes
+  131 072, where main's module trapped.
+- *A page's journal.* A compact with the journal on built its image by
+  doubling, copied it into the journal (`bytes.to_vec()`), and a drain
+  joined it and the frames into a third buffer that `boxed` copied again:
+  three to four times the image, and at 51 MiB of 64 a trap. The journal
+  now keeps its bytes in the buffer a drain answers, room for the drain's
+  head before them (fennec-wasm's `Journal`): a compact makes its image
+  straight into it (`JournalSink::rewrite_with`), each write asked by
+  `try_reserve`, and a drain hands the buffer over, its spare given back. A
+  record or an image the memory has no room for is refused before the
+  journal takes any of it, `Error::Quota`, which `land` and a compact pass
+  on without failing the database: the block is put back, or the compact
+  refused, its stores compacted in memory and the journal's frames as they
+  were -- records, which an image followed by them reads as the same
+  database.
+- *A load.* An image of 120 000 rows of 16 dimensions is 15 MB; its load
+  builds as much again and more -- the graph's level-0 links, 15 MiB at
+  once, its arena's 1 MiB chunks, the lists of rows it builds them from or
+  the arrays it reads a graph record into -- and the first read by the
+  `@hash` key builds the table whole. Asked only for the links, the load
+  was refused at 32 MiB, but the review's sweep of memories met it
+  stopping the module under 34 to 43 MiB as the arena took its chunks, and
+  at 44 at the first read by key. Each large piece is now asked of the
+  memory: the arena's chunks at the rows each will hold
+  (`Rows::try_reserve`, through `VectorIndex::try_reserve`), the lists of
+  rows (`room::list`), a record's arrays as `Read::new` makes them. What the
+  load makes a little at a time comes from the reserve, and it stops once
+  the module is short -- at each collection, row and its end, before and
+  after a graph record (`room::short`) -- refused: `fennec_load` answers -1
+  and empties the database, as it does for collation data it lacks, never
+  1, which `restore`'s `loads` takes for bytes that are no database and
+  lets go of. A load that gave the reserve up is refused rather than leave
+  the module with none. A call that begins below 16 MiB holds no reserve:
+  the 15 MB image, copied in, left the memory at 15.6 MiB, and the load
+  grew past 16 with none, trapping under 16 to 18, 35, 42 to 43.5 and 47
+  MiB (steps of 512 KiB). A load takes the reserve from its start where its image, counted
+  again for what it builds, brings the memory to 16 MiB, and is refused
+  before it takes anything where the memory has no room for it
+  (fennec-wasm's `loading`). The first read by key walks the ids rather
+  than list them, asks the table before it doubles and stops once the
+  module is short (`hash_of`, which with no look at the reserve trapped at
+  51 MiB as a key's run grew): refused, the table kept unbuilt, the next
+  read builds it again (`Collection::hash`). Met at every memory from 15 to
+  80 MiB in steps of 256 KiB, the load is refused to 47 MiB, lands from
+  47.25 with the read by key refused to 62.5, and answers it from 62.75;
+  never "the module stopped".
+- *A compact of a graph.* A compact rebuilds a graph holding tombstones
+  beside the one it replaces (`build_graph`, `create index`'s too), and
+  rewrites the image: under 64 MiB, 126 000 rows of 8 dimensions with a
+  quarter deleted trapped as the new graph's arrays were reserved, and then
+  as the image took the graph's record -- with no journal made whole only
+  to be let go of (the `Sink` trait's `rewrite_with`), and a compact of
+  documents alone so at 40 MiB of 64. The new graph is asked of the memory
+  as a load's is, and stops once the module is short, the graph standing
+  as it was. A graph record's room is asked whole before it is made, and
+  once the module is short the rewrite is refused there
+  (`VectorIndex::record_room`, its lists above level 0 counted as they
+  are), the stores compacted in memory as where the journal refuses the
+  image; a sink that keeps nothing counts the image rather than make it
+  (`NullSink`, `Counted`).
+- *One statement's documents.* The list of a `put`'s documents, the list
+  of those it wrote, and the record a block of several collections is
+  copied into as it lands are made by `try_reserve_exact` (`exactly`,
+  `Block::record`), the statement refused where they do not fit.
+
+Each is compiled into the module alone. What still doubles unasked is
+smaller than the reserve or follows one of these: a row wider than every
+one before it, the lists a graph's batch links with, a text index's words,
+an ordered index, a record's tombstones and aliases as a load reads them --
+the reserve covers those to 4 MiB, and past it the module still says to
+open the database again. A `put` or a `set` that begins below 16 MiB holds
+no reserve for that call: one statement that takes a page's module from
+under 16 MiB to its browser's end can still stop it. A mid-call taking of
+the reserve where a call grew past 16 MiB was tried and dropped: no
+memory of a sweep of 261, nor any test, needed it once loads take it. A replica's apply that the
+journal refuses fails the database as a storage error, rather than put the
+records back: its cursor and the records it landed before would have to be
+told apart. The review's suggestion for the load -- the page asking room
+for about the image's size again before it hands the image over, as
+`roomIn` asks for a seed -- was tried and dropped: the 15 MB image passed
+it at 32 MiB and the load trapped all the same (a vector image's load builds
+about twice the image), asking twice its size would refuse images of
+documents alone that load, and the 15 MB grown and freed left the module
+short after a load that main's module finished with its reserve held.
 
 `fennec_alloc`, the page's buffers, hands out the system's memory and never
 the reserve's: a text, a parameter or an image the memory cannot hold is
@@ -385,6 +493,56 @@ retry handed a closure it called twice was 879 443, the call written twice
 879 178. Each is compiled into the module alone: a native build reads
 and writes as it did. A page whose memory stays under 16 MiB holds no
 reserve and pays nothing.
+
+The review's guards (the list above): the module 879 134 bytes against
+882 805 raw, 365 164 against 366 600 gzip -9, 301 849 against 302 858
+brotli -q 11 (main, then this, `make wasm` on macOS; Ubuntu 24.04's brotli
+1.1.0 and zlib give the same); without the indexes +2 669, +1 037 and
++1 036, with no feature +2 735, +1 104 and +1 064 (`make size-report
+BASE=origin/main`). The most of it: the graphs' and tables' looks
+(`graphs_hold` 474 bytes, `batch_holds` 195, `hashes_hold` 168, and 345
+and 196 in `execute_inner` and `set_row` that call them), the load's
+arrays asked (`VectorIndex::try_reserve`, 218), the database a refused
+load empties (`took`, 101 more than `missing`), the answer's room
+(`String::try_reserve`, 177) and the first read's table kept unbuilt
+(`Collection::hash`, 155). It buys a page that writes, compacts, reads,
+loads or indexes past its memory a refusal where it lost every database
+of the module. The client: 298 499 bytes against 298 920.
+The native build is the same code to the byte: the perf gate's program
+(`cargo build --release -p fennec-http --example gate --features
+fennec-abi/sync`, on macOS) has one `__text`, 3 383 296 bytes, one
+SHA-256, on main and with this. In the module, main's and this one
+alternately in one Node process, 21 rounds, fastest: 100 000 rows put
+1 000 at a time 173.3 against 172.8 ms, a `set` of 20 000 rows 31.4
+against 31.4, 10 000 vectors of 16 dimensions put 1 000 at a time 1 120.0
+against 1 114.3 (a batch grows its graph's arrays once), five answers of
+20 000 rows 71.0 against 71.4 (+0.6%; medians +0.8%). The same rounds of
+main against itself differ by 0.1% at most.
+
+The review's second round -- a load, a graph's compact and a graph's
+growth at every memory: the module 885 513 bytes against main's 879 134
+raw (+6 379), 368 077 against 365 164 gzip -9 (+2 913), 303 971 against
+301 849 brotli -q 11 (+2 122); without the indexes +3 756, +1 464 and
++1 391, with no feature +3 813, +1 566 and +1 530 (`make size-report
+BASE=origin/main`). Of the round's own +2 708, +1 477 and +1 113: the
+arena's chunks asked (`Arena::try_reserve`, 1 292 bytes, a copy for each
+of `f32`, `f16` and `int8`), a record's arrays asked (`Read::new`, 507),
+the load's rows and checks (`rebuild_indexes_with`, 482), the graph
+record's room (`image_into`, 250, and `VectorIndex::record_room`), and the
+nodes' growth (`graphs_hold`, 720 with the previous round's). It buys a
+page that loads, compacts or grows a graph past its memory a refusal at
+every memory a sweep of 261 met, where the previous round's module still
+stopped at 62 of them. The native build is still main's to the byte:
+the perf gate's program has one `__text`, 3 383 296 bytes, one SHA-256,
+with this and on main. In the module, each pair alternately in one Node
+process, 21 rounds, both orders averaged -- whichever module a process
+loads second read up to 2.5% slower, main's against itself 0.3% at most: against
+the previous round, 100 000 rows put 1 000 at a time, a `set` of 20 000
+and five answers of 20 000 rows within 0.4%, 10 000 vectors of 16
+dimensions put 1 000 at a time 0.7% faster; against main, puts +0.7%,
+sets +0.8%, answers +2.2% (the previous round's look at an answer's
+length, measured there at +0.6% one way round), vectors 1.2% faster
+(fastest of each).
 
 *Rejected.* A reserve of a fraction of the memory, which would cover every
 doubling: an eighth is 12.5% of what a page past its memory could hold,

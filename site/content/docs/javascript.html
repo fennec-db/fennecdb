@@ -45,7 +45,7 @@ the page does.</p>
 <thead><tr><th>For</th><th>What it imports and loads</th><th class="n">Brotli</th><th>What it can do</th><th>What it cannot</th></tr></thead>
 <tbody>
 <tr><td>Queries on a server</td><td><code>@fennecdb/web/client</code>: <code>connect</code>, no module</td><td class="n">12 KB</td><td>every query and write over HTTP through the builder, live queries over the server's subscriptions, the code's schema checked against the server's</td><td>answer without the network, or keep data in the page</td></tr>
-<tr><td>A database in the page, or a synced replica</td><td><code>Fennec.open('./fennec.wasm')</code>; <code>sync()</code> loads it too</td><td class="n">292 KB</td><td>everything: the graph, every index, the schema check, persistence and files</td><td>—</td></tr>
+<tr><td>A database in the page, or a synced replica</td><td><code>Fennec.open('./fennec.wasm')</code>; <code>sync()</code> loads it too</td><td class="n">296 KB</td><td>everything: the graph, every index, the schema check, persistence and files</td><td>—</td></tr>
 </tbody>
 </table>
 </div>
@@ -492,8 +492,9 @@ system, then <code>getFile()</code>), open them where there is room —
 (<code>removeEntry('notes.fennec~')</code>): the next <code>openFile</code>
 takes the file as it stands.</p>
 
-<p>A module that traps -- out of memory while it answers, say -- is left
-where it stopped, so every later call on any of its databases throws one
+<p>A module that traps -- out of memory in a structure that does not ask
+first (<a href="limits.html#past-the-browsers-memory">past the browser's
+memory</a>), say -- is left where it stopped, so every later call on any of its databases throws one
 <code>FennecError</code>: the module stopped, and the database has to be
 opened again (<code>Fennec.open</code>, then <code>openFile</code> or
 <code>restore</code>). The file holds every write <code>run</code> answered
@@ -1046,11 +1047,11 @@ version's tables is refused: its ranks would mean something else.</p>
 the rest. The release ships <code>fennec.wasm</code> alone, with every
 feature; another set is a build option.</p>
 
-<pre data-lang="bash">make wasm                              # every feature: 292 KB brotli
+<pre data-lang="bash">make wasm                              # every feature: 296 KB brotli
 make wasm FEATURES="text sorted"       # those two alone, and the schema check
 make wasm FEATURES=indexes             # the indexes, none of the rest
-make wasm FEATURES=language SCHEMA=0   # no index, nor the schema check: 219 KB
-make wasm FEATURES=none SCHEMA=0       # no feature at all: 196 KB
+make wasm FEATURES=language SCHEMA=0   # no index, nor the schema check: 221 KB
+make wasm FEATURES=none SCHEMA=0       # no feature at all: 198 KB
 </pre>
 
 <div class="tbl">

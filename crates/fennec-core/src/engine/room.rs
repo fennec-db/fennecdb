@@ -30,6 +30,14 @@
 //! its documents are written, and grow so only where the memory has room
 //! ([`frames_hold`]).
 //!
+//! What else grows past the reserve at once asks the memory before it
+//! grows, and is refused where it has no room, never a trap: a graph's
+//! arrays and a `@hash` table as a write grows them ([`batch_holds`],
+//! [`row_holds`]), a statement's lists of documents ([`exactly`]), a
+//! block's record, a page's journal (fennec-wasm's `JournalSink`), a load's
+//! graph arrays and the table a first read builds, and a read's answer
+//! ([`no_room_for_answer`]).
+//!
 //! Native builds have no reserve and are never short: a server is held to
 //! `--max-memory` before a write (`fennec_http`'s `over_ceiling`) and to a
 //! tenant's quota as it lands.
@@ -73,7 +81,11 @@ pub fn read_on() -> Result<()> {
     }
 }
 
-/// Whether the module is short of memory: a block that adds is refused.
+/// Whether the module is short of memory: a block that adds is refused,
+/// and what a load, a build or a first read's table makes stops at its
+/// next collection, row or key -- what it makes a little at a time comes
+/// from the reserve where the memory has no more, and asked between, it
+/// stops before the reserve is gone.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[inline(always)]
 pub(crate) fn short() -> bool {
@@ -93,11 +105,12 @@ pub(crate) fn room_for(collection: &str) -> Result<()> {
 
 /// The refusal of a block that adds while the module is short, naming the
 /// memory it has: where it stopped growing is where one allocation asked
-/// more than it could grow by, not a ceiling.
+/// more than it could grow by, not a ceiling. Public for fennec-wasm's
+/// journal, which refuses a record or an image so (`JournalSink`).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[cold]
 #[inline(never)]
-pub(crate) fn refused() -> Error {
+pub fn refused() -> Error {
     #[cfg(target_arch = "wasm32")]
     let pages = core::arch::wasm32::memory_size(0);
     #[cfg(not(target_arch = "wasm32"))]
@@ -106,6 +119,17 @@ pub(crate) fn refused() -> Error {
         "the module's memory, {} MiB, has no room for the write: it is put back",
         pages / 16
     ))
+}
+
+/// What a statement that ran is answered where the module's memory has no
+/// room for its answer (`json::rows_array_into`): what it wrote stands.
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+pub fn no_room_for_answer() -> Error {
+    Error::Quota(
+        "the module's memory has no room for the answer: what the statement wrote stands".into(),
+    )
 }
 
 /// A block's frames grown to hold `more` bytes more, and the claim and the
@@ -123,6 +147,116 @@ pub(super) fn frames_hold(frames: &mut Vec<u8>, more: usize) -> Result<()> {
         true => Ok(()),
         false => Err(refused()),
     }
+}
+
+/// `v` grown to hold `more` elements more, exactly, or the statement
+/// refused where the memory has no room for them: the list of a
+/// statement's documents, made before any is written.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(super) fn exactly<T>(v: &mut Vec<T>, more: usize) -> Result<()> {
+    v.try_reserve_exact(more).map_err(|_| refused())
+}
+
+/// A list for `n` items, asked of the browser module's memory at once, the
+/// statement or the load refused where it has no room for it, rather than
+/// doubled as items come, past the memory and the reserve: the rows a load
+/// or a build makes a graph or an ordered index from.
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+pub(super) fn list<T>(n: usize) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    exactly(&mut v, n)?;
+    Ok(v)
+}
+
+/// Room in `c`'s graphs for the nodes `docs` place, `old` the version a
+/// `set` replaces -- a vector it holds still is no node more -- where they
+/// would double past the memory ([`VectorIndex::room_for_nodes`]):
+/// refused, put back, before anything changes. Asked of a `put` once, for
+/// every document it writes, which its graphs take in one batch after them
+/// (`index_written`), and of a `set` at each row. Doubled past the memory
+/// the graph's level-0 links trapped, 128 bytes a node at `m = 16`: at
+/// 131 072 nodes of 4 dimensions under a memory capped at 48 MiB.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(super) fn graphs_hold(
+    c: &mut Collection,
+    docs: &[Document],
+    old: Option<&Document>,
+) -> Result<()> {
+    #[cfg(feature = "vector")]
+    for (name, ix) in c.vectors.iter_mut() {
+        let placed = |d: &&Document| {
+            matches!(d.get(name), Some(Value::Vector(_)))
+                && !old.is_some_and(|o| same(o.get(name), d.get(name)))
+        };
+        let n = docs.iter().filter(placed).count();
+        if n > 0 && !ix.room_for_nodes(n) {
+            return Err(refused());
+        }
+    }
+    #[cfg(not(feature = "vector"))]
+    let _ = (c, docs, old);
+    Ok(())
+}
+
+/// Room in `c`'s `@hash` and `@unique` tables for the key `doc` files in
+/// each, where it is not the one `old`, the version a `set` replaces, holds:
+/// the module keeps each table whole (`maps::Sharded`), and a full one
+/// doubles at its next key. Refused, put back, before the row is written,
+/// where the memory has no room to double one. Asked only where a table is
+/// full or `c` keeps a graph ([`row_holds`]).
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn hashes_hold(c: &mut Collection, doc: &Document, old: &Document) -> Result<()> {
+    for (name, ix) in c.hashes.iter_mut() {
+        let Some(ix) = ix.get_mut() else { continue };
+        if !same(old.at(name), doc.at(name)) && doc.at(name).is_some() && !ix.map.try_reserve(1) {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
+/// Room in `c`'s indexes for what a `set`'s row adds to them, `old` the
+/// version it replaces ([`graphs_hold`], [`hashes_hold`]): in line, a look
+/// at each table's length, and a call only where one is full or a graph
+/// may take a node.
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+pub(super) fn row_holds(c: &mut Collection, doc: &Document, old: &Document) -> Result<()> {
+    let full = (c.hashes.iter()).any(|(_, ix)| {
+        ix.built()
+            .is_some_and(|ix| ix.map.len() == ix.map.capacity())
+    });
+    if !full && c.vectors.iter().next().is_none() {
+        return Ok(());
+    }
+    graphs_hold(c, std::slice::from_ref(doc), Some(old))?;
+    hashes_hold(c, doc, old)
+}
+
+/// Room in `c`'s indexes for what a `put`'s `docs` add, asked once before
+/// any is written: its graphs for the nodes they place ([`graphs_hold`]),
+/// and each `@hash` or `@unique` table for as many keys more as there are
+/// documents, grown for them now where it has less -- the doubling the
+/// statement's keys would make one at a time, which past the memory
+/// trapped at 455 000 keys, 60 MiB of 64. Asked of each document, the
+/// look cost 100 000 rows put 1 000 at a time 0.6% in the module (fastest
+/// of 21); asked of the statement, nothing measurable.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {
+    graphs_hold(c, docs, None)?;
+    let n = docs.len();
+    for (_, ix) in c.hashes.iter_mut() {
+        let Some(ix) = ix.get_mut() else { continue };
+        if ix.map.capacity() - ix.map.len() < n && !ix.map.try_reserve(n) {
+            return Err(refused());
+        }
+    }
+    Ok(())
 }
 
 impl Database {

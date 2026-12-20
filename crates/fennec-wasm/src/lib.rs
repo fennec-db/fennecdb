@@ -15,10 +15,10 @@
 #![allow(unsafe_code)]
 
 use fennec_core::collate;
-use fennec_core::engine::Kept;
+use fennec_core::engine::{ImageOut, Kept};
 use fennec_core::json;
 use fennec_core::prelude::*;
-use std::alloc::{alloc, dealloc, GlobalAlloc, Layout, System};
+use std::alloc::{dealloc, GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -172,27 +172,93 @@ impl fennec_core::engine::ImageOut for Chunks {
 /// appended, or a whole image when a `compact` rewrote it, followed by the
 /// frames after that. Either is what a file holds, so the page appends the
 /// first to what it stored and replaces what it stored with the second.
+///
+/// Kept in the buffer `fennec_drain` answers, room for its head before
+/// them ([`HEAD`]): a drain hands it over as it is. Joined into a `Vec` that
+/// doubled and copied from there into the answer's buffer, a drain after
+/// a compact held the image three to four times, and past the memory it
+/// trapped.
 #[derive(Default)]
 struct Journal {
-    image: Option<Vec<u8>>,
-    tail: Vec<u8>,
+    /// Whether `bytes` begin with an image rather than frames.
+    image: bool,
+    /// [`HEAD`] bytes, then the image and the frames; empty when nothing
+    /// was written since the last drain.
+    bytes: Vec<u8>,
 }
+
+/// The room before a journal's bytes for what `fennec_drain` answers in
+/// front of them: the length and whether an image follows.
+const HEAD: usize = 5;
 
 /// The sink a journaling database writes through. `Arc<Mutex>` rather than
 /// `Rc<RefCell>` only because a sink has to be `Send`; there is one thread.
+///
+/// What it takes it grows with `try_reserve`, and refuses where the memory
+/// has no room, before it takes any of it: the frames double until the
+/// page drains them, and an image is as large as the database. Grown
+/// unasked, a page's writes or a compact past its memory trapped; refused,
+/// the engine puts the block back, or refuses the compact, and goes on
+/// (`fennec_core::engine`'s `room.rs`).
 struct JournalSink(Arc<Mutex<Journal>>);
 
 impl Sink for JournalSink {
     fn append(&mut self, bytes: &[u8]) -> Result<()> {
         let mut j = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        j.tail.extend_from_slice(bytes);
-        Ok(())
+        Taking(&mut j.bytes).write(bytes)
     }
     fn rewrite(&mut self, bytes: &[u8]) -> Result<()> {
+        self.rewrite_with(&mut |out| out.write(bytes))
+    }
+    /// The image made straight into what the journal keeps, rather than
+    /// into a buffer the trait's own makes it in and copied from there: a
+    /// compact held it twice, the first doubled as it was made.
+    fn rewrite_with(
+        &mut self,
+        image: &mut dyn FnMut(&mut dyn ImageOut) -> Result<()>,
+    ) -> Result<()> {
+        let mut made = Vec::new();
+        image(&mut Taking(&mut made))?;
         let mut j = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        j.image = Some(bytes.to_vec());
-        j.tail.clear();
+        *j = Journal {
+            image: true,
+            bytes: made,
+        };
         Ok(())
+    }
+}
+
+/// What a journal takes into, its [`HEAD`] first, grown by `try_reserve`:
+/// refused where the memory has no room, none of it taken.
+struct Taking<'a>(&'a mut Vec<u8>);
+
+impl ImageOut for Taking<'_> {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let head = if self.0.is_empty() { HEAD } else { 0 };
+        if self.0.try_reserve(head + bytes.len()).is_err() {
+            return Err(fennec_core::engine::refused());
+        }
+        self.0.resize(self.0.len() + head, 0);
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn at(&self) -> u64 {
+        self.0.len().saturating_sub(HEAD) as u64
+    }
+
+    fn patch(&mut self, at: u64, bytes: &[u8]) -> Result<()> {
+        // The counter's header, written before: in place, within the image.
+        let at = (at as usize).saturating_add(HEAD);
+        match self.0.get_mut(at..).and_then(|v| v.get_mut(..bytes.len())) {
+            Some(dst) => {
+                dst.copy_from_slice(bytes);
+                Ok(())
+            }
+            None => Err(Error::Corrupt(
+                "an image patched outside its own bytes".into(),
+            )),
+        }
     }
 }
 
@@ -273,14 +339,25 @@ impl<A: GlobalAlloc> Reserve<A> {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn take(&self, pages: usize) {
         fennec_core::engine::asked_back();
-        if self.held.load(Relaxed).is_null() && pages >= RESERVE_FROM >> 16 {
-            // SAFETY: the reserve's layout is not of size 0.
-            let held = unsafe { self.inner.alloc(RESERVE_LAYOUT) };
-            self.held.store(held, Relaxed);
+        if pages >= RESERVE_FROM >> 16 {
+            self.hold();
         }
         if !self.held.load(Relaxed).is_null() {
             fennec_core::engine::set_short(false);
         }
+    }
+
+    /// Whether the reserve is held, taken now where it was not: at a call
+    /// ([`Self::take`]), and from the start of a load its image would
+    /// bring past [`RESERVE_FROM`] (`loading`).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    fn hold(&self) -> bool {
+        if self.held.load(Relaxed).is_null() {
+            // SAFETY: the reserve's layout is not of size 0.
+            let held = unsafe { self.inner.alloc(RESERVE_LAYOUT) };
+            self.held.store(held, Relaxed);
+        }
+        !self.held.load(Relaxed).is_null()
     }
 }
 
@@ -376,32 +453,39 @@ pub unsafe extern "C" fn fennec_free(ptr: *mut u8, len: usize) {
     unsafe { dealloc(ptr, Layout::from_size_align_unchecked(len, 1)) }
 }
 
-/// Produces a `[u32 len][payload]` buffer and gives up ownership.
+/// Produces a `[u32 len][payload]` buffer and gives up ownership: null
+/// where the module's memory has no room for it, which the page reads as
+/// that refusal (`#len` in web/fennec.js).
 fn boxed(payload: &[u8]) -> *mut u8 {
-    let total = 4 + payload.len();
-    // Out of memory ends the module, as a `Vec` that cannot grow ends it:
-    // the copies below went through the null, which in a module is the
-    // address 0, over the bottom of its stack.
+    boxed_by(&RESERVE, payload)
+}
+
+/// [`boxed`] through `a`. Null rather than the abort it was: an answer is
+/// made once its statement ran, and one the memory held once and not
+/// twice -- the rows, then their copy here -- stopped the module, every
+/// database in it, what the statement wrote with them. Written through the
+/// null, as before the abort, the copies went over the module's address 0,
+/// the bottom of its stack.
+fn boxed_by(a: &impl GlobalAlloc, payload: &[u8]) -> *mut u8 {
+    // At most `isize::MAX`, a slice's length, and 4 more.
+    let total = payload.len().saturating_add(4);
     if total > isize::MAX as usize {
-        std::process::abort();
+        return std::ptr::null_mut();
     }
     // SAFETY: an alignment of 1 is a power of two, and `total`, from 4,
     // at most `isize::MAX` (above): the layout's conditions, of no size 0.
-    // The global allocator's, the reserve's where the memory has no room:
-    // an answer is never the cause, and a refusal's is made once the
-    // memory ran short. `ptr`, not null, is then a fresh allocation of
-    // `total` bytes that nothing else points at: the length's 4 bytes,
-    // then the payload's `payload.len()` from 4, end at `total`.
-    // `payload` is memory already borrowed, which a fresh allocation
-    // cannot overlap.
+    // The global allocator's, the reserve's where the memory has no room.
+    // `ptr`, not null, is then a fresh allocation of `total` bytes that
+    // nothing else points at: the length's 4 bytes, then the payload's
+    // `payload.len()` from 4, end at `total`. `payload` is memory already
+    // borrowed, which a fresh allocation cannot overlap.
     unsafe {
-        let ptr = alloc(Layout::from_size_align_unchecked(total, 1));
-        if ptr.is_null() {
-            std::process::abort();
+        let ptr = a.alloc(Layout::from_size_align_unchecked(total, 1));
+        if !ptr.is_null() {
+            let len_bytes = (payload.len() as u32).to_le_bytes();
+            std::ptr::copy_nonoverlapping(len_bytes.as_ptr(), ptr, 4);
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr.add(4), payload.len());
         }
-        let len_bytes = (payload.len() as u32).to_le_bytes();
-        std::ptr::copy_nonoverlapping(len_bytes.as_ptr(), ptr, 4);
-        std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr.add(4), payload.len());
         ptr
     }
 }
@@ -800,6 +884,9 @@ pub extern "C" fn fennec_journal(handle: u32, off: u32) {
 /// the frames to append to what the page stored, or `[1]` and an image to
 /// replace it with. Empty frames when nothing was written or no journal
 /// was started.
+///
+/// The journal's own buffer, its head written in the room it kept and its
+/// spare capacity given back: a drain makes no copy (`Journal`).
 #[no_mangle]
 pub extern "C" fn fennec_drain(handle: u32) -> *mut u8 {
     let taken = with_slot(handle, |s| {
@@ -808,23 +895,20 @@ pub extern "C" fn fennec_drain(handle: u32) -> *mut u8 {
             .as_ref()?
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        Some((j.image.take(), std::mem::take(&mut j.tail)))
+        Some(std::mem::take(&mut *j))
     })
     .flatten();
-    let mut out = Vec::new();
-    match taken {
-        Some((Some(image), tail)) => {
-            out.push(1);
-            out.extend_from_slice(&image);
-            out.extend_from_slice(&tail);
-        }
-        Some((None, tail)) => {
-            out.push(0);
-            out.extend_from_slice(&tail);
-        }
-        None => out.push(0),
-    }
-    boxed(&out)
+    let Some(Journal { image, mut bytes }) = taken.filter(|j| !j.bytes.is_empty()) else {
+        return boxed(&[0]);
+    };
+    // Its length and its kind in the room before them, `HEAD` bytes; the
+    // length at most `isize::MAX`, a `Vec`'s, which a `u32` holds.
+    let len = (bytes.len() - 4) as u32;
+    bytes[..4].copy_from_slice(&len.to_le_bytes());
+    bytes[4] = u8::from(image);
+    // A box of exactly its length, which `fennec_free` frees with the
+    // layout it was made with: shrunk in place, the spare given back.
+    Box::into_raw(bytes.into_boxed_slice()).cast::<u8>()
 }
 
 /// Loads from a byte image: 0 when it did, 1 when the bytes are not one,
@@ -832,7 +916,9 @@ pub extern "C" fn fennec_drain(handle: u32) -> *mut u8 {
 /// been handed -- a bit a chunk from bit 2, a chunk's bit its place in
 /// `fennec_collation`'s list. Its `@sorted` indexes were then built comparing
 /// without it, so the database is emptied, to be loaded again once the
-/// module has it.
+/// module has it. -1, the database emptied too, when the module's memory had
+/// no room for what the load builds: never 1, which a page takes for bytes
+/// that are no database and lets go of (`loads` in web/fennec.js).
 ///
 /// # Safety
 /// `ptr` must be valid and `len` bytes long.
@@ -847,16 +933,25 @@ pub unsafe extern "C" fn fennec_load(handle: u32, ptr: *const u8, len: usize) ->
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
     collate::take_missing();
     loaded(with_slot(handle, |s| {
-        s.loaded = s.db.load(bytes).ok()?;
-        Some(missing(s))
+        let r = loading(len).and_then(|()| s.db.load(bytes));
+        took(s, r)
     }))
 }
 
-/// The collation data a load found missing, the database emptied when it
-/// did: its `@sorted` indexes were built without it.
-fn missing(s: &mut Slot) -> u32 {
-    let missing = s.db.collation_missing() | collate::take_missing();
-    if missing != 0 {
+/// What a load into `s` answers: the collation data it found missing, the
+/// database emptied when it did -- its `@sorted` indexes were built without
+/// it -- and when the module's memory had no room for what the load builds,
+/// of which it held part.
+fn took(s: &mut Slot, r: Result<usize>) -> Result<u32> {
+    let missing = match &r {
+        Ok(n) => {
+            s.loaded = *n;
+            s.db.collation_missing() | collate::take_missing()
+        }
+        Err(Error::Quota(_)) => 0,
+        Err(_) => return r.map(|_| 0),
+    };
+    if missing != 0 || r.is_err() {
         let mut empty = Database::new();
         empty.set_change_capacity(s.db.change_capacity());
         if let Some(j) = &s.journal {
@@ -864,15 +959,16 @@ fn missing(s: &mut Slot) -> u32 {
         }
         s.db = empty;
     }
-    missing
+    r.map(|_| missing)
 }
 
 /// What `fennec_load` and `fennec_load_owned` answer, written once for both.
-fn loaded(out: Option<Option<u32>>) -> i32 {
-    match out.flatten() {
-        Some(0) => 0,
-        Some(missing) => (2 | missing << 2) as i32,
-        None => 1,
+fn loaded(out: Option<Result<u32>>) -> i32 {
+    match out {
+        Some(Ok(0)) => 0,
+        Some(Ok(missing)) => (2 | missing << 2) as i32,
+        Some(Err(Error::Quota(_))) => -1,
+        _ => 1,
     }
 }
 
@@ -897,9 +993,31 @@ pub unsafe extern "C" fn fennec_load_owned(handle: u32, ptr: *mut u8, len: usize
     let base: fennec_core::store::Base = Arc::new(bytes);
     collate::take_missing();
     loaded(with_slot(handle, |s| {
-        s.loaded = s.db.load_mapped(base).ok()?;
-        Some(missing(s))
+        let r = loading(len).and_then(|()| s.db.load_mapped(base));
+        took(s, r)
     }))
+}
+
+/// Whether a load of an image of `len` bytes may begin: the reserve held
+/// from its start where the memory, the image counted again for what the
+/// load builds of it, comes past `RESERVE_FROM`, and the load refused,
+/// before it takes anything, where the memory has no room for it -- the
+/// module short no longer than the call. Begun holding none, a load of 15
+/// MB grew past `RESERVE_FROM` as it took the documents in, and under 18
+/// MiB trapped there, before any of what it builds asked.
+#[cfg(target_arch = "wasm32")]
+fn loading(len: usize) -> Result<()> {
+    let reach = core::arch::wasm32::memory_size(0).saturating_add(len >> 16);
+    match reach < RESERVE_FROM >> 16 || RESERVE.hold() {
+        true => Ok(()),
+        false => Err(fennec_core::engine::refused()),
+    }
+}
+
+/// Natively every load may begin: no reserve is held.
+#[cfg(not(target_arch = "wasm32"))]
+fn loading(_: usize) -> Result<()> {
+    Ok(())
 }
 
 /// The bytes the last `fennec_load` took: all of them, or those before a
@@ -1165,6 +1283,32 @@ mod tests {
         assert!(!p.is_null());
         // SAFETY: `fennec_alloc(3)`'s, freed once.
         unsafe { fennec_free(p, 3) };
+    }
+
+    /// An answer the memory has no room for is a null, which the page reads
+    /// as that refusal (`#len` in web/fennec.js): never the abort it was,
+    /// which stopped the module once its statement had run, nor a write
+    /// through the null. One that fits is its length and its bytes.
+    #[test]
+    fn an_answer_the_memory_has_no_room_for_is_a_null() {
+        let a = Budget(Cell::new(64));
+        assert!(
+            boxed_by(&a, &[7; 61]).is_null(),
+            "65 bytes past a budget of 64"
+        );
+        assert_eq!(a.0.get(), 64, "nothing taken");
+        let p = boxed_by(&a, b"abc");
+        assert!(!p.is_null());
+        // SAFETY: `boxed_by`'s buffer of 7 bytes, made through `a` with an
+        // alignment of 1: read, then freed once with that layout.
+        unsafe {
+            assert_eq!(
+                std::slice::from_raw_parts(p, 7),
+                &[3, 0, 0, 0, b'a', b'b', b'c']
+            );
+            a.dealloc(p, Layout::from_size_align_unchecked(7, 1));
+        }
+        assert_eq!(a.0.get(), 64);
     }
 
     /// Modes 3 and 4 describe the database and take no request: their text

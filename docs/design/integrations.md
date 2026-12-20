@@ -2104,7 +2104,36 @@ Windows and once 48.8 s (`windows-11-arm`, the installed copy's fresh WebView2
 profile), within a bound of 240 s. Linux stops it with SIGTERM to the main process, the app's own
 handler, the launcher's exit 0 and nothing left; Windows ends the tree
 (`taskkill /T /F`), since a SIGTERM there is TerminateProcess and a quit by
-the app's own hand is phase 2's. A run changes no file of the app but one:
+the app's own hand is phase 2's. What it waits to see gone is the app's
+processes as the check found them up -- those whose command names the app's
+folder, and down from the launcher by parent -- and the same read again
+after the end (`checks/tree.mjs`). On Windows a process's parent pid is the
+pid its creator had, never changed after the creator ends, and an ended
+process's pid is given to a later one: a process whose creator ended before
+the app started is listed as the child of whichever of the app's processes
+got that pid, and the walk took it for the app's. The two runs whose wait ran
+out after the end (job 151031693055, arm64, 13 December; 155928337369, x64,
+19 December) had counted 12 processes for the app where each of the 52
+launches of 26 passing jobs of the week before the second counted 9, and a
+minute after the tree was ended a process under one of the twelve's pids, or
+of the walk, was still listed; their logs named none of them, but each shows
+one process on the runner that could not end in that minute: the workflow's
+own `provjobd.exe` (pids 8560 and 2956), started before the app and suspended by
+the job until after the wait ran out, which the walk would have taken for the
+app's had its creator's pid gone to one of the app's processes -- a lead, since neither
+log shows its parent. So there a parent is the app's process only if it
+started no later than its child (`procs()` reads each process's
+`CreationDate`, and the check fails where the launcher's comes back unread),
+a process under the launcher's pid that started after the launcher and
+before whatever holds that pid now is still the launcher's, and a process seen up is waited for by its pid and its
+start, never its pid alone, since the app's pids, ended, are given out again
+-- to the PowerShell each listing runs, among others. The line a start logs
+names the programs it counted (`bun.exe`, `msedgewebview2.exe x6`, ...), and a
+wait that runs out names each process left with its parent and start. Linux
+gives an orphan a living parent (init or a subreaper), so a parent pid there
+is taken as it is. `test/checks-tree.test.ts` holds the walk and the wait to
+those orders on made-up listings, where the walk before it counted the nine
+as twelve and never saw them gone. A run changes no file of the app but one:
 Electrobun's launcher writes its log beside itself on Windows, `bin\app.log`,
 at every start (x64 and arm64), so the folder must be its user's to write --
 an install in the profile is, and a download unpacked into Downloads. What a
