@@ -916,7 +916,24 @@ put) are one, a move's flip one or two (the placement, the hook set) one,
 a removal two to five (the placement, the lineage, then the quota, the
 hook set and the replica where each is) one, a tenant taken in from
 another region three to five one, and a move across regions' flip two to
-five one. MEASURED
+five one. A sync that finds nothing appended since the last costs nothing,
+so a create's lineage delete of no row was free and a create paid two. On a
+directory file alone (`m1-air`, APFS: one sync about 3.7 ms), the
+router's writes as each tree writes them, 200 each, five ABAB turns a side
+at loads of 2.6-3.0, medians: a create 7.37 -> 3.79 ms, a move's flip with
+its hook set 7.69 -> 3.83, a removal 16.0 -> 3.65 (half the tenants with a
+quota and a replica). Through the router over HTTP, one node, 100 each and
+four turns a side at loads of 2.2-3.0, a delete went 10.7 -> 5.7 ms the
+median, every run of this tree below every run of the base; a create
+(25.4 against 26.6) and a move (31.5 against 34.1, the same one sync each
+side with no hook set) moved inside their runs' spread of 7-9 ms, the
+node's own fsyncs and the image's copy most of what they cost.
+`fennec-shard`'s stripped release binary grew 16 528 bytes (6 068.3 ->
+6 084.4 KB, aarch64-apple-darwin, `make size-report BIN=fennec-shard`), its
+code 10 624: `place_with` 5.3 KB, the lineage's statements, `copies` and the
+notes of what a move across regions left, less `note_placed`,
+`set_hook_set` and `put_lineage`, which build their statements by the same
+helpers now.
 
 ### A move's copies compared
 
