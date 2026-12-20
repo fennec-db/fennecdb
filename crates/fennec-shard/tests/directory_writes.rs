@@ -13,8 +13,11 @@ use crate::hooks::{call, node, register, router_with};
 use fennec_core::prelude::{
     Database, Document, Error, Hook, Plugin, Registry, Result, Schema, WriteOp,
 };
+use fennec_shard::directory::Directory;
+use fennec_shard::{Config, Router};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 /// Refuses, as a failing disk would, every write a directory makes to
 /// collection `coll` -- a row put, or one deleted -- while `on` holds; and
@@ -171,6 +174,22 @@ fn a_create_whose_quota_the_directory_refuses_places_nothing() {
     assert_eq!(rows(&db, "quotas", "acme"), 1);
 }
 
+/// A router over directory `db` as it stands, on port 0.
+fn router_over(db: &Arc<RwLock<Database>>) -> u16 {
+    let cfg = Config {
+        addr: "127.0.0.1:0".into(),
+        upstream_timeout: Duration::from_secs(10),
+        ..Config::default()
+    };
+    let router = Router::new(Directory::load(Arc::clone(db)).unwrap(), cfg);
+    let listener = router.bind().unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _ = router.serve_on(listener);
+    });
+    port
+}
+
 /// A create clears, in its block, what its name kept of a tenant before
 /// it: a quota, a hook set and a replica a router left under a name it
 /// forgot, as one did while a removal was a statement at a time, are none
@@ -179,8 +198,8 @@ fn a_create_whose_quota_the_directory_refuses_places_nothing() {
 #[test]
 fn a_create_clears_what_its_name_kept_of_a_tenant_before_it() {
     let n1 = node("remade1", None);
-    let (port, db) = router_with(false);
-    register(port, "n1", &n1, "adm-remade1", None);
+    // The rows in the file as the router opens it, an older router's.
+    let db = Arc::clone(Directory::in_memory().db());
     {
         let mut g = db.write().unwrap();
         for sql in [
@@ -198,6 +217,8 @@ fn a_create_clears_what_its_name_kept_of_a_tenant_before_it() {
     for coll in kept {
         assert_eq!(rows(&db, coll, "acme"), 1, "{coll}");
     }
+    let port = router_over(&db);
+    register(port, "n1", &n1, "adm-remade1", None);
     let made = r#"{"node":"n1"}"#;
     let (status, body, _) = call(port, "PUT", "/_shard/tenants/acme", &[], made);
     assert_eq!(status, 201, "{body}");

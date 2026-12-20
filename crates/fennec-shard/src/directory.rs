@@ -1794,13 +1794,17 @@ impl Directory {
         if let Some(l) = &lineage {
             stmts.extend(self.lineage_rows(tenant, l.as_ref()));
         }
+        // A quota's row and a replica's dropped where the maps, read from
+        // the file, know one, as `set_quota` and `set_replica` drop them: a
+        // statement deleting nothing is parsed and run all the same, a
+        // microsecond each of a create that pays for none.
         if let Some(q) = with.quota {
-            stmts.extend(quota_rows(tenant, q));
+            stmts.extend(quota_rows(tenant, q, self.quotas.contains_key(tenant)));
         }
         if let Some(s) = hooks.filter(|s| s.is_some() || self.made("hook_sets")) {
             stmts.extend(hook_set_rows(tenant, s));
         }
-        if with.no_replica {
+        if with.no_replica && self.replicas.contains_key(tenant) {
             let key = vec![Value::Text(tenant.into())];
             stmts.push(("del replicas where tenant = $1", key));
         }
@@ -2160,10 +2164,14 @@ fn files_rows(tenant: &str, node: &str, id: Option<u64>) -> [Stmt; 2] {
     ]
 }
 
-/// The statements recording `quota` as `tenant`'s, or that it has none.
-fn quota_rows(tenant: &str, quota: Option<&str>) -> Vec<Stmt> {
+/// The statements recording `quota` as `tenant`'s, or that it has none:
+/// its row dropped first where it has one (`kept`).
+fn quota_rows(tenant: &str, quota: Option<&str>, kept: bool) -> Vec<Stmt> {
     let key = Value::Text(tenant.into());
-    let mut out = vec![("del quotas where tenant = $1", vec![key.clone()])];
+    let mut out = Vec::with_capacity(2);
+    if kept {
+        out.push(("del quotas where tenant = $1", vec![key.clone()]));
+    }
     if let Some(q) = quota {
         let row = vec![key, Value::Text(q.into())];
         out.push(("put quotas {tenant: $1, quota: $2}", row));
