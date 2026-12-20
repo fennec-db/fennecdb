@@ -2030,28 +2030,48 @@ fn ticker(s: &Session<'_>) {
 /// Every `image_every`, each tenant written since its last image imaged
 /// in turn from its own stream on the node -- held to the history the
 /// main stream received last for it -- and its line let go of under
-/// `keep` after: an idle tenant is neither imaged nor pruned.
+/// `keep` after: an idle tenant is neither imaged nor pruned. A written
+/// tenant is owed its image until one is put: its mark is taken only as
+/// the image is asked for, while reads are open, and put back where the
+/// image fails, the next pass taking it; a pass that finds reads closed
+/// waits for them, one they closed under goes on once they open. Taken
+/// before reads were asked, as it was, the mark went with a lease's
+/// moment of lapse, and a tenant written once was never imaged until it
+/// was written again (`a_failed_image_is_taken_at_the_next_pass`).
 fn images_beside(s: &Session<'_>) {
     let a = &s.a.archiving;
     let mut last = Instant::now();
+    let mut cut = false;
     while !s.done.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(50));
-        if last.elapsed() < a.image_every || s.halted() || s.finishing.load(Ordering::SeqCst) {
+        if (!cut && last.elapsed() < a.image_every)
+            || s.halted()
+            || s.finishing.load(Ordering::SeqCst)
+            || !s.fence.reads_open()
+        {
             continue;
         }
         last = Instant::now();
+        cut = false;
         let all: Vec<Arc<Tenant>> = lock(&s.tenants).values().cloned().collect();
         for t in all {
             if s.halted() || s.finishing.load(Ordering::SeqCst) {
                 break;
             }
-            if !t.written.swap(false, Ordering::SeqCst) || !s.fence.reads_open() {
-                continue;
+            if !s.fence.reads_open() {
+                cut = true;
+                break;
             }
             let Some((images, line)) = lock(&t.images).clone() else {
                 continue;
             };
+            if !t.written.swap(false, Ordering::SeqCst) {
+                continue;
+            }
             let took = image_of(s, &t, &images);
+            if took.is_err() {
+                t.written.store(true, Ordering::SeqCst);
+            }
             match took {
                 Ok(seq) => {
                     (s.report)(&format!("tenant `{}`: image at change {seq}", t.name));
@@ -2062,7 +2082,10 @@ fn images_beside(s: &Session<'_>) {
                         }
                     }
                 }
-                Err(e) => (s.report)(&format!("tenant `{}`: image: {e}", t.name)),
+                Err(e) => (s.report)(&format!(
+                    "tenant `{}`: image: {e}; trying again at the next pass",
+                    t.name
+                )),
             }
         }
     }
