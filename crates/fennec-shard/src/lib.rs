@@ -4376,19 +4376,32 @@ impl Router {
         // the standby of the one its tenants failed over to -- copied
         // nothing over, and a rejoined node's own files, primaries' files,
         // took no write from anyone.
-        let mut unfollowed = Vec::new();
+        //
+        // Each under the tenant's claim, which a failover promotes under: a
+        // follow sent beside a failover of this node landed after its
+        // promotion of the same copy, and the tenant, placed there now,
+        // followed its old primary again, refusing every write. One another
+        // operation holds is named unfollowed and followed once that lets
+        // it go ([`Self::follow_once_free`]); one it took off this node
+        // meanwhile is no copy of this pair's to follow.
+        let (mut unfollowed, mut held) = (Vec::new(), Vec::new());
         if standby.is_some() {
-            for t in &placed {
-                let base = format!("/_admin/tenants/{t}");
-                let why = self
-                    .on_standby(name, "PUT", &base)
-                    .or_else(|| self.on_standby(name, "POST", &format!("{base}/follow")))
-                    .or_else(|| self.sidecars_on_standby(t, name));
+            for t in placed {
+                let Some(why) = self.follow_on_standby(name, &t) else {
+                    fennec_http::log!(
+                        "tenant `{t}` has no replica yet: another operation on it is in \
+                         progress; it is followed once that is over"
+                    );
+                    unfollowed.push(quote(&t));
+                    held.push(t);
+                    continue;
+                };
                 if let Some(w) = why {
                     fennec_http::log!("tenant `{t}` has no replica yet: {w}");
-                    unfollowed.push(quote(t));
+                    unfollowed.push(quote(&t));
                 }
             }
+            self.follow_once_free(name, held);
         }
         Ok(Response::json(
             201,
@@ -4434,6 +4447,80 @@ impl Router {
                 words(&body)
             )),
             Err(e) => Some(format!("standby `{name}` did not answer: {e}")),
+        }
+    }
+
+    /// Sends `node`'s standby a following copy of `tenant` under the
+    /// tenant's claim ([`Self::set_node`]): `None` where another operation
+    /// holds it, else what went wrong, if anything -- nothing sent for a
+    /// tenant placed elsewhere since.
+    fn follow_on_standby(&self, node: &str, tenant: &str) -> Option<Option<String>> {
+        let _claim = self.claim(tenant).ok()?;
+        if self
+            .read_dir()
+            .placement(tenant)
+            .is_none_or(|p| p.node != node)
+        {
+            return Some(None);
+        }
+        let base = format!("/_admin/tenants/{tenant}");
+        Some(
+            self.on_standby(node, "PUT", &base)
+                .or_else(|| self.on_standby(node, "POST", &format!("{base}/follow")))
+                .or_else(|| self.sidecars_on_standby(tenant, node)),
+        )
+    }
+
+    /// Follows on `node`'s standby each tenant [`Self::set_node`] found held
+    /// by another operation -- a failover, a move, a quota or a hook secret
+    /// being set, a repair -- once that lets it go, if it is still the
+    /// node's. Left to the pair recorded again, one a quota set held stayed
+    /// its old primary's file, no copy a failover could promote, which
+    /// `fennec_router_tenants_unreplicated` counted as the standby's.
+    /// Waited for as [`Self::fail_over_held`] waits, given up after
+    /// [`HELD_WAIT`], holding the router weakly: one let go sends nothing.
+    fn follow_once_free(&self, node: &str, mut held: Vec<String>) {
+        if held.is_empty() {
+            return;
+        }
+        let (me, at) = (self.me.clone(), node.to_string());
+        let until = Instant::now() + HELD_WAIT;
+        let spawned = std::thread::Builder::new()
+            .name("fennec-follow".into())
+            .spawn(move || {
+                while let Some(router) = me.upgrade() {
+                    if Instant::now() > until || router.read_dir().following() {
+                        for t in &held {
+                            fennec_http::log!(
+                                "tenant `{t}` has no replica: held past the wait, or this \
+                                 router follows another now; PUT /_shard/nodes/{at} again"
+                            );
+                        }
+                        return;
+                    }
+                    {
+                        let busy = router.busy.lock().unwrap_or_else(|e| e.into_inner());
+                        if held.iter().all(|t| busy.contains(t)) {
+                            let _ = router.freed.wait_timeout(busy, Duration::from_millis(100));
+                        }
+                    }
+                    held.retain(|t| {
+                        let why = router.follow_on_standby(&at, t);
+                        if let Some(Some(w)) = &why {
+                            fennec_http::log!("tenant `{t}` has no replica yet: {w}");
+                        }
+                        why.is_none()
+                    });
+                    if held.is_empty() {
+                        return;
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            fennec_http::log!(
+                "no thread to follow the tenants held on `{node}`'s standby: {e}; PUT \
+                 /_shard/nodes/{node} again once they are let go"
+            );
         }
     }
 

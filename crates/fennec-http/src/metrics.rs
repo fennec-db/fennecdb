@@ -967,6 +967,19 @@ fn render(
                     "fennec_copies_comparisons_mismatched_total",
                 ],
             );
+            // The tenants' streams their durable writes waited out, under
+            // a file primary's name: one alert reads both. The process's
+            // count, never the open tenants' summed (`SENT_WAITS_OUT`).
+            out.family(
+                "fennec_replication_sent_waits_timed_out_total",
+                "counter",
+                crate::replication::SENT_WAITS_HELP,
+            );
+            out.sample(
+                "fennec_replication_sent_waits_timed_out_total",
+                &[],
+                crate::replication::sent_waits_timed_out(),
+            );
             unlinked(&mut out, s.unlinked);
             if let Some(n) = s.node_streams {
                 out.family(
