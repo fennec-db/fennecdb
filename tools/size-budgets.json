@@ -28,8 +28,8 @@
     "fennec.wasm": {
       "of": "make wasm: the module @fennecdb/web ships, every feature",
       "raw": {
-        "measured": 879140,
-        "budget": 885734
+        "measured": 886374,
+        "budget": 893022
       },
       "gzip": {
         "measured": 368077,
@@ -73,8 +73,8 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 296851,
-        "budget": 299078
+        "measured": 299818,
+        "budget": 302067
       },
       "gzip": {
         "measured": 92157,

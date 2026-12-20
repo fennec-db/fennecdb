@@ -8171,19 +8171,21 @@ impl Database {
                 }
                 let mut payload = Vec::new();
                 // In the browser module the record's room is asked of the
-                // memory at once, as long as it can be: grown unasked, a
-                // compact's trapped past the memory (`room.rs`).
+                // memory whole as it is made, as long as it can be: grown
+                // unasked, a compact's trapped past the memory (`room.rs`).
+                // With no room, or once the module is short, the image is
+                // refused (`VectorIndex::serialize_graph_into`, which lets
+                // go of the record).
                 #[cfg(target_arch = "wasm32")]
-                if room::short()
-                    || payload
-                        .try_reserve_exact(field.len() + 10 + ix.record_room())
-                        .is_err()
-                    || room::short()
-                {
+                if room::short() {
                     return Err(room::refused());
                 }
                 crate::codec::encode_str(&mut payload, field);
                 ix.serialize_graph_into(false, &mut payload);
+                #[cfg(target_arch = "wasm32")]
+                if payload.is_empty() || room::short() {
+                    return Err(room::refused());
+                }
                 put_record(out, REC_GRAPH, c.id, &payload)?;
             }
         }
@@ -13204,13 +13206,12 @@ impl Database {
                 built
             }
         };
-        // Made with `try_reserve_exact`, as `build_docs` grows it: a
-        // statement's hundreds of thousands of documents past the reserve
-        // are refused (`room.rs`).
+        // Asked of the memory where they are many, as `build_docs` grows
+        // it: a statement's hundreds of thousands of documents past the
+        // reserve are refused (`room::docs_list`).
         #[cfg(target_arch = "wasm32")]
         let built = {
-            let mut built = Vec::new();
-            room::exactly(&mut built, docs.len())?;
+            let mut built = room::docs_list(docs.len())?;
             build_docs(&schema, collection, docs, docs_param, &ctx, &mut built)?;
             built
         };
@@ -13263,20 +13264,23 @@ impl Database {
         // whether the collection keeps a graph made them 10 and 983.
         #[cfg(not(target_arch = "wasm32"))]
         let mut written: Vec<Document> = Vec::with_capacity(built.len());
-        // In the module asked of the memory, as the list of them is.
+        // In the module made as the list of them is (`room::docs_list`).
         #[cfg(target_arch = "wasm32")]
-        let mut written: Vec<Document> = Vec::new();
-        #[cfg(target_arch = "wasm32")]
-        room::exactly(&mut written, built.len())?;
+        let mut written: Vec<Document> = room::docs_list(built.len())?;
         #[cfg(not(target_arch = "wasm32"))]
         let prepared = ready.is_some();
         #[cfg(target_arch = "wasm32")]
         let prepared = false;
         // Room in the graphs for every vector the statement writes, which
         // they take in one batch after its documents, and in the tables for
-        // its keys (`room.rs`).
+        // its keys (`room.rs`). A lone document's is asked as it is written,
+        // of the collection looked up for it there, not looked up again here.
         #[cfg(target_arch = "wasm32")]
-        room::batch_holds(self.collections.get_mut(collection).unwrap(), &built)?;
+        let lone = built.len() == 1;
+        #[cfg(target_arch = "wasm32")]
+        if !lone {
+            room::batch_holds(self.collections.get_mut(collection).unwrap(), &built)?;
+        }
         for (i, mut doc) in built.into_iter().enumerate() {
             #[cfg(target_arch = "wasm32")]
             let _ = i;
@@ -13291,6 +13295,10 @@ impl Database {
             #[cfg(target_arch = "wasm32")]
             room::room_for(collection)?;
             let mut c = self.collections.get_mut(collection).unwrap();
+            #[cfg(target_arch = "wasm32")]
+            if lone {
+                room::doc_holds(c, &doc)?;
+            }
             let mark = c.store.mark();
             // The row an upsert sets rather than the document written.
             let mut held = None;
@@ -17104,7 +17112,7 @@ impl Database {
         // And in the browser module, room in the indexes for what the row
         // adds to them (`room.rs`).
         #[cfg(target_arch = "wasm32")]
-        room::row_holds(c, &doc, &old)?;
+        room::row_holds(c, &doc, &old, assigns)?;
         // An update makes a duplicate as a put does: `set email = "a"`
         // over two documents is refused at the second. A value rows past
         // their time hold is let go of with them, as a `put`'s is
