@@ -3343,6 +3343,71 @@ test("a replica refuses another account's start and token, its store and unsent 
   }
 });
 
+// Two accounts' tabs started together on one key, each reading it empty:
+// each leads its own, and the one waiting for the key's lock takes over a
+// store the other bound to its account -- whose unsent writes would have
+// gone under this tab's token -- only to store nothing there.
+test("a tab taking the lead from another account's store stores nothing there and sends none of its writes", { skip, concurrency: false }, async () => {
+  installIndexedDB();
+  const dir = await mkdtemp(join(tmpdir(), 'fennec-sync-takeover-'));
+  const secret = 'web-tests-jwt-secret-of-32-bytes-or-more';
+  const policy = join(dir, 'policy.txt');
+  await writeFile(policy, 'notes read,write where owner = $jwt.sub\n');
+  const s = await listening(bin, ['--http', '127.0.0.1:0', '--http-token', 'root', '--jwt-secret', secret, '--policy', policy], 'fennec-http');
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const locks = fakeLocks();
+  const opened = [];
+  const start = async (sub, more = {}) => {
+    const db = await sync({
+      url: s.url,
+      token: await jwt(secret, { sub, exp }),
+      local: await Fennec.open(wasm),
+      leader: 'auto',
+      locks,
+      persist: 'shared',
+      shapes: [{ collection: 'notes' }],
+      ...more,
+    });
+    opened.push(db);
+    return db;
+  };
+  try {
+    const root = client.connect(s.url, { token: 'root' });
+    await root.run('create collection notes (owner text @hash, title text)');
+    // Her stream held till bob's tab read the key: she stores nothing before.
+    let go;
+    const read = new Promise((r) => (go = r));
+    const down = flaky({ on: 'refused' });
+    const theirs = async (u, init) => {
+      if (String(u).includes('/changes')) await read;
+      return down.fetch(u, init);
+    };
+    const starting = start('alice', { fetch: theirs });
+    const b = await start('bob');
+    go();
+    const a = await starting;
+    await a.ready();
+    assert.equal(a.status()[0].leader, true);
+    // Elected in an election of its own, bob's waits for the key to lead.
+    await until(() => /stored by another replica/.test(b.status()[0].unkept ?? ''), "bob's tab waits for the key");
+    a.from('notes').insert({ owner: 'alice', title: 'unsent' }).catch(() => {});
+    await a.stored();
+    a.close();
+    await b.ready();
+    assert.equal(b.status()[0].leader, true);
+    assert.match(b.status()[0].unkept, /another account/, 'b took the store over and found it hers');
+    assert.equal(b.status()[0].pending, 0, 'none of her writes adopted');
+    await b.from('notes').insert({ owner: 'bob', title: 'his' });
+    await assert.rejects(b.stored(), /another account/);
+    assert.equal((await root.run('get notes where title = "unsent" count')).rows[0].count, 0);
+  } finally {
+    for (const db of opened) db.close();
+    s.close();
+    await rm(dir, { recursive: true, force: true });
+    delete globalThis.indexedDB;
+  }
+});
+
 // `/batch` and `Idempotency-Key` through the client: the shop's checkout
 // posted them with a `fetch` of its own.
 test('a batch over HTTP lands whole, once a key, and names the statement that stopped it', { skip: bin ? false : 'no fennec-server binary (cargo build)', concurrency: false }, async () => {
