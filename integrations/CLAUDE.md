@@ -17,7 +17,13 @@ page's or written from the case, the JS and Python tabs run by its
 builder's API change owes its renderer. Go's and .NET's SDKs bound a request by its context or token, never the HTTP client's
 timeout; Python's, Go's and .NET's clients, and Swift's, Kotlin's and
 Dart's `FennecRemote`, send a request again by `FennecHttp`'s rule
-(web/CLAUDE.md); a store checks its names against FennecQL's and passes
+(web/CLAUDE.md). A replica's transport bounds each request and stream in
+time and aborts what it gives up, Dart's 30 s and 90 s for a head and each
+piece of a body (`_head`, `_body`), a stream cancelled while it connects
+aborted unsent (`_opening`); Dart's worker answers a call made after its
+stop, or waiting at it, as a closed handle's misuse (`Worker.stop`)
+([sync core](../docs/design/native-and-sync.md#sync-core)). A store
+checks its names against FennecQL's and passes
 values as parameters. An `overrides` entry a `package.json` writes binds a
 copy the lock file beside it holds, and is what that file holds in every
 copy the entry binds (`tools/overrides_check.py`, the fmt job;

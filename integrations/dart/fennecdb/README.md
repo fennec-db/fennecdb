@@ -21,7 +21,8 @@ db.live(db.from('todos').where('done', false)).listen((rows) => print(rows));
 ```
 
 Every call runs on an isolate the database keeps for itself, since a call
-may wait for the lock or an fsync and an FFI call blocks its isolate. A live
+may wait for the lock or an fsync and an FFI call blocks its isolate; it
+runs them one at a time, so a read waits for the calls before it. A live
 query is a Stream, run again after a write to a collection it reads, once a
 burst. Every write is fsynced before it returns unless the file is opened
 with `flags: Fennec.noSync`, which leaves the writes for `sync()`; `flush()`

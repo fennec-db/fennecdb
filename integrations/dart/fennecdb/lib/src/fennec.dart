@@ -653,9 +653,11 @@ class Fennec {
   /// their first read, so the first search does not pay for its index (a
   /// `@text` index of 100 000 products: 141 ms): those [only] names --
   /// collections and `collection.field`s -- or every one. Each under the
-  /// read lock on its own, on the database's isolate, so reads go on beside
-  /// it. Answers how many it built; call it after the open, as the app
-  /// starts.
+  /// read lock on its own, on the database's isolate, which runs the
+  /// database's calls one at a time: a read made meanwhile waits for the
+  /// whole of it, as it waits for an fsync or a [checkpoint], where Swift's
+  /// and Kotlin's go on beside it. Answers how many it built; call it after
+  /// the open, as the app starts, before the reads it is to spare.
   Future<int> warm([List<String> only = const []]) async {
     final out = _answer(await _worker.call('warm', [_handle, only.join(',')]));
     return (jsonDecode(out) as Map<String, Object?>)['built'] as int? ?? 0;

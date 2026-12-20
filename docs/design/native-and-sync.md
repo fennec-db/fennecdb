@@ -94,7 +94,18 @@ calls off the main thread (a dispatch queue, `Dispatchers.IO`, a worker
 isolate a database), sends a vector as its `f32` bytes and a json field's
 `exact` refusal again as JSON, holds its builder to every golden case, and
 has live queries as `Lives` has them, the looks of a burst gathered a frame
-(16 ms) and taken once no write is under way. The libraries are built alone
+(16 ms) and taken once no write is under way. Dart's worker runs a
+database's calls one at a time, so a read there waits for the whole of
+`warm`, a durable write's fsync or a `checkpoint`, which Swift's
+concurrent queue and `Dispatchers.IO` run beside it, and writes arriving
+together share no fsync; the library allows more, a handle being good on
+any isolate, and a second isolate for reads is a 1.x item, measured
+first. Stopped at the close, the worker answers a call made after it, or
+waiting at it -- sent behind the close, its answer never to come from the
+isolate killed -- as the library answers a closed handle, misuse
+(`Worker.stop`); before, each waited for good, as did the replica's
+`refresh`, `ready` and `pushed` and a live query listened after the close,
+which end refused now too. The libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
 the shared one 4% larger. 3.22 MB stripped on aarch64-apple-darwin, 3.70 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
@@ -367,6 +378,45 @@ in as dead code, it still moved LLVM's inlining and left the module 155
 bytes larger; off, the module is the size it was, 512 400 bytes. Dart's is
 `Fennec.openSynced`, since a static `sync` cannot sit beside the instance's
 fsync `sync()`.
+
+**A binding bounds its requests and streams in time, and gives up by
+aborting.** The core sends one write at a time and keeps a shape's stream
+until the binding says it closed, timing neither out: a request with no
+answer held every write behind it, a stream with no head its shape. Kotlin
+bounds the connect at 10 s and each read at 30 s for a request, 90 s for a
+stream (`readTimeout`); Swift each wait at 90 s
+(`timeoutIntervalForRequest`); Dart a request's head and each piece of its
+body at 30 s and a stream's at 90 s (`_head`, `_body`, the stream's
+`Stream.timeout`), the connect at 10 s -- the server's keepalive comes
+every 20 s, so 90 s is past four. Past a bound the request is aborted and
+its connection closed: a write is status 0, sent again under its key after
+the backoff and answered as the first time if the first reached the
+server, and a stream is closed, opened again from its cursor. Dart's
+earlier bound covered the head alone and aborted nothing: it dropped the
+request from its table, left the socket open until the server answered or
+the replica stopped, and read the body unbounded, a stalled one holding
+the queue. A body read cancelled closes its connection, which `HttpClient`
+cannot reuse with a body unread. The bounds are on a gap, not the whole:
+a body trickling a piece inside each is held, as `FennecRemote` and
+Kotlin's `readTimeout` hold it; a cap on an answer's bytes is planned in
+every runner at once. A stream is marked before it connects (`_opening`):
+the core cancels a stream it dropped -- `setOnline(false)`, which an app
+calls as it leaves the screen -- and a cancel coming while it connects,
+which found nothing to cancel, takes the mark, so once connected it is
+aborted unsent. Opened anyway, it was a stream the core no longer knew,
+kept open by the keepalive beside the one `setOnline(true)` opens, holding
+the radio and a place in a tenant's quota of streams; Kotlin registers its
+connection before its thread starts. The browser's `FennecSync` bounds
+none of its requests yet, planned with the same numbers.
+`transport_test.dart` holds Dart's against a stub on loopback in front of
+a server, the bounds shortened (`openSyncedBounded`): a schemas' read
+never answered (its connection closed, asked again, the status's error 0),
+a stream with no head and then a 503 whose body stalls (both closed, a
+third opened), a write whose body stalls after its head (sent again under
+the same key, pushed, the row on the server once), a stream cancelled
+while a gated `connectionFactory` holds its connect (the connection closed
+with no byte sent), and the replica used after its close. Taking out the
+abort, the body's bound or the cancel's check fails its test.
 
 ## Sync scenarios
 

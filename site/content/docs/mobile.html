@@ -644,7 +644,13 @@ Caddy passes <code>text/event-stream</code> through as it comes; behind
 nginx, the server's <code>X-Accel-Buffering: no</code> does the same. A
 proxy that closes an idle connection sooner than the server's keepalive
 (a comment every 20 s) cuts the stream, which then opens again from its
-cursor -- harmless, a round trip each time. fennecdb's own HTTP client, the
+cursor -- harmless, a round trip each time. A connection that goes silent
+-- a proxy that takes a request and never answers, one left half-open as
+the network changed -- is given up by the replica itself, with no
+<code>setOnline</code> from the app: a stream with no head or piece of its
+body for 90 s, past four keepalives, opens again from its cursor, and a
+write whose answer's head or next piece is 30 s late (Swift's: 90 s) goes
+again under its key, which the server answers as the first time. fennecdb's own HTTP client, the
 server's, dials <code>https://</code> as well as <code>http://</code>
 (<a href="/docs/server#dialing-https">Dialing HTTPS</a>) and is not used on a
 device.</p>
@@ -874,7 +880,8 @@ nothing.</p>
 open leaves each for the first statement that reads it, which builds it
 first -- a <code>@text</code> index of 100 000 products took that search
 141 ms. <code>warm()</code> builds them off the main thread as the app
-starts, each under the read lock on its own so reads go on beside it, and
+starts, each under the read lock on its own so reads go on beside it --
+in Dart a read waits for all of it (<a href="#threads">Threads</a>) -- and
 answers how many it built; <code>warm(["docs", "orders.status"])</code>
 builds those collections' and fields' alone (Kotlin
 <code>warm(listOf(...))</code>, Dart <code>warm([...])</code>).</p>
@@ -890,6 +897,16 @@ reads and lets writes land beside it, as a server's does, and a lone
 database while reads and writes go on. Every binding makes its calls
 off the main thread, since any of them may wait -- for the lock, an fsync, a
 whole open.</p>
+
+<p>Dart is the exception to the first: a database's calls run one at a
+time on the isolate it keeps, so a read there waits for the calls before
+it -- the whole of <code>warm()</code>, a durable write's fsync, a
+<code>checkpoint()</code>, the sync's own work -- and writes arriving
+together never share an fsync. Swift's concurrent queue and Kotlin's
+<code>Dispatchers.IO</code> spread the calls over threads, so reads there
+go on beside them. The library allows it in
+Dart too, a handle being good on any isolate; a second isolate for reads
+is planned, measured first.</p>
 
 <h2 id="numbers">Sizes and speed</h2>
 
