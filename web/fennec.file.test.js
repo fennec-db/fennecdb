@@ -252,6 +252,29 @@ test('writes appended past half the image are folded into a new one', { skip }, 
   assert.equal(again.rows('get docs count')[0].count, 4000);
 });
 
+// The fold's image refused by the module (`snapshotChunks` throws, no room
+// for a graph's record) failed the file, the writes drained for it nowhere:
+// they are appended as they would have been, and folded later.
+test('a fold the module refuses appends the writes instead, and the file goes on', { skip }, async () => {
+  const dir = fakeDir();
+  const db = await open();
+  const file = await openFile(db, 'r.fennec', { dir });
+  fill(db, 4000);
+  const image = imageOf(dir.bytes('r.fennec'));
+  db.snapshot = () => {
+    throw new Error("quota: the module's memory has no room for the image: the database stands");
+  };
+  let i = 0;
+  while (file.size - image <= Math.max(image / 2, 64 * 1024)) db.run('set docs {title: $1} where n = 7', [`update ${i++}`]);
+  assert.equal(imageOf(dir.bytes('r.fennec')), image, 'no fold: the writes appended past half the image');
+  delete db.snapshot;
+  db.run('set docs {title: $1} where n = 7', [`update ${i}`]);
+  assert.ok(file.size < image * 2, `folded once the module makes the image: ${file.size} bytes`);
+  const { db: again } = await reopen(dir, 'r.fennec');
+  assert.deepEqual(again.rows('get docs where n = 7 select title'), [{ title: `update ${i}` }]);
+  assert.equal(again.rows('get docs count')[0].count, 4000);
+});
+
 test('a small database appends: the fold waits for 64 KB', { skip }, async () => {
   const dir = fakeDir();
   const db = await open();

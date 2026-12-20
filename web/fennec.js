@@ -1150,6 +1150,22 @@ const DB_NAME = 'fennecdb';
 const STORE = 'images';
 /** Once the chunks outgrow this share of the image, a new image replaces them. */
 const FOLD = 0.5;
+
+/**
+ * The image a fold of the stored chunks writes, or null where the module
+ * refuses it (`snapshotChunks`, no room for a graph's record): the frames
+ * just drained are then appended as they would have been. Drained, they
+ * are nowhere else -- thrown, the next save appended the writes after
+ * them, and the page's copy lacked them.
+ */
+function folded(fennec) {
+  try {
+    return fennec.snapshot();
+  } catch {
+    return null;
+  }
+}
+
 /** Per database, where its chunks stand: `{key, next, image, chunks}`, and the tag the next one is sealed after (`tag`). */
 const stored = new WeakMap();
 
@@ -1479,8 +1495,8 @@ async function persistNow(fennec, key, opts, owner = null) {
     const { replace, bytes } = fennec.drain();
     if (replace) image = bytes;
     else if (bytes.length === 0) return 0;
-    else if (s.chunks + bytes.length > s.image * FOLD) image = fennec.snapshot();
-    else chunk = bytes;
+    else if (s.chunks + bytes.length > s.image * FOLD) image = folded(fennec);
+    if (!image) chunk = bytes;
   }
   const gen = image && ck ? randomHex() : s.gen;
   let on = null;
@@ -1780,7 +1796,8 @@ class FennecFile {
       // Updates to the same rows would grow the file, and the replay of
       // the next open, without end.
       const appended = this.#size - this.#image + bytes.length;
-      if (appended > Math.max(this.#image * FOLD, FOLD_FLOOR)) return this.#rewrite(this.#fennec.snapshot());
+      const image = appended > Math.max(this.#image * FOLD, FOLD_FLOOR) && folded(this.#fennec);
+      if (image) return this.#rewrite(image);
       writeAt(this.#main, bytes, this.#size);
       this.#main.flush();
       this.#size += bytes.length;
