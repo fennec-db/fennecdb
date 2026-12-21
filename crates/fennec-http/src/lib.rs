@@ -5516,10 +5516,7 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         guard.rollback();
         // Its read lines' rows held to the ceiling: past it, refused at
         // once, not held, as any refusal of what it read.
-        let rendered = api::render_batch(&results, fennec_core::VERSION, most, |i| {
-            reads_line(&guard, &stmts[i].0)
-        });
-        let resp = match rendered {
+        let resp = match batch_answer(&guard, &stmts, &results, most) {
             Ok(resp) => resp,
             Err(at) => return refused_under(db, cfg, guard, true, batch_past(cfg, at)),
         };
@@ -5541,18 +5538,13 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     // whole. A batch of writes alone is written after the lock, as before.
     let early = match key.is_some() || most != usize::MAX {
         false => None,
-        true => {
-            let rendered = api::render_batch(&results, fennec_core::VERSION, most, |i| {
-                reads_line(&guard, &stmts[i].0)
-            });
-            match rendered {
-                Ok(resp) => Some(resp),
-                Err(at) => {
-                    guard.rollback();
-                    return refused_under(db, cfg, guard, true, batch_past(cfg, at));
-                }
+        true => match batch_answer(&guard, &stmts, &results, most) {
+            Ok(resp) => Some(resp),
+            Err(at) => {
+                guard.rollback();
+                return refused_under(db, cfg, guard, true, batch_past(cfg, at));
             }
-        }
+        },
     };
     // A key's answer is always the one written above.
     let kept = match (&key, early) {
@@ -5587,6 +5579,18 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         kept.unwrap_or_else(|| api::render_batch_whole(&results, fennec_core::VERSION)),
         seq,
     )
+}
+
+/// A write batch's answer, its read lines ([`reads_line`]) held to `most`
+/// bytes ([`api::render_batch`]).
+fn batch_answer(
+    db: &Database,
+    stmts: &Lines,
+    results: &[fennec_core::prelude::Response],
+    most: usize,
+) -> std::result::Result<Response, usize> {
+    let held = |i: usize| reads_line(db, &stmts[i].0);
+    api::render_batch(results, fennec_core::VERSION, most, &held)
 }
 
 /// Whether a write batch's line reads, its rows held to the ceiling: a
@@ -5881,7 +5885,7 @@ fn answer_reads(
     // Past the ceiling, a stop at the line whose rows passed it, as at an
     // error: nothing of a batch of reads was made.
     Some(
-        match api::render_batch(&results, fennec_core::VERSION, most, |_| true) {
+        match api::render_batch(&results, fennec_core::VERSION, most, &|_| true) {
             Ok(resp) => with_seq(resp, Some(seq)),
             Err(at) => batch_stop(past_stop(most), 0, at),
         },

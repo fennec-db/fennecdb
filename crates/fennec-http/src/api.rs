@@ -1977,12 +1977,14 @@ fn result_json(out: &mut String, resp: &Response2, most: usize) -> bool {
 /// -- held to `most` bytes of it with its frame: refused past them as they
 /// are written, never cut, `Err` naming the line whose rows passed them.
 /// The other lines' bytes are left out of the count: a write's rows are
-/// what it landed, answered whole as a lone write's are.
+/// what it landed, answered whole as a lone write's are. One copy for
+/// every caller, `held` called through its pointer once a line: generic,
+/// each caller's copy grew `fennec-server` by some 700 bytes.
 pub fn render_batch(
     results: &[Response2],
     version: &'static str,
     most: usize,
-    held: impl Fn(usize) -> bool,
+    held: &dyn Fn(usize) -> bool,
 ) -> std::result::Result<Response, usize> {
     let mut out = format!("{{\"ok\":{},\"results\":[", results.len());
     // The bytes of the lines not held, which the count leaves out.
@@ -2012,7 +2014,7 @@ pub fn render_batch(
 /// [`render_batch`] of a batch none of whose lines is held: a batch's
 /// answer once it landed, every line of it whole.
 pub fn render_batch_whole(results: &[Response2], version: &'static str) -> Response {
-    match render_batch(results, version, usize::MAX, |_| false) {
+    match render_batch(results, version, usize::MAX, &|_| false) {
         Ok(r) => r,
         Err(_) => unreachable!("an answer held to no bound passed it"),
     }

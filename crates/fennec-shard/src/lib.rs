@@ -3659,12 +3659,9 @@ impl Router {
         let body = answer.body_reader();
         drop(forwarding);
         metrics::upstream(sent.elapsed());
-        // Its length read by the caller, its reader untaken: never so.
+        // Refused only with no length or its reader taken, neither of which
+        // the caller lets through: the connection ends, nothing sent.
         let Ok((length, mut body)) = body else {
-            let broke = self.cors(Response::error(502, "a node's answer could not be read"));
-            metrics::counted(tenant_route(req), broke.status);
-            let _ = broke.write(out, false, false);
-            fennec_http::trace::end(broke.status);
             return false;
         };
         head.push_str("Content-Length: ");
