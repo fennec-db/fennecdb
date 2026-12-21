@@ -203,13 +203,21 @@ the statements that read no claim, since a model is not handed
 <code>--mcp-write</code>, asked again as the call runs: one made again to write
 since the tools were listed is refused (403) without it. The
 tool's description is the statement's <code>comment</code>; its
-<code>inputSchema</code> its signature, each argument typed, the ones with a
-default left out of <code>required</code>, and nothing else taken; its
-<code>outputSchema</code> its answer, <code>{"rows": [...]}</code>, each item
-typed as <a href="javascript.html#typescript"><code>fennec types</code></a>
-types it, and <code>{"affected": n}</code> for a write that names no
-<code>returning</code>. Its annotations say whether it only reads, and whether
-it changes or deletes rows (a body of <code>insert</code>s only adds).</p>
+<code>inputSchema</code> its signature, each argument typed — a
+<code>timestamp</code> as ISO 8601 text or epoch milliseconds, both of which
+the call reads — the ones with a default left out of <code>required</code>,
+and nothing else taken; its <code>outputSchema</code> its answer,
+<code>{"rows": [...]}</code>, each item typed as <a
+href="javascript.html#typescript"><code>fennec types</code></a> types it, and
+<code>{"affected": n}</code> for a write that names no <code>returning</code>
+— or its refusal, <code>error</code> and <code>status</code> with the members
+above. A client checks an answer by that schema and fails the whole call past
+it, so it admits whatever the server writes: an item's field that may be
+missing as <code>null</code>, a list's elements <code>null</code> too, and a
+timestamp as text with no <code>format</code>, since a year past 9999 is
+written in five digits. Its annotations say whether it only reads, and
+whether it changes or deletes rows (a body of <code>insert</code>s only
+adds).</p>
 
 <pre data-lang="json" data-label="tools/list, one tool">{"name": "call_years", "title": "years",
  "description": "Titles from a year on, oldest first. An answer of more than 100 rows or 65536 bytes is refused, not cut.",
@@ -217,9 +225,12 @@ it changes or deletes rows (a body of <code>insert</code>s only adds).</p>
    "properties": {"from": {"type": "integer", "description": "int"},
                   "n": {"type": "integer", "default": 2, "description": "int, 2 when absent"}},
    "required": ["from"], "additionalProperties": false},
- "outputSchema": {"type": "object", "required": ["rows"],
+ "outputSchema": {"type": "object",
    "properties": {"rows": {"type": "array", "items": {"type": "object",
-     "properties": {"title": {"type": ["string", "null"]}, "year": {"type": ["integer", "null"]}}}}}},
+     "properties": {"title": {"type": ["string", "null"]}, "year": {"type": ["integer", "null"]}}}},
+     "error": {"type": "string"}, "status": {"type": "integer"}, "retry_after": {"type": "integer"},
+     "retry_after_ms": {"type": "integer"}, "reason": {"type": "string"}},
+   "anyOf": [{"required": ["rows"]}, {"required": ["error", "status"]}]},
  "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}
 </pre>
 

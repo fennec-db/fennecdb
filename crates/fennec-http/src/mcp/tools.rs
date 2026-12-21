@@ -1371,8 +1371,11 @@ fn statement_tool(
         json::escape_into(&mut d, &p.name);
         // Its FennecQL type said, and its default, which a missing one or a
         // `null` takes.
-        let mut members = vec![type_schema(&p.ty, false)];
+        let mut members = vec![type_schema(&p.ty, Way::In)];
         let mut said = p.ty.to_string();
+        if holds_time(&p.ty) {
+            said.push_str(" (ISO 8601 text or epoch milliseconds)");
+        }
         if let Some(v) = &p.default {
             let mut m = String::from("\"default\":");
             json::value_into(&mut m, v);
@@ -1408,28 +1411,40 @@ fn statement_tool(
             ),
         );
     }
-    d.push_str(",\"additionalProperties\":false},\"outputSchema\":");
-    match answer {
-        Answer::Wrote => d.push_str(
-            r#"{"type":"object","properties":{"affected":{"type":"integer"}},"required":["affected"]}"#,
-        ),
-        Answer::Untyped(_) => d.push_str(
-            r#"{"type":"object","properties":{"rows":{"type":"array","items":{"type":"object"}}},"required":["rows"]}"#,
-        ),
+    // Its answer, or its refusal ([`Outcome::result_into`]): a client
+    // that checks a result by the schema whatever its `isError` -- the
+    // revision's "MUST conform" makes no exception for one -- took the
+    // refusal a model should correct from for the server's fault.
+    d.push_str(
+        ",\"additionalProperties\":false},\"outputSchema\":{\"type\":\"object\",\"properties\":{",
+    );
+    let answered = match answer {
+        Answer::Wrote => {
+            d.push_str(r#""affected":{"type":"integer"}"#);
+            "affected"
+        }
+        Answer::Untyped(_) => {
+            d.push_str(r#""rows":{"type":"array","items":{"type":"object"}}"#);
+            "rows"
+        }
         Answer::Rows(items) => {
-            d.push_str(r#"{"type":"object","properties":{"rows":{"type":"array","items":{"type":"object","properties":{"#);
+            d.push_str(r#""rows":{"type":"array","items":{"type":"object","properties":{"#);
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
                     d.push(',');
                 }
                 json::escape_into(&mut d, &item.name);
                 d.push_str(":{");
-                d.push_str(&type_schema(&item.ty, !item.required));
+                d.push_str(&type_schema(&item.ty, Way::Out(!item.required)));
                 d.push('}');
             }
-            d.push_str(r#"}}}},"required":["rows"]}"#);
+            d.push_str("}}}");
+            "rows"
         }
-    }
+    };
+    d.push_str(&format!(
+        r#","error":{{"type":"string"}},"status":{{"type":"integer"}},"retry_after":{{"type":"integer"}},"retry_after_ms":{{"type":"integer"}},"reason":{{"type":"string"}}}},"anyOf":[{{"required":["{answered}"]}},{{"required":["error","status"]}}]}}"#
+    ));
     // A body of `insert`s alone only adds; a `set` or a `del` changes or
     // takes away rows that were there.
     let destroys = def
@@ -1443,33 +1458,66 @@ fn statement_tool(
     d
 }
 
-/// The JSON Schema members of a value of `ty` -- as an argument takes it,
-/// or, `nullable`, as an answer writes it, `null` too -- or none where
-/// JSON Schema has no type for it (`json`, `bytes`, `sparse<N>`, `geo`),
-/// any value: an answer's schema a client checks the answer by must never
-/// refuse one the server writes.
-fn type_schema(ty: &DataType, nullable: bool) -> String {
-    let t = |name: &str| match nullable {
-        true => format!("\"type\":[\"{name}\",\"null\"]"),
-        false => format!("\"type\":\"{name}\""),
+/// Which way a value goes, for its JSON Schema ([`type_schema`]).
+#[derive(Clone, Copy)]
+enum Way {
+    /// An argument, as a call reads one (`Value::coerce`).
+    In,
+    /// An answer, as the server writes one; `null` too where it says so.
+    Out(bool),
+}
+
+/// The JSON Schema members of a value of `ty` going `way`, or none where
+/// JSON Schema has no type for it (`json`, `bytes`, `sparse<N>`): any
+/// value. An answer's schema, which a client checks the answer by and
+/// fails the whole call past, must never refuse one the server writes: a
+/// list's elements may each be `null` whatever the list's own `required`
+/// (`Value::coerce_as` takes `null` for every type), and a timestamp is
+/// text with no `format`, since a year past 9999 or before 0 is written
+/// in more digits or with a sign, which `date-time` refuses. An argument's
+/// schema may be narrower than what a call reads, since no client checks
+/// one, but says what it reads: a timestamp as ISO 8601 text or epoch
+/// milliseconds.
+fn type_schema(ty: &DataType, way: Way) -> String {
+    let t = |name: &str| match way {
+        Way::Out(true) => format!("\"type\":[\"{name}\",\"null\"]"),
+        _ => format!("\"type\":\"{name}\""),
     };
     match ty {
         DataType::Bool => t("boolean"),
         DataType::Int => t("integer"),
         DataType::Float => t("number"),
         DataType::Text => t("string"),
-        // An argument takes an ISO 8601 text or epoch milliseconds; an
-        // answer writes the text.
-        DataType::Timestamp => t("string") + ",\"format\":\"date-time\"",
+        DataType::Timestamp => match way {
+            Way::In => r#""type":["string","integer"],"format":"date-time""#.into(),
+            Way::Out(_) => t("string"),
+        },
         DataType::Vector(n, _) => {
             t("array")
                 + &format!(",\"items\":{{\"type\":\"number\"}},\"minItems\":{n},\"maxItems\":{n}")
         }
-        DataType::List(inner) => t("array") + ",\"items\":{" + &type_schema(inner, nullable) + "}",
-        DataType::Geo if !nullable => {
+        DataType::List(inner) => {
+            let items = match way {
+                Way::In => Way::In,
+                Way::Out(_) => Way::Out(true),
+            };
+            t("array") + ",\"items\":{" + &type_schema(inner, items) + "}"
+        }
+        // A point, written as `[lon, lat]` always.
+        DataType::Geo => {
             t("array") + ",\"items\":{\"type\":\"number\"},\"minItems\":2,\"maxItems\":2"
         }
         _ => String::new(),
+    }
+}
+
+/// Whether a value of `ty` holds a timestamp, which an argument takes as
+/// ISO 8601 text or epoch milliseconds.
+fn holds_time(ty: &DataType) -> bool {
+    match ty {
+        DataType::Timestamp => true,
+        DataType::List(inner) => holds_time(inner),
+        _ => false,
     }
 }
 

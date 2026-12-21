@@ -124,7 +124,7 @@ fn a_statement_is_a_tool_of_its_own_typed_by_its_signature() {
     assert_eq!(
         at(years, &["outputSchema"]),
         &json(
-            r#"{"type":"object","properties":{"rows":{"type":"array","items":{"type":"object","properties":{"title":{"type":["string","null"]},"year":{"type":["integer","null"]}}}}},"required":["rows"]}"#
+            r#"{"type":"object","properties":{"rows":{"type":"array","items":{"type":"object","properties":{"title":{"type":["string","null"]},"year":{"type":["integer","null"]}}}},"error":{"type":"string"},"status":{"type":"integer"},"retry_after":{"type":"integer"},"retry_after_ms":{"type":"integer"},"reason":{"type":"string"}},"anyOf":[{"required":["rows"]},{"required":["error","status"]}]}"#
         )
     );
     assert_eq!(
@@ -204,6 +204,61 @@ fn a_statement_is_a_tool_of_its_own_typed_by_its_signature() {
         r#"{"name":"call_years","arguments":{"from":2025}}"#,
     );
     assert!(c.body.contains(r#""title":"cat""#), "{}", c.body);
+}
+
+/// A statement's tool's schemas say what its call reads and what the
+/// server writes: an argument's timestamp as ISO 8601 text or epoch
+/// milliseconds, both read; an answer's list's elements `null` too whatever
+/// the list's own `required` -- typed as the list's, a required `[text]`
+/// holding `["a", null]` failed the official clients' whole call -- a
+/// nullable point typed, and a refusal's members beside the answer's.
+#[test]
+fn a_statement_tool_s_schemas_admit_what_the_server_writes() {
+    let n = start(opts());
+    define(
+        &n,
+        &[
+            "create collection shelves (tags [text] required, grid [[int]], at geo, made timestamp)",
+            "put shelves [{tags: ['a', null], grid: [[1, null], null], at: null, made: '2026-01-02T03:04:05Z'}]",
+            "create statement since($from timestamp) as get shelves select tags, grid, at, made where made >= $from",
+        ],
+    );
+    let tools = listed(&n, ROOT);
+    let since = named(&tools, "call_since").expect("call_since");
+    let json = |t: &str| fennec_core::json::parse_json(t).unwrap();
+    assert_eq!(
+        at(since, &["inputSchema", "properties", "from"]),
+        &json(
+            r#"{"type":["string","integer"],"format":"date-time","description":"timestamp (ISO 8601 text or epoch milliseconds)"}"#
+        )
+    );
+    let item = at(
+        since,
+        &["outputSchema", "properties", "rows", "items", "properties"],
+    );
+    assert_eq!(
+        item,
+        &json(
+            r#"{"tags":{"type":"array","items":{"type":["string","null"]}},
+                "grid":{"type":["array","null"],"items":{"type":["array","null"],"items":{"type":["integer","null"]}}},
+                "at":{"type":["array","null"],"items":{"type":"number"},"minItems":2,"maxItems":2},
+                "made":{"type":["string","null"]}}"#
+        )
+    );
+    for from in [r#""2026-01-01T00:00:00Z""#, "1767225600000"] {
+        let (err, s) = n.call(Some(ROOT), "call_since", &format!(r#"{{"from":{from}}}"#));
+        assert!(!err, "{from}: {s:?}");
+        assert_eq!(
+            at(&s, &["rows", "0", "tags"]),
+            &json(r#"["a", null]"#),
+            "{from}: {s:?}"
+        );
+    }
+    // A refusal: the members the schema's second branch requires.
+    let (err, s) = n.call(Some(ROOT), "call_since", r#"{"from":"soon"}"#);
+    assert!(err, "{s:?}");
+    assert!(matches!(at(&s, &["error"]), Value::Text(_)), "{s:?}");
+    assert_eq!(at(&s, &["status"]), &Value::Int(400), "{s:?}");
 }
 
 /// A statement's tool is held to `--mcp-max-rows` and `--mcp-max-bytes`
