@@ -24,7 +24,13 @@ an upload bounded whole never lands over a slow uplink; a stream
 cancelled while it connects is aborted unsent (`_opening`); Dart's worker
 answers a call made after its stop, or waiting at it, as a closed
 handle's misuse (`Worker.stop`)
-([sync core](../docs/design/native-and-sync.md#sync-core)). A store
+([sync core](../docs/design/native-and-sync.md#sync-core)). Swift's and
+Kotlin's `close()` lets the file go only once no library call is under
+way, each counted in with the closed check in one critical section, a
+lock or a compare-and-set (`enter`, `leave`), so a call after it began is
+refused as that misuse and none reaches the handle after `fennec_close`;
+it cancels a token provider still at work
+([the native library](../docs/design/native-and-sync.md#the-native-library)). A store
 checks its names against FennecQL's and passes
 values as parameters. An `overrides` entry a `package.json` writes binds a
 copy the lock file beside it holds, and is what that file holds in every
