@@ -43,12 +43,22 @@ fn serve(db: &Arc<RwLock<Database>>, access: &Arc<Access>, most: usize) -> u16 {
 
 /// The status and body of `method target` with `body`, as `token`.
 fn ask(port: u16, token: &str, method: &str, target: &str, body: &str) -> (u16, String) {
+    ask_with(port, token, (method, target, ""), body)
+}
+
+/// [`ask`] with the header lines `extra` beside its own.
+fn ask_with(
+    port: u16,
+    token: &str,
+    (method, target, extra): (&str, &str, &str),
+    body: &str,
+) -> (u16, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     write!(
         s,
         "{method} {target} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+         {extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
     .unwrap();
@@ -151,4 +161,84 @@ fn a_read_past_the_ceiling_is_refused_whole_at_it_answered() {
         status, 413,
         "the row it wrote is past the ceiling as a read"
     );
+}
+
+/// A batch that writes holds its read lines to the ceiling as a batch of
+/// reads is, before its block lands: past it, refused 413 at the line
+/// whose rows passed it, nothing of the batch landed and no key kept --
+/// whatever its writes wrote, nothing at all among them -- for the
+/// server's token and a scoped one allowed a write. Its writes' rows, what
+/// they landed, are left out of the count and answered whole; a batch
+/// whose lines land one by one, one holding a `compact`, stops at the read
+/// line past what the ceiling left, the lines before it made.
+#[test]
+fn a_batch_that_writes_holds_its_reads_to_the_ceiling_before_it_lands() {
+    let access = Arc::new(Access::new(SECRET, POLICY).unwrap());
+    let db = seeded(&access);
+    let customer = access.mint(r#"{"sub":"u0","role":"customer"}"#).unwrap();
+    let whole = serve(&db, &access, usize::MAX);
+    let (_, all) = ask(whole, ROOT, "POST", "/query", &query("get t"));
+    assert!(all.len() > 4_000, "{all}");
+    let small = serve(&db, &access, 2_000);
+    let batch = |lines: &[&str]| {
+        lines
+            .iter()
+            .map(|q| query(q))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let landed = |n: u32| {
+        let (status, rows) = ask(whole, ROOT, "GET", &format!("/t?n=eq.{n}"), "");
+        assert_eq!(status, 200, "{rows}");
+        rows != "[]"
+    };
+    let refused = |(status, body): (u16, String), at: usize| {
+        assert_eq!(status, 413, "{body}");
+        let stop = format!("\"completed\":0,\"at\":{at}");
+        for word in [fennec_core::json::PAST_ANSWER, "2000", "limit", &stop] {
+            assert!(body.contains(word), "{body}");
+        }
+    };
+    // A write that writes nothing, and one that does, each with a read of
+    // every row: refused, and the insert never landed.
+    let nothing = batch(&["del t where id = -1", "get t"]);
+    refused(ask(small, ROOT, "POST", "/batch", &nothing), 1);
+    let insert = batch(&["insert t {n: 1000, s: 'x'}", "get t"]);
+    refused(ask(small, ROOT, "POST", "/batch", &insert), 1);
+    assert!(!landed(1000), "a refused batch landed its insert");
+    // Under a key: refused each time, the key keeping nothing.
+    let keyed = ("POST", "/batch", "Idempotency-Key: k-ceiling-1\r\n");
+    for _ in 0..2 {
+        refused(ask_with(small, ROOT, keyed, &insert), 1);
+    }
+    assert!(!landed(1000), "a refused keyed batch landed its insert");
+    // A scoped token allowed `read,insert` reads no more by a write.
+    let mine = batch(&["insert t {n: 1001, s: 'x'}", "get t"]);
+    refused(ask(small, &customer, "POST", "/batch", &mine), 1);
+    assert!(!landed(1001));
+    // Held by `Fennec-Wait`, a batch that wrote nothing is refused at once.
+    let held = ("POST", "/batch", "Fennec-Wait: 60000\r\n");
+    refused(ask_with(small, ROOT, held, &nothing), 1);
+    // Under the ceiling, the batch lands and is answered.
+    let page = batch(&["insert t {n: 1002, s: 'x'}", "get t limit 2"]);
+    let (status, body) = ask(small, ROOT, "POST", "/batch", &page);
+    assert_eq!(status, 200, "{body}");
+    assert!(landed(1002));
+    // A write's rows past the ceiling are what it landed, not counted.
+    let pad = "z".repeat(3_000);
+    let wrote = format!("put t {{n: 1003, s: '{pad}'}} returning *");
+    let (status, body) = ask(
+        small,
+        ROOT,
+        "POST",
+        "/batch",
+        &batch(&[&wrote, "get t limit 1"]),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(&pad) && landed(1003));
+    // Landing its lines one by one, a batch stops at the read line past
+    // the ceiling, the `compact` before it made and said to be.
+    let (status, body) = ask(small, ROOT, "POST", "/batch", &batch(&["compact", "get t"]));
+    assert_eq!(status, 413, "{body}");
+    assert!(body.contains("\"completed\":1,\"at\":1"), "{body}");
 }
