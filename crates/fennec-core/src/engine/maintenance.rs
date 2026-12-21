@@ -2699,11 +2699,14 @@ impl IndexCopy {
             #[cfg(not(feature = "sorted"))]
             IndexKind::Sorted { .. } => unreachable!("`create index` refuses what the build lacks"),
             #[cfg(feature = "sorted")]
-            IndexKind::Sorted { .. } => Built::Sorted(SortedIndex::build(
+            IndexKind::Sorted { .. } => match SortedIndex::build(
                 &self.ty,
                 self.order,
                 &mut self.values.iter().map(|(id, v)| (*id, v.clone())),
-            )),
+            ) {
+                Ok(ix) => Built::Sorted(ix),
+                Err(e) => Built::Refused(e),
+            },
             IndexKind::Inverted => {
                 let mut ix = SparseIndex::new();
                 for (id, v) in &self.values {
@@ -2717,11 +2720,15 @@ impl IndexCopy {
             #[cfg(not(all(feature = "sorted", feature = "geo")))]
             IndexKind::Geo => unreachable!("`create index` refuses what the build lacks"),
             #[cfg(all(feature = "sorted", feature = "geo"))]
-            IndexKind::Geo => {
-                Built::Geo(GeoIndex::build(&mut self.values.iter().filter_map(
-                    |(id, v)| Some((*id, crate::geo::point_in(v.as_ref()?)?)),
-                )))
-            }
+            IndexKind::Geo => match GeoIndex::build(
+                &mut self
+                    .values
+                    .iter()
+                    .filter_map(|(id, v)| Some((*id, crate::geo::point_in(v.as_ref()?)?))),
+            ) {
+                Ok(ix) => Built::Geo(ix),
+                Err(e) => Built::Refused(e),
+            },
             IndexKind::None => unreachable!("a create index names its kind"),
         };
         BuiltIndex {
@@ -2813,7 +2820,7 @@ fn composite_online(
     };
     during();
     copy.read()?;
-    let built = CompositeIndex::build(copy.keyed.parts().to_vec(), copy.keys.clone());
+    let built = CompositeIndex::build(copy.keyed.parts().to_vec(), copy.keys.clone())?;
     let r = {
         let mut g = write(db);
         let began = Began::now();

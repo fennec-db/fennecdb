@@ -378,7 +378,7 @@ impl GeoIndex {
     pub fn new() -> GeoIndex {
         absent("geo")
     }
-    pub fn build(rows: &mut dyn Iterator<Item = (DocId, (f64, f64))>) -> GeoIndex {
+    pub fn build(rows: &mut dyn Iterator<Item = (DocId, (f64, f64))>) -> Result<GeoIndex> {
         absent("geo")
     }
     pub fn insert(&mut self, id: DocId, v: Option<&Value>) {
@@ -430,7 +430,7 @@ impl SortedIndex {
         ty: &DataType,
         order: TextOrder,
         rows: &mut dyn Iterator<Item = (DocId, Option<Value>)>,
-    ) -> Self {
+    ) -> Result<Self> {
         absent("sorted")
     }
     pub fn insert(&mut self, id: DocId, v: Option<&Value>) {
@@ -494,7 +494,7 @@ impl CompositeIndex {
     pub fn build(
         parts: Vec<crate::composite::Part>,
         rows: Vec<(DocId, crate::composite::RowKey)>,
-    ) -> CompositeIndex {
+    ) -> Result<CompositeIndex> {
         absent("composite")
     }
     pub fn key(&self, vals: &[&Value]) -> crate::composite::RowKey {

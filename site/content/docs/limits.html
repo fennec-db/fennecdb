@@ -252,8 +252,13 @@ writes into it, are refused the same way, the write put back, and so is a
 graph again, the graph kept as it was. A read whose
 answer the memory has no room for is refused with <code>quota: the module's
 memory has no room for the answer</code>, and so is a first read that would
-build a <code>@hash</code> table it has no room for; the next read tries
-again. A load replaces the database. Loading an image the memory cannot
+build an index it has no room for — a <code>@hash</code> table, a text,
+ordered, sparse or point index, or one over several fields; the next read
+tries again. One exception remains: a text index of hundreds of thousands
+of distinct words grows its table of words past those 4 MiB in one piece,
+and the first read that builds it with too little room left stops the
+module, as any allocation the memory could not grow for once did. A load
+replaces the database. Loading an image the memory cannot
 build its database from is refused with <code>the module's memory has no
 room to load the image</code>, and one whose bytes do not read with
 <code>could not load image</code>; refused either way, the database is left
@@ -640,8 +645,15 @@ what you might expect.</p>
     field or a query a component of about 1.8×10<sup>19</sup> or more makes an <code>l2</code>
     sum overflow, and so does a <code>dot</code> product against a vector
     whose matching component is large too; <code>near</code> then orders by
-    distances that are infinite, with no error. A <code>cosine</code> field
-    holding one scales its vector to zero, and every row's distance is 1. No embedding comes near it.</li>
+    distances that are infinite, with no error; no embedding comes near it.
+    <code>cosine</code> measures a vector by its direction alone: one whose
+    squares sum past an <code>f32</code>, or whose components are all under
+    about 10<sup>-19</sup>, is scaled by a power of two before it is made a
+    unit vector, so <code>[1e30, 0]</code>, <code>[1e-30, 0]</code> and
+    <code>[1, 0]</code> are at distance 0 from each other, as a query and as
+    a row, and <code>cosine()</code> and <code>norm()</code> answer them as
+    well (<code>norm([1e30, 0])</code> is 1e30). A zero vector has no
+    direction: every row is at distance 1 from it.</li>
   <li>The browser module needs WebAssembly SIMD: Chrome 91, Firefox 89, Safari
     16.4 (March 2023) or later. On an engine without it,
     <code>Fennec.open</code> fails with a <code>FennecError</code> that says

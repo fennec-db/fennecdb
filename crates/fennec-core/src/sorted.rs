@@ -21,6 +21,8 @@
 #![cfg_attr(not(feature = "sorted"), allow(dead_code, unused_imports))]
 use crate::case::CaseFold;
 use crate::collate::{Collation, TextOrder};
+use crate::engine::stops;
+use crate::error::Result;
 use crate::value::{DataType, DocId, Value};
 use std::cmp::Ordering;
 use std::ops::Bound;
@@ -163,13 +165,20 @@ impl<T: Entry + Clone> Chunked<T> {
         a.order(b, self.coll)
     }
 
-    /// From entries already sorted and unique.
+    /// From entries already sorted and unique. In the browser module cut
+    /// short once it is short, a chunk at a time, for its caller to refuse
+    /// ([`stops`]): the chunks are the entries again, made while they are
+    /// held.
     pub(crate) fn from_sorted(v: Vec<T>, coll: Option<Collation>) -> Self {
         let len = v.len();
         let mut chunks = Vec::with_capacity(len / CHUNK + 1);
         let mut it = v.into_iter();
         let mut firsts = Vec::with_capacity(len / CHUNK + 1);
         loop {
+            #[cfg(target_arch = "wasm32")]
+            if crate::engine::short() {
+                break;
+            }
             let chunk: Vec<T> = it.by_ref().take(CHUNK / 2).collect();
             let Some(first) = chunk.first() else {
                 break;
@@ -434,13 +443,19 @@ impl SortedIndex {
 
     /// Built in one pass from `(id, value)` pairs: sorted once and cut into
     /// chunks, rather than inserted one at a time. The rows come through
-    /// `dyn` so that the two callers share one copy of this.
+    /// `dyn` so that the two callers share one copy of this. In the browser
+    /// module refused where its memory has no room for what the build makes
+    /// after the rows ([`keys_room`]); natively always built.
     pub fn build(
         ty: &DataType,
         order: TextOrder,
         rows: &mut dyn Iterator<Item = (DocId, Option<Value>)>,
-    ) -> Self {
+    ) -> Result<Self> {
         let coll = order.coll;
+        // Room for a key a row, at most as many as the rows: the list of
+        // keys never grows, and the rows holding none -- few as a rule --
+        // are pushed where there is room ([`pushed`]).
+        let n = most(rows.size_hint());
         match ty {
             // Rows a write at a time: a path's index is built under the
             // write lock in one pass, and a sort of its own for each part
@@ -448,41 +463,59 @@ impl SortedIndex {
             DataType::Json => {
                 let mut ix = SortedIndex::new(ty, TextOrder::BYTES);
                 for (id, v) in rows {
+                    stops()?;
                     ix.insert(id, v.as_ref());
                 }
-                ix
+                Ok(ix)
             }
+            // Out of room, a loop stops and refuses once, after it: a
+            // refusal at each push was 1.2 KB more of the browser module.
             DataType::Text => {
                 let (mut keys, mut nulls) = (Vec::new(), Vec::new());
+                let mut held = keys_room(&mut keys, n);
                 let mut heap = 0;
                 for (id, v) in rows {
+                    // Each key a copy of its text, made a row at a time.
+                    held = held && stops().is_ok();
+                    if !held {
+                        break;
+                    }
                     match text_slot(v.as_ref(), order.fold) {
                         Slot::Key(k) => {
                             heap += k.len();
                             keys.push((k, id));
                         }
-                        _ => nulls.push((Box::default(), id)),
+                        _ => held = pushed(&mut nulls, (Box::default(), id)),
                     }
+                }
+                if !held {
+                    return Err(no_room());
                 }
                 // One closure for both: each closure is a sort of its own,
                 // and a sort of these pairs is 4.5 KB of the browser module.
                 let by = |a: &(Box<str>, DocId), b: &(Box<str>, DocId)| a.order(b, coll);
                 keys.sort_unstable_by(by);
                 nulls.sort_unstable_by(by);
-                SortedIndex::Text(Ordered::from_sorted(keys, nulls, heap, order))
+                let o = Ordered::from_sorted(keys, nulls, heap, order);
+                stops().map(|()| SortedIndex::Text(o))
             }
             _ => {
                 let (mut keys, mut nulls) = (Vec::new(), Vec::new());
+                let mut held = keys_room(&mut keys, n);
                 for (id, v) in rows {
+                    if !held {
+                        break;
+                    }
                     match num_slot(v.as_ref()) {
                         Slot::Key(k) => keys.push((k, id)),
-                        Slot::Null => nulls.push((0, id)),
+                        Slot::Null => held = pushed(&mut nulls, (0, id)),
                     }
                 }
-                for v in [&mut keys, &mut nulls] {
-                    radix_sort(v);
+                if !(held && radix_sort(&mut keys) && radix_sort(&mut nulls)) {
+                    return Err(no_room());
                 }
-                SortedIndex::Num(Ordered::from_sorted(keys, nulls, 0, TextOrder::BYTES))
+                let o = Ordered::from_sorted(keys, nulls, 0, TextOrder::BYTES);
+                stops().map(|()| SortedIndex::Num(o))
             }
         }
     }
@@ -1060,9 +1093,12 @@ where
 ///
 /// Not `sort_unstable` itself: its copy for this pair type was 4.5 KB of
 /// the browser module, and this is the only place that sorts it.
-pub(crate) fn radix_sort(v: &mut Vec<(u64, DocId)>) {
+///
+/// `false`, `v` as it was, where the browser module's memory has no room
+/// for the spare it sorts into ([`keys_room`]).
+pub(crate) fn radix_sort(v: &mut Vec<(u64, DocId)>) -> bool {
     if v.is_sorted() {
-        return;
+        return true;
     }
     let by_id = v.is_sorted_by_key(|e| e.1);
     let n = v.len();
@@ -1073,7 +1109,17 @@ pub(crate) fn radix_sort(v: &mut Vec<(u64, DocId)>) {
             counts[8 + b][(k >> (8 * b)) as u8 as usize] += 1;
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let mut spare = vec![(0, 0); n];
+    #[cfg(target_arch = "wasm32")]
+    let mut spare = {
+        let mut spare = Vec::new();
+        if !keys_room(&mut spare, n) {
+            return false;
+        }
+        spare.resize(n, (0, 0));
+        spare
+    };
     for (pass, count) in counts.iter().enumerate() {
         if count.contains(&n) || (by_id && pass < 8) {
             continue;
@@ -1092,6 +1138,61 @@ pub(crate) fn radix_sort(v: &mut Vec<(u64, DocId)>) {
         }
         std::mem::swap(v, &mut spare);
     }
+    true
+}
+
+/// Room for `n` entries more in `v`, a list a build makes from the rows it
+/// read -- the keys it sorts, the sort's spare -- asked of the browser
+/// module's memory at once: the read is refused where it has none, or the
+/// ask left the module short ([`stops`]). Doubled as entries came, past
+/// the 4 MiB reserve, the keys of 300 000 rows of an ordered or a point
+/// index and the sort's spare stopped the module where the rows read had
+/// fit (review of #977). Natively always room: the lists grow as they did.
+#[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, clippy::ptr_arg))]
+#[inline(always)]
+pub(crate) fn keys_room<T>(v: &mut Vec<T>, n: usize) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return v.try_reserve_exact(n).is_ok() && !crate::engine::short();
+    #[cfg(not(target_arch = "wasm32"))]
+    true
+}
+
+/// The most entries an iterator's `size_hint` says it holds: what a build
+/// asks room for ([`keys_room`]).
+#[inline(always)]
+pub(crate) fn most((least, most): (usize, Option<usize>)) -> usize {
+    most.unwrap_or(least)
+}
+
+/// `e` pushed onto `v`, a list of keys a build does not know the length of
+/// ahead -- the rows holding none -- grown in the browser module only where
+/// its memory has room ([`keys_room`]): `false`, `e` dropped, where not.
+#[inline(always)]
+pub(crate) fn pushed<T>(v: &mut Vec<T>, e: T) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if v.len() == v.capacity() && !doubled(v) {
+        return false;
+    }
+    v.push(e);
+    true
+}
+
+/// [`pushed`]'s list doubled, out of line.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn doubled<T>(v: &mut Vec<T>) -> bool {
+    let n = v.len().max(4);
+    keys_room(v, n)
+}
+
+/// The refusal of a read whose build had no room ([`keys_room`]): never
+/// natively, where a build always has.
+#[cold]
+pub(crate) fn no_room() -> crate::error::Error {
+    #[cfg(target_arch = "wasm32")]
+    return crate::engine::no_room_for_answer();
+    #[cfg(not(target_arch = "wasm32"))]
+    unreachable!("a native build always has room")
 }
 
 fn num_slot(v: Option<&Value>) -> Slot<u64> {
@@ -1464,7 +1565,7 @@ mod tests {
                         .collect();
                     let mut want = v.clone();
                     want.sort_unstable();
-                    radix_sort(&mut v);
+                    assert!(radix_sort(&mut v));
                     assert_eq!(
                         v, want,
                         "{n} entries, keys under {key_span}, ids under {id_span}"
@@ -1483,7 +1584,8 @@ mod tests {
             (4, None),
             (5, Some(Value::Int(7))),
         ];
-        let ix = SortedIndex::build(&DataType::Int, TextOrder::BYTES, &mut rows.into_iter());
+        let ix =
+            SortedIndex::build(&DataType::Int, TextOrder::BYTES, &mut rows.into_iter()).unwrap();
         let walk = |desc| {
             let mut out = Vec::new();
             ix.walk(desc, None, |id| {

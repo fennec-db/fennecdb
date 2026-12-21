@@ -220,6 +220,107 @@ test, the module's memory growing to 4 GiB; its review found Node's cap.
 
 **Natively an open needs room for its graphs, and short of it the process ends.** The restore asks for its arena fallibly, since a crafted record's count is not to be believed, and a record whose arena the allocator refuses is built again from the vectors. That rebuild reserves with the infallible `ix.reserve(store.len())` (`VectorIndex::reserve`; the browser module's is `try_reserve`, and refuses the load with `room::refused`), so a machine short of memory for the field's own vectors aborts there instead of returning an error: native builds are not short of room by assumption (`room.rs`), and Linux usually kills the process first. `--max-memory` does not cover the open: it is asked before a write that grows the data, and a node of tenants asks it after each tenant opens, to close idle ones; it never refuses or bounds an open.
 
+## Unit vectors past a normal sum
+
+**A vector is made a unit one by its direction, whatever its length.**
+Cosine makes each vector a unit one from the sum of its squares in `f32`,
+and that sum leaves the normal `f32`s two ways: past `f32::MAX` from one
+component of about 1.8e19 (or 768 of 6.7e17), and below
+`f32::MIN_POSITIVE` -- subnormal, or 0 -- once every component is under
+about 1e-19. `[1e30, 0]` was made the zero vector (`1 / inf`) and
+`[1e-30, 0]` left as it was, so the graph, an exact `near`, the rows a
+quantized index found ordered by their vectors (`order_exactly`) and a
+query so written put such a row at distance 1 whatever its direction,
+and `cosine()` and `norm()` answered 0 and `null`. An `f16` field's arena
+cannot reach it -- its vectors are halved first, 65 504 at most -- but its
+query is held to an `f32`'s range, not the field's (reviews 3 #7, 11
+#103).
+
+So where the sum is no normal `f32` and a component is not zero, the
+vector is scaled by a power of two first -- exact, its largest component
+brought to [1, 4), or [2^-23, 1) for a subnormal one -- and made a unit
+one from the sum that then is (`vector::rescale`). One helper decides it
+for every path that makes a unit vector or takes a length: the arena's
+push (`Arena::push`, the copy out of line in `push_rescaled`) and a
+restore's (`unit_in`, eight at a time natively as before, `all_normal`),
+the copies' hash (`find_copy`) and the build without the graph
+(`stored_hash`), a query (`normalized`), `order_exactly` (the candidate
+scaled in its read buffer) and `cosine()` and `norm()`. They agree on
+every target as the kernels do: the scaling is a scalar loop, the sums the
+ones each path already took. A vector whose sum is normal -- every
+embedding -- takes one test (`normal_sum`: its bits less the least normal's
+held to one bound), standing where a path tested its root against zero,
+and keeps its bits, so
+an arena restored by this build is the one an earlier build pushed, and
+`a_restored_arena_holds_the_vectors_it_had_bit_for_bit` holds vectors of
+1e30, 2e38, 1e-30 and 1e-44 among the others to it. Scaling by the
+largest component on every vector, as review 3 proposed, would have changed
+every vector's bits, and with them every graph's; a sum in `f64` would
+have done the same for the 8-strip `norm` a query takes. A zero vector
+stays one, every row at distance 1 from it, and a vector holding a
+component that is no finite number, which a file an earlier build wrote
+may, is made a unit one as before. `l2` and `dot` sum in `f32` with no
+such step: their distances overflow past 1.8e19 (`limits.html`).
+
+Measured on an M1 over 20 000 x 128 rows, natively as instructions an op
+(`proc_pid_rusage` around the loop, the base built twice for a control), no
+figure moved more than the control did: a single-row `put` -1 094 to +659
+instructions of 0.94 to 1.38 million (cosine and l2, f32 and f16; the
+control -18 to +950), `near ... limit 10` +165 to +1 151 of 0.24 to 4.65
+million (cosine, dot and l2 over f32 and f16, exact, and over int8 codes;
+the control +868 to +1 541). In the module it is the build's layout that
+moves, not the work: over 10 000 x 128 rows, the base, its bytes again, a
+control (the base with one string of an error made longer) and this build
+in one Node process, 200 `near ... limit 10` and 40 one-row `put`s a batch
+interleaved over 24 rounds, four processes, `near` and `put` over `cosine`
+f32 were 1.1% to 2.0% slower than the base (each process +0.2% to +2.7%),
+the control +0.5% to +0.9% and the base's bytes again within ±0.3%, while
+`dot` and `l2` over f32 were 0.4% to 1.2% faster and `cosine` and `l2` over
+f16 within ±0.9% (medians of the four). The base and this build make the same graph, their
+snapshots byte for byte alike, and builds of this one with the query's
+`normalized` (v1), and the arena's push and the copies' hash too (v2), put
+back as the base had them measured the same +1.2% and +1.5% to +1.9%: the
+code a cosine query or `put` runs more does not account for it, and the
+search the graph walks for both is a function whose size this change left
+alone (review of #977). It costs the module 1 238 bytes, 708 brotli.
+
+**The one test, and the rest out of line.** The independent check of #977
+found three costs deterministic in its counts: `order_exactly` -- an exact
+`near` and a `rerank` over int8 or bit codes -- 6 instructions a row
+natively and 39 operators in the module (+0.14% to +1.9%), where the zero
+test, the rescale test and the scaling sat inline; a cosine graph's
+restore, 9 instructions a vector natively (+0.2% to +0.8%) and 59 to 98
+operators in the module (+0.1% to +1.1%), a branch a vector in `put_units`
+and `DocMap::insert`'s growth test asked ahead of its length test natively
+and, in the module, `unit_of` and `rescale` called and the `Cow` dropped
+out of line; and an int8 `put` in the module +0.1% to +0.3%. So each hot
+path tests the sum once (`normal_sum`), the test standing for the zero test
+it had (a normal sum's root is no zero), and everything else is out of line
+(`cosine_off`, `push_rescaled`, `units_off`); `rescale` is inlined always,
+`Arena::push` calls `push_scaled` once, and a restore's eight share one
+test of their greatest (`all_normal`); `DocMap::insert` asks for room only
+once the array must grow, as main did. `is_normal()` itself clears the sign
+bit first, an instruction a row more natively and 2 operators in the
+module, and two float compares were 3 instructions and 7 operators more.
+Measured with the check's harnesses -- callgrind in Docker (aarch64 Linux,
+rustc 1.100.0, LTO) and wasmtime's fuel, 1 000 rows and 50 ops at 16, 128
+and 768 dimensions, against the base, the base run again and a control (the
+base with one error string made longer), the two within 19 instructions of
+the base but at 128 dimensions, where the control moved int8's `near` and
+`put` by -209 and +913: natively an exact `near` over int8 is +2
+instructions a row, +0.41%, +0.24% and +0.07%, and a restore 5 a vector
+fewer than the base (-0.48% to -0.12%), `unit_scale`'s own zero test no
+longer taken; in the module an exact `near` over int8 is -0.12% to -0.01%
+and a restore +0.08%, +0.08% and -0.04%, about 6 operators a vector the
+test takes beyond the select it stands for. An int8 `put` in the module
+stays +0.33%, +0.12% and +0.11%, and is not this code: the function entries
+and loops it adds (binaryen's `--log-execution`) are all the allocator's
+(`dlmalloc`'s `tmalloc_large`, `insert_large_chunk`, `insert_small_chunk`),
+whose free chunks a handle's boxed slot (`fennec-wasm`'s `HANDLES`) leaves
+in another order. This build with main's handle table measures +0.002%, and
+main itself with a block taken as each database opens -- the same code, the
+heap in another order -- moves it -0.06% to +0.38%.
+
 ## Flat graph records
 
 **A graph record is laid out flat.** Versions 7, an image's, and 8, a

@@ -59,7 +59,7 @@ which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (571.9 KB, 199.4 brotli, against 865.6 and 296.8 with
+module with none (576.5 KB, 199.4 brotli, against 872.4 and 299.6 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
@@ -119,9 +119,9 @@ schema check, search -- `match`, `highlight` and `snippet`, facets,
 `near` with its graph, `fuse` -- and the standard query features. A
 plugin is an extra one kind of app needs: geo, sparse vectors, a
 language's collation, `bucket` and the HLL sketches. Held to that rule
-the core is about 277 KB brotli and the extras about 19 together (`geo`
-5.5, `collate` 8.1, `sparse` 1.0, `bucket` and the sketches 4.9), 7% of
-the full module's 297: too little to pay for modules built ahead
+the core is about 280 KB brotli and the extras about 19 together (`geo`
+5.5, `collate` 8.1, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
+the full module's 300: too little to pay for modules built ahead
 for sets of features and a choice of one per page, let alone a module a
 plugin loaded beside the engine, which would carry its own copy of the
 standard library's allocator and panic machinery and reach into the write
@@ -281,6 +281,18 @@ written 1 000 a request held 100 MB and holds 58, written as text 130 and
 bytes brotli. `web/fennec.test.js` holds an index over three chunks to the
 exact search, before and after an image.
 
+A closed database's handle costs a word and is never handed out again
+(fennec-wasm's `fennec_open`, reviews 5 #16 and 10 #90). The table held
+each slot in line, a database and its journal whole, so a page calling
+`restore` in a loop kept every closed one's size; boxed, a closed slot is
+`None`, a pointer's size (`a_closed_handle_is_a_word_and_never_reused`,
+100 opened and closed: ten thousand ran CI's Miri job past its 30
+minutes, which interprets the crate's tests whole). Reusing a closed slot, as review 10 proposed,
+would have let a closed `Fennec`, which keeps its handle, reach the
+database that took it, a sibling in the same page; the native library
+never reuses one either. The box is one pointer more a call; the module
+is 30 bytes smaller and 109 brotli larger.
+
 ## Past the memory
 
 **A write past the module's memory is refused, never a trap.** A page's
@@ -336,9 +348,20 @@ to 29 MiB of 32, the module trapped 18 times before and none after.
 What asks more than the reserve at once falls back where the memory has no
 room to double it. A segment is sealed short of 8 MiB and another begun
 (`Store::land_sealed`), a `Mark` putting a block that sealed one back as
-one that filled it; the id index and the documents' maps grow by what the
-write needs and leave the module short (`doubled_or_short`), so every write
-that needs them to grow again is refused. The token list and a block's
+one that filled it; the id index and the documents' maps leave the module
+short and keep the id apart, in the map their ids past the array go to
+(`doubled_or_short`), so every write that needs them to grow again is
+refused. They grew by what the write needed until review 11 (#104): a copy
+of the whole array, which past the reserve the failed doubling had given up
+found no room either -- 2^19 rows' index of 4 MiB, a memory capped at 64
+MiB filled but for the reserve and 64 KiB, and a one-row `put` trapped
+(`web/fennec.test.js`; now refused, the module answering on) -- and short of
+it, the copy took the reserve the rest of the call needed. Kept apart, the
+id costs a map entry the reserve has room for, natively held by
+`an_id_the_array_cannot_grow_to_goes_apart`. A graph's map is asked with
+its arrays, where a `put` places nodes (`VectorIndex::try_reserve`) and a
+restore fills it (`build_restored`, `DocMap::try_reserve`): restored whole,
+a slot a node, it is past the reserve from about a million nodes. The token list and a block's
 frames grow by `try_reserve`, the statement refused where they cannot
 (`frames_hold`, which keeps room for the claim and the sum `Block::record`
 closes the frames with in place): a `put` of 12 000 rows at 39 MiB of 64
@@ -444,7 +467,37 @@ the memory before it grows, and refused where the memory has no room:
   read builds it again (`Collection::hash`). Met at every memory from 15 to
   80 MiB in steps of 256 KiB, the load is refused to 47 MiB, lands from
   47.25 with the read by key refused to 62.5, and answers it from 62.75;
-  never "the module stopped".
+  never "the module stopped". The other first reads build so too since
+  review 3's WASM-2: a text, ordered, sparse or point index and one over
+  several fields walk the ids (`build_ids`), stop at the next row once the
+  module is short (`stops`) and ask the list they sort from of the memory
+  at once (`rows_for`), refused as an answer is; `Derived::or_build` keeps
+  none it refused, as `Collection::hash` alone had. Each, over 100 000 rows
+  loaded under 64 MiB filled but for the reserve and 64 KiB, stopped the
+  module before and is refused now, the next read with room building it
+  (`web/fennec.test.js`). What the ordered, point and several-field builds
+  make after the walk is held so too (review of #977): the keys an ordered
+  or a point index sorts are asked at once, room for a key a row, the rows
+  holding none pushed only where the memory has room, and the sort's spare
+  is asked so (`sorted::keys_room`, `pushed`, `radix_sort`); the chunks the
+  keys go into, the entries again, stop once the module is short and the
+  build is refused after them (`Chunked::from_sorted`, `stops`), and an
+  index over several fields stops at each key it inserts. A loop out of
+  room stops and refuses once, after it: refused at each push, the builds
+  were 1.2 KB more of the module. Over 100 000 rows the keys fit in the
+  reserve; over 300 000 loaded under 64 MiB filled but for the reserve and
+  7 to 19 MiB more (12 to 24 for several fields), the rows fit and the
+  keys, doubled past the reserve, stopped the module. Met at every free
+  room from 4 to 28 MiB in steps of 2 MiB (to 40 for several fields), each
+  build is refused or answers now; an ordered index of ints answers from 16
+  MiB free where it needed 20, an index over several fields, the reserve
+  no longer spent on its inserts, from 32 where it answered from 26. What
+  a build makes in one piece past the 4 MiB reserve -- a text index's table
+  of words doubling -- still can: 300 000 distinct words stopped the module
+  with 20 to 26 MiB free. The guards cost the module 1 099 bytes, 365
+  brotli, and those after the walk 1 392, 214 brotli; natively
+  `keys_room` and `pushed` are `true` and a push, the builds as they were
+  but for the `Result` they return.
 - *A compact of a graph.* A compact rebuilds a graph holding tombstones
   beside the one it replaces (`build_graph`, `create index`'s too), and
   rewrites the image: under 64 MiB, 126 000 rows of 8 dimensions with a
