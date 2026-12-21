@@ -3176,11 +3176,13 @@ checks: 30 245 instructions for that GET against 31 675 (-4.5%), 32 073
 for the POST against 33 594 (-4.5%), 7 917 for a GET of 16 pipelined on
 one connection against 7 965 (-0.6%) -- the mean of three runs of each
 binary signed under three identities, whose allocator's choices shift a
-count by up to 150 -- main built twice under two names agreeing within 4. The code grows
-4 KB in a release binary linking the reader (`__text` 225 992 to 229 960
-bytes, two 256-byte tables in `__const`). A request whose name or value
-holds a control byte is scanned whole before its 400, where `any` stopped
-at the byte: a refusal, which ends the connection anyway.
+count by up to 150 -- main built twice under two names agreeing within 4.
+The code grows 4.6 KB: the release `fennec-server`'s `__text` from
+5 660 628 bytes to 5 665 236 (aarch64-apple-darwin; its file the same
+7 755 872 bytes, padded to a page), two 256-byte tables among its
+constants. A request whose name or value holds a control byte is scanned
+whole before its 400, where `any` stopped at the byte: a refusal, which
+ends the connection anyway.
 
 How the connection ends after such a refusal is `accept::end_refused`'s,
 on the server and the router alike, and is the 503's of a connection no
