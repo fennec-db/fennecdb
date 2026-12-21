@@ -504,7 +504,7 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
      */
     override fun close() {
         if (!closed.compareAndSet(false, true)) {
-            released.await()
+            uninterruptibly { released.await() }
             return
         }
         try {
@@ -512,7 +512,7 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
             val under = calls.getAndAdd(CLOSING)
             syncing?.stop()
             lives.clear()
-            if (under != 0L) drained.await()
+            if (under != 0L) uninterruptibly { drained.await() }
             FennecNative.answer(FennecNative.close(handle))
         } finally {
             released.countDown()
@@ -531,6 +531,29 @@ private const val WRITES = ((1L shl 31) - 1) shl 31
 
 /** The close begun: no call is counted in after it. */
 private const val CLOSING = 1L shl 62
+
+/**
+ * [wait] to its end, an interrupt kept for after it: a close's waits. Cut
+ * short, a close interrupted -- a worker of an executor shut down with
+ * `shutdownNow`, a test's timeout -- threw before `fennec_close` with the
+ * close marked begun, so the file stayed locked to the process and every
+ * close after returned at once. A library call always ends, so the wait
+ * does too.
+ */
+internal inline fun <T> uninterruptibly(wait: () -> T): T {
+    var interrupted = false
+    try {
+        while (true) {
+            try {
+                return wait()
+            } catch (e: InterruptedException) {
+                interrupted = true
+            }
+        }
+    } finally {
+        if (interrupted) Thread.currentThread().interrupt()
+    }
+}
 
 /** What a parameter or a document's field may be, and how it goes. */
 internal object Values {

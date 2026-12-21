@@ -385,12 +385,14 @@ class Replica internal constructor(
     internal fun stop() {
         if (stopped) return
         runCatching {
-            queue.submit {
+            val stopping = queue.submit {
                 feed(KIND_SIGNAL, 0, bytes = """{"stop":true}""".encodeToByteArray())
                 stopped = true
                 connections.values.forEach { it.disconnect() }
                 connections.clear()
-            }.get()
+            }
+            // Interrupted, the close went on while the queue was still in the library.
+            uninterruptibly { stopping.get() }
         }
         queue.shutdownNow()
         asking.cancel()

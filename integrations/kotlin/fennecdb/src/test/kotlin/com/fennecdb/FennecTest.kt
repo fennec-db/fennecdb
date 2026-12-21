@@ -272,6 +272,41 @@ class FennecTest {
         again.close()
     }
 
+    /**
+     * An interrupt does not cut a close's wait short: the close waits out the call under way, lets the
+     * file go and leaves the interrupt set for its caller, and a second close waits for the first so.
+     * Cut short, the close threw before `fennec_close` with the close marked begun: every close after
+     * returned at once and the file stayed locked to the process.
+     */
+    @Test
+    fun anInterruptedCloseStillLetsTheFileGo() {
+        val path = scratch()
+        val db = Fennec.open(path)
+        db.enter()
+        var first: Any? = null
+        var second: Any? = null
+        val closing = Thread {
+            Thread.currentThread().interrupt()
+            first = runCatching { db.close() }.exceptionOrNull() ?: Thread.currentThread().isInterrupted
+        }.apply { start() }
+        for (i in 0 until 1000) {
+            if (db.closing) break
+            Thread.sleep(10)
+        }
+        assertTrue(db.closing, "the close began")
+        val again = Thread {
+            Thread.currentThread().interrupt()
+            second = runCatching { db.close() }.exceptionOrNull() ?: Thread.currentThread().isInterrupted
+        }.apply { start() }
+        closing.interrupt()
+        db.leave()
+        closing.join(30_000)
+        again.join(30_000)
+        assertEquals(true, first, "the close returned, its interrupt kept")
+        assertEquals(true, second, "the second close returned, its interrupt kept")
+        Fennec.open(path).close()
+    }
+
     /** Calls racing a close: each answered, or refused as a closed database's, and the close lets the file go. */
     @Test
     fun aCallRacingACloseIsAnsweredOrRefusedAsClosed() = runBlocking {
