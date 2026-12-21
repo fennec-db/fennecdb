@@ -52,14 +52,14 @@ alone.
 ## Language features
 
 **The rest of the language is features too, and the smallest module is
-198 KB brotli.** `language` is what a page may go without past the
+199 KB brotli.** `language` is what a page may go without past the
 indexes: `geo` (`distance`, `within`, `near` over a point and `@geo`,
 which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 (which marks what `match` found, so needs `text`) and `analytics` (the
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (571.9 KB, 197.7 brotli, against 865.6 and 296.8 with
+module with none (571.9 KB, 199.4 brotli, against 865.6 and 296.8 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4

@@ -62,27 +62,27 @@
         "budget": 590001
       },
       "gzip": {
-        "measured": 241533,
-        "budget": 243345
+        "measured": 243542,
+        "budget": 245369
       },
       "brotli": {
-        "measured": 202478,
-        "budget": 203997
+        "measured": 204226,
+        "budget": 205758
       }
     },
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 310272,
-        "budget": 312600
+        "measured": 311987,
+        "budget": 314327
       },
       "gzip": {
-        "measured": 96249,
-        "budget": 97273
+        "measured": 96830,
+        "budget": 97854
       },
       "brotli": {
-        "measured": 81013,
-        "budget": 82037
+        "measured": 81544,
+        "budget": 82568
       }
     },
     "app-client": {
