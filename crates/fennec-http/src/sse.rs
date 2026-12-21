@@ -791,6 +791,16 @@ pub struct Opened {
     /// When the token's `exp` passes, ms.
     expires: Option<u64>,
     at: crate::At,
+    /// The images the database had adopted as `since` was judged, under
+    /// the same lock: a resumed stream stands there. Read again as the
+    /// stream starts, under a lock of its own, an image adopted between
+    /// the two -- landing at the very change its cursor names, where the
+    /// ring shows nothing -- was counted as one the stream had been sent,
+    /// and the rows it replaced were never told.
+    adopted: u64,
+    /// The request named a cursor (`since`): a seed is one it could not
+    /// resume from ([`Seeded::Resume`]).
+    asked: bool,
 }
 
 /// A stream once its head and its seed went out ([`Opened::start`]):
@@ -889,10 +899,12 @@ impl Opened {
         // A stream resumed at `since` goes on from it only where the
         // history the request names still holds that change, judged under
         // the same lock ([`resumes`]); else it is seeded as a new one is.
-        let (sub, at) = {
+        let (sub, at, adopted, asked) = {
             let guard = crate::held::read(db);
-            let at = crate::At::of(&guard);
+            let (at, adopted) = (crate::At::of(&guard), guard.adoptions());
+            let mut asked = false;
             let sub = api::subscription(&guard, req).and_then(|mut sub| {
+                asked = sub.since.is_some();
                 if sub.since.is_some_and(|n| !resumes(&guard, req, n)) {
                     sub.since = None;
                 }
@@ -933,7 +945,7 @@ impl Opened {
                 };
                 Ok((sub, quiet, view, reach, digests))
             });
-            (sub, at)
+            (sub, at, adopted, asked)
         };
         let (sub, quiet, view, reach, digests) = match sub {
             Ok(s) => s,
@@ -991,6 +1003,8 @@ impl Opened {
             seen,
             expires,
             at,
+            adopted,
+            asked,
         })
     }
 
@@ -1012,15 +1026,16 @@ impl Opened {
             mut seen,
             expires,
             at: _,
+            mut adopted,
+            asked,
         } = self;
         // A stream of a shape that holds nothing, unscoped, is told of every
         // write to the collection, and so of every row reaching its time.
         let everything =
             seen.is_none() && matches!(sub.filter, Some(Expr::Lit(Value::Bool(false))));
-        let (mut expiry, mut adopted) = {
+        let mut expiry = {
             let guard = crate::held::read(db);
-            let expiry = Expiry::of(&guard, &sub.collection, everything);
-            (expiry, guard.adoptions())
+            Expiry::of(&guard, &sub.collection, everything)
         };
         let began = clocks.at_ms() as i64;
         let (mut held, mut lists) = (None, None);
@@ -1036,7 +1051,10 @@ impl Opened {
                 db,
                 (&mut sub, &mut reach, &mut view, &mut lists),
                 &mut seen,
-                quiet,
+                (
+                    quiet,
+                    Asked::Start(if asked { Seeded::Resume } else { Seeded::Open }),
+                ),
                 clocks,
             ) {
                 Ok((seq, hold, images)) => {
@@ -1141,7 +1159,7 @@ impl Stream {
                     drop(self.held.take());
                     // The collection may have been dropped: write the reason
                     // and close rather than cutting off silently.
-                    let _ = event(out, "error", &error_json(&e));
+                    let _ = error_event(out, &e);
                     return Turn::End;
                 }
             };
@@ -1166,7 +1184,7 @@ impl Stream {
                             &mut self.lists,
                         ),
                         &mut self.seen,
-                        self.quiet,
+                        (self.quiet, Asked::Look(self.adopted)),
                         clocks,
                     ) {
                         Ok((seq, hold, images)) => {
@@ -1207,7 +1225,7 @@ impl Stream {
                         b.dels.clear();
                     }
                     if !empty {
-                        if event(out, "change", &change_json(&b)).is_err() {
+                        if out.send(change_event(&b).as_bytes()).is_err() {
                             return Turn::End;
                         }
                         self.sent = true;
@@ -1226,7 +1244,7 @@ impl Stream {
                     match x.step(&guard, self.sub.filter.as_ref(), clocks) {
                         Err(e) => {
                             drop(guard);
-                            let _ = event(out, "error", &error_json(&e));
+                            let _ = error_event(out, &e);
                             return Turn::End;
                         }
                         Ok(mut dels) => {
@@ -1240,7 +1258,9 @@ impl Stream {
                                 if self.quiet {
                                     dels.clear();
                                 }
-                                if event(out, "change", &expired_json(self.cursor, &dels)).is_err()
+                                if out
+                                    .send(expired_event(self.cursor, &dels).as_bytes())
+                                    .is_err()
                                 {
                                     return Turn::End;
                                 }
@@ -2216,23 +2236,21 @@ fn fold(seed: u64, bytes: &[u8], keys: &[u64; 4]) -> u64 {
     )
 }
 
-/// A change of the rows `dels` reaching their time, at the change the
-/// stream stands at: no write moved it.
-fn expired_json(seq: u64, dels: &[DocId]) -> String {
-    let mut out = format!("{{\"seq\":{seq},\"puts\":[],\"dels\":[");
-    for (i, id) in dels.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push_str(&id.to_string());
-    }
-    out.push_str("],\"schema\":false}");
+/// The change event of the rows `dels` reaching their time, at the
+/// change the stream stands at: no write moved it.
+fn expired_event(seq: u64, dels: &[DocId]) -> String {
+    let mut out = String::with_capacity(96 + 21 * dels.len());
+    out.push_str("event: change\ndata: {\"seq\":");
+    crate::http::push_number(&mut out, seq);
+    out.push_str(",\"puts\":[]");
+    push_dels(&mut out, dels);
+    out.push_str(",\"schema\":false}\n\n");
     out
 }
 
-/// The bytes of rows a seed's event holds, give or take its last page's
-/// rows: past them the rest go in further parts of the seed, so neither
-/// the server nor its client holds a seed whole. A 300 000-row seed of
+/// The bytes of rows a seed's event holds, give or take its last row:
+/// past them the rest go in further parts of the seed, so neither the
+/// server nor its client holds a seed whole. A 300 000-row seed of
 /// 155-byte rows (46.7 MB) sent as one event held the rows decoded, their
 /// JSON, the event's text and its gzip at once; in parts a stream holds a
 /// page of rows and a part (docs/design/http.md#seeds-in-parts).
@@ -2240,9 +2258,9 @@ fn expired_json(seq: u64, dels: &[DocId]) -> String {
 pub const SEED_PART: usize = 1 << 20;
 
 /// A simulation's (`--cfg fennec_sim`, which no release is built with):
-/// short of a page of [`PAGE_FEWEST`] of its rows, so a shape past that
-/// page is seeded a part a page, as a mebibyte's rows are, without a
-/// mebibyte of rows in a run (`crates/fennec-sim`'s sync subject).
+/// short of a page of [`PAGE_FEWEST`] of its rows, so a shape past a KiB
+/// is seeded in parts, as a mebibyte's rows are, without a mebibyte of
+/// rows in a run (`crates/fennec-sim`'s sync subject).
 #[cfg(fennec_sim)]
 pub const SEED_PART: usize = 1 << 10;
 
@@ -2253,6 +2271,10 @@ pub const SEED_PART: usize = 1 << 10;
 const SEED_PAGE: usize = 1_000;
 const PAGE_FEWEST: usize = 64;
 const PAGE_MOST: usize = 1 << 16;
+
+/// A part's text's room: its bytes, and an eighth more for the row that
+/// takes it past them -- reserved where rows will fill it ([`Part::room`]).
+const PART_ROOM: usize = SEED_PART + SEED_PART / 8;
 
 /// What a seed's rows are read from ([`seed`]): one is made a seed and
 /// moved into [`send_seed`] once, so the pin's size beside the other
@@ -2289,6 +2311,46 @@ enum Sent {
         whole: bool,
     },
     Failed(Error),
+}
+
+/// Why a stream is seeded, as `reason` labels it in `/_metrics`
+/// (`fennec_stream_seeds_total`): a seed is the stream's shape sent whole,
+/// and one a slow client beside steady writes is sent again and again --
+/// its cursor overrun each time -- was told nowhere
+/// (docs/design/http.md#seeds-in-parts).
+#[derive(Clone, Copy)]
+pub(crate) enum Seeded {
+    /// A stream opened with no cursor.
+    Open = 0,
+    /// A stream opened at a cursor (`since`) it could not go on from: one
+    /// its history no longer holds ([`resumes`]), or a stream whose rows
+    /// must be known to tell its deletions -- a scoped token's, a shape
+    /// reading another collection -- seeded all the same.
+    Resume = 1,
+    /// The change ring no longer reaching back to the stream's cursor --
+    /// the writes outran its client, or its seed -- or to a seed's pin as
+    /// its read ended, the seed read again.
+    Overrun = 2,
+    /// An image a replica adopted under the stream, or while its seed was
+    /// read (`Database::adoptions`).
+    Image = 3,
+}
+
+/// Each [`Seeded`] by the `reason` it is labelled with.
+pub(crate) const SEEDS: [(Seeded, &str); 4] = [
+    (Seeded::Open, "open"),
+    (Seeded::Resume, "resume"),
+    (Seeded::Overrun, "overrun"),
+    (Seeded::Image, "image"),
+];
+
+/// What asks a stream's [`seed`]: its start, saying why, or its look,
+/// which found the ring overrun or an image adopted since the images the
+/// stream stood on -- told apart by the images the seed's read finds.
+#[derive(Clone, Copy)]
+enum Asked {
+    Start(Seeded),
+    Look(u64),
 }
 
 /// Sends the whole shape; the change it is at, the change ring held back
@@ -2337,9 +2399,13 @@ fn seed(
         &mut Option<Lists>,
     ),
     seen: &mut Option<Seen>,
-    quiet: bool,
+    (quiet, asked): (bool, Asked),
     clocks: &impl Clocks,
 ) -> std::io::Result<(u64, Hold, u64)> {
+    // Counted once, as its first read is picked; a read again within it
+    // where the ring passed its pin or an image came is counted where it
+    // is found ([`send_seed`]).
+    let mut asked = Some(asked);
     let mut pin = true;
     // Lists the pin answered, for the lock to read by where they hold.
     let mut kept: Option<Kept> = None;
@@ -2360,10 +2426,17 @@ fn seed(
         let (source, hold, adopted, history) = match picked {
             Ok(p) => p,
             Err(e) => {
-                event(out, "error", &error_json(&e))?;
+                error_event(out, &e)?;
                 return Err(std::io::Error::other("seeding failed"));
             }
         };
+        if let Some(asked) = asked.take() {
+            crate::metrics::seeded(match asked {
+                Asked::Start(why) => why,
+                Asked::Look(had) if had != adopted => Seeded::Image,
+                Asked::Look(_) => Seeded::Overrun,
+            });
+        }
         let seq = hold.seq();
         match send_seed(out, db, source, (seq, adopted, history), view, seen, quiet)? {
             Sent::Done => {}
@@ -2372,7 +2445,7 @@ fn seed(
                 continue;
             }
             Sent::Failed(e) => {
-                event(out, "error", &error_json(&e))?;
+                error_event(out, &e)?;
                 return Err(std::io::Error::other("seeding failed"));
             }
         }
@@ -2641,16 +2714,19 @@ struct Part {
     history: Option<crate::http::Fork>,
     n: u64,
     rows: usize,
+    /// The bytes of the parts sent ([`Part::written`]).
+    sent: usize,
 }
 
 impl Part {
     fn new(seq: u64, history: Option<crate::http::Fork>) -> Part {
         let mut p = Part {
-            text: String::with_capacity(SEED_PART + SEED_PART / 8),
+            text: String::new(),
             seq,
             history,
             n: 0,
             rows: 0,
+            sent: 0,
         };
         p.begin();
         p
@@ -2667,13 +2743,84 @@ impl Part {
         self.text.push_str(",\"rows\":[");
     }
 
-    fn push(&mut self, columns: &[String], rows: &[Row]) {
-        for row in rows {
-            if self.rows > 0 {
-                self.text.push(',');
+    /// `rows` written into the part, which is sent, `more` after it,
+    /// wherever it is full and a row of them is still to come: a part is
+    /// [`SEED_PART`] and one row at most. Checked once a page, a page of
+    /// rows that grew wider than the rows before it -- sized by those --
+    /// made one part of about 95 MB (1 000 rows of 100 bytes, then rows of
+    /// 10 KB), held as its text and its gzip at once.
+    ///
+    /// `last` where no row of the seed follows these.
+    fn push(
+        &mut self,
+        out: &mut impl Out,
+        columns: &[String],
+        rows: &[Row],
+        last: bool,
+    ) -> std::io::Result<()> {
+        use fennec_core::json::row_object_into;
+        let mut rows = rows.iter();
+        let Some(first) = rows.next() else {
+            return Ok(());
+        };
+        if self.rows > 0 {
+            match self.full() {
+                true => self.send(out, true)?,
+                false => self.text.push(','),
             }
+        }
+        self.rows += 1;
+        let at = self.text.len();
+        row_object_into(&mut self.text, columns, first, None, &mut [], 0);
+        self.room((self.text.len() - at).saturating_mul(rows.len()), last);
+        // The rows while the part has room, and the part sent where one
+        // comes past it: asked in the loop beside the row, with the send
+        // inside it, a seed of 5 000 rows took 15 instructions a row more.
+        loop {
+            while !self.full() {
+                let Some(row) = rows.next() else {
+                    return Ok(());
+                };
+                self.text.push(',');
+                self.rows += 1;
+                row_object_into(&mut self.text, columns, row, None, &mut [], 0);
+            }
+            let Some(row) = rows.next() else {
+                return Ok(());
+            };
+            self.send(out, true)?;
             self.rows += 1;
-            fennec_core::json::row_object_into(&mut self.text, columns, row, None, &mut [], 0);
+            row_object_into(&mut self.text, columns, row, None, &mut [], 0);
+        }
+    }
+
+    /// The bytes written into the parts so far, the sent ones' and this
+    /// one's: what sizes the next page ([`send_seed`]). Counted a part,
+    /// not a row: a seed's every row paid for its count otherwise.
+    fn written(&self) -> usize {
+        self.sent + self.text.len()
+    }
+
+    /// Room for `more` bytes past the text, as the first of a page's rows
+    /// is written, by what it took: the part's whole room
+    /// ([`PART_ROOM`]) where the rows reach it or more follow them, else
+    /// theirs and an eighth -- the first row of a shape is often its
+    /// shortest, its id and its numbers the fewest digits, and the rest,
+    /// past a room of its size exactly, were copied into a text twice it.
+    /// Reserved as every part began, a mebibyte and an
+    /// eighth, each seed held it -- a live query's, one event of about 40
+    /// bytes, among them; reserved once the text passed 64 KiB, a seed of
+    /// 800 rows (130 KB) took 4% longer, its text doubled to 64 KiB and
+    /// copied into the room, and grown by doubling alone, a part would be
+    /// copied all the way to a mebibyte and doubled past it to two.
+    fn room(&mut self, more: usize, last: bool) {
+        let want = (self.text.len().saturating_add(more)).saturating_add(more / 8);
+        let want = match last && want < SEED_PART {
+            true => want,
+            false => PART_ROOM,
+        };
+        if want > self.text.capacity() {
+            self.text.reserve_exact(want - self.text.len());
         }
     }
 
@@ -2697,6 +2844,7 @@ impl Part {
         self.text.push_str("}\n\n");
         out.send(self.text.as_bytes())?;
         self.n += 1;
+        self.sent += self.text.len();
         self.begin();
         Ok(())
     }
@@ -2726,13 +2874,7 @@ fn send_seed(
         Source::Whole(rs) => {
             if !quiet {
                 let rs = rs.answered();
-                let mut rows = rs.rows.chunks(PAGE_FEWEST).peekable();
-                while let Some(chunk) = rows.next() {
-                    part.push(&rs.columns, chunk);
-                    if part.full() && rows.peek().is_some() {
-                        part.send(out, true)?;
-                    }
-                }
+                part.push(out, &rs.columns, &rs.rows, true)?;
             }
             part.send(out, false)?;
             return Ok(Sent::Done);
@@ -2746,8 +2888,9 @@ fn send_seed(
     };
     let stmt = Statement::Select(sel);
     let (mut after, mut want, mut first) = (None, SEED_PAGE, true);
-    // The rows and bytes sent so far, which size the next page.
-    let (mut rows, mut bytes) = (0usize, 0usize);
+    // The rows read so far, which with the bytes they took size the next
+    // page.
+    let mut rows = 0usize;
     loop {
         let rs = match next.take() {
             Some(rs) => rs,
@@ -2758,27 +2901,33 @@ fn send_seed(
                 Some(Ok(_)) => ResultSet::default(),
             },
         };
-        let done = rs.rows.len() < want;
+        let (read, done) = (rs.rows.len(), rs.rows.len() < want);
         if let Some(r) = rs.rows.last() {
             after = Some(r.id);
         }
-        rows += rs.rows.len();
+        rows += read;
         let rs = match shown(pin.database(), rs, view, seen, first) {
             Ok(rs) => rs,
             Err(e) => return Ok(Sent::Failed(e)),
         };
         first = false;
-        let before = part.text.len();
+        let before = part.written();
         if !quiet {
             let rs = rs.answered();
-            part.push(&rs.columns, &rs.rows);
+            part.push(out, &rs.columns, &rs.rows, done)?;
         }
-        bytes += part.text.len() - before;
+        let page = part.written() - before;
         if done {
             if checked {
                 let guard = crate::held::read(db);
                 let overrun = seq < guard.change_horizon() || seq > guard.change_seq();
-                if overrun || guard.adoptions() != adopted {
+                let image = guard.adoptions() != adopted;
+                if overrun || image {
+                    drop(guard);
+                    crate::metrics::seeded(match image {
+                        true => Seeded::Image,
+                        false => Seeded::Overrun,
+                    });
                     return Ok(Sent::Again { whole: false });
                 }
             }
@@ -2788,14 +2937,28 @@ fn send_seed(
         if part.full() {
             part.send(out, true)?;
         }
-        // The next page sized to the room left in the part, by what the
-        // rows so far took: sized to a whole part, a page read as the part
-        // was nearly full sent it a page past its bytes.
         let room = SEED_PART.saturating_sub(part.text.len());
-        want = match (rows, bytes) {
-            (0, _) | (_, 0) => PAGE_MOST,
-            (n, b) => (room / b.div_ceil(n)).clamp(PAGE_FEWEST, PAGE_MOST),
-        };
+        want = next_page(room, (rows, part.written()), (read, page));
+    }
+}
+
+/// The rows of a seed's next page: the `room` left in its part by the
+/// bytes a row took -- of every row read so far, `(rows, bytes)`, or of
+/// the last page's, `(read, page)`, where those were wider. By the
+/// average alone, rows growing wider were read a page of as many as the
+/// narrow ones before them would fill a part with, held decoded at once:
+/// 1 000 rows of 100 bytes, then a page of 9 485 rows of 10 KB. The first
+/// page of wider rows is still sized by the narrow ones; the pages after
+/// it by the wide. Sized to a whole part rather than the room, a page read
+/// as the part was nearly full held a part's rows past it.
+fn next_page(room: usize, (rows, bytes): (usize, usize), (read, page): (usize, usize)) -> usize {
+    let row = match (rows, read) {
+        (0, _) | (_, 0) => 0,
+        (n, r) => bytes.div_ceil(n).max(page.div_ceil(r)),
+    };
+    match row {
+        0 => PAGE_MOST,
+        w => (room / w).clamp(PAGE_FEWEST, PAGE_MOST),
     }
 }
 
@@ -2821,33 +2984,54 @@ fn now_ms() -> u64 {
     fennec_core::time::now_ms().map_or(0, |ms| ms.max(0) as u64)
 }
 
-fn change_json(b: &ChangeBatch) -> String {
-    let mut out = format!("{{\"seq\":{},\"puts\":", b.seq);
-    out.push_str(&api::rows_json(&b.puts));
-    out.push_str(",\"dels\":[");
-    for (i, id) in b.dels.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push_str(&id.to_string());
-    }
-    out.push_str("],\"schema\":");
+/// A change event as it is sent: its rows' JSON written straight into
+/// the event's text, as a seed's part is ([`Part`]). Written into a string
+/// of their own, copied into the change's and that into the event's, a
+/// block's rows were three copies of their JSON, two alive at once, on
+/// every stream it was sent to.
+fn change_event(b: &ChangeBatch) -> String {
+    let mut out = String::with_capacity(64);
+    out.push_str("event: change\ndata: {\"seq\":");
+    crate::http::push_number(&mut out, b.seq);
+    out.push_str(",\"puts\":");
+    // Room for the event's end beside the rows', so it is not grown again
+    // for it.
+    api::push_rows_json(&mut out, &b.puts, 32 + 21 * b.dels.len());
+    push_dels(&mut out, &b.dels);
+    out.push_str(",\"schema\":");
     out.push_str(if b.schema_changed { "true" } else { "false" });
-    out.push('}');
+    out.push_str("}\n\n");
     out
 }
 
-fn error_json(e: &Error) -> String {
-    let mut body = String::from("{\"error\":");
-    fennec_core::json::escape_into(&mut body, &e.to_string());
-    body.push('}');
-    body
+/// A change's `dels`, its key and all.
+fn push_dels(out: &mut String, dels: &[DocId]) {
+    out.push_str(",\"dels\":[");
+    for (i, id) in dels.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        crate::http::push_number(out, *id);
+    }
+    out.push(']');
+}
+
+/// The `error` event of `e`, written as one text.
+fn error_event(out: &mut impl Out, e: &Error) -> std::io::Result<()> {
+    let mut text = String::from("event: error\ndata: {\"error\":");
+    fennec_core::json::escape_into(&mut text, &e.to_string());
+    text.push_str("}\n\n");
+    out.send(text.as_bytes())
 }
 
 /// A single SSE event. `data` is single-line JSON, so no line splitting is
 /// needed -- the JSON encoder never produces a `\n`.
 fn event(out: &mut impl Out, name: &str, data: &str) -> std::io::Result<()> {
-    out.send(format!("event: {name}\ndata: {data}\n\n").as_bytes())
+    let mut text = String::with_capacity(name.len() + data.len() + 16);
+    for piece in ["event: ", name, "\ndata: ", data, "\n\n"] {
+        text.push_str(piece);
+    }
+    out.send(text.as_bytes())
 }
 
 /// A stream's events as they go out: as written, or where its client takes
@@ -3262,10 +3446,13 @@ mod tests {
                 && seed.ends_with(&format!("],\"history\":\"{fork}\"}}\n\n")),
             "{seed}"
         );
+        // Counted as a resume, every test's seeds in the process's counters.
+        let resumes = crate::metrics::seeds(Seeded::Resume);
         assert!(
             seeded(now - 1, &[]),
             "a cursor past the fork, named by no history, resumed"
         );
+        assert!(crate::metrics::seeds(Seeded::Resume) > resumes);
         assert!(!seeded(at, &[]), "the root's own cursor seeded again");
         assert!(
             !seeded(now - 1, &[("fennec-history", &fork)]),
@@ -3322,6 +3509,129 @@ mod tests {
             seeded(now + 1, &[("fennec-history", &fork)]),
             "a cursor ahead of the server resumed"
         );
+    }
+
+    /// A stream resumed at its cursor stands on the images the database had
+    /// adopted as its `since` was judged ([`Opened::open`]): an image
+    /// adopted between that and its start, landing at the very change the
+    /// cursor names, where the ring shows nothing, seeds it again at its
+    /// first turn. Read again as the stream started, under a lock of its
+    /// own, the adoptions counted that image as one it had been sent, and
+    /// the rows the image replaced were never told.
+    #[test]
+    fn an_image_adopted_as_a_resumed_stream_starts_seeds_it_again() {
+        let made = |title: &str| {
+            let mut db = Database::new();
+            for q in [
+                "create collection t (title text)".to_string(),
+                format!(r#"put t {{title: "{title}"}}"#),
+            ] {
+                db.execute(&fennec_ql::parse_one(&q).unwrap()).unwrap();
+            }
+            db
+        };
+        let db = Arc::new(RwLock::new(made("one")));
+        let at = db.read().unwrap().change_seq();
+        let req = Request {
+            method: crate::http::Method::Get,
+            target: "/t/changes".into(),
+            path: "/t/changes".into(),
+            query: vec![("since".to_string(), at.to_string())],
+            headers: Vec::new(),
+            body: Vec::new(),
+            keep_alive: true,
+        };
+        let opened = Opened::open(&db, &req, &Who::Full).ok().expect("it opens");
+        // The same id titled otherwise, at the same change.
+        let image = made("uno").snapshot();
+        let mut fresh = Database::new();
+        fresh.load(&image).unwrap();
+        {
+            let mut g = db.write().unwrap();
+            assert_eq!(fresh.change_seq(), g.change_seq());
+            g.adopt(fresh, &image).unwrap();
+        }
+        let images = crate::metrics::seeds(Seeded::Image);
+        let mut out = Vec::new();
+        let mut s = opened
+            .start(&db, &mut out, &ServerClocks)
+            .expect("it resumes");
+        assert!(out.is_empty(), "resumed, nothing sent as it starts");
+        let (cfg, hub) = (Config::default(), Hub::new());
+        let turn = s.turn(&db, &cfg, &hub, &mut out, &ServerClocks, || false);
+        assert!(matches!(turn, Turn::Wait { .. }));
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.starts_with("event: seed\n") && text.contains(r#""uno""#),
+            "{text}"
+        );
+        assert!(crate::metrics::seeds(Seeded::Image) > images);
+    }
+
+    /// A seed's next page is sized by its widest rows: every row read so
+    /// far, or the last page's where those were wider. By the average
+    /// alone, 1 000 rows of 100 bytes and then a page of 100 rows of 10 KB
+    /// had the next page read 1 038 rows of 10 KB, 10 MB decoded at once,
+    /// where 103 fill the part.
+    #[test]
+    fn a_seeds_next_page_is_sized_by_its_widest_rows() {
+        // A room of its own, not `SEED_PART`'s: a simulation's is 1 KiB.
+        let room = 1_038_576;
+        let average = (1_100, 100_000 + 1_000_000);
+        assert_eq!(next_page(room, average, (100, 1_000_000)), room / 10_000);
+        // Rows growing narrower: the average, which is the wider.
+        assert_eq!(next_page(room, average, (100, 1_000)), room / 1_000);
+        // Bounds, and a quiet stream's rows, which take no bytes.
+        assert_eq!(next_page(room, (1, 1 << 30), (1, 1 << 30)), PAGE_FEWEST);
+        assert_eq!(next_page(room, (1 << 20, 1), (1 << 20, 1)), PAGE_MOST);
+        assert_eq!(next_page(room, (5, 0), (5, 0)), PAGE_MOST);
+    }
+
+    /// A seed's part is sent once it is full and a row is still to come, so
+    /// no part holds more than [`SEED_PART`] and a row, however wide the
+    /// rows; a short seed is one event, its text reserved as it grows.
+    #[test]
+    fn a_part_holds_a_part_and_a_row_at_most() {
+        let columns = vec!["title".to_string()];
+        let row = |id: u64, width: usize| Row {
+            id,
+            values: vec![Value::Text("x".repeat(width))],
+            score: None,
+        };
+        let rows: Vec<Row> = (1..=100)
+            .map(|i| row(i, 100))
+            .chain((101..=400).map(|i| row(i, 10_000)))
+            .collect();
+        let mut out = Vec::new();
+        let mut part = Part::new(7, None);
+        part.push(&mut out, &columns, &rows, true).unwrap();
+        part.send(&mut out, false).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let events: Vec<&str> = text.split_terminator("\n\n").collect();
+        assert!(events.len() > 2, "{} parts", events.len());
+        for (i, e) in events.iter().enumerate() {
+            let data = e
+                .strip_prefix("event: seed\ndata: ")
+                .expect("a seed's part");
+            assert!(
+                data.len() <= SEED_PART + 10_000 + 64,
+                "part {i}: {}",
+                data.len()
+            );
+            assert_eq!(data.ends_with(r#","more":true}"#), i + 1 < events.len());
+        }
+        assert_eq!(text.matches(r#"{"title":"#).count(), rows.len());
+        // A short seed's text holds its rows; one whose rows follow, a
+        // part's room.
+        let mut short = Part::new(7, None);
+        short
+            .push(&mut Vec::new(), &columns, &rows[..3], true)
+            .unwrap();
+        assert!(short.text.capacity() < 1_024, "{}", short.text.capacity());
+        let mut long = Part::new(7, None);
+        long.push(&mut Vec::new(), &columns, &rows[..3], false)
+            .unwrap();
+        assert!(long.text.capacity() >= PART_ROOM);
     }
 
     /// A replica that takes an image can land on a lower change than it

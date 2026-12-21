@@ -2246,10 +2246,13 @@ mebibyte is the one event it always was. The rows are read a page at a time
 own terms -- a scan starts from it (`Expr::conjunct_id_floor`) -- and `limit
 $2`, one statement whose parameters each page's are, so a filter holding a
 long list is never copied a page. The first page is 1 000 rows; each after
-it is sized to the room left in the part by the bytes the rows so far took,
-64 to 65 536 rows. Each page is written straight into the part's event
-text, which is sent once it passes the mebibyte; the gzip of a stream
-deflates each event alone, as it always did ([A stream](#a-stream)).
+it is sized to the room left in the part by the bytes a row took -- the
+rows' so far, or the last page's where those were wider -- 64 to 65 536
+rows. Each row is written straight into the part's event text, which is
+sent once it passes the mebibyte and another row follows (`Part::push`):
+a part is a mebibyte and one row at most ([below](#a-part-and-a-row)).
+The gzip of a stream deflates each event alone, as it always did ([A
+stream](#a-stream)).
 
 Where the rows are read from is where the whole seed was:
 
@@ -2341,6 +2344,111 @@ at a load under 3): the writes beside the seeds 0.73 and 0.72 ms at p99
 before, 0.57 and 0.58 after, 5.6 and 5.3 ms at most against 5.1 and 5.1,
 and the seeds themselves 283 and 279 ms at their median against 217 and
 218, so 32 seeds in the run where 26 were.
+
+### A part and a row
+
+**A part is a mebibyte of rows and one row at most.** The part was checked
+once a page -- the whole answer's every 64 rows -- and each page sized by
+the bytes of the rows before it, so a shape whose rows grow wider by id
+made parts of any size: 1 000 rows of 100 bytes, then rows of 10 KB, read
+a second page of 9 485 rows into one part of about 95 MB, held as its text
+and its gzip at once, the footprint parts were built to end (the eighth
+outside review, #80). Now each row asks before it is written whether the
+part is full (`Part::push`), and is sent in the next part where it is:
+every part but the last ends past the mebibyte by less than its last row.
+The page after one of wider rows is sized by that page's bytes a row, not
+the average with the narrow ones (`next_page`). The first page of wider
+rows is still sized by the rows before it and held decoded: a page is read
+by `limit`, before its rows' bytes are known, so a jump in width costs one
+page of them, and the pages after it are sized by the wide. The part's
+text was reserved a mebibyte and an eighth as it began, for every seed --
+a live query's of 40 bytes among them (#84). It is now reserved as the
+first row of a page is written, by the bytes that row took (`Part::room`):
+the part's whole room where the page's rows reach it or more pages follow,
+else the page's rows alone. Reserved once the text passed 64 KiB, as the
+review proposed, a seed of 800 rows (130 KB) took 4% longer and one of
+5 000 rows 1.4%: the text doubled to 64 KiB and was copied into the room.
+Held by
+`a_seed_whose_rows_grow_wider_keeps_each_part_to_a_part_and_a_row`, on each
+path a seed is read by (the shape's pin, the rows the lock answered, the
+whole answer under the lock), `a_part_holds_a_part_and_a_row_at_most` and
+`a_seeds_next_page_is_sized_by_its_widest_rows`.
+
+The rows are written in a loop that asks only whether the part is full,
+the send outside it: asked beside each row with the send in the same loop,
+a seed of 5 000 rows took 15 instructions a row more.
+
+Measured in process through the stream's step (`Opened::start` into a sink
+counting the bytes: the socket and the client out of it), main's build and
+this one in ABAB turns, seven rounds, the two runs of main's a round the
+same-code control, at a load of 2.2 to 2.4 on an M1 (macOS 26), and the
+instructions an op by macOS's `time -l` (a run of N ops less one of none);
+each figure main's, then this one's:
+
+| seed | time (paired median; control) | instructions | allocated a seed | its peak |
+| --- | ---: | ---: | ---: | ---: |
+| 1 000 rows of 110 bytes, then 3 000 of 10 KB (30 MB) | 10.6-10.7 -> 7.7-7.9 ms (0.727; 1.008) | 128-133 -> 119 M | 106.5 -> 33.4 MB | 68.4 -> 31.8 MB |
+| 800 rows (130 KB, read whole) | 184-186 -> 184-187 us (1.004; 1.006) | 3.374 -> 3.374 M | 1.49 MB -> 454 KB | 1.42 MB -> 383 KB |
+| a live query's (`where=false`) | 10.9 -> 10.7-11.1 us (1.000; 1.004) | 221 -> 221 k | 1.18 MB -> 5.0 KB | 1.18 MB -> 4.3 KB |
+| 5 000 rows (827 KB, the lock's pin) | 1.56 -> 1.56-1.65 ms (0.998; 0.999) | 28.02 -> 27.78 M | 4.56 -> 4.56 MB | 2.52 -> 2.52 MB |
+| 100 000 rows (16.9 MB, the shape's pin) | 24.2-27.7 -> 24.4 ms (0.947; 0.957) | 448-451 -> 447-452 M | 42.1 -> 42.3 MB | 4.41 -> 4.39 MB |
+
+The widening seed's 31.8 MB left is the first page of wide rows, decoded:
+sized by the narrow ones, it is read whole, and the parts it is sent in
+are a mebibyte and a row each.
+
+### Seeds counted
+
+**Every seed is counted, by why** (`fennec_stream_seeds_total{reason}`,
+`sse::Seeded`): `open`, a stream opened with no cursor; `resume`, one
+opened at a `since` it could not go on from -- its history no longer holds
+it ([replication.md](replication.md#a-streams-history)) -- or one whose
+rows must be known to tell its deletions, a scoped token's or one whose
+shape reads another collection, seeded at every resume all the same;
+`overrun`, the change ring no longer reaching back to a stream's cursor
+-- a client resuming after more writes than `--changes` holds among
+them -- or a seed's pinned read the writes passed, read again; `image`,
+an image a replica adopted under the stream or its seed. Once a seed, as
+its first read is picked, and again for each read again the ring or an
+image made. The ring's hold bounds the
+writes beside a seed, not its time: a seed its client takes slower than
+the hold's bound (`HELD_TIMES` the ring's capacity, 262 144 writes at the
+default) is sent whole all the same, its first look finds its cursor past
+the ring, and it is sent again, round after round, while the writes
+outrun the client -- nothing lost, the link and the pins spent, and before
+the counter nothing said of it (the seventh outside review, #74). A rising
+`overrun` beside steady writes is that client, or `--changes` too small
+for the writes. Held by the tests each reason has: `a_short_seed_is_one_event`,
+`a_stream_resumed_past_a_lost_tail_is_seeded_again`,
+`a_stale_cursor_is_reseeded` and
+`a_seed_the_ring_overran_is_read_again_under_the_lock`,
+`an_image_adopted_at_a_streams_change_reseeds_it` and
+`an_image_adopted_while_a_seed_is_read_is_read_again`. A stream its client
+takes nothing of is let go at `stream_write_timeout`, counted as a client's
+`write` timeout and its `--max-streams` slot given back
+(`a_stream_its_client_takes_nothing_of_is_let_go`).
+
+### An event written once
+
+**A change event is written as one text, its rows' JSON straight into
+it** (`sse::change_event`, `api::push_rows_json`), as a seed's part is. The
+rows were written into a string of their own (`rows_json`), copied into
+the change's (`change_json`) and that into the event's (`event`'s
+`format!`): three copies of a block's rows, two alive at once, on every
+stream the block was told to (the eighth outside review, #81). An expiry's
+change and an `error` event are written so too. Measured as the seeds
+above, a stream over 1 000 rows, each op a write (not timed) and the turn
+telling it:
+
+| change | time (paired median; control) | instructions an op, the write's among them | allocations | allocated | peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| one row (151 bytes) | 1 000 -> 792 ns (0.791; 1.000) | 37.1-37.9 -> 33.1-33.8 k | 18 -> 13 | 1 446 -> 762 B | 959 -> 646 B |
+| a live query's (`where=false&select=id`) | 583 -> 375 ns (0.656; 1.000) | 31.0-31.2 -> 26.7-27.3 k | 13 -> 8 | 468 -> 308 B | 262 -> 186 B |
+| 100 rows (8.3 KB) | 31.2 -> 30.3 us (0.969; 1.005) | 2.115 -> 2.090-2.104 M | 325 -> 320 | 89.8 -> 41.0 KB | 55.2 -> 34.0 KB |
+
+With the parts, the seeds counted and the resumed stream's images above,
+`fennec-server`'s release binary is the same 7 755 872 bytes, its `__text`
+192 bytes more (macOS arm64).
 
 ## Connections without a thread
 

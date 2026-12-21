@@ -2135,6 +2135,17 @@ fn rows_body(rs: &ResultSet) -> Vec<u8> {
 }
 
 fn rows_json_into(mut out: String, rs: &ResultSet) -> String {
+    out.clear();
+    push_rows_json(&mut out, rs, 0);
+    out
+}
+
+/// [`rows_json`] written after what `out` holds, with room for `after`
+/// bytes more past the rows: a stream's change event writes its rows into
+/// the event's text (`sse::change_event`). Inlined, so an answer's body is
+/// written as it was.
+#[inline(always)]
+pub(crate) fn push_rows_json(out: &mut String, rs: &ResultSet, after: usize) {
     // Room for the rows as the first one goes: grown from nothing, the
     // answer to a read by id of a 1 KB record was copied eight times.
     let first: usize = rs.rows.first().map_or(0, |r| {
@@ -2150,17 +2161,15 @@ fn rows_json_into(mut out: String, rs: &ResultSet) -> String {
             })
             .sum()
     });
-    out.clear();
-    out.reserve((first * rs.rows.len()).min(1 << 20) + 16);
+    out.reserve((first * rs.rows.len()).min(1 << 20) + 16 + after);
     if rs.facets.is_empty() {
-        json::rows_array_into(&mut out, rs);
-        return out;
+        json::rows_array_into(out, rs);
+        return;
     }
     out.push_str("{\"rows\":");
-    json::rows_array_into(&mut out, rs);
-    json::facets_into(&mut out, rs);
+    json::rows_array_into(out, rs);
+    json::facets_into(out, rs);
     out.push('}');
-    out
 }
 
 fn schemas_json(list: &[Schema]) -> String {

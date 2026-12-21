@@ -875,8 +875,9 @@ the lines of an event without a separator.</p>
 <p>A seed whose rows pass 1 MiB of JSON comes in parts, each an
 <code>event: seed</code> of the same <code>seq</code>. The first has no
 <code>part</code>, each later one carries it (1, 2, ...), and every part but
-the last says <code>"more":true</code>. A seed under 1 MiB is one event, with
-neither field.</p>
+the last says <code>"more":true</code>. A part holds 1 MiB of rows and one
+row more at most, however wide the rows. A seed under 1 MiB is one event,
+with neither field.</p>
 
 <pre data-lang="bash"># event: seed
 # data: {"seq":42,"rows":[...],"more":true}
