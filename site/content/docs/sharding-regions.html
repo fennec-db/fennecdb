@@ -225,19 +225,35 @@ global one, the global router to the region's, marked so it goes no
 further.</p>
 
 <p><b>A move across regions</b> is the global router's, step by step: the
-tenant frozen in the region it leaves and its image taken, installed and
-recorded in the region it goes to — leased and given its replica there —
-let go of in the region it left, whose directory then places it nowhere, so
-no lease there names it; and only then its home moved in the global
-directory, in one write with the records that go with it, which routes it
-to its new region. Each step is
-undone where the next fails: a region not reached leaves the tenant where it
-was, taking writes again, and the move is answered <code>503</code>. A move
-between a region keeping its own directory and one the global directory
-keeps works the same way, the global router doing that region's part
-itself; from a region the global directory keeps, a global directory that
-cannot record the move undoes it too, and the move is answered
-<code>500</code> with the tenant where it was.</p>
+move noted in the global directory; the tenant frozen in the region it
+leaves and its image taken, installed and recorded in the region it goes
+to — leased and given its replica there — let go of in the region it left,
+whose directory then places it nowhere, so no lease there names it; and
+only then its home moved in the global directory, in one write with the
+records that go with it and the note dropped, which routes it to its new
+region. Each step before the region it leaves lets it go is undone where
+the next fails: a region not reached leaves the tenant where it was, taking
+writes again, and the move is answered <code>503</code>. A move between a
+region keeping its own directory and one the global directory keeps works
+the same way, the global router doing that region's part itself; from a
+region the global directory keeps, a global directory that cannot record
+the move undoes it too, and the move is answered <code>500</code> with the
+tenant where it was.</p>
+
+<p><b>Letting go is the step not undone.</b> Once the region a tenant leaves
+has let it go, its copies there are deleted, and the move only goes
+forward. A global directory that cannot record the move from there, or a
+global router stopped at any step — killed, restarted, its disk gone — leaves
+the note, and the global router finishes the move it finds noted, at its
+start and at each repair (<code>POST /_shard/replicas</code>): forward where
+the region the tenant goes to holds it, back where it does not, its copy
+there deleted and the tenant thawed where it was. Until then the tenant's
+requests are answered <code>503</code> as a tenant moving, and a move or a
+delete of it is refused <code>409</code>; a repair lists each move it could
+not finish under <code>failed</code>, with why, and
+<code>fennec_router_tenants_unhomed</code> counts the tenants at home in a
+region whose directory does not place them (<a
+href="monitoring.html#router">Monitoring</a>).</p>
 
 <p>The move's answer says whether the copy in the region it left went
 (<code>"source_removed"</code>), as that region's router found it. Where its
