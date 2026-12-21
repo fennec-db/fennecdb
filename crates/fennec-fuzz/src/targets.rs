@@ -200,7 +200,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "sync_stream",
-        about: "fennec_abi::sync: a replica's stream from the server it syncs with -- sse::Frames, then each event's JSON read (members, skip) and applied as a seed, its parts, a change or an error -- fed whole or a few bytes at a time to a sync started over a database in memory, its schemas answered and its stream opened",
+        about: "fennec_abi::sync: a replica's stream from the server it syncs with -- sse::Frames, then each event's JSON read (members, skip) and applied as a seed, its parts, a change or an error -- fed whole or a few bytes at a time to a sync started over a database in memory, its schemas answered and its stream opened; or, past a first byte of 0xFB, the schemas' answer or a refused stream's body (Sync::response, Sync::opened, said)",
         max_len: 64 << 10,
         smoke: SYNC_STREAM_SMOKE,
         seeds: sync_stream_seeds,
@@ -4060,7 +4060,27 @@ fn sync_stream_seeds() -> Vec<Vec<u8>> {
         .concat(),
     ];
     let streams: Vec<Vec<u8>> = streams.iter().map(|s| s.as_bytes().to_vec()).collect();
-    each_way(&streams, 3)
+    let mut seeds = each_way(&streams, 3);
+    // Answers rather than the stream (`synced`): the schemas', and a
+    // stream's refusals, a quota's naming its wait.
+    for (how, body) in [
+        (0xFC, SYNC_COLLECTIONS),
+        (
+            0xFD,
+            r#"{"error":"the token has expired","code":"token_expired"}"#,
+        ),
+        (
+            0xFE,
+            r#"{"error":"too many streams","quota":"streams","retry_after":3}"#,
+        ),
+        (
+            0xFF,
+            r#"{"error":"this server's lease on its home lapsed","retry_after_ms":1500}"#,
+        ),
+    ] {
+        seeds.push([&[how][..], body.as_bytes()].concat());
+    }
+    seeds
 }
 
 /// The ids of the actions `text` holds whose `do` is `what`.
@@ -4089,14 +4109,35 @@ fn sync_stream(data: &[u8]) {
 /// stream sends, fed whole or a few bytes at a time as a binding feeds what
 /// its platform's client hands it, the actions read after each piece. The
 /// replica, where the sync got as far as its stream.
+///
+/// From 0xFC the first byte makes the rest an answer instead, which the
+/// core reads too (`Sync::response`, `Sync::opened`, `said`): the schemas'
+/// (0xFC), or a stream refused 401, 429 or 503 (0xFD to 0xFF).
 fn synced(data: &[u8]) -> Option<Database> {
     let (&how, bytes) = data.split_first()?;
     let mut db = Database::new();
     let mut sync = fennec_abi::sync::Sync::start(&mut db, SYNC_CONFIG).ok()?;
+    let answer = String::from_utf8_lossy(bytes);
+    let schemas = if how == 0xFC {
+        &*answer
+    } else {
+        SYNC_COLLECTIONS
+    };
     for id in sync_ids(&sync.actions(), "request") {
-        sync.response(&mut db, id, 200, 0, SYNC_COLLECTIONS);
+        sync.response(&mut db, id, 200, 0, schemas);
     }
     let stream = *sync_ids(&sync.actions(), "stream").first()?;
+    if how >= 0xFC {
+        let status = [200, 401, 429, 503][usize::from(how - 0xFC)];
+        sync.opened(
+            &mut db,
+            stream,
+            status,
+            if status == 200 { "" } else { &answer },
+        );
+        let _ = (sync.actions(), sync.status());
+        return Some(db);
+    }
     sync.opened(&mut db, stream, 200, "");
     let step = match how % 3 {
         0 => bytes.len().max(1),
@@ -4125,6 +4166,13 @@ mod tests {
             let c = db.collection("tasks").expect("the schemas made it");
             let ids: Vec<_> = c.store.iter_ids().collect();
             assert_eq!(ids.len(), 2, "rows 2 and 4, cut by {}", seed[0]);
+        }
+        // An answer's seeds: the schemas made from the fuzzed answer, and
+        // a refused stream asked to open again, no row landed.
+        for seed in sync_stream_seeds().iter().filter(|s| s[0] >= 0xFC) {
+            let db = synced(seed).expect("the sync reached its stream");
+            let c = db.collection("tasks").expect("the schemas made it");
+            assert_eq!(c.store.iter_ids().count(), 0, "answer {:#x}", seed[0]);
         }
     }
 

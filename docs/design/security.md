@@ -1347,7 +1347,11 @@ replica's sync over a database in memory, answers its schemas as the
 server does and opens its stream, then feeds the input as the stream's
 bytes, whole or a few at a time: `sse::Frames`, each event's JSON read
 (`members`, `skip`) and applied as a seed, its parts, a change or an
-error. Ten minutes of each
+error; or, its first byte past 0xFB, the input is the schemas' answer or
+a stream's refusal (401, 429, 503), the core's other readers of the
+server's words (`Sync::response`, `Sync::opened`, `said`). An event past
+128 MiB (`Frames::past`) is past its inputs' 64 KiB: the core's
+`an_event_is_held_to_the_figure` and the scenario file hold it. Ten minutes of each
 under ASan on an M1 when they came (1.0's hardening): `jwt` 2 622 494
 runs, 5 266 edges, `sealed` 5 029 142 runs, 1 791 edges, no finding.
 None reaches a webhook's headers, the SCRAM exchange or the rest of the
