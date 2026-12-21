@@ -530,22 +530,32 @@ fn a_pair_that_expired_while_it_was_fetched_is_refused() {
 }
 
 /// A call's patience counts its wait for credentials: a fetch longer than
-/// the patience leaves a failing store one try, where begun after the
-/// fetch the tries went on for a patience more -- past what
-/// `root::SETTLED` sums for a put gated before it (an outside review, 20
-/// December 2026). Mutation: `Tries::new` after `credentials`.
+/// the patience sends nothing, a write's or a read's -- where begun after
+/// the fetch the tries went on for a patience more, and begun before it
+/// the first try still went out past it -- past what `root::SETTLED` sums
+/// for a put gated before it (an outside review, 20 December 2026, and its
+/// second round). Mutations: `Tries::new` after `credentials`; a first try
+/// not held to the patience, in `request` or in `get`.
 #[test]
 fn a_calls_patience_counts_its_wait_for_credentials() {
     let s = StandIn::start(&["bucket"], vec![key("ASIAFIRST", SECRET_A, TOKEN_A)]).unwrap();
-    let agent = Agent::start(vec![late(
-        Duration::from_millis(2500),
-        pair("ASIAFIRST", SECRET_A, TOKEN_A, 3600),
-    )]);
-    // A patience of 2 s, a fetch of 2.5 s.
-    let (b, _lines) = bucket(&s, &agent, Duration::from_secs(5));
     s.next(When::any(), Act::Status(503, "SlowDown"), 10_000);
-    let e = b.create("k", b"v").unwrap_err();
-    assert!(e.to_string().contains("(tried 1 times"), "{e}");
+    for read in [false, true] {
+        let agent = Agent::start(vec![late(
+            Duration::from_millis(2500),
+            pair("ASIAFIRST", SECRET_A, TOKEN_A, 3600),
+        )]);
+        // A patience of 2 s, a fetch of 2.5 s.
+        let (b, _lines) = bucket(&s, &agent, Duration::from_secs(5));
+        let e = match read {
+            false => b.create("k", b"v").unwrap_err(),
+            true => b.get("k", 1 << 20, &mut Vec::new()).unwrap_err(),
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut, "{e}");
+        assert!(e.to_string().contains("nothing was sent"), "{e}");
+        assert!(s.seen().is_empty(), "a try went out past the patience");
+        clean_err("the refusal", &e);
+    }
 }
 
 /// Plain HTTP to the name `localhost` is dialed only at the loopback

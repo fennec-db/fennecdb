@@ -573,6 +573,33 @@ fn an_abort_that_fails_leaves_the_others_aborted() {
     assert!(s.uploads().is_empty());
 }
 
+/// An abort that gets no answer -- the store failing for the whole
+/// patience -- ends the walk, said: each upload after it would spend a
+/// patience more, where a takeover or a home's begin waits on the sweep,
+/// five stale uploads ten minutes (an outside review's second round, 21
+/// December 2026). Mutation: the walk going on past it.
+#[test]
+fn an_abort_the_store_fails_ends_the_walk() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    for k in ["p/u/a", "p/u/b", "p/u/c"] {
+        s.upload("bucket", k);
+    }
+    s.next(When::method("DELETE"), Act::Status(503, "SlowDown"), 10_000);
+    let e = b.abort_uploads("u/", &|_| true).unwrap_err();
+    let words = e.to_string();
+    assert!(words.contains("1 of the uploads"), "{words}");
+    assert!(words.contains("503 SlowDown"), "{words}");
+    let asked: std::collections::BTreeSet<String> = s
+        .seen()
+        .into_iter()
+        .filter(|r| r.method == "DELETE")
+        .map(|r| r.key)
+        .collect();
+    assert_eq!(asked.into_iter().collect::<Vec<_>>(), ["p/u/a"]);
+    assert_eq!(s.uploads().len(), 3);
+}
+
 /// Plain HTTP to an endpoint named as another machine is said once in the
 /// log, its address with it, however many requests cross; one named as
 /// this machine is not. Mutation: the line said at every request, or never.

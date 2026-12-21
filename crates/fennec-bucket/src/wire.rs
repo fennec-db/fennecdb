@@ -146,7 +146,10 @@ pub fn connect(addr: &str, loopback: bool) -> io::Result<Conn> {
 /// there is none -- a hosts file or a resolver mapping the name elsewhere
 /// would have had a session token cross the network in the clear. That
 /// refusal is `InvalidData`, an address the client refuses, never sent
-/// again.
+/// again -- and only where no loopback address was dialed: one that
+/// failed, a store restarting, is the error, sent again as any connect's.
+/// Kept by whichever address came last, the refusal failed the call at
+/// once (an outside review's second round, 21 December 2026).
 pub fn connect_within(addr: &str, within: Duration, loopback: bool) -> io::Result<dial::Stream> {
     let start = Instant::now();
     let (tls, authority) = dial::tls_of(addr);
@@ -168,8 +171,12 @@ pub fn connect_within(addr: &str, within: Duration, loopback: bool) -> io::Resul
         io::ErrorKind::NotFound,
         format!("{authority} does not resolve"),
     );
+    let mut dialed = false;
     for a in dial::resolve(authority, within)? {
         if loopback && !a.ip().is_loopback() {
+            if dialed {
+                continue;
+            }
             last = io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -180,6 +187,7 @@ pub fn connect_within(addr: &str, within: Duration, loopback: bool) -> io::Resul
             );
             continue;
         }
+        dialed = true;
         match std::net::TcpStream::connect_timeout(&a, left()?) {
             Ok(s) => {
                 let _ = s.set_nodelay(true);
@@ -661,8 +669,10 @@ pub(crate) mod tests {
     /// A plain endpoint taken as this machine by the name `localhost`
     /// dials only the loopback addresses its lookup gave: with none it is
     /// refused unsent, naming the address; with one among others, that
-    /// one is dialed and the other never. Mutation: `loopback` not read
-    /// (10.0.0.1 dialed).
+    /// one is dialed and the other never, and where it fails its error is
+    /// the call's, sent again, never the refusal of the other. Mutations:
+    /// `loopback` not read (10.0.0.1 dialed); the refusal kept past a
+    /// loopback address dialed.
     #[test]
     fn localhost_is_dialed_only_at_its_loopback_addresses() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -683,5 +693,16 @@ pub(crate) mod tests {
         dial::stand_in(&both, move || Ok(vec![away, here]));
         let s = connect_within(&both, CONNECT, true).unwrap();
         assert_eq!(s.socket().peer_addr().unwrap(), here);
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let down = format!("down-{}.test:{}", closed.port(), closed.port());
+        dial::stand_in(&down, move || Ok(vec![closed, away]));
+        let e = match connect_within(&down, CONNECT, true) {
+            Ok(_) => panic!("a closed port answered"),
+            Err(e) => e,
+        };
+        assert_ne!(e.kind(), io::ErrorKind::InvalidData, "{e}");
     }
 }

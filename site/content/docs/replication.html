@@ -1675,7 +1675,8 @@ happen, both ways round:</p>
     line, or a note that a tenant left or came back, is answered 160 s
     after the next holder took the root — once a put sent before it could
     no longer land, which assumes a store applies a request as it answers
-    it, or drops it, within the client's 120 s and 30 s more. One database's
+    it, or drops it, within the client's 120 s, its last try's 15 s and
+    25 s more. One database's
     line keeps the stricter rule.</li>
   <li><b>A bucket can hide what a seal cannot.</b> Sealed, a node's root
     still lets whoever can write the bucket hide a record of a tenant's

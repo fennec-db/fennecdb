@@ -937,8 +937,9 @@ impl Bucket {
                 // and an answer coming after two refreshes found it in
                 // neither pair [`Self::refused`] scrubs with (an outside
                 // review, 20 December 2026). A `2xx`'s body is what was
-                // asked for, never scanned.
-                if !(200..300).contains(&a.head.status) {
+                // asked for, never scanned -- but a completion's, which
+                // may be an `<Error>` ([`Self::complete`]).
+                if !(200..300).contains(&a.head.status) || c.kind == Kind::Complete {
                     scrub(&mut a.body, &creds.0);
                 }
                 if let Some(date) = a.head.date {
@@ -1062,6 +1063,7 @@ impl Bucket {
         // allows (an outside review, 20 December 2026).
         let mut tries = Tries::new(self);
         let creds = self.credentials(c)?;
+        tries.first().map_err(|e| self.failed(c, e))?;
         let mut fresh = false;
         loop {
             match self.once(c, &creds, Want::Small(most), fresh) {
@@ -1261,14 +1263,20 @@ impl Bucket {
 
     /// Upload `id` of `full` aborted; one already gone is none to abort.
     fn abort(&self, full: &str, id: &str) -> io::Result<()> {
+        self.aborted(full, id)?
+    }
+
+    /// An abort's answer: the store's refusal inside, a call that got none
+    /// -- the store failing for the patience, no credentials -- outside.
+    fn aborted(&self, full: &str, id: &str) -> io::Result<io::Result<()>> {
         let query = [("uploadId", id)];
         let mut c = Call::new(Kind::Abort, "DELETE", Some(full));
         c.query = &query;
         let a = self.request(&c, SMALL)?;
-        match a.head.status {
+        Ok(match a.head.status {
             200 | 204 | 404 => Ok(()),
             _ => Err(self.refused(&c, &a)),
-        }
+        })
     }
 
     /// The keys under the archive's `prefix` after `after`, a page of
@@ -1463,6 +1471,28 @@ impl<'b> Tries<'b> {
             n: 0,
             at_once: false,
         }
+    }
+
+    /// The first try held to the patience as every later one is: a wait
+    /// for credentials -- a queue of container fetches -- that spent it
+    /// sends nothing, where a try sent past it could land past what
+    /// `root::SETTLED` sums, and nothing sent lands nothing. Held by
+    /// [`Self::again`] alone, a call's first try went out however long
+    /// its credentials took (an outside review's second round, 21
+    /// December 2026).
+    fn first(&self) -> io::Result<()> {
+        let waited = self.start.elapsed();
+        if waited <= self.b.patience {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "its credentials took {} ms, past its patience of {} ms: nothing was sent",
+                waited.as_millis(),
+                self.b.patience.as_millis()
+            ),
+        ))
     }
 
     /// One try sent again at once a call: after a connection kept alive
@@ -1799,7 +1829,9 @@ impl Objects for Bucket {
         let full = self.full(key)?;
         // The patience counts the wait for credentials, as a request's.
         let mut tries = Tries::new(self);
-        let creds = self.credentials(&Call::new(Kind::Read, "GET", Some(&full)))?;
+        let read = Call::new(Kind::Read, "GET", Some(&full));
+        let creds = self.credentials(&read)?;
+        tries.first().map_err(|e| self.failed(&read, e))?;
         let mut fresh = false;
         let mut counted = Counted {
             out,
@@ -1951,9 +1983,13 @@ impl Objects for Bucket {
         let whole = format!("{}{prefix}", self.root);
         let mut resume: Option<(String, String)> = None;
         let mut aborted = 0usize;
-        // An abort that fails is counted and the walk goes on: stopped at
-        // the first, every upload listed after it stayed too, and nothing
-        // said so (an outside review, 20 December 2026).
+        // An abort refused is counted and the walk goes on: stopped at the
+        // first, every upload listed after it stayed too, and nothing said
+        // so (an outside review, 20 December 2026). One that got no answer
+        // -- the store failing past the patience, no credentials -- ends
+        // it, said as the others: each upload after it would spend a
+        // patience more, where a takeover or a home's begin waits on the
+        // sweep (its second round, 21 December 2026).
         let mut failed: Option<(usize, io::Error)> = None;
         let mut walked = 0u64;
         let mut pages = Pages::new(self.empty_most);
@@ -1981,10 +2017,21 @@ impl Objects for Bucket {
                 }
                 let rel = key.get(self.root.len()..).unwrap_or_default();
                 if stale(rel) {
-                    match (self.abort(key, id), &mut failed) {
-                        (Ok(()), _) => aborted = aborted.saturating_add(1),
-                        (Err(_), Some((n, _))) => *n = n.saturating_add(1),
-                        (Err(e), None) => failed = Some((1, e)),
+                    let answered = self.aborted(key, id);
+                    match (answered, &mut failed) {
+                        (Ok(Ok(())), _) => aborted = aborted.saturating_add(1),
+                        (Ok(Err(_)), Some((n, _))) => *n = n.saturating_add(1),
+                        (Ok(Err(e)), None) => failed = Some((1, e)),
+                        (Err(e), _) => {
+                            let n = failed.map_or(0, |(n, _)| n).saturating_add(1);
+                            return Err(io::Error::new(
+                                e.kind(),
+                                format!(
+                                    "{n} of the uploads in progress to abort were not, {aborted} \
+                                     were, and the walk ended at the store's failure: {e}"
+                                ),
+                            ));
+                        }
                     }
                 }
             }
@@ -2307,10 +2354,11 @@ mod tests {
         assert!(b.pooled().is_none());
     }
 
-    /// A store answering one request `400 InvalidRequest` with the session
-    /// token it was sent in its `<Message>`, as a store echoing a request's
-    /// headers does: its address.
-    fn echoing() -> std::net::SocketAddr {
+    /// A store answering one request `status` with an `<Error>`, its
+    /// `<Message>` the session token it was sent, as a store echoing a
+    /// request's headers does -- a completion's `200` may carry one: its
+    /// address.
+    fn echoing(status: u16) -> std::net::SocketAddr {
         use std::io::{BufRead, BufReader};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = l.local_addr().unwrap();
@@ -2334,7 +2382,7 @@ mod tests {
             );
             let _ = write!(
                 r.get_mut(),
-                "HTTP/1.1 400 Bad Request\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Answered\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
         });
@@ -2345,39 +2393,43 @@ mod tests {
     /// store's echo of the token it signed with is taken out, though the
     /// bucket holds neither that pair nor the one after it -- scrubbed of
     /// the pairs held alone, it went into the error (an outside review, 20
-    /// December 2026). Mutation: `once` leaving a refusal's body as it came.
+    /// December 2026). So is a completion's `200` carrying an `<Error>`,
+    /// which `complete` makes a refusal. Mutations: `once` leaving a
+    /// refusal's body as it came; a completion's `2xx` left unscrubbed.
     #[test]
     fn an_answer_is_scrubbed_of_the_pair_its_call_signed_with() {
-        let at = echoing();
-        let a = Address::parse("s3://bucket/p").unwrap();
-        let b = Bucket::with(
-            &a,
-            Some(&format!("http://{at}")),
-            None,
-            creds(Some("TOKEN-C")),
-        )
-        .unwrap();
-        {
-            let mut h = lock(&b.keys.held);
-            h.before = Some(Arc::new(creds(Some("TOKEN-B"))));
+        for (status, kind, method) in [(400, Kind::Put, "PUT"), (200, Kind::Complete, "POST")] {
+            let at = echoing(status);
+            let a = Address::parse("s3://bucket/p").unwrap();
+            let b = Bucket::with(
+                &a,
+                Some(&format!("http://{at}")),
+                None,
+                creds(Some("TOKEN-C")),
+            )
+            .unwrap();
+            {
+                let mut h = lock(&b.keys.held);
+                h.before = Some(Arc::new(creds(Some("TOKEN-B"))));
+            }
+            let signed = format!("TOKEN-A{}", "a".repeat(40));
+            let c = Call::new(kind, method, Some("p/k"));
+            let answer = match b.once(
+                &c,
+                &(Arc::new(creds(Some(&signed))), 0),
+                Want::Small(SMALL),
+                true,
+            ) {
+                Ok(a) => a,
+                Err(f) => panic!("{}", f.err),
+            };
+            assert_eq!(answer.head.status, status);
+            let e = b.refused(&c, &answer).to_string();
+            assert!(
+                e.contains(&format!("{status} InvalidRequest")) && e.contains("(a secret)"),
+                "{e}"
+            );
+            assert!(!e.contains("TOKEN-A") && !e.contains("aaaa"), "{e}");
         }
-        let signed = format!("TOKEN-A{}", "a".repeat(40));
-        let c = Call::new(Kind::Put, "PUT", Some("p/k"));
-        let answer = match b.once(
-            &c,
-            &(Arc::new(creds(Some(&signed))), 0),
-            Want::Small(SMALL),
-            true,
-        ) {
-            Ok(a) => a,
-            Err(f) => panic!("{}", f.err),
-        };
-        assert_eq!(answer.head.status, 400);
-        let e = b.refused(&c, &answer).to_string();
-        assert!(
-            e.contains("400 InvalidRequest") && e.contains("(a secret)"),
-            "{e}"
-        );
-        assert!(!e.contains("TOKEN-A") && !e.contains("aaaa"), "{e}");
     }
 }
