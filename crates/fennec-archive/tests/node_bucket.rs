@@ -145,6 +145,7 @@ fn options(dir: &Path) -> NodeArchiving {
         put_every: Duration::from_millis(20),
         image_every: Duration::from_secs(3600),
         keep: None,
+        settle: SETTLE,
         host: "test".into(),
         version: "0.0.0".into(),
     });

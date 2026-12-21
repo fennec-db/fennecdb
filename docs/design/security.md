@@ -1186,9 +1186,10 @@ control character, as a key the client writes holds none, and text no
 character XML does not allow, raw or as a reference; an error is its code
 and message alone, quoted and cut);
 `scrubbed` (the secret and the token taken out of any text of the store's
-before it reaches an error or a log line -- a refusal's of the pair its
-call signed with as it comes, `scrub` in `Bucket::once`, and of the pairs
-held where it is made an error -- `Secret` printing `Secret(..)` and
+before it reaches an error or a log line -- a refusal's, and a
+completion's `2xx` that may carry an `<Error>`, of the pair its call
+signed with as it comes, `scrub` in `Bucket::once`, and of the pairs held
+where it is made an error -- `Secret` printing `Secret(..)` and
 wiping itself); `signing_key` (SigV4 by hand over `crypto.rs`, about
 600 lines in `src/sign.rs`, its steps' keys wiped as they drop) and
 `container::parse` (a credentials endpoint's answer, 16 KiB at most, each

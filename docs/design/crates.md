@@ -342,7 +342,9 @@ connection and a fresh lookup, until the bucket's patience (120 s unless
 told) is spent, the error then saying how many tries it took -- counted
 from before the call waits for its credentials, so a container's fetch,
 or a queue of them, is the call's patience and no wait beside it (an
-outside review, 20 December 2026). A refusal whose body has
+outside review, 20 December 2026), and a call whose wait spent the
+patience sends nothing (`Tries::first`): held only before a try sent
+again, its first try went out however late (the review's second round). A refusal whose body has
 neither a length nor chunks -- a proxy's error page in front of a store,
 HAProxy's `503`, its end the connection's close -- is judged by its
 status alone, its body never read and its connection never reused: a
@@ -422,9 +424,15 @@ call's own error the one handed back: the upload is storage alone, left
 to a line's next sweep of its earlier generations, R2's seven days or an
 AWS lifecycle rule (`AbortIncompleteMultipartUpload`), a backup's object
 to those two alone. `abort_uploads` tries every stale upload it lists, an
-abort that fails counted, and is then an error naming how many were left
-and the first one's error: it stopped at the first, every upload after it
-left unsaid, until an outside review (20 December 2026). **Where the code differs from the
+abort the store refuses counted, and is then an error naming how many were
+left and the first one's error: it stopped at the first, every upload
+after it left unsaid, until an outside review (20 December 2026). An
+abort that got no answer -- the store failing for the whole patience, no
+credentials -- ends the walk, said the same way: each upload after it
+would spend a patience more, five stale ones ten minutes of a takeover or
+a home's begin waiting on the sweep (its second round). A completion's
+`2xx` body is scrubbed of the pair its call signed with as a refusal's
+is, since an `<Error>` in it becomes the call's error. **Where the code differs from the
 design:** the design reads a refused create by `x-amz-meta-fennec-sum`,
 but a multipart object's metadata is fixed when its upload begins, before
 its bytes are known; so an upload is begun with a random label

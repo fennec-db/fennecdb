@@ -62,10 +62,11 @@ pub const PROBE: &str = ".probe-";
 /// note of an earlier generation can still land. A put is sent again until
 /// the client's patience is spent (`fennec_bucket::PATIENCE`, 120 s,
 /// counted from before the call waits for its credentials, a container's
-/// fetch within `container::FETCH`, 5 s, as a whole), its last try's
-/// connection made within `wire::CONNECT` (5 s: the lookup, every address
-/// and the handshake together) and the try bounded by `wire::REQUEST` (10
-/// s), and the margin of 25 s is for a store applying what it received:
+/// fetch within `container::FETCH`, 5 s, as a whole, and nothing sent
+/// once that wait spent it), its last try's connection made within
+/// `wire::CONNECT` (5 s: the lookup, every address and the handshake
+/// together) and the try bounded by `wire::REQUEST` (10 s), and the
+/// margin of 25 s is for a store applying what it received:
 /// neither S3 nor R2 documents a bound, and one that applies a request
 /// minutes later is the hostile bucket's residual
 /// (docs/design/replication.md). The sum left the connect out, and the

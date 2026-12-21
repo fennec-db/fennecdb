@@ -28,7 +28,8 @@ use fennec_archive::bucket_line::fence::{Fence, How, Options, Status};
 use fennec_archive::bucket_line::names::{self, Name};
 use fennec_archive::bucket_line::read::{self, Selected, View};
 use fennec_archive::bucket_line::records::{End, Kind, Start};
-use fennec_archive::bucket_line::writer::LineWriter;
+use fennec_archive::bucket_line::root::SETTLED;
+use fennec_archive::bucket_line::writer::{self, LineWriter, Resweep};
 use fennec_archive::bucket_line::{Line, Timings, PLAIN_MOST};
 use fennec_archive::seal::Key;
 use fennec_core::engine::Database;
@@ -525,14 +526,8 @@ impl Held {
         let gen = gate.gen.load(Ordering::SeqCst);
         let mut w = LineWriter::begin(Arc::clone(&self.line), gen, start, &history)?;
         // An upload an earlier generation left, its abort failed: said, and
-        // left to the next generation's begin or a lifecycle rule.
-        if let Some(e) = w.unswept() {
-            fennec_http::log!(
-                "{}: the uploads in parts earlier generations left in progress were not all \
-                 aborted: {e}",
-                gate.url
-            );
-        }
+        // swept again at `SETTLED` (`images_beside`).
+        say_unswept(&mut w, &gate.url);
         gate.fence.note_put(self.end);
         w.on_put(gate.putting());
         let cuts = Arc::new(Cuts::new());
@@ -590,6 +585,14 @@ impl Held {
             self.end
         );
         Ok(gate as Arc<dyn Home>)
+    }
+}
+
+/// Why a begin's sweep of the uploads earlier generations left failed,
+/// said in the log: an upload left is storage, never the server's failure.
+fn say_unswept(w: &mut LineWriter, url: &str) {
+    if let Some(e) = w.unswept() {
+        writer::say_swept(Err(e), &|l| fennec_http::log!("{url}: {l}"));
     }
 }
 
@@ -1099,8 +1102,25 @@ fn images_beside(th: &Threads) {
     let url = &th.gate.url;
     let mut next = Instant::now();
     let mut pruned = Instant::now();
+    // Each generation begun sweeps the uploads earlier ones left again at
+    // `SETTLED`, as an archiver's line does: begun after the claim, a
+    // create of an earlier generation's that passed its fence before it
+    // and landed after the begin's sweep was left until the next
+    // generation's begin -- billed, on AWS without a lifecycle rule, for
+    // as long as this server holds the line (an outside review's second
+    // round, 21 December 2026). Here, beside the writes: a sweep waits on
+    // the store.
+    let mut resweep = (th.gate.gen.load(Ordering::SeqCst), Resweep::after(SETTLED));
     while !sh.stop.load(Ordering::SeqCst) {
         std::thread::sleep(IMAGE_LOOK);
+        let gen = th.gate.gen.load(Ordering::SeqCst);
+        if gen != resweep.0 {
+            resweep = (gen, Resweep::after(SETTLED));
+        }
+        if th.gate.begun.load(Ordering::SeqCst) {
+            let said = |l: &str| fennec_http::log!("{url}: {l}");
+            resweep.1.when_due(&*th.line.objects, gen, &said);
+        }
         let mut prune = pruned.elapsed() >= PRUNE_EVERY;
         let due = lock(&sh.image).is_some_and(|(seq, time, len)| {
             sh.at.load(Ordering::SeqCst) > seq
@@ -1236,6 +1256,7 @@ fn watch(th: &Threads) {
                 };
                 match LineWriter::begin(Arc::clone(&th.line), gen, start, &history) {
                     Ok(mut w) => {
+                        say_unswept(&mut w, url);
                         gate.fence.note_put(end);
                         w.on_put(gate.putting());
                         *lock(&sh.writer) = Some(w);

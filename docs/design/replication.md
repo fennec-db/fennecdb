@@ -3885,11 +3885,18 @@ generation's first history, and aborts the uploads in parts an earlier
 generation left in progress (a crash mid-image), where R2 would keep them
 seven days and AWS until a lifecycle rule (`writer::sweep`); its holder
 says what the sweep did or why some were left (`writer::say_swept`) and
-sweeps again at `root::SETTLED` after it began (`follow::images_beside`),
-once no request of an earlier generation can land -- a begin that passed
-its fence before the claim and landed after the first sweep stayed until
-the next generation's, and a failed abort went unsaid, until an outside
-review (20 December 2026); a batch of the stream's writes becomes
+sweeps again at `root::SETTLED` after it began (`writer::Resweep`, from
+the thread of its images: an archiver's `follow::images_beside`, a
+server's whose home is the line `bucket_home::images_beside`, each
+generation it begins or takes back), once no request of an earlier
+generation can land -- a begin that passed its fence before the claim and
+landed after the first sweep stayed until the next generation's, and a
+failed abort went unsaid, until an outside review (20 December 2026; the
+server's home in its second round, held by fennec-server's
+`earlier_generations_uploads_are_swept_again_at_the_settle`, which waits
+the 160 s out, and an archiver's by fennec-archive's
+`an_archivers_line_sweeps_earlier_generations_uploads_again_at_its_settle`,
+its settle `follow::Archiving::settle`); a batch of the stream's writes becomes
 segments of at most 16 MiB less 64 KiB of writes, each one PUT judged by
 its sum, its bytes kept until it lands and sent again as they were
 (`flush`), each write archived at its time or the latest before it, so the

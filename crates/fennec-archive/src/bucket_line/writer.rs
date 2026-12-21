@@ -23,7 +23,7 @@ use fennec_http::objects::{Created, Objects};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -111,6 +111,35 @@ pub fn say_swept(swept: io::Result<usize>, report: &(dyn Fn(&str) + Sync)) {
         Err(e) => report(&format!(
             "the uploads in parts earlier generations left in progress were not all aborted: {e}"
         )),
+    }
+}
+
+/// A line's second sweep of the uploads earlier generations left, once
+/// `settle` after its holder began -- [`super::root::SETTLED`], when none
+/// of their requests can still land: a begin that passed its fence before
+/// the claim and landed after the begin's sweep left one no sweep would
+/// see before the next generation's (an outside review, 20 December 2026).
+/// Asked at each turn of the holder's thread that already waits on the
+/// store beside its writes, the images' -- an archiver's (`follow`) and a
+/// server's whose home is the line -- never the writes' own.
+pub struct Resweep {
+    at: Option<Instant>,
+}
+
+impl Resweep {
+    pub fn after(settle: Duration) -> Resweep {
+        Resweep {
+            at: Some(Instant::now() + settle),
+        }
+    }
+
+    /// Sweeps generation `gen`'s earlier generations' uploads once, when it
+    /// is due, and says what it did ([`say_swept`]).
+    pub fn when_due(&mut self, objects: &dyn Objects, gen: u64, report: &(dyn Fn(&str) + Sync)) {
+        if self.at.is_some_and(|at| Instant::now() >= at) {
+            self.at = None;
+            say_swept(sweep(objects, gen), report);
+        }
     }
 }
 
@@ -209,7 +238,7 @@ impl LineWriter {
         // mid-image: aborted, where R2 would keep them seven days and AWS
         // until a lifecycle rule. One that fails is said by the holder
         // ([`Self::unswept`]) and swept again once no request of an
-        // earlier generation can land (`follow`, at `root::SETTLED`).
+        // earlier generation can land ([`Resweep`], at `root::SETTLED`).
         let unswept = match abort {
             true => sweep(&*line.objects, gen).err(),
             false => None,
