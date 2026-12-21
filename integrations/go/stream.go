@@ -50,7 +50,8 @@ type Event struct {
 // since=<a seq> to resume, since=<a seq>@<History> where the last seed named
 // a History -- and takes no parameters. The channel closes
 // when ctx is done or the stream ends; a stream that ends for any other
-// reason sends an "error" event first.
+// reason sends an "error" event first -- one whose event passes 128 MiB, a
+// figure the server's never reach, among them.
 func (c *Client) Subscribe(ctx context.Context, collection string, filter url.Values) (<-chan Event, error) {
 	path := c.base + "/" + url.PathEscape(collection) + "/changes"
 	if q := filter.Encode(); q != "" {
@@ -94,7 +95,7 @@ func (c *Client) Subscribe(ctx context.Context, collection string, filter url.Va
 		var name string
 		var data []byte
 		for {
-			line, err := r.ReadBytes('\n')
+			line, err := lineOf(r, eventMost-len(name)-len(data))
 			if err != nil {
 				if ctx.Err() == nil {
 					if errors.Is(err, io.EOF) {
@@ -123,6 +124,32 @@ func (c *Client) Subscribe(ctx context.Context, collection string, filter url.Va
 		}
 	}()
 	return out, nil
+}
+
+// eventMost is the most a subscription holds of one event, 128 MiB: its
+// name, its data so far and the line not yet ended. Past it the stream ends
+// with an "error" event naming the figure, as a replica's does; the
+// server's largest event is under it. Read whole, a line that never ended
+// -- a broken or hostile server's, a proxy's -- grew until the process ran
+// out of memory. A variable for the tests alone, which shorten it.
+var eventMost = 128 << 20
+
+var errEventPast = errors.New("fennecdb: an event past 128 MiB")
+
+// lineOf reads a line of r, its end and all, of most bytes at most: past
+// them errEventPast, the rest of it unread.
+func lineOf(r *bufio.Reader, most int) ([]byte, error) {
+	var line []byte
+	for {
+		piece, err := r.ReadSlice('\n')
+		if len(piece) > most-len(line) {
+			return nil, errEventPast
+		}
+		line = append(line, piece...)
+		if err != bufio.ErrBufferFull {
+			return line, err
+		}
+	}
 }
 
 func eventOf(name string, data []byte) Event {
