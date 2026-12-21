@@ -54,7 +54,7 @@ COUNTS = {
     "fennec-bucket": (0, 0, 0, 0, 0),
     "fennec-cli": (14, 0, 0, 0, 2),
     "fennec-core": (127, 18, 12, 0, 36),
-    "fennec-ffi": (139, 33, 0, 25, 1),
+    "fennec-ffi": (141, 33, 0, 25, 1),
     "fennec-fuzz": (19, 8, 1, 4, 5),
     "fennec-http": (88, 25, 4, 0, 19),
     "fennec-import": (6, 4, 1, 0, 2),
