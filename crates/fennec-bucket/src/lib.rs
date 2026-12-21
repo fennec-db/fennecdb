@@ -1502,11 +1502,11 @@ impl Write for Counted<'_> {
 /// of its body is taken: from its start a `200`; past it a `206` whose
 /// range begins at `from` and runs to the object's end, its length that
 /// range's, its total the one held where one is, and its ETag, where it
-/// names one, the one `If-Match` held it to. A `206` short of the end
-/// passed as the whole object (review 11), one of another object's bytes
-/// spliced onto the first part where a store ignored `If-Match` (review
-/// 12), and a `200` or a `206` from elsewhere, cut off, had its bytes
-/// counted and read on from.
+/// names one, the one `If-Match` held it to. Until an outside review (20
+/// December 2026) a `206` short of the end passed as the whole object,
+/// another object's bytes could be spliced onto the first part where a
+/// store ignored `If-Match`, and a `200` or a `206` from elsewhere, cut
+/// off, had its bytes counted and read on from.
 fn fits(h: &answer::Head, from: u64, total: Option<u64>, etag: Option<&str>) -> io::Result<()> {
     let no = |what: &str| Err(io::Error::new(io::ErrorKind::InvalidData, what.to_string()));
     match (from, h.status) {

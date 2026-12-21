@@ -732,7 +732,11 @@ HTTPS itself once it is given a certificate.</p>
     fetches <b>32</b> objects at a time and checks those it holds within
     <b>64 MiB</b> of memory; a listing's page is read within <b>4 MiB</b>, and
     a store's request is tried again for <b>two minutes</b> at most (a
-    renewal for one renewal's time), backing off from 2 s to 30 s.</li>
+    renewal for one renewal's time), backing off from 2 s to 30 s, a
+    <code>Retry-After</code> waited out up to 30 s. A read cut off goes on
+    from where it was, its two minutes counted again from each try that
+    moved it, so a large image restored over a slow link survives a late
+    cut.</li>
 </ul>
 </details>
 

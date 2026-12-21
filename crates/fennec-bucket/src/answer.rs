@@ -66,7 +66,7 @@ impl Head {
     /// The seconds `Retry-After` asks: its number, or its date less the
     /// answer's own `Date` -- this machine's clock, `now`, where it has none
     /// -- and none for a date gone by. RFC 9110 §10.2.3 allows both forms;
-    /// a date was not read, and the store's wait not kept (review 12).
+    /// a date was once not read, and the store's wait not kept.
     pub fn asks(&self, now: i64) -> Option<u64> {
         self.retry_after.or_else(|| {
             let at = self.retry_at?;

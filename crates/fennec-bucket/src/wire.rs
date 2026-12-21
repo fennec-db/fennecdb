@@ -251,11 +251,12 @@ pub fn reusable<S: Wire>(a: &Answer, conn: &Conn<S>) -> bool {
 
 /// Whether a connection kept alive is still fit to reuse, looked at as it
 /// is taken: nothing left in its buffer, and its store silent -- no end
-/// (a FIN, a `close_notify`), no bytes, no TLS alert. Sent on a connection
-/// its store had ended, a request found it closed and went again at once,
-/// spending the call's one try sent at once; one an alert other than
-/// `close_notify` had ended failed outright, its `InvalidData` never tried
-/// again (review 15). The router's and the MCP bridge's pools look so too.
+/// (a FIN, a `close_notify`), no bytes, nor an alert of its session. Sent
+/// on a connection its store had ended, a request found it closed and went
+/// again at once, spending the call's one try sent at once; one an alert
+/// other than `close_notify` had ended failed outright, its `InvalidData`
+/// never tried again (an outside review, 20 December 2026). The router's
+/// and the MCP bridge's pools look so too.
 pub fn quiet<S: Wire>(conn: &mut Conn<S>) -> bool {
     conn.buffer().is_empty() && matches!(conn.get_mut().s.peer(), Ok(Peer::Quiet))
 }
