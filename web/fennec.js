@@ -4397,8 +4397,12 @@ export class FennecSync {
       if (res.status === 401) {
         // Read for its code -- a token past its `exp` is refused at the open
         // too -- before the stream is cancelled: the abort throws the body
-        // away, and a fetch read after it is told nothing.
-        const text = await textOf(res, c, ms, ANSWER_MOST).catch(() => '');
+        // away, and a fetch read after it is told nothing. Past the figure
+        // it is no answer, as the native core's: no token asked for it.
+        const text = await textOf(res, c, ms, ANSWER_MOST).catch((e) => {
+          if (e?.message === ANSWER_PAST) throw e;
+          return '';
+        });
         if (s.stream !== ctl) return;
         this.#cancel(s);
         // Opened with a token since replaced, it opens again with that one.

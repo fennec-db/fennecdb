@@ -1543,6 +1543,27 @@
       ]
     },
     {
+      "name": "a stream refused 401 with a body past the figure is no answer: no token is asked, and it opens again after the backoff",
+      "covers": "sync.html#answers, mobile.html#sync: an answer past 128 MiB is none, a 401's too, which every runner reads no code of",
+      "steps": [
+        {"do": "stream_status", "status": 401, "past": true},
+        {"do": "start", "expect": {"streams": [{"path": "/tasks/changes?status=eq.open"}], "waits": [[250, 325]], "status_error": "an answer past 128 MiB", "token_asked": false}},
+        {"do": "fire", "expect": {"streams": [{"path": "/tasks/changes?status=eq.open"}], "token_asked": false}},
+        {"do": "seed", "seq": 3, "rows": "@open", "expect": {"ready": true}}
+      ]
+    },
+    {
+      "name": "a seed the server ended at a row past the figure waits the retry_after its error names, the row named",
+      "covers": "http-reference.html#event-size, sync.html#answers: the server sends no row past 128 MiB; its error names the row, and a replica opens the stream again only after its retry_after, 300 s",
+      "steps": [
+        {"do": "start"},
+        {"do": "error", "error": "row 7's JSON passes the 128 MiB a client reads of an event: the shape reaches no replica while the row is that long", "retry_after": 300,
+          "expect": {"waits": [[300000, 390000]], "streams": [], "ready": false, "status_error": "row 7's JSON passes the 128 MiB"}},
+        {"do": "fire", "expect": {"streams": [{"path": "/tasks/changes?status=eq.open"}]}},
+        {"do": "seed", "seq": 3, "rows": "@open", "expect": {"ready": true}}
+      ]
+    },
+    {
       "name": "an event past the figure ends its stream there, what came before it kept, and the stream opens again from its cursor after the backoff",
       "covers": "sync.html#answers, mobile.html#sync: an event past 128 MiB ends the stream, naming it; the server sends none",
       "steps": [
