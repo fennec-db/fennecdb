@@ -1776,13 +1776,6 @@ every character past ASCII escaped to reading back as itself: its round
 trip alone, whose writer escapes none, never met a pair, and the reader
 before failed it within 32 runs.
 
-*Lenient where a strict parser refuses.* The same reader takes an unknown
-escape as the character it escapes (`\q` is `q`) and a raw control
-character inside a string, forms RFC 8259 (section 9) lets a parser accept.
-No valid text is read two ways, so no caller's authority differs from a
-strict parser's; refusing them would narrow the HTTP API, so it is a choice
-made before 1.0 or not at all.
-
 ## The path of a request
 
 A request's path is decoded as a query value is (`http::percent_decode`):

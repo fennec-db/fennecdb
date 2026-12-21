@@ -879,8 +879,10 @@ the rows matching your filter, then each change to them as it happens.</p>
 
 <p>Each event is one <code>event:</code> line, one <code>data:</code> line of
 single-line JSON and an empty line; the server never splits a payload over
-several <code>data:</code> lines, and the clients rely on that: they join
-the lines of an event without a separator.</p>
+several <code>data:</code> lines, and the clients rely on that: the
+JavaScript client's <code>sseEvents</code> joins an event's lines with a line
+break, as the HTML standard reads a stream, and the other clients and the
+native library's sync join them without a separator.</p>
 
 <p>A seed whose rows pass 1 MiB of JSON comes in parts, each an
 <code>event: seed</code> of the same <code>seq</code>. The first has no
