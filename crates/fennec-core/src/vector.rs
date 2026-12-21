@@ -7875,10 +7875,6 @@ mod tests {
         }
     }
 
-    /// A restore normalises the documents' vectors eight at a time, a share
-    /// of nodes to a thread: the arena it ends with holds the bits the one it
-    /// restored held, over tombstones between them and on either side of a
-    /// share's edge, and a last batch short of eight.
     /// A vector whose squares sum past an `f32`, or to a subnormal or zero
     /// one, is made the unit vector its direction is, by every path that
     /// makes one -- the arena's, a query's, a length -- and one whose sum
@@ -7938,6 +7934,10 @@ mod tests {
         assert_eq!(normalized(&[0.0, 0.0]), vec![0.0, 0.0]);
     }
 
+    /// A restore normalises the documents' vectors eight at a time, a share
+    /// of nodes to a thread: the arena it ends with holds the bits the one it
+    /// restored held, over tombstones between them and on either side of a
+    /// share's edge, and a last batch short of eight.
     #[test]
     fn a_restored_arena_holds_the_vectors_it_had_bit_for_bit() {
         let mut rng = Rng(29);
