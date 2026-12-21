@@ -58,10 +58,10 @@ token's rules, and the bridge decides nothing: <code>--read-only</code>,
 <code>--tls-ca</code> and <code>--token-env</code> are refused with
 <code>--file</code>.</p>
 
-<p>A message is one line of at most 64 MB, the endpoint's body bound: a
+<p>A message is one line of at most 64 MiB, the endpoint's body bound: a
 longer one is answered as one (no id: it is not read) and read past, and
 the next line is served. The bridge holds its server's answer to the same
-64 MB, framed by its length or its chunks, and waits 60 seconds at most
+64 MiB, framed by its length or its chunks, and waits 60 seconds at most
 between two bytes, sending a message or reading its answer: past either, or
 on an answer it cannot read, the message is answered as the bridge's own
 error (<code>-32603</code>, saying why) and never sent again — the call may

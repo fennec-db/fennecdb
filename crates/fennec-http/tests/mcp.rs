@@ -2043,8 +2043,9 @@ fn stdio_answers_a_line_with_a_line_and_a_notification_with_nothing() {
     assert!(lines[3].contains("-32700"));
 }
 
-/// A line past stdio's 64 MiB is answered as one past it and read past,
-/// held no further than its bound, and the line after it is served.
+/// A line of stdio's 64 MiB is served; one past it is answered as one past
+/// it and read past, held no further than its bound, and the line after it
+/// is served.
 #[test]
 fn a_stdio_line_past_its_bound_is_refused_and_the_next_is_served() {
     let mut db = Database::new();
@@ -2060,20 +2061,28 @@ fn a_stdio_line_past_its_bound_is_refused_and_the_next_is_served() {
         run: mcp::Run::local(),
         tenant: None,
     };
-    let mut input = vec![b' '; (64 << 20) + 1];
+    // A line of the bound, its `\n` counted, is answered; one byte more is
+    // not.
+    let most = 64 << 20;
+    let mut input = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_vec();
+    input.resize(most - 1, b' ');
+    input.push(b'\n');
+    input.resize(2 * most + 1, b' ');
     input.extend_from_slice(b"\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
     let mut out = Vec::new();
     mcp::serve_lines(&ctx, &input[..], &mut out).unwrap();
     let out = String::from_utf8(out).unwrap();
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 2, "{out}");
-    let v = fennec_core::json::parse_json(lines[0]).unwrap();
+    assert_eq!(lines.len(), 3, "{out}");
+    let pong = |id: i64| {
+        fennec_core::json::parse_json(&format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#))
+            .unwrap()
+    };
+    assert_eq!(fennec_core::json::parse_json(lines[0]).unwrap(), pong(1));
+    let v = fennec_core::json::parse_json(lines[1]).unwrap();
     assert_eq!(at(&v, &["error", "code"]), &Value::Int(-32600));
     assert!(text(at(&v, &["error", "message"])).contains("longer than 67108864 bytes"));
-    assert_eq!(
-        fennec_core::json::parse_json(lines[1]).unwrap(),
-        fennec_core::json::parse_json(r#"{"jsonrpc":"2.0","id":2,"result":{}}"#).unwrap()
-    );
+    assert_eq!(fennec_core::json::parse_json(lines[2]).unwrap(), pong(2));
 }
 
 #[test]

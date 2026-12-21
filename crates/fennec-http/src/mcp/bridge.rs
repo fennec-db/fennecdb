@@ -40,7 +40,9 @@ use std::time::Duration;
 /// as long as it does by default has given up on the call by then; a flag
 /// would only grow the command line. Between two bytes, not over the whole
 /// answer: a large one read slowly is read.
-pub const IDLE: Duration = Duration::from_secs(60);
+pub const IDLE: Duration = Duration::from_secs(IDLE_SECS);
+/// [`IDLE`] in seconds, as limits.html says it (`limits_docs` reads it here).
+const IDLE_SECS: u64 = 60;
 
 /// Where the bridge posts: the endpoint's address -- `host:port`, or
 /// `https://host:port` over TLS ([`crate::dial::tls_of`]) -- its `Host`,
@@ -461,8 +463,12 @@ mod tests {
             let wire = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\r\n");
             assert_eq!(read(wire.as_bytes()).unwrap(), (status, Vec::new(), true));
         }
-        // Past a line's bound by its length, refused before a byte of it.
+        // A line's bound taken whole, and past it by its length refused
+        // before a byte of it is read.
         let most = super::super::LINE_MOST;
+        let mut whole = format!("HTTP/1.1 200 OK\r\nContent-Length: {most}\r\n\r\n").into_bytes();
+        whole.resize(whole.len() + most, b' ');
+        assert_eq!(read(&whole).unwrap().1.len(), most);
         let past = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", most + 1);
         refused(past.as_bytes(), &format!("past the {most}"));
         let past = format!(
