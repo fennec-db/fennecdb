@@ -481,7 +481,7 @@ writing it (MinIO's measured answer), a listing out of order, outside its
 prefix, of a size of 2^60, naming its own page as the next, or chunked
 without end.
 
-**Tests.** `src/sign.rs` holds the signer to `sigv4_vectors.txt`: fifteen
+**Tests.** `src/sign.rs` holds the signer to `sigv4_vectors.txt`: 24
 cases of AWS's SigV4 suite as botocore carries it (those whose path needs
 no normalization, which S3 never does, a session token's among them) and
 S3's four worked examples (a GET with a range, a PUT, a subresource, a

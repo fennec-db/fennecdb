@@ -1167,7 +1167,9 @@ under it that no line wrote is refused by its key where a listing meets
 it, and one whose key begins with a line's stops the line's listing on R2,
 which lists it out of order. AWS S3, Cloudflare R2, MinIO, SeaweedFS and other
 S3-compatible stores; <code>--s3-endpoint</code> names one that is not
-AWS's. A node's tenants go into a bucket too, a line each under one root
+AWS's. What ran where: SeaweedFS 4.57 runs weekly in CI, MinIO (the
+2025-07-23 build) and R2 were run by hand in December 2026, and AWS S3 has
+not been run. A node's tenants go into a bucket too, a line each under one root
 (<a href="#node-archive-bucket">Into a bucket</a>).</p>
 
 <pre data-lang="bash">export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
