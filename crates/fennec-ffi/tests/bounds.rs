@@ -409,7 +409,10 @@ fn a_sync_reads_its_config_and_events_to_their_length() {
     let (code, r) = feed(FENNEC_SYNC_POLL, 0, NULL_MAX);
     assert_eq!(code, FENNEC_MISUSE, "{r}");
     assert!(r.contains("the bytes are null"), "{r}");
-    assert_eq!(feed(FENNEC_SYNC_BYTES, 0, (std::ptr::null(), 4)).0, FENNEC_MISUSE);
+    assert_eq!(
+        feed(FENNEC_SYNC_BYTES, 0, (std::ptr::null(), 4)).0,
+        FENNEC_MISUSE
+    );
     assert_eq!(feed(FENNEC_SYNC_POLL, 0, NONE).0, FENNEC_OK);
     assert_eq!(feed(u32::MAX, 0, NONE).0, FENNEC_MISUSE);
     for status in [i32::MIN, -1, 0, 200, i32::MAX] {
