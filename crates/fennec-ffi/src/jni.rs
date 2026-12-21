@@ -533,8 +533,7 @@ mod tests {
         // SAFETY: the stand-in `JNIEnv` holds what `answer` calls.
         let bytes = answered(|env| unsafe { answer(env, crate::FENNEC_QUERY, b"{}") });
         assert_eq!(bytes, [crate::FENNEC_QUERY as u8, b'{', b'}']);
-        // None after the code: the code alone, the payload's region never
-        // asked for.
+        // None after the code: the code alone.
         // SAFETY: as above.
         let bytes = answered(|env| unsafe { answer(env, crate::FENNEC_OK, b"") });
         assert_eq!(bytes, [crate::FENNEC_OK as u8]);
