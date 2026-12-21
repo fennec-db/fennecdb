@@ -134,6 +134,12 @@ freeze and before the release left the source frozen with nothing naming
 it -- and the moves finished by the regions' routers, which each know one
 end alone.
 
+A move undone drops its note before it thaws its source: a note names a
+source frozen since its export, which a finish takes forward where the
+region it goes to holds the tenant, and a source thawed with its note kept
+would have lost to that finish the writes it took after; the note not
+dropped, the source stays frozen for the repair to undo the move.
+
 What a move costs in directory writes, each a synced block of a few rows:
 into a region keeping its own directory, from one the global directory
 keeps, the global directory's export mark (`place(.., Moving)`), the note,
@@ -160,9 +166,10 @@ reach would leave uncounted; a repair names each under `failed`. Asked at
 every scrape, it would put a call to every region on a path Prometheus
 times out; counted from the note alone, it would miss a home a region lost
 otherwise. `tests/region_leases.rs` holds each step: a move into us whose
-directory refuses to record it and one out of us whose release us's
-directory refuses, each undone -- the tenant on its node taking writes,
-nothing of it in the other region, no note left; a flip refused after the
+directory refuses to record it, one out of us whose landing the global
+directory does not note and one whose release us's directory refuses, each
+undone -- the tenant on its node taking writes, nothing of it in the other
+region, no note left; a flip refused after the
 release, named and counted until the disk is back and finished by the
 repair after; and a global router killed at each step of a move each way
 (`Router::stop_moves_at`: `noted`, `exported`, `landed`, `released`,
