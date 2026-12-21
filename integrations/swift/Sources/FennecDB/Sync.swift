@@ -219,7 +219,8 @@ extension Fennec {
     /// Nothing bounds its time, since it may wait on a sign-in, so it must
     /// return: time out its own requests to the issuer and throw. One that
     /// never returns holds the sync, `token` `.asked`, until the app hands
-    /// a token over itself (`setToken`). `path` is one account's: a replica
+    /// a token over itself (`setToken`); `close()` cancels its task, and
+    /// what it hands over after goes nowhere. `path` is one account's: a replica
     /// is never opened for another, and keeps the account of the first
     /// token it is handed -- a JWT's `iss` and `sub`, any other token the
     /// server's own -- so a start with another account's token throws, the
@@ -280,6 +281,9 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     /// The provider is at work, on the queue's word: one call is out at a
     /// time.
     private var providing = false
+    /// The provider's call, on the queue's word: cancelled as the replica
+    /// stops, where one waiting on a sign-in went on after the close.
+    private var asking: Task<Void, Never>?
 
     init(db: Fennec, url: String, token: String?, provider: (@Sendable (TokenRefusal) async throws -> String)?) {
         self.db = db
@@ -443,6 +447,8 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         guard !stopped else { return }
         feed(UInt32(FENNEC_SYNC_SIGNAL), 0, bytes: Array(#"{"stop":true}"#.utf8))
         stopped = true
+        asking?.cancel()
+        asking = nil
         for t in tasks.values { t.cancel() }
         tasks.removeAll()
         session.invalidateAndCancel()
@@ -494,7 +500,7 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
                     let refusal = TokenRefusal(
                         errorCode: a["code"]?.string, hadToken: a["had_token"]?.bool ?? true,
                         attempt: a["attempt"]?.int ?? 1)
-                    Task {
+                    asking = Task {
                         do {
                             let t = try await provider(refusal)
                             self.provided(t.isEmpty ? nil : t, why: "it handed over no token")
@@ -536,6 +542,7 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         let bytes = Array(Value.object(fields).json.utf8)
         queue.async {
             self.providing = false
+            self.asking = nil
             self.feed(UInt32(FENNEC_SYNC_SIGNAL), 0, bytes: bytes)
         }
     }

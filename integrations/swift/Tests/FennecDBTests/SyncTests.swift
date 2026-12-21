@@ -122,6 +122,27 @@
             try await db.close()
         }
 
+        /// A provider still at work -- waiting on a sign-in that never comes
+        /// -- has its task cancelled by the close, where it went on after
+        /// it, holding the replica.
+        @Test func aTokenProviderAtWorkIsCancelledByTheClose() async throws {
+            let s = try await Server("token-close", token: "right")
+            defer { s.stop() }
+            let asked = Box(false)
+            let cancelled = Box(false)
+            let db = try await Fennec.sync(
+                url: s.url, shapes: [open], path: try scratch("sync-token-close"),
+                tokenProvider: { _ in
+                    asked.set { _ in true }
+                    while !Task.isCancelled { try? await Task.sleep(nanoseconds: 10_000_000) }
+                    cancelled.set { _ in true }
+                    throw CancellationError()
+                })
+            try await eventually("the ask") { asked.get() }
+            try await db.close()
+            try await eventually("the provider cancelled") { cancelled.get() }
+        }
+
         @Test func aLiveQueryRunsAgainOnAServerWrite() async throws {
             let s = try await Server("live")
             defer { s.stop() }
