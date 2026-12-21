@@ -2068,8 +2068,8 @@ fn widening(narrow: usize, wide: usize, width: usize, pinned: bool) -> Database 
 /// `SEED_PART` and one row at most, whichever way it is read: on the
 /// shape's pin, on the rows the lock answered, or whole. Checked once a
 /// page, with the next page sized by the narrow rows, 1 000 rows of 100
-/// bytes and then rows of 10 KB made one part of about 95 MB; a shape read
-/// whole a part and 64 rows.
+/// bytes and then rows of 10 KB made one part of about 95 MB, and a shape
+/// read whole parts of a mebibyte and 64 of its rows.
 #[test]
 fn a_seed_whose_rows_grow_wider_keeps_each_part_to_a_part_and_a_row() {
     const WIDTH: usize = 4_000;

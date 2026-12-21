@@ -2273,13 +2273,8 @@ const PAGE_FEWEST: usize = 64;
 const PAGE_MOST: usize = 1 << 16;
 
 /// A part's text's room: its bytes, and an eighth more for the row that
-/// takes it past them. Reserved once the text passes [`PART_SMALL`]:
-/// reserved as every part began, each seed held a mebibyte and an eighth
-/// of address space -- a live query's, one event of about 40 bytes,
-/// among them -- and grown from nothing to the mebibyte, the text would
-/// double past it to two.
+/// takes it past them -- reserved where rows will fill it ([`Part::room`]).
 const PART_ROOM: usize = SEED_PART + SEED_PART / 8;
-const PART_SMALL: usize = 1 << 16;
 
 /// What a seed's rows are read from ([`seed`]): one is made a seed and
 /// moved into [`send_seed`] once, so the pin's size beside the other
@@ -2719,9 +2714,8 @@ struct Part {
     history: Option<crate::http::Fork>,
     n: u64,
     rows: usize,
-    /// The bytes of every row written, across the parts: what sizes the
-    /// next page ([`send_seed`]).
-    bytes: usize,
+    /// The bytes of the parts sent ([`Part::written`]).
+    sent: usize,
 }
 
 impl Part {
@@ -2732,7 +2726,7 @@ impl Part {
             history,
             n: 0,
             rows: 0,
-            bytes: 0,
+            sent: 0,
         };
         p.begin();
         p
@@ -2755,29 +2749,79 @@ impl Part {
     /// rows that grew wider than the rows before it -- sized by those --
     /// made one part of about 95 MB (1 000 rows of 100 bytes, then rows of
     /// 10 KB), held as its text and its gzip at once.
+    ///
+    /// `last` where no row of the seed follows these.
     fn push(
         &mut self,
         out: &mut impl Out,
         columns: &[String],
         rows: &[Row],
+        last: bool,
     ) -> std::io::Result<()> {
-        for row in rows {
-            if self.rows > 0 {
-                if self.full() {
-                    self.send(out, true)?;
-                } else {
-                    self.text.push(',');
-                }
+        use fennec_core::json::row_object_into;
+        let mut rows = rows.iter();
+        let Some(first) = rows.next() else {
+            return Ok(());
+        };
+        if self.rows > 0 {
+            match self.full() {
+                true => self.send(out, true)?,
+                false => self.text.push(','),
             }
-            self.rows += 1;
-            let at = self.text.len();
-            if at >= PART_SMALL && self.text.capacity() < PART_ROOM {
-                self.text.reserve(PART_ROOM - at);
-            }
-            fennec_core::json::row_object_into(&mut self.text, columns, row, None, &mut [], 0);
-            self.bytes += self.text.len() - at;
         }
-        Ok(())
+        self.rows += 1;
+        let at = self.text.len();
+        row_object_into(&mut self.text, columns, first, None, &mut [], 0);
+        self.room((self.text.len() - at).saturating_mul(rows.len()), last);
+        // The rows while the part has room, and the part sent where one
+        // comes past it: asked in the loop beside the row, with the send
+        // inside it, a seed of 5 000 rows took 15 instructions a row more.
+        loop {
+            while !self.full() {
+                let Some(row) = rows.next() else {
+                    return Ok(());
+                };
+                self.text.push(',');
+                self.rows += 1;
+                row_object_into(&mut self.text, columns, row, None, &mut [], 0);
+            }
+            let Some(row) = rows.next() else {
+                return Ok(());
+            };
+            self.send(out, true)?;
+            self.rows += 1;
+            row_object_into(&mut self.text, columns, row, None, &mut [], 0);
+        }
+    }
+
+    /// The bytes written into the parts so far, the sent ones' and this
+    /// one's: what sizes the next page ([`send_seed`]). Counted a part,
+    /// not a row: a seed's every row paid for its count otherwise.
+    fn written(&self) -> usize {
+        self.sent + self.text.len()
+    }
+
+    /// Room for `more` bytes past the text, as the first of a page's rows
+    /// is written, by what it took: the part's whole room
+    /// ([`PART_ROOM`]) where the rows reach it or more follow them, else
+    /// theirs and an eighth -- the first row of a shape is often its
+    /// shortest, its id and its numbers the fewest digits, and the rest,
+    /// past a room of its size exactly, were copied into a text twice it.
+    /// Reserved as every part began, a mebibyte and an
+    /// eighth, each seed held it -- a live query's, one event of about 40
+    /// bytes, among them; reserved once the text passed 64 KiB, a seed of
+    /// 800 rows (130 KB) took 4% longer, its text doubled to 64 KiB and
+    /// copied into the room, and grown by doubling alone, a part would be
+    /// copied all the way to a mebibyte and doubled past it to two.
+    fn room(&mut self, more: usize, last: bool) {
+        let want = (self.text.len().saturating_add(more)).saturating_add(more / 8);
+        let want = match last && want < SEED_PART {
+            true => want,
+            false => PART_ROOM,
+        };
+        if want > self.text.capacity() {
+            self.text.reserve_exact(want - self.text.len());
+        }
     }
 
     fn full(&self) -> bool {
@@ -2800,6 +2844,7 @@ impl Part {
         self.text.push_str("}\n\n");
         out.send(self.text.as_bytes())?;
         self.n += 1;
+        self.sent += self.text.len();
         self.begin();
         Ok(())
     }
@@ -2829,7 +2874,7 @@ fn send_seed(
         Source::Whole(rs) => {
             if !quiet {
                 let rs = rs.answered();
-                part.push(out, &rs.columns, &rs.rows)?;
+                part.push(out, &rs.columns, &rs.rows, true)?;
             }
             part.send(out, false)?;
             return Ok(Sent::Done);
@@ -2866,12 +2911,12 @@ fn send_seed(
             Err(e) => return Ok(Sent::Failed(e)),
         };
         first = false;
-        let before = part.bytes;
+        let before = part.written();
         if !quiet {
             let rs = rs.answered();
-            part.push(out, &rs.columns, &rs.rows)?;
+            part.push(out, &rs.columns, &rs.rows, done)?;
         }
-        let page = part.bytes - before;
+        let page = part.written() - before;
         if done {
             if checked {
                 let guard = crate::held::read(db);
@@ -2893,7 +2938,7 @@ fn send_seed(
             part.send(out, true)?;
         }
         let room = SEED_PART.saturating_sub(part.text.len());
-        want = next_page(room, (rows, part.bytes), (read, page));
+        want = next_page(room, (rows, part.written()), (read, page));
     }
 }
 
@@ -3558,7 +3603,7 @@ mod tests {
             .collect();
         let mut out = Vec::new();
         let mut part = Part::new(7, None);
-        part.push(&mut out, &columns, &rows).unwrap();
+        part.push(&mut out, &columns, &rows, true).unwrap();
         part.send(&mut out, false).unwrap();
         let text = String::from_utf8(out).unwrap();
         let events: Vec<&str> = text.split_terminator("\n\n").collect();
@@ -3575,13 +3620,17 @@ mod tests {
             assert_eq!(data.ends_with(r#","more":true}"#), i + 1 < events.len());
         }
         assert_eq!(text.matches(r#"{"title":"#).count(), rows.len());
+        // A short seed's text holds its rows; one whose rows follow, a
+        // part's room.
         let mut short = Part::new(7, None);
-        short.push(&mut Vec::new(), &columns, &rows[..3]).unwrap();
-        assert!(
-            short.text.capacity() < PART_SMALL,
-            "{}",
-            short.text.capacity()
-        );
+        short
+            .push(&mut Vec::new(), &columns, &rows[..3], true)
+            .unwrap();
+        assert!(short.text.capacity() < 1_024, "{}", short.text.capacity());
+        let mut long = Part::new(7, None);
+        long.push(&mut Vec::new(), &columns, &rows[..3], false)
+            .unwrap();
+        assert!(long.text.capacity() >= PART_ROOM);
     }
 
     /// A replica that takes an image can land on a lower change than it
