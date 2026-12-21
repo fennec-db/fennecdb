@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { running, serve } from './dev.mjs';
 import * as cluster from './entry/cluster.mjs';
-import { BUFFER_AT, State, clientMark, configure, corsHeaders, entry, hooked, judged, markKey, passed, percentDecode, segments, sentHeaders } from './entry/entry.js';
+import { BUFFER_AT, State, clientMark, configure, corsHeaders, entry, hooked, judged, markKey, passed, percentDecode, segments, sentHeaders, slashed } from './entry/entry.js';
 
 const { DATA, ORIGIN, ROOT, query, request, shard, until } = cluster;
 
@@ -88,6 +88,9 @@ test('a path is read as fennec-http reads one: decoded, then cut at its slashes'
     assert.deepEqual(segments(p), ['t', 'acme', '_replication'], p);
   }
   assert.deepEqual(segments('/%74/%61cme/query'), ['t', 'acme', 'query']);
+  // An encoded slash, which fennec-http refuses before it routes (400).
+  for (const p of ['/t/acme%2F_replication', '/t/acme/%2f_replication', '/a%2Fb', '/%2F']) assert.equal(slashed(p), true, p);
+  for (const p of ['/t/acme/%5Freplication', '/t/acme/notes', '/a%2', '/a%2G', '/a%25%32F']) assert.equal(slashed(p), false, p);
 });
 
 test('the configuration is read, and refused where it names nothing to send to', () => {
@@ -570,8 +573,6 @@ describe('the entry in front of two regions', { skip, timeout: 300_000 }, () => 
     const spelled = [
       '/t/acme/%5Freplication',
       '/t/acme/%5freplication',
-      '/t/acme%2F_replication',
-      '/t/acme/%2F_replication',
       '/t//acme//_replication',
       '/t/%61cme/_repl%69cation',
       '/%5Freplication',
@@ -592,6 +593,13 @@ describe('the entry in front of two regions', { skip, timeout: 300_000 }, () => 
       assert.equal(r.status, 404, path);
       assert.match(r.header('content-type'), /application\/json/, path);
       // Its own answers carry the routers' CORS headers, once.
+      assert.deepEqual(r.all('access-control-allow-origin'), [ORIGIN], path);
+    }
+    // An encoded slash is refused, as the router and the node refuse it.
+    for (const path of ['/t/acme%2F_replication', '/t/acme/%2F_replication', '/t/acme%2fnotes', '/_shard%2Ftenants']) {
+      const r = await request(`${front.url}${path}`, { headers: { Authorization: `Bearer ${ROOT}` } });
+      assert.equal(r.status, 400, path);
+      assert.match(r.text, /encoded slash/, path);
       assert.deepEqual(r.all('access-control-allow-origin'), [ORIGIN], path);
     }
   });
