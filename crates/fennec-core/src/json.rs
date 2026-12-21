@@ -1810,7 +1810,11 @@ mod tests {
         let most = whole.len() / 10;
         let mut out = String::new();
         assert!(!rows_array_within(&mut out, &rs, most));
-        assert!(out.len() > most && out.len() <= most + row, "{} of {most}", out.len());
+        assert!(
+            out.len() > most && out.len() <= most + row,
+            "{} of {most}",
+            out.len()
+        );
         let mut out = String::new();
         assert!(rows_array_within(&mut out, &rs, whole.len()));
         assert_eq!(out, whole);
@@ -1818,8 +1822,14 @@ mod tests {
         assert!(!rows_array_within(&mut out, &rs, whole.len() - 1));
         // The refusal names the bound, the flag and how to page.
         let why = past_answer(most).to_string();
-        assert!(why.contains(PAST_ANSWER) && why.contains(&most.to_string()), "{why}");
-        assert!(why.contains("--http-max-answer-bytes") && why.contains("limit"), "{why}");
+        assert!(
+            why.contains(PAST_ANSWER) && why.contains(&most.to_string()),
+            "{why}"
+        );
+        assert!(
+            why.contains("--http-max-answer-bytes") && why.contains("limit"),
+            "{why}"
+        );
     }
 
     /// The words skipped eight bytes at a time escape as a byte at a

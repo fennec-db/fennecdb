@@ -3237,7 +3237,12 @@ fn handle_for(
             Ok(resp) => {
                 let resp = shown(shows, mask.as_ref(), &guard, resp);
                 statements::rows(counted(&resp));
-                api::render(&resp, &routed.shape, fennec_core::VERSION, cfg.max_answer_bytes)
+                api::render(
+                    &resp,
+                    &routed.shape,
+                    fennec_core::VERSION,
+                    cfg.max_answer_bytes,
+                )
             }
             Err(e) => error_response(&e),
         }
@@ -5310,7 +5315,13 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     let most = cfg.max_answer_bytes;
     if stmts.iter().all(|(s, _)| reading(s)) && stmts.iter().any(|(s, _)| !s.is_read_only()) {
         let lines = (&stmts[..], &masks[..]);
-        if let Some(r) = read_batch(db, lines, unscoped.as_deref(), who, (true, cfg.come_back, most)) {
+        if let Some(r) = read_batch(
+            db,
+            lines,
+            unscoped.as_deref(),
+            who,
+            (true, cfg.come_back, most),
+        ) {
             return r;
         }
     }
@@ -5484,7 +5495,10 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         guard.rollback();
         let held = held_plan(&guard, before);
         let seq = Some(At::of(&guard));
-        let resp = with_seq(api::render_batch(&results, fennec_core::VERSION, usize::MAX), seq);
+        let resp = with_seq(
+            api::render_batch(&results, fennec_core::VERSION, usize::MAX),
+            seq,
+        );
         // Held, kept back for its wait's end; with nothing to look for, not
         // held, and answered once what it read is durable.
         return match held {

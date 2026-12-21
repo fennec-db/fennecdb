@@ -692,7 +692,11 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
         }
     }
     match r {
-        Ok(resp) => api::render_any(&resp, fennec_core::VERSION, crate::answer_most(ctx.cfg, &stmt)),
+        Ok(resp) => api::render_any(
+            &resp,
+            fennec_core::VERSION,
+            crate::answer_most(ctx.cfg, &stmt),
+        ),
         Err(e) => crate::error_response(&e),
     }
 }

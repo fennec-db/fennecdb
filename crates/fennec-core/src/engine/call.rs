@@ -296,10 +296,12 @@ impl Database {
         for s in guards {
             self.query(s, &callee.values)?;
         }
-        Ok(match self.query_json_within(last, &callee.values, out, most)? {
-            Some(n) => CallRead::Json(n),
-            None => CallRead::Answer(self.query(last, &callee.values)?),
-        })
+        Ok(
+            match self.query_json_within(last, &callee.values, out, most)? {
+                Some(n) => CallRead::Json(n),
+                None => CallRead::Answer(self.query(last, &callee.values)?),
+            },
+        )
     }
 
     /// `f` -- a call's body run under the write lock -- with this thread's

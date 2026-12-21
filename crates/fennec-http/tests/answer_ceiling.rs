@@ -88,9 +88,7 @@ fn a_read_past_the_ceiling_is_refused_whole_at_it_answered() {
     let access = Arc::new(Access::new(SECRET, POLICY).unwrap());
     let db = seeded(&access);
     let whole = serve(&db, &access, usize::MAX);
-    let customer = access
-        .mint(r#"{"sub":"u0","role":"customer"}"#)
-        .unwrap();
+    let customer = access.mint(r#"{"sub":"u0","role":"customer"}"#).unwrap();
     let lines = format!("{}\n{}", query("get t limit 30"), query("get t offset 30"));
     let asks: [(&str, &str, &str, String); 9] = [
         // A `get` written from the stored documents, by its route and by
@@ -118,8 +116,16 @@ fn a_read_past_the_ceiling_is_refused_whole_at_it_answered() {
         let (status, refused) = ask(under, token, method, target, body);
         assert_eq!(status, 413, "{method} {target} {body}: {refused}");
         let bound = (answer.len() - 1).to_string();
-        for word in [fennec_core::json::PAST_ANSWER, &bound, "--http-max-answer-bytes", "limit"] {
-            assert!(refused.contains(word), "{method} {target} {body}: {refused}");
+        for word in [
+            fennec_core::json::PAST_ANSWER,
+            &bound,
+            "--http-max-answer-bytes",
+            "limit",
+        ] {
+            assert!(
+                refused.contains(word),
+                "{method} {target} {body}: {refused}"
+            );
         }
     }
     // A page the ceiling holds is answered whole beside the refusal.
@@ -141,5 +147,8 @@ fn a_read_past_the_ceiling_is_refused_whole_at_it_answered() {
     assert_eq!(status, 200, "{wrote}");
     assert!(wrote.len() > 3_000 && wrote.contains(&pad));
     let (status, _) = ask(small, ROOT, "GET", "/t?n=eq.61", "");
-    assert_eq!(status, 413, "the row it wrote is past the ceiling as a read");
+    assert_eq!(
+        status, 413,
+        "the row it wrote is past the ceiling as a read"
+    );
 }

@@ -926,7 +926,9 @@ fn main() {
             "--http-max-answer-bytes" => {
                 let v = next(&mut i, "--http-max-answer-bytes");
                 let Some(n) = fennec_http::quota::size(&v) else {
-                    fail(&format!("--http-max-answer-bytes expects a size, got `{v}`"));
+                    fail(&format!(
+                        "--http-max-answer-bytes expects a size, got `{v}`"
+                    ));
                 };
                 http_cfg.max_answer_bytes = match n {
                     0 => usize::MAX,
