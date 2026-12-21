@@ -1601,3 +1601,77 @@ fn a_global_router_killed_at_each_step_of_a_move_out_of_a_region_finishes_it_sta
         }
     }
 }
+
+/// Refuses, as a failing disk would, a move's note written landed
+/// (`Directory::move_landed`) while `0` holds: the step between a move's
+/// install in a region the global directory keeps and its release.
+struct FailLanding(Arc<AtomicBool>);
+
+impl fennec_core::prelude::Hook for FailLanding {
+    fn name(&self) -> &str {
+        "fail-landing"
+    }
+    fn rewrites(&self) -> bool {
+        false
+    }
+    fn before_write(
+        &self,
+        schema: &fennec_core::prelude::Schema,
+        _: fennec_core::prelude::WriteOp,
+        doc: &mut fennec_core::prelude::Document,
+    ) -> fennec_core::prelude::Result<()> {
+        let landed = matches!(
+            doc.get("landed"),
+            Some(fennec_core::prelude::Value::Bool(true))
+        );
+        if schema.name == "moves" && landed && self.0.load(Ordering::SeqCst) {
+            return Err(fennec_core::prelude::Error::Io(
+                "the directory's disk is gone".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl fennec_core::prelude::Plugin for FailLanding {
+    fn name(&self) -> &str {
+        "fail-landing"
+    }
+    fn init(&self, reg: &mut fennec_core::prelude::Registry) -> fennec_core::prelude::Result<()> {
+        reg.register_hook(Arc::new(FailLanding(Arc::clone(&self.0))));
+        Ok(())
+    }
+}
+
+/// A move out of a region keeping its own directory whose image eu1 took,
+/// but whose landing the global directory does not note, is undone before
+/// that region lets the tenant go: eu1's copy deleted, the note dropped,
+/// the tenant thawed in us and taking writes.
+#[test]
+fn a_move_whose_landing_the_global_directory_refuses_is_undone() {
+    let w = World::new("landing");
+    made_in_eu(&w, "acme");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    w.replicated("acme");
+    let refusing = Arc::new(AtomicBool::new(true));
+    let plugin = FailLanding(Arc::clone(&refusing));
+    w.global_db
+        .write()
+        .unwrap()
+        .install_plugin(&plugin)
+        .unwrap();
+    let (status, body) = move_to(&w, "acme", "eu");
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("the directory's disk is gone"), "{body}");
+    assert_eq!(w.globally("acme"), (Some("@us".into()), false));
+    assert!(w.in_us("acme").is_some());
+    assert!(!w.files_of("acme")[0], "eu1 kept the image");
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+
+    refusing.store(false, Ordering::SeqCst);
+    let (status, body) = move_to(&w, "acme", "eu");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
+    assert!(write_one(&w, "acme").contains(r#""count":3"#));
+}
