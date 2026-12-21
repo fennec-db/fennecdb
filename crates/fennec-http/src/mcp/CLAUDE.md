@@ -15,7 +15,9 @@ schema or compacts. A named statement the token may call is a `call_<name>`
 tool, its answer held to the bounds before a write's block lands
 (`mcp::land`), its `outputSchema` admitting every answer the server writes
 and its refusal (`type_schema`'s `Way::Out`), since a client fails the whole
-call past it. A tenant's write refused for a freeze or a lapsed lease is the
-tool's 503 to come back (`tools::come_back`), and a request carrying
+call past it. A write run read-only for its tenant's freeze or lapsed
+lease, or its bucket home's lease or lag, is the tool's 503 to come back
+(`tools::come_back`); one its client marked `Fennec-Read` or a read-only
+server ran keeps its 403, as `/query`'s does. A request carrying
 `Idempotency-Key` is refused before anything runs: no tool's write keeps
 one, and a router sends a keyed POST again.

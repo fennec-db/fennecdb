@@ -553,35 +553,49 @@ pub(super) fn write_served(ctx: &Ctx, text: &str, params: &[Value]) -> crate::ht
         keep_alive: false,
     };
     let resp = crate::handle_query(ctx.db, ctx.cfg, &req, ctx.who);
-    match ctx.tenant {
-        Some(t) if resp.status == 403 => come_back(t, ctx.cfg, resp),
-        _ => resp,
+    // A write the server's mode or its client's mark ran read-only keeps
+    // its own 403, as `/query`'s does (`handle_admitted`): told to come
+    // back, a write marked `Fennec-Read: replica` went to the same replica
+    // again, and never learnt to drop the header.
+    match resp.status == 403 && (ctx.cfg.come_back || !ctx.cfg.read_only) {
+        true => come_back(ctx, resp),
+        false => resp,
     }
 }
 
-/// A tenant's write refused for its freeze or its lapsed lease -- run
-/// read-only for it (`Config::come_back`), or refused by the engine's
-/// fence as its block landed -- told to come back (503, a second), as
-/// `/query`'s own answer is (`handle_admitted`, `answered_under_lease`).
-/// Inside the 200 the transport answers, the read-only mode's 403 reached
-/// the model as a server in read-only mode, which an agent gives up on or
-/// tells its user of, for the seconds a move or a failover takes. Only
+/// A write refused while its tenant is frozen or its lease lapsed, or its
+/// server whose home is a bucket is past its lease or its archive's lag
+/// bound -- run read-only for it (`Config::come_back`) -- told to come
+/// back (503, a second), as `/query`'s own answer is (`handle_admitted`,
+/// `handle_home`). Inside the 200 the transport answers, the read-only
+/// run's 403 reached the model as a server in read-only mode, which an
+/// agent gives up on or tells its user of, for the seconds a move or a
+/// failover takes. A tenant's 403 of a write run as one is asked of its
+/// freeze and lease too, as `answered_under_lease` asks `/query`'s. Only
 /// where nothing of the request landed: a collection `remember` made
-/// before it is the transport's unknown outcome under a lapsed lease.
-fn come_back(
-    t: &crate::tenants::Tenant,
-    cfg: &crate::Config,
-    resp: crate::http::Response,
-) -> crate::http::Response {
+/// before it is the transport's unknown outcome under a lapsed lease. Nor
+/// does a write the engine's fence refuses as its block lands reach the
+/// model as this 503: the request wrote (`metrics::writing`), so the
+/// transport's whole answer is asked of the lease after and goes out as an
+/// unknown outcome (`answered_under_lease`, `answered_at_home`).
+fn come_back(ctx: &Ctx, resp: crate::http::Response) -> crate::http::Response {
     if crate::metrics::landed_at().is_some() {
         return resp;
     }
-    match crate::refusal(t) {
+    let why = match (ctx.tenant, &ctx.cfg.home) {
+        (Some(t), _) => crate::refusal(t),
+        (None, Some(home)) if ctx.cfg.come_back => home.writes().err(),
+        (None, _) => None,
+    };
+    let since = match ctx.tenant {
+        Some(_) => "the tenant was being moved; retry shortly",
+        None => "the server took no write as the call came in; retry shortly",
+    };
+    match why {
         Some(why) => crate::http::Response::retry_after(503, &why, 1),
-        // Thawed since it was let in, the write was still refused unrun.
-        None if cfg.come_back => {
-            crate::http::Response::retry_after(503, "the tenant was being moved; retry shortly", 1)
-        }
+        // Let in again since the request was, the write was still refused
+        // unrun.
+        None if ctx.cfg.come_back => crate::http::Response::retry_after(503, since, 1),
         None => resp,
     }
 }

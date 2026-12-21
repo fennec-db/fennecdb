@@ -482,15 +482,23 @@ which for `/_mcp` is a 200 whatever its tools answer: the model was told
 the server was in read-only mode, and an agent gave up for the seconds a
 move or a failover takes. A tool's write is answered as `/query`'s is
 (`tools::come_back`), inside its result: a 403 is the 503 that says to call
-again in a second, where nothing of the request landed. The tenant is
-handed down from the route (`handle_for`, `Ctx::tenant`): one argument
-more on `handle`'s path, rather than a thread-local set and cleared on
-every tenant request. A write whose lease lapses while it runs is refused
-by the engine's fence, and the transport's answer is asked of the lease
-after (`answered_under_lease`), which reads the request as a write and says
-its outcome is unknown: safe, nothing landed. The audit's `mcp` line names
-the tenant, as a schema change's does; no line names a caller beyond its
-address and request id.
+again in a second, where nothing of the request landed. A server whose
+home is a bucket runs a write read-only past its lease or its archive's
+lag bound as well (`handle_home`), and its tool's 403 is the 503 in the
+home's words (`Home::writes`). Not a write the server's mode or its
+client's mark ran read-only: a marked write's 403 says to send it without
+`Fennec-Read`, as `/query`'s does, never told to come back, where the
+router would send it to the same replica again: written first to turn
+every tenant's 403 into the 503, a marked write on a read replica's copy
+looped on it. The tenant is handed down from the route (`handle_for`,
+`Ctx::tenant`): one argument more on `handle`'s path, rather than a
+thread-local set and cleared on every tenant request. A write whose
+lease lapses while it runs is refused by the engine's fence, and the
+transport's answer is asked of the lease after (`answered_under_lease`,
+`answered_at_home`), which reads the request as a write and says its
+outcome is unknown, the tool's 503 never shown: safe, nothing landed. The
+audit's `mcp` line names the tenant, as a schema change's does; no line
+names a caller beyond its address and request id.
 
 **No key.** `/_mcp` refuses a request carrying `Idempotency-Key` before
 anything runs (400, `-32600`): a tool's write goes through `/query`'s path

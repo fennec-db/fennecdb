@@ -190,8 +190,11 @@ refusal</a>). One to come back from says when, as the 429 or 503 does:
 <code>retry_after</code> in whole seconds, and where the wait was counted to
 the millisecond — <code>--mcp-calls-per-sec</code>'s own, a tenant's rate —
 <code>retry_after_ms</code> beside it. A write to a tenant being moved, or
-whose node's lease lapsed in a failover, is that 503, nothing written, as
-<code>/query</code>'s is. A call that is not one — an unknown
+whose node's lease lapsed in a failover, or to a server whose home is a
+bucket while it takes no write, is that 503, nothing written, as
+<code>/query</code>'s is; one sent with <code>Fennec-Read: replica</code>
+keeps its 403, which says to send it without the header. A call that is
+not one — an unknown
 tool, a malformed message — is a JSON-RPC error.</p>
 
 <h2 id="statements">Named statements as tools</h2>
