@@ -320,6 +320,17 @@ fn int(args: Args, name: &str) -> Checked<Option<i64>> {
     }
 }
 
+/// A flag: `true` or `false`, absent read as `false`, and another type
+/// refused rather than read as either -- `"yes"` read as `false` answered
+/// a model's `include_vectors` with no vectors and no word of why.
+fn flag(args: Args, name: &str) -> Checked<bool> {
+    match arg(args, name) {
+        None | Some(Value::Bool(false)) => Ok(false),
+        Some(Value::Bool(true)) => Ok(true),
+        Some(_) => Err(Outcome::refused(400, format!("`{name}` is true or false"))),
+    }
+}
+
 fn texts(args: Args, name: &str) -> Checked<Option<Vec<String>>> {
     match arg(args, name) {
         None => Ok(None),
@@ -341,16 +352,30 @@ fn texts(args: Args, name: &str) -> Checked<Option<Vec<String>>> {
     }
 }
 
-/// An embedding: a list of numbers, each made the `f32` a vector holds.
+/// An embedding: a list of numbers, each made the `f32` a vector holds,
+/// and refused, naming the element, where that `f32` is no number -- a
+/// float past 3.4028235e38 either side, `1e300`, made an infinity -- as a
+/// write and `near` refuse one (`value::held`), before anything is made
+/// of it. Sent on, `remember`'s insert wrote it into its text as `null`,
+/// refused as one, after the vector field it was to go in was added. An
+/// int is never past it: `i64`'s largest is 9.2e18.
 fn vector(args: Args, name: &str) -> Checked<Option<Vec<f32>>> {
     let bad = || Outcome::refused(400, format!("`{name}` is a list of numbers"));
     match arg(args, name) {
         None => Ok(None),
         Some(Value::List(items)) if !items.is_empty() => items
             .iter()
-            .map(|v| match v {
+            .enumerate()
+            .map(|(i, v)| match v {
                 Value::Int(n) => Ok(*n as f32),
-                Value::Float(f) if f.is_finite() => Ok(*f as f32),
+                Value::Float(f) if (*f as f32).is_finite() => Ok(*f as f32),
+                Value::Float(_) => Err(Outcome::refused(
+                    400,
+                    format!(
+                        "`{name}`, element {i}: {}",
+                        fennec_core::value::component(fennec_core::value::VecPrec::F32)
+                    ),
+                )),
                 _ => Err(bad()),
             })
             .collect::<Checked<Vec<_>>>()
@@ -1024,12 +1049,7 @@ fn search(ctx: &Ctx, args: Args) -> Checked<String> {
         ],
     )?;
     let collection = name(needed(args, "collection")?, "collection")?;
-    let flag = |name: &str| match arg(args, name) {
-        None | Some(Value::Bool(false)) => Ok(false),
-        Some(Value::Bool(true)) => Ok(true),
-        Some(_) => Err(Outcome::refused(400, format!("`{name}` is true or false"))),
-    };
-    let (fuzzy, prefix) = (flag("fuzzy")?, flag("prefix")?);
+    let (fuzzy, prefix) = (flag(args, "fuzzy")?, flag(args, "prefix")?);
     let words = text(args, "text")?.map(str::trim).filter(|t| !t.is_empty());
     let embedding = vector(args, "vector")?;
     if words.is_none() && embedding.is_none() {
@@ -1098,7 +1118,7 @@ fn query(ctx: &Ctx, args: Args) -> Checked<String> {
     known(args, &["query", "params", "include_vectors"])?;
     let text = needed(args, "query")?;
     let given = params(args)?;
-    let vectors = matches!(arg(args, "include_vectors"), Some(Value::Bool(true)));
+    let vectors = flag(args, "include_vectors")?;
     // The body `/query` would have been sent, read as it reads one: the
     // parameters' numbers as written where a json field needs them.
     let mut body = String::from("{\"query\":");
@@ -1551,8 +1571,14 @@ fn remember(ctx: &Ctx, args: Args) -> Checked<String> {
         })?),
     };
     // The collection, made at the first memory, and its vector field at
-    // the first memory with a vector.
-    let held = {
+    // the first memory with a vector: each decided from the schema as it
+    // stands after the make, which another call's may have changed
+    // between the look and it -- two first memories with vectors, the
+    // second's `alter` refused as the field's duplicate (409), or one
+    // without a vector making the collection first, the other's `create
+    // ... if not exists` then making nothing (`remembers_decide_from_the_
+    // schema_another_call_made`).
+    let held = || {
         let g = crate::held::read(ctx.db);
         g.collection(m).ok().map(|c| c.schema.clone())
     };
@@ -1560,10 +1586,12 @@ fn remember(ctx: &Ctx, args: Args) -> Checked<String> {
         answered(through_query(ctx, sql, &[]))
             .map(drop)
             .map_err(|e| match e {
+                // A refusal to come back from -- a tenant moved, a quota --
+                // is told as it is: nothing about this token in it.
                 Outcome::Refused {
                     status,
                     why,
-                    retry_after,
+                    retry_after: None,
                     retry_after_ms,
                     reason,
                 } => Outcome::Refused {
@@ -1572,34 +1600,52 @@ fn remember(ctx: &Ctx, args: Args) -> Checked<String> {
                         "{why}: the memory collection `{m}` cannot be made with this token; the \
                      server's operator makes it once with `{sql}`"
                     ),
-                    retry_after,
+                    retry_after: None,
                     retry_after_ms,
                     reason,
                 },
-                done => done,
+                other => other,
             })
     };
-    let vector_field = match &held {
+    let schema = match held() {
+        Some(s) => s,
         None => {
             make(&memory_schema(m, embedding.as_ref().map(Vec::len)))?;
-            embedding.as_ref().map(|_| "vector".to_string())
+            held().ok_or_else(|| {
+                Outcome::refused(
+                    404,
+                    format!("the memory collection `{m}` was dropped as it was made"),
+                )
+            })?
         }
-        Some(schema) => match &embedding {
-            None => None,
-            Some(v) => match vector_field(schema, None) {
-                Ok((f, dim)) => {
-                    dimension(v, &f, dim)?;
-                    Some(f)
+    };
+    let vector_field = match &embedding {
+        None => None,
+        Some(v) => match vector_field(&schema, None) {
+            Ok((f, dim)) => {
+                dimension(v, &f, dim)?;
+                Some(f)
+            }
+            Err(_) if schema.field("vector").is_none() => {
+                let added = make(&format!(
+                    "alter collection {m} add field vector vector<{}> @hnsw(cosine)",
+                    v.len()
+                ));
+                // Added by this call or, beside it, by another's: of the
+                // same dimension it is the one this memory goes in, of
+                // another refused as one found there would be.
+                match held().map(|s| vector_field(&s, None)) {
+                    Some(Ok((f, dim))) => {
+                        dimension(v, &f, dim)?;
+                        Some(f)
+                    }
+                    _ => {
+                        added?;
+                        Some("vector".to_string())
+                    }
                 }
-                Err(_) if schema.field("vector").is_none() => {
-                    make(&format!(
-                        "alter collection {m} add field vector vector<{}> @hnsw(cosine)",
-                        v.len()
-                    ))?;
-                    Some("vector".to_string())
-                }
-                Err(e) => return Err(e),
-            },
+            }
+            Err(e) => return Err(e),
         },
     };
     let mut params = vec![
@@ -1821,6 +1867,124 @@ mod tests {
         };
         row_bound(&mut sel, &[], 10);
         assert_eq!(sel.limit, Some(Count::N(11)));
+    }
+
+    std::thread_local! {
+        /// What another caller makes as this one's next schema change is
+        /// sent ([`beside`]): the race two first memories run, made certain.
+        static BESIDE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// [`write_local`], with [`BESIDE`]'s statement run first where the
+    /// statement sent changes the schema.
+    fn beside(ctx: &Ctx, text: &str, params: &[Value]) -> crate::http::Response {
+        let changes = text.starts_with("create") || text.starts_with("alter");
+        if let Some(other) = BESIDE.with(|b| b.take()).filter(|_| changes) {
+            assert_eq!(write_local(ctx, other, &[]).status, 200, "{other}");
+        }
+        write_local(ctx, text, params)
+    }
+
+    /// A tool's arguments, from their JSON.
+    fn args(json: &str) -> Vec<(String, Value)> {
+        match json::parse_json(json) {
+            Ok(Value::Object(m)) => m,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A refusal's status and words.
+    fn refused(r: Checked<String>) -> (u16, String) {
+        match r {
+            Err(Outcome::Refused { status, why, .. }) => (status, why),
+            Ok(done) | Err(Outcome::Done(done)) => panic!("not refused: {done}"),
+        }
+    }
+
+    /// `remember` decides from the schema as it stands after each make,
+    /// which another call's may have changed since it looked: a first
+    /// memory with a vector whose `alter` finds the field another made goes
+    /// on in it (409 from the `alter` alone), one of another dimension is
+    /// refused naming the field's, and one whose `create ... if not exists`
+    /// another's made first without the field adds it. A vector no `f32`
+    /// holds is refused, naming its element, before anything is made.
+    #[test]
+    fn remembers_decide_from_the_schema_another_call_made() {
+        let cfg = crate::Config::default();
+        let opts = Options {
+            memory: Some("memories".into()),
+            calls_per_sec: 0,
+            ..Options::default()
+        };
+        let made = memory_schema("memories", None);
+        let other = "alter collection memories add field vector vector<3> @hnsw(cosine)";
+        // A database, the memory collection made without a vector field
+        // where `made`, and the memory `vector` remembered in it.
+        let run = |made: bool, beside_it: Option<&'static str>, vector: &str| {
+            let db = Arc::new(std::sync::RwLock::new(Database::new()));
+            let ctx = Ctx {
+                db: &db,
+                cfg: &cfg,
+                who: &crate::access::Who::Full,
+                opts: &opts,
+                run: crate::mcp::Run {
+                    read: read_local,
+                    write: beside,
+                },
+            };
+            if made {
+                assert_eq!(
+                    write_local(&ctx, &memory_schema("memories", None), &[]).status,
+                    200
+                );
+            }
+            BESIDE.with(|b| b.set(beside_it));
+            let r = remember(&ctx, &args(&format!(r#"{{"text":"a","vector":{vector}}}"#)));
+            BESIDE.with(|b| b.set(None));
+            let g = db.read().unwrap();
+            let c = g.collection("memories").unwrap();
+            let vectors: Vec<(String, DataType)> = (c.schema.fields.iter())
+                .filter(|f| matches!(f.ty, DataType::Vector(..)))
+                .map(|f| (f.name.clone(), f.ty.clone()))
+                .collect();
+            let all = fennec_ql::parse_one("get memories").unwrap();
+            let rows = g.query(&all, &[]).unwrap().rows().unwrap().rows.len();
+            (r, vectors, rows)
+        };
+        let three = vec![(
+            "vector".to_string(),
+            DataType::Vector(3, fennec_core::value::VecPrec::F32),
+        )];
+
+        // Another's first memory without a vector makes the collection
+        // first: this one's create makes nothing, and its alter the field.
+        let leaked: &'static str = Box::leak(made.clone().into_boxed_str());
+        let (r, vectors, rows) = run(false, Some(leaked), "[1, 0, 0]");
+        assert!(r.is_ok(), "{:?}", r.err().map(|e| refused(Err(e))));
+        assert_eq!((vectors, rows), (three.clone(), 1));
+        // Another's adds the field first, of the same dimension: this
+        // one's alter is refused as its duplicate, and the memory goes in.
+        let (r, vectors, rows) = run(true, Some(other), "[0, 1, 0]");
+        assert!(r.is_ok(), "{:?}", r.err().map(|e| refused(Err(e))));
+        assert_eq!((vectors, rows), (three.clone(), 1));
+        // Of another dimension: refused naming the field's.
+        let (r, vectors, rows) = run(true, Some(other), "[0, 1, 0, 0]");
+        let (status, why) = refused(r);
+        assert_eq!(status, 400, "{why}");
+        assert!(why.contains("holds vector<3>"), "{why}");
+        assert_eq!((vectors, rows), (three, 0));
+        // 1e300 is no f32: refused naming the element and the range, the
+        // collection left without a vector field.
+        let (r, vectors, rows) = run(true, None, "[1e300, 0, 0]");
+        let (status, why) = refused(r);
+        assert_eq!(status, 400, "{why}");
+        assert!(
+            why.contains(
+                "`vector`, element 0: a vector's component is a number at most 3.4028235e38"
+            ),
+            "{why}"
+        );
+        assert_eq!((vectors.len(), rows), (0, 0));
     }
 
     #[test]

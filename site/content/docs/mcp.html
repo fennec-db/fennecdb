@@ -163,7 +163,9 @@ A search's call and its answer:</p>
 <p><b>Embeddings are the client's to compute.</b> fennecdb stores and searches
 vectors and runs no model: an agent that has one passes <code>vector</code>,
 made with the model the collection was filled with — a vector of another
-length is refused, naming the field's. Without one, search by words.</p>
+length is refused, naming the field's, and one holding a number no
+<code>f32</code> holds, past 3.4028235e38 either side, naming its element.
+Without one, search by words.</p>
 
 <p><b>Values go in <code>params</code>, never into the text.</b> A filter is
 a FennecQL condition, <code>year &gt;= $1 and tags has $2</code>, parsed on its

@@ -885,6 +885,36 @@ fn what_a_tool_refuses_comes_back_for_the_model_to_correct() {
     refused("query", r#"{"query":"get docs where"}"#, "");
     refused("get", r#"{"collection":"docs","ids":["a"]}"#, "row ids");
     assert_eq!(refused("query", r#"{"query":"get nope"}"#, "nope"), 404);
+    // A number no `f32` holds is refused naming its element, as a write
+    // and `near` refuse it: made an infinity, it went on as `null`.
+    let huge = "`vector`, element 0: a vector's component is a number at most 3.4028235e38";
+    refused(
+        "search",
+        r#"{"collection":"docs","vector":[1e300,0,0]}"#,
+        huge,
+    );
+    // A flag is true or false, never read as false from another type.
+    refused(
+        "query",
+        r#"{"query":"get docs","include_vectors":"yes"}"#,
+        "`include_vectors` is true or false",
+    );
+    let m = start(Options {
+        memory: Some("memories".into()),
+        ..opts()
+    });
+    for (tool, args) in [
+        ("remember", r#"{"text":"a","vector":[1e300,0,0]}"#),
+        ("recall", r#"{"vector":[1e300,0,0]}"#),
+    ] {
+        let (err, s) = m.call(Some(ROOT), tool, args);
+        assert!(err, "{tool}: {s:?}");
+        assert!(text(at(&s, &["error"])).contains(huge), "{tool}: {s:?}");
+        assert_eq!(at(&s, &["status"]), &Value::Int(400), "{tool}: {s:?}");
+    }
+    // Refused before anything was made of it: no memory collection.
+    let (err, s) = m.call(Some(ROOT), "query", r#"{"query":"get memories"}"#);
+    assert!(err && at(&s, &["status"]) == &Value::Int(404), "{s:?}");
 
     // An unknown tool is the protocol's error, not the tool's.
     let a = n.modern(
