@@ -208,16 +208,18 @@ makes durable, and a close's mark ending what the cut keeps -- then the
 mark, written over the first bytes the cut takes with a head past the end
 of any file after it (in three writes, a zero first and the mark's kind
 byte last; four where the open forks the history, the head past the end
-on the disk before the history's record), then the cut. Each comes before what would claim more than
-the disk holds without it, so the next open reads the file as the one
-that cut it did whatever step a power cut stops -- the records that
-claimed how far it was durable may have gone with the tail -- with no
-sector taken to land whole, which NVMe promises only of a command within
-its atomic write unit, which a page written back to a 512-byte format
-need not be, and SATA not at all; but in the window between the zero and the kind
-byte, where it may be refused, and where, given a row below the durable
-point the disk damaged, three shapes of file have that row cut with the
-synced ones after it; a write or an fsync of the cut failing there
+on the disk before the history's record), then the cut. Each comes
+before what would claim more than the disk holds without it, so the next
+open reads the file as the one that cut it did whatever step a power cut
+stops -- the records that claimed how far it was durable may have gone
+with the tail -- with no sector taken to land whole, which NVMe promises
+only of a command within its atomic write unit, which a page written
+back to a 512-byte format need not be, and SATA not at all; but in the
+window between the zero and the kind byte, where it may be refused, and
+where, given a row below the durable point the disk damaged, three shapes
+of file have that row cut with the synced ones after it -- the history
+the open forks, kept in that window, is not a fourth, the head past the
+end no head to a judgment; a write or an fsync of the cut failing there
 leaves that window for an open tried again
 ([storage.md](storage.md#file-format), *What a cut leaves*, *The cut's
 order*, *No sector taken whole*). An open hands its durable point to the sink
