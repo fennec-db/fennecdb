@@ -344,6 +344,40 @@ fn a_write_arrives_as_a_change() {
     assert!(data.contains("four"), "{data}");
 }
 
+/// A schema change to the stream's collection is a change event of its
+/// own, `"schema":true` its last field, which a client reads the schema
+/// again on (`web/fennec.js`, `web/http.js`); a write's after it says
+/// `false`.
+#[test]
+fn a_schema_change_arrives_flagged() {
+    let h = start(Config::default());
+    let mut s = Sub::open(h.port, "/tasks/changes");
+    assert_eq!(s.next().expect("seed").0, "seed");
+
+    let (st, out) = post(
+        h.port,
+        "/batch",
+        r#"{"query":"create index on tasks (title) @hash"}"#,
+    );
+    assert_eq!(st, 200, "{out}");
+    let (name, data) = s.next().expect("change");
+    assert_eq!(name, "change");
+    assert!(data.ends_with(",\"schema\":true}"), "{data}");
+    assert_eq!(count(&data, "puts"), 0, "{data}");
+    assert_eq!(count(&data, "dels"), 0, "{data}");
+
+    let (st, _) = post(
+        h.port,
+        "/tasks",
+        r#"{"key":"d","title":"four","status":"open"}"#,
+    );
+    assert_eq!(st, 201);
+    let (name, data) = s.next().expect("change");
+    assert_eq!(name, "change");
+    assert_eq!(count(&data, "puts"), 1, "{data}");
+    assert!(data.ends_with(",\"schema\":false}"), "{data}");
+}
+
 #[test]
 fn leaving_the_shape_arrives_as_a_delete() {
     let h = start(Config::default());
