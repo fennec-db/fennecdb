@@ -329,6 +329,14 @@ pub struct Router {
     /// The requests a following router's cut sent to a copy that refused
     /// them, waiting to ask it again ([`Router::copy_pause`]).
     copy_waiting: AtomicUsize,
+    /// The tenants the global directory homes in a region whose router did
+    /// not place them at the last look (`fennec_router_tenants_unhomed`,
+    /// [`Router::look_at_homes`]).
+    unhomed: AtomicUsize,
+    /// The step of a move a test has this router stop at, and whether it
+    /// stopped there: as a router killed there, nothing after it done and
+    /// nothing undone, its leasing and repairs ended ([`Router::stop_moves_at`]).
+    stop: (Mutex<Option<&'static str>>, std::sync::atomic::AtomicBool),
 }
 
 /// What a node said of a grant it answered 200 (`fennec_http::admin`'s
@@ -909,6 +917,8 @@ impl Router {
             cut_waiting: AtomicUsize::new(0),
             arrived,
             copy_waiting: AtomicUsize::new(0),
+            unhomed: AtomicUsize::new(0),
+            stop: Default::default(),
             cfg,
         })
     }
@@ -990,6 +1000,24 @@ impl Router {
                 );
             }
         }
+        // A move across regions a router before this one stopped at is
+        // finished at once, on a thread of its own as its calls are to
+        // other regions' routers, and the tenants at home in a region whose
+        // directory does not place them counted: the global router's,
+        // leading its directory.
+        let global = self.cfg.region.is_none() && !self.read_dir().regions().is_empty();
+        if global && !self.read_dir().following() {
+            let router = Arc::clone(self);
+            std::thread::Builder::new()
+                .name("fennec-moves".into())
+                .spawn(move || {
+                    let (_, _, again) = router.finish_moves();
+                    router.look_at_homes();
+                    if again {
+                        router.repaired(true);
+                    }
+                })?;
+        }
         // As a node's: the thread a refused connection is held on, made
         // before the thread limit can keep it from being made, and a listen
         // queue past std's 128.
@@ -1044,6 +1072,37 @@ impl Router {
         Ok(())
     }
 
+    /// Has this router stop a move at `step` -- `noted`, `exported`,
+    /// `landed`, `released` or `flipped` -- as a router killed there stops:
+    /// the move answers 500 with nothing after the step done and nothing
+    /// undone, and the router leases and repairs no more, for a test to
+    /// start another over its directory. A test's.
+    #[doc(hidden)]
+    pub fn stop_moves_at(&self, step: &'static str) {
+        *self.stop.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(step);
+    }
+
+    /// Whether a test stopped this router at a move's step
+    /// ([`Self::stop_moves_at`]).
+    fn stopped(&self) -> bool {
+        self.stop.1.load(Ordering::SeqCst)
+    }
+
+    /// A move at `step`: refused, the router stopped there, where a test
+    /// asked ([`Self::stop_moves_at`]). An uncontended lock a step, off
+    /// every request's path.
+    fn step(&self, step: &'static str) -> Outcome<()> {
+        let at = *self.stop.0.lock().unwrap_or_else(|e| e.into_inner());
+        if at != Some(step) {
+            return Ok(());
+        }
+        self.stop.1.store(true, Ordering::SeqCst);
+        Err(Fail(
+            500,
+            format!("the router stopped the move after `{step}`, as a test asked"),
+        ))
+    }
+
     /// Has the next connections' threads fail to be made, as at the
     /// system's thread limit (`fennec_http::accept::FailSpawns`): a test's.
     #[doc(hidden)]
@@ -1084,6 +1143,9 @@ impl Router {
                     let Some((leases, _)) = &router.leases else {
                         return;
                     };
+                    if router.stopped() {
+                        return;
+                    }
                     let now = Instant::now();
                     let period = leases.granting() / 3;
                     if let Some(due) = last.map(|at| at + period) {
@@ -3984,6 +4046,16 @@ impl Router {
                 "Tenants a move began on and has not recorded done: served from where they were.",
             );
             out.sample("fennec_router_tenants_moving", &[], moving);
+            out.family(
+                "fennec_router_tenants_unhomed",
+                "gauge",
+                "Tenants the global directory homes in a region whose router did not place them at the last look -- the router's start or a repair: every request for one answers 404.",
+            );
+            out.sample(
+                "fennec_router_tenants_unhomed",
+                &[],
+                self.unhomed.load(Ordering::Relaxed),
+            );
             if let Some((leases, _)) = &self.leases {
                 out.family(
                     "fennec_router_lease_age_seconds",
@@ -5140,6 +5212,9 @@ impl Router {
                 "this router follows another: its primary repairs the directory",
             );
         }
+        if self.stopped() {
+            return Response::error(503, "this router was stopped at a move's step by a test");
+        }
         // Read before the look, so that a file noted after it is judged by
         // the next look, not by one that may have missed it.
         let leftovers = self.read_dir().leftovers();
@@ -5261,6 +5336,16 @@ impl Router {
         let (copied, unhooked) = self.repair_hooks(&mut again);
         done.extend(copied);
         failed.extend(unhooked);
+        // The global router's: each move across regions a router stopped
+        // at, finished; then each tenant at home in a region whose
+        // directory does not place it, named and counted.
+        let (_, unmoved, moves_again) = self.finish_moves();
+        again |= moves_again;
+        failed.extend(unmoved);
+        for t in self.look_at_homes() {
+            let w = "its home's directory does not place it: every request for it answers 404";
+            failed.push(why(&t, w));
+        }
         self.repaired(again);
         let left = match leftovers {
             Ok(leftovers) => self.look_at_leftovers(leftovers, &holding),
@@ -6374,6 +6459,7 @@ impl Router {
                 quota: Some(quota.as_deref()),
                 hooks: Some(None),
                 no_replica: true,
+                ..directory::Beside::default()
             },
         );
         if let Err(e) = placed {
@@ -6797,7 +6883,12 @@ impl Router {
         // the set it holds beside the placement. Recorded after it, a set
         // the directory failed to write was logged and the move answered
         // 200, a tenant with no record before it sending its standby and
-        // its replica none.
+        // its replica none. The frozen source noted as left on its node in
+        // it, under the identity its freeze answered, and forgotten once
+        // its node deleted it: noted only once that `DELETE` failed, a
+        // router stopped between the two -- a second or more, the standby
+        // routers waited for -- left the source frozen there unnoted, which
+        // no repair took back.
         // Bound first: an `if let`'s guard lives through its block, where `thaw` locks it again.
         let placed = self.write_dir().place_with(
             tenant,
@@ -6806,6 +6897,12 @@ impl Router {
             directory::Beside {
                 instance: Some(target.first().copied()),
                 hooks: Some(recorded.as_ref()),
+                left: Some(directory::Left {
+                    node: &from,
+                    why: "a move's source, frozen, left as the move was done: its node had not \
+                          deleted it",
+                    instances: &source,
+                }),
                 ..directory::Beside::default()
             },
         );
@@ -6818,6 +6915,7 @@ impl Router {
             );
             return Err(thaw(internal(e)));
         }
+        self.step("flipped")?;
         self.lease_now(to);
         // Its read replicas follow it there, from the next look, which comes
         // at once: the image carried the history, so each goes on from where
@@ -6880,9 +6978,28 @@ impl Router {
         // in another region forwarded to a node that held the tenant no
         // more, and its client was told 404.
         self.standbys_sent();
-        let cleanup = self.pool.call(&src.addr, "DELETE", &base, &src.token, b"");
+        // The note the flip wrote, read before the `DELETE`: forgotten
+        // once the source went, unless noted again since.
+        let noted = (self.read_dir().leftover(tenant, &from).ok().flatten()).map(|l| l.noted);
+        // A copy the directory gives the tenant on `from` now -- its replica
+        // placed there, the frozen source taken back for it by its identity
+        // -- is no source to delete.
+        // Bound first: a `match`'s scrutinee lives through its arms.
+        let placed_there = Self::records_file(&self.read_dir(), tenant, &from);
+        let cleanup = match placed_there {
+            true => Ok((404, Vec::new())),
+            false => self.pool.call(&src.addr, "DELETE", &base, &src.token, b""),
+        };
         let left = !matches!(cleanup, Ok((204, _)) | Ok((404, _)));
         metrics::moved(true, started.elapsed());
+        if !left {
+            if let Some(n) = noted {
+                let forgot = self.write_dir().forget_leftover(tenant, &from, Some(n));
+                if let Err(e) = forgot {
+                    fennec_http::log!("tenant `{tenant}`'s source on `{from}` stays noted: {e}");
+                }
+            }
+        }
         if left {
             fennec_http::log!(
                 "tenant `{tenant}` moved to `{to}`, but its copy on `{from}` could not be \

@@ -187,7 +187,64 @@ pub struct Beside<'a> {
     /// Its replica's record dropped: a tenant leaving this directory's
     /// region, whose copies here go.
     pub no_replica: bool,
+    /// A file of the tenant the placement leaves placed by nothing, noted
+    /// as left there ([`Directory::note_leftover`]): a move's frozen source,
+    /// forgotten once its node deleted it. Noted only after its `DELETE`
+    /// failed, a router stopped between the flip and that `DELETE` left
+    /// the frozen file on its node unnoted, which no repair reached.
+    pub left: Option<Left<'a>>,
+    /// The tenant's move across regions recorded done: its intent
+    /// ([`Directory::note_move`]) dropped with the flip.
+    pub moved: bool,
 }
+
+/// A tenant's file noted as left on `node` in a block of the directory
+/// ([`Beside::left`], [`Directory::remove_tenant_with`]): why, and the
+/// identities it carries ([`Leftover`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Left<'a> {
+    pub node: &'a str,
+    pub why: &'a str,
+    pub instances: &'a [u64],
+}
+
+/// A move across regions the global router began and has not recorded
+/// done (`moves`, [`Directory::note_move`]): written before the source is
+/// frozen, dropped in the flip's block or once the move is undone, and
+/// finished -- forward where the region it goes to holds the tenant, back
+/// otherwise -- by a router finding it at its start or a repair.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Move {
+    pub tenant: String,
+    /// The region it leaves.
+    pub source: String,
+    /// The region it goes to.
+    pub region: String,
+    /// Its node there, where this directory keeps that region: the image
+    /// is installed on it unrecorded until the flip.
+    pub node: Option<String>,
+    /// What the flip records beside the placement, once the image is on
+    /// `node` ([`Directory::move_landed`]): none before.
+    pub landed: Option<Landed>,
+}
+
+/// What a move into a region this directory keeps records beside its
+/// placement as it lands ([`Move::landed`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Landed {
+    pub lineage: Option<String>,
+    pub quota: Option<String>,
+    pub hooks: Option<HookSet>,
+}
+
+/// The moves across regions begun and not recorded done: the global
+/// directory's alone, a row a tenant, made by the first and read where
+/// asked, never mapped; a router from before it neither reads nor writes
+/// it. `landed` and what follows it are written once the image is
+/// installed on `node`.
+const MOVES: &str = "create collection if not exists moves \
+     (tenant text @hash, source text, region text, node text, landed bool, \
+     lineage text, quota text, names text, version text)";
 
 /// What a promotion's answer said beside the placement it records, in its
 /// block ([`Directory::place_promoted`]).
@@ -1458,6 +1515,18 @@ impl Directory {
         why: &str,
         instances: &[u64],
     ) -> Result<()> {
+        self.make_leftovers()?;
+        let left = Left {
+            node,
+            why,
+            instances,
+        };
+        self.write_block(&self.leftover_rows(tenant, left))
+    }
+
+    /// `leftovers` made, with `instances`, where the directory -- one from
+    /// before them, led now by a router that keeps them -- has not.
+    fn make_leftovers(&mut self) -> Result<()> {
         if read(&self.db).collection("leftovers").is_err() {
             self.run(LEFTOVERS, &[])?;
         }
@@ -1469,30 +1538,121 @@ impl Directory {
         {
             self.run("alter collection leftovers add field instances text", &[])?;
         }
-        let key = Value::Text(format!("{tenant}/{node}"));
-        let ids: Vec<String> = instances
-            .iter()
+        Ok(())
+    }
+
+    /// The statements noting `left` as `tenant`'s file left on its node, at
+    /// the change the directory stands at ([`Self::note_leftover`]).
+    fn leftover_rows(&self, tenant: &str, left: Left<'_>) -> [Stmt; 2] {
+        let key = Value::Text(format!("{tenant}/{}", left.node));
+        let ids: Vec<String> = (left.instances.iter())
             .map(|&id| fennec_http::instance::text(id))
             .collect();
         let row = vec![
             key.clone(),
             Value::Text(tenant.into()),
-            Value::Text(node.into()),
-            Value::Text(why.into()),
+            Value::Text(left.node.into()),
+            Value::Text(left.why.into()),
             Value::Int(read(&self.db).change_seq().min(i64::MAX as u64) as i64),
             match ids.is_empty() {
                 true => Value::Null,
                 false => Value::Text(ids.join(" ")),
             },
         ];
-        self.write_block(&[
+        [
             ("del leftovers where key = $1", vec![key]),
             (
                 "put leftovers {key: $1, tenant: $2, node: $3, why: $4, noted: $5, \
                  instances: $6}",
                 row,
             ),
+        ]
+    }
+
+    /// Records `m`, a move across regions about to begin, in one block --
+    /// before its source is frozen, so a router stopped at any step after
+    /// finds it ([`Move`]) -- `moves` made first, apart, where the
+    /// directory has none.
+    pub fn note_move(&mut self, m: &Move) -> Result<()> {
+        if !self.made("moves") {
+            self.run(MOVES, &[])?;
+        }
+        let key = Value::Text(m.tenant.clone());
+        let row = vec![
+            key.clone(),
+            Value::Text(m.source.clone()),
+            Value::Text(m.region.clone()),
+            m.node.clone().map_or(Value::Null, Value::Text),
+        ];
+        self.write_block(&[
+            ("del moves where tenant = $1", vec![key]),
+            (
+                "put moves {tenant: $1, source: $2, region: $3, node: $4, landed: false}",
+                row,
+            ),
         ])
+    }
+
+    /// Records that `tenant`'s move has its image on its node, and what its
+    /// flip records beside the placement ([`Move::landed`]): one statement.
+    pub fn move_landed(&mut self, tenant: &str, landed: &Landed) -> Result<()> {
+        let text = |v: &Option<String>| v.clone().map_or(Value::Null, Value::Text);
+        let hooks = landed.hooks.as_ref();
+        let params = vec![
+            Value::Text(tenant.into()),
+            text(&landed.lineage),
+            text(&landed.quota),
+            Value::Text(hooks.map_or(String::new(), |h| h.names.join(" "))),
+            Value::Text(hooks.map_or(String::new(), |h| h.version.clone())),
+        ];
+        self.run(
+            "set moves {landed: true, lineage: $2, quota: $3, names: $4, version: $5} \
+             where tenant = $1",
+            &params,
+        )
+    }
+
+    /// The moves across regions begun and not recorded done, by tenant.
+    pub fn moves(&self) -> Vec<Move> {
+        let g = read(&self.db);
+        let sql = "get moves select tenant, source, region, node, landed, lineage, quota, \
+                   names, version order tenant";
+        let Ok(found) = rows(&g, "moves", sql) else {
+            return Vec::new();
+        };
+        let opt = |v: &Value| match v {
+            Value::Text(t) => Some(t.clone()),
+            _ => None,
+        };
+        (found.into_iter())
+            .map(|(_, r)| Move {
+                tenant: text(&r[0]),
+                source: text(&r[1]),
+                region: text(&r[2]),
+                node: opt(&r[3]),
+                landed: matches!(r[4], Value::Bool(true)).then(|| Landed {
+                    lineage: opt(&r[5]),
+                    quota: opt(&r[6]),
+                    hooks: Some(hook_set_of(&r[7..9])).filter(|s| !s.names.is_empty()),
+                }),
+            })
+            .collect()
+    }
+
+    /// `tenant`'s move across regions, begun and not recorded done.
+    pub fn move_of(&self, tenant: &str) -> Option<Move> {
+        if !self.made("moves") {
+            return None;
+        }
+        self.moves().into_iter().find(|m| m.tenant == tenant)
+    }
+
+    /// Forgets `tenant`'s move: undone, or found done.
+    pub fn forget_move(&mut self, tenant: &str) -> Result<()> {
+        if !self.made("moves") {
+            return Ok(());
+        }
+        self.run("del moves where tenant = $1", &[Value::Text(tenant.into())])
     }
 
     /// The node `tenant` was last failed over off (`failed_from`), where its
@@ -1779,7 +1939,17 @@ impl Directory {
         if matches!(hooks, Some(Some(_))) && !self.made("hook_sets") {
             self.run(HOOK_SETS, &[])?;
         }
-        let mut stmts = Vec::with_capacity(9);
+        if with.left.is_some() {
+            self.make_leftovers()?;
+        }
+        let mut stmts = Vec::with_capacity(12);
+        if let Some(l) = with.left {
+            stmts.extend(self.leftover_rows(tenant, l));
+        }
+        if with.moved && self.made("moves") {
+            let key = vec![Value::Text(tenant.into())];
+            stmts.push(("del moves where tenant = $1", key));
+        }
         if let Some(id) = with.instance {
             stmts.extend(files_rows(tenant, node, id));
         }
@@ -1854,21 +2024,40 @@ impl Directory {
     /// directory for a region keeping its own keeps the ones here, which
     /// follow it there.
     pub fn remove_tenant(&mut self, tenant: &str) -> Result<()> {
-        let stmts: Vec<Stmt> = {
-            let g = read(&self.db);
-            [
-                ("files", "del files where tenant = $1"),
-                ("tenants", "del tenants where name = $1"),
-                ("lineages", "del lineages where tenant = $1"),
-                ("quotas", "del quotas where tenant = $1"),
-                ("hook_sets", "del hook_sets where tenant = $1"),
-                ("replicas", "del replicas where tenant = $1"),
-            ]
+        self.remove_tenant_with(tenant, None)
+    }
+
+    /// [`Self::remove_tenant`], and `left` noted as a file of the tenant
+    /// left on its node in the same block: a move's frozen source, which a
+    /// tenant released into another region leaves placed by nothing
+    /// ([`Beside::left`]).
+    pub fn remove_tenant_with(&mut self, tenant: &str, left: Option<Left<'_>>) -> Result<()> {
+        if left.is_some() {
+            self.make_leftovers()?;
+        }
+        // Noted first, in the block: read before the guard below, as the
+        // change it is noted at is read under a guard of its own.
+        let mut stmts: Vec<Stmt> = left
+            .map(|l| self.leftover_rows(tenant, l))
             .into_iter()
-            .filter(|(c, _)| g.collection(c).is_ok())
-            .map(|(_, sql)| (sql, vec![Value::Text(tenant.into())]))
-            .collect()
-        };
+            .flatten()
+            .collect();
+        {
+            let g = read(&self.db);
+            stmts.extend(
+                [
+                    ("files", "del files where tenant = $1"),
+                    ("tenants", "del tenants where name = $1"),
+                    ("lineages", "del lineages where tenant = $1"),
+                    ("quotas", "del quotas where tenant = $1"),
+                    ("hook_sets", "del hook_sets where tenant = $1"),
+                    ("replicas", "del replicas where tenant = $1"),
+                ]
+                .into_iter()
+                .filter(|(c, _)| g.collection(c).is_ok())
+                .map(|(_, sql)| (sql, vec![Value::Text(tenant.into())])),
+            );
+        }
         self.write_block(&stmts)?;
         self.tenants.remove(tenant);
         self.homes.remove(tenant);
@@ -3217,6 +3406,7 @@ mod tests {
             quota: Some(Some(r#"{"rows":5}"#)),
             hooks: Some(Some(&set)),
             no_replica: true,
+            ..Beside::default()
         };
         let refusing = refuse(&d, "hook_sets");
         let refused = d.place_with("acme", "n2", State::Active, moved);
@@ -3312,5 +3502,112 @@ mod tests {
             assert_eq!(d.former_lineages("acme"), ["aaaaaaaa"]);
             assert_eq!(d.history("acme").as_deref(), Some("bbbbbbbb000000fe"));
         }
+    }
+
+    /// A move's flip notes the source it leaves as a file left there, in
+    /// its block, and a release forgets the tenant with that note: a
+    /// refusal of either leaves no note and the tenant where it was. Noted
+    /// after the source's `DELETE` failed, a router stopped between the
+    /// flip and the `DELETE` left the frozen source unnoted on its node.
+    #[test]
+    fn a_flip_and_a_release_note_the_source_they_leave_in_their_block() {
+        let mut d = Directory::in_memory();
+        for n in ["n1", "n2"] {
+            d.set_node(n, node(n)).unwrap();
+        }
+        d.place("acme", "n1", State::Moving).unwrap();
+        let ids = [0xa1];
+        let source = Left {
+            node: "n1",
+            why: "a move's frozen source",
+            instances: &ids,
+        };
+        let flip = Beside {
+            instance: Some(Some(0xb2)),
+            left: Some(source),
+            ..Beside::default()
+        };
+        let refusing = refuse(&d, "tenants");
+        let refused = d.place_with("acme", "n2", State::Active, flip);
+        assert!(matches!(refused, Err(Error::Io(_))), "{refused:?}");
+        assert_eq!(d.leftovers().unwrap(), []);
+        assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n1"));
+
+        refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+        d.place_with("acme", "n2", State::Active, flip).unwrap();
+        let noted = d.leftover("acme", "n1").unwrap().unwrap();
+        assert_eq!(
+            (noted.why.as_str(), noted.instances),
+            ("a move's frozen source", vec![0xa1])
+        );
+        assert!(d.forget_leftover("acme", "n1", Some(noted.noted)).unwrap());
+
+        refusing.store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = d.remove_tenant_with(
+            "acme",
+            Some(Left {
+                node: "n2",
+                ..source
+            }),
+        );
+        assert!(matches!(refused, Err(Error::Io(_))), "{refused:?}");
+        assert_eq!(d.leftovers().unwrap(), []);
+        assert!(d.exists("acme"));
+        refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+        d.remove_tenant_with(
+            "acme",
+            Some(Left {
+                node: "n2",
+                ..source
+            }),
+        )
+        .unwrap();
+        assert!(!d.exists("acme"));
+        assert_eq!(d.leftover("acme", "n2").unwrap().unwrap().instances, [0xa1]);
+    }
+
+    /// A move across regions is noted before it begins, landed once its
+    /// image is on its node, and dropped in its flip's block: a flip
+    /// refused keeps it for a router to finish, and a directory reopened
+    /// reads it as written.
+    #[test]
+    fn a_move_across_regions_is_noted_until_its_flip_lands() {
+        let mut d = Directory::in_memory();
+        d.set_node("n1", node("n1")).unwrap();
+        assert_eq!(d.move_of("acme"), None);
+        assert!(d.forget_move("acme").is_ok());
+        let m = Move {
+            tenant: "acme".into(),
+            source: "us".into(),
+            region: "eu".into(),
+            node: Some("n1".into()),
+            landed: None,
+        };
+        d.note_move(&m).unwrap();
+        assert_eq!(d.move_of("acme"), Some(m.clone()));
+        let landed = Landed {
+            lineage: Some("aaaaaaaa".into()),
+            quota: None,
+            hooks: Some(a_set()),
+        };
+        d.move_landed("acme", &landed).unwrap();
+        let reopened = Directory::load(Arc::clone(d.db())).unwrap();
+        let want = Move {
+            landed: Some(landed),
+            ..m.clone()
+        };
+        assert_eq!(reopened.moves(), [want.clone()]);
+
+        let flip = Beside {
+            moved: true,
+            ..Beside::default()
+        };
+        let refusing = refuse(&d, "tenants");
+        let refused = d.place_with("acme", "n1", State::Active, flip);
+        assert!(matches!(refused, Err(Error::Io(_))), "{refused:?}");
+        assert_eq!(d.move_of("acme"), Some(want));
+        refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+        d.place_with("acme", "n1", State::Active, flip).unwrap();
+        assert_eq!(d.moves(), []);
     }
 }
