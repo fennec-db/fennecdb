@@ -3596,7 +3596,7 @@ mod tests {
             landed: Some(landed),
             ..m.clone()
         };
-        assert_eq!(reopened.moves(), [want.clone()]);
+        assert_eq!(reopened.moves(), std::slice::from_ref(&want));
 
         let flip = Beside {
             moved: true,

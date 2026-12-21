@@ -1560,7 +1560,7 @@ impl Router {
             Some(to) => self
                 .install(tenant, to, &image, quota.as_deref(), hooks.as_deref())
                 .map(|lineage| (to.clone(), String::new(), lineage)),
-            None => self.import_into(tenant, into, to.as_deref(), &image, &quota, &hooks),
+            None => self.import_into(tenant, into, to, &image, &quota, &hooks),
         };
         let fail = |f: Fail| {
             thaw();
