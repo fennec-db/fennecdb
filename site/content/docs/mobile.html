@@ -682,7 +682,9 @@ changes land.</p>
 <p><code>setOnline(false)</code> as the app leaves the screen closes the
 streams at once rather than when the system cuts them, and spares the radio
 the keepalive. Backoff after a failure doubles from 250 ms to 15 s, with
-jitter, so a server back up is not met by every device at once;
+jitter, so a server back up is not met by every device at once, and a
+stream's starts again only once it stayed open 20 s, so one the server ends
+as it opens is not opened again four times a second;
 <code>resume()</code> and <code>setOnline(true)</code> forget it. Nothing
 here runs in the background: a write made just before suspension is sent on
 the next resume, or by an app's own background task (iOS's

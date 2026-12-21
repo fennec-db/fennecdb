@@ -2,10 +2,14 @@
 //! the platform's client hands them over: a binding feeds the stream's
 //! body and never parses it, so the reading is written once, here.
 //!
-//! What `web/http.js`'s `sseEvents` reads: an event is the lines up to a
-//! blank one, `event:` naming it and each `data:` line's text appended,
-//! `\r\n` read as `\n`; a comment (`: keepalive`) and an event with no name
-//! are no event.
+//! What fennec-server writes, its events each one named line of JSON: an
+//! event is the lines up to a blank one, `event:` naming it and each
+//! `data:` line's text appended, `\r\n` read as `\n`; a comment (`:
+//! keepalive`) and an event with no name are no event. `web/http.js`'s
+//! `sseEvents` is exported and reads any stream as the HTML standard does
+//! -- a lone `\r`, `data:` lines joined by `\n`, a nameless event a
+//! `message` -- which reads the server's the same; this is fed only those,
+//! and the sync passes by a name it does not know.
 
 /// A stream's bytes not yet read into an event.
 #[derive(Default)]

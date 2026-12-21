@@ -1823,3 +1823,69 @@ connect to it with nothing, and the connect waits out its timeout. Dart's
 first connect is sent there by `IOOverrides`. Taking streaming mode away
 fails Kotlin's keyless write and its `asRead()` text: the JVM sent each
 twice.
+
+**A replica's transports are bounded too, and a stream's count of
+attempts starts again only once it stayed open 20 s.** `FennecSync`'s
+requests and streams carried the close's signal alone: a proxy that took a
+request and never answered, or a connection left half-open as the network
+changed, held the queue -- every write behind the stalled one -- or the
+shape until the page's online event or a reload (the fifth outside
+review's 29, beside Dart's, which #954 bounded). Now `#call` gives an
+answer's head 30 s and each piece of its body 30 s (`textOf`), and
+`#stream` a stream's head and each piece 90 s, past four keepalives:
+Kotlin's 30 s and 90 s, Dart's. Past either the request is aborted
+(`bounded`'s `TimeoutError`): a write goes again under its key, a stream
+opens again from its cursor. `fetch` shows nothing of a body's upload, so
+a write's head is given 30 s more for each 64 KiB of its body -- what Dart
+gives each piece it sends, summed -- rather than a bound a slow uplink
+would cut a large write at every try. A stream's clock runs only while a
+piece is waited for (`paced`, which stops it as the piece comes, `end(true)`
+then setting no timer until the next `tick`): what is bounded is the
+server's silence, never the seconds a seed's part takes to land. The
+scenarios' runner sets no bound (`Symbol.for('fennecdb.sync.bounds')`,
+the tests' seam): the native core bounds nothing, its bindings' transports
+do, and the script holds neither; `fennec.sync.test.js` meets each bound
+in milliseconds against a head that never comes, a stream silent after its
+seed and a write whose answer never comes.
+
+The count of a stream's attempts started again at the stream's head in
+`FennecSync` and the native core, and at its first seed or change in
+`live()` and `subscribe()`; either way a shape the server refuses only
+once the stream is open -- a seed's look past a limit, a lapsed lease, a
+proxy that answers 200 and cuts -- was opened again every 250 ms for as
+long as the cause lasted, its query run or its shape fetched whole each
+time (reviews 34 and 69). One rule now holds all four: the count starts
+again once a stream stayed open 20 s (`PROVED_MS`), one keepalive. The two
+runners the scenario file holds ask for a timer of that long at a 200
+where the count stands past 0 -- the core a `wait`, `FennecSync` a
+`setTimeout` -- which resets it where the same stream is still open; the
+HTTP client, which no scenario holds and whose loop is its own, compares
+`performance.now()` at the stream's end and sets no timer. A keepalive
+comment was not taken for the proof: the server writes one only after 20 s
+with nothing else, so a busy stream has none. An `error` event naming
+`retry_after` -- past a bucket home's lease -- is waited that long in every
+runner, as the 503 its open would meet is (`streamError`'s `retryAfter`).
+
+An app's callback is called through `heard` (`web/http.js`): a throw out of
+it is the page's, handed to `reportError` (or a microtask's throw, where
+there is none, as in Node), never the loop's. An `onError` that threw
+left `live()`'s stream stopped for good, an unhandled rejection beside it,
+and `FennecSync`'s shape with its stream set, never opened again; an
+`onEvent` or `onState` that threw was taken for the stream's error, and
+the shape seeded again (review 70). `FennecSync` tells `onError` once the
+shape is cancelled and its retry asked for. `live()` takes the history a
+seed's last part names over the head's, for the seed and every change
+after it: read under a later lock than the head's, it may be past it
+(review 72).
+
+`sseEvents` reads a stream as WHATWG's "Parsing an event stream" does: a
+line ends at `\r\n`, `\n` or a lone `\r` (a `\r` ending a piece held for
+the next, read as an end at the stream's end), a value loses one leading
+space rather than being trimmed, `data:` lines are joined by `\n`, an event
+named by no `event:` is a `message`, and one with no `data:` line is none
+(review 79). fennec's events are one named line of JSON each, which read
+the same; but the function is exported and the docs said it takes any
+stream, and other services' nameless events were dropped. `live()`,
+`subscribe()` and `FennecSync` pass by a name they do not know. The native
+core's reader (`fennec_abi::sync::sse`), fed only fennec's own streams,
+was left as it is.

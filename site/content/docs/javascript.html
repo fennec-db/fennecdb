@@ -173,11 +173,15 @@ const stop = db.subscribe('tasks', { team: 'eq.design', select: ['title', 'statu
 </pre>
 
 <p>A stream that ends -- a tenant moved, the network -- is opened again
-(250 ms, doubling to 15 s, or the wait a 503 names where that is longer)
-and seeds again; one refused or ended for its token is not. Its
+(250 ms, doubling to 15 s, or the wait a 503 or the error ending it names
+where that is longer; the count starts again once a stream stayed open
+20 s) and seeds again; one refused or ended for its token is not. Its
 <code>timeout</code> is to its head alone: a stream with nothing to say
-stays open. <code>sseEvents(res)</code>, the reader under it, takes any
-<code>fetch</code> answer of server-sent events: <code>EventSource</code>
+stays open. A callback that throws is the page's error, never the
+stream's. <code>sseEvents(res)</code>, the reader under it, takes any
+<code>fetch</code> answer of server-sent events, read as the HTML standard
+reads them (a nameless event is a <code>message</code>, its
+<code>data:</code> lines joined by <code>\n</code>): <code>EventSource</code>
 cannot send <code>Authorization</code>.</p>
 
 <h3 id="batch">Batches, retries and polling</h3>

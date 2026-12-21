@@ -34,7 +34,11 @@ has none of it. A replica is one account's
 a token of another account than the one kept, the file as it stands; a
 token of another handed over (`Sync::handed`) is taken no more than one
 never given, the status saying why (`account::FOREIGN`), never an error a
-binding's queue would drop.
+binding's queue would drop. A stream answered 200 while its count of
+attempts stands past 0 asks for a `wait` of `PROVED_MS` (20 s), which
+starts the count again where that stream is still open: never at the head,
+a shape refused past it opened again every 250 ms (web/CLAUDE.md's retry
+rule, `crates/fennec-sim` taking that wait past the backoff's ceiling).
 
 **[Both sync runners are held to one scenario
 file.](../../docs/design/native-and-sync.md#sync-scenarios)** A behaviour of

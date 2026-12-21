@@ -465,6 +465,26 @@ mebibyte. The worker's closed check
 costs a call nothing measured: 30 000 `changes(0)` a round, 7.15 us
 before and 7.11 after over seven rounds, 5.48 and 5.51 over three.
 
+**A stream's count of attempts starts again only once it stayed open
+20 s** (`PROVED_MS`, one keepalive). A 200 while the count stands past 0
+asks for a `wait` that long -- no new action kind: a binding performs it as
+any timer, and the simulator takes it past the backoff's ceiling -- which
+resets the count where the stream it was asked for is still open; one that
+ended first leaves it to run out unheard. Reset at the head, as it was, a
+shape the server refuses only once the stream is open -- a seed's look past
+a limit (an inner `get` of more than 100 000 values), a storage error, a
+proxy that answers 200 and cuts -- was opened every 250-325 ms and seeded
+whole each time, three or four streams a second a device; reset at a seed
+or change, as `web/http.js`'s `live()` had it, it looped the same (the
+fifth and seventh outside reviews, 34 and 69). A keepalive comment would
+not do for the proof: the server writes one only after 20 s with nothing
+else, so a busy stream never has one. Asked only past 0, a stream opened at
+its first try asks for no timer, and the scenarios but the four that open a
+stream again kept their waits. An error event naming `retry_after` -- past
+a bucket home's lease -- is waited that long, as the 503 its open would
+meet is. The browser's side, and the transports' bounds, are in
+[js-client.md](js-client.md#retries).
+
 ### One account
 
 **A replica is one account's: a start or a token of another is refused.**

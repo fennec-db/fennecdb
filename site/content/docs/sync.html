@@ -434,9 +434,20 @@ nothing of the store.</p>
 
 <p><b>Backoff.</b> 250 ms, doubling to 15 s, with 30% jitter on top so a
 server back up is not met by every client at once; a stream that cannot
-reconnect waits the same way, and starts the count again once it opens. One
-that ends while a token is wanted waits for the token instead, and opens
-with it.</p>
+reconnect waits the same way, and starts the count again once it stayed
+open 20 s, one keepalive: a stream that opens and ends sooner -- a shape the
+server refuses only once it is open, a proxy that answers and cuts -- waits
+250, 500, 1000 ms and on, as one refused at its open does, rather than
+seeding again four times a second. An error that ends a stream and names
+<code>retry_after</code> -- past a bucket home's lease -- is waited that
+long. One that ends while a token is wanted waits for the token instead,
+and opens with it. In the browser, as on a device
+(<a href="mobile.html#tls">TLS on devices</a>), a
+write's answer that does not come within 30 s, its head or a piece of its
+body (30 s more for each 64 KiB of a large write's body, which a page cannot
+watch go), and a stream with no head or piece for 90 s, past four
+keepalives, are given up: the write goes again under its key, the stream
+opens again from its cursor.</p>
 
 <p><b>A tenant's quota.</b> A tenant node holds each tenant to its quotas
 (<a href="sharding-reference.html#quota-bounds">Quotas</a>), and names the one that refused
