@@ -871,10 +871,11 @@ writes, open the file without it and sync when they are done:</p>
 </table>
 </div>
 
-<p><code>close()</code> lets the file go once the calls under way have
-ended, each answered as it would have been; a call made once it has begun
-is refused, <code>misuse</code> "the database was closed", and so is every
-call after it.</p>
+<p>In Swift and Kotlin, <code>close()</code> lets the file go once the
+calls under way have ended, each answered as it would have been; a call
+made once it has begun is refused, <code>misuse</code> "the database was
+closed", and so is every call after it. Kotlin's waits through an
+interrupt of its thread and leaves the interrupt set for its caller.</p>
 
 <p>A phone ends an app in the background without a word, so an app opened
 with <code>noSync</code> calls <code>flush()</code> or <code>sync()</code>

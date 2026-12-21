@@ -155,7 +155,20 @@ answer goes nowhere, as everywhere. `aCloseWaitsForTheCallsUnderWay`,
 `aCallRacingACloseIsAnsweredOrRefusedAsClosed` and
 `aTokenProviderAtWorkIsCancelledByTheClose` hold them in both suites, the
 first holding a call under way through `enter` and asserting the file
-still held (`locked`) while the close waits. The libraries are built alone
+still held (`locked`) while the close waits. Kotlin's close waits through
+an interrupt and sets it again once it is done (`uninterruptibly`), its
+wait for the calls, a second close's for the first and the replica's stop
+for its queue alike: a library call always ends, so the wait does. Cut
+short by an interrupt -- a worker of an executor shut down with
+`shutdownNow`, a test's timeout -- the close threw before `fennec_close`
+with the close marked begun, so every close after it returned at once and
+the file stayed locked to the process, and the replica's stop, its
+`InterruptedException` swallowed, let the close past while its queue was
+still in the library (the pull request's review,
+`anInterruptedCloseStillLetsTheFileGo`). Swift's replica reads its status
+only before it stops (`reload`), where a `refresh()` after the close
+reached the closed handle and was refused, the stale status answered. The
+libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
 the shared one 4% larger. 3.25 MB stripped on aarch64-apple-darwin, 3.76 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
