@@ -149,7 +149,7 @@ right; so does going past the nesting depths and the path length.</p>
 <tr><td>a tenant's requests in flight</td><td class="n">none unless set</td><td><code>--tenant-max-requests</code>, its <code>requests</code>; 429</td></tr>
 <tr><td>a tenant's rows written a second</td><td class="n">none unless set</td><td><code>--tenant-writes-per-sec</code>, its <code>writes</code>; charged the rows each write lands, a write of none costing none; 429 while in debt, <code>retry_after_ms</code> to the millisecond</td></tr>
 <tr><td>a tenant's bytes written a second</td><td class="n">none unless set</td><td><code>--tenant-write-bytes-per-sec</code>, its <code>write_bytes</code>; charged as each write lands, 429 while in debt</td></tr>
-<tr><td>bytes a read's answer holds</td><td class="n"><b>64 MiB</b></td><td><code>--http-max-answer-bytes</code> (<code>0</code> for none); counted as the answer is written, every way a read is answered — <code>GET</code>, <code>/query</code>, a row by its id, <code>/_call</code>, a batch of reads, together — and refused (413) as it passes it, naming it and how to page, never cut; a write's answer, what it landed, goes whole. A router holds a node's answer to its own, refused 502 (<a href="#memory-and-scale">Memory and scale</a>)</td></tr>
+<tr><td>bytes a read's answer holds</td><td class="n"><b>64 MiB</b></td><td><code>--http-max-answer-bytes</code> (<code>0</code> for none); counted as the answer is written, every way a read is answered — <code>GET</code>, <code>/query</code>, a row by its id, <code>/_call</code>, a batch's reads, together, a batch that writes refused before it lands — and refused (413) as it passes it, naming it and how to page, never cut; a write's answer, what it landed, goes whole. A router holds a node's answer whole up to its own, and copies one past it as it comes (<a href="#memory-and-scale">Memory and scale</a>)</td></tr>
 <tr><td>rows an MCP tool answers</td><td class="n"><b>100</b></td><td><code>--mcp-max-rows</code>; past it the call is refused (413) with what to narrow, never cut (<a href="/docs/mcp#limits">Agents and MCP</a>)</td></tr>
 <tr><td>bytes an MCP tool answers</td><td class="n"><b>64K</b></td><td><code>--mcp-max-bytes</code>, the answer's JSON; refused past it (413)</td></tr>
 <tr><td>MCP tool calls a second</td><td class="n"><b>20</b></td><td><code>--mcp-calls-per-sec</code>, a scoped token's issuer and subject or an address, in each database; 429, with when to call again</td></tr>
@@ -193,9 +193,12 @@ read into memory and the documents count too, as with
     the defaults. The rows a statement answers as values (a
     <code>match</code>, an <code>order</code> no index walks) are read
     before the answer is written, and stay in memory until it is refused.
-    A write's answer — <code>returning</code>'s rows — goes whole. A router
-    holds a node's answer whole once more to forward it, under its own
-    <code>--http-max-answer-bytes</code>, refused 502 past it
+    A write's answer — <code>returning</code>'s rows — goes whole; a
+    <code>/batch</code> that writes holds its reads to the ceiling before
+    it lands, and past it nothing of it lands. A router holds a node's
+    answer whole once more to forward it, up to its own
+    <code>--http-max-answer-bytes</code>, and copies one past it as it
+    comes, never holding it whole
     (<a href="sharding-reference.html#router-flags">Sharding
     reference</a>).</li>
   <li><b>64 MiB, measured:</b> 10 000 records of ten 100-byte fields are

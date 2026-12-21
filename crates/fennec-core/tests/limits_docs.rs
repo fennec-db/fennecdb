@@ -759,8 +759,12 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             Held::Driven(&[
                 (ANSWERS, "a_read_past_the_ceiling_is_refused_whole_at_it_answered"),
                 (
+                    ANSWERS,
+                    "a_batch_that_writes_holds_its_reads_to_the_ceiling_before_it_lands",
+                ),
+                (
                     FORWARDED,
-                    "a_forwarded_answer_past_the_routers_ceiling_is_refused_whole_at_it_forwarded",
+                    "a_forwarded_answer_past_the_routers_ceiling_is_copied_whole",
                 ),
             ]),
         ),

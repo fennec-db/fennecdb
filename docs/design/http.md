@@ -3381,15 +3381,35 @@ as values (`api::render`, `render_any`), `GET /<name>/<id>` (held to its
 object, the `[` and `]` it is written in left out), a named statement's call
 (`/_call`, `call` at `/query`, whose refusal `access::told_call` passes on:
 it names the caller's own answer's size and nothing of its rows) and a
-batch of reads, held together. A write's answer -- `returning`'s rows, a
+batch's reads, held together, refused as a stop at the line that passed the
+ceiling (`completed`, `at`). A write's answer -- `returning`'s rows, a
 `POST /<name>?returning=` -- is answered whole (`answer_most`): it is what
 the write landed, and a refusal after the block landed would tell a write
 that happened as one that did not. Holding one before it lands means
 rendering under the write lock, in a block of its own, as an MCP call tool's
 write is (`mcp::land`); not done. A stream's event (`sse::change_event`)
-carries what one write put and is not held, nor is a seed, which goes in
-parts ([seeds in parts](#seeds-in-parts)), nor `/_changes`, a page of at
-most its `limit` of writes, which a cursor continues.
+is not held -- what one write put, or where a live list moves the rows that
+enter and leave it with that write (`enter_and_leave`), every row it gains
+-- nor is a seed, which goes in parts ([seeds in parts](#seeds-in-parts)),
+nor `/_changes`, a page of at most its `limit` of writes, which a cursor
+continues.
+
+**A batch that writes holds its read lines** -- a read, or a call whose
+statement reads (`reads_line`) -- to the ceiling, its writes' rows left out
+of the count (`render_batch`'s `held`). Its answer is written under the
+write lock before the block lands, as a keyed batch's always was, wherever
+a read line is in it: past the ceiling the block is put back and the batch
+answered 413 at that line, nothing of it landed and no key kept. Written
+after the block landed with no ceiling, as the first cut wrote it, a write
+that wrote nothing (`del t where id = -1`) beside `get t` read any
+collection whole, a scoped token allowed one write right among its reads
+reading past the ceiling in parallel. A batch of writes alone is written
+after the lock as before. A batch whose lines land one by one -- one
+holding a `compact`, the server's token's alone -- holds each read line as
+it runs to what the ceiling has left (`api::line_within`, a line written
+twice there) and stops at the one past it, the lines before it made, as at
+an error: measured once the last had run, a refusal would tell the lines
+made as not.
 
 **MCP's tools share the writer.** `tools::rows` -- the `search`, `query`,
 `get` and `recall` tools' answers -- writes through it to
@@ -3418,10 +3438,11 @@ whose clients take more sets it higher (`0`: none), one with less memory
 lower. Chosen before 1.0, since a ceiling on by default added after it
 would refuse what a 1.x release answered.
 
-**The router holds the same ceiling** ([router.md](router.md#an-answer-held-whole)):
-it reads a node's answer whole to forward it, a second copy beside the
-node's, and refuses one past its own `--http-max-answer-bytes` 502 from its
-head.
+**The router holds a node's answer whole up to the same ceiling**
+([router.md](router.md#an-answer-held-whole)): it reads one under its own
+`--http-max-answer-bytes` whole to forward it, a second copy beside the
+node's, and copies one past it as it comes, never refusing it: a write's
+answer the router refused told a write that landed as one that did not.
 
 **Cost.** A comparison of the length the writes keep, a row: what a
 request pays, counted with `proc_pid_rusage` through a served connection

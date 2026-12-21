@@ -254,8 +254,8 @@ mark is dropped (`answer_out`), a relayed router's too once a hop before
 went whole (`relay_send`, `after_cut`'s `ran`): a 502. Every dial goes
 through `dial::resolve`, caching nothing; every body read allocates through
 `zeroed` and refuses an answer with no length, and a forwarded one past
-`--http-max-answer-bytes` is refused 502 from its head, unread
-(`answer_out`, [held whole](../../docs/design/router.md#an-answer-held-whole)). A held request watches its
+`--http-max-answer-bytes` is copied as it comes, never held whole nor
+refused (`copy_out`, [held whole](../../docs/design/router.md#an-answer-held-whole)). A held request watches its
 client for the head, over TLS through its session (`answered_or_gone`,
 `Conn::peer`; `relay_send` at a relay): an end, a `close_notify` too, goes
 on to the node, never taken for gone; a reset lets the node's connection

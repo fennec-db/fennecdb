@@ -3566,19 +3566,14 @@ impl Router {
 
         if let Some(length) = answer.content_length() {
             // Read whole to go out in one `writev`, a node's answer is held
-            // here once more: past the node's ceiling of a read's answer
-            // (`--http-max-answer-bytes`) it is refused from its head, its
-            // body never read -- its connection let go of, not pooled with
-            // the body in it -- never cut. A node holding the same ceiling
-            // refused a read past it itself (413); a node's ceiling above
-            // the router's, or a write's answer, which a node answers
-            // whole, is the router's to refuse. A `HEAD` reads no body.
+            // here once more, up to `--http-max-answer-bytes`: past it, it
+            // is copied as it comes, never held whole and never refused --
+            // a write's answer, which a node answers whole, is what it
+            // landed, and a `/_changes` page what its cursor asked for
+            // ([`Self::copy_out`]). A `HEAD` reads no body.
             if length > self.cfg.max_answer_bytes && !head_only && read.is_none() {
-                forwarding.error("past the answer ceiling");
-                drop(forwarding);
-                drop(answer);
-                let past = past_answer(node, length, self.cfg.max_answer_bytes);
-                return reply(out, region::homed(past, home));
+                let sent = (sent, forwarding);
+                return self.copy_out(req, out, arrived, (answer, status), head, sent);
             }
             let body = match read.map_or_else(|| answer.read_body(&self.pool, head_only), Ok) {
                 Ok(b) => b,
@@ -3637,6 +3632,74 @@ impl Router {
             out.cut();
         }
         false
+    }
+
+    /// [`Self::answer_out`] of a node's answer past the router's
+    /// `--http-max-answer-bytes`: its head -- `head`, the node's headers --
+    /// written with the length the node gave, and its body copied as it
+    /// comes, a buffer at a time, never held whole
+    /// (docs/design/router.md#an-answer-held-whole). Refused instead, a
+    /// write's answer told a write that landed as one the router would not
+    /// pass, sent again under its key to the same refusal. Where the node
+    /// breaks off, the client's connection is cut short of the length its
+    /// head promised: an answer cut is the client's to see, never one
+    /// believed whole, as a stream's is. The node's connection goes, never
+    /// back to the pool. Cold: out of the way of every answer under it.
+    #[cold]
+    #[inline(never)]
+    fn copy_out(
+        &self,
+        req: &Request,
+        out: &mut &Conn,
+        arrived: Instant,
+        (answer, status): (upstream::Answer, u16),
+        mut head: String,
+        (sent, forwarding): (Instant, fennec_http::trace::Span),
+    ) -> bool {
+        let body = answer.body_reader();
+        drop(forwarding);
+        metrics::upstream(sent.elapsed());
+        // Its length read by the caller, its reader untaken: never so.
+        let Ok((length, mut body)) = body else {
+            let broke = self.cors(Response::error(502, "a node's answer could not be read"));
+            metrics::counted(tenant_route(req), broke.status);
+            let _ = broke.write(out, false, false);
+            fennec_http::trace::end(broke.status);
+            return false;
+        };
+        head.push_str("Content-Length: ");
+        http::push_number(&mut head, length);
+        head.push_str(match req.keep_alive {
+            true => "\r\nConnection: keep-alive\r\n\r\n",
+            false => "\r\nConnection: close\r\n\r\n",
+        });
+        metrics::counted(tenant_route(req), status);
+        let written = out.write_all(head.as_bytes());
+        metrics::timed(tenant_route(req), arrived.elapsed());
+        fennec_http::trace::end(status);
+        if written.is_err() {
+            return false;
+        }
+        // A quarter of a MiB a read and a write: 8 KiB, `io::copy`'s, made
+        // a 64 MiB answer 8 192 writes.
+        let mut buf = vec![0u8; (length as usize).min(COPY_BUFFER)];
+        let mut left = length;
+        while left > 0 {
+            let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+            let n = match std::io::Read::read(&mut body, &mut buf[..want]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            if out.write_all(&buf[..n]).is_err() {
+                return false;
+            }
+            left -= n as u64;
+        }
+        if left > 0 {
+            out.cut();
+            return false;
+        }
+        req.keep_alive
     }
 
     /// [`Self::forward`] of a read its client marked (`Fennec-Read:
@@ -3740,8 +3803,8 @@ impl Router {
                     // client's to see, as from home.
                     let body = match a.content_length() {
                         None => None,
-                        // Past the ceiling: refused from its head, unread
-                        // ([`Self::answer_out`]).
+                        // Past the ceiling: copied as it comes, never held
+                        // whole, as a stream is ([`Self::copy_out`]).
                         Some(n) if n > self.cfg.max_answer_bytes => None,
                         Some(_) => match a.read_body_kept(&self.pool, req.method == Method::Head) {
                             Ok(body) => Some(body),
@@ -7707,24 +7770,9 @@ fn may_have_run(node: &str) -> Response {
     Response::error(502, &why)
 }
 
-/// A node's answer of `length` bytes, past the router's ceiling of `most`
-/// (`--http-max-answer-bytes`): 502, the node's answer refused from its
-/// head and never cut -- a gateway's to say, the node having answered;
-/// not a 503, which a client sends again to the same answer. Its words
-/// name the ceiling and how to ask for the rows in pages.
-#[cold]
-#[inline(never)]
-fn past_answer(node: &str, length: usize, most: usize) -> Response {
-    Response::error(
-        502,
-        &format!(
-            "node `{node}` answered {length} bytes, past this router's ceiling of {most} \
-             (--http-max-answer-bytes): refused rather than cut. Ask for it in pages, by `limit` \
-             and `offset` or by id (`where id > <the last id> order id limit <n>`), or for \
-             fewer fields"
-        ),
-    )
-}
+/// The buffer an answer past the router's ceiling is copied through
+/// ([`Router::copy_out`]).
+const COPY_BUFFER: usize = 256 << 10;
 
 /// The router's own answer to a forward to `node` at `addr` -- or to a
 /// region's `routers` -- that failed short of an answer with `e`, naming

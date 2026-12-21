@@ -150,8 +150,9 @@ copy, never the cached parse; an answer is one `writev`
 read's answer is written by the counted writer (`json::rows_array_within`,
 `Database::query_json_within`), refused 413 past `--http-max-answer-bytes`
 as it passes it, never cut ([its ceiling](../../docs/design/http.md#an-answers-ceiling));
-a write's is answered whole. A new way to answer a read's rows writes
-through it.
+a write's is answered whole, a batch's read lines held beside its writes
+before its block lands (`reads_line`). A new way to answer a read's rows
+writes through it.
 
 **[A text's lists are read as written at once from its second
 request.](../../docs/design/vector-search.md#numbers-in)** Its parse-cache

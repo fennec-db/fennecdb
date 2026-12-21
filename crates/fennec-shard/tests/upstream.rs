@@ -655,8 +655,8 @@ fn a_node_declaring_an_answer_no_memory_holds_is_a_502_and_the_router_goes_on() 
         d
     };
     let (d, ceiling) = (placed(), placed());
-    // With no answer ceiling, which refuses such a length from its head
-    // (`answer_ceiling.rs`), the body's read is what meets it.
+    // With no answer ceiling, past which such a length is copied as it
+    // comes (`answer_ceiling.rs`), the body's read is what meets it.
     let router = Router::new(
         d,
         Config {
@@ -674,7 +674,9 @@ fn a_node_declaring_an_answer_no_memory_holds_is_a_502_and_the_router_goes_on() 
     let r = call(&front, "GET", "/t/acme/notes", "", "");
     assert_eq!(r.0, 502, "{}", r.2);
     assert!(r.2.contains("broke off"), "{}", r.2);
-    // Under the default ceiling it is refused from its head, nothing read.
+    // Under the default ceiling it is copied as it comes, nothing of its
+    // length allocated: its head goes on with the length the node gave,
+    // then its three bytes and the connection's end, short of it.
     let router = Router::new(
         ceiling,
         Config {
@@ -689,8 +691,9 @@ fn a_node_declaring_an_answer_no_memory_holds_is_a_502_and_the_router_goes_on() 
         let _ = router.serve_on(listener);
     });
     let r = call(&held, "GET", "/t/acme/notes", "", "");
-    assert_eq!(r.0, 502, "{}", r.2);
-    assert!(r.2.contains("--http-max-answer-bytes"), "{}", r.2);
+    assert_eq!(r.0, 200, "{}", r.1);
+    assert!(r.1.contains("Content-Length: 1125899906842624"), "{}", r.1);
+    assert_eq!(r.2, "abc");
     let r = call(&front, "GET", "/_shard/nodes", "", "");
     assert_eq!(r.0, 200, "{}", r.2);
     assert!(r.2.contains(r#""name":"n1""#), "{}", r.2);

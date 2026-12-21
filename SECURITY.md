@@ -493,8 +493,8 @@ These are deliberate. The [server](https://fennecdb.com/docs/server),
   by default) does, counted as the answer is written and refused (413) past
   it, never cut, so reads in flight hold `--max-connections` times it at
   the most, beside the rows a statement answers as values; a client pages
-  with `limit`. A router holds a forwarded answer whole once more, under its
-  own `--http-max-answer-bytes` (502 past it).
+  with `limit`. A router holds a forwarded answer whole once more, up to its
+  own `--http-max-answer-bytes`, and copies one past it as it comes.
 - **A peer holding many connections, each within its bounds, is not cut.**
   `fennec-server` and `fennec-shard` cap connections in all
   (`--max-connections`), not by address: a peer holding many, each read and
