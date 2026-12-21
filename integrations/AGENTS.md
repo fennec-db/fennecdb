@@ -88,7 +88,9 @@ is gone ignored on Linux (`TryExec`), and what an uninstall leaves, every
 key and file, is the README's and the studio page's (`associate.ts`,
 `checks/finder.mjs`, its control the registration taken away). A saved server's token is in the system's
 credential store alone with its address (`token.ts`), never sent elsewhere
-or along a redirect: on Windows kept on the machine (`win32.ts`), on Linux
+or along a redirect: on Windows kept on the machine (`win32.ts`), its
+calls one at a time, as Credential Manager loses a delete or a write another
+call overlaps and answers it done (`oneAtATime`, `checks/remote.mjs`), on Linux
 refused in words where no Secret Service with a default collection answers
 within a bound, a "/" asked again on its connection, which gnome-keyring may
 not know yet (`secretservice.ts`, `checks/keyring.mjs`) -- never a file,
