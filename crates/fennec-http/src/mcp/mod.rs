@@ -118,6 +118,10 @@ pub struct Ctx<'a> {
     pub who: &'a Who,
     pub opts: &'a Options,
     pub run: Run,
+    /// The tenant a tenant node serves the session for: its write refused
+    /// for a freeze or a lapsed lease is told to come back, and its audit
+    /// line names it. `None` over a single database.
+    pub tenant: Option<&'a crate::tenants::Tenant>,
 }
 
 /// How a tool's statements run: a read and a write, each a function chosen
@@ -195,7 +199,12 @@ impl Reply {
 /// `POST /_mcp`: the Streamable HTTP binding, one JSON-RPC message a
 /// request, answered with one JSON object -- never a stream, since no tool
 /// here has anything to say before its answer.
-pub(crate) fn http(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request) -> Response {
+pub(crate) fn http(
+    db: &Arc<RwLock<Database>>,
+    cfg: &Config,
+    req: &Request,
+    tenant: Option<&crate::tenants::Tenant>,
+) -> Response {
     // A scoped `write`'s runs of the statements bound to it are charged to
     // the caller's `--call-rate` as `/query`'s are (`calls::Runs`).
     let (opts, who) = match admit(cfg, req, Some(db)) {
@@ -212,6 +221,7 @@ pub(crate) fn http(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request) -> R
         who: &who,
         opts,
         run: Run::served(),
+        tenant,
     };
     let reply = answer(&ctx, text, Some(req));
     match reply.body {
@@ -259,6 +269,19 @@ pub(crate) fn admit<'a>(
                     .header("Allow", "POST"),
             )
         }
+    }
+    // A key makes a write once, and no tool's write here keeps one: each
+    // goes through `/query`'s path with no header. The router and the
+    // entry Worker send a POST carrying one again past a connection cut
+    // before its answer, so a cut `remember`, `write` or writing `call_`
+    // would be made twice. Refused before anything runs, the request sent
+    // again is refused again.
+    if req.header("idempotency-key").is_some() {
+        let why = "the MCP endpoint takes no Idempotency-Key: a tool's write is not kept by \
+                   one, and a call whose answer was cut may have been made -- read before \
+                   calling it again";
+        let body = Reply::error(400, None, INVALID_REQUEST, why).body;
+        return Err(Response::json(400, body.unwrap_or_default()));
     }
     Ok((opts, crate::authenticate(cfg, req, db)?))
 }
@@ -695,7 +718,7 @@ fn call(ctx: &Ctx, id: &Value, params: &[(String, Value)], era: Era) -> Reply {
         }
     };
     let writes = statement.map_or(tool.writes(), |(_, writes)| writes);
-    counted(tool, name, writes, &outcome);
+    counted(tool, name, writes, &outcome, ctx.tenant.map(|t| t.name()));
     let mut body = String::new();
     outcome.result_into(&mut body);
     result(id, era, &body)
@@ -981,18 +1004,28 @@ pub fn serving() {
 }
 
 /// A call of `tool`, `name` as the client named it -- a statement's tool by
-/// its own, `call_transfer` -- counted, and where it `writes` logged.
-fn counted(tool: tools::Tool, name: &str, writes: bool, outcome: &tools::Outcome) {
+/// its own, `call_transfer` -- counted, and where it `writes` logged, with
+/// the `tenant` it wrote to on a tenant node, as a schema change's line
+/// names it: without, a node's log could not say whose agent wrote. No
+/// line names a caller beyond its address and request id.
+fn counted(
+    tool: tools::Tool,
+    name: &str,
+    writes: bool,
+    outcome: &tools::Outcome,
+    tenant: Option<&str>,
+) {
     let failed = outcome.is_error();
     CALLS[tool as usize][failed as usize].fetch_add(1, Ordering::Relaxed);
     // An agent's write is named in the audit log, as an admin's change is;
     // its reads are not, as no read is.
     if writes && crate::audit::on() {
         use crate::audit::Field;
-        crate::audit::event(
-            "mcp",
-            &[("tool", Field::Text(name)), ("failed", Field::Bool(failed))],
-        );
+        let mut fields = vec![("tool", Field::Text(name)), ("failed", Field::Bool(failed))];
+        if let Some(t) = tenant {
+            fields.push(("tenant", Field::Text(t)));
+        }
+        crate::audit::event("mcp", &fields);
     }
 }
 
@@ -1116,6 +1149,7 @@ mod tests {
                 who,
                 opts: &opts,
                 run: Run::local(),
+                tenant: None,
             };
             tick.set(tick.get() + 1);
             admitted_at(&ctx, start + std::time::Duration::from_nanos(tick.get())).is_ok()

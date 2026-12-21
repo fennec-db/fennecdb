@@ -2507,7 +2507,7 @@ fn handle_admitted(
 ) -> Response {
     let _held = t.enter();
     let run = |cfg: &Config| match hooked {
-        None => handle(&t.db, cfg, req),
+        None => handle_for(&t.db, cfg, req, Some(t)),
         Some(v) => hooks::handle_tenant(t, cfg, v, req),
     };
     // Read-only -- the server's mode, or a read its client marked
@@ -3073,7 +3073,21 @@ fn judged_read_only(
 }
 
 /// Turns a request into a response: auth, preflight, routing, execution.
+#[inline]
 pub fn handle(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request) -> Response {
+    handle_for(db, cfg, req, None)
+}
+
+/// [`handle`], `tenant` the one a tenant node routed the request to: whose
+/// freeze and lease an MCP tool's write is told to come back by, and whose
+/// name its audit line gives ([`mcp::http`]), deep in a request where the
+/// tenant is not otherwise.
+fn handle_for(
+    db: &Arc<RwLock<Database>>,
+    cfg: &Config,
+    req: &Request,
+    tenant: Option<&tenants::Tenant>,
+) -> Response {
     // The two routes judged before any token are paths of the server's own,
     // under an underscore: every other request -- a collection's, `/query`,
     // `/batch` -- looks at its path's first byte past the slashes and goes
@@ -3082,7 +3096,7 @@ pub fn handle(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request) -> Respon
         // The MCP endpoint asks where a request comes from before its
         // token, and answers in JSON-RPC, 404 on a server without `--mcp`.
         if is_mcp(req) {
-            return mcp::http(db, cfg, req);
+            return mcp::http(db, cfg, req, tenant);
         }
         // A webhook event, judged before any token is asked for: its
         // signature stands in for one, and nothing of it is read before

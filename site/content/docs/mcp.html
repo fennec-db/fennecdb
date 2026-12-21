@@ -51,7 +51,12 @@ none of a file with nothing past its image, what a compact or a backup
 writes: <a href="shell.html#the-lock">the shell's <code>--read-only</code></a>
 says what, as it opens a file the same way. Over
 <code>--url</code> the tools are the server's, under its options and the
-token's rules, and the bridge decides nothing.</p>
+token's rules, and the bridge decides nothing: <code>--read-only</code>,
+<code>--write</code>, <code>--memory</code> and the bounds are refused with it
+— what an agent may write is the server's <code>--mcp-write</code> and
+<code>--http-read-only</code> and the token's rules — as <code>--url</code>'s
+<code>--tls-ca</code> and <code>--token-env</code> are refused with
+<code>--file</code>.</p>
 
 <h2 id="claude-code">Claude Code</h2>
 
@@ -163,7 +168,9 @@ A search's call and its answer:</p>
 <p><b>Embeddings are the client's to compute.</b> fennecdb stores and searches
 vectors and runs no model: an agent that has one passes <code>vector</code>,
 made with the model the collection was filled with — a vector of another
-length is refused, naming the field's. Without one, search by words.</p>
+length is refused, naming the field's, and one holding a number no
+<code>f32</code> holds, past 3.4028235e38 either side, naming its element.
+Without one, search by words.</p>
 
 <p><b>Values go in <code>params</code>, never into the text.</b> A filter is
 a FennecQL condition, <code>year &gt;= $1 and tags has $2</code>, parsed on its
@@ -182,7 +189,12 @@ the 412 does (<a href="/docs/fennecql-writing#require-reason">A reason for the
 refusal</a>). One to come back from says when, as the 429 or 503 does:
 <code>retry_after</code> in whole seconds, and where the wait was counted to
 the millisecond — <code>--mcp-calls-per-sec</code>'s own, a tenant's rate —
-<code>retry_after_ms</code> beside it. A call that is not one — an unknown
+<code>retry_after_ms</code> beside it. A write to a tenant being moved, or
+whose node's lease lapsed in a failover, or to a server whose home is a
+bucket while it takes no write, is that 503, nothing written, as
+<code>/query</code>'s is; one sent with <code>Fennec-Read: replica</code>
+keeps its 403, which says to send it without the header. A call that is
+not one — an unknown
 tool, a malformed message — is a JSON-RPC error.</p>
 
 <h2 id="statements">Named statements as tools</h2>
@@ -201,13 +213,21 @@ the statements that read no claim, since a model is not handed
 <code>--mcp-write</code>, asked again as the call runs: one made again to write
 since the tools were listed is refused (403) without it. The
 tool's description is the statement's <code>comment</code>; its
-<code>inputSchema</code> its signature, each argument typed, the ones with a
-default left out of <code>required</code>, and nothing else taken; its
-<code>outputSchema</code> its answer, <code>{"rows": [...]}</code>, each item
-typed as <a href="javascript.html#typescript"><code>fennec types</code></a>
-types it, and <code>{"affected": n}</code> for a write that names no
-<code>returning</code>. Its annotations say whether it only reads, and whether
-it changes or deletes rows (a body of <code>insert</code>s only adds).</p>
+<code>inputSchema</code> its signature, each argument typed — a
+<code>timestamp</code> as ISO 8601 text or epoch milliseconds, both of which
+the call reads — the ones with a default left out of <code>required</code>,
+and nothing else taken; its <code>outputSchema</code> its answer,
+<code>{"rows": [...]}</code>, each item typed as <a
+href="javascript.html#typescript"><code>fennec types</code></a> types it, and
+<code>{"affected": n}</code> for a write that names no <code>returning</code>
+— or its refusal, <code>error</code> and <code>status</code> with the members
+above. A client checks an answer by that schema and fails the whole call past
+it, so it admits whatever the server writes: an item's field that may be
+missing as <code>null</code>, a list's elements <code>null</code> too, and a
+timestamp as text with no <code>format</code>, since a year past 9999 is
+written in five digits. Its annotations say whether it only reads, and
+whether it changes or deletes rows (a body of <code>insert</code>s only
+adds).</p>
 
 <pre data-lang="json" data-label="tools/list, one tool">{"name": "call_years", "title": "years",
  "description": "Titles from a year on, oldest first. An answer of more than 100 rows or 65536 bytes is refused, not cut.",
@@ -215,9 +235,12 @@ it changes or deletes rows (a body of <code>insert</code>s only adds).</p>
    "properties": {"from": {"type": "integer", "description": "int"},
                   "n": {"type": "integer", "default": 2, "description": "int, 2 when absent"}},
    "required": ["from"], "additionalProperties": false},
- "outputSchema": {"type": "object", "required": ["rows"],
+ "outputSchema": {"type": "object",
    "properties": {"rows": {"type": "array", "items": {"type": "object",
-     "properties": {"title": {"type": ["string", "null"]}, "year": {"type": ["integer", "null"]}}}}}},
+     "properties": {"title": {"type": ["string", "null"]}, "year": {"type": ["integer", "null"]}}}},
+     "error": {"type": "string"}, "status": {"type": "integer"}, "retry_after": {"type": "integer"},
+     "retry_after_ms": {"type": "integer"}, "reason": {"type": "string"}},
+   "anyOf": [{"required": ["rows"]}, {"required": ["error", "status"]}]},
  "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}
 </pre>
 
@@ -313,7 +336,8 @@ may have been made, and <code>/_mcp</code> takes no
     (<a href="/docs/server#dialing-https">Dialing HTTPS</a>).</li>
   <li><b>An agent's writes are audited.</b> With <code>--audit</code> each
     call of <code>write</code>, <code>remember</code> or <code>forget</code> is
-    a line (<code>"event":"mcp"</code>, the tool, whether it failed), beside
+    a line (<code>"event":"mcp"</code>, the tool, whether it failed, and on a
+    tenant node the tenant), beside
     the schema changes and the refused tokens. <code>/_metrics</code> counts
     calls in <code>fennec_mcp_tool_calls_total</code> by tool and outcome — no
     collection is a label.</li>
@@ -406,6 +430,11 @@ an <code>initialize</code> by the revision it agrees on.</p>
     a JSON-RPC body. An answer is one JSON object, never a stream: no tool
     here has anything to say before its answer. <code>GET</code> and
     <code>DELETE</code> are 405, and a batch is refused.</li>
+  <li>A request carrying <code>Idempotency-Key</code> is refused before
+    anything runs (400, <code>-32600</code>): no tool's write is kept by a
+    key, and a router sends a keyed request again past a cut connection. A
+    call whose answer was cut may have been made: read before calling it
+    again.</li>
   <li>Resources and prompts are not offered. A collection as a resource is
     what <code>schema</code> answers already, and the clients here put tools
     before the model and resources behind a person's click; a prompt is a

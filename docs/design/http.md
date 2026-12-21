@@ -442,6 +442,75 @@ own spread (a row by id 0.027 against 0.028 ms p50).
 eras over both transports, with every configuration `mcp.html` gives
 (`make mcp-test`).
 
+**What a tool's schemas say, and what an answer is held to.** A client
+checks a `call_` tool's answer by its `outputSchema` and fails the whole
+call past it -- the TypeScript client throws `-32602`, Python's session a
+`RuntimeError` -- so the model gets nothing for an answer the server wrote:
+the schema admits every answer (`type_schema`, `Way::Out`). A list's
+elements are `null` too at every depth whatever the list's `required`,
+since the engine holds `["a", null]` in a required `[text]`
+(`Value::coerce_as`); a timestamp is text with no `format`, since a year
+past 9999 is written in five digits, which `date-time` refuses; a nullable
+point is typed. The refusal (`Outcome::result_into`) is admitted beside the
+answer, its members optional and `"anyOf":[{"required":["rows"]},
+{"required":["error","status"]}]` in place of `required`: the revision's
+"MUST conform" makes no exception for `isError`, though both official
+clients check a success alone. Rejected: no `structuredContent` on a
+refusal, which drops what `mcp.html` promises and the clients read, and
+`rows: []` beside it, which reads as an empty answer. An argument's schema
+may be narrower than the call's reading -- no client checks one -- but says
+what it reads: a timestamp as ISO 8601 text or epoch milliseconds, both of
+which `Value::coerce` takes. `integrations/mcp` checks every `call_` result,
+success and refusal, with the client's own AJV, formats asserted.
+
+**A vector, a first memory, a flag.** A component is made the `f32` the
+field holds and refused naming its element where that is no number --
+`1e300` made an infinity, which `remember`'s insert wrote into its text as
+`null` and `/query` refused as one, after the vector field was added. An
+int is never past it. `remember` decides from the schema as it stands
+after each make, which another call's may have changed since it looked:
+two first memories with vectors, the second's `alter` refused as the
+field's duplicate (409), go on in the field of the same dimension, one of
+another refused naming it; a `create ... if not exists` another's memory
+made first without the field is followed by the `alter`. A flag of another
+type than `bool` is refused, never read as `false`.
+
+**A tenant's write told to come back.** On a tenant node a request runs
+read-only while its tenant is frozen or its lease lapsed, a write refused
+there turned into a 503 (`handle_admitted`) -- by the transport's status,
+which for `/_mcp` is a 200 whatever its tools answer: the model was told
+the server was in read-only mode, and an agent gave up for the seconds a
+move or a failover takes. A tool's write is answered as `/query`'s is
+(`tools::come_back`), inside its result: a 403 is the 503 that says to call
+again in a second, where nothing of the request landed. A server whose
+home is a bucket runs a write read-only past its lease or its archive's
+lag bound as well (`handle_home`), and its tool's 403 is the 503 in the
+home's words (`Home::writes`). Not a write the server's mode or its
+client's mark ran read-only: a marked write's 403 says to send it without
+`Fennec-Read`, as `/query`'s does, never told to come back, where the
+router would send it to the same replica again: written first to turn
+every tenant's 403 into the 503, a marked write on a read replica's copy
+looped on it. The tenant is handed down from the route (`handle_for`,
+`Ctx::tenant`): one argument more on `handle`'s path, rather than a
+thread-local set and cleared on every tenant request. A write whose
+lease lapses while it runs is refused by the engine's fence, and the
+transport's answer is asked of the lease after (`answered_under_lease`,
+`answered_at_home`), which reads the request as a write and says its
+outcome is unknown, the tool's 503 never shown: safe, nothing landed. The
+audit's `mcp` line names the tenant, as a schema change's does; no line
+names a caller beyond its address and request id.
+
+**No key.** `/_mcp` refuses a request carrying `Idempotency-Key` before
+anything runs (400, `-32600`): a tool's write goes through `/query`'s path
+with no header and keeps none, and the router and the entry Worker send a
+POST carrying one again past a cut connection (`replayable`), which would
+make a cut `remember`, `write` or writing `call_` twice. Forwarding the
+header was rejected: a host sends the headers of its configuration on every
+call, so every later write would be a 422 or the first one's replay. The
+JSON-RPC id is no key either: a retry of 2026-07-28's multi-round trip
+takes a new one. Refused now, a key is a 1.x growth -- a `_meta` member
+`com.fennecdb/idempotencyKey` on `tools/call`, if asked for.
+
 ## Open servers
 
 **A server that asks for no token answers only under this machine's name,
@@ -866,7 +935,8 @@ reviewing the F4 design; every path that finds a key had it -- a REST
 write, `/query` and `/_call/<name>` of a writing statement (`keyed_query`),
 `/batch`, and a call kept by a writing statement since made to read,
 answered under the read lock (`read_call`); a tenant's routes are these
-same paths, and MCP's tools send no key. Now each, finding a kept answer
+same paths, and MCP's tools send no key, its endpoint refusing one
+([MCP](#mcp)). Now each, finding a kept answer
 under `--sync always`, asks the database for its durability under the
 lock it holds -- the read lock does, as `save_graphs` does: `flush`'s
 first half on `&self`, clearing nothing -- and runs it once the lock is
