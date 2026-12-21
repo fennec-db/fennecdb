@@ -1315,11 +1315,15 @@ fn parse_string(s: &str, i: &mut usize) -> Result<String> {
             b'b' => '\u{8}',
             b'f' => '\u{c}',
             b'u' => {
-                let digits = b
+                // Fewer than four bytes left in the text is the same
+                // refusal as four that are not all digits, named at its
+                // byte: `"\u12"` at the end of a body was "truncated"
+                // where `"\u12"}` was named.
+                let code = b
                     .get(*i..)
                     .and_then(|rest| rest.get(..4))
-                    .ok_or_else(|| Error::Query("truncated \\u escape".into()))?;
-                let code = hex4(digits).ok_or_else(|| unwritten(s, at, Unwritten::Hex))?;
+                    .and_then(hex4)
+                    .ok_or_else(|| unwritten(s, at, Unwritten::Hex))?;
                 // Past the four digits `get` found.
                 #[allow(clippy::arithmetic_side_effects)]
                 {
@@ -1386,9 +1390,11 @@ fn unwritten(s: &str, at: usize, what: Unwritten) -> Error {
         Unwritten::Hex => ("invalid \\u escape", 6, ": it takes four hex digits"),
     };
     // A control character as its escape; an escape as the text holds it,
-    // its first `bytes` on to the end of a character, short of a control
-    // character. Pushed, not formatted, and by bytes, not `chars`: each
-    // `format!` and iterator adapter is code of its own in the browser module.
+    // its first `bytes` on to the end of a character, short of a quote, a
+    // `\` or a control character after its own `\`: the string's end or
+    // the next escape is not what was found (`\u12"}` named `\u12`).
+    // Pushed, not formatted, and by bytes, not `chars`: each `format!` and
+    // iterator adapter is code of its own in the browser module.
     let mut m = String::from(name);
     m.push_str(" `");
     if bytes == 0 {
@@ -1403,7 +1409,11 @@ fn unwritten(s: &str, at: usize, what: Unwritten) -> Error {
         end = end.saturating_add(1);
     }
     let held = rest.as_bytes().get(..end).unwrap_or_default();
-    let end = held.iter().position(|&b| b < b' ').unwrap_or(end);
+    let end = held
+        .iter()
+        .skip(1)
+        .position(|&b| ENDS_RUN[usize::from(b)])
+        .map_or(end, |p| p.saturating_add(1));
     m.push_str(rest.get(..end).unwrap_or_default());
     m.push_str("` at byte ");
     int_into(&mut m, i64::try_from(at).unwrap_or(i64::MAX));
@@ -2055,7 +2065,7 @@ mod tests {
         );
         let err = |src: &str| parse(src).unwrap_err().to_string();
         assert!(err("é").contains("unexpected JSON character `é`"));
-        assert!(err(r#""\u12""#).contains("truncated \\u escape"));
+        assert!(err(r#""\u12""#).contains("invalid \\u escape `\\u12` at byte 1"));
         assert!(err(r#""\u12é""#).contains("invalid \\u escape"));
         assert!(err(r#""abc"#).contains("unterminated JSON string"));
         assert!(err("[1 2]").contains("expected `,` or `]`"));
@@ -2135,7 +2145,7 @@ mod tests {
             assert_eq!(parse(text).unwrap(), Value::Text(read.into()), "{text}");
         }
         let err = |src: &str| parse(src).unwrap_err().to_string();
-        assert!(err(r#""\ud83d\u12""#).contains("truncated \\u escape"));
+        assert!(err(r#""\ud83d\u12""#).contains("invalid \\u escape `\\u12` at byte 7"));
         assert!(err(r#""\ud83d\udx00""#).contains("invalid \\u escape"));
     }
 
@@ -2185,6 +2195,13 @@ mod tests {
             (r#""\u0é0""#, "invalid \\u escape `\\u0é0`", 1),
             ("\"\\u0\u{1}00\"", "invalid \\u escape `\\u0`", 1),
             (r#""\ud83d\u+e00""#, "invalid \\u escape `\\u+e00`", 7),
+            // Fewer than four digits, whatever follows in the text, named
+            // short of the quote, the `\` or the character ending them.
+            (r#""\u12""#, "invalid \\u escape `\\u12`", 1),
+            (r#""\u1""#, "invalid \\u escape `\\u1`", 1),
+            (r#""\u""#, "invalid \\u escape `\\u`", 1),
+            (r#""\u12\n""#, "invalid \\u escape `\\u12`", 1),
+            (r#""a\ud83d\u12""#, "invalid \\u escape `\\u12`", 8),
         ] {
             // At `byte`, or `k` bytes further in where the text is.
             let says = |k: usize| format!("{what} at byte {} in a JSON string", byte + k);
@@ -2232,6 +2249,17 @@ mod tests {
                 let escaped = format!("`\\u{:04x}` at byte {}", u32::from(c), 2 + at);
                 assert!(e.contains(&escaped), "{text:?}: {e}");
             }
+        }
+        // A text that ends inside a `\u`'s digits is refused as one whose
+        // digits end in a quote is, at its byte.
+        for text in [r#""\u12"#, r#""\u"#, r#"{"k": "\u004"#] {
+            let at = text.find('\\').unwrap();
+            let e = parse(text).unwrap_err().to_string();
+            let says = format!(
+                "invalid \\u escape `{}` at byte {at} in a JSON string",
+                &text[at..]
+            );
+            assert!(e.contains(&says), "{text}: {e}");
         }
         // Between values a control character is no string's, and the
         // reader's refusal of it is the one it was.
