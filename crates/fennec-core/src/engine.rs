@@ -4199,8 +4199,21 @@ impl<T> Derived<T> {
 
     /// The index, built by `build` if nothing has read it yet: under a
     /// read lock too, a second reader waiting for the first one's build.
+    /// In the browser module a build its memory had no room for is not
+    /// kept: the read is refused, and the next builds it again -- every
+    /// kind's, as the `@hash` table's alone was (WASM-1, review 3).
     fn or_build(&self, build: impl FnOnce() -> Result<T>) -> Result<&T> {
-        match self.0.get_or_init(build) {
+        #[cfg(target_arch = "wasm32")]
+        let built = match self.0.get() {
+            Some(built) => built,
+            None => match build() {
+                Err(e @ Error::Quota(_)) => return Err(e),
+                built => self.0.get_or_init(|| built),
+            },
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let built = self.0.get_or_init(build);
+        match built {
             Ok(ix) => Ok(ix),
             Err(e) => Err(e.clone()),
         }
@@ -4459,15 +4472,7 @@ impl Collection {
         };
         let fold = self.schema.indexed(field).and_then(|f| f.case_fold());
         // A table the module's memory had no room for is not kept: the read
-        // is refused, and the next builds it again (`hash_of`).
-        #[cfg(target_arch = "wasm32")]
-        if d.0.get().is_none() {
-            let built = hash_of(&self.store, pos, keys, fold);
-            if let Err(e @ Error::Quota(_)) = built {
-                return Err(e);
-            }
-            let _ = d.0.set(built);
-        }
+        // is refused, and the next builds it again (`hash_of`, `or_build`).
         d.or_build(|| hash_of(&self.store, pos, keys, fold))
             .map(Some)
     }
@@ -17765,10 +17770,51 @@ fn refuse_shared(c: &Collection, field: &str) -> Result<()> {
     }
 }
 
+/// What a first read's build checks before each row: in the browser module
+/// the build is refused once the module is short -- what it makes a little
+/// at a time came from the reserve where the memory had no more -- rather
+/// than go on to trap where the next allocation finds neither, as the text,
+/// ordered, sparse, point and composite builds did past their memory
+/// (WASM-2, review 3); natively nothing. Their rows are walked rather than
+/// listed, `store.ids()` 8 bytes an id made at once.
+#[inline(always)]
+fn stops() -> Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    if room::short() {
+        return Err(room::no_room_for_answer());
+    }
+    Ok(())
+}
+
+/// The ids a first read's build reads: natively listed at once, as before;
+/// in the browser module walked, a list of every id past its memory
+/// trapped (`IdIndex::ids`).
+#[inline(always)]
+fn build_ids(store: &Store) -> impl Iterator<Item = DocId> + '_ {
+    #[cfg(target_arch = "wasm32")]
+    return store.iter_ids();
+    #[cfg(not(target_arch = "wasm32"))]
+    store.ids().into_iter()
+}
+
+/// The list a first read's build sorts its rows from, `n` at most: in the
+/// browser module asked of its memory at once, the read refused where it has
+/// no room ([`room::list`]), never doubled past it.
+#[cfg(any(feature = "sorted", feature = "composite"))]
+#[inline(always)]
+fn rows_for<T>(n: usize) -> Result<Vec<T>> {
+    // Refused as a read is, not as the write `list` refuses.
+    #[cfg(target_arch = "wasm32")]
+    return room::list(n).map_err(|_| room::no_room_for_answer());
+    #[cfg(not(target_arch = "wasm32"))]
+    Ok(Vec::with_capacity(n))
+}
+
 /// The full-text index of the field at `pos`, as [`hash_of`].
 fn text_of(store: &Store, pos: usize, spec: crate::schema::TextIndexSpec) -> Result<TextIndex> {
     let mut ix = TextIndex::new(spec);
-    for id in store.ids() {
+    for id in build_ids(store) {
+        stops()?;
         if let Some(Value::Text(t)) = store.read_field(id, pos)? {
             ix.insert(id, &t);
         }
@@ -17786,8 +17832,9 @@ fn sorted_of(
     pos: usize,
     keys: Option<&str>,
 ) -> Result<SortedIndex> {
-    let mut rows = Vec::with_capacity(store.len());
-    for id in store.ids() {
+    let mut rows = rows_for(store.len())?;
+    for id in build_ids(store) {
+        stops()?;
         rows.push((
             id,
             match keys {
@@ -17862,7 +17909,7 @@ fn composite_of(_: &Store, _: &Schema, _: &Composite) -> Result<CompositeIndex> 
 fn composite_of(store: &Store, schema: &Schema, c: &Composite) -> Result<CompositeIndex> {
     let parts = composite_parts(schema, c).ok_or_else(|| not_built("the index", "composite"))?;
     let ix = CompositeIndex::new(parts.clone());
-    let mut keys = Vec::with_capacity(store.len());
+    let mut keys = rows_for(store.len())?;
     composite_keys(store, schema, c, &ix, &mut |id, k| keys.push((id, k)))?;
     Ok(CompositeIndex::build(parts, keys))
 }
@@ -17901,6 +17948,7 @@ fn composite_keys(
     let mut vals = Vec::with_capacity(places.len());
     const NULL: Value = Value::Null;
     for id in store.iter_ids() {
+        stops()?;
         if !store.read_fields(id, &places, &mut vals)? {
             continue;
         }
@@ -17918,7 +17966,8 @@ fn composite_keys(
 
 fn sparse_of(store: &Store, pos: usize) -> Result<SparseIndex> {
     let mut ix = SparseIndex::new();
-    for id in store.ids() {
+    for id in build_ids(store) {
+        stops()?;
         if let Some(Value::Sparse(_, e)) = store.read_field(id, pos)? {
             ix.insert(id, &e);
         }
@@ -17996,8 +18045,9 @@ fn build_kind(c: &mut Collection, pos: usize, kind: IndexKind) -> Result<()> {
 /// from its keys, each row's point read straight off its 16 bytes.
 #[cfg(all(feature = "sorted", feature = "geo"))]
 fn geo_of(store: &Store, pos: usize) -> Result<GeoIndex> {
-    let mut rows = Vec::with_capacity(store.len());
-    for id in store.ids() {
+    let mut rows = rows_for(store.len())?;
+    for id in build_ids(store) {
+        stops()?;
         if let Some(p) = store.read_point(id, pos)? {
             rows.push((id, p));
         }

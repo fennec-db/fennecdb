@@ -1813,6 +1813,7 @@ impl DocMap {
     /// nodes, and `Vec::reserve_exact` trapped once the doubling had given
     /// the reserve up.
     #[cfg(target_arch = "wasm32")]
+    #[cfg_attr(not(feature = "vector"), allow(dead_code))]
     pub fn try_reserve(&mut self, n: usize) -> bool {
         let to = self.dense.len().saturating_add(n);
         to <= self.dense.capacity() || self.grow(to)

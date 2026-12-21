@@ -455,7 +455,16 @@ the memory before it grows, and refused where the memory has no room:
   read builds it again (`Collection::hash`). Met at every memory from 15 to
   80 MiB in steps of 256 KiB, the load is refused to 47 MiB, lands from
   47.25 with the read by key refused to 62.5, and answers it from 62.75;
-  never "the module stopped".
+  never "the module stopped". The other first reads build so too since
+  review 3's WASM-2: a text, ordered, sparse or point index and one over
+  several fields walk the ids (`build_ids`), stop at the next row once the
+  module is short (`stops`) and ask the list they sort from of the memory
+  at once (`rows_for`), refused as an answer is; `Derived::or_build` keeps
+  none it refused, as `Collection::hash` alone had. Each, over 100 000 rows
+  loaded under 64 MiB filled but for the reserve and 64 KiB, stopped the
+  module before and is refused now, the next read with room building it
+  (`web/fennec.test.js`). What a build makes in one piece past the 4 MiB
+  reserve -- a text index's table of words doubling -- still can.
 - *A compact of a graph.* A compact rebuilds a graph holding tombstones
   beside the one it replaces (`build_graph`, `create index`'s too), and
   rewrites the image: under 64 MiB, 126 000 rows of 8 dimensions with a

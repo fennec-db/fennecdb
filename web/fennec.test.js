@@ -1951,6 +1951,55 @@ test("an id index past the reserve that one row grows is refused, never stopping
   assert.deepEqual([r.read, r.after, r.last, r.n], [[2 ** 19 - 1, 6], null, [-2], 2 ** 19 + 1], said);
 });
 
+// What a first read builds after a load -- a text index, an ordered one,
+// a sparse one, a point index and one over several fields -- stops at its
+// next row once the module is short, its rows walked rather than listed and
+// the list it sorts asked of the memory at once, and the read is refused
+// rather than the module stopped; refused, the build is not kept, and with
+// the memory given back the next read builds it. Under 64 MiB, 100 000 rows
+// loaded and the memory filled but for the reserve and 64 KiB, each build
+// past them trapped (WASM-2, review 3), as only the `@hash` table's did not.
+for (const [kind, create, row, read, param] of [
+  ['a text index', 'create collection k (s text @text)', '({ s: "w" + i + " x" + (i % 977) + " common" })', "get k match s 'common' limit 1"],
+  ['an ordered index', 'create collection k (n int @sorted)', '({ n: 100000 - i })', 'get k order by n limit 1'],
+  ['a sparse index', 'create collection k (w sparse<4096> @inverted)', '({ w: "{" + (1 + i % 4093) + ":1," + (2 + i % 4091) + ":2," + (3 + i % 4089) + ":3}/4096" })', 'get k near w $1 limit 1', '{1:1}/4096'],
+  ['a point index', 'create collection k (p geo @geo)', '({ p: [(i % 360) - 179.5, (i % 170) - 84.75] })', 'get k where distance(p, $1) <= 1000 limit 1', [-179.5, -84.75]],
+  ['an index over several fields', 'create collection k (a int, b int); create index on k (a, b) @sorted', '({ a: i % 97, b: i })', 'get k where a = 3 and b > 10 limit 1'],
+]) {
+  test(`${kind} a first read builds past the module's memory is refused, and built by a later read`, { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+    const r = pastMemory(1024, `
+      for (const s of ${JSON.stringify(create)}.split('; ')) db.run(s);
+      for (let at = 0; at < 100000; at += 5000) {
+        db.run('put k $1', [Array.from({ length: 5000 }, (_, j) => { const i = at + j; return ${row}; })]);
+      }
+      const params = ${JSON.stringify(param === undefined ? [] : [param])};
+      const want = JSON.stringify(db.rows(${JSON.stringify(read)}, params));
+      db.load(db.snapshot());
+      const fill = (size) => {
+        const got = [];
+        for (let p; (p = exports.fennec_alloc(size) >>> 0); ) got.push(p);
+        return got;
+      };
+      const big = fill(65536), small = fill(1024), tiny = fill(16);
+      const filled = big.length > 0 && tiny.length > 0;
+      for (const p of small) exports.fennec_free(p, 1024);
+      for (const p of tiny) exports.fennec_free(p, 16);
+      exports.fennec_free(big.pop(), 65536);
+      const refused = tried(() => db.rows(${JSON.stringify(read)}, params));
+      for (const p of big) exports.fennec_free(p, 65536);
+      const kept = db.rows('get k where id = 7').length;
+      const again = JSON.stringify(db.rows(${JSON.stringify(read)}, params));
+      process.stdout.write(JSON.stringify({ capped, filled, refused, kept, same: again === want, want }));
+    `);
+    const said = JSON.stringify(r);
+    assert.equal(r.capped, true, said);
+    assert.equal(r.filled, true, said);
+    assert.equal(r.refused, "quota: the module's memory has no room for the answer: what the statement wrote stands", said);
+    assert.deepEqual([r.kept, r.same], [1, true], said);
+    assert.notEqual(r.want, '[]', said);
+  });
+}
+
 // The page holds the image to the length its head says: one cut short --
 // as a module whose refused record it let go of unsaid cut it, its head
 // saying its body is empty -- is thrown in the place of its last chunk,

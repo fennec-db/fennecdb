@@ -250,8 +250,9 @@ writes into it, are refused the same way, the write put back, and so is a
 graph again, the graph kept as it was. A read whose
 answer the memory has no room for is refused with <code>quota: the module's
 memory has no room for the answer</code>, and so is a first read that would
-build a <code>@hash</code> table it has no room for; the next read tries
-again. A load replaces the database. Loading an image the memory cannot
+build an index it has no room for — a <code>@hash</code> table, a text,
+ordered, sparse or point index, or one over several fields; the next read
+tries again. A load replaces the database. Loading an image the memory cannot
 build its database from is refused with <code>the module's memory has no
 room to load the image</code>, and one whose bytes do not read with
 <code>could not load image</code>; refused either way, the database is left

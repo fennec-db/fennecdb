@@ -61,7 +61,8 @@ load, a compact or `create index` builds -- arrays, arena chunks, rows
 refused where that ask leaves the module short, the image's own parts
 and each chunk handed out (fennec-wasm's `Chunks`), and a snapshot refused so
 throws in the page, never an image cut short (`fennec_snapshot_chunks`). What
-those and the table a first read builds (`hash_of`, kept unbuilt) make a
+those and the indexes a first read builds (`hash_of`, `stops`, kept
+unbuilt by `or_build`) make a
 little at a time comes from the reserve: each stops once short at the next
 collection, row or key (`stops`, the reserve taken again where the call
 grew past 16 MiB; a load takes it from its start where its image would),
