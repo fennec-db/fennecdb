@@ -181,6 +181,13 @@ image before or put after another chunk than the one it was sealed after is
 refused ([below](#sealed-chunks-in-a-chain)); a row persists in 0.16 ms
 either way, the 32 MB image in 129 ms against 76. The OPFS file stays
 plain: it is `fennec-server`'s.
+IndexedDB's transactions are opened with its default durability
+(relaxed): a resolved `persist` or `stored()` survives a reload or a browser
+crash, a power cut or an operating-system crash may take the last writes, and
+`openFile` flushes each one. Nothing asks for `navigator.storage.persist()`
+(Firefox asks the user, and a one-line call would grow the frozen surface):
+the origin's storage can be evicted or cleared, IndexedDB and the file
+together, so a copy lives elsewhere, on the sync server or in `file.bytes()`.
 A database's `persist`, `restore` and `openFile` calls run one after another
 in call order (`inTurn`), each once the one before has settled, refused or
 not: a `persist` called while another is out stores what was written by its

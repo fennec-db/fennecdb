@@ -443,6 +443,18 @@ const bytes = file.bytes();                        // what fennec and fennec-ser
     <code>restore</code> and <code>openFile</code> are held in Chrome, Firefox
     and Safari to what they keep, the page reloaded in the middle of their
     writes, and in Chrome and Firefox past its quota.</li>
+  <li><b>IndexedDB's durability is the browser's default:</b> a
+    <code>persist</code> that resolved survives a reload or a browser crash,
+    but the library asks for no stricter durability than IndexedDB's default
+    (relaxed), so a power cut or an operating-system crash can take the last
+    writes. <code>openFile</code> flushes each write before <code>run</code>
+    returns.</li>
+  <li><b>The origin's storage can be evicted or cleared:</b> IndexedDB and
+    the origin private file system go together, under storage pressure or
+    when the user clears the site's data. The app may call
+    <code>navigator.storage.persist()</code>; the library does not, since
+    Firefox asks the user. Keep a copy elsewhere: the sync server, or
+    <code>file.bytes()</code> downloaded.</li>
 </ul>
 
 <details class="deep"><summary>How openFile works, with timings</summary>

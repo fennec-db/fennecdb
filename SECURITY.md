@@ -486,8 +486,10 @@ These are deliberate. The [server](https://fennecdb.com/docs/server),
   close a tenant nothing has touched for `--idle-close` seconds (300 by
   default), and idle ones least recently used first when `--max-memory`
   would be passed, until the next request opens it again. An authenticated
-  client can ask for work that costs memory; `--max-memory` is the bound, and
-  `make memory` is how you calibrate it.
+  client can ask for work that costs memory; `--max-memory` is the bound on
+  what the data grows to, and `make memory` is how you calibrate it. It does
+  not bound an answer: a read builds its answer whole in memory, as many at
+  once as there are requests in flight, and a client pages with `limit`.
 - **A peer holding many connections, each within its bounds, is not cut.**
   `fennec-server` and `fennec-shard` cap connections in all
   (`--max-connections`), not by address: a peer holding many, each read and

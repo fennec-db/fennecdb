@@ -430,7 +430,10 @@ holds each write once it returns, and <code>stored()</code> resolves at
 once there, as it does without <code>persist</code>. Without either, a
 closed page takes its unsent writes with it. The write's own promise
 settles with the server's answer, which offline never comes, so it says
-nothing of the store.</p>
+nothing of the store. A stored write survives a reload or a browser crash;
+under IndexedDB's default (relaxed) durability a power cut can take the last
+ones, and the browser may evict the origin's storage
+(<a href="javascript.html#keeping">Keeping a database</a>).</p>
 
 <p><b>Backoff.</b> 250 ms, doubling to 15 s, with 30% jitter on top so a
 server back up is not met by every client at once; a stream that cannot
