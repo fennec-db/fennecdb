@@ -2,9 +2,10 @@
 // real fennec-server (the binary `make dart-test` builds; FENNEC_SERVER names
 // another): a request or a stream with no head, a write whose body stalls
 // after its head, a write sent over an uplink slower than its bound, or one
-// that stops, a stream cancelled while it connects, and a replica used after
-// its database closed. The bounds are shortened (`openSyncedBounded`)
-// to be met in milliseconds; every wait is for an event, bounded by [wait].
+// that stops, an answer that never ends, a stream cancelled while it
+// connects, and a replica used after its database closed. The bounds are
+// shortened (`openSyncedBounded`) to be met in milliseconds and kilobytes;
+// every wait is for an event, bounded by [wait].
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -88,8 +89,12 @@ class Took {
 }
 
 /// What the stub does with a request: sends it on to the server, holds it
-/// with no answer, or answers a head of that status and holds the body.
-const forward = -1, silent = 0;
+/// with no answer, answers 200 or 503 with a body that never ends, or
+/// answers a head of that status and holds the body.
+const forward = -1, silent = 0, flood = -2, floodRefused = -3;
+
+/// The figure a test's answers are held to, as `answer`.
+const figure = 64 * 1024;
 
 class Stub {
   final HttpServer _server;
@@ -137,6 +142,7 @@ class Stub {
     _arrived.add(t);
     final act = _act(t.method, t.path, nth);
     if (act == forward) return _forward(r, body);
+    if (act == flood || act == floodRefused) return _flood(r, t, act == flood ? 200 : 503);
     if (act > 0) {
       r.response
         ..statusCode = act
@@ -169,6 +175,24 @@ class Stub {
     r.response.contentLength = answer.length;
     r.response.add(answer);
     await r.response.close();
+  }
+
+  /// An answer of [status] whose body never ends: written until its client
+  /// lets the connection go, or past four mebibytes, far past [figure].
+  Future<void> _flood(HttpRequest r, Took t, int status) async {
+    final s = await r.response.detachSocket(writeHeaders: false);
+    _held.add(s);
+    s.listen((_) {}, onDone: t._closed, onError: (Object _) => t._closed(), cancelOnError: true);
+    s.add(utf8.encode('HTTP/1.1 $status Flood\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n'));
+    final piece = Uint8List(16 * 1024)..fillRange(0, 16 * 1024, 0x78);
+    for (var sent = 0; sent < 4 * mebibyte && !t.closed.isCompleted; sent += piece.length) {
+      try {
+        s.add(piece);
+        await s.flush();
+      } on Object {
+        return;
+      }
+    }
   }
 
   Future<void> close() async {
@@ -318,6 +342,57 @@ void main() {
       expect(again.key, first.key);
       await db.replica!.pushed().timeout(wait);
       expect((await up!.run('get tasks where key = "f"')).rows, hasLength(1));
+    } finally {
+      await db.close();
+      await stub.close();
+    }
+  });
+
+  // The schemas' answer and a stream's refusal each go on past the figure:
+  // given up there, the connection closed, as no answer naming the figure,
+  // and asked again -- read whole, a body that never ended grew until the
+  // app ran out of memory.
+  test('an answer or a refusal past the figure is given up, its connection closed, and asked again', () async {
+    final stub = await Stub.start(up!.url, (_, path, nth) {
+      if (path == '/collections') return nth == 1 ? flood : forward;
+      return nth == 1 ? floodRefused : silent;
+    });
+    final db = await openSyncedBounded(
+        url: stub.url, shapes: [open], path: await scratch('flood'), request: long, stream: long, answer: figure);
+    final said = <String>[];
+    final watching = db.replica!.statuses.listen((s) {
+      if (s.error != null) said.add(s.error!.message);
+    });
+    try {
+      bool schemas(Took t) => t.path == '/collections';
+      await (await stub.nth(schemas, 1)).closed.future.timeout(wait);
+      await stub.nth(schemas, 2);
+      await (await stub.nth(changes, 1)).closed.future.timeout(wait);
+      await stub.nth(changes, 2);
+      expect(said.where((m) => m.contains('an answer past 128 MiB')), hasLength(greaterThanOrEqualTo(2)));
+    } finally {
+      await watching.cancel();
+      await db.close();
+      await stub.close();
+    }
+  });
+
+  // A write answered past the figure is not answered: it goes again under
+  // its key, which lands it once.
+  test('a write answered past the figure goes again under its key', () async {
+    final stub = await Stub.start(up!.url,
+        (method, path, nth) => path.endsWith('/changes') ? silent : (method == 'POST' && nth == 1 ? flood : forward));
+    final db = await openSyncedBounded(
+        url: stub.url, shapes: [open], path: await scratch('flooded'), request: long, stream: long, answer: figure);
+    try {
+      await made(db);
+      await db.from('tasks').insert({'key': 'g', 'title': 'seven', 'status': 'open', 'priority': 2});
+      final first = await stub.nth(posts, 1);
+      await first.closed.future.timeout(wait);
+      final again = await stub.nth(posts, 2);
+      expect(again.key, first.key);
+      await db.replica!.pushed().timeout(wait);
+      expect((await up!.run('get tasks where key = "g"')).rows, hasLength(1));
     } finally {
       await db.close();
       await stub.close();
