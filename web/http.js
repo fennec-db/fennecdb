@@ -1024,13 +1024,19 @@ function eventOf(block) {
   let name = '';
   let data = null;
   for (const line of block.split('\n')) {
-    // A line of no colon is a field of no value; one starting with it, a
-    // comment. A seed's one line of megabytes is sliced, never copied.
-    const at = line.indexOf(':');
-    if (at === 0) continue;
-    const field = at < 0 ? line : line.slice(0, at);
-    let value = at < 0 ? '' : line.slice(at + 1);
-    if (value[0] === ' ') value = value.slice(1);
+    // fennec's own lines read with one slice; then any line: one of no
+    // colon is a field of no value, one starting with it a comment. A
+    // seed's one line of megabytes is sliced, never copied.
+    let field, value;
+    if (line.startsWith('data: ')) (field = 'data'), (value = line.slice(6));
+    else if (line.startsWith('event: ')) (field = 'event'), (value = line.slice(7));
+    else {
+      const at = line.indexOf(':');
+      if (at === 0) continue;
+      field = at < 0 ? line : line.slice(0, at);
+      value = at < 0 ? '' : line.slice(at + 1);
+      if (value[0] === ' ') value = value.slice(1);
+    }
     if (field === 'data') data = data === null ? value : `${data}\n${value}`;
     else if (field === 'event') name = value;
   }

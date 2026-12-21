@@ -73,23 +73,23 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 317626,
-        "budget": 320009
+        "measured": 317886,
+        "budget": 320271
       },
       "gzip": {
-        "measured": 98807,
-        "budget": 99831
+        "measured": 98887,
+        "budget": 99911
       },
       "brotli": {
-        "measured": 83019,
-        "budget": 84043
+        "measured": 83094,
+        "budget": 84118
       }
     },
     "app-client": {
       "of": "an app that connects to a server through @fennecdb/web/client (web/client.js), bundled by esbuild 0.28.2 --bundle --minify (site/build.py's APP)",
       "raw": {
-        "measured": 37236,
-        "budget": 38260
+        "measured": 37348,
+        "budget": 38372
       },
       "gzip": {
         "measured": 13096,

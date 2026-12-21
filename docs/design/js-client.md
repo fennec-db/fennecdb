@@ -1889,3 +1889,18 @@ stream, and other services' nameless events were dropped. `live()`,
 `subscribe()` and `FennecSync` pass by a name they do not know. The native
 core's reader (`fennec_abi::sync::sse`), fed only fennec's own streams,
 was left as it is.
+
+Cost, rounds of main and of this alternated on 8 cores under a load of 2
+to 3 (other builds), medians: `sseEvents` over a seed of 20, 50 and 100 MB
+in 16 KB pieces 5.92, 25.4 and 40.1 ms before and 5.92, 25.5 and 40.0
+after; over 200 000 change events 74.1 ms before and 71.4 after. Read by
+the general field parser alone they cost 75.3 against 72.8, 13 ns an
+event, so fennec's own `data: ` and `event: ` lines are read with one
+slice before it. A replica's request pays its bound 1.05 us, 2.88 -> 3.93
+us over a `fetch` answering in-process (an `AbortController`, a timer,
+`textOf`'s reader), where a write is a round trip to the server and the
+module's apply. The client as served grew 311 987 -> 317 886 bytes,
+96 830 -> 98 887 gzip and 81 544 -> 83 094 brotli -- 1 458 bytes of it
+code, minified, the rest the comments that say why -- and an app bundling
+`connect` through the client entry 36 631 -> 37 348 bytes, 11 993 -> about
+12 294 brotli.
