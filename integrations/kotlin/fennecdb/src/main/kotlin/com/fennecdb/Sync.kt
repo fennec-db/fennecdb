@@ -482,7 +482,7 @@ class Replica internal constructor(
                 }
                 status = c.responseCode
                 seq = c.getHeaderField("Fennec-Seq")?.toLongOrNull() ?: 0
-                (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
+                held(c, if (status >= 400) c.errorStream else c.inputStream)
             } catch (e: IOException) {
                 status = 0
                 (e.message ?: e.toString()).encodeToByteArray()
@@ -505,7 +505,7 @@ class Replica internal constructor(
             try {
                 val status = c.responseCode
                 if (status != 200) {
-                    val body = c.errorStream?.use { it.readBytes() } ?: ByteArray(0)
+                    val body = held(c, c.errorStream)
                     later { feed(KIND_OPENED, id, status, bytes = body) }
                     return@Thread
                 }
@@ -539,3 +539,34 @@ class Replica internal constructor(
 
 /** A replica's sync, when the database is one ([Fennec.Companion.sync]). */
 val Fennec.replica: Replica? get() = syncing
+
+/**
+ * The most a replica takes of one answer -- a request's body, a refused
+ * stream's -- 128 MiB, the native core's `ANSWER_MOST`, which holds a
+ * stream's events to it: past it an answer is none, status 0, and a stream
+ * refused so is opened again. The server's largest is under it; read
+ * whole, a broken or hostile server or a proxy's page grew one until the
+ * app ran out of memory. A variable for the tests alone, which shorten it
+ * to meet it in kilobytes, the refusal still naming 128 MiB.
+ */
+@Volatile
+internal var answerMost = 128 shl 20
+
+/**
+ * [input] whole, [answerMost] bytes at most: past them an [IOException]
+ * naming the figure, [c] let go.
+ */
+private fun held(c: HttpURLConnection, input: java.io.InputStream?): ByteArray = input?.use {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    while (true) {
+        val n = it.read(buf)
+        if (n < 0) break
+        if (n > answerMost - out.size()) {
+            c.disconnect()
+            throw IOException("an answer past 128 MiB")
+        }
+        out.write(buf, 0, n)
+    }
+    out.toByteArray()
+} ?: ByteArray(0)

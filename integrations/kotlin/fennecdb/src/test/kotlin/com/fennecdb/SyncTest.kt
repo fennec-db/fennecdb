@@ -570,6 +570,55 @@ class SyncTest {
         assertEquals(emptyMap(), db.from("tasks").answer().facets)
     }
 
+    /**
+     * The schemas' answer and a stream's refusal each go on past the
+     * figure: given up there, the connection let go, as no answer naming it,
+     * and asked again -- read whole, a body that never ended grew until the
+     * app ran out of memory. A stub on loopback, port 0, writes each until
+     * the replica lets it go; the figure is shortened.
+     */
+    @Test
+    fun anAnswerPastTheFigureIsGivenUpAndAskedAgain() = runBlocking {
+        val asked = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val collections = """[{"name":"tasks","fields":[{"name":"key","type":"text","index":"unique","required":false},""" +
+            """{"name":"title","type":"text","index":null,"required":false},{"name":"status","type":"text","index":"hash","required":false},""" +
+            """{"name":"priority","type":"int","index":null,"required":false}]}]"""
+        val stub = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        stub.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        stub.createContext("/") { x ->
+            val path = x.requestURI.path
+            val n = asked.computeIfAbsent(path) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+            if (path == "/collections" && n > 1) {
+                val body = collections.encodeToByteArray()
+                x.sendResponseHeaders(200, body.size.toLong())
+                x.responseBody.use { it.write(body) }
+                return@createContext
+            }
+            // A body of no length: written until the client lets go, or past 4 MiB.
+            x.sendResponseHeaders(if (path == "/collections") 200 else 503, 0)
+            val piece = ByteArray(16 * 1024) { 'x'.code.toByte() }
+            runCatching { x.responseBody.use { out -> repeat(256) { out.write(piece); out.flush() } } }
+            x.close()
+        }
+        stub.start()
+        val most = answerMost
+        answerMost = 64 * 1024
+        try {
+            val db = Fennec.sync(url = "http://127.0.0.1:${stub.address.port}", shapes = listOf(open), path = path("flood"))
+            val said = Collections.synchronizedList(mutableListOf<String>())
+            val watching = launch(Dispatchers.IO) { db.replica!!.status.collect { s -> s.error?.let { said.add(it.message) } } }
+            eventually("each asked again") {
+                (asked["/collections"]?.get() ?: 0) >= 2 && (asked["/tasks/changes"]?.get() ?: 0) >= 2
+            }
+            eventually("the figure named") { said.any { "an answer past 128 MiB" in it } }
+            watching.cancelAndJoin()
+            db.close()
+        } finally {
+            answerMost = most
+            stub.stop(0)
+        }
+    }
+
     @Test
     fun statusFlowsAsAStateFlow()= runBlocking {
         val s = server("status")
