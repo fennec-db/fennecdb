@@ -177,9 +177,11 @@ headers, a round trip saved and a region that is down no reason for a page to
 see a network error, and puts them on its own answers alone — two
 <code>Access-Control-Allow-Origin</code>s are refused whole by a browser. A
 path is judged as the router and the node will read it, decoded as
-fennec-http decodes one: <code>/t/acme/%5Freplication</code> and
-<code>/t/acme%2F_replication</code> are a tenant's replication stream to
-them, which a URL's own parsing leaves encoded.</p>
+fennec-http decodes one: <code>/t/acme/%5Freplication</code> is a tenant's
+replication stream to them, which a URL's own parsing leaves encoded. A path
+holding an encoded slash (<code>%2F</code>, as in
+<code>/t/acme%2F_replication</code>) is refused with <code>400</code>, by the
+entry as by every router and node.</p>
 
 <p><b>The client's address.</b> Behind the entry every request reaches a
 router from Cloudflare's addresses, so the wait after a refused token would

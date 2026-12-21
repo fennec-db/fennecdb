@@ -3101,6 +3101,87 @@ trailers' empty line is the next request's, left in the reader, which
 `a_kept_alive_connection_reads_on_right_after_the_trailers` holds with a
 chunked, a plain, a chunked and a plain request in one write.
 
+The head is read one way too (outside reviews 6, 17 and 20: 49, 50, 179,
+180, 181a, 212.4b, 212.5). The request line is a method, a target and a
+version between single SPs, the version `HTTP/1.1` or `HTTP/1.0` as
+written (`request_line`, RFC 9112 §3, §2.3): `split_whitespace` took a
+fourth word, runs of spaces, and a tab, a VT, an FF, a NEL or a no-break
+space as a separator, which a server in front reads as part of the
+target, and any version, `http/1.1` and `HTTP/9.9` among them. A control
+byte anywhere in the line, a fourth part or an empty one is 400, another
+`HTTP/x.y` 505 (HTTP/2's preface, `PRI * HTTP/2.0`, among them); a byte
+past ASCII is still the target's, as curl sends a path it was given in
+UTF-8. A request names one `Host` (RFC 9112 §3.2): two, alike or not, in
+either version, or one no authority is -- empty, or holding a byte Go's
+`httpguts.ValidHostHeader` refuses or a comma, legal in a registered name,
+held by none, and what a server joining two fields into one writes -- is
+400, and so is an HTTP/1.1 request naming none; HTTP/1.0 may name none,
+as the open server's check takes it ([open servers](#open-servers)).
+`Request::header` reads the first of two where a server in front may take
+the last: an open server's check asked every one (`cors::looked`) and
+failed closed, but the router forwarded the first as `X-Forwarded-Host`.
+A second `Authorization` is 400 for the same reason: the router forwards
+both and the node reads the first, so no token was checked in one place
+and used in another here, but a proxy in front that judges the last
+would. `Connection` is every field's every token (RFC 9112 §9.6): `close`
+anywhere ends the connection, then `keep-alive` keeps it, then the
+version's default; the first field compared whole kept `keep-alive,
+close` and `close, TE` open, a thread held till the client left or
+`--http-keepalive` ran out. A path holding `%2F` (either case) is 400
+before any route (`decoded`): decoded, it cut a segment where a server
+reading the path as it came -- a proxy's or a WAF's path rule,
+cloudflared's ingress, the global entry -- saw none, and the fronts had
+each copied the decoder to meet it, for `/t/acme%2F_replication` was a
+tenant's replication stream to the node. No name a route takes from a
+segment holds a `/` -- a collection, a tenant, a named statement, a hook,
+a row's id; a CDC consumer's may, and its path answered 404 already
+(Python's `_seg` sends the `/` as `%2F`, cut into four segments). Every
+other `%XX` decodes as before: `/%5Fadmin` is `/_admin` to every route
+and the audit (`audit::admin_route`), a query's value keeps its slash,
+and `+` is a space in the path as in a query, the entry decoding alike.
+Refusing the slash where `read_head` decodes it asks one comparison, in
+the `%` arm alone; splitting first and decoding a segment at a time would
+have reshaped `Request::path` and every reader of its prefix. The head,
+its last CRLF counted, is at most 64 KiB (431): asked before the empty
+line alone, the ceiling and a byte was taken. Each is refused with the
+head, the connection ended as below; `http::tests` holds each
+(`a_request_line_is_three_parts_between_single_spaces`,
+`a_request_names_one_valid_host_and_one_authorization`,
+`close_in_any_connection_field_ends_the_connection`,
+`a_path_holding_an_encoded_slash_is_refused`,
+`a_head_of_the_ceiling_is_read_and_a_byte_past_it_is_431`), read whole and
+a byte a read alike. Every client of the repository already sent one
+`Host`; a test's request naming none is HTTP/1.0's now
+(`open_servers::ask`). They narrow what the HTTP API took, `/t/acme%2Fnotes`
+and an HTTP/1.1 request with no `Host` answered 200 before, so they came
+before 1.0 ([compatibility.md](compatibility.md#what-10-refuses-that-v020-took)).
+
+Each check sits in bytes the reader scans already: the line's bytes once
+for a control, where `split_whitespace` decoded each character; a field's
+name told by its length before its letters (`match k.len()`), one jump
+where three comparisons in turn were; a `Host`'s few bytes once more,
+`Connection`'s value told whole before it is cut into tokens, and the
+slash in the `%` arm. Asked as `any` and `all` ask, byte by byte through a
+chain of ranges, the checks cost a GET of the nine headers Node's `fetch`
+sends 900 instructions of the reader's 31 675 -- the line's control scan
+some 300, the `Host`'s 370, `Connection`'s split 380 -- a `/query` POST
+880 and a short pipelined GET 350 (`/usr/bin/time -l` on an M1, a
+request read again and again off one `BufReader`, as a kept-alive
+connection reads it, two counts' difference over 200 000 requests). So
+the scans are folded with no early way out, which the compiler checks a
+vector at a time, and a name's and a `Host`'s bytes are read through a
+256-entry table (`TCHAR`, `HOST_BYTES`); done so to the name and value
+scans every header already paid, the reader is cheaper than before the
+checks: 30 245 instructions for that GET against 31 675 (-4.5%), 32 073
+for the POST against 33 594 (-4.5%), 7 917 for a GET of 16 pipelined on
+one connection against 7 965 (-0.6%) -- the mean of three runs of each
+binary signed under three identities, whose allocator's choices shift a
+count by up to 150 -- main built twice under two names agreeing within 4. The code grows
+4 KB in a release binary linking the reader (`__text` 225 992 to 229 960
+bytes, two 256-byte tables in `__const`). A request whose name or value
+holds a control byte is scanned whole before its 400, where `any` stopped
+at the byte: a refusal, which ends the connection anyway.
+
 How the connection ends after such a refusal is `accept::end_refused`'s,
 on the server and the router alike, and is the 503's of a connection no
 thread is made for: the answer written whole, the write side shut, the

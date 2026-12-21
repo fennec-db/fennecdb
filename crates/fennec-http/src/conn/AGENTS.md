@@ -18,7 +18,14 @@ ceiling raised for every request and refused after the read.
 
 **[A chunked body grows as it comes, held to the
 ceiling](../../../../docs/design/http.md#chunked-bodies)** (`read_onto`); a framing
-read two ways is refused (`chunked_framing`, `end_refused`).
+read two ways is refused (`chunked_framing`, `end_refused`), and so is a
+head (`read_head`): a request line but three parts between single SPs,
+its version `HTTP/1.1` or `HTTP/1.0` as written (`request_line`, 505 for
+another), two `Host`s, an invalid one or an HTTP/1.1 request's none, two
+`Authorization`s, a path holding `%2F` (`decoded`; the global entry's
+`slashed` alike), a head past 64 KiB, its last CRLF counted (431); `close`
+in any `Connection` token ends the connection. A check is made in the
+bytes the reader scans anyway, and one added says what a request pays.
 
 **[A connection no thread can be made for is answered
 503.](../../../../docs/design/http.md#connections-without-a-thread)** Both accept loops
