@@ -189,7 +189,9 @@ the 412 does (<a href="/docs/fennecql-writing#require-reason">A reason for the
 refusal</a>). One to come back from says when, as the 429 or 503 does:
 <code>retry_after</code> in whole seconds, and where the wait was counted to
 the millisecond — <code>--mcp-calls-per-sec</code>'s own, a tenant's rate —
-<code>retry_after_ms</code> beside it. A call that is not one — an unknown
+<code>retry_after_ms</code> beside it. A write to a tenant being moved, or
+whose node's lease lapsed in a failover, is that 503, nothing written, as
+<code>/query</code>'s is. A call that is not one — an unknown
 tool, a malformed message — is a JSON-RPC error.</p>
 
 <h2 id="statements">Named statements as tools</h2>
@@ -313,7 +315,8 @@ an agent's calls as they hold a client's requests.</p>
     (<a href="/docs/server#dialing-https">Dialing HTTPS</a>).</li>
   <li><b>An agent's writes are audited.</b> With <code>--audit</code> each
     call of <code>write</code>, <code>remember</code> or <code>forget</code> is
-    a line (<code>"event":"mcp"</code>, the tool, whether it failed), beside
+    a line (<code>"event":"mcp"</code>, the tool, whether it failed, and on a
+    tenant node the tenant), beside
     the schema changes and the refused tokens. <code>/_metrics</code> counts
     calls in <code>fennec_mcp_tool_calls_total</code> by tool and outcome — no
     collection is a label.</li>
@@ -406,6 +409,11 @@ an <code>initialize</code> by the revision it agrees on.</p>
     a JSON-RPC body. An answer is one JSON object, never a stream: no tool
     here has anything to say before its answer. <code>GET</code> and
     <code>DELETE</code> are 405, and a batch is refused.</li>
+  <li>A request carrying <code>Idempotency-Key</code> is refused before
+    anything runs (400, <code>-32600</code>): no tool's write is kept by a
+    key, and a router sends a keyed request again past a cut connection. A
+    call whose answer was cut may have been made: read before calling it
+    again.</li>
   <li>Resources and prompts are not offered. A collection as a resource is
     what <code>schema</code> answers already, and the clients here put tools
     before the model and resources behind a person's click; a prompt is a

@@ -140,6 +140,7 @@ fn in_process() {
         who: &Who::Full,
         opts: &opts,
         run: mcp::Run::served(),
+        tenant: None,
     };
     println!("in process, the median of {IN_PROCESS} calls (us):");
     println!("  {:<24} {:>9} {:>9} {:>9}", "", "/query", "MCP", "more");

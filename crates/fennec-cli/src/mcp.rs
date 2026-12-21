@@ -235,6 +235,7 @@ fn local(path: &str, read_only: bool, opts: mcp::Options) -> Code {
         who: &who,
         opts: &opts,
         run: mcp::Run::local(),
+        tenant: None,
     };
     eprintln!(
         "fennec mcp {}: {path}{}, over stdio",

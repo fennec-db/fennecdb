@@ -552,7 +552,38 @@ pub(super) fn write_served(ctx: &Ctx, text: &str, params: &[Value]) -> crate::ht
         body: query_body(text, params).into_bytes(),
         keep_alive: false,
     };
-    crate::handle_query(ctx.db, ctx.cfg, &req, ctx.who)
+    let resp = crate::handle_query(ctx.db, ctx.cfg, &req, ctx.who);
+    match ctx.tenant {
+        Some(t) if resp.status == 403 => come_back(t, ctx.cfg, resp),
+        _ => resp,
+    }
+}
+
+/// A tenant's write refused for its freeze or its lapsed lease -- run
+/// read-only for it (`Config::come_back`), or refused by the engine's
+/// fence as its block landed -- told to come back (503, a second), as
+/// `/query`'s own answer is (`handle_admitted`, `answered_under_lease`).
+/// Inside the 200 the transport answers, the read-only mode's 403 reached
+/// the model as a server in read-only mode, which an agent gives up on or
+/// tells its user of, for the seconds a move or a failover takes. Only
+/// where nothing of the request landed: a collection `remember` made
+/// before it is the transport's unknown outcome under a lapsed lease.
+fn come_back(
+    t: &crate::tenants::Tenant,
+    cfg: &crate::Config,
+    resp: crate::http::Response,
+) -> crate::http::Response {
+    if crate::metrics::landed_at().is_some() {
+        return resp;
+    }
+    match crate::refusal(t) {
+        Some(why) => crate::http::Response::retry_after(503, &why, 1),
+        // Thawed since it was let in, the write was still refused unrun.
+        None if cfg.come_back => {
+            crate::http::Response::retry_after(503, "the tenant was being moved; retry shortly", 1)
+        }
+        None => resp,
+    }
 }
 
 /// The body `/query` would be sent, read back as it reads one.
@@ -1979,6 +2010,7 @@ mod tests {
                     read: read_local,
                     write: beside,
                 },
+                tenant: None,
             };
             if made {
                 assert_eq!(

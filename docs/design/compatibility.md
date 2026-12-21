@@ -246,8 +246,8 @@ The engine decides a text's case, a word and a name by the standard library's Un
 | `fennec-ql/src/lexer.rs` (193, 232, 255, 1190-1215, 1689-1760) | `is_alphabetic`, `is_alphanumeric` | whether a statement parses, by the characters a name may hold; a named statement is parsed again at every open (`named.rs`) |
 | `fennec-core/src/declared.rs:821`, `is_name` | the same | the names a schema declared in code may use, refused at the open |
 | `fennec-http/src/access.rs:1855-1883, 2242` | `is_alphanumeric` | a token's rules: a `$jwt.` claim's name and a grant's field list, refused where the rules are read |
-| `fennec-http/src/mcp/tools.rs:364` | `is_alphabetic`, `is_alphanumeric` | which named statements become an agent's MCP tools, a refusal 400 |
-| `fennec-server/src/main.rs:946` (`--mcp-memory`), `fennec-cli/src/mcp.rs:120` (`fennec mcp --memory`) | the same | whether the flag's collection is a name, the start refused |
+| `fennec-http/src/mcp/tools.rs:403`, `name` | `is_alphabetic`, `is_alphanumeric` | which named statements become an agent's MCP tools, a refusal 400 |
+| `fennec-server/src/main.rs:946` (`--mcp-memory`), `fennec-cli/src/mcp.rs:130` (`fennec mcp --memory`) | the same | whether the flag's collection is a name, the start refused |
 | `fennec-abi/src/sync/shape.rs:21`, `ident` | the same | a native app's replica: whether its shape's collection and field names are names (`invalid collection name: "..."`), so whether it syncs that collection |
 | `fennec-cli/src/langs.rs:128, 143, 220, 621, 984` (`fennec types`) | `to_uppercase`, `is_alphanumeric`, `to_lowercase` | the identifiers of a schema's generated types: a type's Pascal case, a member's name, a Python `TypedDict`'s functional form, camel case, Kotlin's package |
 | White space: `lexer.rs:874, 1451`, `parser.rs:579`, `json.rs:637`, `access.rs:1409-1944`, `fanout.rs:1062`, `tenant_hooks.rs:840`, `fennec-import/src/sqlite.rs`, `fennec-cli/src/main.rs:850`, the protocols' `split_whitespace` and `trim` | `is_whitespace` | where a token ends, which JSON texts parse (a Unicode space between tokens), a SQLite schema's words; White_Space, which 18.0 left as 17.0 had it |
