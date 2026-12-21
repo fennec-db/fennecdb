@@ -11,6 +11,9 @@
 // studio window is held to, pages.ts the app's own pages, messages.ts every
 // failure in words. README.md has the picture.
 
+// First, before anything loads `electrobun/main`: on Linux, GTK's start waited
+// for, which Electrobun's own start can otherwise deadlock (gtk.ts).
+import "./gtkfirst.ts";
 import Electrobun, { Utils } from "electrobun/main";
 import { anythingOpen, isQuitting, openFile, serversBusy, stopAll } from "./app.ts";
 import { registerSelf } from "./associate.ts";
