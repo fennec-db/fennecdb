@@ -120,7 +120,8 @@ fn a_routers_admin_line_is_its_shard_routes_whatever_its_path_spells() {
         ("DELETE", "/_shard/tenants/nosuch", "", true),
         ("DELETE", "//_shard/tenants/nosuch", "", true),
         ("PUT", "/%5Fshard/tenants/acme", "", true),
-        ("DELETE", "/_shard%2Ftenants%2Fnosuch", "", true),
+        // Refused with its head before any route (400): no line.
+        ("DELETE", "/_shard%2Ftenants%2Fnosuch", "", false),
         // A query across tenants, by the route that answers it.
         ("POST", "//_shard/query", r#"{"query":"get notes"}"#, true),
         ("GET", "//_shard/nodes", "", false),
@@ -132,6 +133,9 @@ fn a_routers_admin_line_is_its_shard_routes_whatever_its_path_spells() {
         let id = format!("case-{i}");
         let status = ask(&addr, method, target, body, &id);
         assert_ne!(status, 401, "{method} {target}");
+        if target.contains("%2F") {
+            assert_eq!(status, 400, "{method} {target}");
+        }
         if line {
             want.push((id, method.into(), target.into(), status.to_string()));
         }

@@ -279,6 +279,9 @@ const HTTP_TOKENS: &[&[u8]] = &[
     b"Connection: close\r\n",
     b"Connection: keep-alive\r\n",
     b"Host: localhost\r\n",
+    b"Authorization: Bearer x\r\n",
+    b"Connection: keep-alive, close\r\n",
+    b" HTTP/2.0\r\n",
     b"Expect: 100-continue\r\n",
     b"0\r\n\r\n",
     b"ffffffffffffffff\r\n",
@@ -286,6 +289,8 @@ const HTTP_TOKENS: &[&[u8]] = &[
     b"%00",
     b"%zz",
     b"%2F",
+    b"%2f",
+    b"%5F",
     b"?where=",
     b"&limit=",
     b"\t",
@@ -331,15 +336,27 @@ fn http_seeds() -> Vec<Vec<u8>> {
             r#"[{"q":"put docs {a: 1}"},{"q":"get docs"}]"#,
         ),
         b"POST /docs HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\nTrailer-A: x\r\n\r\n".to_vec(),
-        b"POST /docs HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1a\r\n{\"title\":\"chunks and all\"}\r\n0\r\n\r\nGET / HTTP/1.1\r\n\r\n".to_vec(),
-        b"GET /a HTTP/1.1\r\n\r\nGET /b?x=%41%2 HTTP/1.1\r\nHost: b\r\n\r\n".to_vec(),
+        b"POST /docs HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1a\r\n{\"title\":\"chunks and all\"}\r\n0\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+        b"GET /a HTTP/1.1\r\nHost: a\r\n\r\nGET /b?x=%41%2 HTTP/1.1\r\nHost: b\r\n\r\n".to_vec(),
         // Framings refused: a length beside a coding, a folded line, a bare
         // LF, a name with a space before its colon.
-        b"POST / HTTP/1.1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".to_vec(),
-        b"GET / HTTP/1.1\r\nX-A: 1\r\n folded\r\n\r\n".to_vec(),
+        b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".to_vec(),
+        b"GET / HTTP/1.1\r\nHost: a\r\nX-A: 1\r\n folded\r\n\r\n".to_vec(),
         b"GET / HTTP/1.1\nHost: a\n\n".to_vec(),
         b"GET / HTTP/1.1\r\nHost : a\r\n\r\n".to_vec(),
-        b"POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd".to_vec(),
+        b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd".to_vec(),
+        // A head read one way: the request line's three parts and version,
+        // one Host and one Authorization, every Connection token, no `%2F`
+        // in a path.
+        b"GET  / HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+        b"GET /\tHTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+        b"GET / HTTP/9.9\r\nHost: a\r\n\r\n".to_vec(),
+        b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n".to_vec(),
+        b"GET / HTTP/1.1\r\nHost: a, b\r\n\r\n".to_vec(),
+        b"GET / HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer x\r\nAuthorization: Bearer y\r\n\r\n".to_vec(),
+        b"GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, close\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+        b"GET /t/a%2Fb HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+        b"GET /%5Fadmin/tenants HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
     ];
     s.dedup();
     each_way(&s, 3)

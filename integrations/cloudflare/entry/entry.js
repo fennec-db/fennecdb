@@ -382,7 +382,9 @@ async function clientNamed(cfg, incoming) {
  * UTF-8. The router and the node route by the path so decoded, from the
  * target the entry sends as it came, so the entry judges a path by the
  * segments they will see: `/t/acme/%5Freplication` is a tenant's
- * replication stream to them, which WHATWG's URL leaves encoded.
+ * replication stream to them, which WHATWG's URL leaves encoded. A path
+ * holding `%2F` they refuse before they route ({@link slashed}), and so
+ * does the entry.
  */
 export function percentDecode(s) {
   const b = enc.encode(s);
@@ -401,6 +403,16 @@ export function percentDecode(s) {
     }
   }
   return new TextDecoder().decode(out.subarray(0, n));
+}
+
+/**
+ * Whether a path holds an encoded slash, `%2F` in either case: fennec-http
+ * refuses it (400) before any route, for decoded it would cut a segment a
+ * server reading the path as it came -- a proxy, a WAF, this entry -- sees
+ * none of. The entry answers the same 400 rather than send it on.
+ */
+export function slashed(pathname) {
+  return /%2f/i.test(pathname);
 }
 
 /** The segments of a path as fennec-http's `Request::segments` has them, decoded first. */
@@ -815,7 +827,9 @@ export function entry() {
         return own(null, request, 500, `the entry is not configured: ${e.message}`);
       }
       const url = new URL(request.url);
-      // As the router and the node will read the path: decoded.
+      // As the router and the node will read the path: refused with an
+      // encoded slash, else decoded.
+      if (slashed(url.pathname)) return own(cfg, request, 400, 'an encoded slash (%2F) in the path: no route reads one');
       const segs = segments(url.pathname);
       if (segs[0] === '_shard' && cfg.admin) return passed(await send(request, url, [cfg.admin], cfg, state, false));
       // `/_admin/` is a node's, `/_replication` a router's directory for its

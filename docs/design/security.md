@@ -432,11 +432,15 @@ no test would fail without it. [named-statements.md](named-statements.md#verifyi
 ### A body's ceiling
 
 *Protects* memory and a request's framing. *Against* a peer declaring a
-huge body and a framing read two ways (request smuggling). *Enforced* by
+huge body and a framing or a head read two ways (request smuggling, a
+proxy's path rule read past). *Enforced* by
 `body_ceiling` (the server's ceiling, past it only an import carrying the
-admin token, judged from the head with the body unread), `read_head`,
+admin token, judged from the head with the body unread), `read_head` (a
+request line but three parts between single SPs, two `Host`s or an
+HTTP/1.1 request's none, two `Authorization`s, `%2F` in a path: 400),
 `chunked_framing` (a `Content-Length` beside `Transfer-Encoding` is 400)
-and `read_onto` (a chunked body grows as its bytes come). *Not defended*:
+and `read_onto` (a chunked body grows as its bytes come); the global
+entry refuses `%2F` as the server does (`slashed`). *Not defended*:
 any peer's body is read up to the ceiling before its token is judged, and
 a node's admin is read up to the import ceiling.
 [http.md](http.md#a-bodys-ceiling), [http.md](http.md#chunked-bodies).

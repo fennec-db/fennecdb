@@ -241,7 +241,10 @@ answered in 82-83 us p50 against 81. A path is judged as the router and the node
 it, decoded as fennec-http decodes one (`percentDecode`, `segments`):
 WHATWG's URL leaves `%5F` and `%2F` encoded, and `/t/acme/%5Freplication`
 with a tenant's replication token was its whole replication stream through
-the public entry. A request goes on with what the client sent but the
+the public entry. A path holding `%2F` the entry refuses (400) before it
+judges anything, as fennec-http refuses it before any route (`slashed`;
+[http.md](http.md#chunked-bodies)): `/t/acme%2F_replication` was that
+stream too, a segment the node cut where the path as sent had none. A request goes on with what the client sent but the
 hop-by-hop headers, the routers' marks (`Fennec-Router`, `Fennec-Global`,
 `Fennec-Verified`, the last dropped from answers too) and every address a
 client claims (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`,

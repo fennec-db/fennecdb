@@ -167,7 +167,7 @@ node refuses a router its lease's holder superseded (409 `held_by`,
 **[One URL reaches every region: the Worker learns homes from the routers.](../../docs/design/regions.md#the-global-entry)**
 It serves `/t/<tenant>/`, and `/_shard/` where `ADMIN` is set, never a
 tenant's `/_replication`, decoding a path as fennec-http does
-(`percentDecode`). It drops every address a client claims and names the
+(`percentDecode`) and refusing one holding `%2F` as it does (`slashed`). It drops every address a client claims and names the
 client (`CF-Connecting-IP`) in `Fennec-Client`, an HMAC under `ENTRY_TOKEN` a
 router believes only with `--entry-token` and within 60 s (`audit::entry`),
 and drops from all it forwards (`forwarded_headers`); a router refuses an
