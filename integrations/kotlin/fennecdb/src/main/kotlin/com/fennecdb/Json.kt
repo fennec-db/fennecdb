@@ -4,6 +4,8 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.LongAccumulator
+import java.util.concurrent.atomic.LongAdder
 
 /**
  * A row of an answer, a document, an object of a json field: its fields in
@@ -209,8 +211,8 @@ internal object Json {
                 when (v) {
                     is BigInteger -> integer(v)
                     is BigDecimal -> decimal(v)
-                    is AtomicLong, is AtomicInteger -> v.toString()
-                    else -> number(v.toDouble())
+                    is AtomicLong, is AtomicInteger, is LongAdder, is LongAccumulator -> v.toString()
+                    else -> other(v)
                 },
             )
             is FloatArray -> list(v.size, out) { out.append(number(v[it])) }
@@ -281,6 +283,32 @@ internal object Json {
         val n = if (s.precision().toLong() - s.scale() <= 19) s.toBigInteger() else null
         if (n == null || n.bitLength() > 63) throw past(d.toString())
         return n.toString()
+    }
+
+    /**
+     * A [Number] of a kind named nowhere above -- Guava's `UnsignedLong`,
+     * ICU's or Scala's decimals, a Clojure ratio, a caller's own -- by its
+     * own text where its `Double` cannot be trusted with it. Below 1e15
+     * [number] writes a whole double as the integer it is, every digit;
+     * from there a double is an integer rounded once past 2^53, and past
+     * its range an infinity that goes as `null`. So a text that is an
+     * integer's digits goes as [integer] does, every digit or refused, and
+     * any other -- a point, an exponent, a ratio -- is a fraction or a
+     * float, and goes as the `Double` nearest it, as it went before. The
+     * text tells them apart where `toLong()` cannot: a `DoubleAdder` of 1e19
+     * saturates it, and one of 2^60 would go as an int.
+     */
+    fun other(v: Number): String {
+        val d = v.toDouble()
+        if (Math.abs(d) < 1e15) return number(d)
+        val s = v.toString()
+        val from = if (s.startsWith('-')) 1 else 0
+        if (s.length == from) return number(d)
+        for (i in from until s.length) if (s[i] !in '0'..'9') return number(d)
+        // Its digits counted before a BigInteger is made of them: a Long
+        // has 19.
+        if (s.length - from - s.substring(from).takeWhile { it == '0' }.length > 19) throw past(s)
+        return integer(BigInteger(s))
     }
 
     private fun past(n: String) = FennecException(
