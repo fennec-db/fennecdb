@@ -1235,6 +1235,20 @@ directory, and checks them as it checks a directory; <code>prune</code>
 deletes what no restore within <code>--keep</code> needs and the lease's
 records of writers that are over, and holds no lease to do it.</p>
 
+<p id="bucket-uploads">An object past 16 MiB — an image, a large batch of
+writes, a backup — goes up in parts, and an upload a crash, a kill or a
+store failing for minutes leaves unfinished is kept, and billed, until
+it is aborted. A line's next writer aborts every earlier writer's as it
+takes the line, and an archiver once more 160 s later, when none of
+their requests can still land; an abort that fails is said in its log,
+and the upload waits for the next. A backup into one object
+(<code>s3://bucket/prefix/name.fennec</code>) is no line's, and nothing
+of fennecdb's aborts its upload. R2 removes an unfinished upload after
+seven days by itself; on AWS S3, give the bucket, or the archive's
+prefix, a lifecycle rule that does
+(<code>AbortIncompleteMultipartUpload</code>, a day or more after it
+began).</p>
+
 <p><strong>Seal every archive in a bucket.</strong> Without a key the bucket
 holds the whole database for whoever can read it, and a restore trusts its
 bytes up to their checksums, which whoever can write to it can make. With

@@ -524,6 +524,15 @@ impl Held {
         };
         let gen = gate.gen.load(Ordering::SeqCst);
         let mut w = LineWriter::begin(Arc::clone(&self.line), gen, start, &history)?;
+        // An upload an earlier generation left, its abort failed: said, and
+        // left to the next generation's begin or a lifecycle rule.
+        if let Some(e) = w.unswept() {
+            fennec_http::log!(
+                "{}: the uploads in parts earlier generations left in progress were not all \
+                 aborted: {e}",
+                gate.url
+            );
+        }
         gate.fence.note_put(self.end);
         w.on_put(gate.putting());
         let cuts = Arc::new(Cuts::new());
