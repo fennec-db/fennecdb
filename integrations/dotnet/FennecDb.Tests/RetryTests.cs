@@ -326,6 +326,23 @@ public sealed class RetryTests
         Assert.Equal("an event past 128 MiB", events[1].Error);
     }
 
+    // A line ends at \n, \r\n or a lone \r, as SSE says and the ReadLineAsync the figure's reader replaced read
+    // it -- a \r\n split between two reads one end -- so a proxy rewriting line ends to \r still streams.
+    [Fact]
+    public async Task ASubscriptionReadsEveryLineEnd()
+    {
+        using var stub = new Stub(_ => new(Headers: ["Content-Type: text/event-stream"],
+            Pieces: ["event: seed\rdata: {\"seq\":1,\"rows\":[]}\r\r",
+                "event: change\r\ndata: {\"seq\":2,\"puts\":[],\"dels\":[3],\"schema\":false}\r", "\n\r\n",
+                "event: change\ndata: {\"seq\":3,\"puts\":[],\"dels\":[4],\"schema\":false}\n\n"]));
+        using var db = new FennecClient(stub.Url);
+        var events = new List<Event>();
+        await foreach (var ev in db.SubscribeAsync("docs")) events.Add(ev);
+        // The stub's stream ends after them, which the subscription tells as an error.
+        Assert.Equal(["seed", "change", "change", "error"], events.Select(e => e.Type));
+        Assert.Equal([2L, 3L], events.Skip(1).Take(2).Select(e => e.Seq));
+    }
+
     // A subscription's head is bounded by the Timeout, its body for as long as it is read.
     [Fact]
     public async Task ASubscriptionsTimeoutIsItsHeadAlone()

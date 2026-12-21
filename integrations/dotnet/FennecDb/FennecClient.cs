@@ -426,9 +426,12 @@ public sealed partial class FennecClient : IDisposable
         private readonly char[] _buf = new char[16 * 1024];
         private int _at, _end;
         private readonly StringBuilder _line = new();
+        // The last line ended at a \r: a \n right after it, in the next read among them, is that end's.
+        private bool _cr;
 
-        /// <summary>The next line, its <c>\n</c> or <c>\r\n</c> dropped, of <paramref name="most"/> units at most:
-        /// past them <see cref="InvalidDataException"/>; null at the stream's end.</summary>
+        /// <summary>The next line, its <c>\n</c>, <c>\r\n</c> or <c>\r</c> dropped, as SSE and the
+        /// <c>ReadLineAsync</c> it replaced end one, of <paramref name="most"/> units at most: past them
+        /// <see cref="InvalidDataException"/>; null at the stream's end.</summary>
         public async Task<string?> NextAsync(int most, CancellationToken ct)
         {
             _line.Clear();
@@ -440,13 +443,19 @@ public sealed partial class FennecClient : IDisposable
                     _at = 0;
                     if (_end == 0) return null;
                 }
-                var nl = Array.IndexOf(_buf, '\n', _at, _end - _at);
+                if (_cr)
+                {
+                    _cr = false;
+                    if (_buf[_at] == '\n' && ++_at == _end) continue;
+                }
+                var i = _buf.AsSpan(_at, _end - _at).IndexOfAny('\r', '\n');
+                var nl = i < 0 ? -1 : _at + i;
                 var to = nl < 0 ? _end : nl;
                 if (to - _at > most - _line.Length) throw new InvalidDataException(EventPast);
                 _line.Append(_buf, _at, to - _at);
                 _at = nl < 0 ? _end : nl + 1;
                 if (nl < 0) continue;
-                if (_line.Length > 0 && _line[^1] == '\r') _line.Length--;
+                _cr = _buf[nl] == '\r';
                 return _line.ToString();
             }
         }
