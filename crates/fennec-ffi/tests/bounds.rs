@@ -214,8 +214,14 @@ fn a_query_reads_each_buffer_to_its_length() {
         query_raw(h, (t.as_ptr(), t.len()), NULL_MAX, NONE).0,
         FENNEC_MISUSE
     );
-    // Where vectors go a NULL is none, whatever its length.
+    // Where vectors go a NULL with a length is refused too, naming them;
+    // with none, it is no vectors.
     let (code, r) = query_raw(h, (t.as_ptr(), t.len()), NONE, NULL_MAX);
+    assert_eq!(code, FENNEC_MISUSE, "{r}");
+    assert!(r.contains("the vectors are null"), "{r}");
+    let (code, r) = query_raw(h, (t.as_ptr(), t.len()), NONE, (std::ptr::null(), 8));
+    assert_eq!(code, FENNEC_MISUSE, "{r}");
+    let (code, r) = query_raw(h, (t.as_ptr(), t.len()), NONE, NONE);
     assert_eq!(code, FENNEC_OK, "{r}");
     assert!(r.contains(r#""rows":[{"a":1}]"#), "{r}");
     // The text read to its length: `limit 1` followed by a `0` that would
@@ -397,9 +403,14 @@ fn a_sync_reads_its_config_and_events_to_their_length() {
     let (code, r) = start((c.as_ptr(), config.len()));
     assert_eq!(code, FENNEC_OK, "{r}");
     assert_eq!(by_handle(fennec_sync_status, h).0, FENNEC_OK);
-    // An event's bytes: NULL with the largest length is none, a kind past
-    // the last refused, a status past either end of an HTTP one held to it.
-    assert_eq!(feed(FENNEC_SYNC_POLL, 0, NULL_MAX).0, FENNEC_OK);
+    // An event's bytes: NULL with a length refused, naming them, a kind
+    // past the last refused, a status past either end of an HTTP one held
+    // to it.
+    let (code, r) = feed(FENNEC_SYNC_POLL, 0, NULL_MAX);
+    assert_eq!(code, FENNEC_MISUSE, "{r}");
+    assert!(r.contains("the bytes are null"), "{r}");
+    assert_eq!(feed(FENNEC_SYNC_BYTES, 0, (std::ptr::null(), 4)).0, FENNEC_MISUSE);
+    assert_eq!(feed(FENNEC_SYNC_POLL, 0, NONE).0, FENNEC_OK);
     assert_eq!(feed(u32::MAX, 0, NONE).0, FENNEC_MISUSE);
     for status in [i32::MIN, -1, 0, 200, i32::MAX] {
         let body = exact(b"");
