@@ -452,6 +452,33 @@ slow client is the router's to give back, not a node's. fennec-shard's
 `tests/slow_clients.rs` is fennec-http's three tests, through a router of
 one slot in front of a node.
 
+## An answer held whole
+
+**A node's answer past the router's `--http-max-answer-bytes` (64 MiB by
+default, a node's ceiling of a read's answer) is refused 502 from its head,
+its body never read, never cut.** `answer_out` reads every answer that has
+a length whole (`read_body`, through `zeroed`) to write it with its head in
+one `writev`, and only a stream with no length is copied as it comes: a
+node's answer is held once more here, in the router every tenant shares,
+for as long as it is written out, and a tenant's own reads in parallel set
+how much (review 20 #209.4). A node holding the same ceiling refuses a read
+past it itself, 413 ([http.md](http.md#an-answers-ceiling)); what the
+router meets is a node set higher than it, or a write's answer, which a
+node answers whole. Refused from the `Content-Length` it reads before the
+body, the answer's connection is let go of, never pooled with the body in
+it (`body_over` alone pools), and a read replica's answer is refused the
+same way before `read_body_kept` would read it. 502, a gateway's word for an
+upstream answer it will not pass, not 503, which a client sends again to
+the same answer; a `HEAD` reads no body and goes through. A length bound on
+every body the router reads -- its own calls to a node, a move's image --
+stays rejected ([pooled connections](#pooled-connections)): those are the
+router's, and an image is up to 1 GiB. The 1.x option, measured first:
+copy an answer past about 1 MiB as it comes, and cut the client's
+connection where the node breaks off, which needs no ceiling of the
+router's at all. The check is a comparison of the length `answer_out` reads
+anyway, on a path it takes for every forward; its refusal is out of line
+(`past_answer`, `#[cold]`).
+
 ## Failover cuts
 
 **A failover ends what the router has out to the node for the tenants it

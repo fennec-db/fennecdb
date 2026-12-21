@@ -122,7 +122,12 @@ const CONNECTION_STACK: usize = 8 << 20;
 /// refused 413, never cut (docs/design/http.md#an-answers-ceiling). An
 /// answer is built whole before it goes, and a `get` with no `limit` over
 /// a large collection built all of it, each request in flight its own.
-/// MEASURED
+/// Measured: 10 000 records of ten 100-byte fields are 10.8 MiB of JSON,
+/// 100 000 of them 108 MiB; `near`'s 10 000 rows 0.4 MiB without their
+/// vectors, 45 MiB with 384 dimensions and 91 MiB with 768. 64 MiB holds
+/// every ranking without its vectors and 10 000 records six times over,
+/// refuses what is an export, which pages, and is `max_body`'s size: at
+/// the default 100 connections, 6.4 GiB of answers at the most.
 pub const MAX_ANSWER_BYTES: usize = 64 << 20;
 
 #[derive(Clone)]

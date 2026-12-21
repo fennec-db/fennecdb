@@ -149,6 +149,7 @@ right; so does going past the nesting depths and the path length.</p>
 <tr><td>a tenant's requests in flight</td><td class="n">none unless set</td><td><code>--tenant-max-requests</code>, its <code>requests</code>; 429</td></tr>
 <tr><td>a tenant's rows written a second</td><td class="n">none unless set</td><td><code>--tenant-writes-per-sec</code>, its <code>writes</code>; charged the rows each write lands, a write of none costing none; 429 while in debt, <code>retry_after_ms</code> to the millisecond</td></tr>
 <tr><td>a tenant's bytes written a second</td><td class="n">none unless set</td><td><code>--tenant-write-bytes-per-sec</code>, its <code>write_bytes</code>; charged as each write lands, 429 while in debt</td></tr>
+<tr><td>bytes a read's answer holds</td><td class="n"><b>64 MiB</b></td><td><code>--http-max-answer-bytes</code> (<code>0</code> for none); counted as the answer is written, every way a read is answered — <code>GET</code>, <code>/query</code>, a row by its id, <code>/_call</code>, a batch of reads, together — and refused (413) as it passes it, naming it and how to page, never cut; a write's answer, what it landed, goes whole. A router holds a node's answer to its own, refused 502 (<a href="#memory-and-scale">Memory and scale</a>)</td></tr>
 <tr><td>rows an MCP tool answers</td><td class="n"><b>100</b></td><td><code>--mcp-max-rows</code>; past it the call is refused (413) with what to narrow, never cut (<a href="/docs/mcp#limits">Agents and MCP</a>)</td></tr>
 <tr><td>bytes an MCP tool answers</td><td class="n"><b>64K</b></td><td><code>--mcp-max-bytes</code>, the answer's JSON; refused past it (413)</td></tr>
 <tr><td>MCP tool calls a second</td><td class="n"><b>20</b></td><td><code>--mcp-calls-per-sec</code>, a scoped token's issuer and subject or an address, in each database; 429, with when to call again</td></tr>
@@ -180,10 +181,31 @@ read into memory and the documents count too, as with
     memory.</li>
   <li><b>An answer is built whole in memory</b> before it is sent, and
     <code>--max-memory</code> does not bound it: it is checked before a write
-    that grows the data, not before a read. A <code>get</code> with no
-    <code>limit</code> over a large collection builds all of it, and each
-    request in flight builds its own; a client pages with <code>limit</code>
-    and <code>offset</code>.</li>
+    that grows the data, not before a read. A read's answer is held to
+    <code>--http-max-answer-bytes</code>, <b>64 MiB</b> by default, counted
+    as it is written: a <code>get</code> with no <code>limit</code> over a
+    large collection is refused (413) once it passes the ceiling, holding
+    the ceiling and one row, never cut — a client pages with
+    <code>limit</code> and <code>offset</code>, or by id (<code>where id &gt;
+    &lt;the last id&gt; order id limit &lt;n&gt;</code>). Each request in
+    flight holds its own, so reads in flight hold
+    <code>--max-connections</code> times the ceiling at the most: 6.4 GiB at
+    the defaults. The rows a statement answers as values (a
+    <code>match</code>, an <code>order</code> no index walks) are read
+    before the answer is written, and stay in memory until it is refused.
+    A write's answer — <code>returning</code>'s rows — goes whole. A router
+    holds a node's answer whole once more to forward it, under its own
+    <code>--http-max-answer-bytes</code>, refused 502 past it
+    (<a href="sharding-reference.html#router-flags">Sharding
+    reference</a>).</li>
+  <li><b>64 MiB, measured:</b> 10 000 records of ten 100-byte fields are
+    10.8 MiB of JSON, 100 000 of them 108 MiB; 10 000 rows — the most
+    <code>near</code> ranks — 0.4 MiB without their vectors, 45 MiB with
+    384-dimension vectors, 91 MiB with 768 and 183 MiB with 1 536. The
+    ceiling holds every ranking without its vectors and 10 000 records six
+    times over, and refuses what is an export — 100 000 records, 10 000
+    768-dimension vectors — which pages. It is the request body's ceiling
+    too.</li>
   <li><b>Data larger than the memory</b> is read from the disk as it is
     asked for: measured with live records more than twice a container's
     limit, beside the heap each index kind holds a row
@@ -805,7 +827,9 @@ href="http-reference.html">HTTP reference</a>; this is what it leaves out.</p>
   <li>Pagination is <code>limit</code> and <code>offset</code> — no cursor, no
     <code>Range</code> header — each a number or, in FennecQL, a parameter
     (<code>limit $2 offset $3</code>), so every page is one statement. The response is built in one piece, so a very
-    large <code>select</code> holds that much memory on the server.</li>
+    large <code>select</code> holds that much memory on the server, up to
+    <code>--http-max-answer-bytes</code> (64 MiB), past which it is refused
+    (413), never cut.</li>
   <li>A field whose name matches a clause name (<code>select</code>,
     <code>order</code>, <code>limit</code>, <code>offset</code>,
     <code>count</code>, <code>where</code>) cannot be filtered from the query

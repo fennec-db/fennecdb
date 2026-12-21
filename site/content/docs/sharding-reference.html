@@ -202,6 +202,14 @@ under <code>/_shard/</code>.</p>
     TLS when the node is recorded at an <code>https://</code> address
     (<a href="#https-nodes">Nodes that serve HTTPS</a>,
     <a href="server.html#tls">HTTPS</a>). The two are independent.</li>
+  <li><b>The router holds an answer whole once more.</b> It reads a node's
+    answer whole to forward it, beside the node's own copy; a stream, which
+    has no length, goes as it comes. A node's answer past the router's
+    <code>--http-max-answer-bytes</code> (64 MiB, a node's ceiling of a
+    read's answer) is refused <b>502</b> from its head, never read nor cut,
+    naming the ceiling: a node holding the same ceiling refused such a read
+    itself (413), so the router meets one where a node's ceiling is higher
+    than its own, or a write's answer (<a href="limits.html#memory-and-scale">Limits</a>).</li>
 </ul>
 
 <details class="deep"><summary>The directory, the node and tenant routes, and CORS through the router</summary>
@@ -426,6 +434,7 @@ it.</p>
 <tr><td><code>--auth-delay &lt;ms&gt;</code></td><td>How long a request refused for its token waits, doubled for each one from the same address within a minute, 5 s at most; 0 turns it off. An IPv6 address counts as its /64. Default <code>100</code>.</td></tr>
 <tr><td><code>--max-connections &lt;n&gt;</code></td><td>Ceiling on concurrent connections. Default <code>1000</code>.</td></tr>
 <tr><td><code>--max-body &lt;MiB&gt;</code></td><td>Request body ceiling. Default <code>64</code>.</td></tr>
+<tr><td><code>--http-max-answer-bytes &lt;size&gt;</code></td><td>The most bytes of a node's answer it forwards, which it reads whole first: past it the answer is refused (502) from its head, never cut. A size, <code>64M</code> or bytes; <code>0</code> for none. Default <code>64M</code>, a node's own default.</td></tr>
 <tr><td><code>--header-timeout &lt;s&gt;</code></td><td>A client's request must come within it of its first byte, and a second more for each KiB that came, head and body alike. Else the router answers 408, sends nothing on and closes the connection (0 = only the 60 s a read). Default <code>10</code>.</td></tr>
 <tr><td><code>--write-timeout &lt;s&gt;</code></td><td>The longest a write to a client &mdash; an answer, or a node's stream relayed to it &mdash; waits for it to take any of it: a client that reads nothing is let go within twice this (0 = never). Default <code>30</code>.</td></tr>
 <tr><td><code>--upstream-timeout &lt;s&gt;</code></td><td>Connect and read bound towards a node; to an <code>https://</code> node the TLS handshake is part of the connect, within the same bound. Default <code>60</code>.</td></tr>
@@ -691,7 +700,7 @@ in the body.</p>
 <tr><td><b>413</b></td><td>A query across tenants that gathers more rows or bytes than <code>--fanout-max-rows</code> or <code>--fanout-max-bytes</code> allow (<a href="sharding-tenants.html#across-tenants">A query across tenants</a>)</td></tr>
 <tr><td><b>429</b></td><td>A tenant past a rate or a share of its node: <code>streams</code>, <code>held</code>, <code>requests</code>, <code>writes</code> or <code>write_bytes</code> (<a href="#quota-bounds">Quotas</a>)</td></tr>
 <tr><td><b>500</b></td><td>A write that landed while its node's lease ran and was answered after it lapsed, with <code>"outcome": "unknown"</code> in the body (<a href="sharding-design.html#lease-answered-late">A write answered after the lease lapsed</a>)</td></tr>
-<tr><td><b>502</b></td><td>A write sent whole whose connection ended before an answer, or an answer the node began and broke off: the node may have run it, so a client sends it again only with an <code>Idempotency-Key</code> (<a href="sharding-design.html#forwarding">How the router forwards a request</a>); the same of a region's routers (<a href="sharding-regions.html#region-directories">A region that keeps its own directory</a>)</td></tr>
+<tr><td><b>502</b></td><td>A node's answer past the router's <code>--http-max-answer-bytes</code>, refused from its head, never cut: ask for the rows in pages (<code>limit</code> and <code>offset</code>). A write sent whole whose connection ended before an answer, or an answer the node began and broke off: the node may have run it, so a client sends it again only with an <code>Idempotency-Key</code> (<a href="sharding-design.html#forwarding">How the router forwards a request</a>); the same of a region's routers (<a href="sharding-regions.html#region-directories">A region that keeps its own directory</a>)</td></tr>
 <tr><td><b>503</b></td><td>A request the router never got whole to the tenant's node, or to its region's routers — refused, or not answered within <code>--upstream-timeout</code> — marked <code>Fennec-Unsent: 1</code>: it ran nowhere, and goes again as it is, a write without a key too (<a href="sharding-design.html#forwarding">How the router forwards a request</a>); a write to a tenant while it is moved (<a href="sharding-tenants.html#moving-a-tenant">Moving a tenant</a>); a write to a node whose lease has lapsed (<a href="sharding-failover.html#automatic-failover">Automatic failover</a>); a standby router whose directory has not arrived (<a href="sharding-failover.html#standby-router">A standby router</a>); a connection past a router's <code>--max-connections</code> or at its thread limit, marked <code>Fennec-Unserved</code> (<a href="#cors">the router's CORS rule</a>); a create, a delete or a move that needs a region that cannot be reached, nothing done by half (<a href="sharding-regions.html#region-directories">A region that keeps its own directory</a>); a tenant's request, through a router listening past loopback, to a node that has not said whether it asks a data token, or is being asked (<a href="#open-nodes">A node with no token behind a router</a>)</td></tr>
 <tr><td><b>504</b></td><td>A read sent after a position (<code>Fennec-After</code>) that the tenant's home has not reached by the end of its wait, or at once where a failover lost the write it names; a replica's <b>504</b> is sent home and never seen (<a href="sharding-read-replicas.html#read-replicas">Read replicas</a>)</td></tr>
 <tr><td><b>507</b></td><td>A write that would take a tenant past its <code>bytes</code> or <code>rows</code> quota, put back whole (<a href="#quota-bounds">Quotas</a>)</td></tr>

@@ -3337,6 +3337,122 @@ spread too far that evening to read (main 20 763-50 857, medians 41 733
 and 47 045). `fennec-server`'s `__text` is 6 016 bytes over main's with
 them, where 4 800 was before.
 
+## An answer's ceiling
+
+**A read's answer past `--http-max-answer-bytes` (64 MiB by default) is
+refused 413 as it is written, never cut.** An answer is built whole in
+memory before it goes -- one `writev`, its length in its head ([parse
+cache](#parse-cache)) -- and a `get` with no `limit` over a large
+collection built all of it, each request in flight its own: a scoped token
+allowed to read a big collection drove the process's memory to
+`--max-connections` times the collection's JSON with parallel requests
+(review 6 #51), and `--max-memory` bounds what the data grows to, not an
+answer. A default page size was rejected: it cuts a `get` that asked for
+everything, a wrong answer believed, against the root's *Limits error, they
+do not truncate*. So the ceiling refuses, with the bound, the flag and how
+to page in its words -- `limit` and `offset`, or by id (`where id > <the
+last id> order id limit <n>`) -- the status the MCP tools' bytes and the
+router's fan-out already answer an answer past their bytes with
+(`api::status_of` reads the words' start, `json::PAST_ANSWER`). `0` is no
+ceiling.
+
+**The counted writer.** Its count is the answer's own length, which every
+write into it keeps anyway: `json::rows_array_within` and
+`Database::query_json_within` look at `out.len()` after each row and stop
+at the first row past the ceiling, so a refused answer holds the ceiling
+and one row of memory -- a row's `lookup` children with it -- not the
+collection, and the row it stopped at, a document of up to 4 GiB, is the
+step past it. A finished answer is held to the byte (`rows_body`,
+`render_batch`, the last `]`): an answer of exactly the ceiling's bytes
+goes whole, one a byte longer is refused
+(`tests/answer_ceiling.rs`, on every way a read is answered, for the
+server's token and a scoped one). A count kept beside the writes was
+rejected: it is a second sum of what the length already says. The
+values a statement answers as rows (`query`'s `ResultSet`) are read before
+the writer runs and stay in memory until it refuses; only a byte budget in
+the engine's read would bound those, and none is proposed: a plain `get`,
+the shape a client asks for everything with, never decodes its rows into
+values ([JSON from stored rows](#json-from-stored-rows)), so its refusal
+holds the ceiling alone.
+
+**Every read's answer passes it**: a `get` written from the stored
+documents (`/query`, `GET /<name>`, a call's last statement), rows answered
+as values (`api::render`, `render_any`), `GET /<name>/<id>` (held to its
+object, the `[` and `]` it is written in left out), a named statement's call
+(`/_call`, `call` at `/query`, whose refusal `access::told_call` passes on:
+it names the caller's own answer's size and nothing of its rows) and a
+batch of reads, held together. A write's answer -- `returning`'s rows, a
+`POST /<name>?returning=` -- is answered whole (`answer_most`): it is what
+the write landed, and a refusal after the block landed would tell a write
+that happened as one that did not. Holding one before it lands means
+rendering under the write lock, in a block of its own, as an MCP call tool's
+write is (`mcp::land`); not done. A stream's event (`sse::change_event`)
+carries what one write put and is not held, nor is a seed, which goes in
+parts ([seeds in parts](#seeds-in-parts)), nor `/_changes`, a page of at
+most its `limit` of writes, which a cursor continues.
+
+**MCP's tools share the writer.** `tools::rows` -- the `search`, `query`,
+`get` and `recall` tools' answers -- writes through it to
+`--mcp-max-bytes`, and `mcp::past_answer`, a call tool's answer judged
+before its block lands, writes to that bound and no further where it wrote
+the whole answer with `render_any` to measure it (review 7 #52): an answer
+ten times the bound stops at the bound and a row, `more than N bytes`. A
+call tool's plain `get` is written to the lesser of the two bounds
+(`mcp::answer_most`), its stop told in the tool's words (`past_writer`).
+
+**The default, measured** (`get <c> limit <n>` written as the server
+writes it, release build, December 2026): 10 000 YCSB records of ten
+100-byte fields are 10.8 MiB, 100 000 of them -- what `--call-max-rows`
+lets a call examine -- 108.0 MiB; 100 000 rows of an int and 40 bytes 6.7
+MiB; 10 000 rows -- `near`'s ranking cap -- with a 384-dimension vector
+each 45.0 MiB, 768 dimensions 90.8 MiB, 1 536 dimensions 182.6 MiB, and
+0.4 MiB each with the vector left out. 64 MiB holds every ranking without
+its vectors, 10 000 records six times over and 384-dimension vectors at the
+cap; what it refuses -- 100 000 records, 10 000 768-dimension vectors with
+them -- is an export, which pages (5 000 768-dimension rows are 45 MiB). It
+is the request body's ceiling (`--max-body`) and the router's fan-out's
+(`--fanout-max-bytes`), one size for what a request sends, a router gathers
+and an answer holds; at the default 100 connections, reads in flight hold
+6.4 GiB of answers at the most where nothing bounded them, and an operator
+whose clients take more sets it higher (`0`: none), one with less memory
+lower. Chosen before 1.0, since a ceiling on by default added after it
+would refuse what a 1.x release answered.
+
+**The router holds the same ceiling** ([router.md](router.md#an-answer-held-whole)):
+it reads a node's answer whole to forward it, a second copy beside the
+node's, and refuses one past its own `--http-max-answer-bytes` 502 from its
+head.
+
+**Cost.** A comparison of the length the writes keep, a row: what a
+request pays, counted with `proc_pid_rusage` through a served connection
+(an example of `fennec-http`, `answers`, client and server one process),
+main built once and run as two builds, base and a same-code control, each
+under six re-signed identities, five rounds, a run started under a load of
+4 (`tools/instr/compare.py --bin`; Apple M-series, macOS 26). A read by id
+(`get t where id = $1`, of 1 000): main 119 180 instructions, the control
++1 114 (+0.93%), this +806 (+0.68%) -- inside the control's own draw. A
+1 000-row `get` written from the stored documents: control -188 (-0.01%),
+this +3 345 (+0.20%, SE 478), about three instructions a row: the one cost
+measured, the check itself. 1 000 rows answered as values (`get t select
+s, n`): control -4 058 (-0.14%), this -3 382 (-0.12%). A subscription's
+change event, a `PUT` and its event read: control -597 (-0.31%), this
+-2 309 (-1.19%), inside two standard errors of the control's. `fennec-server`'s `__text`
+grew 1 408 bytes and `fennec-shard`'s 3 392 (aarch64-apple-darwin, the
+release profile; `answer_out`'s check is inlined where it is), the stripped
+files 16 and 0; the browser module, whose writer keeps no ceiling, 16 bytes
+raw and 4 fewer under gzip -9.
+
+**What an independent check should measure**: per-request instructions,
+its own harness, of a read by id, a page of 20 and of 1 000 rows by a plain
+`get` (`query_json_within`'s loop, the one place the check is a measurable
+share), the same 1 000 rows through `query` (`render_any`), a `/batch` of
+two reads, an MCP `get` tool call, and a stream's change event -- each
+against main and a same-code control; then a refused `get` of 100 000 1 KB
+rows under the default, its peak RSS against main's answering it (the
+refusal holds the ceiling and a row, main 108 MiB and its copy into the
+socket); and a router forwarding a 1 000-row answer, the comparison in
+`answer_out` beside the length it reads.
+
 ## TLS
 
 **`--tls-cert` and `--tls-key` make a listener HTTPS alone, each handshake

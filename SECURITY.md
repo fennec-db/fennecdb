@@ -489,7 +489,12 @@ These are deliberate. The [server](https://fennecdb.com/docs/server),
   client can ask for work that costs memory; `--max-memory` is the bound on
   what the data grows to, and `make memory` is how you calibrate it. It does
   not bound an answer: a read builds its answer whole in memory, as many at
-  once as there are requests in flight, and a client pages with `limit`.
+  once as there are requests in flight. `--http-max-answer-bytes` (64 MiB
+  by default) does, counted as the answer is written and refused (413) past
+  it, never cut, so reads in flight hold `--max-connections` times it at
+  the most, beside the rows a statement answers as values; a client pages
+  with `limit`. A router holds a forwarded answer whole once more, under its
+  own `--http-max-answer-bytes` (502 past it).
 - **A peer holding many connections, each within its bounds, is not cut.**
   `fennec-server` and `fennec-shard` cap connections in all
   (`--max-connections`), not by address: a peer holding many, each read and
