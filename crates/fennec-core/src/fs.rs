@@ -1299,16 +1299,16 @@ impl FileSink {
     ///    the mark's kind byte, so the head is the torn record's, a zero or
     ///    the whole mark and never a mix, whatever a power cut keeps of
     ///    each; four with `then`, the head past the end written on its own
-    ///    after the zero, before the rest. Inside a 512-byte sector it was one write, taken to land
-    ///    whole, which a disk need not do: NVMe lands whole a command no
-    ///    longer than its atomic write unit for a power failure (AWUPF, one
-    ///    logical block where it says no more), and these bytes reach it as
-    ///    their page's writeback, eight blocks of a 512-byte format, past
-    ///    an AWUPF of one; SATA promises nothing. A part of the
-    ///    mark kept and the rest lost framed the head anew -- the open
-    ///    could cut synced rows -- or the mark kept whole and the head after
-    ///    it lost, a client's text after it read as a write
-    ///    (docs/design/storage.md, *No sector taken whole*).
+    ///    after the zero, before the rest. Inside a 512-byte sector it was
+    ///    one write, taken to land whole, which a disk need not do: NVMe
+    ///    lands whole a command no longer than its atomic write unit for a
+    ///    power failure (AWUPF, one logical block where it says no more),
+    ///    and these bytes reach it as their page's writeback, eight blocks
+    ///    of a 512-byte format, past an AWUPF of one; SATA promises
+    ///    nothing. A part of the mark kept and the rest lost framed the
+    ///    head anew -- the open could cut synced rows -- or the mark kept
+    ///    whole and the head after it lost, a client's text after it read
+    ///    as a write (docs/design/storage.md, *No sector taken whole*).
     /// 3. The cut after the mark (`set_len`), the length's alone where the
     ///    file is unmarked: a file of no sums, or one a whole mark already
     ///    ends the records of.
@@ -3971,8 +3971,9 @@ mod tests {
     /// whole, the length it grew the file to alone, or split at every
     /// byte, the bytes before the split landed and those after not, or the
     /// other way: each write torn from either end, as SQLite allows a
-    /// sector to be, no sector taken to land whole -- and, while no fsync of the cut has
-    /// run, bytes the earlier process never synced lost besides. Every such
+    /// sector to be, no sector taken to land whole -- and, while no fsync
+    /// of the cut has run, bytes the earlier process never synced lost
+    /// besides. Every such
     /// file, opened by every way a file opens, reads as the cutting open
     /// read it, cutting nothing it kept, and every way that writes leaves
     /// it as the cut does; but between the zero and the mark's kind byte,
@@ -3996,8 +3997,9 @@ mod tests {
     /// 19 the cut writes, and the one record after it the only one claiming
     /// past a flipped row. Each of those with a flipped row is cut again by
     /// an open that forks the history, its id fixed (`OPEN_FORK_ID`), as a
-    /// primary's open of a file that did not stop clean does. And one ending in a close's mark, unsynced, then
-    /// a torn record: the cut the length's. Where in a sector each is cut
+    /// primary's open of a file that did not stop clean does. And one
+    /// ending in a close's mark, unsynced, then a torn record: the cut the
+    /// length's. Where in a sector each is cut
     /// is nothing to the cut, which makes the same writes wherever it
     /// falls.
     ///
