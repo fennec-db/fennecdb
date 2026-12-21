@@ -1635,6 +1635,8 @@ mod tests {
             ("GET /  HTTP/1.1", 400),
             (" GET / HTTP/1.1", 400),
             ("GET / HTTP/1.1 ", 400),
+            ("GET  HTTP/1.1", 400),
+            (" / HTTP/1.1", 400),
             // Whitespace but SP, and every control: `split_whitespace`'s
             // separators, which a server in front reads as the target's.
             ("GET\t/ HTTP/1.1", 400),

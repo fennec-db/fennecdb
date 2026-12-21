@@ -1400,7 +1400,7 @@ class AsyncClient:
         reader, writer = self._s.conn
         head = [
             f"POST {self._base}{path} HTTP/1.1",
-            f"Host: {self._host}:{self._port}",
+            f"Host: {self._host.encode('idna').decode()}:{self._port}",
             f"Content-Type: {content_type}",
             f"Content-Length: {len(body)}",
             "Connection: keep-alive",
