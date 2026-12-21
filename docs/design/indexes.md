@@ -939,6 +939,41 @@ merges two tenants' engine-written rows, and `web/fennec.test.js`,
 `web/fennec.sync.test.js` and Go's `TestAWholeFloat64From2To53FindsItsRows`
 find 2^60's rows by the number each language holds.
 
+**An integer a binding writes is every digit of it, or refused; one it
+reads is the type that holds it, or none.** The engine reads a whole number
+past an `i64` as the float nearest it (`json.rs`), so a binding sends an
+integer past 64 bits nowhere. Kotlin's `Json.write` sent any `Number` but a
+`Long`, an `Int`, a `Short`, a `Byte`, a `Float` and a `Double` through
+`toDouble()`: a `BigInteger` or a `BigDecimal` of 2^60 + 1 went out as
+`1.15292150460684698E18`, another number, which found no row. It sends a
+`BigInteger`, a whole `BigDecimal` and an `AtomicLong` as their digits now,
+and refuses one past a `Long` (`FennecException`, `BUILDER`) before
+anything is sent; a `BigDecimal` with a fraction goes as the `Double`
+nearest it, which is what the server reads its digits as, so that much is
+as it was. A whole `BigDecimal` is held to a `Long` by its digits
+(`precision - scale`) before any is made: `1E+999999999` is whole, and
+`toBigInteger()` of it would make a billion. Swift's encoder made an
+`Int64` of a `UInt64` or a `UInt` with `Int64(_:)`, which traps past
+`Int64.max`, so an `Encodable` value holding a hash crashed the app; it
+throws `EncodingError.invalidValue` naming the key now, as `JSONEncoder`
+throws for a value it cannot write. An unsigned 2^63 is refused too,
+although a float holds it exactly: an `int` field refuses that float, and
+a `json` one would keep a float where the caller wrote an int. Read back, Kotlin's `Row.long()`
+took a whole `Double` with `toLong()`, which saturates -- 1e19, which the
+engine writes with every digit and the reader takes as a `Double`, came back
+`Long.MAX_VALUE` -- and `int()` took `long()` with `toInt()`, which wraps: a
+time of 3 000 000 000 seconds, past 2038, read -1 294 967 296. Each answers
+`null` past its type now, as Swift's `Value.int` (`Int(exactly:)`) did;
+`double()` and `Value.double` stay any number as the `Double` nearest it.
+`NumbersTest.kt` and `NumbersTests.swift` hold each bound, and find 2^60 +
+1's row by the `BigInteger` or the `UInt64` it was written from. The new
+kinds are tested inside `Number`'s branch of `Json.write`, so a `Long`, a
+`Double`, a text, a list and a map take the type tests they took before
+(`javap` lists `BigInteger`, `BigDecimal`, `AtomicLong` and
+`AtomicInteger` between `Number` and `[F` alone); the getters add a
+comparison. The Kotlin jar grew 903 bytes (336 250 -> 337 153), the Swift
+module's release objects 2 128 (`Encoder.swift.o`, 171 760 -> 173 888).
+
 **A sync line is told by the replica's run of its write.** `FennecSync`
 runs a page's write on its replica before it queues the lines, and the
 module's reader counts every int past 2^53 it reads (`json::wide`, which
