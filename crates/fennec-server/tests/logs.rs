@@ -297,7 +297,9 @@ fn an_admin_line_is_the_routes_whatever_its_path_spells() {
     // `/%5Fadmin/...` and `/_admin%2F...` ran under the admin token and
     // wrote no line, and `PUT`/`DELETE` of a tenant or a hook named
     // `query` were taken for the read a router's query across tenants
-    // sends. The read stays no line, by its route and its method.
+    // sends. The read stays no line, by its route and its method. A path
+    // holding `%2F` is refused with its head now, before any route
+    // (`http::read_head`): it runs nothing and is no admin line.
     let dir = tmp("admin-lines", "tenants");
     let audit = tmp("admin-lines", "audit.log");
     let server = start(&[
@@ -319,7 +321,7 @@ fn an_admin_line_is_the_routes_whatever_its_path_spells() {
     let cases: &[(&str, &str, &str, u16, bool)] = &[
         ("PUT", "/_admin/tenants/acme", "", 201, true),
         ("PUT", "/%5Fadmin/tenants/b", "", 201, true),
-        ("PUT", "/_admin%2Ftenants%2Fc", "", 201, true),
+        ("PUT", "/_admin/tenants//c", "", 201, true),
         ("DELETE", "//_admin/tenants/b", "", 204, true),
         ("DELETE", "/%5fadmin//tenants/c/", "", 204, true),
         ("PUT", "/_admin/tenants/query", "", 201, true),
@@ -347,6 +349,15 @@ fn an_admin_line_is_the_routes_whatever_its_path_spells() {
             .unwrap();
         assert_eq!(a.status, status, "{method} {target}: {}", a.body);
     }
+
+    // Refused with its head, its connection ended after it: nothing made.
+    let mut slashed = server.http().with_token(ADMIN);
+    let a = slashed
+        .try_ask("PUT", "/_admin%2Ftenants%2Fd", "", &[("X-Request-Id", "slashed")])
+        .unwrap();
+    assert_eq!(a.status, 400, "{}", a.body);
+    let names = c.ask("GET", "/_admin/tenants", "").body;
+    assert!(!names.contains("\"d\""), "{names}");
 
     // An image's import, its body read as it comes: chosen from its head
     // before any other route, and the route's line all the same.
