@@ -269,8 +269,8 @@ the control +868 to +1 541). In the module, the base, its bytes again and
 this build in one process over 10 000 rows, their batches interleaved,
 `near` was within -0.4% to +0.6% of the base and a `put` within -0.4% to
 +1.0%, the control within ±0.9%; six builds of near-identical code put a
-cosine `put` anywhere within 1.5% of each other. It costs the module 1 238
-bytes, 708 brotli.
+cosine `put` within 1.6% of each other (medians of three). It costs the
+module 1 238 bytes, 708 brotli.
 
 ## Flat graph records
 
