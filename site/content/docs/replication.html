@@ -1199,8 +1199,8 @@ sent the token in the file <code>AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE</code>
 names, read again at every fetch as EKS rotates it, else
 <code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code> — asked within 5 s, and
 again five minutes before they expire. Profiles in
-<code>~/.aws</code>, SSO, EC2's instance metadata and web identity are not
-read; on a machine with the AWS CLI,
+<code>~/.aws</code>, SSO, EC2's instance metadata and web identity (EKS's IAM roles for service
+accounts) are not read, EKS Pod Identity is; on a machine with the AWS CLI,
 <code>eval "$(aws configure export-credentials --format env)"</code> sets
 the variables. The region is <code>AWS_REGION</code>, else
 <code>AWS_DEFAULT_REGION</code>; with a store of its own and neither,

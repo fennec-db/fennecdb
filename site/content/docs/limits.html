@@ -633,7 +633,11 @@ what you might expect.</p>
     function over vectors computes over it — write its vector again to put
     it right. A component written past a float's own range
     (<code>1e400</code>) is refused as every number is, whatever its
-    field.</li>
+    field. The range held is the field's, not the arithmetic's: distances sum
+    squares and products in <code>f32</code>, so in an <code>f32</code>
+    field or a query a component of about 1.8×10<sup>19</sup> or more makes an <code>l2</code>, <code>dot</code> or
+    <code>cosine</code> sum overflow, and <code>near</code> orders by
+    distances that are infinite, with no error. No embedding comes near it.</li>
   <li>The browser module needs WebAssembly SIMD: Chrome 91, Firefox 89, Safari
     16.4 (March 2023) or later. On an engine without it,
     <code>Fennec.open</code> fails with a <code>FennecError</code> that says

@@ -359,7 +359,8 @@ it cannot sign fails at once, the endpoint asked again no sooner than 10 s
 on. The secret and the token are held as every secret here is, never
 shown and wiped as they are let go of; a store's error is said by its code
 and message alone, never the request it echoes. EC2's instance metadata,
-profiles in <code>~/.aws</code> and web identity are not read
+profiles in <code>~/.aws</code> and web identity (EKS's IAM roles for service
+accounts: use EKS Pod Identity) are not read
 (<a href="/docs/replication#bucket-credentials">In object storage</a>).</p>
 
 <h2 id="tls">HTTPS</h2>
