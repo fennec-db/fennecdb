@@ -383,7 +383,13 @@ writer (`fits`), whether it then comes whole or is cut again -- a `206`
 from the cut to the object's end, its `Content-Length` that range's, its
 total the one held, its ETag, where it names one, the one `If-Match`
 held it to -- and chunks must bring it to that end; from the object's
-start only a `200` is. A `206` short of the
+start only a `200` is. Over HTTPS a cut reads as a plain one does: a TCP
+end with no `close_notify`, between records or inside one, is rustls's
+`UnexpectedEof`, gone on from, and a record changed in flight its
+`InvalidData`, refused -- held across rustls's versions by fennec-tls's
+`a_cut_with_no_close_notify_is_unexpected_eof_never_invalid_data`; a
+bucket test through a TLS relay would have the crate's own tests take
+`tls` and fennec-tls for what that one test holds. A `206` short of the
 end passed as the whole object, and a `200` or a `206` from elsewhere,
 cut off, had its bytes counted and read on from, until an outside
 review (20 December 2026); any other `2xx`, a transforming proxy's `203`,
