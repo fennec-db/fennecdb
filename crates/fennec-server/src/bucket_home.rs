@@ -109,7 +109,8 @@ fn failed(e: impl std::fmt::Display) -> Refused {
 /// The bucket `url` names, with the environment's credentials: the
 /// fence's own client bounded to a renewal, so a slot that cannot be had
 /// is tried again at the next and the fence's thread never waits out a
-/// data object's patience.
+/// data object's patience -- its reads, a kilobyte each, never move a try
+/// on far enough to start that bound again (fennec-bucket's `RENEWS`).
 fn bucket(
     url: &str,
     endpoint: Option<&str>,

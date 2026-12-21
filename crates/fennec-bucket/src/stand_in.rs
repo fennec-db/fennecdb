@@ -206,6 +206,54 @@ pub enum Act {
     /// HTML page with neither a length nor chunks, its end the
     /// connection's close.
     Unframed(u16),
+    /// Served, a `200`'s or a `206`'s body in chunks of 4 KiB with no
+    /// length said, and the connection closed after this many bytes of it
+    /// where one is given: at the body's length, after its last chunk and
+    /// the line of its zero-size one, before the empty line that ends it.
+    Chunks(Option<usize>),
+    /// As [`Act::CutAfter`], its answer naming no ETag.
+    CutNoEtag(usize),
+    /// Served, its answer's head and this many bytes of its body sent,
+    /// then held at the gate and the connection closed: a long read cut
+    /// late.
+    CutAtGate(usize, Gate),
+    /// A ranged GET's `206` made to say what no store should ([`Lie`]), its
+    /// body cut after this many bytes, the connection closed, where one is
+    /// given.
+    Ranged(Lie, Option<usize>),
+    /// Served and answered, and a second answer, `200` and `stray`,
+    /// written after it in the same write, unasked: a store writing past
+    /// its framing.
+    Twice,
+    /// A `204` naming chunks, and a chunked body after it.
+    NoContentWithBody,
+}
+
+/// What a resumed GET's `206` may be made to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lie {
+    /// The range asked, short of the object's end by a byte, its body that
+    /// range.
+    Short,
+    /// The rest, its `Content-Length` a byte short of its range.
+    Length,
+    /// The rest from a byte past the one asked.
+    Start,
+    /// The rest, named by another ETag.
+    Etag,
+    /// The whole object, `200`: a store that ignored `Range`.
+    Whole,
+    /// The rest as another object's: its range run to a length 10 000
+    /// bytes past the object's, its body grown to it.
+    Total,
+    /// The rest in chunks, a byte short of its range, their end as it
+    /// should be: a length only the chunks' end shows.
+    Chunked,
+    /// `416`, the object said to be this many bytes long.
+    Unsatisfiable(u64),
+    /// The rest answered with this status, as a transforming proxy may
+    /// (`203`).
+    Status(u16),
 }
 
 /// A fault: what it does, to which requests, how many more times (`None`:
@@ -259,6 +307,9 @@ struct State {
     if_match_missing_succeeds: AtomicBool,
     /// Listings in byte order, S3's, rather than R2's.
     bytes_order: AtomicBool,
+    /// The `Retry-After` a `429` or `503` fault answers with: its seconds,
+    /// and whether as a date that many seconds past its `Date`.
+    retry_after: Mutex<Option<(u64, bool)>>,
     /// The most keys or uploads a listing page holds.
     page: Mutex<usize>,
     uploads_made: AtomicU64,
@@ -295,6 +346,7 @@ impl StandIn {
             ignore_if_none_match: AtomicBool::new(false),
             if_match_missing_succeeds: AtomicBool::new(false),
             bytes_order: AtomicBool::new(false),
+            retry_after: Mutex::new(None),
             page: Mutex::new(1000),
             uploads_made: AtomicU64::new(0),
             stop: AtomicBool::new(false),
@@ -349,6 +401,13 @@ impl StandIn {
     /// which a [`Self::clear`] and a fault set again would race.
     pub fn lift(&self, key: &str) {
         lock(&self.state.faults).retain(|f| f.when.key.as_deref() != Some(key));
+    }
+
+    /// A `429` or `503` fault ([`Act::Status`]) answered with `Retry-After`
+    /// asking `secs`, as a number or as a date that many seconds past its
+    /// `Date`; `None`, without (S3's own, which asks none).
+    pub fn retry_after(&self, ask: Option<(u64, bool)>) {
+        *lock(&self.state.retry_after) = ask;
     }
 
     /// The stand-in's clock set `secs` ahead of the machine's.
@@ -840,6 +899,12 @@ fn fault_for(state: &State, r: &Request) -> Option<Act> {
 }
 
 fn write_reply(w: &mut TcpStream, state: &State, reply: &Reply) -> io::Result<()> {
+    w.write_all(&reply_bytes(state, reply))?;
+    w.flush()
+}
+
+/// `reply` as it goes on the wire, its head and its body.
+fn reply_bytes(state: &State, reply: &Reply) -> Vec<u8> {
     let reason = match reply.status {
         200 => "OK",
         204 => "No Content",
@@ -850,6 +915,7 @@ fn write_reply(w: &mut TcpStream, state: &State, reply: &Reply) -> io::Result<()
         404 => "Not Found",
         409 => "Conflict",
         412 => "Precondition Failed",
+        203 => "Non-Authoritative Information",
         416 => "Requested Range Not Satisfiable",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
@@ -869,11 +935,11 @@ fn write_reply(w: &mut TcpStream, state: &State, reply: &Reply) -> io::Result<()
         head.push_str(&format!("Content-Length: {}\r\n", reply.body.len()));
     }
     head.push_str("\r\n");
-    w.write_all(head.as_bytes())?;
+    let mut bytes = head.into_bytes();
     if !reply.bodiless && reply.status != 204 {
-        w.write_all(&reply.body)?;
+        bytes.extend_from_slice(&reply.body);
     }
-    w.flush()
+    bytes
 }
 
 /// One connection's requests, one after another, until it ends.
@@ -922,7 +988,20 @@ fn serve(state: &State, conn: TcpStream) {
                     std::thread::sleep(Duration::from_millis(ms));
                     handle(state, &req, None)
                 }
-                Some(Act::Status(s, code)) => error(s, code, "A fault the test set"),
+                Some(Act::Status(s, code)) => {
+                    let e = error(s, code, "A fault the test set");
+                    match *lock(&state.retry_after) {
+                        Some((secs, date)) if matches!(s, 429 | 503) => e.with(
+                            "Retry-After",
+                            if date {
+                                imf_date(now(state) + secs as i64)
+                            } else {
+                                secs.to_string()
+                            },
+                        ),
+                        _ => e,
+                    }
+                }
                 Some(Act::CutAfter(n)) => {
                     let mut reply = handle(state, &req, None);
                     seen.status = reply.status;
@@ -943,6 +1022,95 @@ fn serve(state: &State, conn: TcpStream) {
                     lock(&state.seen).push(seen);
                     let _ = write_unframed(&mut w, state, status);
                     return;
+                }
+                Some(Act::Chunks(cut)) => {
+                    let reply = handle(state, &req, None);
+                    seen.status = reply.status;
+                    lock(&state.seen).push(seen);
+                    if !matches!(reply.status, 200 | 206) || req.method != "GET" {
+                        if write_reply(&mut w, state, &reply).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    let _ = write_chunks(&mut w, state, &reply, cut);
+                    if cut.is_some() {
+                        return;
+                    }
+                    continue;
+                }
+                Some(Act::CutNoEtag(n)) => {
+                    let mut reply = handle(state, &req, None);
+                    reply.headers.retain(|(h, _)| h != "ETag");
+                    seen.status = reply.status;
+                    lock(&state.seen).push(seen);
+                    let whole = reply.body.len();
+                    reply.body.truncate(n);
+                    let _ = write_cut(&mut w, state, &reply, whole);
+                    return;
+                }
+                Some(Act::CutAtGate(n, g)) => {
+                    let mut reply = handle(state, &req, None);
+                    seen.status = reply.status;
+                    lock(&state.seen).push(seen);
+                    let whole = reply.body.len();
+                    reply.body.truncate(n);
+                    let _ = write_cut(&mut w, state, &reply, whole);
+                    g.wait(&state.stop);
+                    return;
+                }
+                Some(Act::Ranged(lie, cut)) => {
+                    let mut reply = handle(state, &req, None);
+                    if reply.status == 206 {
+                        lied(state, &req, &mut reply, lie);
+                    }
+                    seen.status = reply.status;
+                    lock(&state.seen).push(seen);
+                    if lie == Lie::Chunked {
+                        let _ = write_chunks(&mut w, state, &reply, cut);
+                        if cut.is_some() {
+                            return;
+                        }
+                        continue;
+                    }
+                    if let Some(n) = cut {
+                        let whole = reply.body.len();
+                        reply.body.truncate(n);
+                        let _ = write_cut(&mut w, state, &reply, whole);
+                        return;
+                    }
+                    if write_reply(&mut w, state, &reply).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Some(Act::Twice) => {
+                    let reply = handle(state, &req, None);
+                    seen.status = reply.status;
+                    lock(&state.seen).push(seen);
+                    let mut bytes = reply_bytes(state, &reply);
+                    bytes.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nstray");
+                    if w.write_all(&bytes).and_then(|_| w.flush()).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Some(Act::NoContentWithBody) => {
+                    let reply = handle(state, &req, None);
+                    seen.status = reply.status;
+                    lock(&state.seen).push(seen);
+                    let page = format!(
+                        "HTTP/1.1 {} Answer\r\nDate: {}\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nstray\r\n0\r\n\r\n",
+                        reply.status,
+                        imf_date(now(state))
+                    );
+                    if w.write_all(page.as_bytes())
+                        .and_then(|_| w.flush())
+                        .is_err()
+                    {
+                        return;
+                    }
+                    continue;
                 }
                 Some(act) => handle(state, &req, Some(act)),
             },
@@ -984,6 +1152,117 @@ fn write_cut(w: &mut TcpStream, state: &State, reply: &Reply, whole: usize) -> i
     w.write_all(head.as_bytes())?;
     w.write_all(&reply.body)?;
     w.flush()
+}
+
+/// `reply`'s head saying chunks and its body in chunks of 4 KiB; where
+/// `cut` is given, the connection to be closed after that many bytes of
+/// the body -- at its length, after the zero-size chunk's line, before the
+/// empty line ending it.
+fn write_chunks(
+    w: &mut TcpStream,
+    state: &State,
+    reply: &Reply,
+    cut: Option<usize>,
+) -> io::Result<()> {
+    let mut out = format!(
+        "HTTP/1.1 {} Chunks\r\nDate: {}\r\n",
+        reply.status,
+        imf_date(now(state))
+    )
+    .into_bytes();
+    for (n, v) in &reply.headers {
+        out.extend_from_slice(format!("{n}: {v}\r\n").as_bytes());
+    }
+    out.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n");
+    let body = &reply.body;
+    let end = cut.map_or(body.len(), |n| n.min(body.len()));
+    let mut at = 0;
+    while at < body.len() {
+        let size = (4 << 10).min(body.len() - at);
+        out.extend_from_slice(format!("{size:x}\r\n").as_bytes());
+        let take = size.min(end - at);
+        out.extend_from_slice(&body[at..at + take]);
+        if take < size {
+            // Cut inside this chunk.
+            w.write_all(&out)?;
+            return w.flush();
+        }
+        out.extend_from_slice(b"\r\n");
+        at += size;
+    }
+    out.extend_from_slice(b"0\r\n");
+    if cut.is_none() {
+        out.extend_from_slice(b"\r\n");
+    }
+    w.write_all(&out)?;
+    w.flush()
+}
+
+/// A resumed GET's `206` made to say `lie`.
+fn lied(state: &State, r: &Request, reply: &mut Reply, lie: Lie) {
+    let range = reply
+        .headers
+        .iter()
+        .find(|(h, _)| h == "Content-Range")
+        .and_then(|(_, v)| {
+            let (span, len) = v.strip_prefix("bytes ")?.split_once('/')?;
+            let (a, b) = span.split_once('-')?;
+            Some((
+                a.parse::<u64>().ok()?,
+                b.parse::<u64>().ok()?,
+                len.to_string(),
+            ))
+        });
+    let Some((first, last, len)) = range else {
+        return;
+    };
+    let set_range = |reply: &mut Reply, v: String| {
+        reply.headers.retain(|(h, _)| h != "Content-Range");
+        reply.headers.push(("Content-Range".into(), v));
+    };
+    match lie {
+        Lie::Short => {
+            reply.body.pop();
+            set_range(reply, format!("bytes {first}-{}/{len}", last - 1));
+        }
+        Lie::Length => {
+            reply.body.pop();
+        }
+        Lie::Start => {
+            reply.body.remove(0);
+            set_range(reply, format!("bytes {}-{last}/{len}", first + 1));
+        }
+        Lie::Etag => {
+            reply.headers.retain(|(h, _)| h != "ETag");
+            reply.headers.push(("ETag".into(), "\"another\"".into()));
+        }
+        Lie::Whole => {
+            let store = lock(&state.store);
+            if let Some(o) = store.objects.get(&(r.bucket.clone(), r.key.clone())) {
+                reply.status = 200;
+                reply.body = o.body.clone();
+                reply.headers.retain(|(h, _)| h != "Content-Range");
+            }
+        }
+        Lie::Total => {
+            let more = 10_000u64;
+            let len = len.parse::<u64>().unwrap_or(0);
+            reply.body.resize(reply.body.len() + more as usize, 0);
+            set_range(
+                reply,
+                format!("bytes {first}-{}/{}", last + more, len + more),
+            );
+        }
+        Lie::Chunked => {
+            reply.body.pop();
+        }
+        Lie::Unsatisfiable(n) => {
+            reply.status = 416;
+            reply.body.clear();
+            set_range(reply, format!("bytes */{n}"));
+        }
+        Lie::Status(s) => reply.status = s,
+    }
 }
 
 /// A chunked answer that never ends: chunk after chunk until the client
@@ -1096,6 +1375,7 @@ fn get_object(state: &State, r: &Request) -> Reply {
                 "InvalidRange",
                 "The requested range is not satisfiable",
             )
+            .with("Content-Range", format!("bytes */{len}"))
         }
         Some((first, last)) => {
             let mut rep =

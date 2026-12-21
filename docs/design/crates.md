@@ -316,9 +316,12 @@ It is sent again after the store's failure -- a `500`, `502`, `503` or
 key, measured on 13 December 2026: the write did not run), a connection
 reset or closed, a timeout -- with full jitter under a
 bound doubling from 2 s to 30 s (AWS's advice for a throttled request),
-`Retry-After` waited out where it asks longer, on a new connection and a
-fresh lookup, until the bucket's patience (120 s unless told) is spent,
-the error then saying how many tries it took. A refusal whose body has
+`Retry-After` -- seconds, or a date taken from the answer's own `Date` --
+waited out where it asks longer, up to that longest backoff, 30 s: a
+longer ask would spend the patience at once, where a few tries 30 s
+apart may meet the store's end of its throttling. Each try goes on a new
+connection and a fresh lookup, until the bucket's patience (120 s unless
+told) is spent, the error then saying how many tries it took. A refusal whose body has
 neither a length nor chunks -- a proxy's error page in front of a store,
 HAProxy's `503`, its end the connection's close -- is judged by its
 status alone, its body never read and its connection never reused: a
@@ -338,13 +341,47 @@ read), nor a failure of the caller's own writer. Two are sent again at
 once, once a call: a request on a connection kept alive that the store had
 closed before a byte of its answer came -- a timeout is not that, but the
 store's slowness, and waits its backoff rather than spend a second bound
-at once -- and one the store refused as
+at once; a connection is looked at before it is taken again
+(`dial::Stream::peer`, as the router's and the MCP bridge's pools do) and
+only one its store said nothing on is, so this is a close racing the
+request -- and one the store refused as
 `RequestTimeTooSkewed`, after the client takes the store's `Date` as its
 clock's offset, signs with it and says once in the log how far off the
 clock is -- a HEAD's `403`, which has no body to name the skew, counts as
 one where its `Date` is five minutes from the clock signed with, as the
 SDKs read it. A read cut off goes on from where it was, by its range,
-held to the same object by its ETag (`If-Match`) and its length.
+held to the same object by its ETag (`If-Match`) and its length: the
+rest's head is judged before a byte of its body reaches the caller's
+writer (`fits`), whether it then comes whole or is cut again -- a `206`
+from the cut to the object's end, its `Content-Length` that range's, its
+total the one held, its ETag, where it names one, the one `If-Match`
+held it to -- and chunks must bring it to that end; from the object's
+start only a `200` is. A `206` short of the
+end passed as the whole object, and a `200` or a `206` from elsewhere,
+cut off, had its bytes counted and read on from, until an outside
+review (20 December 2026); any other `2xx`, a transforming proxy's `203`,
+did so too until its second round (21 December). A first answer in chunks
+names no length: the rest is held to the first `206`'s total. Chunks cut
+after their last data byte -- in the line of the zero-size chunk or its
+trailers -- go on from the object's length, where a `416` naming it
+(`Content-Range: bytes */<length>`, which RFC 9110 asks of a store and
+does not oblige) is the read whole, `If-Match` judged before `Range`. A
+try that moved the read on by 64 KiB at the least (`RENEWS`) starts the
+patience and the backoff again: the patience is for a store that does
+not answer, and a large image's restore over a slow link, cut once after
+streaming for longer, was given up on at that cut. One that moved it
+less starts nothing: renewed by any byte, a store cutting every try
+after one held a read a try's bound and a backoff for each of its bytes,
+a fence's slot read of a kilobyte for hours where its client is bounded
+to a lease's renewal (the review's second round); one cutting every try
+past 64 KiB holds the read a try for each 64 KiB of it. The caller's writer
+interrupted is written again, never a failure of its own; one taking
+none of a write is, handed back at once rather than asking the store
+for its patience. A connection is kept for the next request only where
+nothing was read past its answer's end and no `204` named a body it did
+not send: bytes a store wrote past its framing, a second answer among
+them, would be the next request's answer -- a create-only PUT reading a
+stray `200` as created.
 
 **Multipart.** Above 16 MiB an object goes in parts of
 `max(16 MiB, ceil(len / 9 000))` rounded up to a MiB, every part the same
@@ -377,11 +414,25 @@ generation, its change and its time -- or reads it back to judge it.
 in the store's words. It cannot show that a store checks and writes in one
 step under concurrency, which the docs say per store.
 
-**Its parsers.** `answer.rs` (an answer's head, held to 16 KiB and 100
-fields; a `1xx`, a folded line, two lengths unlike, a length beside
-chunks and a coding other than `chunked` refused; a body by its length or
-its chunks, refused once it would pass the most its caller takes, by its
-length before a byte of it is read; never to the connection's close) and
+**Its parsers.** fennec-http's `http/answer.rs` frames an answer, a
+reader of its own so the MCP bridge and the router can share it, which
+cannot reach fennec-bucket (an answer's head, held to 16 KiB and 100
+fields; a `1xx`, a folded line, a field's name that is no token, two
+lengths unlike, a length beside chunks, chunks named twice or in
+HTTP/1.0 and a coding other than `chunked` refused, a `close` in any
+`Connection` field winning; a body by its length or its chunks, refused
+once it would pass the most its caller takes, by its length before a
+byte of it is read; never to the connection's close; chunks read as the
+server reads a request's -- a size its hex digits, then nothing or
+extensions after whitespace and a `;` with no control byte, every
+framing line in CRLF with no other CR, trailers fields -- and a chunked
+body's extensions and trailers held to 16 KiB together, refused past it
+naming the bound: one-byte chunks each carrying a kilobyte of extension
+read a thousand times the body's bound off the wire, the request's time
+growing with them). fennec-bucket's `answer.rs` keeps the fields an S3
+client reads, each held to a length of its own (an ETag, a sum, an
+upload's label, `Date`, `Retry-After` as seconds or a date, a range, a
+`416`'s length, a bucket's region). The two of them, and
 `xml.rs` (a page held to 4 MiB and 1 000 entries and to saying whether it
 is the last, one that is not to naming where the next starts -- a page of
 uploads both its key and its upload id; each key or upload id listed to
@@ -389,7 +440,7 @@ uploads both its key and its upload id; each key or upload id listed to
 listing's keys each after the key before it; text with XML's entities and
 character references, a reference's digits alone -- `&#+65;` was read
 as `A` until the review's second round -- and every character one XML
-allows, anything else refused; an error's code a word)
+allows, anything else refused; an error's code a word),
 deny `clippy::arithmetic_side_effects` at their tops
 ([conventions.md](conventions.md#arithmetic)), and are fuzzed:
 `bucket_answer` and `bucket_xml` ([conventions.md](conventions.md#fuzzing)).
