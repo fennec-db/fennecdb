@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 thread_local! {
-    static HANDLES: UnsafeCell<Vec<Option<Slot>>> = const { UnsafeCell::new(Vec::new()) };
+    static HANDLES: UnsafeCell<Vec<Option<Box<Slot>>>> = const { UnsafeCell::new(Vec::new()) };
 }
 
 /// The handles' table. The module runs on one thread and its exports never
@@ -36,7 +36,7 @@ thread_local! {
 /// brotli, and handed
 /// the closure as `dyn` the work moved into each caller with the glue
 /// around it, 319 bytes more.
-fn table() -> &'static mut Vec<Option<Slot>> {
+fn table() -> &'static mut Vec<Option<Box<Slot>>> {
     // Every call reaching a database takes the reserve back first.
     #[cfg(target_arch = "wasm32")]
     RESERVE.take(core::arch::wasm32::memory_size(0));
@@ -571,20 +571,27 @@ fn no_handle(handle: u32) -> String {
 
 // --------------------------------------------------------- lifecycle
 
-/// Opens a new in-memory database and returns a handle.
+/// Opens a new in-memory database and returns a handle: the next slot of the
+/// table, never one a closed database left. A `Fennec` closed keeps its
+/// handle, and handed out again, a call it made after its close reached the
+/// database that took its slot, a sibling in the same page (the native
+/// library never reuses one either). So a closed slot stays, boxed to cost
+/// a word: in line it kept the slot's whole size, a database's and its
+/// journal's, which a page calling `restore` in a loop never got back.
 #[no_mangle]
 pub extern "C" fn fennec_open() -> u32 {
     let h = table();
-    h.push(Some(Slot {
+    h.push(Some(Box::new(Slot {
         db: Database::new(),
         journal: None,
         loaded: 0,
         chunks: Chunks::default(),
-    }));
+    })));
     (h.len() - 1) as u32
 }
 
-/// Closes the database and releases its memory.
+/// Closes the database and releases its memory, the handle's slot a word
+/// that no open takes again.
 #[no_mangle]
 pub extern "C" fn fennec_close(handle: u32) {
     if let Some(slot) = table().get_mut(handle as usize) {
@@ -599,7 +606,7 @@ pub extern "C" fn fennec_version() -> *mut u8 {
 
 /// `f` over the handle's slot, `None` when no database holds it.
 fn with_slot<T>(handle: u32, f: impl FnOnce(&mut Slot) -> T) -> Option<T> {
-    table().get_mut(handle as usize)?.as_mut().map(f)
+    table().get_mut(handle as usize)?.as_deref_mut().map(f)
 }
 
 fn with_db<T>(handle: u32, f: impl FnOnce(&mut Database) -> T) -> Option<T> {
@@ -1189,6 +1196,36 @@ compile_error!("fennec-wasm is never built with --cfg fennec_sim, a simulation's
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// A handle closed answers no database and is never handed out again,
+    /// its slot a pointer's size: 100 opened and closed leave 100 words,
+    /// and the next open takes a slot past them all. A hundred, not ten
+    /// thousand: Miri runs this crate's tests whole (`tools/miri.sh`), and
+    /// ten thousand opens there ran the job past its 30 minutes.
+    #[test]
+    fn a_closed_handle_is_a_word_and_never_reused() {
+        assert_eq!(
+            std::mem::size_of::<Option<Box<Slot>>>(),
+            std::mem::size_of::<usize>()
+        );
+        let first = fennec_open();
+        let mut last = first;
+        for _ in 0..100 {
+            let h = fennec_open();
+            assert!(h > last, "handle {h} after {last}");
+            fennec_close(h);
+            assert!(with_slot(h, |_| ()).is_none());
+            last = h;
+        }
+        assert!(with_slot(first, |_| ()).is_some());
+        let next = fennec_open();
+        assert!(next > last);
+        // A closed handle's calls answer that no database holds it.
+        assert_eq!(run(last, "get t", "", &[]), no_handle(last));
+        assert!(with_db(last, |_| ()).is_none());
+        fennec_close(first);
+        fennec_close(next);
+    }
 
     /// An int no double holds is the double JavaScript wrote it from; any
     /// other is itself, inside lists and objects too. `9223372036854775000`,

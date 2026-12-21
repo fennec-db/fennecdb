@@ -17,7 +17,9 @@ use crate::sparse::SparseIndex;
 use crate::store::{Store, OP_DEL, OP_PUT};
 use crate::text::{best_first, TextIndex};
 use crate::value::{DataType, DocId, Document, Value, VecPrec};
-use crate::vector::{distance, dot, norm, normalized, score_from_distance, VectorIndex};
+use crate::vector::{
+    distance, dot, norm, normal_sum, normalized, rescale, score_from_distance, VectorIndex,
+};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
@@ -4199,8 +4201,21 @@ impl<T> Derived<T> {
 
     /// The index, built by `build` if nothing has read it yet: under a
     /// read lock too, a second reader waiting for the first one's build.
+    /// In the browser module a build its memory had no room for is not
+    /// kept: the read is refused, and the next builds it again -- every
+    /// kind's, as the `@hash` table's alone was (WASM-1, review 3).
     fn or_build(&self, build: impl FnOnce() -> Result<T>) -> Result<&T> {
-        match self.0.get_or_init(build) {
+        #[cfg(target_arch = "wasm32")]
+        let built = match self.0.get() {
+            Some(built) => built,
+            None => match build() {
+                Err(e @ Error::Quota(_)) => return Err(e),
+                built => self.0.get_or_init(|| built),
+            },
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let built = self.0.get_or_init(build);
+        match built {
             Ok(ix) => Ok(ix),
             Err(e) => Err(e.clone()),
         }
@@ -4459,15 +4474,7 @@ impl Collection {
         };
         let fold = self.schema.indexed(field).and_then(|f| f.case_fold());
         // A table the module's memory had no room for is not kept: the read
-        // is refused, and the next builds it again (`hash_of`).
-        #[cfg(target_arch = "wasm32")]
-        if d.0.get().is_none() {
-            let built = hash_of(&self.store, pos, keys, fold);
-            if let Err(e @ Error::Quota(_)) = built {
-                return Err(e);
-            }
-            let _ = d.0.set(built);
-        }
+        // is refused, and the next builds it again (`hash_of`, `or_build`).
         d.or_build(|| hash_of(&self.store, pos, keys, fold))
             .map(Some)
     }
@@ -9795,7 +9802,7 @@ impl Database {
                     &schema.fields[*p].ty,
                     schema.fields[*p].text_order(),
                     &mut std::mem::take(rows).into_iter(),
-                ));
+                )?);
             }
             for (p, ix, rows) in vector_ix.iter_mut() {
                 // More vectors in a field than a graph has nodes for, counted
@@ -17765,10 +17772,52 @@ fn refuse_shared(c: &Collection, field: &str) -> Result<()> {
     }
 }
 
+/// What a first read's build checks before each row: in the browser module
+/// the build is refused once the module is short -- what it makes a little
+/// at a time came from the reserve where the memory had no more -- rather
+/// than go on to trap where the next allocation finds neither, as the text,
+/// ordered, sparse, point and composite builds did past their memory
+/// (WASM-2, review 3); natively nothing. Their rows are walked rather than
+/// listed, `store.ids()` 8 bytes an id made at once. What the ordered, point
+/// and composite builds make after the walk asks it too (`sorted::keys_room`).
+#[inline(always)]
+pub(crate) fn stops() -> Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    if room::short() {
+        return Err(room::no_room_for_answer());
+    }
+    Ok(())
+}
+
+/// The ids a first read's build reads: natively listed at once, as before;
+/// in the browser module walked, a list of every id past its memory
+/// trapped (`IdIndex::ids`).
+#[inline(always)]
+fn build_ids(store: &Store) -> impl Iterator<Item = DocId> + '_ {
+    #[cfg(target_arch = "wasm32")]
+    return store.iter_ids();
+    #[cfg(not(target_arch = "wasm32"))]
+    store.ids().into_iter()
+}
+
+/// The list a first read's build sorts its rows from, `n` at most: in the
+/// browser module asked of its memory at once, the read refused where it has
+/// no room ([`room::list`]), never doubled past it.
+#[cfg(any(feature = "sorted", feature = "composite"))]
+#[inline(always)]
+fn rows_for<T>(n: usize) -> Result<Vec<T>> {
+    // Refused as a read is, not as the write `list` refuses.
+    #[cfg(target_arch = "wasm32")]
+    return room::list(n).map_err(|_| room::no_room_for_answer());
+    #[cfg(not(target_arch = "wasm32"))]
+    Ok(Vec::with_capacity(n))
+}
+
 /// The full-text index of the field at `pos`, as [`hash_of`].
 fn text_of(store: &Store, pos: usize, spec: crate::schema::TextIndexSpec) -> Result<TextIndex> {
     let mut ix = TextIndex::new(spec);
-    for id in store.ids() {
+    for id in build_ids(store) {
+        stops()?;
         if let Some(Value::Text(t)) = store.read_field(id, pos)? {
             ix.insert(id, &t);
         }
@@ -17786,8 +17835,9 @@ fn sorted_of(
     pos: usize,
     keys: Option<&str>,
 ) -> Result<SortedIndex> {
-    let mut rows = Vec::with_capacity(store.len());
-    for id in store.ids() {
+    let mut rows = rows_for(store.len())?;
+    for id in build_ids(store) {
+        stops()?;
         rows.push((
             id,
             match keys {
@@ -17796,11 +17846,7 @@ fn sorted_of(
             },
         ));
     }
-    Ok(SortedIndex::build(
-        &field.ty,
-        field.text_order(),
-        &mut rows.into_iter(),
-    ))
+    SortedIndex::build(&field.ty, field.text_order(), &mut rows.into_iter())
 }
 
 /// A build without ordered indexes holds none to build.
@@ -17862,9 +17908,9 @@ fn composite_of(_: &Store, _: &Schema, _: &Composite) -> Result<CompositeIndex> 
 fn composite_of(store: &Store, schema: &Schema, c: &Composite) -> Result<CompositeIndex> {
     let parts = composite_parts(schema, c).ok_or_else(|| not_built("the index", "composite"))?;
     let ix = CompositeIndex::new(parts.clone());
-    let mut keys = Vec::with_capacity(store.len());
+    let mut keys = rows_for(store.len())?;
     composite_keys(store, schema, c, &ix, &mut |id, k| keys.push((id, k)))?;
-    Ok(CompositeIndex::build(parts, keys))
+    CompositeIndex::build(parts, keys)
 }
 
 /// Each document's key in `ix`, the index over the fields of `c`, handed
@@ -17901,6 +17947,7 @@ fn composite_keys(
     let mut vals = Vec::with_capacity(places.len());
     const NULL: Value = Value::Null;
     for id in store.iter_ids() {
+        stops()?;
         if !store.read_fields(id, &places, &mut vals)? {
             continue;
         }
@@ -17918,7 +17965,8 @@ fn composite_keys(
 
 fn sparse_of(store: &Store, pos: usize) -> Result<SparseIndex> {
     let mut ix = SparseIndex::new();
-    for id in store.ids() {
+    for id in build_ids(store) {
+        stops()?;
         if let Some(Value::Sparse(_, e)) = store.read_field(id, pos)? {
             ix.insert(id, &e);
         }
@@ -17996,13 +18044,14 @@ fn build_kind(c: &mut Collection, pos: usize, kind: IndexKind) -> Result<()> {
 /// from its keys, each row's point read straight off its 16 bytes.
 #[cfg(all(feature = "sorted", feature = "geo"))]
 fn geo_of(store: &Store, pos: usize) -> Result<GeoIndex> {
-    let mut rows = Vec::with_capacity(store.len());
-    for id in store.ids() {
+    let mut rows = rows_for(store.len())?;
+    for id in build_ids(store) {
+        stops()?;
         if let Some(p) = store.read_point(id, pos)? {
             rows.push((id, p));
         }
     }
-    Ok(GeoIndex::build(&mut rows.into_iter()))
+    GeoIndex::build(&mut rows.into_iter())
 }
 
 /// A build without ordered indexes, or without points, holds no point
@@ -19425,11 +19474,17 @@ fn order_exactly(
         // thousand allocations.
         let d = match metric {
             Metric::Cosine => {
-                let n = norm(&buf);
-                if n == 0.0 {
-                    1.0
-                } else {
-                    1.0 - dot(&q, &buf) / n
+                // A normal sum of squares -- every vector an embedding
+                // holds -- is the one test a row, standing for the zero
+                // test, as its root is no zero; the rest is out of line
+                // (`cosine_off`). Inline, the two tests and the rescale
+                // had cost 6 instructions a row natively and 39 operators
+                // in the browser module, up to 1.9% of an exact `near`
+                // over codes; this is 2 natively and none in the module.
+                let sq = dot(&buf, &buf);
+                match normal_sum(sq) {
+                    true => 1.0 - dot(&q, &buf) / sq.sqrt(),
+                    false => cosine_off(&q, &mut buf, sq),
                 }
             }
             _ => distance(metric, &q, &buf),
@@ -19447,6 +19502,26 @@ fn order_exactly(
         h.1 = score_from_distance(metric, -h.1);
     }
     Ok((out, read))
+}
+
+/// [`order_exactly`]'s cosine distance from the unit `q` to `buf`, whose
+/// squares sum to `sq`, no normal `f32`. A vector whose sum is past an
+/// `f32`, or below a normal one, is measured scaled by a power of two
+/// (`vector::rescale`): its norm had been infinite, and the row put at
+/// distance 1 whatever its direction. A zero vector is at 1.
+#[cold]
+#[inline(never)]
+fn cosine_off(q: &[f32], buf: &mut [f32], mut sq: f32) -> f32 {
+    if let Some(p) = rescale(buf, sq) {
+        buf.iter_mut().for_each(|x| *x *= p);
+        sq = dot(buf, buf);
+    }
+    let n = sq.sqrt();
+    if n == 0.0 {
+        1.0
+    } else {
+        1.0 - dot(q, buf) / n
+    }
 }
 
 /// What `near` searches: a vector index, and when the index holds codes

@@ -202,7 +202,12 @@ addressed path-style, `<endpoint>/<bucket>/<key>`, and dialed as written
 (`dial::split_url`): HTTPS where it says `https://`, plain HTTP only where
 it says `http://`, which a request says once in the log where the host is
 not this machine, and never with a session token, which travels in a
-header -- that start is refused (the owner's decisions of 13 December:
+header -- that start is refused. This machine is a loopback address or the
+name `localhost`, which is then dialed only at the loopback addresses its
+lookup gives, refused unsent where it gives none (`wire::connect_within`):
+taken by its text alone until an outside review (20 December 2026), a hosts
+file or a resolver mapping it elsewhere would have had the token cross the
+network in the clear (the owner's decisions of 13 December:
 plain HTTP to a named endpoint beyond loopback allowed and said; path-style
 for every custom endpoint). Without one, AWS's own endpoint, virtual-host,
 HTTPS, in `AWS_REGION`'s region (else `AWS_DEFAULT_REGION`'s; neither is
@@ -232,7 +237,11 @@ with a secret and a token of marker bytes, neither found in any error,
 log line or `Debug`. The body is scrubbed of both before any of it is cut
 (`scrubbed`): a run beginning with a secret's first 12 bytes and going on
 as the secret does, whole or cut short by the store, is written
-`(a secret)`. A store answering `400 InvalidRequest` with the request's
+`(a secret)`. A refusal's body is scrubbed as it comes (`Bucket::once`) of
+the pair its call signed with, which a call keeps for every try, and again
+of the two the bucket holds where it is made an error: scrubbed of the
+held pairs alone, an answer coming after two refreshes found its own in
+neither (an outside review, 20 December 2026). A store answering `400 InvalidRequest` with the request's
 headers in its `<Message>` put the token into `fennec-server`'s log as its
 start was refused (found in review of the server's home in a bucket); cut
 at 200 characters first, a long token's start would have gone all the
@@ -255,9 +264,11 @@ refused. It is read before a byte is sent, into a buffer made once to
 empty, past its bound or holding a byte no header may fails the fetch by
 the variable's name, the token never said. Plain HTTP is taken only to
 the agent's addresses (`169.254.170.2`, `169.254.170.23`, `fd00:ec2::23`)
-or loopback, as the SDKs take it; any other host only over `https://`.
-A fetch is one bound, 5 s, its dial and its answer within it however the
-endpoint trickles (`wire::Timed`), its body held to 16 KiB by its length
+or loopback, as the SDKs take it, the name `localhost` dialed only at the
+loopback addresses its lookup gives; any other host only over `https://`.
+A fetch is one bound, 5 s, its dial -- the lookup, every address and the
+handshake as a whole (`wire::connect_within`) -- and its answer within it
+however the endpoint trickles (`wire::Timed`), its body held to 16 KiB by its length
 before a byte is read or as its chunks come, and it is never sent again
 inside a request: one that fails is handed back at once, a refusal the
 caller sees, and the next request asks no sooner than 10 s on -- a
@@ -266,7 +277,10 @@ pair is asked for again once within five minutes of its expiry, a fetch
 made by one request while the others wait for it, the day's signing key
 made again with it (keyed by the fetch's count); while a refresh fails and
 the pair held has not expired, it signs on, said in the log. An answer
-that expired already is a failure. EC2's IMDSv2 and STS's web identity are
+that expired already is a failure, judged by the clock read once it came:
+read before the fetch, a pair that expired while it was asked for was
+signed with, and the store refused it (an outside review, 20 December
+2026). EC2's IMDSv2 and STS's web identity are
 not read: the owner did not ask for them, and every platform the design
 names injects a pair or runs the container agent.
 
@@ -292,8 +306,12 @@ given twice, an expired pair, an unframed body, an endpoint silent or
 trickling, each refused within the bound and asked once, nothing written;
 and no secret, token or path of it in an error, a log line or a `Debug`.
 
-**Every request bounded in time.** A connection within 5 s, its lookup and
-handshake included (`dial::connect`); a request within 10 s and a second
+**Every request bounded in time.** A connection within 5 s as a whole --
+its lookup, every address it gives tried in what is left, and the handshake
+in what is left then (`wire::connect_within`): `dial::connect` gives each
+step the bound afresh, which held a dial of a name of n silent addresses 5 +
+5n + 5 s, past what `root::SETTLED` sums, until an outside review (20
+December 2026); a request within 10 s and a second
 more for every 256 KiB it sends or receives, a completed upload credited
 with its object's bytes, which the store assembles -- each read and write
 given the socket timeout of what is left, so a store trickling a byte at a
@@ -309,7 +327,7 @@ or may run twice, which is every call the client makes:
 | UploadPart | it may run twice: the same number, the same bytes |
 | PUT, `If-None-Match: *` | it may run twice: a `412` is read by a HEAD of `x-amz-meta-fennec-sum`, the body's SHA-256 the signature already computed -- ours where equal, another writer's where not |
 | CreateMultipartUpload | it may run twice: an upload begun twice leaves one in progress, which `abort_uploads` takes away (R2 too, after 7 days) |
-| CompleteMultipartUpload, `If-None-Match: *` | it may run twice: a `412`, or a `404 NoSuchUpload` where an earlier try ended the upload, is read by a HEAD of `x-amz-meta-fennec-upload` |
+| CompleteMultipartUpload, `If-None-Match: *` | it may run twice: a `412`, a `404 NoSuchUpload` where an earlier try ended the upload, or a `409 ConditionalRequestConflict` where one races it, is read by a HEAD of `x-amz-meta-fennec-upload` |
 
 It is sent again after the store's failure -- a `500`, `502`, `503` or
 `504`, a `429` (R2's answer to a create-only PUT racing others for its
@@ -321,15 +339,24 @@ waited out where it asks longer, up to that longest backoff, 30 s: a
 longer ask would spend the patience at once, where a few tries 30 s
 apart may meet the store's end of its throttling. Each try goes on a new
 connection and a fresh lookup, until the bucket's patience (120 s unless
-told) is spent, the error then saying how many tries it took. A refusal whose body has
+told) is spent, the error then saying how many tries it took -- counted
+from before the call waits for its credentials, so a container's fetch,
+or a queue of them, is the call's patience and no wait beside it (an
+outside review, 20 December 2026), and a call whose wait spent the
+patience sends nothing (`Tries::first`): held only before a try sent
+again, its first try went out however late (the review's second round). A refusal whose body has
 neither a length nor chunks -- a proxy's error page in front of a store,
 HAProxy's `503`, its end the connection's close -- is judged by its
 status alone, its body never read and its connection never reused: a
 `503` so framed waits its backoff as any `503` does, where refusing the
 framing would have failed the call at once. A `2xx` so framed is still
 refused, its body being what the request asked for. A `409
-ConditionalRequestConflict` on a PUT is sent again; on a completed upload
-it is the caller's, to begin anew. A `400 RequestTimeout` -- S3 stopped
+ConditionalRequestConflict` on a PUT is sent again; at a completion it is
+read by the upload's label as a `412` is -- ours where an earlier try
+landed, the likely race on a key of one writer, and the caller's
+otherwise, to begin anew. Until an outside review (20 December 2026) a
+completion's `409` failed a landed upload's call, and no test sent a
+`409` at all. A `400 RequestTimeout` -- S3 stopped
 reading the request before its body ended, so it did not run -- is sent
 again with backoff, as the AWS SDKs take it (found in the review's second
 round, 19 December 2026: a part's 16 MiB on a slow link failed the
@@ -391,7 +418,21 @@ up to S3's 5 TiB; one part buffered at a time, its room asked with
 create-only and its `200` read to its end: AWS may answer `200` and put an
 `<Error>` in the body, which is sent again where it is `InternalError`,
 `SlowDown` or `ServiceUnavailable` and an error otherwise. A completion
-refused or failed aborts its upload. **Where the code differs from the
+refused or failed aborts its upload, and an abort that fails -- the store
+down, the credentials lapsed -- is said in the log with its own error, the
+call's own error the one handed back: the upload is storage alone, left
+to a line's next sweep of its earlier generations, R2's seven days or an
+AWS lifecycle rule (`AbortIncompleteMultipartUpload`), a backup's object
+to those two alone. `abort_uploads` tries every stale upload it lists, an
+abort the store refuses counted, and is then an error naming how many were
+left and the first one's error: it stopped at the first, every upload
+after it left unsaid, until an outside review (20 December 2026). An
+abort that got no answer -- the store failing for the whole patience, no
+credentials -- ends the walk, said the same way: each upload after it
+would spend a patience more, five stale ones ten minutes of a takeover or
+a home's begin waiting on the sweep (its second round). A completion's
+`2xx` body is scrubbed of the pair its call signed with as a refusal's
+is, since an `<Error>` in it becomes the call's error. **Where the code differs from the
 design:** the design reads a refused create by `x-amz-meta-fennec-sum`,
 but a multipart object's metadata is fixed when its upload begins, before
 its bytes are known; so an upload is begun with a random label
@@ -417,7 +458,8 @@ step under concurrency, which the docs say per store.
 **Its parsers.** fennec-http's `http/answer.rs` frames an answer, a
 reader of its own so the MCP bridge and the router can share it, which
 cannot reach fennec-bucket (an answer's head, held to 16 KiB and 100
-fields; a `1xx`, a folded line, a field's name that is no token, two
+fields, a `1xx` before it read past within them; a `101`, a folded
+line, a field's name that is no token, two
 lengths unlike, a length beside chunks, chunks named twice or in
 HTTP/1.0 and a coding other than `chunked` refused, a `close` in any
 `Connection` field winning; a body by its length or its chunks, refused

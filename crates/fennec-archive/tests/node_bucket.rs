@@ -145,6 +145,7 @@ fn options(dir: &Path) -> NodeArchiving {
         put_every: Duration::from_millis(20),
         image_every: Duration::from_secs(3600),
         keep: None,
+        settle: SETTLE,
         host: "test".into(),
         version: "0.0.0".into(),
     });
@@ -2040,5 +2041,75 @@ fn a_holder_refuses_another_node_unless_told_it_moved() {
     a5.wait_said("holding generation 5");
     assert!(!a5.said("followed the node at"));
     a5.finish().unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The uploads in parts earlier generations left, swept at the takeover
+/// and again at `SETTLED`: only a tenant line's of an earlier generation
+/// is aborted -- never one of the holder's own generation, nor one under
+/// `.node/` or a probe's -- and those the takeover's listing missed, its
+/// store failing, are aborted at the settle, each sweep said. No test ran
+/// the root's sweep before an outside review (20 December 2026), and a
+/// begin landing after the takeover's listing stayed until the next
+/// takeover. Mutations: the filter aborting every upload, or none; no
+/// sweep at the settle; a sweep's result dropped unsaid.
+#[test]
+fn earlier_generations_uploads_are_swept_at_the_takeover_and_the_settle() {
+    let d = scratch("sweep");
+    let n = node(&d.join("node"), None);
+    let ts = [made(&n, "t1", 1), made(&n, "t2", 1)];
+    let m = MemObjects::new();
+    let a1 = archiver(obj(&m.client()), None, &n.url, options(&d));
+    until("both lines began", || {
+        m.keys().iter().filter(|k| k.ends_with("/began")).count() == 2
+    });
+    a1.finish().unwrap();
+    // A crash's uploads: each tenant's at generations 1 and 2, the root's
+    // own and a probe's.
+    let image = |gen: u64| {
+        Name::Image {
+            seq: 9,
+            time: 9,
+            gen,
+        }
+        .key()
+    };
+    let root_own = [
+        format!(".node/{}", image(1)),
+        ".probe-0123456789abcdef".into(),
+    ];
+    let next = [format!("t1/{}", image(2)), format!("t2/{}", image(2))];
+    for k in ["t1", "t2"]
+        .map(|t| format!("{t}/{}", image(1)))
+        .iter()
+        .chain(&next)
+        .chain(&root_own)
+    {
+        m.left_upload(k);
+    }
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let a2 = archiver(obj(&m.client()), None, &n.url, options(&d));
+    a2.wait_said("holding generation 2 of the root");
+    assert_eq!(
+        sorted(m.uploads()),
+        sorted(next.iter().chain(&root_own).cloned().collect())
+    );
+    assert!(a2.said("aborted 2 uploads in parts"));
+    a2.finish().unwrap();
+    // Generation 3's takeover finds its store failing the listing: the
+    // settle's sweep aborts generation 2's.
+    let c3 = m.client();
+    c3.fail_aborts(1);
+    let a3 = archiver(obj(&c3), None, &n.url, options(&d));
+    a3.wait_said("were not all aborted");
+    a3.until("the settle swept generation 2's uploads", || {
+        sorted(m.uploads()) == sorted(root_own.to_vec())
+    });
+    a3.wait_said("aborted 2 uploads in parts");
+    a3.finish().unwrap();
+    drop(ts);
     let _ = std::fs::remove_dir_all(&d);
 }

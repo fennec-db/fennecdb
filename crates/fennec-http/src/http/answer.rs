@@ -181,11 +181,11 @@ fn field_of(line: &[u8]) -> Option<(&[u8], &[u8])> {
 /// An answer's head: its status line and its fields, up to the empty line
 /// that ends it, each field but its framing's handed to `field` as its
 /// name and its value, trimmed. Held to [`MAX_HEAD`] bytes and
-/// [`MAX_FIELDS`] fields; an informational answer (`1xx`), a folded line, a
-/// field's name that is no token, a length given twice unlike, a length
-/// beside chunks, chunks named twice and a transfer coding other than
-/// `chunked` are refused. A `close` in any `Connection` field wins over a
-/// `keep-alive` in another.
+/// [`MAX_FIELDS`] fields, the informational answers (`1xx`) before it read
+/// past within them; a `101`, a folded line, a field's name that is no
+/// token, a length given twice unlike, a length beside chunks, chunks named
+/// twice and a transfer coding other than `chunked` are refused. A `close`
+/// in any `Connection` field wins over a `keep-alive` in another.
 pub fn read_head<R: BufRead>(
     r: &mut R,
     who: &str,
@@ -193,30 +193,51 @@ pub fn read_head<R: BufRead>(
 ) -> io::Result<Head> {
     let mut left = MAX_HEAD;
     let mut buf = Vec::with_capacity(256);
-    let n = line(r, &mut buf, left, Line::Head, who)?;
-    left = left.saturating_sub(n);
     let mut h = Head::default();
-    let version = buf.get(..8).unwrap_or_default();
-    h.http10 = match version {
-        b"HTTP/1.1" => false,
-        b"HTTP/1.0" => true,
-        _ => return Err(bad(who, "is no HTTP/1.x answer")),
-    };
-    let status = match buf.get(8..12) {
-        Some([b' ', a, b, c]) if [a, b, c].iter().all(|d| d.is_ascii_digit()) => {
-            number(&[*a, *b, *c]).and_then(|s| u16::try_from(s).ok())
-        }
-        _ => None,
-    };
-    let Some(status) = status.filter(|s| (200..600).contains(s)) else {
-        return Err(bad(who, "has no status this client takes"));
-    };
-    if buf.get(12).is_some_and(|b| *b != b' ') {
-        return Err(bad(who, "has no status this client takes"));
-    }
-    h.status = status;
-    let (mut said_close, mut said_keep_alive) = (false, false);
     let mut fields = 0usize;
+    // An informational answer -- a front's `103`, a `100` sent unasked --
+    // comes before the answer, which RFC 9110 §15.2 has a client read past
+    // whether it asked for one or not: refused, a request that had run was
+    // taken for one that had failed. Its fields are let go, counted with
+    // the answer's. A `101` is refused: no caller here asks for an upgrade,
+    // and after one the connection speaks something else.
+    loop {
+        let n = line(r, &mut buf, left, Line::Head, who)?;
+        left = left.saturating_sub(n);
+        h.http10 = match buf.get(..8).unwrap_or_default() {
+            b"HTTP/1.1" => false,
+            b"HTTP/1.0" => true,
+            _ => return Err(bad(who, "is no HTTP/1.x answer")),
+        };
+        let status = match buf.get(8..12) {
+            Some([b' ', a, b, c]) if [a, b, c].iter().all(|d| d.is_ascii_digit()) => {
+                number(&[*a, *b, *c]).and_then(|s| u16::try_from(s).ok())
+            }
+            _ => None,
+        };
+        let Some(status) = status.filter(|s| (100..600).contains(s) && *s != 101) else {
+            return Err(bad(who, "has no status this client takes"));
+        };
+        if buf.get(12).is_some_and(|b| *b != b' ') {
+            return Err(bad(who, "has no status this client takes"));
+        }
+        h.status = status;
+        if status >= 200 {
+            break;
+        }
+        loop {
+            let n = line(r, &mut buf, left, Line::Head, who)?;
+            left = left.saturating_sub(n);
+            if buf.is_empty() {
+                break;
+            }
+            fields = fields.saturating_add(1);
+            if fields > MAX_FIELDS {
+                return Err(bad(who, format_args!("has more than {MAX_FIELDS} fields")));
+            }
+        }
+    }
+    let (mut said_close, mut said_keep_alive) = (false, false);
     loop {
         let n = line(r, &mut buf, left, Line::Head, who)?;
         left = left.saturating_sub(n);
@@ -528,6 +549,40 @@ mod tests {
             let e = head(h).unwrap_err();
             assert!(e.to_string().starts_with("the server"), "{h:?}: {e}");
         }
+    }
+
+    /// Informational answers before the answer are read past, their fields
+    /// handed to no one, within the head's bounds together with it; a
+    /// `101` is refused.
+    #[test]
+    fn informational_answers_are_read_past_within_the_head_s_bounds() {
+        let mut seen = Vec::new();
+        let h = read_head(
+            &mut &b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\
+                    Link: </a>; rel=preload\r\n\r\nHTTP/1.1 204 No Content\r\nETag: x\r\n\r\n"[..],
+            "the server",
+            |n, v| seen.push((n.to_vec(), v.to_vec())),
+        )
+        .unwrap();
+        assert_eq!((h.status, h.close), (204, false));
+        assert_eq!(seen, [(b"ETag".to_vec(), b"x".to_vec())]);
+        let refused = |s: &str, why: &str| {
+            let e = head(s).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        };
+        refused(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n",
+            "no status",
+        );
+        refused(
+            &"HTTP/1.1 100 Continue\r\n\r\n".repeat(MAX_HEAD),
+            "past its head's bound",
+        );
+        let half = "a: b\r\n".repeat(MAX_FIELDS / 2 + 1);
+        refused(
+            &format!("HTTP/1.1 103 Early Hints\r\n{half}\r\nHTTP/1.1 200 OK\r\n{half}\r\n"),
+            "more than 100 fields",
+        );
     }
 
     fn body(framing: Framing, wire: &str, most: u64) -> io::Result<Vec<u8>> {

@@ -131,6 +131,7 @@ fn archiving(every: Duration, keep: Option<Duration>, put_every: Duration) -> Ar
         put_every,
         image_every: every,
         keep,
+        settle: fennec_archive::bucket_line::root::SETTLED,
         host: o.host,
         version: o.version,
     }

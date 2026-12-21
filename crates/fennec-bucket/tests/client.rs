@@ -545,3 +545,105 @@ fn a_prefix_is_its_own_archive() {
     let e = missing.create("k", b"x").unwrap_err().to_string();
     assert!(e.contains("404 NoSuchBucket"), "{e}");
 }
+
+/// An abort that fails is counted and the walk goes on: every other stale
+/// upload aborted, the call an error naming how many were left and why.
+/// Stopped at the first, every upload listed after it stayed, unsaid,
+/// until an outside review (20 December 2026). Mutation: the walk ended at
+/// the first failed abort.
+#[test]
+fn an_abort_that_fails_leaves_the_others_aborted() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    for k in ["p/u/a", "p/u/b", "p/u/c"] {
+        s.upload("bucket", k);
+    }
+    s.next(
+        When::method("DELETE").key("p/u/a"),
+        Act::Status(403, "AccessDenied"),
+        1,
+    );
+    let e = b.abort_uploads("u/", &|_| true).unwrap_err();
+    let words = e.to_string();
+    assert!(words.contains("1 of the 3 uploads"), "{words}");
+    assert!(words.contains("403 AccessDenied"), "{words}");
+    let left: Vec<String> = s.uploads().into_iter().map(|(_, k)| k).collect();
+    assert_eq!(left, ["p/u/a"]);
+    assert_eq!(b.abort_uploads("u/", &|_| true).unwrap(), 1);
+    assert!(s.uploads().is_empty());
+}
+
+/// An abort that gets no answer -- the store failing for the whole
+/// patience -- ends the walk, said: each upload after it would spend a
+/// patience more, where a takeover or a home's begin waits on the sweep,
+/// five stale uploads ten minutes (an outside review's second round, 21
+/// December 2026). Mutation: the walk going on past it.
+#[test]
+fn an_abort_the_store_fails_ends_the_walk() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    for k in ["p/u/a", "p/u/b", "p/u/c"] {
+        s.upload("bucket", k);
+    }
+    s.next(When::method("DELETE"), Act::Status(503, "SlowDown"), 10_000);
+    let e = b.abort_uploads("u/", &|_| true).unwrap_err();
+    let words = e.to_string();
+    assert!(words.contains("1 of the uploads"), "{words}");
+    assert!(words.contains("503 SlowDown"), "{words}");
+    let asked: std::collections::BTreeSet<String> = s
+        .seen()
+        .into_iter()
+        .filter(|r| r.method == "DELETE")
+        .map(|r| r.key)
+        .collect();
+    assert_eq!(asked.into_iter().collect::<Vec<_>>(), ["p/u/a"]);
+    assert_eq!(s.uploads().len(), 3);
+}
+
+/// Plain HTTP to an endpoint named as another machine is said once in the
+/// log, its address with it, however many requests cross; one named as
+/// this machine is not. Mutation: the line said at every request, or never.
+#[test]
+fn plain_http_to_another_machine_is_said_once() {
+    let s = stand_in(None);
+    let port = s.addr().port();
+    let named = format!("store-{port}.test:{port}");
+    let to = s.addr();
+    fennec_http::dial::stand_in(&named, move || Ok(vec![to]));
+    let lines: crate::Lines = Default::default();
+    let kept = std::sync::Arc::clone(&lines);
+    let key = test_key(None);
+    let creds = fennec_bucket::Credentials::new(
+        &key.access,
+        fennec_http::crypto::Secret::from(key.secret.as_str()),
+        None,
+    )
+    .unwrap();
+    let b = fennec_bucket::Bucket::with(
+        &fennec_bucket::Address::parse("s3://bucket/p").unwrap(),
+        Some(&format!("http://{named}")),
+        None,
+        creds,
+    )
+    .unwrap()
+    .logging(move |l| kept.lock().unwrap().push(l.to_string()));
+    assert_eq!(b.create("a", b"1").unwrap(), Created::Created);
+    assert_eq!(b.create("b", b"2").unwrap(), Created::Created);
+    let said: Vec<String> = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("is plain HTTP to another machine"))
+        .cloned()
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&named), "{said:?}");
+    // This machine's address: nothing said.
+    let (here, lines) = crate::bucket_with(&s, "s3://bucket/p", &test_key(None));
+    assert_eq!(here.create("c", b"3").unwrap(), Created::Created);
+    assert!(
+        lines.lock().unwrap().is_empty(),
+        "{:?}",
+        lines.lock().unwrap()
+    );
+}

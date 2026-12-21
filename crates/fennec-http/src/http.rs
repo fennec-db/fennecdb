@@ -186,11 +186,19 @@ impl Head {
 /// Reads a request's head: its line and headers, its framing judged
 /// ([`chunked_framing`], a `Content-Length` parsed), its body left in the
 /// reader ([`Head`]). `Ok(None)` means the connection closed cleanly.
+///
+/// Read one way: what a server in front could read another way is refused
+/// (RFC 9112 §3, §3.2; docs/design/http.md#chunked-bodies). The line is
+/// three parts between single SPs ([`request_line`]), an HTTP/1.1 request
+/// names exactly one valid `Host`, no request two `Host`s or two
+/// `Authorization`s, every `Connection` field's every token counts, and a
+/// path holds no `%2F` ([`decoded`]). Each is judged in the pass over the
+/// bytes the head is read in anyway.
 pub fn read_head<R: BufRead>(reader: &mut R) -> Result<Option<Head>, BadRequest> {
     let mut head = Vec::new();
     loop {
         let mut line = Vec::new();
-        // Under the ceiling: a head that reached it ended the loop below.
+        // Under the ceiling: a head past it ended the loop below.
         #[allow(clippy::arithmetic_side_effects)]
         let budget = MAX_HEADER_BYTES - head.len();
         let n = match read_line(reader, &mut line, budget) {
@@ -228,29 +236,28 @@ pub fn read_head<R: BufRead>(reader: &mut R) -> Result<Option<Head>, BadRequest>
             None => return Err(BadRequest(400, "truncated request header".into())),
         };
         head.extend_from_slice(&line);
+        // The whole head is held to the ceiling, its last CRLF too: asked
+        // before the empty line alone, a head of the ceiling and a byte
+        // was taken (outside review 17, 179).
+        if head.len() > MAX_HEADER_BYTES {
+            return Err(BadRequest(431, "header block too large".into()));
+        }
         if done {
             break;
-        }
-        if head.len() >= MAX_HEADER_BYTES {
-            return Err(BadRequest(431, "header block too large".into()));
         }
     }
 
     let text = String::from_utf8_lossy(&head);
     let mut lines = text.split("\r\n");
-    let start = lines.next().unwrap_or_default();
-    let mut parts = start.split_whitespace();
-    let (method, target, version) = match (parts.next(), parts.next(), parts.next()) {
-        (Some(m), Some(t), Some(v)) => (m, t, v),
-        _ => return Err(BadRequest(400, "malformed request line".into())),
-    };
-    let method = Method::parse(method)
-        .ok_or_else(|| BadRequest(501, format!("`{method}` is not supported")))?;
+    let (method, target, http11) = request_line(lines.next().unwrap_or_default())?;
 
-    // The headers that frame the body and the connection are noted as they
-    // are read: one pass, where three lookups after it each walked the list.
+    // The headers that frame the body and the connection, and the two a
+    // request may name once, are noted as they are read, told apart by
+    // their names' lengths first: one pass, where a lookup after it for
+    // each walked the list.
     let mut headers: Vec<(String, String)> = Vec::new();
-    let (mut length, mut coded, mut connection) = (None, false, None);
+    let (mut length, mut coded) = (None, false);
+    let (mut close, mut keep, mut host, mut authorized) = (false, false, false, false);
     for line in lines {
         if line.is_empty() {
             continue;
@@ -273,41 +280,101 @@ pub fn read_head<R: BufRead>(reader: &mut R) -> Result<Option<Head>, BadRequest>
         // `str::trim` took `\x0bchunked`, `chunked\x0c` and `chunked\u{a0}`
         // for `chunked`, and a name ending in `\x0b` was kept as no framing
         // header at all, each a body a server in front frames otherwise.
-        if k.is_empty() || !k.bytes().all(tchar) {
+        // Both scans are folded with no early way out, the name's through
+        // a table: `all(tchar)` and `any(ctl)` asked a byte at a time
+        // through a chain of ranges, and folded a value is checked a vector
+        // at a time. A GET of the nine headers Node's `fetch` sends is read
+        // in 1 430 instructions fewer so (30 245 against 31 675 on an M1,
+        // `/usr/bin/time -l`), which pays for the checks of the line,
+        // `Host`, `Connection` and the path: asked as `any` and `all`, they
+        // cost it 900 more (docs/design/http.md#chunked-bodies).
+        if k.is_empty() || !k.bytes().fold(true, |ok, b| ok & TCHAR[usize::from(b)]) {
             return Err(BadRequest(400, "malformed header line".into()));
         }
         let v = v.trim_matches([' ', '\t']);
-        if v.bytes().any(ctl) {
+        if v.bytes().fold(false, |c, b| c | ctl(b)) {
             return Err(BadRequest(
                 400,
                 "a control character in a header's value".into(),
             ));
         }
-        if k.eq_ignore_ascii_case("content-length") {
-            // One length, of digits alone (RFC 9110 §8.6): `+5`, which
-            // `usize`'s parse took, or a second length unlike the first, is
-            // a body another server measures otherwise.
-            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(BadRequest(400, "invalid Content-Length".into()));
+        match k.len() {
+            // One `Host`, an authority (RFC 9112 §3.2): a second, which
+            // `Request::header` would have passed over for the first while
+            // a server in front took the last, an empty one or one holding
+            // what no authority does, is 400 -- the CORS check of an open
+            // server asks every one it sees (`cors::looked`), the router
+            // forwards the first as `X-Forwarded-Host`.
+            4 if k.eq_ignore_ascii_case("host") => {
+                if host {
+                    return Err(BadRequest(400, "two Host fields".into()));
+                }
+                if v.is_empty()
+                    || !v
+                        .bytes()
+                        .fold(true, |ok, b| ok & HOST_BYTES[usize::from(b)])
+                {
+                    return Err(BadRequest(
+                        400,
+                        "an invalid Host: a name or an address, and a port".into(),
+                    ));
+                }
+                host = true;
             }
-            if length.is_some_and(|at: usize| headers[at].1 != v) {
-                return Err(BadRequest(400, "two Content-Lengths that differ".into()));
+            // Every field's every token (RFC 9112 §9.6, RFC 9110 §7.6.1):
+            // `close` anywhere ends the connection, whatever came beside
+            // it; the first field alone, compared whole, kept `keep-alive,
+            // close` open.
+            // A client's one token, which nearly every one sends, is told
+            // whole; a list is cut into its tokens.
+            10 if k.eq_ignore_ascii_case("connection") => {
+                if v.eq_ignore_ascii_case("keep-alive") {
+                    keep = true;
+                } else if v.eq_ignore_ascii_case("close") {
+                    close = true;
+                } else {
+                    for t in v.split(',') {
+                        let t = t.trim_matches([' ', '\t']);
+                        close |= t.eq_ignore_ascii_case("close");
+                        keep |= t.eq_ignore_ascii_case("keep-alive");
+                    }
+                }
             }
-            length = Some(headers.len());
-        } else if k.eq_ignore_ascii_case("transfer-encoding") {
-            coded = true;
-        } else if k.eq_ignore_ascii_case("connection") && connection.is_none() {
-            // The first, as the lookup it replaced found it: a proxy that
-            // puts its `close` ahead of a client's `keep-alive` is told so.
-            connection = Some(headers.len());
+            // One credential: a second, which a server in front could take
+            // where this one takes the first, is 400.
+            13 if k.eq_ignore_ascii_case("authorization") => {
+                if authorized {
+                    return Err(BadRequest(400, "two Authorization fields".into()));
+                }
+                authorized = true;
+            }
+            14 if k.eq_ignore_ascii_case("content-length") => {
+                // One length, of digits alone (RFC 9110 §8.6): `+5`, which
+                // `usize`'s parse took, or a second length unlike the
+                // first, is a body another server measures otherwise.
+                if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(BadRequest(400, "invalid Content-Length".into()));
+                }
+                if length.is_some_and(|at: usize| headers[at].1 != v) {
+                    return Err(BadRequest(400, "two Content-Lengths that differ".into()));
+                }
+                length = Some(headers.len());
+            }
+            17 if k.eq_ignore_ascii_case("transfer-encoding") => coded = true,
+            _ => {}
         }
         headers.push((k.to_string(), v.to_string()));
+    }
+    // HTTP/1.0 had no `Host` to send; HTTP/1.1 must send one (RFC 9112
+    // §3.2), and every client of the repository does.
+    if http11 && !host {
+        return Err(BadRequest(400, "an HTTP/1.1 request with no Host".into()));
     }
 
     // The framing judged with the head, before the body's ceiling is: a
     // refusal of either is the head's.
     let length = if coded {
-        chunked_framing(&headers, length.is_some(), version)?;
+        chunked_framing(&headers, length.is_some(), http11)?;
         None
     } else {
         Some(match length {
@@ -319,19 +386,22 @@ pub fn read_head<R: BufRead>(reader: &mut R) -> Result<Option<Head>, BadRequest>
         })
     };
 
-    // HTTP/1.1 defaults to a persistent connection; 1.0 is the other way round.
-    let keep_alive = match connection.map(|at| headers[at].1.as_str()) {
-        Some(v) if v.eq_ignore_ascii_case("close") => false,
-        Some(v) if v.eq_ignore_ascii_case("keep-alive") => true,
-        _ => version.eq_ignore_ascii_case("HTTP/1.1"),
-    };
+    // `close` wins, then `keep-alive`; with neither, HTTP/1.1 defaults to a
+    // persistent connection and 1.0 is the other way round.
+    let keep_alive = !close && (keep || http11);
 
     let (raw_path, raw_query) = target.split_once('?').unwrap_or((target, ""));
+    let Some(path) = decoded(raw_path, true) else {
+        return Err(BadRequest(
+            400,
+            "an encoded slash (%2F) in the path: no route reads one".into(),
+        ));
+    };
     Ok(Some(Head {
         req: Request {
             method,
             target: target.to_string(),
-            path: percent_decode(raw_path),
+            path,
             query: parse_query(raw_query),
             headers,
             body: Vec::new(),
@@ -339,6 +409,74 @@ pub fn read_head<R: BufRead>(reader: &mut R) -> Result<Option<Head>, BadRequest>
         },
         length,
     }))
+}
+
+/// A request line (RFC 9112 §3): a method, a target and a version, the
+/// three between single SPs, the version `HTTP/1.1` or `HTTP/1.0` as
+/// written (`HTTP` is case-sensitive, §2.3) -- whether it is HTTP/1.1
+/// with them. `split_whitespace` took a fourth word, runs of spaces, and
+/// a tab, a VT, an FF or a no-break space as a separator, which a server
+/// in front may read as part of the target, and any version (outside
+/// review 6, 49); so a control byte anywhere in the line is 400, an
+/// `HTTP/x.y` but these two 505, anything else 400.
+fn request_line(line: &str) -> Result<(Method, &str, bool), BadRequest> {
+    // Folded with no early way out, as a header's value is (`read_head`).
+    if line
+        .bytes()
+        .fold(false, |c, b| c | (b < 0x20) | (b == 0x7f))
+    {
+        return Err(BadRequest(
+            400,
+            "a control character in the request line".into(),
+        ));
+    }
+    let mut parts = line.split(' ');
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(malformed_line());
+    };
+    let http11 = match version.as_bytes() {
+        b"HTTP/1.1" => true,
+        b"HTTP/1.0" => false,
+        [b'H', b'T', b'T', b'P', b'/', major, b'.', minor]
+            if major.is_ascii_digit() && minor.is_ascii_digit() =>
+        {
+            return Err(BadRequest(
+                505,
+                format!("`{version}` is not supported: HTTP/1.1 and HTTP/1.0 are"),
+            ))
+        }
+        _ => return Err(malformed_line()),
+    };
+    if method.is_empty() || target.is_empty() {
+        return Err(malformed_line());
+    }
+    let method = Method::parse(method)
+        .ok_or_else(|| BadRequest(501, format!("`{method}` is not supported")))?;
+    Ok((method, target, http11))
+}
+
+fn malformed_line() -> BadRequest {
+    BadRequest(
+        400,
+        "malformed request line: a method, a target and HTTP/1.1, between single spaces".into(),
+    )
+}
+
+/// A byte a `Host` may hold: a name's, an IPv4 or a bracketed IPv6
+/// address's (a zone's `%` too) and a port's (RFC 3986 §3.2.2, as Go's
+/// `httpguts.ValidHostHeader` takes them), but a comma -- legal in a
+/// registered name, held by none, and what a server in front joining two
+/// `Host` fields into one writes. `@`, `/`, whitespace and every byte past
+/// ASCII are not an authority's.
+const fn host_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        // `!`, `$` to `+` (`%` among them), then past the comma.
+        || matches!(
+            b,
+            b'!' | b'$'..=b'+' | b'-' | b'.' | b':' | b';' | b'=' | b'[' | b']' | b'_' | b'~'
+        )
 }
 
 /// The most hex digits a chunk's size is written in: 16 hold any `u64`,
@@ -361,7 +499,7 @@ pub const MAX_CHUNK_LINE: usize = 1024;
 fn chunked_framing(
     headers: &[(String, String)],
     has_length: bool,
-    version: &str,
+    http11: bool,
 ) -> Result<(), BadRequest> {
     if has_length {
         return Err(BadRequest(
@@ -369,7 +507,7 @@ fn chunked_framing(
             "a request with both Content-Length and Transfer-Encoding".into(),
         ));
     }
-    if !version.eq_ignore_ascii_case("HTTP/1.1") {
+    if !http11 {
         return Err(BadRequest(
             400,
             "Transfer-Encoding in an HTTP/1.0 request".into(),
@@ -554,13 +692,32 @@ pub(crate) fn read_onto<R: Read>(
 }
 
 /// A token's character (RFC 9110 §5.6.2), what a field's name is made of.
-fn tchar(b: u8) -> bool {
+const fn tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
             b,
             b'!' | b'#'..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
         )
 }
+
+/// `$f` of every byte: a table, read with no branch.
+macro_rules! table {
+    ($f:ident) => {{
+        let mut t = [false; 256];
+        let mut b = 0;
+        while b < 256 {
+            t[b] = $f(b as u8);
+            b += 1;
+        }
+        t
+    }};
+}
+
+// `b` under 256 at every step.
+#[allow(clippy::arithmetic_side_effects)]
+const TCHAR: [bool; 256] = table!(tchar);
+#[allow(clippy::arithmetic_side_effects)]
+const HOST_BYTES: [bool; 256] = table!(host_byte);
 
 /// A line of a chunked body's framing, of at most `budget` bytes, read into
 /// `line`: the length of its content before the CRLF it must end in.
@@ -607,8 +764,9 @@ fn framing_too_large() -> BadRequest {
 
 /// A control byte a header's value or a chunk extension may not hold (RFC
 /// 9110 §5.5, §5.6.2), a tab being whitespace.
+#[inline]
 fn ctl(b: u8) -> bool {
-    (b < 0x20 && b != b'\t') || b == 0x7f
+    (b < 0x20) & (b != b'\t') | (b == 0x7f)
 }
 
 /// Why a line could not be read.
@@ -682,6 +840,16 @@ pub fn parse_query(raw: &str) -> Vec<(String, String)> {
 
 /// Decodes percent encoding and `+`. An invalid sequence is left as is.
 pub fn percent_decode(s: &str) -> String {
+    decoded(s, false).unwrap_or_default()
+}
+
+/// [`percent_decode`]'s work, `None` for a `%2F` (either case) where
+/// `path`: decoded, a slash would cut a segment where a server in front --
+/// a proxy, a WAF, the global entry -- reading the path as it came sees
+/// none, and no name a route takes from a segment holds one (outside
+/// review 17, 181a). Asked in the `%` arm alone, of a byte already decoded.
+#[inline(always)]
+fn decoded(s: &str, path: bool) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -700,7 +868,11 @@ pub fn percent_decode(s: &str) -> String {
             #[allow(clippy::arithmetic_side_effects)]
             b'%' if i + 2 < b.len() => match hex(b[i + 1]).zip(hex(b[i + 2])) {
                 Some((h, l)) => {
-                    out.push(h << 4 | l);
+                    let c = h << 4 | l;
+                    if path && c == b'/' {
+                        return None;
+                    }
+                    out.push(c);
                     i += 3;
                 }
                 None => {
@@ -718,7 +890,7 @@ pub fn percent_decode(s: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn hex(c: u8) -> Option<u8> {
@@ -1063,6 +1235,7 @@ pub fn reason(status: u16) -> &'static str {
         500 => "Internal Server Error",
         501 => "Not Implemented",
         503 => "Service Unavailable",
+        505 => "HTTP Version Not Supported",
         _ => "",
     }
 }
@@ -1315,7 +1488,7 @@ mod tests {
         // value's to hold.
         let r = read_all(
             format!(
-                "POST / HTTP/1.1\r\nX: \t a \t b\t \r\nY: caf\u{e9}\r\n\
+                "POST / HTTP/1.1\r\nHost: t\r\nX: \t a \t b\t \r\nY: caf\u{e9}\r\n\
                  Transfer-Encoding: \t chunked \t{hello}"
             )
             .as_bytes(),
@@ -1381,6 +1554,8 @@ mod tests {
             ("POST / HTTP/1.1\r\nContent-Length: 5, 5", 400),
         ];
         for (head, status) in cases {
+            // Each with its `Host`, refused for its framing alone.
+            let head = head.replacen("HTTP/1.1\r\n", "HTTP/1.1\r\nHost: t\r\n", 1);
             let r = read_all(format!("{head}{hello}").as_bytes(), 1 << 20);
             assert_eq!(r.err().map(|e| e.0), Some(*status), "{head:?}");
         }
@@ -1389,19 +1564,13 @@ mod tests {
         assert_eq!(r.err().map(|e| e.0), Some(400));
         // One length said twice alike is one length.
         let r = read_all(
-            b"POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello",
+            b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello",
             1 << 20,
         );
         assert_eq!(r.unwrap()[0].body, b"hello");
-        // Of two `Connection`s, the first is read.
-        let r = read_all(
-            b"GET / HTTP/1.1\r\nConnection: close\r\nConnection: keep-alive\r\n\r\n",
-            1 << 20,
-        );
-        assert!(!r.unwrap()[0].keep_alive);
         // Empty elements of the list are passed over.
         let r = read_all(
-            format!("POST / HTTP/1.1\r\nTransfer-Encoding: , chunked{hello}").as_bytes(),
+            format!("POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: , chunked{hello}").as_bytes(),
             1 << 20,
         );
         assert_eq!(r.unwrap()[0].body, b"hello");
@@ -1447,5 +1616,215 @@ mod tests {
         }
         let r = one_chunked(b"0000000000000005\r\nhello\r\n0\r\n\r\n", 1 << 20);
         assert_eq!(r.unwrap().body, b"hello");
+    }
+
+    /// The status of the first request `bytes` hold, or the request.
+    fn first(bytes: &[u8]) -> Result<Request, u16> {
+        read_all(bytes, 1 << 20)
+            .map(|mut all| all.remove(0))
+            .map_err(|e| e.0)
+    }
+
+    #[test]
+    fn a_request_line_is_three_parts_between_single_spaces() {
+        for (line, status) in [
+            // A fourth word, runs of spaces, a space before or after.
+            ("GET / HTTP/1.1 x", 400),
+            ("GET /a b HTTP/1.1", 400),
+            ("GET  / HTTP/1.1", 400),
+            ("GET /  HTTP/1.1", 400),
+            (" GET / HTTP/1.1", 400),
+            ("GET / HTTP/1.1 ", 400),
+            ("GET  HTTP/1.1", 400),
+            (" / HTTP/1.1", 400),
+            // Whitespace but SP, and every control: `split_whitespace`'s
+            // separators, which a server in front reads as the target's.
+            ("GET\t/ HTTP/1.1", 400),
+            ("GET /\tHTTP/1.1", 400),
+            ("GET / \x0bHTTP/1.1", 400),
+            ("GET /\x0c HTTP/1.1", 400),
+            ("GET /\x00 HTTP/1.1", 400),
+            ("GET /\x7f HTTP/1.1", 400),
+            ("GET\u{a0}/ HTTP/1.1", 400),
+            ("GET /\u{a0}HTTP/1.1", 400),
+            ("GET /\u{85}HTTP/1.1", 400),
+            // A version: HTTP/1.1 or HTTP/1.0 as written, any other HTTP's
+            // 505.
+            ("GET / HTTP/9.9", 505),
+            ("GET / HTTP/2.0", 505),
+            ("PRI * HTTP/2.0", 505),
+            ("GET / HTTP/1.2", 505),
+            ("GET / http/1.1", 400),
+            ("GET / Http/1.1", 400),
+            ("GET / HTTP/1.1x", 400),
+            ("GET / HTTP/1", 400),
+            ("GET / HTTP/11.1", 400),
+            ("GET /", 400),
+            ("GET", 400),
+            ("", 400),
+            ("FOO / HTTP/1.1", 501),
+        ] {
+            let r = first(format!("{line}\r\nHost: t\r\n\r\n").as_bytes());
+            assert_eq!(r.err(), Some(status), "{line:?}");
+        }
+        // Both versions; HTTP/1.0 keeps no connection unless asked, and
+        // names no `Host` if it likes.
+        let r = read_all(
+            b"GET /a HTTP/1.1\r\nHost: t\r\n\r\nGET /b HTTP/1.0\r\n\r\n",
+            1 << 20,
+        )
+        .unwrap();
+        assert_eq!((r[0].path.as_str(), r[0].keep_alive), ("/a", true));
+        assert_eq!((r[1].path.as_str(), r[1].keep_alive), ("/b", false));
+        // A target past ASCII is the target's, as curl sends a path it was
+        // given in UTF-8.
+        let r = first("GET /caf\u{e9} HTTP/1.1\r\nHost: t\r\n\r\n".as_bytes());
+        assert_eq!(r.unwrap().path, "/caf\u{e9}");
+    }
+
+    #[test]
+    fn a_request_names_one_valid_host_and_one_authorization() {
+        for (head, status) in [
+            // HTTP/1.1 names one.
+            ("GET / HTTP/1.1\r\n", 400),
+            ("GET / HTTP/1.1\r\nX-Forwarded-Host: a\r\n", 400),
+            // Twice, alike or not, in either version.
+            ("GET / HTTP/1.1\r\nHost: a\r\nHost: a\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n", 400),
+            ("GET / HTTP/1.0\r\nHost: a\r\nHOST: b\r\n", 400),
+            // What no authority holds, in either version.
+            ("GET / HTTP/1.1\r\nHost: \r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: a b\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: a\tb\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: a, b\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: a,b\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: user@a\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: a/b\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: a?b\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: caf\u{e9}.example\r\n", 400),
+            ("GET / HTTP/1.1\r\nHost: a\u{a0}\r\n", 400),
+            ("GET / HTTP/1.0\r\nHost: a b\r\n", 400),
+            // One credential.
+            (
+                "GET / HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer a\r\nauthorization: Bearer a\r\n",
+                400,
+            ),
+            (
+                "GET / HTTP/1.0\r\nAuthorization: Bearer a\r\nAuthorization: Bearer b\r\n",
+                400,
+            ),
+        ] {
+            let r = first(format!("{head}\r\n").as_bytes());
+            assert_eq!(r.err(), Some(status), "{head:?}");
+        }
+        // A name, an address, a port, a zone, the root's dot, a name past
+        // ASCII as IDNA writes it.
+        for host in [
+            "localhost",
+            "app.localhost:8080",
+            "127.0.0.1:80",
+            "[::1]:8080",
+            "[fe80::1%25en0]",
+            "db.example.com.",
+            "xn--caf-dma.example",
+        ] {
+            let r = first(format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes());
+            assert_eq!(r.unwrap().header("host"), Some(host));
+        }
+        // HTTP/1.0 may name none, and a credential once is one.
+        let r = first(b"GET / HTTP/1.0\r\nAuthorization: Bearer a\r\n\r\n").unwrap();
+        assert_eq!(r.header("authorization"), Some("Bearer a"));
+    }
+
+    #[test]
+    fn close_in_any_connection_field_ends_the_connection() {
+        for (fields, version, kept) in [
+            ("Connection: keep-alive, close\r\n", "HTTP/1.1", false),
+            ("Connection: close, TE\r\n", "HTTP/1.1", false),
+            ("Connection: TE,close\r\n", "HTTP/1.1", false),
+            ("Connection: Close\r\n", "HTTP/1.1", false),
+            (
+                "Connection: keep-alive\r\nConnection: close\r\n",
+                "HTTP/1.1",
+                false,
+            ),
+            (
+                "Connection: close\r\nConnection: keep-alive\r\n",
+                "HTTP/1.1",
+                false,
+            ),
+            ("Connection: keep-alive, close\r\n", "HTTP/1.0", false),
+            // Neither, or a token only like one: the version's default.
+            ("Connection: TE\r\n", "HTTP/1.1", true),
+            ("Connection: closed\r\n", "HTTP/1.1", true),
+            ("Connection: ,\r\n", "HTTP/1.1", true),
+            ("", "HTTP/1.1", true),
+            ("", "HTTP/1.0", false),
+            ("Connection: TE\r\n", "HTTP/1.0", false),
+            // `keep-alive` anywhere keeps an HTTP/1.0 connection.
+            ("Connection: keep-alive\r\n", "HTTP/1.0", true),
+            ("Connection: TE, Keep-Alive\r\n", "HTTP/1.0", true),
+            (
+                "Connection: TE\r\nConnection: keep-alive\r\n",
+                "HTTP/1.0",
+                true,
+            ),
+        ] {
+            let r = first(format!("GET / {version}\r\nHost: t\r\n{fields}\r\n").as_bytes());
+            assert_eq!(r.unwrap().keep_alive, kept, "{version} {fields:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_holding_an_encoded_slash_is_refused() {
+        for target in [
+            "/t/acme%2Fnotes",
+            "/a%2fb",
+            "/%2F",
+            "/t/acme/%2F_replication",
+            "/_admin%2Ftenants%2Fx?y=1",
+        ] {
+            let r = first(format!("GET {target} HTTP/1.1\r\nHost: t\r\n\r\n").as_bytes());
+            assert_eq!(r.err(), Some(400), "{target}");
+        }
+        // Every other byte decodes as before: `/%5Fadmin` is `/_admin` to
+        // every route, and a query's value may hold a slash.
+        let r = first(b"GET /%5Fadmin/tenants?x=a%2Fb&y=%2f HTTP/1.1\r\nHost: t\r\n\r\n").unwrap();
+        assert_eq!(r.path, "/_admin/tenants");
+        assert_eq!(r.first_segment(), Some("_admin"));
+        assert_eq!(
+            r.query,
+            [("x".into(), "a/b".into()), ("y".into(), "/".into())]
+        );
+        // `%2` with nothing after, `%2G`, `%%2F`: no slash decoded.
+        for (target, path) in [("/a%2", "/a%2"), ("/a%2G", "/a%2G"), ("/a+b%20c", "/a b c")] {
+            let r = first(format!("GET {target} HTTP/1.1\r\nHost: t\r\n\r\n").as_bytes());
+            assert_eq!(r.unwrap().path, path, "{target}");
+        }
+        assert_eq!(percent_decode("a%2Fb"), "a/b");
+    }
+
+    #[test]
+    fn a_head_of_the_ceiling_is_read_and_a_byte_past_it_is_431() {
+        let start = "GET / HTTP/1.1\r\nHost: t\r\nX: ";
+        // The head whole, its last empty line too, at `MAX_HEADER_BYTES`
+        // plus `past`.
+        let head = |past: usize| {
+            let pad = MAX_HEADER_BYTES + past - start.len() - "\r\n\r\n".len();
+            format!("{start}{}\r\n\r\n", "v".repeat(pad))
+        };
+        let at = head(0);
+        assert_eq!(at.len(), MAX_HEADER_BYTES);
+        let x = first(at.as_bytes()).unwrap().header("x").map(str::len);
+        assert_eq!(x, Some(MAX_HEADER_BYTES - start.len() - 4));
+        assert_eq!(first(head(1).as_bytes()).err(), Some(431));
+        // The ceiling met by a line before the last, and one line past it.
+        let many = format!(
+            "GET / HTTP/1.1\r\nHost: t\r\n{}\r\n",
+            "X: 1234567\r\n".repeat(6000)
+        );
+        assert_eq!(first(many.as_bytes()).err(), Some(431));
+        let long = format!("{start}{}\r\n\r\n", "v".repeat(MAX_HEADER_BYTES));
+        assert_eq!(first(long.as_bytes()).err(), Some(431));
     }
 }

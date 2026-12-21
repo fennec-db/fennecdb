@@ -11,15 +11,18 @@
 //! the bucket asks again five minutes before then ([`EARLY`]). EC2's IMDSv2
 //! and STS's web identity are not read.
 //!
-//! - **Bounded.** A fetch is dialed within [`FETCH`] and answered within
-//!   what is left of it, however the endpoint trickles its bytes; its
+//! - **Bounded.** A fetch is dialed within [`FETCH`] as a whole -- its
+//!   lookup, every address and its handshake ([`wire::connect_within`]) --
+//!   and answered within what is left of it, however the endpoint trickles
+//!   its bytes; its
 //!   answer is held to [`ANSWER_MOST`] bytes before a byte of it is read,
 //!   by its length, or as its chunks come. It is never sent again inside a
 //!   request: a request it fails is handed back at once, and the next one
 //!   asks again no sooner than [`AGAIN`] on.
 //! - **Plain HTTP only to the agent or this machine**, as the AWS SDKs
 //!   allow it: `169.254.170.2`, `169.254.170.23`, `fd00:ec2::23` or a
-//!   loopback address; any other host only over `https://`.
+//!   loopback address -- the name `localhost` dialed only at the loopback
+//!   addresses its lookup gives; any other host only over `https://`.
 //! - **Its JSON is a hostile peer's bytes**, read by [`parse`] (the
 //!   `bucket_credentials` fuzz target): an object of members, a string for
 //!   each field read, every other member's value passed over within
@@ -99,6 +102,9 @@ pub struct Endpoint {
     path: String,
     auth: Auth,
     within: Duration,
+    /// Plain HTTP to the name `localhost`: dialed only at the loopback
+    /// addresses its lookup gives ([`wire::connect_within`]).
+    localhost: bool,
 }
 
 impl fmt::Debug for Endpoint {
@@ -239,6 +245,7 @@ impl Endpoint {
             (None, Some(t)) => Auth::Token(Secret::from(t)),
             (None, None) => Auth::None,
         };
+        let localhost = !tls && name.eq_ignore_ascii_case("localhost");
         let host = match tls {
             true => authority.strip_suffix(":443"),
             false => authority.strip_suffix(":80"),
@@ -250,6 +257,7 @@ impl Endpoint {
             path,
             auth,
             within: FETCH,
+            localhost,
         }))
     }
 
@@ -293,7 +301,15 @@ impl Endpoint {
                 file.0.get(at).unwrap_or_default()
             }
         };
-        let s = dial::connect(&self.dial, self.within)?;
+        // The dial in what is left, as a whole: given the bound afresh for
+        // its lookup, each address and its handshake, a name of several
+        // silent addresses held a fetch past it many times over (an
+        // outside review, 20 December 2026).
+        let s = wire::connect_within(
+            &self.dial,
+            self.within.saturating_sub(start.elapsed()),
+            self.localhost,
+        )?;
         let left = self.within.saturating_sub(start.elapsed());
         if left.is_zero() {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "dialed too late"));

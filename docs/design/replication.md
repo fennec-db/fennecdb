@@ -3883,7 +3883,20 @@ walked the chain forever, before the chain ended there.
 *The writer.* `writer::LineWriter::begin` puts `.start` and the
 generation's first history, and aborts the uploads in parts an earlier
 generation left in progress (a crash mid-image), where R2 would keep them
-seven days and AWS until a lifecycle rule; a batch of the stream's writes becomes
+seven days and AWS until a lifecycle rule (`writer::sweep`); its holder
+says what the sweep did or why some were left (`writer::say_swept`) and
+sweeps again at `root::SETTLED` after it began (`writer::Resweep`, from
+the thread of its images: an archiver's `follow::images_beside`, a
+server's whose home is the line `bucket_home::images_beside`, each
+generation it begins or takes back), once no request of an earlier
+generation can land -- a begin that passed its fence before the claim and
+landed after the first sweep stayed until the next generation's, and a
+failed abort went unsaid, until an outside review (20 December 2026; the
+server's home in its second round, held by fennec-server's
+`earlier_generations_uploads_are_swept_again_at_the_settle`, which waits
+the 160 s out, and an archiver's by fennec-archive's
+`an_archivers_line_sweeps_earlier_generations_uploads_again_at_its_settle`,
+its settle `follow::Archiving::settle`); a batch of the stream's writes becomes
 segments of at most 16 MiB less 64 KiB of writes, each one PUT judged by
 its sum, its bytes kept until it lands and sent again as they were
 (`flush`), each write archived at its time or the latest before it, so the
@@ -4148,13 +4161,19 @@ one generation goes on in its line).
 
 *The settle pass.* An ended generation's puts may still land: each was
 sent while its lease held, and the client sends again until its patience
-(120 s) is spent, each try within 10 s. At `root::SETTLED`, 160 s after
-its claim -- 30 s more, for a store applying what it received -- the
-holder lists every line's `gen/` and `presence-` once (2 LISTs a line,
+(120 s, counted from before the call waits for its credentials) is spent,
+each try's connection within 5 s as a whole and the try within 10 s. At
+`root::SETTLED`, 160 s after its claim -- 25 s more, for a store applying
+what it received -- the holder lists every line's `gen/` and `presence-` once (2 LISTs a line,
 **measured**) and answers what landed: a `.start` of an ended generation in
 a line it has not begun, by beginning it (its `.start` after the head it
 read takes the late one off the chain:
-`a_late_start_in_an_idle_line_is_settled`); a last note standing that
+`a_late_start_in_an_idle_line_is_settled`); an upload in parts of an
+earlier generation's, begun before the claim and landing after the
+takeover's listing, by aborting it in a second sweep of the root
+(`node_archive::bucket::images_beside`,
+`earlier_generations_uploads_are_swept_at_the_takeover_and_the_settle`);
+a last note standing that
 disagrees with what the stream said of the tenant since its hello, by a
 note saying it (`a_late_gone_is_answered`, `a_late_back_is_answered`) --
 once the stream has said anything of the tenant: one not yet made by
@@ -4182,7 +4201,9 @@ writes there; after a crash it reads each line, 32 at a time: **measured**
 12 requests a line at 1, 100 and 1 001 tenants (its `began`,
 `fennec-line`, `gen/`, the head's `.start`, the head's images, rollups and
 segments and the last segment, its history, its notes, whether it holds an
-image), 13 where the line holds a note (the last standing read). It aborts the root's earlier uploads in one listing, puts the
+image), 13 where the line holds a note (the last standing read). It aborts the root's earlier uploads in one listing, says what it did
+or why some were left -- an upload left is storage alone, never the
+session's failure -- and sweeps again at the settle (below), puts the
 root's `.start`, and asks the node from every place in one body, as the
 directory's session does. `H` is judged by `Took::judge`, the judgement
 `hello_with` and the bucket share; an image on the stream waits in a

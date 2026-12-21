@@ -50,7 +50,9 @@ pub trait Objects: Send + Sync {
     fn first(&self, prefix: &str) -> io::Result<Option<String>>;
     fn delete(&self, key: &str) -> io::Result<()>;
     /// Uploads in progress under `prefix` whose key `stale` says to abort;
-    /// how many.
+    /// how many. Every one is tried: an abort that fails is counted and
+    /// the rest go on, the call then an error naming how many were left
+    /// and the first one's error.
     fn abort_uploads(&self, prefix: &str, stale: &dyn Fn(&str) -> bool) -> io::Result<usize>;
 }
 

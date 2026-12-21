@@ -137,15 +137,15 @@ its bundle.</p>
 <table>
 <thead><tr><th>Build</th><th class="n">On disk</th><th class="n">Brotli</th><th class="n">gzip</th></tr></thead>
 <tbody>
-<tr><td><code>fennec</code>, as a release ships it: <code>--profile cli</code>, default features</td><td class="n">5535 KB</td><td class="n">—</td><td class="n">—</td></tr>
-<tr><td><code>fennec</code> with no default feature, no import, backup or MCP: <code>make small</code></td><td class="n"><b>3051 KB</b></td><td class="n">—</td><td class="n">—</td></tr>
-<tr><td><code>fennec-server</code>, as a release ships it: <code>--release</code>, default features</td><td class="n">9029 KB</td><td class="n">—</td><td class="n">—</td></tr>
-<tr><td>wasm32, browser</td><td class="n"><b>866 KB</b></td><td class="n"><b>296 KB</b></td><td class="n">360 KB</td></tr>
-<tr><td>wasm32, no index or schema check, <code>make wasm FEATURES=language SCHEMA=0</code></td><td class="n">632 KB</td><td class="n">221 KB</td><td class="n">265 KB</td></tr>
+<tr><td><code>fennec</code>, as a release ships it: <code>--profile cli</code>, default features</td><td class="n">5559 KB</td><td class="n">—</td><td class="n">—</td></tr>
+<tr><td><code>fennec</code> with no default feature, no import, backup or MCP: <code>make small</code></td><td class="n"><b>3059 KB</b></td><td class="n">—</td><td class="n">—</td></tr>
+<tr><td><code>fennec-server</code>, as a release ships it: <code>--release</code>, default features</td><td class="n">9053 KB</td><td class="n">—</td><td class="n">—</td></tr>
+<tr><td>wasm32, browser</td><td class="n"><b>866 KB</b></td><td class="n"><b>300 KB</b></td><td class="n">360 KB</td></tr>
+<tr><td>wasm32, no index or schema check, <code>make wasm FEATURES=language SCHEMA=0</code></td><td class="n">632 KB</td><td class="n">223 KB</td><td class="n">265 KB</td></tr>
 <tr><td>wasm32, no feature at all, <code>make wasm FEATURES=none SCHEMA=0</code></td><td class="n">574 KB</td><td class="n">199 KB</td><td class="n">237 KB</td></tr>
 <tr><td><code>web/fennec.js</code> and its modules, the client</td><td class="n">310 KB</td><td class="n">81 KB</td><td class="n">97 KB</td></tr>
 <tr><td><code>@fennecdb/web/client</code> in an app's bundle, <code>connect</code> and a query's rows, esbuild, minified</td><td class="n">36 KB</td><td class="n">12 KB</td><td class="n">13 KB</td></tr>
-<tr><td>container image, scratch + musl, amd64: its one file, <code>fennec-server</code></td><td class="n">9.25 MB</td><td class="n">—</td><td class="n">—</td></tr>
+<tr><td>container image, scratch + musl, amd64: its one file, <code>fennec-server</code></td><td class="n">9.27 MB</td><td class="n">—</td><td class="n">—</td></tr>
 </tbody>
 </table>
 </div>
@@ -215,7 +215,7 @@ size-report ALL=1 BASE=main</code>).</p>
 
 <div class="tbl">
 <table>
-<thead><tr><th>Code, 756.2 KB of the 865.6</th><th class="n">KB</th><th class="n">Share</th></tr></thead>
+<thead><tr><th>Code, 756.2 KB of the 872.4</th><th class="n">KB</th><th class="n">Share</th></tr></thead>
 <tbody>
 <tr><td><b>fennecdb's own</b></td><td class="n"><b>619.9</b></td><td class="n"><b>82.0%</b></td></tr>
 <tr><td>the engine, <code>fennec_core::engine</code></td><td class="n">226.8</td><td class="n">30.0%</td></tr>
@@ -267,7 +267,7 @@ WHY=&lt;pattern&gt;</code> names what pulls a part in.</p>
 
 <p>A page that does not search text, needs no graph behind its vector
 search, or asks no facets, can load a smaller module built without what it
-does not use. With every feature the module is 296.8 KB brotli; with none,
+does not use. With every feature the module is 299.6 KB brotli; with none,
 199.4 KB, 33% less, and a <code>near</code> still answers, every vector
 measured. The release ships the module with every feature; any other set
 is a build option.</p>
@@ -297,7 +297,7 @@ is a build option.</p>
 href="javascript.html#features">A smaller module</a>): <code>make wasm
 FEATURES="text sorted"</code>, <code>FEATURES=indexes</code> or
 <code>language</code> for a group. <code>make wasm-sizes</code> builds the
-module with every feature (865.6 KB on disk), with none (571.9 KB), with
+module with every feature (872.4 KB on disk), with none (576.5 KB), with
 each added to none and with every one but each, and measures each under
 gzip -9 and brotli -q 11. The two columns differ where features share
 code: the sort and the map the sparse index ranks through are the other

@@ -152,6 +152,8 @@ right; so does going past the nesting depths and the path length.</p>
 <tr><td>rows an MCP tool answers</td><td class="n"><b>100</b></td><td><code>--mcp-max-rows</code>; past it the call is refused (413) with what to narrow, never cut (<a href="/docs/mcp#limits">Agents and MCP</a>)</td></tr>
 <tr><td>bytes an MCP tool answers</td><td class="n"><b>64K</b></td><td><code>--mcp-max-bytes</code>, the answer's JSON; refused past it (413)</td></tr>
 <tr><td>MCP tool calls a second</td><td class="n"><b>20</b></td><td><code>--mcp-calls-per-sec</code>, a scoped token's issuer and subject or an address, in each database; 429, with when to call again</td></tr>
+<tr><td>an MCP message over stdio, and the answer <code>fennec mcp --url</code> reads</td><td class="n"><b>64 MiB</b></td><td>a longer line is refused and read past, the next one served; a longer answer is the bridge's own error, its message never sent again (<a href="/docs/mcp#start">Agents and MCP</a>)</td></tr>
+<tr><td>the <code>fennec mcp --url</code> bridge's wait between two bytes</td><td class="n"><b>60 s</b></td><td>sending a message or reading its answer; past it the message is the bridge's own error, never sent again: the call may have run</td></tr>
 <tr><td>rows a <a href="/docs/fennecql#named-statements">named statement</a>'s call examines</td><td class="n"><b>100 000</b></td><td><code>--call-max-rows</code>; counted as a scan, an index, an ordered walk, <code>match</code> and a <code>lookup</code>'s children read rows, and as <code>near</code> returns them, not the vectors an exact <code>near</code> compared; a <code>required</code> level below the first and a facet's passes are not counted; past it the call is put back and refused (400) naming the bound, never answered from the rows it reached; it holds a <code>call</code> wherever it comes from (<code>/query</code>, <code>/batch</code>, an MCP tool), and no statement outside a call</td></tr>
 <tr><td>named statement calls a second</td><td class="n"><b>100</b></td><td><code>--call-rate</code>, a scoped token's subject and issuer in each tenant, the server's token not held; <code>0</code> for none; 429, with when to call again (<a href="/docs/http-access#calls">Calling a named statement</a>)</td></tr>
 <tr><td>requests a second from one scoped caller</td><td class="n"><b>1 000</b></td><td><code>--request-rate</code>, a scoped token's subject and issuer in each database or tenant, every route counted — reads, writes, <code>/batch</code>, calls, a subscription as it opens, MCP; the server's token and a server asking no token not held; <code>0</code> for none; 429 before anything of the request runs, with <code>Retry-After</code> and <code>retry_after_ms</code> (<a href="/docs/http-access#request-rate">Requests a second</a>)</td></tr>
@@ -250,8 +252,13 @@ writes into it, are refused the same way, the write put back, and so is a
 graph again, the graph kept as it was. A read whose
 answer the memory has no room for is refused with <code>quota: the module's
 memory has no room for the answer</code>, and so is a first read that would
-build a <code>@hash</code> table it has no room for; the next read tries
-again. A load replaces the database. Loading an image the memory cannot
+build an index it has no room for — a <code>@hash</code> table, a text,
+ordered, sparse or point index, or one over several fields; the next read
+tries again. One exception remains: a text index of hundreds of thousands
+of distinct words grows its table of words past those 4 MiB in one piece,
+and the first read that builds it with too little room left stops the
+module, as any allocation the memory could not grow for once did. A load
+replaces the database. Loading an image the memory cannot
 build its database from is refused with <code>the module's memory has no
 room to load the image</code>, and one whose bytes do not read with
 <code>could not load image</code>; refused either way, the database is left
@@ -638,8 +645,15 @@ what you might expect.</p>
     field or a query a component of about 1.8×10<sup>19</sup> or more makes an <code>l2</code>
     sum overflow, and so does a <code>dot</code> product against a vector
     whose matching component is large too; <code>near</code> then orders by
-    distances that are infinite, with no error. A <code>cosine</code> field
-    holding one scales its vector to zero, and every row's distance is 1. No embedding comes near it.</li>
+    distances that are infinite, with no error; no embedding comes near it.
+    <code>cosine</code> measures a vector by its direction alone: one whose
+    squares sum past an <code>f32</code>, or whose components are all under
+    about 10<sup>-19</sup>, is scaled by a power of two before it is made a
+    unit vector, so <code>[1e30, 0]</code>, <code>[1e-30, 0]</code> and
+    <code>[1, 0]</code> are at distance 0 from each other, as a query and as
+    a row, and <code>cosine()</code> and <code>norm()</code> answer them as
+    well (<code>norm([1e30, 0])</code> is 1e30). A zero vector has no
+    direction: every row is at distance 1 from it.</li>
   <li>The browser module needs WebAssembly SIMD: Chrome 91, Firefox 89, Safari
     16.4 (March 2023) or later. On an engine without it,
     <code>Fennec.open</code> fails with a <code>FennecError</code> that says

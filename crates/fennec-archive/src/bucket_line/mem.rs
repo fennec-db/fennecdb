@@ -85,6 +85,8 @@ struct Faults {
     held_deletes: Mutex<Vec<String>>,
     /// A `HEAD` refused, as a stretch of 503s is.
     heads_fail: AtomicBool,
+    /// How many sweeps of uploads in progress fail, nothing aborted.
+    aborts_fail: AtomicU32,
     /// Requests made, and creates and heads refused.
     requests: AtomicU64,
     /// Requests waiting on a held prefix now: what a test waits for to
@@ -195,6 +197,12 @@ impl Client {
     pub fn cut(&self, on: bool) {
         *lock(&self.faults.cut) = on;
         self.faults.wake.notify_all();
+    }
+
+    /// Its next `n` sweeps of uploads in progress (`abort_uploads`) fail,
+    /// aborting none: a store down as a takeover lists them.
+    pub fn fail_aborts(&self, n: u32) {
+        self.faults.aborts_fail.store(n, Ordering::SeqCst);
     }
 
     /// Its `HEAD`s refused while `on`.
@@ -474,6 +482,18 @@ impl Objects for Client {
 
     fn abort_uploads(&self, prefix: &str, stale: &dyn Fn(&str) -> bool) -> io::Result<usize> {
         self.pass(prefix, None)?;
+        let fails = &self.faults.aborts_fail;
+        let mut n = fails.load(Ordering::SeqCst);
+        while n > 0 {
+            match fails.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => {
+                    return Err(io::Error::other(
+                        "the store failed the listing of uploads (a fault)",
+                    ))
+                }
+                Err(now) => n = now,
+            }
+        }
         let mut uploads = lock(&self.store.uploads);
         let before = uploads.len();
         uploads.retain(|k| !(k.starts_with(prefix) && stale(k)));

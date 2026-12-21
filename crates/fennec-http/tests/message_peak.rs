@@ -14,7 +14,8 @@
 //! backup`, sealed or not, and an archive's consolidation, which opens its
 //! end mapped and writes its image from a pin.
 //!
-//! And what a studio file's answer holds: no copy of the file.
+//! And what a studio file's answer holds: no copy of the file. And what an
+//! MCP stdio line past its bound holds: its bound, never the line.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -927,4 +928,60 @@ fn a_restore_from_a_bucket_checks_what_it_fetched_within_its_budget() {
     );
     let most = (read::CHECKING + (8 << 20)) as isize;
     assert!(peak <= most, "{peak} bytes held checking 80 MiB of writes");
+}
+
+/// A stdio line past its 64 MiB is read past holding no more than its
+/// bound: three times it of spaces with no `\n`, read off a source that
+/// holds none of it, then a ping. Its bytes fill a buffer doubling to 64
+/// MiB, held with the half it grew from as it moves (96 MiB), and none
+/// after them: read whole before it was measured, the line held 256 MiB
+/// and the 128 it grew from (191.1), and read a byte past the bound, the
+/// buffer doubled to 128 MiB for that byte.
+#[test]
+fn a_stdio_line_past_its_bound_holds_no_more_than_its_bound() {
+    use fennec_http::access::Who;
+    use std::io::Read;
+    let _alone = alone();
+    const MOST: usize = 64 << 20;
+    const BESIDE: usize = 1 << 20;
+    let db = std::sync::Arc::new(std::sync::RwLock::new(fennec_core::engine::Database::new()));
+    let cfg = fennec_http::Config::default();
+    let opts = fennec_http::mcp::Options {
+        calls_per_sec: 0,
+        ..fennec_http::mcp::Options::default()
+    };
+    let ctx = fennec_http::mcp::Ctx {
+        db: &db,
+        cfg: &cfg,
+        who: &Who::Full,
+        opts: &opts,
+        run: fennec_http::mcp::Run::local(),
+        tenant: None,
+    };
+    let ping = b"\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
+    let mut out = Vec::new();
+    let peak = peak_of(|| {
+        let input =
+            std::io::BufReader::new(std::io::repeat(b' ').take(3 * MOST as u64).chain(&ping[..]));
+        fennec_http::mcp::serve_lines(&ctx, input, &mut out).unwrap();
+    });
+    let out = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert!(lines[0].contains("-32600"), "{}", lines[0]);
+    assert!(
+        lines[0].contains("longer than 67108864 bytes"),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(lines[1], r#"{"jsonrpc":"2.0","id":2,"result":{}}"#);
+    eprintln!(
+        "a stdio line of {} bytes held {peak} at the most: {:.3} times its bound",
+        3 * MOST + 1,
+        peak as f64 / MOST as f64
+    );
+    assert!(
+        peak <= MOST + MOST / 2 + BESIDE,
+        "{peak} bytes held reading a line past its bound of {MOST}"
+    );
 }

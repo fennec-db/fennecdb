@@ -498,7 +498,15 @@ transport's answer is asked of the lease after (`answered_under_lease`,
 `answered_at_home`), which reads the request as a write and says its
 outcome is unknown, the tool's 503 never shown: safe, nothing landed. The
 audit's `mcp` line names the tenant, as a schema change's does; no line
-names a caller beyond its address and request id.
+names a caller beyond its address and request id. Its fields are an array
+on the stack sliced to two or three (`counted`): built as a `Vec`, an
+allocation and its free a call, an audited write tool cost 1% more on a
+tenant node (#966's independent check); the array gives it back, 1 548 ±
+727 instructions of 157 500 a call there and 903 ± 625 of 146 600 on a
+file's server, twelve re-signed identities each of main, main again and
+the change. Every other request moved inside two standard errors (-0.17%
+to +0.58%, a `GET` of a row, a `/query` read and write, a `get` tool and an
+unaudited `write`), where main against itself moved up to +0.39%.
 
 **No key.** `/_mcp` refuses a request carrying `Idempotency-Key` before
 anything runs (400, `-32600`): a tool's write goes through `/query`'s path
@@ -510,6 +518,93 @@ call, so every later write would be a 422 or the first one's replay. The
 JSON-RPC id is no key either: a retry of 2026-07-28's multi-round trip
 takes a new one. Refused now, a key is a 1.x growth -- a `_meta` member
 `com.fennecdb/idempotencyKey` on `tools/call`, if asked for.
+
+**A message is one shape, and a handshake names its client.** A message
+naming a `method` beside a `result` or an `error` is refused (400,
+`-32600`, `read`): JSON-RPC 2.0 and MCP's base protocol make a request and
+a response two shapes, and one carrying both was run as the request, where
+a proxy or an auditor sorting messages by `result` takes it for an answer.
+An `initialize` names its `protocolVersion`, a string, the client's
+`capabilities`, an object, and its `clientInfo`, an object whose `name` and
+`version` are strings, or is refused (`-32602`), as the 2025-11-25
+lifecycle requires them: a missing version was read as none and given the
+newest revision, so a broken client had a handshake where its error was
+owed. A version well formed and not served keeps the newest's answer, the
+lifecycle's own rule. Both narrow what `/_mcp` takes and were made before
+1.0 ([compatibility.md](compatibility.md#what-10-refuses-that-v020-took));
+every official client sends the three members, `integrations/mcp`'s among
+them.
+
+**The bridge holds its server to bounds, in bytes and in time.** `fennec
+mcp --url` reads what answers at its URL through `http::answer`, the reader
+the bucket's client has and `bucket_answer` fuzzes: a head within 16 KiB
+and 100 fields; a body by its length or its chunks and at most
+`LINE_MOST`'s 64 MiB -- the endpoint's body ceiling, which a message in has
+as a line -- refused by its length before a byte of it is read; chunks'
+extensions and trailers read to their end within the head's bound; a `204`
+or a `304` ending at its head. Its own reader grew a body as it came with
+no ceiling, read one with no length to the connection's close -- a `204`
+kept alive was waited on for ever -- left a chunked answer's trailers
+unread, ignored the CRLF after a chunk and took a line of the head whole
+before counting it (the outside reviews' 55, 56, 188.3 and 189.1-189.4).
+A body with neither a length nor chunks is refused, not read to the close:
+fennec-server frames every answer, and one read to its close could be as
+long as its sender liked and a cut one pass for whole. An informational
+answer before it -- a front's `103`, a `100` sent unasked -- is read past
+within the head's bounds, as RFC 9110 §15.2 has a client read one whether
+it asked or not, and as the shared reader now reads one for the bucket
+too: refused, a call that had run was answered as one that may not have,
+and dropped. A `101` is refused: the bridge asks for no upgrade. Every read and write on its connection waits `bridge::IDLE`, 60
+s, between two bytes -- the official TypeScript client's own default for a
+request, so a host waiting as long as it does by default has given up on
+the call by then: with no timeout a server gone after it took a request,
+its host down and no reset sent, held the bridge and every message behind
+it until the host was started again (56; 188.4 the write, which a server
+reading nothing held as long). Between two bytes, not over the answer: a
+large one read slowly is read. A flag for it was rejected, a flag more for
+a bound no one has asked to move. A message it read no answer to -- the
+answer refused, the server silent, the connection cut -- is answered as
+its error (`-32603`) naming why, the connection let go and the message
+never sent again, saying the call may have run (`Failed::Unanswered`);
+only a connection never made says it could not reach the server. An
+answer is relayed as JSON-RPC 2.0's when its `jsonrpc` is `"2.0"`, where a
+`jsonrpc` member of any value was, and as one line, each CR and LF a space
+(`one_line`): stdio has a message a line, and in a text that parsed each is
+whitespace between tokens, since the reader refuses one raw in a string.
+Writing the value out again was rejected, since a number past an `i64`
+reads back as a float; matching the answer's id too, since the server's
+refusal of a message it could not read carries none (189.5). The bounds
+cost `fennec`'s code 5.9 KB on aarch64 macOS (`http::answer`'s reader made
+for the bridge's connection, the bucket's being another type), the
+stripped file 32 bytes; fennec-server's code 512 bytes for the message and
+`initialize` checks, its file not a byte.
+
+**A line is read no further than its bound.** stdio's 64 MiB was counted
+once the whole line had been read, so a line with no newline grew as long
+as its sender wrote (55's notes, 188.2, 191.1). Both stdio readers,
+`serve_lines` and the bridge, read through `line_within`: it stops at 64
+MiB, knows a line past them by a byte after them still unread -- read into
+the line, that byte doubled the buffer to 128 MiB for a message refused --,
+answers the line as one past the bound -- the server's `-32600`, the
+bridge's `-32603`, neither knowing the id it held -- and reads its rest a
+buffer at a time to its `\n`, keeping none of it, so the next line is
+served. `message_peak`'s
+`a_stdio_line_past_its_bound_holds_no_more_than_its_bound` holds it: a
+line of 192 MiB with no `\n`, read off a source holding none of it, held
+100 671 488 bytes at the most on its reading thread, 1.5 times the bound
+-- the buffer's growth to 64 MiB counted with the half it moves from --
+where a byte read past the bound held 201 334 784, three times it. The
+bridge's own test of a line past it
+(`a_line_past_its_bound_is_not_sent_and_the_next_is`) has its server read
+only the line after it.
+
+**A token in the clear is said.** Over `http://` to a host that is not
+this machine -- `localhost` or a loopback address -- the bridge says once on
+stderr that its token crosses the network unencrypted
+(`Upstream::plain_past_loopback`), as the bucket says its plain endpoint
+(188.1). Refusing it, as the bucket refuses a session token over plain
+HTTP, was rejected: no other bearer client here refuses one, and a TLS
+front on a private network is the user's to know of.
 
 ## Open servers
 
@@ -3062,8 +3157,9 @@ reaches it, as the router's relay of a node's answer (`zeroed`) and a
 replica's message are. A step costs its memset and a read of 64 KiB at
 most where a chunk was one read; `a_declared_chunk_grows_the_body_only_as_its_bytes_come`
 holds the buffer to a step for a gibibyte declared and ten bytes sent, and
-to twice the bytes and a step after more. `fennec mcp`'s bridge reads a
-server's answer, chunked or by its length, through the same function.
+to twice the bytes and a step after more. `fennec mcp`'s bridge read a
+server's answer through the same function until it took `http::answer`'s
+reader, held to a ceiling ([MCP](#mcp)).
 Extensions are read past and trailers
 read and dropped, the two together at most 64 KiB (`MAX_HEADER_BYTES`,
 431): without a bound on them, a body of one-byte chunks each carrying a
@@ -3100,6 +3196,89 @@ data is 400 rather than the rest read as the next request; what follows the
 trailers' empty line is the next request's, left in the reader, which
 `a_kept_alive_connection_reads_on_right_after_the_trailers` holds with a
 chunked, a plain, a chunked and a plain request in one write.
+
+The head is read one way too (outside reviews 6, 17 and 20: 49, 50, 179,
+180, 181a, 212.4b, 212.5). The request line is a method, a target and a
+version between single SPs, the version `HTTP/1.1` or `HTTP/1.0` as
+written (`request_line`, RFC 9112 §3, §2.3): `split_whitespace` took a
+fourth word, runs of spaces, and a tab, a VT, an FF, a NEL or a no-break
+space as a separator, which a server in front reads as part of the
+target, and any version, `http/1.1` and `HTTP/9.9` among them. A control
+byte anywhere in the line, a fourth part or an empty one is 400, another
+`HTTP/x.y` 505 (HTTP/2's preface, `PRI * HTTP/2.0`, among them); a byte
+past ASCII is still the target's, as curl sends a path it was given in
+UTF-8. A request names one `Host` (RFC 9112 §3.2): two, alike or not, in
+either version, or one no authority is -- empty, or holding a byte Go's
+`httpguts.ValidHostHeader` refuses or a comma, legal in a registered name,
+held by none, and what a server joining two fields into one writes -- is
+400, and so is an HTTP/1.1 request naming none; HTTP/1.0 may name none,
+as the open server's check takes it ([open servers](#open-servers)).
+`Request::header` reads the first of two where a server in front may take
+the last: an open server's check asked every one (`cors::looked`) and
+failed closed, but the router forwarded the first as `X-Forwarded-Host`.
+A second `Authorization` is 400 for the same reason: the router forwards
+both and the node reads the first, so no token was checked in one place
+and used in another here, but a proxy in front that judges the last
+would. `Connection` is every field's every token (RFC 9112 §9.6): `close`
+anywhere ends the connection, then `keep-alive` keeps it, then the
+version's default; the first field compared whole kept `keep-alive,
+close` and `close, TE` open, a thread held till the client left or
+`--http-keepalive` ran out. A path holding `%2F` (either case) is 400
+before any route (`decoded`): decoded, it cut a segment where a server
+reading the path as it came -- a proxy's or a WAF's path rule,
+cloudflared's ingress, the global entry -- saw none, and the fronts had
+each copied the decoder to meet it, for `/t/acme%2F_replication` was a
+tenant's replication stream to the node. No name a route takes from a
+segment holds a `/` -- a collection, a tenant, a named statement, a hook,
+a row's id; a CDC consumer's may, and its path answered 404 already
+(Python's `_seg` sends the `/` as `%2F`, cut into four segments). Every
+other `%XX` decodes as before: `/%5Fadmin` is `/_admin` to every route
+and the audit (`audit::admin_route`), a query's value keeps its slash,
+and `+` is a space in the path as in a query, the entry decoding alike.
+Refusing the slash where `read_head` decodes it asks one comparison, in
+the `%` arm alone; splitting first and decoding a segment at a time would
+have reshaped `Request::path` and every reader of its prefix. The head,
+its last CRLF counted, is at most 64 KiB (431): asked before the empty
+line alone, the ceiling and a byte was taken. Each is refused with the
+head, the connection ended as below; `http::tests` holds each
+(`a_request_line_is_three_parts_between_single_spaces`,
+`a_request_names_one_valid_host_and_one_authorization`,
+`close_in_any_connection_field_ends_the_connection`,
+`a_path_holding_an_encoded_slash_is_refused`,
+`a_head_of_the_ceiling_is_read_and_a_byte_past_it_is_431`), read whole and
+a byte a read alike. Every client of the repository already sent one
+`Host`; a test's request naming none is HTTP/1.0's now
+(`open_servers::ask`). They narrow what the HTTP API took, `/t/acme%2Fnotes`
+and an HTTP/1.1 request with no `Host` answered 200 before, so they came
+before 1.0 ([compatibility.md](compatibility.md#what-10-refuses-that-v020-took)).
+
+Each check sits in bytes the reader scans already: the line's bytes once
+for a control, where `split_whitespace` decoded each character; a field's
+name told by its length before its letters (`match k.len()`), one jump
+where three comparisons in turn were; a `Host`'s few bytes once more,
+`Connection`'s value told whole before it is cut into tokens, and the
+slash in the `%` arm. Asked as `any` and `all` ask, byte by byte through a
+chain of ranges, the checks cost a GET of the nine headers Node's `fetch`
+sends 900 instructions of the reader's 31 675 -- the line's control scan
+some 300, the `Host`'s 370, `Connection`'s split 380 -- a `/query` POST
+880 and a short pipelined GET 350 (`/usr/bin/time -l` on an M1, a
+request read again and again off one `BufReader`, as a kept-alive
+connection reads it, two counts' difference over 200 000 requests). So
+the scans are folded with no early way out, which the compiler checks a
+vector at a time, and a name's and a `Host`'s bytes are read through a
+256-entry table (`TCHAR`, `HOST_BYTES`); done so to the name and value
+scans every header already paid, the reader is cheaper than before the
+checks: 30 245 instructions for that GET against 31 675 (-4.5%), 32 073
+for the POST against 33 594 (-4.5%), 7 917 for a GET of 16 pipelined on
+one connection against 7 965 (-0.6%) -- the mean of three runs of each
+binary signed under three identities, whose allocator's choices shift a
+count by up to 150 -- main built twice under two names agreeing within 4.
+The code grows 4.6 KB: the release `fennec-server`'s `__text` from
+5 660 628 bytes to 5 665 236 (aarch64-apple-darwin; its file the same
+7 755 872 bytes, padded to a page), two 256-byte tables among its
+constants. A request whose name or value holds a control byte is scanned
+whole before its 400, where `any` stopped at the byte: a refusal, which
+ends the connection anyway.
 
 How the connection ends after such a refusal is `accept::end_refused`'s,
 on the server and the router alike, and is the 503's of a connection no

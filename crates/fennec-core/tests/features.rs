@@ -424,6 +424,44 @@ fn near_without_the_graph_measures_every_vector() {
     }
 }
 
+/// `cosine` measures a vector whose squares sum past an `f32`, or below a
+/// normal one, by its direction in this build too: every vector measured
+/// (`vector::search_stored`) is made a unit one as the graph's arena makes
+/// it (`vector::rescale`), so `[1e30, 0]` and `[1e-30, 0]` are where `[1,
+/// 0]` is, as rows and as queries -- an index over codes, which orders the
+/// rows by their vectors here (`order_exactly`), too. Made a unit vector
+/// from that sum, both rows were at distance 1.
+#[test]
+fn cosine_without_the_graph_measures_a_vector_past_a_normal_sum_by_its_direction() {
+    for decl in [
+        "vector<2> @hnsw(cosine)",
+        "vector<2> @hnsw(cosine, quant=int8)",
+        "vector<2> @hnsw(cosine, quant=bit)",
+    ] {
+        let mut db = Database::new();
+        run(&mut db, &format!("create collection v (e {decl})")).unwrap();
+        for e in ["[1, 0]", "[1e30, 0]", "[1e-30, 0]", "[0, 1]", "[-1e-44, 0]"] {
+            run(&mut db, &format!("put v {{e: {e}}}")).unwrap();
+        }
+        for how in ["", " exact"] {
+            let mut near = |q: &str| {
+                let text = format!("get v near e {q}{how} limit 5");
+                scored(&run(&mut db, &text).unwrap())
+            };
+            let want = near("[1, 0]");
+            let ids: Vec<u64> = want.iter().map(|r| r.0).collect();
+            assert_eq!(ids, [1, 2, 3, 4, 5], "{decl}{how}: {want:?}");
+            assert!(
+                want[0].1 == want[1].1 && want[1].1 == want[2].1,
+                "{decl}{how}: {want:?}"
+            );
+            for q in ["[1e30, 0]", "[1e-30, 0]", "[3e38, 0]"] {
+                assert_eq!(near(q), want, "{decl}{how}: {q}");
+            }
+        }
+    }
+}
+
 /// A sparse `near` with no inverted index scores every document, as
 /// `exact` does with one: by the dot product, a document sharing no
 /// dimension with the query left out; `ef` refused as it is with one.

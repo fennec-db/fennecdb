@@ -1196,3 +1196,46 @@ fn secrets_stay_out_of_logs() {
     let (_, log) = a.terminate();
     clean("the server's log", &log);
 }
+
+/// Each generation the server begins sweeps the uploads in parts earlier
+/// ones left again at `SETTLED`, as an archiver's line does: one the
+/// begin's sweep could not abort -- here refused, as an earlier
+/// generation's create landing after that sweep is missed -- is aborted
+/// then, each sweep said. Without it the upload stayed until the line's
+/// next generation, billed on AWS without a lifecycle rule for as long as
+/// the server held the line (an outside review's second round, 21 December
+/// 2026). It waits out `SETTLED` at the server's own timings. Mutations:
+/// no sweep at the settle; a begin's failed sweep unsaid.
+#[test]
+fn earlier_generations_uploads_are_swept_again_at_the_settle() {
+    use fennec_archive::bucket_line::names::Name;
+    use fennec_archive::bucket_line::root::SETTLED;
+    let s = stand_in();
+    let f = file("bh-sweep", "a");
+    let a = home(&s, &f, "AKIDA");
+    made(&mut Client::of(&a));
+    let (code, log) = a.terminate();
+    assert_eq!(code, 0, "{log}");
+    // Generation 1's upload of an image, left as a crash leaves one.
+    let image = Name::Image {
+        seq: 9,
+        time: 9,
+        gen: 1,
+    };
+    s.upload(BUCKET, &format!("app/{}", image.key()));
+    s.next(
+        When::method("DELETE").query("uploadId"),
+        Act::Status(403, "AccessDenied"),
+        1,
+    );
+    let b = home(&s, &f, "AKIDB");
+    assert!(b.logged("generation 2 from change", SPARE));
+    assert!(b.logged("were not all aborted", SPARE));
+    assert_eq!(s.uploads().len(), 1, "the begin's sweep was refused");
+    until(SETTLED + SPARE, "the settle's sweep", || {
+        s.uploads().is_empty()
+    });
+    assert!(b.logged("aborted 1 uploads in parts", SPARE));
+    let (code, log) = b.terminate();
+    assert_eq!(code, 0, "{log}");
+}

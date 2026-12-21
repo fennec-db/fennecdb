@@ -146,7 +146,9 @@ writes are asked to retry for the moment the copy takes.</p>
     read off a cold disk is not cut off. A difference takes the
     target's copy back and thaws the source, as any failure before the
     flip does.</li>
-  <li>The directory points the tenant at the target, in one statement.</li>
+  <li>The directory points the tenant at the target, in one write that
+    also notes the frozen source as a file left on its node, until the next
+    step deletes it.</li>
   <li>The source copy is deleted — once every <a href="sharding-failover.html#standby-router">standby
     router</a> keeping up has been sent the new placement, a second at most,
     so one that forwards from it sends the tenant's requests to the target
@@ -165,7 +167,13 @@ step before the flip fails, the source is thawed and the directory put back. A
 router that stops mid-move comes back with the tenant still served from the
 source and marked <code>moving</code>; moving it again replaces whatever copy the
 interrupted attempt left on the target, which is stale by definition, since the
-directory never pointed at it.</p>
+directory never pointed at it. One that stops after the flip, before the
+source is deleted, comes back with the tenant on the target and the frozen
+source noted as a file left on its node:
+<code>fennec_router_files_left</code> counts it, and the next repair
+(<code>POST /_shard/replicas</code>) has its node take it back (<a
+href="sharding-failover.html#replicas-of-their-own">Replicas of their
+own</a>).</p>
 </details>
 
 <h2 id="scheduled-statements">Scheduled statements</h2>

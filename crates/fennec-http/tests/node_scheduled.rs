@@ -12,7 +12,8 @@
 //! test names (`schedule::Node::pass`), no thread of its own beside it.
 //! The process's are: its compacter, `@ttl` sweeper and graph keeper look
 //! at every database it serves, and a tenant one holds is not closed till
-//! it lets go -- a test closing one waits for its close ([`close`]). Times
+//! it lets go -- a test closing one waits for its close ([`close`]), and
+//! one reading a look's close waits for it too ([`closed_unused`]). Times
 //! are read off the clock: a tenant's open asks its slots of the clock it
 //! reads, and a test's look comes after.
 
@@ -140,9 +141,38 @@ fn defined(nd: &Nd, name: &str, at: i64, texts: &[&str]) -> Arc<Tenant> {
 /// node, the hint named it to look at at once, and a test reading the slot
 /// there found none (Windows CI).
 fn close(nd: &Nd, name: Option<&str>) {
+    closed_by(nd, name, Duration::ZERO);
+}
+
+/// An idle close's span past every request's use: it closes only the
+/// tenants no client used since they opened, whose `last_used` a look's
+/// open leaves at 0 (`Tenants::for_run`), a request's never 0.
+const NO_USE: Duration = Duration::from_millis(u64::MAX);
+
+/// Waits for `name` to close after a look opened it -- every tenant where
+/// `None` -- by idle closes that close only a tenant no client used
+/// ([`NO_USE`]): the look was no use of it. The look closes it itself
+/// (`Tenants::close_after_run`) unless something beside the queries holds
+/// its database as it closes, and then it closes as any idle tenant does
+/// (`Tenant::db_in_use`): the process's compacter looks at every database
+/// it serves every 5 s, waiting for the read lock the close's sync holds,
+/// and a test reading the tenant closed at once after its run found it
+/// open (Windows CI, #974's run). With the compacter looking every
+/// millisecond, beside four busy loops on a Mac, the two tests reading so
+/// failed in 19 and 20 runs of 20, and none of 30 waiting so. That the look
+/// closes what it opened where nothing beside holds it is
+/// `tenants.rs`' `a_run_closes_the_tenant_it_opened`, whose registry the
+/// compacter and graph keeper never keep.
+fn closed_unused(nd: &Nd, name: Option<&str>) {
+    closed_by(nd, name, NO_USE);
+}
+
+/// Idle closes past `idle` until `name` is closed, every tenant where
+/// `None`.
+fn closed_by(nd: &Nd, name: Option<&str>, idle: Duration) {
     let what = name.map_or("every tenant closed".into(), |n| format!("`{n}` closed"));
     until(&what, || {
-        nd.tenants.close_idle(Duration::ZERO);
+        nd.tenants.close_idle(idle);
         let open = open(nd);
         name.map_or(open.is_empty(), |n| !open.iter().any(|o| o == n))
     });
@@ -208,11 +238,8 @@ fn a_closed_tenant_opens_as_its_slot_comes_and_closes_after_its_run() {
         (h + HOUR, Outcome::Ran)
     );
     assert_eq!(nd.node.opens(), 1, "acme alone opened");
-    assert!(
-        open(&nd).is_empty(),
-        "closed after its run: {:?}",
-        open(&nd)
-    );
+    // Closed after its run.
+    closed_unused(&nd, None);
     assert!(nd.node.pass(h + HOUR + 2 * MINUTE).is_empty(), "once");
     assert_eq!(count(&nd, "acme", "ticks"), 1);
 }
@@ -237,11 +264,13 @@ fn a_run_is_no_use_of_a_tenant_and_evicts_no_hot_one() {
     assert_eq!(open(&nd), ["hot"]);
     let runs = nd.node.pass(h + HOUR + MINUTE);
     assert_eq!(names(&runs), ["acme"]);
+    closed_unused(&nd, Some("acme"));
     assert_eq!(open(&nd), ["hot"], "the hot tenant stays, the run's goes");
 
     // Open by a client, then idle: a run leaves `last_used` where the
     // client left it.
     drop(nd.tenants.get("acme").unwrap());
+    let used = Instant::now();
     std::thread::sleep(Duration::from_millis(300));
     let runs = nd.node.pass(h + 2 * HOUR + MINUTE);
     assert_eq!(names(&runs), ["acme"]);
@@ -249,12 +278,15 @@ fn a_run_is_no_use_of_a_tenant_and_evicts_no_hot_one() {
         open(&nd).contains(&"acme".to_string()),
         "a client's open stays"
     );
-    nd.tenants.close_idle(Duration::from_millis(200));
-    assert!(
-        open(&nd).is_empty(),
-        "idle as the client left it: {:?}",
-        open(&nd)
-    );
+    // Idle closes whose cutoff stands 100 ms after the client's use and
+    // 200 before the run, waited for as a holder beside may put one off
+    // ([`closed_unused`]): a run that moved `last_used` kept the tenant
+    // open past every one of them.
+    until("idle as the client left it", || {
+        let idle = used.elapsed().saturating_sub(Duration::from_millis(100));
+        nd.tenants.close_idle(idle);
+        open(&nd).is_empty()
+    });
 }
 
 /// A start reads the hint: it opens no tenant before its slot, and none
@@ -280,7 +312,7 @@ fn a_start_opens_no_tenant_before_its_slot_and_a_hint_removed_is_learned_again()
     assert_eq!(nd.node.opens(), 2, "each tenant once");
     let named: Vec<String> = nd.node.named().into_iter().map(|n| n.0).collect();
     assert_eq!(named, ["acme"]);
-    assert!(open(&nd).is_empty());
+    closed_unused(&nd, None);
     let read = hinted(&nd.dir);
     assert_eq!(read.keys().collect::<Vec<_>>(), ["acme"]);
 }
@@ -312,8 +344,8 @@ fn a_tenant_enters_the_hint_before_its_first_schedule_lands() {
     let nd = restart(nd, false);
     assert_eq!(nd.node.named(), [("acme".to_string(), None)]);
     assert!(nd.node.pass(now_ms()).is_empty());
+    closed_unused(&nd, None);
     assert!(nd.node.named().is_empty(), "{:?}", nd.node.named());
-    assert!(open(&nd).is_empty());
     assert!(!hinted(&nd.dir).contains_key("acme"));
 
     // Its last schedule dropped, it leaves as it closes.
@@ -448,7 +480,7 @@ fn a_thousand_tenants_due_at_once_each_run_once_before_any_twice() {
     assert_eq!(distinct(first), N, "each once before any twice");
     assert_eq!(distinct(second), N);
     assert!(runs.iter().all(|r| r.1.outcome == Outcome::Ran));
-    assert!(open(&nd).is_empty());
+    closed_unused(&nd, None);
     assert!(
         nd.node.pass(h + HOUR + 2 * MINUTE).is_empty(),
         "each slot once"
@@ -467,7 +499,7 @@ fn a_closed_tenant_s_pending_mark_is_kept_until_its_file_changes() {
     tenant(&nd, "acme", h + 1, &[TICKS, TIDY]);
     let runs = nd.node.pass(h + HOUR + MINUTE);
     assert_eq!(names(&runs), ["acme"]);
-    assert!(open(&nd).is_empty());
+    closed_unused(&nd, None);
     let kept = hinted(&nd.dir)["acme"].kept.clone();
     let kept = kept.expect("the mark kept as it closed");
     assert_eq!(kept.marks[0].1.at, h + HOUR);
@@ -820,14 +852,16 @@ fn a_closed_tenant_s_held_slot_waits_its_backoff_out() {
     let outcomes = |runs: &[(String, Run)]| runs.iter().map(|r| r.1.outcome).collect::<Vec<_>>();
     let t0 = h + HOUR + MINUTE;
     assert_eq!(outcomes(&nd.node.pass(t0)), [Outcome::Held(507)]);
-    assert!(open(&nd).is_empty());
+    closed_unused(&nd, None);
     let opens = nd.node.opens();
     assert_eq!(outcomes(&nd.node.pass(t0 + MINUTE)), [Outcome::Held(507)]);
+    closed_unused(&nd, None);
     assert!(nd.node.pass(t0 + 2 * MINUTE).is_empty());
     assert_eq!(
         outcomes(&nd.node.pass(t0 + 3 * MINUTE)),
         [Outcome::Held(507)]
     );
+    closed_unused(&nd, None);
     for m in 4..7 {
         assert!(nd.node.pass(t0 + m * MINUTE).is_empty());
     }
@@ -860,7 +894,8 @@ fn a_held_slot_is_listed_once_a_request_opens_its_tenant_again() {
     let runs = nd.node.pass(at);
     let outcomes: Vec<_> = runs.iter().map(|r| r.1.outcome).collect();
     assert_eq!(outcomes, [Outcome::Held(507)]);
-    assert!(open(&nd).is_empty(), "closed after its look");
+    // Closed after its look.
+    closed_unused(&nd, None);
     let cfg = fennec_http::Config {
         addr: "127.0.0.1:0".into(),
         admin_token: Some("adm".into()),

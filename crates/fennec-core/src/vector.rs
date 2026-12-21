@@ -211,12 +211,31 @@ pub fn l2_sq(a: &[f32], b: &[f32]) -> f32 {
     unsafe { neon::l2(a, b) }
 }
 
+/// `v`'s length: past a normal sum of squares taken over `v` scaled by
+/// [`rescale`]'s power of two, so `[1e30, 0]` is 1e30 long, not infinite.
 pub fn norm(v: &[f32]) -> f32 {
-    dot(v, v).sqrt()
+    let sq = dot(v, v);
+    match rescale(v, sq) {
+        None => sq.sqrt(),
+        Some(p) => norm_rescaled(v, p),
+    }
 }
 
+/// [`norm`] of `v` scaled by `p`, out of line: the length of the scaled
+/// vector taken back by `p`, which a power of two divides exactly.
+#[cold]
+#[inline(never)]
+fn norm_rescaled(v: &[f32], p: f32) -> f32 {
+    v.iter().fold(0.0f32, |s, x| s + (x * p) * (x * p)).sqrt() / p
+}
+
+/// `v` at unit length, a zero vector as it is: a query's under cosine.
 pub fn normalized(v: &[f32]) -> Vec<f32> {
-    let n = norm(v);
+    let sq = dot(v, v);
+    if let Some(p) = rescale(v, sq) {
+        return normalized(&v.iter().map(|x| x * p).collect::<Vec<f32>>());
+    }
+    let n = sq.sqrt();
     if n == 0.0 {
         return v.to_vec();
     }
@@ -996,15 +1015,23 @@ fn flush_units(arena: &mut Arena, batch: &mut Vec<f32>, dim: usize, unit: bool) 
         batch.clear();
         return;
     }
-    let mut vs = batch.chunks_exact(dim);
     if batch.len() == 8 * dim && unit {
-        let v: [&[f32]; 8] = std::array::from_fn(|_| vs.next().unwrap_or(&[]));
-        for (v, sq) in v.iter().zip(flat_sqs8(v)) {
-            arena.push_scaled(v, unit_scale(sq));
+        let sqs = {
+            let mut vs = batch.chunks_exact(dim);
+            flat_sqs8(std::array::from_fn(|_| vs.next().unwrap_or(&[])))
+        };
+        let mut inv = [1.0f32; 8];
+        match all_normal(&sqs) {
+            true => inv = sqs.map(|sq| 1.0 / sq.sqrt()),
+            false => units_off(batch.chunks_exact_mut(dim), sqs, &mut inv),
+        }
+        for (v, inv) in batch.chunks_exact(dim).zip(inv) {
+            arena.push_scaled(v, inv);
         }
     } else {
-        for v in vs {
-            arena.push_scaled(v, if unit { unit_scale(flat_sq(v)) } else { 1.0 });
+        for v in batch.chunks_exact_mut(dim) {
+            let inv = if unit { unit_in(v, flat_sq(v)) } else { 1.0 };
+            arena.push_scaled(v, inv);
         }
     }
     batch.clear();
@@ -1020,6 +1047,135 @@ fn unit_scale(sq: f32) -> f32 {
     } else {
         1.0
     }
+}
+
+/// The power of two a vector is scaled by before it is made a unit one or
+/// measured, where the sum of its squares, `sq`, is no normal `f32` though
+/// a component is not zero: past `f32::MAX` from a component of about
+/// 1.8e19 (or 768 of 6.7e17), subnormal or zero from components all below
+/// about 1e-19. Made a unit vector from that sum, `[1e30, 0]` became the
+/// zero vector and `[1e-30, 0]` stayed as it was, so `cosine` put every such
+/// row at distance 1, or past it. Scaled by a power of two -- exact, its
+/// largest component then in [2^-23, 4) -- the sum is a normal `f32` and
+/// the unit vector the one the true length gives.
+///
+/// `None` where `sq` is normal -- every vector an embedding holds, whose
+/// unit one keeps its bits, so an arena restored by this build is the one
+/// an earlier one pushed (`hnsw.md`) -- where `v` is zero, and where a
+/// component is no finite number, as a file an earlier build wrote may
+/// hold: those are made unit ones as before. Whatever makes a vector a
+/// unit one or takes its length asks this one helper -- the arena's push,
+/// a restore's, the copies' hash, a query, the build without the graph,
+/// `order_exactly` and `cosine()` and `norm()` -- so they agree, as the
+/// kernels do, on every target.
+///
+/// Inlined always, as the one test it is: the browser module had called
+/// it, a call a vector pushed ([`Arena::push`]).
+#[inline(always)]
+pub(crate) fn rescale(v: &[f32], sq: f32) -> Option<f32> {
+    match normal_sum(sq) {
+        true => None,
+        false => rescale_off(v, sq),
+    }
+}
+
+/// Whether `sq`, a sum of squares -- no less than zero, or NaN -- is a
+/// normal `f32`, the test a vector's hot path makes ([`rescale`]): its
+/// bits less the least normal's below `0x7f00_0000`, one subtraction and
+/// one compare. A negative sum, which squares never give, reads as not
+/// normal. [`f32::is_normal`], which clears the sign bit first, was an
+/// instruction a row more of an exact `near` natively and 2 operators more
+/// in the browser module; two float compares, `>= MIN_POSITIVE` and
+/// `< INFINITY`, 3 instructions and 7 operators more.
+#[inline(always)]
+pub(crate) fn normal_sum(sq: f32) -> bool {
+    past_least_normal(sq) < 0x7f00_0000
+}
+
+/// `sq`'s bits less the least normal `f32`'s, wrapping: [`normal_sum`]'s.
+#[inline(always)]
+fn past_least_normal(sq: f32) -> u32 {
+    sq.to_bits().wrapping_sub(f32::MIN_POSITIVE.to_bits())
+}
+
+/// [`rescale`] past a normal sum, out of line: the common path is the one
+/// test.
+#[cold]
+#[inline(never)]
+fn rescale_off(v: &[f32], sq: f32) -> Option<f32> {
+    if sq.is_nan() {
+        return None;
+    }
+    let top = v.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    if top == 0.0 || !top.is_finite() {
+        return None;
+    }
+    // `top`'s exponent, a subnormal's taken as the least normal one's, held
+    // to where its inverse is a normal `f32` too.
+    let e = ((top.to_bits() >> 23) as i32 - 127).clamp(-126, 126);
+    Some(f32::from_bits(((127 - e) as u32) << 23))
+}
+
+/// `raw` as it is made a unit vector, with the [`unit_scale`] that makes
+/// it one: itself and the scale of `sq`, its [`flat_sq`], or a copy scaled
+/// by [`rescale`]'s power of two and that copy's.
+#[inline]
+fn unit_of(raw: &[f32], sq: f32) -> (Cow<'_, [f32]>, f32) {
+    match rescale(raw, sq) {
+        None => (Cow::Borrowed(raw), unit_scale(sq)),
+        Some(p) => {
+            let (v, inv) = rescaled(raw, p);
+            (Cow::Owned(v), inv)
+        }
+    }
+}
+
+/// [`unit_of`]'s copy, out of line.
+#[cold]
+#[inline(never)]
+fn rescaled(raw: &[f32], p: f32) -> (Vec<f32>, f32) {
+    let mut v = raw.to_vec();
+    let inv = rescale_in(&mut v, p);
+    (v, inv)
+}
+
+/// [`unit_of`] in place, for a vector read into a buffer of its own.
+#[inline]
+fn unit_in(v: &mut [f32], sq: f32) -> f32 {
+    match rescale(v, sq) {
+        None => unit_scale(sq),
+        Some(p) => rescale_in(v, p),
+    }
+}
+
+/// Whether eight sums of squares are all [`normal_sum`]s, as every
+/// embedding's is: the greatest of their [`past_least_normal`]s tested, so
+/// a restore's eight share one branch, and their scales are then
+/// [`unit_scale`]'s with no test of its own. A branch a vector
+/// ([`unit_in`]'s) had cost about 7 instructions a vector natively, 0.2 to
+/// 0.8% of a cosine graph's restore; this, 5 fewer than `unit_scale`'s.
+#[inline]
+fn all_normal(sq: &[f32; 8]) -> bool {
+    sq.iter().map(|&s| past_least_normal(s)).fold(0, u32::max) < 0x7f00_0000
+}
+
+/// The eight [`unit_in`] scales of `vs`, whose sums of squares are `sq`,
+/// into `inv` where [`all_normal`] is not: out of line, each the scale the
+/// common path gives where its sum is normal.
+#[cold]
+#[inline(never)]
+fn units_off<'a>(vs: impl Iterator<Item = &'a mut [f32]>, sq: [f32; 8], inv: &mut [f32; 8]) {
+    for ((v, sq), inv) in vs.zip(sq).zip(inv) {
+        *inv = unit_in(v, sq);
+    }
+}
+
+/// `v` scaled by `p` and the [`unit_scale`] of what it then is.
+#[cold]
+#[inline(never)]
+fn rescale_in(v: &mut [f32], p: f32) -> f32 {
+    v.iter_mut().for_each(|x| *x *= p);
+    unit_scale(flat_sq(v))
 }
 
 /// A document's vector for a restore, into the buffer handed it: `false`
@@ -1099,15 +1255,19 @@ impl Part<'_> {
     /// The first `n` of `raws`, read for the nodes `held`, scaled into
     /// their slots: made unit ones for cosine with the norms summed eight
     /// side by side where the target sums them so ([`flat_sqs8`]).
-    fn put_units(&mut self, held: &[usize], raws: &[Vec<f32>; 8], dim: usize, unit: bool) {
+    fn put_units(&mut self, held: &[usize], raws: &mut [Vec<f32>; 8], dim: usize, unit: bool) {
         let n = held.len();
         let mut inv = [1.0f32; 8];
         if unit && n == 8 && BATCH_NORMS {
             let sq = flat_sqs8(std::array::from_fn(|j| &raws[j][..]));
-            inv = sq.map(unit_scale);
+            match all_normal(&sq) {
+                true => inv = sq.map(|sq| 1.0 / sq.sqrt()),
+                false => units_off(raws.iter_mut().map(|v| &mut v[..]), sq, &mut inv),
+            }
         } else if unit {
             for j in 0..n {
-                inv[j] = unit_scale(flat_sq(&raws[j]));
+                let sq = flat_sq(&raws[j]);
+                inv[j] = unit_in(&mut raws[j], sq);
             }
         }
         for j in 0..n {
@@ -2356,12 +2516,38 @@ impl Arena {
     /// (cosine). On the f32 path normalisation happens in place on the arena,
     /// so there is no intermediate `Vec` allocation; on the f16 path the
     /// scale is applied during the conversion anyway.
+    ///
+    /// One call of [`Self::push_scaled`], which the browser module inlines
+    /// so, and on the common path one [`normal_sum`] test: a call an arm
+    /// had put its 219 operators out of line, and a copy-or-not (`unit_of`,
+    /// its `Cow` dropped) cost the module 50 to 90 operators a vector, up
+    /// to 1.1% of a cosine graph's restore. The test is about 6 operators
+    /// a vector more than `unit_scale`'s zero test it stands for, 0.08% of
+    /// a restore of 16 dimensions in the module, which pushes a vector at a
+    /// time (natively eight, [`all_normal`]).
     fn push(&mut self, raw: &[f32], unit: bool) {
         let inv = match unit {
-            true => unit_scale(flat_sq(raw)),
+            // A normal sum's root is no zero: `unit_scale` with no test of
+            // its own, the one this makes standing for it.
+            true => match flat_sq(raw) {
+                sq if normal_sum(sq) => 1.0 / sq.sqrt(),
+                sq => match rescale(raw, sq) {
+                    None => unit_scale(sq),
+                    Some(p) => return self.push_rescaled(raw, p),
+                },
+            },
             false => 1.0,
         };
         self.push_scaled(raw, inv);
+    }
+
+    /// [`Self::push`] of `raw` past a normal sum, out of line: its copy
+    /// scaled by `p`, whose sum is normal, pushed as `unit_of` makes it.
+    #[cold]
+    #[inline(never)]
+    fn push_rescaled(&mut self, raw: &[f32], p: f32) {
+        let v: Vec<f32> = raw.iter().map(|x| x * p).collect();
+        self.push(&v, true);
     }
 
     /// Pushes `raw` times `inv`, the scale [`unit_scale`] gave it.
@@ -3906,21 +4092,19 @@ impl VectorIndex {
     /// module trapped (`engine/room.rs`). A load building the graph of
     /// 120 000 rows of 16 dimensions asked 15 MiB of level-0 links at once,
     /// which a memory capped at 32 MiB had no room for. The documents' map
-    /// grows by what it needs, or leaves the module short
-    /// (`doubled_or_short`).
+    /// is asked too (`DocMap::try_reserve`): grown by what it needs once
+    /// its doubling had no room, it trapped where that was past the
+    /// reserve.
     #[cfg(target_arch = "wasm32")]
     pub fn try_reserve(&mut self, n: usize) -> bool {
-        let fits = self.data.try_reserve(n, self.dim)
+        self.data.try_reserve(n, self.dim)
             && self.doc_ids.try_reserve_exact(n).is_ok()
             && self.l0.try_reserve_exact(n.saturating_mul(self.m0)).is_ok()
             && self.l0_len.try_reserve_exact(n).is_ok()
             && self.upper.try_reserve_exact(n).is_ok()
             && self.deleted.try_reserve_exact(n).is_ok()
-            && !short();
-        if fits {
-            self.by_doc.reserve(n);
-        }
-        fits
+            && !short()
+            && self.by_doc.try_reserve(n)
     }
 
     /// Reserves room up front for a known capacity (bulk loading).
@@ -4480,12 +4664,15 @@ impl VectorIndex {
             self.same_build();
         }
         let scaled = |x: f32, inv: f32| if inv != 1.0 { x * inv } else { x };
+        // Over an f32 arena the vector as `Arena::push` scales it.
+        let (raw, inv) =
+            match matches!(self.data, Arena::F32(_)) && self.spec.metric == Metric::Cosine {
+                true => unit_of(raw, flat_sq(raw)),
+                false => (Cow::Borrowed(raw), 1.0),
+            };
+        let raw = &*raw;
         let (hash, inv) = match &self.data {
             Arena::F32(_) => {
-                let inv = match self.spec.metric == Metric::Cosine {
-                    true => unit_scale(flat_sq(raw)),
-                    false => 1.0,
-                };
                 // The browser hashes the bytes the arena would hold, as it
                 // hashes a code's: one copy of the hash in its module, where
                 // one over the floats was 0.4 KB more.
@@ -6618,10 +6805,13 @@ impl VectorIndex {
         if entry.is_some_and(|e| e as usize >= count) {
             return None;
         }
+        // In the browser module the map is asked of the memory, the
+        // restore refused where it has no room, as the arena is.
         #[cfg(target_arch = "wasm32")]
-        if short() {
+        if short() || !self.by_doc.try_reserve(count) {
             return None;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         self.by_doc.reserve(count);
         let mut dead = 0;
         for (node, (&doc, &flag)) in read.docs.iter().zip(&read.flags).enumerate() {
@@ -6933,9 +7123,9 @@ pub use crate::off::VectorIndex;
 /// was another copy of the hash table, 2.5 KB of it.
 #[cfg(not(feature = "vector"))]
 pub(crate) fn stored_hash(metric: Metric, prec: VecPrec, raw: &[f32]) -> u64 {
-    let inv = match metric {
-        Metric::Cosine => unit_scale(flat_sq(raw)),
-        _ => 1.0,
+    let (raw, inv) = match metric {
+        Metric::Cosine => unit_of(raw, flat_sq(raw)),
+        _ => (Cow::Borrowed(raw), 1.0),
     };
     match prec {
         VecPrec::F32 if inv != 1.0 => hash_words(raw.iter().map(|x| (x * inv).to_bits())),
@@ -7048,7 +7238,7 @@ pub(crate) fn search_stored(
             }),
         };
         for ((v, sq), i) in four.chunks_mut(dim.max(1)).zip(sq).zip(at) {
-            let inv = if unit { unit_scale(sq) } else { 1.0 };
+            let inv = if unit { unit_in(v, sq) } else { 1.0 };
             let dist = measure(v, inv);
             if dist > worst {
                 continue;
@@ -7758,6 +7948,65 @@ mod tests {
         }
     }
 
+    /// A vector whose squares sum past an `f32`, or to a subnormal or zero
+    /// one, is made the unit vector its direction is, by every path that
+    /// makes one -- the arena's, a query's, a length -- and one whose sum
+    /// is normal keeps the bits it had: `[1e30, 0]` had been made zero,
+    /// `[1e-30, 0]` left as it was.
+    #[test]
+    fn a_vector_past_a_normal_sum_is_made_the_unit_one_its_direction_is() {
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let cases: [(&[f32], &[f32]); 7] = [
+            (&[1e30, 0.0], &[1.0, 0.0]),
+            (&[0.0, -1e-30], &[0.0, -1.0]),
+            (&[3e38, 3e38], &[h, h]),
+            (&[1e-44, -1e-44], &[h, -h]),
+            (&[1e-45, 0.0], &[1.0, 0.0]),
+            (&[2e19, 2e19, 2e19, 2e19], &[0.5, 0.5, 0.5, 0.5]),
+            (&[1e-20, 0.0, 0.0, 0.0], &[1.0, 0.0, 0.0, 0.0]),
+        ];
+        for (v, unit) in cases {
+            let sq = flat_sq(v);
+            assert!(!sq.is_normal(), "{v:?}");
+            let (raw, inv) = unit_of(v, sq);
+            let arena: Vec<f32> = raw.iter().map(|x| x * inv).collect();
+            let query = normalized(v);
+            for (got, want) in [(&arena, unit), (&query, unit)] {
+                for (g, w) in got.iter().zip(want) {
+                    assert!((g - w).abs() < 1e-6, "{v:?}: {got:?}, not {want:?}");
+                }
+            }
+            let mut copy = v.to_vec();
+            let inv_in = unit_in(&mut copy, sq);
+            assert_eq!(copy, raw.to_vec());
+            assert_eq!(inv_in.to_bits(), inv.to_bits());
+        }
+        assert_eq!(norm(&[1e30, 0.0]), 1e30);
+        assert_eq!(norm(&[-1e-40, 0.0]), 1e-40);
+        assert_eq!(
+            norm(&[3e38, 3e38]),
+            f32::INFINITY,
+            "its length is past an f32"
+        );
+        // A normal sum, a zero vector and one holding no number are as
+        // they were.
+        for v in [
+            &[3.0f32, 4.0][..],
+            &[1e19, 0.0],
+            &[0.0, 0.0],
+            &[f32::NAN, 1.0],
+            &[f32::INFINITY, 1.0],
+        ] {
+            let sq = flat_sq(v);
+            assert_eq!(rescale(v, sq), None, "{v:?}");
+            let (raw, inv) = unit_of(v, sq);
+            assert!(matches!(raw, Cow::Borrowed(_)));
+            assert_eq!(inv.to_bits(), unit_scale(sq).to_bits());
+        }
+        assert_eq!(normalized(&[3.0, 4.0]), vec![0.6, 0.8]);
+        assert_eq!(normalized(&[0.0, 0.0]), vec![0.0, 0.0]);
+    }
+
     /// A restore normalises the documents' vectors eight at a time, a share
     /// of nodes to a thread: the arena it ends with holds the bits the one it
     /// restored held, over tombstones between them and on either side of a
@@ -7776,9 +8025,24 @@ mod tests {
             let mut held = HashMap::new();
             // Three shares of the fill, the last of 45 nodes.
             let edge = FILL_SHARE as u64;
-            let items: Vec<(u64, Vec<f32>)> = (0..2 * edge + 45)
+            let mut items: Vec<(u64, Vec<f32>)> = (0..2 * edge + 45)
                 .map(|i| (i, (0..dim).map(|_| rng.next_f32() * 3.0 - 1.5).collect()))
                 .collect();
+            // Vectors whose squares sum past an f32 or below a normal one,
+            // made unit ones scaled by a power of two (`rescale`): in a
+            // batch of eight, in one short of it and at a share's edge.
+            if prec == VecPrec::F32 {
+                for (i, by) in [
+                    (2, 1e30f32),
+                    (5, 1e-30),
+                    (edge, 2e38),
+                    (2 * edge + 44, 1e-44),
+                ] {
+                    for x in &mut items[i as usize].1 {
+                        *x *= by;
+                    }
+                }
+            }
             ix.insert_batch(&items);
             // What a restore reads is the document's record, which holds
             // an f16 field's halves.

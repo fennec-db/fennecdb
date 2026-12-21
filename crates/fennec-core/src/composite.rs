@@ -457,8 +457,14 @@ impl CompositeIndex {
     /// Built from every row's key at once, handed in id order: natively
     /// sorted once and cut into chunks, a million keys of an int and a time
     /// in ... ms against ... inserted one at a time; the browser module
-    /// inserts them, a sort of these entries being code of its own there.
-    pub fn build(parts: Vec<Part>, rows: Vec<(DocId, RowKey)>) -> CompositeIndex {
+    /// inserts them, a sort of these entries being code of its own there,
+    /// stopped once it is short ([`crate::engine::stops`]): the chunks they
+    /// go into are made a key at a time, past the reserve where the keys
+    /// read had fit.
+    pub fn build(
+        parts: Vec<Part>,
+        rows: Vec<(DocId, RowKey)>,
+    ) -> crate::error::Result<CompositeIndex> {
         let mut ix = CompositeIndex::new(parts);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -477,9 +483,10 @@ impl CompositeIndex {
         }
         #[cfg(target_arch = "wasm32")]
         for (id, k) in rows {
+            crate::engine::stops()?;
             ix.insert(id, k);
         }
-        ix
+        Ok(ix)
     }
 
     /// The key of a row whose parts hold `vals`, in order.
@@ -1097,7 +1104,7 @@ mod build_tests {
             rows.push((id, k.clone()));
             one.insert(id, k);
         }
-        let all = CompositeIndex::build(parts, rows);
+        let all = CompositeIndex::build(parts, rows).unwrap();
         assert!(all.keys.iter().eq(one.keys.iter()));
         assert_eq!(all.apart, one.apart);
         assert_eq!(all.memory_bytes(), one.memory_bytes());

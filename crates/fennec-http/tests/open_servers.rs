@@ -60,7 +60,14 @@ fn ask(
 ) -> Answer {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let mut head = format!("{method} {target} HTTP/1.1\r\n");
+    // An HTTP/1.1 request naming no `Host` is refused (`http::read_head`):
+    // one naming none is sent as HTTP/1.0, which may.
+    let version = if host.is_some() {
+        "HTTP/1.1"
+    } else {
+        "HTTP/1.0"
+    };
+    let mut head = format!("{method} {target} {version}\r\n");
     if let Some(h) = host {
         head.push_str(&format!("Host: {h}\r\n"));
     }

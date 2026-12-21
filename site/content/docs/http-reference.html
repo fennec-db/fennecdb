@@ -635,6 +635,37 @@ caught up with its primary yet answers it <code>503</code>.</p>
 </pre>
 
 
+<h2 id="heads">Request heads</h2>
+
+<p>A request's line and headers are read as RFC 9112 writes them. What a
+server in front of fennecdb — a proxy, a load balancer, a WAF — could read
+another way is refused before anything runs, and the connection is closed
+after the answer:</p>
+<ul>
+  <li><b>The request line</b> is a method, a target and
+    <code>HTTP/1.1</code> or <code>HTTP/1.0</code>, one space between each.
+    A fourth word, two spaces, a tab or any other control character is
+    <code>400</code>; another version, <code>HTTP/2.0</code> among them,
+    <code>505</code>.</li>
+  <li><b>One <code>Host</code>.</b> An HTTP/1.1 request names exactly one: a
+    name or an address, and its port if any. None, two, or one that is empty or holds
+    a space, a comma or <code>@</code> is <code>400</code>. An HTTP/1.0
+    request may name none. Every HTTP client sends it for you.</li>
+  <li><b>One <code>Authorization</code>.</b> Two are <code>400</code>.</li>
+  <li><b>No encoded slash in the path.</b> A path is percent-decoded before
+    it is routed, so <code>/t/acme/%71uery</code> is
+    <code>/t/acme/query</code>, but a <code>%2F</code> in it
+    (<code>/t/acme%2Fnotes</code>) is <code>400</code>: a proxy reading the
+    path as sent would see one segment where fennecdb would see two. A
+    query string's value may hold <code>%2F</code>.</li>
+  <li><b>The head</b>, the request line and headers together, is at most
+    64 KiB (<code>431</code>).</li>
+</ul>
+<p><code>Connection: close</code> among any of a request's
+<code>Connection</code> values closes the connection after its answer, as
+<code>Connection: keep-alive, close</code> asks.</p>
+
+
 <h2 id="bodies">Request bodies</h2>
 
 <p>A body comes with its <code>Content-Length</code> or
@@ -808,7 +839,7 @@ SDK's error carries the rest; the outcome and its position are the Go,
 <table>
 <thead><tr><th>Status</th><th>Means</th><th>What to do</th></tr></thead>
 <tbody>
-<tr><td class="n">400</td><td>a statement that does not parse or run, a bad parameter; a body framed two ways (<a href="#bodies">Request bodies</a>); <code>If-Match</code> or <code>If-None-Match</code> off a row's route (<a href="#conditional">Writing over the row you read</a>)</td><td>fix the request</td></tr>
+<tr><td class="n">400</td><td>a statement that does not parse or run, a bad parameter; a head or a body read two ways (<a href="#heads">Request heads</a>, <a href="#bodies">Request bodies</a>); <code>If-Match</code> or <code>If-None-Match</code> off a row's route (<a href="#conditional">Writing over the row you read</a>)</td><td>fix the request</td></tr>
 <tr><td class="n">401</td><td>no token, or a wrong one; <code>"code": "token_expired"</code> where its <code>exp</code> passed</td><td>a fresh token from its issuer, at a 401 naming no code too; one minted again and refused the same waits for what minting does not change -- a key the server has not fetched yet, an <code>nbf</code> its clock has not reached (<a href="/docs/auth#expiry">Expiry</a>)</td></tr>
 <tr><td class="n">403</td><td>outside the token's rules — a row, a field, a change no transition names, a <code>returning</code> row it may not read, the write put back whole, a <code>PUT /&lt;name&gt;/&lt;id&gt;</code> — a write to a replica or a read-only server, or one marked <code>Fennec-Read</code></td><td>write where it is taken</td></tr>
 <tr><td class="n">404</td><td>a collection, field or tenant that is not there</td><td></td></tr>
@@ -818,11 +849,13 @@ SDK's error carries the rest; the outcome and its position are the Go,
 <tr><td class="n">413</td><td>a body past the ceiling, 64 MB, by its length or its chunks</td><td>send less at once</td></tr>
 <tr><td class="n">422</td><td>an <code>Idempotency-Key</code> sent with another request</td><td>a new key for a new request</td></tr>
 <tr><td class="n">429</td><td>a tenant's quota of <code>streams</code>, <code>held</code>, <code>requests</code>, <code>writes</code> or <code>write_bytes</code>; a scoped caller past <code>--request-rate</code> on any route or <code>--call-rate</code>, nothing of the request run (<a href="/docs/http-access#request-rate">Requests a second</a>)</td><td>come back after <code>retry_after_ms</code></td></tr>
+<tr><td class="n">431</td><td>a request head, its line and headers, past 64 KiB (<a href="#heads">Request heads</a>)</td><td>send fewer or shorter headers</td></tr>
 <tr><td class="n">500</td><td>outcome unknown (<code>"outcome": "unknown"</code>): a write a tenant's node landed and answered after its lease from the router lapsed — its tenant may have been failed over without it, or still be there with it; a <code>/batch</code> that ran a statement at a time says how far it got, its <code>seq</code> the last landed statement's</td><td>send it again with the same <code>Idempotency-Key</code>; without one, wait a lease and a tenth (<code>--auto-failover</code> × 1.1) after the answer — until the tenant settles the node answers reads with the write in them, one sent with <code>Fennec-After</code> too — then read it back, or send a read with <code>Fennec-After</code> and <code>Fennec-History</code> set to its <code>seq</code> and <code>history</code>, which a primary without it answers 504 (for a batch, a 504 does not say which earlier statements survived: read those back)</td></tr>
 <tr><td class="n">500</td><td>an fsync that failed under <code>--sync always</code>: the write may or may not be on the disk, and the server takes no write until its file is opened again</td><td>restart the server, then read the write back, or send it again with the same <code>Idempotency-Key</code></td></tr>
 <tr><td class="n">502</td><td>through <code>fennec-shard</code>: the tenant's node took the request whole and its connection ended before an answer, or it began its answer and broke it off — it may have run</td><td>read to learn whether it ran, or send it again with the same <code>Idempotency-Key</code></td></tr>
 <tr><td class="n">503</td><td>too many connections or subscriptions; a connection the server could make no thread for, at its thread limit; a tenant being moved or failed over; a node going down. One written as the connection was taken, before the request was read, says so in <code>Fennec-Unserved</code> (<code>ceiling</code> or <code>no_thread</code>): the request never ran. Through <code>fennec-shard</code>, a request the router never got to the tenant's node — refused, or not answered in time — says so in <code>Fennec-Unsent: 1</code>: it never ran either</td><td>come back after <code>Retry-After</code> seconds; a request that never ran goes again as it is</td></tr>
 <tr><td class="n">504</td><td>a <code>Fennec-After</code> change, sent with a read, a subscription or a <code>/_changes</code> page, that did not reach a replica in the wait, or one a primary's history does not hold — lost in a failover; <code>seq</code> and <code>history</code> say where it stands</td><td>ask again, or ask the primary; take the primary's position as yours</td></tr>
+<tr><td class="n">505</td><td>a request line naming another version than <code>HTTP/1.1</code> or <code>HTTP/1.0</code>, <code>HTTP/2.0</code> among them (<a href="#heads">Request heads</a>)</td><td>speak HTTP/1.1</td></tr>
 <tr><td class="n">507</td><td>past <code>--max-memory</code>, or a tenant's quota of <code>bytes</code> or <code>rows</code>; the write put back whole</td><td>delete, then write again: waiting does not help</td></tr>
 </tbody>
 </table>

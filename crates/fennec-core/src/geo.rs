@@ -696,16 +696,22 @@ impl GeoIndex {
     }
 
     /// Built in one pass from each row's point: sorted once and cut into
-    /// chunks, as the ordered index is.
-    pub fn build(rows: &mut dyn Iterator<Item = (DocId, (f64, f64))>) -> GeoIndex {
+    /// chunks, as the ordered index is, and refused as it is in the browser
+    /// module (`sorted::keys_room`).
+    pub fn build(rows: &mut dyn Iterator<Item = (DocId, (f64, f64))>) -> Result<GeoIndex> {
+        use crate::sorted::{keys_room, most, no_room, radix_sort};
         let mut keys = Vec::new();
+        if !keys_room(&mut keys, most(rows.size_hint())) {
+            return Err(no_room());
+        }
         for (id, p) in rows {
             keys.push((key(p), id));
         }
-        crate::sorted::radix_sort(&mut keys);
-        GeoIndex {
-            keys: Chunked::from_sorted(keys, None),
+        if !radix_sort(&mut keys) {
+            return Err(no_room());
         }
+        let keys = Chunked::from_sorted(keys, None);
+        crate::engine::stops().map(|()| GeoIndex { keys })
     }
 
     pub fn insert(&mut self, id: DocId, v: Option<&Value>) {
@@ -1106,7 +1112,7 @@ mod tests {
             );
             points.push((id, p));
         }
-        let ix = GeoIndex::build(&mut points.iter().map(|(id, p)| (*id, *p)));
+        let ix = GeoIndex::build(&mut points.iter().map(|(id, p)| (*id, *p))).unwrap();
         let at = |id: DocId| points[id as usize - 1].1;
         for q in 0..300 {
             let from = match q % 4 {

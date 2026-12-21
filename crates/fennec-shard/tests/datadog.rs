@@ -636,6 +636,7 @@ fn the_alert_rules_read_only_what_the_servers_expose() {
         "fennec_router_same_zone_copies",
         "fennec_router_tenants_unreplicated",
         "fennec_router_files_left",
+        "fennec_router_tenants_unhomed",
         "fennec_router_read_replicas_given_up",
         "fennec_quota_refused_total",
         "fennec_router_entry_clients_total",

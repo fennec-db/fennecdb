@@ -21,7 +21,7 @@ use super::fence::{Fence, Options, Status};
 use super::names::{self, Name};
 use super::read::{line_end, View};
 use super::records::{End, Kind, Start};
-use super::writer::{Images, LineWriter};
+use super::writer::{self, Images, LineWriter};
 use super::{damaged, fetch_small, Line, Timings, PLAIN_MOST};
 use crate::archive;
 use crate::seal::{self, Role};
@@ -59,6 +59,11 @@ pub struct Archiving {
     pub image_every: Duration,
     /// What no restore within it needs let go of, after each image.
     pub keep: Option<Duration>,
+    /// How long after it began a generation sweeps the uploads earlier
+    /// ones left again ([`writer::Resweep`]): [`super::root::SETTLED`] but
+    /// in a test. A node's archiver sweeps its root's at
+    /// [`crate::node_archive::bucket::NodeArchiving::settle`] instead.
+    pub settle: Duration,
     /// Who claims, as a generation's claim says it.
     pub host: String,
     pub version: String,
@@ -326,6 +331,9 @@ fn hold(
         after,
     };
     let mut w = LineWriter::begin(Arc::clone(line), gen, start, &history)?;
+    if let Some(e) = w.unswept() {
+        writer::say_swept(Err(e), report);
+    }
     w.on_put(fence.putting());
     let images = w.images();
     let imaged = line.objects.first(names::IMAGES)?.is_some();
@@ -602,7 +610,10 @@ fn images_beside(
     report: &(dyn Fn(&str) + Sync),
 ) {
     let mut due = Instant::now() + a.image_every;
+    // Counted from here, after the claim.
+    let mut resweep = writer::Resweep::after(a.settle);
     while !stop.load(Ordering::SeqCst) && !ended.load(Ordering::SeqCst) {
+        resweep.when_due(&*line.objects, images.gen(), report);
         if Instant::now() < due {
             std::thread::sleep(Duration::from_millis(50));
             continue;
