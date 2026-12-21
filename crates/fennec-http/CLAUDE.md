@@ -160,7 +160,8 @@ again alone (`fennec_ql::read_listed`).
 
 **[A seed goes in parts, read a page at a time.](../../docs/design/http.md#seeds-in-parts)**
 Past `SEED_PART` bytes of rows a seed is several `seed` events of one
-`seq` (`part` past the first, `more` before the last), each page read on
+`seq` (`part` past the first, `more` before the last), each `SEED_PART`
+and one row at most (`Part::push`), each page read on
 a pin with no lock held (`sse::send_seed`) -- the shape's own, or the rows
 the lock's answer names (`Database::pin_rows`) -- so no stream holds a
 seed whole; one read again after parts of it went out is sent from its

@@ -2258,9 +2258,9 @@ fn expired_event(seq: u64, dels: &[DocId]) -> String {
 pub const SEED_PART: usize = 1 << 20;
 
 /// A simulation's (`--cfg fennec_sim`, which no release is built with):
-/// short of a page of [`PAGE_FEWEST`] of its rows, so a shape past that
-/// page is seeded a part a page, as a mebibyte's rows are, without a
-/// mebibyte of rows in a run (`crates/fennec-sim`'s sync subject).
+/// short of a page of [`PAGE_FEWEST`] of its rows, so a shape past a KiB
+/// is seeded in parts, as a mebibyte's rows are, without a mebibyte of
+/// rows in a run (`crates/fennec-sim`'s sync subject).
 #[cfg(fennec_sim)]
 pub const SEED_PART: usize = 1 << 10;
 
