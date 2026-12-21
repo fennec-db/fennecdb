@@ -39,6 +39,13 @@ path = "src/main.rs"
 name = "all"
 path = "tests/all.rs"
 
+# Apart: each test holds three nodes, three routers and the proxies between
+# them for its whole run; beside the rest, the process passed macOS's
+# 2 048 threads a process at seventeen of them.
+[[test]]
+name = "region_leases"
+path = "tests/region_leases.rs"
+
 # Apart: reads the process's own counts.
 [[test]]
 name = "metrics"

@@ -15,6 +15,7 @@ mod cors;
 mod digests;
 mod directory_writes;
 mod fanout;
+mod gate;
 mod gzip;
 mod hooks;
 mod leases;
@@ -25,7 +26,7 @@ mod no_thread;
 #[path = "../../fennec-server/tests/older.rs"]
 mod older;
 mod openapi;
-mod region_leases;
+mod refusing;
 mod regions;
 mod replicas;
 mod request_rate;

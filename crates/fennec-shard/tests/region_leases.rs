@@ -12,6 +12,12 @@
 //! of it). A node of us is reached through a proxy too, which cuts it off
 //! from its region's router while its own clients still reach it.
 
+#[path = "gate.rs"]
+mod gate;
+#[allow(dead_code)]
+#[path = "refusing.rs"]
+mod refusing;
+
 use fennec_http::replication::{fresh_id, Follower, Replication};
 use fennec_http::tenants::{Replicated, Tenants};
 use fennec_shard::directory::Directory;
@@ -1170,7 +1176,7 @@ fn a_hook_set_while_its_tenant_moves_across_regions_is_refused() {
 
     // eu2, reached through a gate holding the move at its install.
     let eu2 = node("hooksmoving-eu2");
-    let gate = crate::hooks::Gate::to(&format!("127.0.0.1:{}", eu2.port));
+    let gate = crate::gate::Gate::to(&format!("127.0.0.1:{}", eu2.port));
     let body = format!(
         r#"{{"addr":"{}","token":"adm-hooksmoving-eu2","region":"eu","zone":"eu-b"}}"#,
         gate.addr
@@ -1233,12 +1239,9 @@ fn a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone() {
         200
     );
     // The lineage its node named, which the flip drops in its block.
-    assert_eq!(
-        crate::directory_writes::rows(&w.global_db, "lineages", "acme"),
-        1
-    );
+    assert_eq!(crate::refusing::rows(&w.global_db, "lineages", "acme"), 1);
 
-    let refusing = crate::directory_writes::refuse(&w.global_db, "lineages");
+    let refusing = crate::refusing::refuse(&w.global_db, "lineages");
     let (status, body) = shard(
         w.global,
         "POST",
@@ -1269,10 +1272,7 @@ fn a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone() {
         r#"{"region":"us"}"#,
     );
     assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        crate::directory_writes::rows(&w.global_db, "lineages", "acme"),
-        0
-    );
+    assert_eq!(crate::refusing::rows(&w.global_db, "lineages", "acme"), 0);
     assert_eq!(w.globally("acme"), (Some("@us".into()), false));
     let (status, body) = query(w.global, "acme", "get notes count");
     assert_eq!(status, 200, "{body}");
@@ -1299,7 +1299,7 @@ fn a_source_that_would_not_go_after_a_move_across_regions_is_said_and_noted() {
     });
     // us3, reached through a gate that ends its tenant's `DELETE`s unsent.
     let us3 = node("left-us3");
-    let gate = crate::hooks::Gate::to(&format!("127.0.0.1:{}", us3.port));
+    let gate = crate::gate::Gate::to(&format!("127.0.0.1:{}", us3.port));
     let body = format!(
         r#"{{"addr":"{}","token":"adm-left-us3","region":"us","zone":"us-c"}}"#,
         gate.addr
@@ -1401,7 +1401,7 @@ fn write_one(w: &World, tenant: &str) -> String {
 fn a_move_into_a_region_whose_directory_refuses_it_is_undone() {
     let w = World::new("intorefused");
     made_in_eu(&w, "acme");
-    let refusing = crate::directory_writes::refuse(&w.us_db, "tenants");
+    let refusing = crate::refusing::refuse(&w.us_db, "tenants");
     let (status, body) = move_to(&w, "acme", "us");
     // us's router's 500, relayed.
     assert_eq!(status, 502, "{body}");
@@ -1430,7 +1430,7 @@ fn a_move_out_of_a_region_whose_directory_refuses_the_release_is_undone() {
     w.replicated("acme");
     let held = w.files_of("acme");
     // The release drops its lineage; the export and the thaw write none.
-    let refusing = crate::directory_writes::refuse(&w.us_db, "lineages");
+    let refusing = crate::refusing::refuse(&w.us_db, "lineages");
     let (status, body) = move_to(&w, "acme", "eu");
     assert_eq!(status, 502, "{body}");
     assert!(body.contains("the directory's disk is gone"), "{body}");
@@ -1465,7 +1465,7 @@ fn a_move_whose_flip_is_refused_after_the_release_is_finished_by_a_repair() {
     w.replicated("acme");
     assert_eq!(w.gauge(w.global, "fennec_router_tenants_unhomed"), "0");
 
-    let refusing = crate::directory_writes::refuse(&w.global_db, "lineages");
+    let refusing = crate::refusing::refuse(&w.global_db, "lineages");
     let (status, body) = move_to(&w, "acme", "eu");
     assert_eq!(status, 500, "{body}");
     assert!(
@@ -1877,7 +1877,7 @@ fn a_move_whose_undoing_cannot_be_noted_is_left_whole_and_finished_forward() {
     w.replicated("acme");
     assert!(write_one(&w, "acme").contains(r#""count":2"#));
 
-    let releasing = crate::directory_writes::refuse(&w.us_db, "lineages");
+    let releasing = crate::refusing::refuse(&w.us_db, "lineages");
     // The note and its landing go through; marking it undone does not.
     let moves = Arc::new(AtomicUsize::new(2));
     let plugin = RefuseMovesAfter(Arc::clone(&moves));
@@ -1908,9 +1908,9 @@ fn a_move_whose_undoing_cannot_be_noted_is_left_whole_and_finished_forward() {
 }
 
 /// eu2, the global directory's, reached through a gate.
-fn eu2_gated(w: &World) -> (Node, crate::hooks::Gate) {
+fn eu2_gated(w: &World) -> (Node, crate::gate::Gate) {
     let eu2 = node(&format!("{}-eu2", w.tag));
-    let gate = crate::hooks::Gate::to(&format!("127.0.0.1:{}", eu2.port));
+    let gate = crate::gate::Gate::to(&format!("127.0.0.1:{}", eu2.port));
     let body = format!(
         r#"{{"addr":"{}","token":"adm-{}-eu2","region":"eu","zone":"eu-b"}}"#,
         gate.addr, w.tag
@@ -1976,7 +1976,7 @@ fn a_move_held_between_its_release_and_its_flip_is_noted_there_and_counted_by_no
     let w = World::new("heldrelease");
     made_in_eu(&w, "acme");
     let us3 = node("heldrelease-us3");
-    let gate = crate::hooks::Gate::to(&format!("127.0.0.1:{}", us3.port));
+    let gate = crate::gate::Gate::to(&format!("127.0.0.1:{}", us3.port));
     let body = format!(
         r#"{{"addr":"{}","token":"adm-heldrelease-us3","region":"us","zone":"us-c"}}"#,
         gate.addr
