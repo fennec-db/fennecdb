@@ -51,7 +51,7 @@ use crate::Config;
 use fennec_core::json;
 use fennec_core::prelude::*;
 use std::cell::Cell;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -372,6 +372,18 @@ fn read(text: &str) -> std::result::Result<Message, Reply> {
         }
     };
     let response = member(&members, "result").is_some() || member(&members, "error").is_some();
+    // A request and a response are two shapes (JSON-RPC 2.0, MCP's base
+    // protocol): a message naming a method beside a result or an error was
+    // run as the request, where a proxy or an auditor sorting messages by
+    // `result` took it for an answer.
+    if response && method.is_some() {
+        return Err(Reply::error(
+            400,
+            id.as_ref(),
+            INVALID_REQUEST,
+            "a message is a request or a response: one naming its `method` carries no `result` or `error`",
+        ));
+    }
     Ok(Message {
         id,
         method,
@@ -545,12 +557,34 @@ fn decoded(v: &str) -> Option<String> {
 
 /// `initialize`, the handshake revisions' first request: the version the
 /// client asked for when it is one served here, the newest one otherwise
-/// -- the client goes on with it or leaves.
+/// -- the client goes on with it or leaves. Its three members are the
+/// revision's to require: a version that is no string, capabilities that
+/// are no object or a client named without its name and version are
+/// refused (`-32602`), where a missing version was read as none and given
+/// the newest -- a broken client got a handshake rather than its error.
 fn initialize(id: &Value, params: &[(String, Value)]) -> Reply {
-    let asked = match member(params, "protocolVersion") {
-        Some(Value::Text(v)) => v.as_str(),
-        _ => "",
+    fn text<'a>(m: &'a [(String, Value)], k: &str) -> Option<&'a str> {
+        match member(m, k) {
+            Some(Value::Text(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+    let refuse = |why: &str| Reply::error(400, Some(id), INVALID_PARAMS, why);
+    let Some(asked) = text(params, "protocolVersion") else {
+        return refuse("`initialize` names its protocolVersion, a string");
     };
+    if !matches!(member(params, "capabilities"), Some(Value::Object(_))) {
+        return refuse("`initialize` names the client's capabilities, an object");
+    }
+    let named = match member(params, "clientInfo") {
+        Some(Value::Object(info)) => text(info, "name").and(text(info, "version")).is_some(),
+        _ => false,
+    };
+    if !named {
+        return refuse(
+            "`initialize` names its clientInfo, an object whose name and version are strings",
+        );
+    }
     let version = LEGACY.iter().find(|v| **v == asked).unwrap_or(&LEGACY[0]);
     let mut body = String::from("\"protocolVersion\":");
     json::escape_into(&mut body, version);
@@ -1021,11 +1055,16 @@ fn counted(
     // its reads are not, as no read is.
     if writes && crate::audit::on() {
         use crate::audit::Field;
-        let mut fields = vec![("tool", Field::Text(name)), ("failed", Field::Bool(failed))];
-        if let Some(t) = tenant {
-            fields.push(("tenant", Field::Text(t)));
-        }
-        crate::audit::event("mcp", &fields);
+        // On the stack, sliced to the tenant's field where there is one:
+        // built as a `Vec`, an allocation and its free, it cost an audited
+        // write tool's call on a tenant node 1% (#966's independent check).
+        let fields = [
+            ("tool", Field::Text(name)),
+            ("failed", Field::Bool(failed)),
+            ("tenant", Field::Text(tenant.unwrap_or_default())),
+        ];
+        let n = if tenant.is_some() { 3 } else { 2 };
+        crate::audit::event("mcp", &fields[..n]);
     }
 }
 
@@ -1054,9 +1093,56 @@ pub(crate) fn metrics(out: &mut crate::metrics::Text) {
 
 // ------------------------------------------------------------ stdio
 
-/// The longest message a stdio session reads: the HTTP endpoint's body
-/// ceiling, which a line has no other.
-const LINE_MOST: usize = 64 << 20;
+/// The longest message a stdio session reads, its `\n` counted, and the
+/// longest answer the bridge reads: the HTTP endpoint's body ceiling, which
+/// a line has no other.
+pub(crate) const LINE_MOST: usize = 64 << 20;
+
+/// What [`line_within`] read.
+pub(crate) enum Line {
+    /// The input ended.
+    End,
+    /// A line within the bound, its `\n` with it unless the input ended.
+    Read,
+    /// A line past the bound, read past and kept none of.
+    Past,
+}
+
+/// The next line of `input` into `line`, read no further than `most` bytes.
+/// Past them its rest is read and let go a buffer at a time to its `\n`, so
+/// the line after it is served: a line read whole before it was measured
+/// held as much memory as its sender wrote before a newline, for ever with
+/// none.
+pub(crate) fn line_within(
+    input: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    most: usize,
+) -> std::io::Result<Line> {
+    line.clear();
+    let room = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
+    if (&mut *input).take(room).read_until(b'\n', line)? == 0 {
+        return Ok(Line::End);
+    }
+    if line.len() <= most {
+        return Ok(Line::Read);
+    }
+    if line.last() != Some(&b'\n') {
+        loop {
+            let available = input.fill_buf()?;
+            if available.is_empty() {
+                break;
+            }
+            let end = available.iter().position(|b| *b == b'\n');
+            let n = end.map_or(available.len(), |i| i + 1);
+            input.consume(n);
+            if end.is_some() {
+                break;
+            }
+        }
+    }
+    *line = Vec::new();
+    Ok(Line::Past)
+}
 
 /// The stdio binding over a database this process holds (`fennec mcp
 /// --file`): a message a line in, an answer a line out, until the input
@@ -1069,20 +1155,19 @@ pub fn serve_lines(
     serving();
     let mut line = Vec::new();
     loop {
-        line.clear();
-        if input.read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
-        }
-        let reply = match std::str::from_utf8(&line) {
-            _ if line.len() > LINE_MOST => Reply::error(
+        let reply = match line_within(&mut input, &mut line, LINE_MOST)? {
+            Line::End => return Ok(()),
+            Line::Past => Reply::error(
                 400,
                 None,
                 INVALID_REQUEST,
                 &format!("a message longer than {LINE_MOST} bytes"),
             ),
-            Ok(text) if text.trim().is_empty() => continue,
-            Ok(text) => answer(ctx, text, None),
-            Err(_) => Reply::error(400, None, PARSE_ERROR, "the line is not UTF-8"),
+            Line::Read => match std::str::from_utf8(&line) {
+                Ok(text) if text.trim().is_empty() => continue,
+                Ok(text) => answer(ctx, text, None),
+                Err(_) => Reply::error(400, None, PARSE_ERROR, "the line is not UTF-8"),
+            },
         };
         // What a statement noted for the HTTP endpoint's counts, which a
         // stdio session keeps none of.
@@ -1108,6 +1193,39 @@ mod tests {
         );
         assert_eq!(decoded(&enc).as_deref(), Some("Hello, 世界"));
         assert_eq!(decoded("=?base64?***?="), None);
+    }
+
+    /// A line is read no further than its bound, and past it read past to
+    /// its end a buffer at a time, keeping none of it, so the next line is
+    /// read whole: whether the long one ends in its buffer, beyond it, or
+    /// not at all.
+    #[test]
+    fn a_line_past_its_bound_is_read_past_and_the_next_one_is_served() {
+        let read = |wire: &[u8]| {
+            // A buffer of 4: the rest of a long line spans several.
+            let mut r = std::io::BufReader::with_capacity(4, wire);
+            let mut line = Vec::new();
+            let mut got = Vec::new();
+            loop {
+                match line_within(&mut r, &mut line, 8).unwrap() {
+                    Line::End => return got,
+                    Line::Read => got.push(String::from_utf8(line.clone()).unwrap()),
+                    Line::Past => {
+                        assert_eq!(line.capacity(), 0, "kept what it read past");
+                        got.push("PAST".into());
+                    }
+                }
+            }
+        };
+        assert_eq!(read(b"1234567\nab\n"), ["1234567\n", "ab\n"]);
+        // Eight bytes with the `\n` is the bound; nine is past it.
+        assert_eq!(read(b"12345678\nab\n"), ["PAST", "ab\n"]);
+        assert_eq!(
+            read(b"123456789012345678901234567890\nab\n"),
+            ["PAST", "ab\n"]
+        );
+        assert_eq!(read(b"123456789012345678901234567890"), ["PAST"]);
+        assert_eq!(read(b"ab\n12345678901\n\ncd"), ["ab\n", "PAST", "\n", "cd"]);
     }
 
     /// A caller's calls are counted by its issuer, its subject and the

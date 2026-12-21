@@ -1541,12 +1541,62 @@ fn a_handshake_client_initializes_and_calls_without_a_session() {
         None,
         1,
         "initialize",
-        r#"{"protocolVersion":"2024-11-05","capabilities":{}}"#,
+        r#"{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"old","version":"1"}}"#,
     );
     assert_eq!(
         text(at(&a.json(), &["result", "protocolVersion"])),
         "2025-11-25"
     );
+    // Its three members are required, each of its type: refused, not
+    // given the newest revision.
+    for (params, names) in [
+        (
+            r#"{"capabilities":{},"clientInfo":{"name":"c","version":"1"}}"#,
+            "protocolVersion",
+        ),
+        (
+            r#"{"protocolVersion":20251125,"capabilities":{},"clientInfo":{"name":"c","version":"1"}}"#,
+            "protocolVersion",
+        ),
+        (
+            r#"{"protocolVersion":"2025-11-25","clientInfo":{"name":"c","version":"1"}}"#,
+            "capabilities",
+        ),
+        (
+            r#"{"protocolVersion":"2025-11-25","capabilities":[],"clientInfo":{"name":"c","version":"1"}}"#,
+            "capabilities",
+        ),
+        (
+            r#"{"protocolVersion":"2025-11-25","capabilities":{}}"#,
+            "clientInfo",
+        ),
+        (
+            r#"{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c"}}"#,
+            "clientInfo",
+        ),
+        (
+            r#"{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":1}}"#,
+            "clientInfo",
+        ),
+        (
+            r#"{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":"c 1"}"#,
+            "clientInfo",
+        ),
+    ] {
+        let a = n.legacy(None, 7, "initialize", params);
+        assert_eq!(
+            (a.status, error_code(&a)),
+            (400, -32602),
+            "{params}: {}",
+            a.body
+        );
+        assert_eq!(at(&a.json(), &["id"]), &Value::Int(7));
+        assert!(
+            text(at(&a.json(), &["error", "message"])).contains(names),
+            "{}",
+            a.body
+        );
+    }
 
     let a = n.post_raw(
         "POST",
@@ -1636,6 +1686,29 @@ fn what_is_not_one_request_is_refused_by_the_transport() {
         r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
     );
     assert_eq!(a.status, 400);
+    // A request carrying a result or an error is no request: refused, and
+    // the tool it names never runs.
+    for extra in [r#""result":{}"#, r#""error":{"code":1,"message":"m"}"#] {
+        let a = n.post_raw(
+            "POST",
+            "/_mcp",
+            &h,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"query","arguments":{{"query":"get docs count"}}}},{extra}}}"#
+            ),
+        );
+        assert_eq!((a.status, error_code(&a)), (400, -32600), "{}", a.body);
+        assert_eq!(at(&a.json(), &["id"]), &Value::Int(3));
+        assert_eq!(at(&a.json(), &["result"]), &Value::Null, "{}", a.body);
+        // A notification likewise.
+        let a = n.post_raw(
+            "POST",
+            "/_mcp",
+            &h,
+            &format!(r#"{{"jsonrpc":"2.0","method":"notifications/initialized",{extra}}}"#),
+        );
+        assert_eq!((a.status, error_code(&a)), (400, -32600), "{}", a.body);
+    }
     // Without the token, 401 as anywhere; a stranger's token likewise.
     let a = n.post_raw(
         "POST",
@@ -1942,7 +2015,7 @@ fn stdio_answers_a_line_with_a_line_and_a_notification_with_nothing() {
     );
     let input = format!(
         "{}\n{}\n\n{}\n{}\nnot json\n",
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         format_args!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"remember","arguments":{{"text":"stdio works"}},{meta}}}}}"#
@@ -1970,6 +2043,39 @@ fn stdio_answers_a_line_with_a_line_and_a_notification_with_nothing() {
     assert!(lines[3].contains("-32700"));
 }
 
+/// A line past stdio's 64 MiB is answered as one past it and read past,
+/// held no further than its bound, and the line after it is served.
+#[test]
+fn a_stdio_line_past_its_bound_is_refused_and_the_next_is_served() {
+    let mut db = Database::new();
+    setup(&mut db, DOCS);
+    let db = Arc::new(RwLock::new(db));
+    let cfg = Config::default();
+    let o = opts();
+    let ctx = mcp::Ctx {
+        db: &db,
+        cfg: &cfg,
+        who: &Who::Full,
+        opts: &o,
+        run: mcp::Run::local(),
+        tenant: None,
+    };
+    let mut input = vec![b' '; (64 << 20) + 1];
+    input.extend_from_slice(b"\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+    let mut out = Vec::new();
+    mcp::serve_lines(&ctx, &input[..], &mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    let v = fennec_core::json::parse_json(lines[0]).unwrap();
+    assert_eq!(at(&v, &["error", "code"]), &Value::Int(-32600));
+    assert!(text(at(&v, &["error", "message"])).contains("longer than 67108864 bytes"));
+    assert_eq!(
+        fennec_core::json::parse_json(lines[1]).unwrap(),
+        fennec_core::json::parse_json(r#"{"jsonrpc":"2.0","id":2,"result":{}}"#).unwrap()
+    );
+}
+
 #[test]
 fn the_bridge_carries_a_stdio_client_to_a_server_s_endpoint() {
     let n = start_scoped(Options {
@@ -1983,7 +2089,7 @@ fn the_bridge_carries_a_stdio_client_to_a_server_s_endpoint() {
         r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"{MODERN}","io.modelcontextprotocol/clientCapabilities":{{}}}}"#
     );
     let input = [
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.to_string(),
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
         // The handshake's version goes out as the header from here on.
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query","arguments":{"query":"get docs"}}}"#.to_string(),
@@ -2071,7 +2177,7 @@ fn the_bridge_reaches_an_https_endpoint() {
     let url = format!("https://localhost:{}/_mcp", n.port);
     let up = mcp::bridge::Upstream::parse(&url, Some(ROOT.into())).unwrap();
     let input = [
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query","arguments":{"query":"get docs"}}}"#,
     ]
