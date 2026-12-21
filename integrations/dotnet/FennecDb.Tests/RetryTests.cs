@@ -310,6 +310,22 @@ public sealed class RetryTests
         Assert.Equal(2, stub.Requests);
     }
 
+    // An event past the figure ends the subscription there, with an error event naming it, the events before it
+    // read: read whole, a line that never ended grew until the process ran out of memory.
+    [Fact]
+    public async Task AnEventPastTheFigureEndsTheSubscription()
+    {
+        var piece = new string('x', 1024);
+        using var stub = new Stub(_ => new(Headers: ["Content-Type: text/event-stream"],
+            Pieces: ["event: seed\ndata: {\"seq\":1,\"rows\":[]}\n\n", "event: change\ndata: " + piece,
+                piece, piece, piece, piece, piece]));
+        using var db = new FennecClient(stub.Url) { EventMost = 4 << 10 };
+        var events = new List<Event>();
+        await foreach (var ev in db.SubscribeAsync("docs")) events.Add(ev);
+        Assert.Equal(["seed", "error"], events.Select(e => e.Type));
+        Assert.Equal("an event past 128 MiB", events[1].Error);
+    }
+
     // A subscription's head is bounded by the Timeout, its body for as long as it is read.
     [Fact]
     public async Task ASubscriptionsTimeoutIsItsHeadAlone()
