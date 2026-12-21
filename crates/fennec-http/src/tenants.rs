@@ -6493,4 +6493,42 @@ mod tests {
         drop(synced);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A tenant a scheduled run opened is closed after its run, where
+    /// nothing beside the queries holds its database: this registry is
+    /// kept apart from the process's compacter and graph keeper
+    /// ([`keep_apart`]), and the sweeper first looks a minute after an
+    /// open. `node_scheduled.rs`' tenants are not, and the compacter's look
+    /// puts their close off (`db_in_use`): those tests wait for the close
+    /// whoever makes it (`closed_unused`), and read this one no more.
+    #[test]
+    fn a_run_closes_the_tenant_it_opened() {
+        fennec_ql::install();
+        let dir = scratch("run-closes");
+        let reg = Arc::new(Tenants::new(&dir).unwrap());
+        keep_apart(&reg);
+        let node = crate::schedule::Node::attach(&reg, false);
+        node.learn();
+        let now = || fennec_core::time::now_ms().unwrap();
+        {
+            let t = reg.create("acme").unwrap();
+            let mut g = t.db.write().unwrap();
+            g.set_clock(Some(now() - 2 * 3_600_000));
+            for q in [
+                "create collection ticks (slot timestamp)",
+                "create statement tick every 1h as insert ticks {slot: slot()}",
+            ] {
+                g.execute(&fennec_ql::parse_one(q).unwrap()).unwrap();
+            }
+            g.set_clock(None);
+        }
+        assert_eq!(reg.close_idle(Duration::ZERO), 1);
+        // Read after the close, which named the tenant to look at then.
+        let runs = node.pass(now());
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(node.opens(), 1);
+        assert!(reg.stats().open.is_empty(), "closed after its run");
+        drop((node, reg));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
