@@ -355,20 +355,26 @@ rest's head is judged before a byte of its body reaches the caller's
 writer (`fits`), whether it then comes whole or is cut again -- a `206`
 from the cut to the object's end, its `Content-Length` that range's, its
 total the one held, its ETag, where it names one, the one `If-Match`
-held it to -- and chunks must bring it to that end. A `206` short of the
+held it to -- and chunks must bring it to that end; from the object's
+start only a `200` is. A `206` short of the
 end passed as the whole object, and a `200` or a `206` from elsewhere,
 cut off, had its bytes counted and read on from, until an outside
-review (20 December 2026). A first answer in chunks
+review (20 December 2026); any other `2xx`, a transforming proxy's `203`,
+did so too until its second round (21 December). A first answer in chunks
 names no length: the rest is held to the first `206`'s total. Chunks cut
 after their last data byte -- in the line of the zero-size chunk or its
 trailers -- go on from the object's length, where a `416` naming it
 (`Content-Range: bytes */<length>`, which RFC 9110 asks of a store and
 does not oblige) is the read whole, `If-Match` judged before `Range`. A
-try that moved the read on starts the patience and the backoff again:
-the patience is for a store that does not answer, and a large image's
-restore over a slow link, cut once after streaming for longer, was
-given up on at that cut; a store cutting every try after a byte holds
-the read a try's bound for each of its bytes. The caller's writer
+try that moved the read on by 64 KiB at the least (`RENEWS`) starts the
+patience and the backoff again: the patience is for a store that does
+not answer, and a large image's restore over a slow link, cut once after
+streaming for longer, was given up on at that cut. One that moved it
+less starts nothing: renewed by any byte, a store cutting every try
+after one held a read a try's bound and a backoff for each of its bytes,
+a fence's slot read of a kilobyte for hours where its client is bounded
+to a lease's renewal (the review's second round); one cutting every try
+past 64 KiB holds the read a try for each 64 KiB of it. The caller's writer
 interrupted is written again, never a failure of its own; one taking
 none of a write is, handed back at once rather than asking the store
 for its patience. A connection is kept for the next request only where
