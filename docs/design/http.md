@@ -2592,7 +2592,11 @@ replica waits as it waits a lease's
 ([native-and-sync.md](native-and-sync.md#answers-held-to-a-figure)).
 Sent, every client read 128 MiB of it, ended the stream and opened it
 again at its backoff, for good, told only the figure (the review of the
-pull request that set the figure). Changes are the rows written past the
+pull request that set the figure). The check costs a comparison a part:
+30 rounds of 100 000 rows of about 50 bytes pushed into parts counted
+2 698 945 890 instructions retired with it and 2 698 942 046 without
+(`time -l`, medians of eight runs each alternated, an M-series Mac), the
+same build's middle six runs 49 000 apart. Changes are the rows written past the
 stream's cursor, as many as the ring holds, of any width: where their
 event would pass the figure they go as a seed in parts of the change
 they reach (`Stream::change`, `Told::Past`), counted as an overrun, which
