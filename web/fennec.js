@@ -2362,9 +2362,9 @@ const RETRY_AFTER_MAX_MS = 3_600_000;
  * stream 90 s for its head and each piece (a keep-alive comes every 20 s),
  * as Kotlin's and Dart's transports: past it the request is aborted, a
  * write sent again under its key, a stream opened from its cursor -- a
- * silent proxy held them till a reload. A body is given 30 s more a
- * `BODY_PIECE`, as Dart sends each piece: `fetch` shows no upload's
- * progress. `BOUNDS` sets them for the tests.
+ * silent proxy held them till a reload. A body past a `BODY_PIECE` of
+ * UTF-8 is given 30 s more each, as Dart sends each piece: `fetch` shows
+ * no upload's progress. `BOUNDS` sets them for the tests.
  */
 const SYNC_BOUNDS = { request: 30000, stream: 90000 };
 const BODY_PIECE = 65536;
@@ -2411,13 +2411,15 @@ function said(body) {
 /**
  * `res` as `sseEvents` reads it, `c`'s clock running `ms` only while a
  * piece is waited for: the server's silence is bounded, never the time a
- * seed's part takes to land.
+ * seed's part takes to land. Held at a piece by a tick past any end, which
+ * sets no timer: stopped by `end(true)`, each piece cleared one and set
+ * another, 0.6 us.
  */
 function paced(res, c, ms) {
   const r = res.body.getReader();
   const read = () => {
     c.tick(ms);
-    return r.read().finally(() => c.end(true));
+    return r.read().finally(() => c.tick(Infinity));
   };
   return { body: { getReader: () => ({ read, cancel: (why) => r.cancel(why) }) } };
 }
@@ -3516,7 +3518,10 @@ export class FennecSync {
   async #call(method, path, body, headers) {
     if (this.#token) headers.authorization = `Bearer ${this.#token}`;
     const ms = this.#bounds.request;
-    const c = bounded(this.#abort.signal, body == null ? ms : ms * (1 + Math.ceil(body.length / BODY_PIECE)));
+    // A body's UTF-8 bytes, counted only where they may pass a piece: a
+    // UTF-16 unit is three at most.
+    const n = body?.length * 3 > BODY_PIECE ? new TextEncoder().encode(body).length : 0;
+    const c = bounded(this.#abort.signal, n > BODY_PIECE ? ms * (1 + Math.ceil(n / BODY_PIECE)) : ms);
     try {
       const res = await this.#fetch(`${this.#url}${path}`, { method, headers, body, signal: c.signal });
       return [res.status, Number(res.headers?.get?.('fennec-seq')) || 0, await textOf(res, c, ms)];

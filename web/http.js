@@ -977,16 +977,22 @@ export async function* sseEvents(res) {
   // no better (2.6 s for 50 MB).
   let held = [];
   let tail = ''; // the last character held, for a blank line straddling two pieces
-  let cr = false; // a piece ended in `\r`: whether `\n` follows is for the next
+  // A piece ended in `\r`, which ended its line there: a `\n` starting the
+  // next is that line's end too. Held for the next piece, an event a lone
+  // `\r` ended came only with the stream's next write.
+  let cr = false;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       let t = done ? decoder.decode() : decoder.decode(value, { stream: true });
-      if (cr) t = '\r' + t;
-      // At the end a `\r` ends its line, nothing to follow it.
-      cr = !done && t.endsWith('\r');
-      if (cr) t = t.slice(0, -1);
-      if (t.includes('\r')) t = t.replace(/\r\n?/g, '\n');
+      if (cr && t) {
+        cr = false;
+        if (t[0] === '\n') t = t.slice(1);
+      }
+      if (t.includes('\r')) {
+        cr = t.endsWith('\r');
+        t = t.replace(/\r\n?/g, '\n');
+      }
       let from = 0;
       if (tail === '\n' && t[0] === '\n') {
         const ev = eventOf(held.join(''));

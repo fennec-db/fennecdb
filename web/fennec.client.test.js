@@ -346,6 +346,27 @@ test('sseEvents reads the events of a stream cut anywhere', async () => {
   ]);
 });
 
+test('sseEvents yields an event its lone \\r ended before it reads the next piece', async () => {
+  // A source writing `data: a\r\r` and then nothing for a while: the event
+  // is whole, and EventSource dispatches it at once.
+  const pieces = ['data: a\r\r', 'data: b\r', '\r', 'data: c\r\n\r', '\n'];
+  const got = [];
+  const asked = []; // the events yielded when each piece was asked for
+  const body = new ReadableStream(
+    {
+      pull(c) {
+        asked.push(got.length);
+        if (pieces.length) c.enqueue(new TextEncoder().encode(pieces.shift()));
+        else c.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  for await (const ev of client.sseEvents({ body })) got.push(ev.data);
+  assert.deepEqual(got, ['a', 'b', 'c']);
+  assert.deepEqual(asked, [0, 1, 1, 2, 3, 3]);
+});
+
 test('sseEvents reads the same events at every cut: \\r\\n, \\n and lone \\r endings, \\r | \\n and \\n | \\n splits', async () => {
   const texts = [
     'event: seed\r\ndata: {"seq":1}\r\n\r\n: keepalive\r\n\r\nevent: change\r\ndata: a\r\ndata: b\r\n\r\n',
