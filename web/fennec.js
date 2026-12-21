@@ -41,7 +41,7 @@ import {
   statementOf,
   whole,
 } from './builder.js';
-import { FennecHttp, PROVED_MS, bounded, connect, heard, sseEvents, textOf } from './http.js';
+import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, bounded, connect, heard, sseEvents, textOf } from './http.js';
 
 export {
   FennecError, Query, Call, Param, from, call, or, and, not, raw, inc, expr, bucket, countDistinct, distance, first, last, param,
@@ -3513,7 +3513,7 @@ export class FennecSync {
 
   /**
    * A request's `[status, Fennec-Seq, body]`; status 0 when none came, nor
-   * its answer within `SYNC_BOUNDS`.
+   * its answer within `SYNC_BOUNDS` and `ANSWER_MOST`.
    */
   async #call(method, path, body, headers) {
     if (this.#token) headers.authorization = `Bearer ${this.#token}`;
@@ -3524,7 +3524,7 @@ export class FennecSync {
     const c = bounded(this.#abort.signal, n > BODY_PIECE ? ms * (1 + Math.ceil(n / BODY_PIECE)) : ms);
     try {
       const res = await this.#fetch(`${this.#url}${path}`, { method, headers, body, signal: c.signal });
-      return [res.status, Number(res.headers?.get?.('fennec-seq')) || 0, await textOf(res, c, ms)];
+      return [res.status, Number(res.headers?.get?.('fennec-seq')) || 0, await textOf(res, c, ms, ANSWER_MOST)];
     } catch (e) {
       return [0, 0, String((c.late ?? e)?.message ?? e)];
     } finally {
@@ -4398,14 +4398,18 @@ export class FennecSync {
         // Read for its code -- a token past its `exp` is refused at the open
         // too -- before the stream is cancelled: the abort throws the body
         // away, and a fetch read after it is told nothing.
-        const text = await res.text().catch(() => '');
+        const text = await textOf(res, c, ms, ANSWER_MOST).catch(() => '');
         if (s.stream !== ctl) return;
         this.#cancel(s);
         // Opened with a token since replaced, it opens again with that one.
         return this.#tokenRefused(said(text).code, carried) || this.#kick();
       }
       if (!res.ok || !res.body) {
-        const text = await res.text().catch(() => '');
+        // Past `ANSWER_MOST` the stream ends naming it, as the native core's.
+        const text = await textOf(res, c, ms, ANSWER_MOST).catch((e) => {
+          if (e?.message === ANSWER_PAST) throw e;
+          return '';
+        });
         refusal = { status: res.status, ...said(text) };
         const e = new FennecError(`could not open the subscription to \`${s.collection}\`: ${why(res.status, text)}`);
         throw Object.assign(e, { status: refusal.status }, refusal.quota && { quota: refusal.quota });

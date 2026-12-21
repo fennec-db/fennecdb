@@ -810,20 +810,39 @@ export function bounded(signal, ms) {
 }
 
 /**
+ * The most a replica takes of one answer -- a request's body, a refused
+ * stream's, one event of a stream -- the native core's `ANSWER_MOST`, one
+ * figure every transport holds: past it an answer is none (`ANSWER_PAST`)
+ * and an event ends its stream (`EVENT_PAST`). The server's largest is
+ * under it (docs/design/native-and-sync.md#answers-held-to-a-figure);
+ * unbounded, a broken or hostile server or a proxy's page grew one until
+ * the page ran out of memory.
+ */
+export const ANSWER_MOST = 128 * 2 ** 20;
+export const ANSWER_PAST = 'an answer past 128 MiB';
+const EVENT_PAST = 'an event past 128 MiB';
+
+/**
  * `res`'s body as text, each piece within `ms` of the last (`c`'s clock):
  * a long answer is read for as long as it comes, one that stops is given
  * up. Bounded whole, a long read failed at the timeout however steadily it
- * came.
+ * came. Past `most` bytes it is given up too, the body cancelled
+ * (`ANSWER_PAST`).
  */
-export async function textOf(res, c, ms) {
+export async function textOf(res, c, ms, most = Infinity) {
   const r = res.body?.getReader();
   if (!r) return c.tick(ms), res.text();
   const d = new TextDecoder();
   let s = '';
+  let n = 0;
   for (;;) {
     c.tick(ms);
     const { done, value } = await r.read();
     if (done) return s + d.decode();
+    if ((n += value.byteLength) > most) {
+      r.cancel().catch(() => {});
+      throw new FennecError(ANSWER_PAST);
+    }
     s += d.decode(value, { stream: true });
   }
 }
@@ -959,7 +978,9 @@ export function connect(url, opts = {}) {
  * reads them: `\r\n`, `\n` or a lone `\r` ends a line, a value loses one
  * leading space, `data:` lines are joined by `\n`, a nameless event is a
  * `message` and one with no `data:` line none. Exported, it takes other
- * services' streams, whose nameless events it dropped.
+ * services' streams, whose nameless events it dropped. An event held past
+ * `ANSWER_MOST` UTF-16 units -- never more than its UTF-8 bytes -- ends the
+ * stream there, thrown (`EVENT_PAST`), the events before it read.
  *
  * `fetch` rather than `EventSource` because of one header: `EventSource`
  * cannot carry `Authorization`, so the token would have to travel in the
@@ -976,6 +997,7 @@ export async function* sseEvents(res) {
   // 20 and 40 ms); `+=` then `indexOf` flattens V8's rope every time and is
   // no better (2.6 s for 50 MB).
   let held = [];
+  let size = 0; // the units `held` holds, `ANSWER_MOST` at most
   let tail = ''; // the last character held, for a blank line straddling two pieces
   // A piece ended in `\r`, which ended its line there: a `\n` starting the
   // next is that line's end too. Held for the next piece, an event a lone
@@ -997,14 +1019,17 @@ export async function* sseEvents(res) {
       if (tail === '\n' && t[0] === '\n') {
         const ev = eventOf(held.join(''));
         held = [];
+        size = 0;
         from = 1;
         if (ev) yield ev;
       }
       let i;
       while ((i = t.indexOf('\n\n', from)) >= 0) {
+        if (size + i - from > ANSWER_MOST) throw new FennecError(EVENT_PAST);
         held.push(t.slice(from, i));
         const ev = eventOf(held.join(''));
         held = [];
+        size = 0;
         from = i + 2;
         if (ev) yield ev;
       }
@@ -1012,6 +1037,7 @@ export async function* sseEvents(res) {
       if (done) return;
       const rest = t.slice(from);
       if (rest) {
+        if ((size += rest.length) > ANSWER_MOST) throw new FennecError(EVENT_PAST);
         held.push(rest);
         tail = rest[rest.length - 1];
       } else if (from) tail = '';
