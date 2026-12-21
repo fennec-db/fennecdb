@@ -498,7 +498,14 @@ router reads every answer whole, as before the ceiling.
 
 **Cost.** Under the ceiling nothing changed: the comparison of the length
 `answer_out` reads anyway, on a path it takes for every forward. The copy
-is `#[cold]` and out of line (`copy_out`). A length bound on every body the
+is `#[cold]` and out of line (`copy_out`), and faster than the whole read
+it replaces: an 80 MiB answer from a stand-in node forwarded in 9.2 ms
+held to a 1 MiB ceiling against 24.0 ms read whole, three runs each, the
+process's peak resident 84.9 MiB against 164.6 (the stand-in's 80 MiB
+among both) -- the read and the write overlap, and no 80 MiB is zeroed
+and faulted in (an `examples/copied` harness, December 2026, macOS 26).
+`fennec-shard`'s `__text` grew 2 432 bytes over the first cut's refusal,
+its stripped file none. A length bound on every body the
 router reads -- its own calls to a node, a move's image -- stays rejected
 ([pooled connections](#pooled-connections)): those are the router's, and
 an image is up to 1 GiB. `tests/answer_ceiling.rs` holds a read's answer, a

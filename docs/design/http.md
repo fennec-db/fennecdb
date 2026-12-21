@@ -3409,7 +3409,18 @@ holding a `compact`, the server's token's alone -- holds each read line as
 it runs to what the ceiling has left (`api::line_within`, a line written
 twice there) and stops at the one past it, the lines before it made, as at
 an error: measured once the last had run, a refusal would tell the lines
-made as not.
+made as not. Its cost, against the first cut and itself again as the
+control (`compare.py --bin`, an `examples/batches` harness, six identities,
+five rounds): a `set` and a `get` by id, 173 911 instructions a request,
++61 (+0.03%, SE 127), the control -82; two reads -303 (SE 123), the
+control -200; one `set` -63, the control +112 -- each the allocator's
+draw. `trace.py` counts the program's own code of one such batch at +309,
+`handle_batch` +148 of it: a first draft that moved each line's result
+through two closures and the block's answer through an `Option` and a
+tuple counted +563, its stops now out of line (`lines_made`,
+`block_past`). `render_batch` takes its predicate through a pointer: generic,
+each caller's copy grew `fennec-server` by some 700 bytes. The fixes grew
+its `__text` 4 544 bytes and its stripped file 16.
 
 **MCP's tools share the writer.** `tools::rows` -- the `search`, `query`,
 `get` and `recall` tools' answers -- writes through it to
