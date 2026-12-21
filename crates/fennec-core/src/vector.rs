@@ -4592,10 +4592,11 @@ impl VectorIndex {
         }
         let scaled = |x: f32, inv: f32| if inv != 1.0 { x * inv } else { x };
         // Over an f32 arena the vector as `Arena::push` scales it.
-        let (raw, inv) = match matches!(self.data, Arena::F32(_)) && self.spec.metric == Metric::Cosine {
-            true => unit_of(raw, flat_sq(raw)),
-            false => (Cow::Borrowed(raw), 1.0),
-        };
+        let (raw, inv) =
+            match matches!(self.data, Arena::F32(_)) && self.spec.metric == Metric::Cosine {
+                true => unit_of(raw, flat_sq(raw)),
+                false => (Cow::Borrowed(raw), 1.0),
+            };
         let raw = &*raw;
         let (hash, inv) = match &self.data {
             Arena::F32(_) => {
@@ -7913,10 +7914,20 @@ mod tests {
         }
         assert_eq!(norm(&[1e30, 0.0]), 1e30);
         assert_eq!(norm(&[-1e-40, 0.0]), 1e-40);
-        assert_eq!(norm(&[3e38, 3e38]), f32::INFINITY, "its length is past an f32");
+        assert_eq!(
+            norm(&[3e38, 3e38]),
+            f32::INFINITY,
+            "its length is past an f32"
+        );
         // A normal sum, a zero vector and one holding no number are as
         // they were.
-        for v in [&[3.0f32, 4.0][..], &[1e19, 0.0], &[0.0, 0.0], &[f32::NAN, 1.0], &[f32::INFINITY, 1.0]] {
+        for v in [
+            &[3.0f32, 4.0][..],
+            &[1e19, 0.0],
+            &[0.0, 0.0],
+            &[f32::NAN, 1.0],
+            &[f32::INFINITY, 1.0],
+        ] {
             let sq = flat_sq(v);
             assert_eq!(rescale(v, sq), None, "{v:?}");
             let (raw, inv) = unit_of(v, sq);
@@ -7948,7 +7959,12 @@ mod tests {
             // made unit ones scaled by a power of two (`rescale`): in a
             // batch of eight, in one short of it and at a share's edge.
             if prec == VecPrec::F32 {
-                for (i, by) in [(2, 1e30f32), (5, 1e-30), (edge, 2e38), (2 * edge + 44, 1e-44)] {
+                for (i, by) in [
+                    (2, 1e30f32),
+                    (5, 1e-30),
+                    (edge, 2e38),
+                    (2 * edge + 44, 1e-44),
+                ] {
                     for x in &mut items[i as usize].1 {
                         *x *= by;
                     }

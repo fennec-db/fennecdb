@@ -45,9 +45,9 @@ parameters -- fennec-ql's lexer and parser, the JSON reader, then
 `fennec_abi::prepare` -- asks `read_on` as it goes, refused once the call
 gave the reserve up. What doubles past the reserve falls back rather than
 trap: a segment is sealed short (`land_sealed`), the id index and the
-documents' maps grow by what the write needs (`doubled_or_short`), the token
-list and a block's frames (`frames_hold`) by `try_reserve` or the statement
-is refused -- a structure that comes to double past 4 MiB in the module owes
+documents' maps keep an id apart (`doubled_or_short`), the token
+list and a block's frames (`frames_hold`) grow by `try_reserve` or the
+statement is refused -- a structure that comes to double past 4 MiB in the module owes
 the same. So are asked before they grow: a graph's arrays for the nodes a
 `put` or a `set` places, to a power of two of nodes, and a `@hash` table
 for their keys, a `put` once, a `set` only where a table is full or it

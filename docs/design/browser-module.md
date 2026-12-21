@@ -336,9 +336,20 @@ to 29 MiB of 32, the module trapped 18 times before and none after.
 What asks more than the reserve at once falls back where the memory has no
 room to double it. A segment is sealed short of 8 MiB and another begun
 (`Store::land_sealed`), a `Mark` putting a block that sealed one back as
-one that filled it; the id index and the documents' maps grow by what the
-write needs and leave the module short (`doubled_or_short`), so every write
-that needs them to grow again is refused. The token list and a block's
+one that filled it; the id index and the documents' maps leave the module
+short and keep the id apart, in the map their ids past the array go to
+(`doubled_or_short`), so every write that needs them to grow again is
+refused. They grew by what the write needed until review 11 (#104): a copy
+of the whole array, which past the reserve the failed doubling had given up
+found no room either -- 2^19 rows' index of 4 MiB, a memory capped at 64
+MiB filled but for the reserve and 64 KiB, and a one-row `put` trapped
+(`web/fennec.test.js`; now refused, the module answering on) -- and short of
+it, the copy took the reserve the rest of the call needed. Kept apart, the
+id costs a map entry the reserve has room for, natively held by
+`an_id_the_array_cannot_grow_to_goes_apart`. A graph's map is asked with
+its arrays, where a `put` places nodes (`VectorIndex::try_reserve`) and a
+restore fills it (`build_restored`, `DocMap::try_reserve`): restored whole,
+a slot a node, it is past the reserve from about a million nodes. The token list and a block's
 frames grow by `try_reserve`, the statement refused where they cannot
 (`frames_hold`, which keeps room for the claim and the sum `Block::record`
 closes the frames with in place): a `put` of 12 000 rows at 39 MiB of 64

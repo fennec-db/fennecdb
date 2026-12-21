@@ -660,12 +660,19 @@ fn cosine_measures_a_vector_past_a_normal_sum_by_its_direction() {
             let want = near("e", "[1, 0]");
             let ids: Vec<u64> = want.iter().map(|r| r.0).collect();
             assert_eq!(ids, [1, 2, 3, 4, 5, 6], "{index}{how}: {want:?}");
-            assert!(want[0].1 == want[1].1 && want[1].1 == want[2].1, "{index}{how}: {want:?}");
+            assert!(
+                want[0].1 == want[1].1 && want[1].1 == want[2].1,
+                "{index}{how}: {want:?}"
+            );
             for q in ["[1e30, 0]", "[1e-30, 0]", "[3e38, 0]", "[1e-45, 0]"] {
                 assert_eq!(near("e", q), want, "{index}{how}: {q}");
             }
             let half = near("h", "[1, 0]");
-            assert_eq!(half.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2, 3], "{index}{how}");
+            assert_eq!(
+                half.iter().map(|r| r.0).collect::<Vec<_>>(),
+                [1, 2, 3],
+                "{index}{how}"
+            );
             for q in ["[1e30, 0]", "[1e-30, 0]", "[3e38, 3e30]"] {
                 assert_eq!(near("h", q), half, "{index}{how}: {q}");
             }
@@ -674,7 +681,10 @@ fn cosine_measures_a_vector_past_a_normal_sum_by_its_direction() {
     let mut db = Database::new();
     run(&mut db, "create collection t (e vector<2>); put t [{id: 1, e: [1e30, 0]}, {id: 2, e: [-1e-30, 1e-30]}]").unwrap();
     assert_eq!(
-        json(&db, "get t select cosine(e, [1, 0]) as c, norm(e) as n, cosine(e, [-1e-20, 1e-20]) as d"),
+        json(
+            &db,
+            "get t select cosine(e, [1, 0]) as c, norm(e) as n, cosine(e, [-1e-20, 1e-20]) as d"
+        ),
         "1 1000000015047466200000000000000 -0.7071067690849304\n\
          -0.7071067690849304 0.0000000000000000000000000000014142135555081815 0.9999999403953552"
     );

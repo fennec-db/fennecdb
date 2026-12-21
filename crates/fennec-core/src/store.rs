@@ -847,18 +847,22 @@ impl IdIndex {
     /// against 12 288. Out of line: the next id's insert asks only the
     /// compare `Vec` would.
     ///
-    /// `false` where the browser module's memory has no room even for the
-    /// slots asked, nothing grown ([`doubled_or_short`]); natively `true`.
+    /// `false` where the browser module's memory has no room to grow it,
+    /// nothing grown ([`doubled_or_short`]); natively `true`.
     #[cold]
     #[inline(never)]
     fn grow(&mut self, to: usize) -> bool {
+        #[cfg(test)]
+        if tests::NO_ROOM.with(std::cell::Cell::get) {
+            return false;
+        }
         let len = self.dense.len();
         let below = self.floor - 1;
         if below == 0 {
             #[cfg(target_arch = "wasm32")]
             {
                 let want = (2 * self.dense.capacity()).max(to).max(4);
-                return doubled_or_short(&mut self.dense, want - len, to - len);
+                return doubled_or_short(&mut self.dense, want - len);
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -874,7 +878,7 @@ impl IdIndex {
         let cap = self.dense.capacity() as u64;
         let want = (2 * cap).max(to as u64).max(4).min(room - below);
         #[cfg(target_arch = "wasm32")]
-        if !doubled_or_short(&mut self.dense, want as usize - len, to - len) {
+        if !doubled_or_short(&mut self.dense, want as usize - len) {
             return false;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1625,18 +1629,22 @@ impl DocMap {
     /// the room or the length asked, 4 at least -- and this array's as
     /// `Vec`'s from its own room, but never past main's beyond the floor.
     ///
-    /// `false` where the browser module's memory has no room even for the
-    /// slots asked, nothing grown ([`doubled_or_short`]); natively `true`.
+    /// `false` where the browser module's memory has no room to grow it,
+    /// nothing grown ([`doubled_or_short`]); natively `true`.
     #[cold]
     #[inline(never)]
     fn grow(&mut self, to: usize) -> bool {
+        #[cfg(test)]
+        if tests::NO_ROOM.with(std::cell::Cell::get) {
+            return false;
+        }
         let len = self.dense.len();
         let below = self.floor - 1;
         if below == 0 {
             #[cfg(target_arch = "wasm32")]
             {
                 let want = (2 * self.dense.capacity()).max(to).max(4);
-                return doubled_or_short(&mut self.dense, want - len, to - len);
+                return doubled_or_short(&mut self.dense, want - len);
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -1652,7 +1660,7 @@ impl DocMap {
         let cap = self.dense.capacity() as u64;
         let want = (2 * cap).max(to as u64).max(4).min(room - below);
         #[cfg(target_arch = "wasm32")]
-        if !doubled_or_short(&mut self.dense, want as usize - len, to - len) {
+        if !doubled_or_short(&mut self.dense, want as usize - len) {
             return false;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2040,26 +2048,25 @@ fn grow(b: &mut SegmentBytes) -> &mut Vec<u8> {
     std::sync::Arc::make_mut(b)
 }
 
-/// An array of the browser module grown by `more` slots, as it doubles, or,
-/// where the module's memory has no room for that, by the `need` its write
-/// takes, the module then short (`engine/room.rs`): the write goes on to
-/// where it is refused, where doubled past the memory it trapped. Grown
-/// so, every write that needs it to grow again is refused until the memory
-/// has room to double it.
-///
-/// `false` where the memory has no room for `need` either, nothing grown:
-/// an array past the 4 MiB reserve the failed doubling gave up, which
-/// `reserve_exact` copies whole -- an id index of half a million ids, a
-/// documents' map of a million -- trapped there for one row. Its caller
-/// keeps the id apart, in the map its ids past the array go to, whose few
-/// entries the reserve has room for, or refuses what asked.
+/// An array of the browser module grown by `more` slots, as it doubles, or
+/// `false`, nothing grown and the module short (`engine/room.rs`), where its
+/// memory has no room for that: the caller keeps the id apart, in the map
+/// its ids past the array go to, or refuses what asked, and the write goes
+/// on to where it is refused. Doubled past the memory it trapped. Grown
+/// instead by the slots the write needed, `reserve_exact` copied the whole
+/// array into the 4 MiB reserve the failed doubling gave up: past it -- an
+/// id index of half a million ids, a documents' map of a million -- it
+/// trapped there, and short of it the reserve went to the array, the next
+/// call's first allocation past the few KiB left trapping instead (2^19
+/// rows under 64 MiB, `web/fennec.test.js`). Every write that needs it to
+/// grow is refused until the memory has room to double it.
 #[cfg(target_arch = "wasm32")]
 #[cold]
 #[inline(never)]
-fn doubled_or_short<T>(v: &mut Vec<T>, more: usize, need: usize) -> bool {
+fn doubled_or_short<T>(v: &mut Vec<T>, more: usize) -> bool {
     if v.try_reserve_exact(more).is_err() {
         crate::engine::set_short(true);
-        return v.try_reserve_exact(need).is_ok();
+        return false;
     }
     true
 }
@@ -3891,6 +3898,73 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    thread_local! {
+        /// Natively a test's stand-in for the browser module's memory with
+        /// no room to grow an array: `grow` answers `false`, as
+        /// [`super::doubled_or_short`] does there.
+        pub(super) static NO_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// An id the array has no room to grow to goes apart, and is found,
+    /// written over, moved in and taken out as any other: the id index's
+    /// next ids then grow over it, refused too, the array left as it was,
+    /// and once there is room the array takes them all in.
+    #[test]
+    fn an_id_the_array_cannot_grow_to_goes_apart() {
+        let at = |off: u32| Loc {
+            seg: 0,
+            off,
+            len: 1,
+        };
+        let mut ix = IdIndex::default();
+        for id in 1..=4u64 {
+            ix.insert(id, at(id as u32));
+        }
+        let cap = ix.dense.capacity();
+        NO_ROOM.with(|r| r.set(true));
+        for id in (cap as u64 + 1)..=(cap as u64 + 3) {
+            assert_eq!(ix.insert(id, at(id as u32)), None);
+        }
+        assert_eq!(ix.insert(cap as u64 + 2, at(99)), Some(at(cap as u32 + 2)));
+        assert_eq!(
+            (ix.dense.len(), ix.dense.capacity(), ix.sparse.len()),
+            (cap, cap, 3)
+        );
+        assert_eq!(ix.remove(cap as u64 + 3), Some(at(cap as u32 + 3)));
+        NO_ROOM.with(|r| r.set(false));
+        ix.insert(cap as u64 + 4, at(7));
+        assert_eq!(ix.sparse.len(), 0, "taken into the array");
+        let want = [
+            (1, Some(at(1))),
+            (cap as u64 + 1, Some(at(cap as u32 + 1))),
+            (cap as u64 + 2, Some(at(99))),
+            (cap as u64 + 3, None),
+            (cap as u64 + 4, Some(at(7))),
+        ];
+        for (id, loc) in want {
+            assert_eq!(ix.get(id), loc, "{id}");
+        }
+        assert_eq!(ix.len(), cap + 3);
+
+        let mut m = DocMap::default();
+        for id in 1..=4u64 {
+            m.insert(id, id as u32);
+        }
+        let cap = m.dense.capacity() as u64;
+        NO_ROOM.with(|r| r.set(true));
+        assert_eq!(m.insert(cap + 2, 9), None);
+        assert_eq!(m.insert(cap + 2, 10), Some(9));
+        assert_eq!(
+            (m.dense.len() as u64, m.get(cap + 2), m.len()),
+            (cap, 10, 5)
+        );
+        NO_ROOM.with(|r| r.set(false));
+        assert_eq!(m.insert(cap + 1, 8), None);
+        assert!(m.dense.len() as u64 > cap);
+        assert_eq!((m.get(cap + 1), m.get(cap + 2), m.len()), (8, 10, 6));
+        assert_eq!(m.remove(cap + 2), Some(10));
+        assert_eq!((m.get(cap + 2), m.len()), (0, 5));
+    }
     use super::*;
     use crate::schema::Field;
     use crate::value::DataType;

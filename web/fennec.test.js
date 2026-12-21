@@ -1911,6 +1911,46 @@ test('a chunk of the image the memory has no room for refuses the image, never s
   );
 });
 
+// The id index doubles, and where the memory has no room for that grew by
+// the slots its write took (`doubled_or_short`): a copy of the whole array,
+// which past the 4 MiB reserve the failed doubling gave up found no room
+// either, and the module stopped. Under 64 MiB, 2^19 rows fill an index of
+// 4 MiB to its last slot, and the memory is filled but for the reserve and
+// a block of 64 KiB, room for the statement: the next row's id goes apart,
+// the put is refused and put back, rows are read by their ids, and with the
+// memory given back the next row lands. (A read listing every id, as a
+// count does, is past such a memory too, a list of 4 MiB.)
+test("an id index past the reserve that one row grows is refused, never stopping the module", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+  const r = pastMemory(1024, `
+    db.run('create collection t (a int)');
+    const n = 2 ** 19;
+    for (let at = 0; at < n; at += 16384) {
+      db.run('put t $1', [Array.from({ length: 16384 }, (_, i) => ({ a: at + i }))]);
+    }
+    const fill = (size) => {
+      const got = [];
+      for (let p; (p = exports.fennec_alloc(size) >>> 0); ) got.push(p);
+      return got;
+    };
+    const big = fill(65536), small = fill(1024), tiny = fill(16);
+    const filled = big.length > 0 && tiny.length > 0;
+    for (const p of small) exports.fennec_free(p, 1024);
+    for (const p of tiny) exports.fennec_free(p, 16);
+    exports.fennec_free(big.pop(), 65536);
+    const refused = tried(() => db.run('put t {a: -1}'));
+    const read = db.rows('get t where id = ' + n).concat(db.rows('get t where id = 7')).map((d) => d.a);
+    for (const p of big) exports.fennec_free(p, 65536);
+    const after = tried(() => db.run('put t {a: -2}'));
+    const last = db.rows('get t where a < 0').map((d) => d.a);
+    process.stdout.write(JSON.stringify({ capped, filled, refused, read, after, last, n: db.rows('get t count')[0].count }));
+  `);
+  const said = JSON.stringify(r);
+  assert.equal(r.capped, true, said);
+  assert.equal(r.filled, true, said);
+  assert.match(r.refused, noRoom, said);
+  assert.deepEqual([r.read, r.after, r.last, r.n], [[2 ** 19 - 1, 6], null, [-2], 2 ** 19 + 1], said);
+});
+
 // The page holds the image to the length its head says: one cut short --
 // as a module whose refused record it let go of unsaid cut it, its head
 // saying its body is empty -- is thrown in the place of its last chunk,
