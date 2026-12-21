@@ -15,8 +15,8 @@
     },
     "fennec-server": {
       "build": "cargo build --release --target x86_64-unknown-linux-musl -p fennec-server",
-      "measured": 9173872,
-      "budget": 9220000
+      "measured": 9223056,
+      "budget": 9270000
     },
     "small": {
       "build": "make small TARGET=x86_64-unknown-linux-musl",

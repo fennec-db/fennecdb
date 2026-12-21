@@ -5,13 +5,20 @@
 //! string it signed and its canonical request, which carry the session
 //! token's header). A parser of untrusted bytes (the `bucket_xml` fuzz
 //! target), held to [`MAX_PAGE`] bytes and [`MAX_ENTRIES`] entries a page,
-//! each key to [`MAX_KEY`] bytes, inside the prefix asked and after the key
-//! before it.
+//! each key or upload id a listing names to [`MAX_KEY`] bytes and no
+//! control character, each key inside the prefix asked, and a page to
+//! saying whether it is the last. A listing of keys is held to their order
+//! too, each after the key before it; a listing of uploads is not, and its
+//! walk is held to its pages' bounds instead (`Bucket::abort_uploads`):
+//! each upload is judged by its key alone, and AWS lists a key's uploads in
+//! the order they began, which a check by their ids -- the stand-in's
+//! order -- would refuse.
 //!
 //! Elements are found by their tags, as S3's answers write them: no
 //! attributes, no namespaces but the root's, text escaped with XML's five
-//! entities and character references, and nothing nested in the elements
-//! read. Anything else is refused or passed over, never guessed at.
+//! entities and character references, every character one XML allows,
+//! and nothing nested in the elements read. Anything else is refused or
+//! passed over, never guessed at.
 
 #![deny(clippy::arithmetic_side_effects)]
 
@@ -57,11 +64,20 @@ fn element<'a>(x: &'a [u8], from: usize, name: &str) -> Option<(&'a [u8], usize)
     Some((&x[text..end], after))
 }
 
+/// Whether XML 1.0 allows `c` in a document (its `Char`): a tab, a line
+/// feed, a carriage return, and the rest of Unicode from the space on but
+/// the surrogates, `U+FFFE` and `U+FFFF`.
+fn allowed(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | ' '..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
+}
+
 /// XML text unescaped: `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` and
 /// character references, their digits XML's alone; a `<`, an `&` that
-/// starts none of those, or bytes that are no UTF-8 refused. Rust's
-/// integer readers take a sign, so `&#+65;` and `&#x+41;` -- no reference
-/// XML writes -- were each read as an `A`: the digits are held first.
+/// starts none of those, bytes that are no UTF-8, or a character XML does
+/// not allow -- written as it is or as a reference, `&#0;`, `&#1;` or
+/// `&#xFFFE;` -- refused. Rust's integer readers take a sign, so `&#+65;`
+/// and `&#x+41;` -- no reference XML writes -- were each read as an `A`:
+/// the digits are held first.
 pub fn unescape(t: &[u8]) -> io::Result<String> {
     let refused = || bad("the store's XML holds text that does not read");
     let mut out = Vec::with_capacity(t.len());
@@ -102,10 +118,7 @@ pub fn unescape(t: &[u8]) -> io::Result<String> {
                             }
                             _ => None,
                         };
-                        let c = code
-                            .and_then(char::from_u32)
-                            .filter(|c| *c != '\0')
-                            .ok_or_else(refused)?;
+                        let c = code.and_then(char::from_u32).ok_or_else(refused)?;
                         let mut b4 = [0u8; 4];
                         out.extend_from_slice(c.encode_utf8(&mut b4).as_bytes());
                     }
@@ -127,7 +140,29 @@ pub fn unescape(t: &[u8]) -> io::Result<String> {
             }
         }
     }
-    String::from_utf8(out).map_err(|_| refused())
+    let text = String::from_utf8(out).map_err(|_| refused())?;
+    match text.chars().all(allowed) {
+        true => Ok(text),
+        false => Err(refused()),
+    }
+}
+
+/// A key or an upload id a listing names, unescaped: no control character
+/// in it, as none is in a key the client writes (`Bucket::full`). XML
+/// allows a tab, a line feed and a carriage return, so its own range does
+/// not hold this: a key holding a line feed or an escape, written raw or
+/// as `&#10;` or `&#27;`, went whole into the error a line's reader
+/// refused it with (fennec-archive's `bucket_line::damaged`) and on into
+/// the server's log, where it could forge a line or move a terminal (an
+/// outside review, 20 December 2026).
+fn named(t: &[u8]) -> io::Result<String> {
+    let s = unescape(t)?;
+    if s.bytes().any(|b| b.is_ascii_control()) {
+        return Err(bad(
+            "the store's listing names a key or an upload holding a control character",
+        ));
+    }
+    Ok(s)
 }
 
 /// The digits of a size.
@@ -142,14 +177,20 @@ fn size(t: &[u8]) -> Option<u64> {
     })
 }
 
-/// `<IsTruncated>`: `true` or `false`, and nothing else.
+/// `<IsTruncated>`: `true` or `false`, and nothing else -- none refused.
+/// S3 writes it on every page, and SeaweedFS 4.57 sends it on both
+/// listings (20 December 2026); a page without it was read as the last, so
+/// a store leaving it out cut a restore's listing of a line, and a node
+/// root's walk of its lines, at the first page, a thousand keys, without
+/// a word (an outside review, 20 December 2026).
 fn truncated(x: &[u8]) -> io::Result<bool> {
     match element(x, 0, "IsTruncated").map(|(t, _)| t.trim_ascii()) {
         Some(b"true") => Ok(true),
-        Some(b"false") | None => Ok(false),
+        Some(b"false") => Ok(false),
         Some(_) => Err(bad(
             "the store's listing says neither true nor false of its end",
         )),
+        None => Err(bad("the store's listing says nothing of its end")),
     }
 }
 
@@ -183,8 +224,9 @@ pub struct Page {
 
 /// A page of ListObjectsV2 under `prefix`, its keys after `after`: each key
 /// strictly after the one before it, inside the prefix, at most
-/// [`MAX_KEY`] bytes, the page at most [`MAX_ENTRIES`] of them; a page that
-/// says it is cut short names where the next starts.
+/// [`MAX_KEY`] bytes and no control character, the page at most
+/// [`MAX_ENTRIES`] of them; a page says whether it is cut short, and one
+/// that is names where the next starts.
 ///
 /// After means by the keys' bytes, S3's order. R2 lists a key that is a
 /// proper prefix of another after it where the longer one's next byte is
@@ -211,7 +253,7 @@ pub fn list_page(body: &[u8], prefix: &str, after: &str) -> io::Result<Page> {
             )));
         }
         let key = match element(c, 0, "Key") {
-            Some((k, _)) => unescape(k)?,
+            Some((k, _)) => named(k)?,
             None => return Err(bad("the store's listing has an object with no key")),
         };
         if key.len() > MAX_KEY || !key.starts_with(prefix) {
@@ -288,8 +330,13 @@ pub struct Uploads {
 }
 
 /// A page of ListMultipartUploads under `prefix`: each upload's key inside
-/// it and at most [`MAX_KEY`] bytes, its id too, the page at most
-/// [`MAX_ENTRIES`] of them.
+/// it, the key and its id at most [`MAX_KEY`] bytes and no control
+/// character, the page at most [`MAX_ENTRIES`] of them; a page says whether
+/// it is cut short, and one that is names both where the next starts: the
+/// key and the upload id. A missing id marker was sent on as an empty one:
+/// a store reading that as none skips the uploads of the page's last key
+/// after its last, one reading it as given lists every upload of that key
+/// again. Uploads are held to no order (the module's head).
 pub fn uploads_page(body: &[u8], prefix: &str) -> io::Result<Uploads> {
     if body.len() > MAX_PAGE {
         return Err(bad(format!("the store's listing is past {MAX_PAGE} bytes")));
@@ -314,7 +361,7 @@ pub fn uploads_page(body: &[u8], prefix: &str) -> io::Result<Uploads> {
         else {
             return Err(bad("the store's listing has an upload with no key or id"));
         };
-        let (key, id) = (unescape(k)?, unescape(id)?);
+        let (key, id) = (named(k)?, named(id)?);
         if key.len() > MAX_KEY || !key.starts_with(prefix) || id.is_empty() || id.len() > MAX_KEY {
             return Err(bad(format!(
                 "the store's listing has an upload outside {prefix:?}, or past {MAX_KEY} bytes"
@@ -325,23 +372,17 @@ pub fn uploads_page(body: &[u8], prefix: &str) -> io::Result<Uploads> {
     if truncated(body)? {
         let marker = |name| -> io::Result<String> {
             let t = element(body, 0, name)
-                .map(|(t, _)| unescape(t))
+                .map(|(t, _)| named(t))
                 .transpose()?
                 .unwrap_or_default();
-            if t.len() > MAX_KEY {
-                return Err(bad(
-                    "the store's listing is cut short and says nowhere to go on",
-                ));
+            if t.is_empty() || t.len() > MAX_KEY {
+                return Err(bad(format!(
+                    "the store's listing is cut short and its <{name}> says nowhere to go on"
+                )));
             }
             Ok(t)
         };
-        let (key, id) = (marker("NextKeyMarker")?, marker("NextUploadIdMarker")?);
-        if key.is_empty() {
-            return Err(bad(
-                "the store's listing is cut short and says nowhere to go on",
-            ));
-        }
-        page.next = Some((key, id));
+        page.next = Some((marker("NextKeyMarker")?, marker("NextUploadIdMarker")?));
     }
     Ok(page)
 }
@@ -429,7 +470,7 @@ mod tests {
             );
         }
         let many = format!(
-            "<ListBucketResult>{}</ListBucketResult>",
+            "<ListBucketResult><IsTruncated>false</IsTruncated>{}</ListBucketResult>",
             (0..=MAX_ENTRIES)
                 .map(|i| format!("<Contents><Key>{i:05}</Key><Size>1</Size></Contents>"))
                 .collect::<String>()
@@ -491,7 +532,108 @@ mod tests {
             vec![("p/a".into(), "1".into()), ("p/b".into(), "2".into())]
         );
         assert_eq!(ups.next, Some(("p/b".into(), "2".into())));
-        assert!(uploads_page(b"<ListMultipartUploadsResult><Upload><Key>q</Key><UploadId>1</UploadId></Upload></ListMultipartUploadsResult>", "p/").is_err());
+        assert!(uploads_page(b"<ListMultipartUploadsResult><IsTruncated>false</IsTruncated><Upload><Key>q</Key><UploadId>1</UploadId></Upload></ListMultipartUploadsResult>", "p/").is_err());
+    }
+
+    const UPLOADS: &str = "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated>\
+        <NextKeyMarker>p/b</NextKeyMarker><NextUploadIdMarker>2</NextUploadIdMarker>\
+        <Upload><Key>p/a</Key><UploadId>1</UploadId></Upload>\
+        <Upload><Key>p/b</Key><UploadId>2</UploadId></Upload></ListMultipartUploadsResult>";
+
+    /// A page of either listing that does not say whether it is the last is
+    /// refused, never read as the last: a store leaving `<IsTruncated>` out
+    /// cut a restore's listing at its first page. Mutation: the missing
+    /// field read as `false` again -- both pages read, `next` none.
+    #[test]
+    fn a_listing_that_says_nothing_of_its_end_is_refused() {
+        let keys = LIST.replace("<IsTruncated>true</IsTruncated>", "");
+        let e = list_page(keys.as_bytes(), "p/", "").unwrap_err();
+        assert!(e.to_string().contains("says nothing of its end"), "{e}");
+        let ups = UPLOADS.replace("<IsTruncated>true</IsTruncated>", "");
+        let e = uploads_page(ups.as_bytes(), "p/").unwrap_err();
+        assert!(e.to_string().contains("says nothing of its end"), "{e}");
+        // An empty one is neither true nor false.
+        let empty = UPLOADS.replace("<IsTruncated>true", "<IsTruncated>");
+        assert!(uploads_page(empty.as_bytes(), "p/").is_err());
+    }
+
+    /// A page of uploads cut short names the upload id the next starts
+    /// after, as it names the key: one with no `<NextUploadIdMarker>`, or an
+    /// empty one, is refused, where it was sent on as an empty marker.
+    /// Mutation: the id marker's emptiness not checked -- the two pages
+    /// read, their `next` an empty id.
+    #[test]
+    fn a_listing_of_uploads_cut_short_names_its_upload_id() {
+        let whole = uploads_page(UPLOADS.as_bytes(), "p/").unwrap();
+        assert_eq!(whole.next, Some(("p/b".into(), "2".into())));
+        for bad in [
+            UPLOADS.replace("<NextUploadIdMarker>2</NextUploadIdMarker>", ""),
+            UPLOADS.replace("<NextUploadIdMarker>2<", "<NextUploadIdMarker><"),
+            UPLOADS.replace("<NextKeyMarker>p/b</NextKeyMarker>", ""),
+            UPLOADS.replace("<NextKeyMarker>p/b<", "<NextKeyMarker><"),
+        ] {
+            let e = uploads_page(bad.as_bytes(), "p/").unwrap_err();
+            assert!(
+                e.to_string().contains("says nowhere to go on"),
+                "{bad}: {e}"
+            );
+        }
+        // The last page needs neither.
+        let last = UPLOADS
+            .replace("<IsTruncated>true", "<IsTruncated>false")
+            .replace("<NextUploadIdMarker>2</NextUploadIdMarker>", "")
+            .replace("<NextKeyMarker>p/b</NextKeyMarker>", "");
+        assert_eq!(uploads_page(last.as_bytes(), "p/").unwrap().next, None);
+    }
+
+    /// A key or an upload id a listing names holds no control character,
+    /// as a key the client writes does not, written raw or as a reference;
+    /// and a reference to a character XML does not allow is refused
+    /// wherever text is read. Each was read and handed on: a line feed in a
+    /// key forged a line of the log that refused it. Mutations: `named`
+    /// reading text as `unescape` alone -- `&#10;` and `&#9;` read; the
+    /// characters `unescape` reads not held to XML's -- `&#1;`, a raw
+    /// escape and `&#xFFFE;` read.
+    #[test]
+    fn a_listed_key_or_upload_holds_no_control_character() {
+        for c in [
+            "&#1;", "&#10;", "&#x9;", "\u{1b}", "\u{7f}", "&#xFFFE;", "\u{FFFF}",
+        ] {
+            let key = LIST.replace("p/a&amp;b", &format!("p/a{c}b"));
+            let e = list_page(key.as_bytes(), "p/", "").unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{c:?}");
+            for (from, to) in [
+                ("<Key>p/a</Key>", format!("<Key>p/a{c}</Key>")),
+                (
+                    "<UploadId>1</UploadId>",
+                    format!("<UploadId>1{c}</UploadId>"),
+                ),
+                ("<NextKeyMarker>p/b<", format!("<NextKeyMarker>p/b{c}<")),
+                (
+                    "<NextUploadIdMarker>2<",
+                    format!("<NextUploadIdMarker>2{c}<"),
+                ),
+            ] {
+                let ups = UPLOADS.replace(from, &to);
+                assert!(uploads_page(ups.as_bytes(), "p/").is_err(), "{ups}");
+            }
+        }
+        for (ok, text) in [
+            ("a\nb\tc\rd", "a&#10;b&#9;c&#13;d"),
+            ("\u{FFFD}", "&#xFFFD;"),
+        ] {
+            assert_eq!(unescape(text.as_bytes()).unwrap(), ok, "{text}");
+        }
+        for bad in [
+            "&#1;", "\u{1b}", "&#x1F;", "&#xFFFE;", "&#xFFFF;", "\u{FFFE}",
+        ] {
+            assert!(unescape(bad.as_bytes()).is_err(), "{bad:?}");
+        }
+        // An error's message holding one reads as no message, its code kept.
+        assert_eq!(
+            error("<Error><Code>X</Code><Message>a\u{1b}[2J</Message></Error>".as_bytes()),
+            Some(("X".into(), String::new()))
+        );
     }
 
     #[test]

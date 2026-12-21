@@ -2644,7 +2644,10 @@ const BUCKET_XML_TOKENS: &[&[u8]] = &[
 /// Answers a store gives -- listings, an upload begun, a completed upload
 /// and one whose `200` holds an error, a listing of uploads, an error --
 /// and listings that say what no store should: out of order, outside the
-/// prefix, a size past `u64`, a page cut short that names no next.
+/// prefix, a size past `u64`, a page cut short that names no next, a page
+/// that does not say whether it is the last, a page of uploads cut short
+/// that names no upload id, a key or an upload id holding a control
+/// character or a reference to one XML does not allow.
 fn bucket_xml_seeds() -> Vec<Vec<u8>> {
     let list = |contents: &str, more: &str| {
         format!(
@@ -2673,6 +2676,17 @@ fn bucket_xml_seeds() -> Vec<Vec<u8>> {
         "\n\n   <Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>".to_string(),
         "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>p/b</NextKeyMarker><NextUploadIdMarker>2</NextUploadIdMarker><Upload><Key>p/a</Key><UploadId>1</UploadId></Upload><Upload><Key>p/b</Key><UploadId>2</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
         "<Error><Code>SignatureDoesNotMatch</Code><Message>m</Message><StringToSign>s</StringToSign></Error>".to_string(),
+        // Refused since 20 December 2026: a page saying nothing of its end
+        // (read as the last), a page of uploads cut short naming no upload
+        // id or an empty one (sent on as an empty marker), and control
+        // characters in a key or an id, raw or as references.
+        list(&c("p/a", "1"), ""),
+        "<ListMultipartUploadsResult><Upload><Key>p/a</Key><UploadId>1</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
+        "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>p/a</NextKeyMarker><Upload><Key>p/a</Key><UploadId>1</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
+        "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>p/a</NextKeyMarker><NextUploadIdMarker></NextUploadIdMarker><Upload><Key>p/a</Key><UploadId>1</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
+        list(&format!("{}{}", c("p/a&#1;", "1"), c("p/b&#10;c", "1")), "<IsTruncated>false</IsTruncated>"),
+        list(&format!("{}{}", c("p/a\u{1b}[2J", "1"), c("p/b&#xFFFE;", "1")), "<IsTruncated>false</IsTruncated>"),
+        "<ListMultipartUploadsResult><IsTruncated>false</IsTruncated><Upload><Key>p/a&#13;</Key><UploadId>1&#10;</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
     ];
     let mut s = Vec::new();
     for d in &docs {
@@ -2703,6 +2717,7 @@ fn bucket_xml(data: &[u8]) {
                 let mut before = after;
                 for (k, _) in &p.keys {
                     assert!(k.starts_with("p/") && k.len() <= MAX_KEY && k.as_str() > before);
+                    assert!(!k.bytes().any(|b| b.is_ascii_control()));
                     before = k;
                 }
                 assert!(p
@@ -2721,11 +2736,15 @@ fn bucket_xml(data: &[u8]) {
         }
         4 => {
             if let Ok(u) = uploads_page(x, "p/") {
+                let named = |t: &str| {
+                    !t.is_empty() && t.len() <= MAX_KEY && !t.bytes().any(|b| b.is_ascii_control())
+                };
                 assert!(u.uploads.len() <= MAX_ENTRIES);
                 assert!(u
                     .uploads
                     .iter()
-                    .all(|(k, id)| k.starts_with("p/") && !id.is_empty()));
+                    .all(|(k, id)| k.starts_with("p/") && named(k) && named(id)));
+                assert!(u.next.as_ref().is_none_or(|(k, id)| named(k) && named(id)));
             }
         }
         5 => {

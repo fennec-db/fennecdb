@@ -1422,7 +1422,11 @@ fn list_objects(state: &State, r: &Request, act: Option<Act>) -> Reply {
 
 fn list_uploads(state: &State, r: &Request, act: Option<Act>) -> Reply {
     let prefix = r.param("prefix").unwrap_or_default().to_string();
-    let most = *lock(&state.page);
+    let most = r
+        .param("max-uploads")
+        .and_then(|m| m.parse::<usize>().ok())
+        .unwrap_or(1000)
+        .min(*lock(&state.page));
     let after = (
         r.param("key-marker").unwrap_or_default().to_string(),
         r.param("upload-id-marker").unwrap_or_default().to_string(),

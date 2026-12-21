@@ -50,6 +50,7 @@ use fennec_http::dial;
 use fennec_http::objects::{Created, Objects};
 use std::fmt;
 use std::io::{self, Write};
+use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -517,6 +518,8 @@ pub struct Bucket {
     /// The pages of nothing a listing walks: [`EMPTY_PAGES_MOST`] unless
     /// told.
     empty_most: u32,
+    /// The keys or uploads a listing asks for a page, where told.
+    page: Option<NonZeroU16>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -623,6 +626,7 @@ impl Bucket {
             patience: PATIENCE,
             bound: wire::REQUEST,
             empty_most: EMPTY_PAGES_MOST,
+            page: None,
             log: Arc::new(|line: &str| fennec_http::log!("{line}")),
         })
     }
@@ -651,6 +655,17 @@ impl Bucket {
     /// naming a new page for ever meets in its time.
     pub fn empty_pages(mut self, most: u32) -> Bucket {
         self.empty_most = most;
+        self
+    }
+
+    /// The most keys a listing asks a page for, and the most uploads a
+    /// listing of them does: unless told, 1 000 keys and no number of
+    /// uploads, which S3 answers with 1 000 -- a test's fewer, so a listing
+    /// of a few keys on a real store crosses its pages, its continuation
+    /// tokens and its markers (`tests/store.rs`). A store sends 1 000 at
+    /// the most whatever it is asked, and a page of more is refused.
+    pub fn page_size(mut self, most: NonZeroU16) -> Bucket {
+        self.page = Some(most);
         self
     }
 
@@ -1709,7 +1724,8 @@ impl Objects for Bucket {
         after: &str,
         each: &mut dyn FnMut(&str, u64) -> bool,
     ) -> io::Result<()> {
-        self.walk(prefix, after, "1000", each)
+        let page = self.page.map_or(1000, NonZeroU16::get).to_string();
+        self.walk(prefix, after, &page, each)
     }
 
     fn first(&self, prefix: &str) -> io::Result<Option<String>> {
@@ -1737,8 +1753,12 @@ impl Objects for Bucket {
         let mut aborted = 0usize;
         let mut walked = 0u64;
         let mut pages = Pages::new(self.empty_most);
+        let most = self.page.map(|n| n.to_string());
         loop {
             let mut query: Vec<(&str, &str)> = vec![("uploads", ""), ("prefix", &whole)];
+            if let Some(n) = &most {
+                query.push(("max-uploads", n));
+            }
             if let Some((k, u)) = &resume {
                 query.push(("key-marker", k));
                 query.push(("upload-id-marker", u));

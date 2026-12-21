@@ -1269,7 +1269,8 @@ roll-&lt;first&gt;-&lt;last&gt;.g&lt;g&gt;.log                 ten minutes' writ
 <p>Numbers are written in fixed widths (ten digits for a generation, twenty
 for a change), and no key begins another, so every store lists a line in
 the same order: R2 lists <code>a.b</code> before <code>a</code>, where AWS
-lists it after, and a listing that is not in byte order is refused. A
+lists it after, and a listing that is not in byte order, or a page of
+it that does not say whether another follows, is refused. A
 writer renews its lease every
 10 s by creating the next <code>lease/</code> key; a candidate takes the
 line only once 33 s passed by its own clock since it saw the newest, and
