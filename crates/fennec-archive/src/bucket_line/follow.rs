@@ -21,7 +21,8 @@ use super::fence::{Fence, Options, Status};
 use super::names::{self, Name};
 use super::read::{line_end, View};
 use super::records::{End, Kind, Start};
-use super::writer::{Images, LineWriter};
+use super::root::SETTLED;
+use super::writer::{self, Images, LineWriter};
 use super::{damaged, fetch_small, Line, Timings, PLAIN_MOST};
 use crate::archive;
 use crate::seal::{self, Role};
@@ -326,6 +327,9 @@ fn hold(
         after,
     };
     let mut w = LineWriter::begin(Arc::clone(line), gen, start, &history)?;
+    if let Some(e) = w.unswept() {
+        writer::say_swept(Err(e), report);
+    }
     w.on_put(fence.putting());
     let images = w.images();
     let imaged = line.objects.first(names::IMAGES)?.is_some();
@@ -602,7 +606,17 @@ fn images_beside(
     report: &(dyn Fn(&str) + Sync),
 ) {
     let mut due = Instant::now() + a.image_every;
+    // The uploads earlier generations left swept again once none of their
+    // requests can land, `SETTLED` after the claim -- counted from here,
+    // later: a begin that passed its fence before the claim and landed
+    // after the writer's first sweep left one no sweep would see before the
+    // next generation's (an outside review, 20 December 2026).
+    let mut sweep = Some(Instant::now() + SETTLED);
     while !stop.load(Ordering::SeqCst) && !ended.load(Ordering::SeqCst) {
+        if sweep.is_some_and(|at| Instant::now() >= at) {
+            sweep = None;
+            writer::say_swept(writer::sweep(&*line.objects, images.gen()), report);
+        }
         if Instant::now() < due {
             std::thread::sleep(Duration::from_millis(50));
             continue;

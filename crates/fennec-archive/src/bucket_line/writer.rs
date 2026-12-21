@@ -19,7 +19,7 @@ use super::{damaged, fetch_small, Line, PLAIN_MOST, SINGLE_MOST};
 use crate::archive::{self, Writes};
 use crate::seal::{self, Role};
 use fennec_core::history::History;
-use fennec_http::objects::Created;
+use fennec_http::objects::{Created, Objects};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -76,9 +76,42 @@ pub struct LineWriter {
     histories: u64,
     shared: Arc<Shared>,
     on_put: Option<Box<dyn Fn(u64) + Send>>,
+    /// Why begin's sweep of earlier generations' uploads failed, for the
+    /// holder to say ([`Self::unswept`]).
+    unswept: Option<io::Error>,
     /// Rollups put, and those let go after their put failed.
     pub rollups: u64,
     pub rollups_dropped: u64,
+}
+
+/// Uploads in parts a generation before `gen` left in progress in a line
+/// -- a crash mid-image, a kill, an abort that failed -- aborted, every one
+/// tried: how many, or an error naming those left
+/// ([`Objects::abort_uploads`]). R2 keeps one seven days, and AWS until a
+/// lifecycle rule ends it; on AWS without one it is billed until a sweep
+/// takes it.
+pub fn sweep(objects: &dyn Objects, gen: u64) -> io::Result<usize> {
+    objects.abort_uploads("", &|k| {
+        Name::parse(k)
+            .and_then(|n| n.gen())
+            .is_some_and(|g| g < gen)
+    })
+}
+
+/// What a sweep of earlier generations' uploads did, said: nothing where it
+/// found none, how many it aborted, or why some were left -- an upload left
+/// being storage alone, never the holder's failure, and swept again at the
+/// next sweep. Dropped unsaid until an outside review (20 December 2026).
+pub fn say_swept(swept: io::Result<usize>, report: &(dyn Fn(&str) + Sync)) {
+    match swept {
+        Ok(0) => {}
+        Ok(n) => report(&format!(
+            "aborted {n} uploads in parts earlier generations left in progress"
+        )),
+        Err(e) => report(&format!(
+            "the uploads in parts earlier generations left in progress were not all aborted: {e}"
+        )),
+    }
 }
 
 /// What a put of `key` that met `theirs` means for bytes this call sent:
@@ -174,14 +207,13 @@ impl LineWriter {
         put_record(&line, Name::Start(gen), gen, &start.encode())?;
         // Uploads in parts an earlier generation left in progress, a crash
         // mid-image: aborted, where R2 would keep them seven days and AWS
-        // until a lifecycle rule. One that fails is left to those.
-        if abort {
-            let _ = line.objects.abort_uploads("", &|k| {
-                Name::parse(k)
-                    .and_then(|n| n.gen())
-                    .is_some_and(|g| g < gen)
-            });
-        }
+        // until a lifecycle rule. One that fails is said by the holder
+        // ([`Self::unswept`]) and swept again once no request of an
+        // earlier generation can land (`follow`, at `root::SETTLED`).
+        let unswept = match abort {
+            true => sweep(&*line.objects, gen).err(),
+            false => None,
+        };
         let mut w = LineWriter {
             line,
             gen,
@@ -200,11 +232,18 @@ impl LineWriter {
                 began: Mutex::new(None),
             }),
             on_put: None,
+            unswept,
             rollups: 0,
             rollups_dropped: 0,
         };
         w.history(history)?;
         Ok(w)
+    }
+
+    /// Why begin's sweep of the uploads earlier generations left failed,
+    /// once: for the holder to say.
+    pub fn unswept(&mut self) -> Option<io::Error> {
+        self.unswept.take()
     }
 
     /// Called with the last change of each segment as it lands: the fence's

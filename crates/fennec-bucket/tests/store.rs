@@ -2,13 +2,17 @@
 //! `cargo test -p fennec-bucket --test all store:: -- --ignored`, with
 //! `FENNEC_BUCKET_URL` (`s3://bucket/prefix`, a prefix of the test's own),
 //! `FENNEC_BUCKET_ENDPOINT` for a store other than AWS, and the `AWS_*`
-//! variables a server reads. Every key it makes it deletes.
+//! variables a server reads. Every key it makes it deletes. They run one
+//! at a time: one stands a relay in for the store's name.
 
 use fennec_bucket::Bucket;
+use fennec_http::dial;
 use fennec_http::objects::{Created, Objects};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::num::NonZeroU16;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 fn named() -> Bucket {
     let url = std::env::var("FENNEC_BUCKET_URL").expect("FENNEC_BUCKET_URL names the bucket");
@@ -19,6 +23,7 @@ fn named() -> Bucket {
 #[test]
 #[ignore = "needs a store: FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* variables"]
 fn every_call_against_a_real_store() {
+    let _one = one_at_a_time();
     let b = named();
     b.probe().unwrap();
     // Created once, never overwritten.
@@ -95,6 +100,7 @@ fn every_call_against_a_real_store() {
 #[test]
 #[ignore = "needs a store: FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* variables"]
 fn a_listing_crosses_its_pages() {
+    let _one = one_at_a_time();
     let b = named().page_size(NonZeroU16::new(2).unwrap());
     let keys: Vec<String> = (0..7).map(|i| format!("pages/k/{i}")).collect();
     for k in &keys {
@@ -164,6 +170,7 @@ fn a_listing_crosses_its_pages() {
 #[test]
 #[ignore = "needs a store: FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* variables"]
 fn a_key_of_any_character_is_signed_as_the_store_reads_it() {
+    let _one = one_at_a_time();
     let b = named();
     let run = "k/a//b";
     assert_eq!(b.create(run, b"r").unwrap(), Created::Created);
@@ -214,6 +221,7 @@ fn a_key_of_any_character_is_signed_as_the_store_reads_it() {
 #[test]
 #[ignore = "needs a store: FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* variables"]
 fn a_create_only_race_has_one_winner() {
+    let _one = one_at_a_time();
     const RACERS: usize = 8;
     const ROUNDS: usize = 25;
     let racers: Vec<Bucket> = (0..RACERS).map(|_| named()).collect();
@@ -253,4 +261,162 @@ fn a_create_only_race_has_one_winner() {
         racers[0].delete(&format!("{run}/{round}")).unwrap();
     }
     assert_eq!(racers[0].first(&format!("{run}/")).unwrap(), None);
+}
+
+/// One test at a time where a relay stands in for the store's name: the
+/// stand-in of a name is the process's, and another test's connection
+/// made through the relay meanwhile could be the one cut.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A relay on loopback in front of the store: every connection made to it
+/// carried to the store byte for byte, and once armed, the connection
+/// carrying the store's bytes closed after that many of them -- a read cut
+/// off mid-body, whatever the store's framing, over TLS too.
+struct Relay {
+    addr: SocketAddr,
+    /// The store's bytes left before the cut; `u64::MAX` unarmed.
+    left: Arc<AtomicU64>,
+    cuts: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Relay {
+    /// A relay to the first of `to` that takes a connection: a name
+    /// stands for several, `localhost` for `::1` and `127.0.0.1`.
+    fn start(to: Vec<SocketAddr>) -> Relay {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let r = Relay {
+            addr: l.local_addr().unwrap(),
+            left: Arc::new(AtomicU64::new(u64::MAX)),
+            cuts: Arc::default(),
+            stop: Arc::default(),
+        };
+        let (left, cuts, stop) = (
+            Arc::clone(&r.left),
+            Arc::clone(&r.cuts),
+            Arc::clone(&r.stop),
+        );
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let (Ok(c), Ok(s)) = (c, TcpStream::connect(&to[..])) else {
+                    continue;
+                };
+                let (mut c_in, mut s_out) = (c.try_clone().unwrap(), s.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut c_in, &mut s_out);
+                    let _ = s_out.shutdown(Shutdown::Write);
+                });
+                let (left, cuts) = (Arc::clone(&left), Arc::clone(&cuts));
+                std::thread::spawn(move || {
+                    let (mut s, mut c) = (s, c);
+                    let mut buf = vec![0u8; 16 << 10];
+                    loop {
+                        let n = match s.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        let armed = left.load(Ordering::SeqCst);
+                        if armed != u64::MAX && armed <= n as u64 {
+                            let _ = c.write_all(&buf[..armed as usize]);
+                            left.store(u64::MAX, Ordering::SeqCst);
+                            cuts.fetch_add(1, Ordering::SeqCst);
+                            let _ = c.shutdown(Shutdown::Both);
+                            let _ = s.shutdown(Shutdown::Both);
+                            return;
+                        }
+                        if armed != u64::MAX {
+                            left.store(armed - n as u64, Ordering::SeqCst);
+                        }
+                        if c.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = c.shutdown(Shutdown::Write);
+                });
+            }
+        });
+        r
+    }
+
+    /// The connection carrying the store's next `n` bytes cut after them.
+    fn arm(&self, n: u64) {
+        self.left.store(n, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+    }
+}
+
+/// A read cut off mid-body goes on by its range against a real store, as
+/// only the stand-in had shown: a relay on loopback in front of the store
+/// cuts one GET of a mebibyte after 256 KiB, and the read comes back whole,
+/// its rest asked with `Range` and `If-Match`. A store named by its
+/// address is reached at the relay's, its `Host` the relay's; one named by
+/// a name -- R2's, AWS's -- has the name stood in for the relay, its TLS
+/// and `Host` still the store's.
+#[test]
+#[ignore = "needs a store: FENNEC_BUCKET_URL, FENNEC_BUCKET_ENDPOINT and the AWS_* variables"]
+fn a_read_cut_off_goes_on_by_its_range() {
+    let _one = one_at_a_time();
+    let url = std::env::var("FENNEC_BUCKET_URL").expect("FENNEC_BUCKET_URL names the bucket");
+    let endpoint = std::env::var("FENNEC_BUCKET_ENDPOINT").ok();
+    let var = |n: &str| std::env::var(n).ok();
+    // The authority the client dials: the endpoint's, or AWS's own for the
+    // bucket, virtual-host.
+    let dialed = match &endpoint {
+        Some(e) => dial::split_url(e).unwrap().0,
+        None => {
+            let bucket = url["s3://".len()..].split('/').next().unwrap();
+            let region = var("AWS_REGION")
+                .or_else(|| var("AWS_DEFAULT_REGION"))
+                .expect("AWS_REGION names AWS's region");
+            format!("https://{bucket}.s3.{region}.amazonaws.com:443")
+        }
+    };
+    let (tls, authority) = dial::tls_of(&dialed);
+    let authority = authority.to_string();
+    let real: Vec<SocketAddr> = authority.to_socket_addrs().unwrap().collect();
+    let relay = Relay::start(real.clone());
+    let at = relay.addr;
+    let by_name = authority.parse::<SocketAddr>().is_err();
+    let relayed = match by_name {
+        true => {
+            dial::stand_in(&authority, move || Ok(vec![at]));
+            named()
+        }
+        false => {
+            let scheme = if tls { "https" } else { "http" };
+            Bucket::open(&url, Some(&format!("{scheme}://{at}")), &var).unwrap()
+        }
+    };
+    let b = named();
+    let key = format!("resume/{:016x}", fennec_http::crypto::id_u64());
+    let body: Vec<u8> = (0..1u32 << 20).map(|i| (i % 251) as u8).collect();
+    assert_eq!(b.create(&key, &body).unwrap(), Created::Created);
+    relay.arm(256 << 10);
+    let mut out = Vec::new();
+    let read = relayed.get(&key, body.len() as u64, &mut out);
+    if by_name {
+        // The name the store's own again, for the tests after this one.
+        dial::stand_in(&authority, move || Ok(real.clone()));
+    }
+    b.delete(&key).unwrap();
+    assert_eq!(read.unwrap(), body.len() as u64);
+    assert_eq!(
+        relay.cuts.load(Ordering::SeqCst),
+        1,
+        "the read was cut once"
+    );
+    assert!(out == body, "the read came back other than it was put");
 }
