@@ -53,6 +53,7 @@ mod limit;
 mod limits_docs;
 mod lookup;
 mod lookup_aggregate;
+mod lookup_memo;
 mod maintenance;
 mod mapped;
 mod match_filter;

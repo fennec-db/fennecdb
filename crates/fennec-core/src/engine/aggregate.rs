@@ -1267,7 +1267,7 @@ impl Database {
         };
         let mut keep = |row: &[Value]| -> Result<bool> {
             let steps = steps.as_deref().unwrap_or_default();
-            steps[0].any_of(row, &mut |cid| survives(steps, 0, cid, &ctx))
+            steps[0].held(steps, 0, Parent::Row(row), &ctx)
         };
         let required = steps.as_ref().is_some_and(|s| s[0].l.required);
         let keep: Keep = match required {
@@ -1275,6 +1275,10 @@ impl Database {
             false => None,
         };
         let answered = f.rows(&mut g, params, reg, clock, keep)?;
+        // What `required` tested, charged to a call.
+        if let Some(steps) = &steps {
+            self.charged(steps)?;
+        }
         if sel.count {
             return Ok(ResultSet::counted(answered.n, Vec::new()));
         }
@@ -1340,16 +1344,29 @@ impl Database {
         let below = steps.get(depth + 1).filter(|s| s.l.required);
         let mut keep = |row: &[Value]| -> Result<bool> {
             match below {
-                Some(s) => s.any_of(row, &mut |cid| survives(steps, depth + 1, cid, ctx)),
+                Some(s) => s.held(steps, depth + 1, Parent::Row(row), ctx),
                 None => Ok(true),
             }
         };
-        let mut groups = Vec::with_capacity(parents.len());
+        let mut groups: Vec<Vec<Row>> = Vec::with_capacity(parents.len());
         let mut bucket: Vec<DocId> = Vec::new();
         let (mut children, mut answered) = (0usize, 0usize);
+        // A key's children fold to the same rows for every row leading to
+        // it: those that took long to work out are kept, by the group they
+        // made, beside how many children they folded.
+        let (mut memo, mut folded) = (Memo::default(), Vec::with_capacity(parents.len()));
+        let keeps = shares(steps, depth, matches!(parents, Parents::Ids(_)));
         for i in 0..parents.len() {
-            let mut kept =
-                self.kept_children(steps, depth, parents.at(i), &keys, want, &mut bucket, ctx)?;
+            let kin = steps[depth].kin(parents.at(i))?;
+            if let Some(j) = memo.get(&kin) {
+                let (again, n) = (groups[j as usize].clone(), folded[j as usize]);
+                (children, answered) = (children + n, answered + again.len());
+                folded.push(n);
+                groups.push(again);
+                continue;
+            }
+            let (mut kept, mut cost) =
+                self.kept_children(steps, depth, &kin, &keys, want, &mut bucket, ctx)?;
             if !grouped {
                 kept.truncate(want);
                 kept.drain(..offset.min(kept.len()));
@@ -1362,6 +1379,7 @@ impl Database {
                 None => None,
             };
             let a = f.rows(&mut g, params, reg, clock, sift)?;
+            cost += self.charged(steps)?;
             // Ungrouped, the one row as it is: put in order and paged, a
             // page of 20 parents' latest 50 took 24 us against 18.
             let rows = match grouped {
@@ -1373,6 +1391,12 @@ impl Database {
                 }],
             };
             answered += rows.len();
+            if keeps && cost > MEMO_PAST {
+                if let Ok(j) = u32::try_from(groups.len()) {
+                    memo.put(&kin, j);
+                }
+            }
+            folded.push(kept.len());
             groups.push(rows);
         }
         plan(|| {
