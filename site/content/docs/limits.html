@@ -735,8 +735,8 @@ HTTPS itself once it is given a certificate.</p>
     renewal for one renewal's time), backing off from 2 s to 30 s, a
     <code>Retry-After</code> waited out up to 30 s. A read cut off goes on
     from where it was, its two minutes counted again from each try that
-    moved it, so a large image restored over a slow link survives a late
-    cut.</li>
+    moved it on by <b>64 KiB</b>, so a large image restored over a slow link
+    survives a late cut.</li>
 </ul>
 </details>
 
