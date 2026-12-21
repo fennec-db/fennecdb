@@ -259,4 +259,7 @@ thirds of the recorded lease and `--upstream-timeout` (`copy_pause`).
 **[A query across tenants is the router's admin's, merged as the request
 says.](../../docs/design/router.md#queries-across-tenants)** Nodes run it
 read-only; the router fails and names a tenant its merge cannot hold
-exactly, and refuses (413) past its bounds, never cuts.
+exactly, and refuses (413) past its bounds, never cuts. It is one audit
+`admin` line, the router's: each `/_shard/` arm marks its route
+(`audit::admin_route`), and a node's read takes the mark back in its own
+arm (`audit::admin_read`).

@@ -422,6 +422,16 @@ events:</p>
     <code>reason</code> the check that failed as the 401 says it -- an
     expired token, another issuer or audience -- never a value the token
     holds.</li>
+  <li><b>An HTTP request refused for where it came from</b> (403) by a
+    server or router that asks for no token: one that reached it by another
+    name than this machine's, or from a page of another origin than its own
+    or <code>--http-cors</code>'s (<a href="/docs/server#open-servers">a server
+    without a token</a>). The line is a <code>refused</code> one, with
+    <code>http_status</code> 403 and the 403's words as its
+    <code>reason</code>, whatever the path: such a request reaches no
+    route, so a write aimed at <code>/_admin/</code> or <code>/_shard/</code>
+    is no admin line. It does not wait, since it holds no token to guess,
+    and <code>fennec_refused_total</code> does not count it.</li>
   <li><b>A statement that changes the schema</b>:
     <code>create</code>, <code>drop</code>, <code>alter</code> or
     <code>compact</code>. The statement is
@@ -454,7 +464,10 @@ events:</p>
     (<a href="/docs/http-access#wakes">Waking a bound statement</a>). The
     token of either checked out, so neither adds to the wait below.</li>
   <li><b>A request to <code>/_admin/</code> or <code>/_shard/</code> that
-    changes something</b>, with its status. <code>fennec-shard</code> takes
+    changes something</b>, with its status, judged by the route that
+    answered it however its path is spelled (<code>//_admin/</code>,
+    <code>/%5Fadmin/</code>); its <code>path</code> is the one the client
+    sent. <code>fennec-shard</code> takes
     <code>--audit</code> as well. A <a href="sharding-tenants.html#across-tenants">query
     across tenants</a> (<code>POST /_shard/query</code>) is one too: it reads
     every tenant's rows, which is what an audit log is kept for. The read it

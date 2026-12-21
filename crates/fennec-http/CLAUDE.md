@@ -61,7 +61,15 @@ asked every credential as one held, then answered 404 before
 A refusal is counted by its address, an IPv6 one's /64
 (`audit::counted_ip`, the hooks' count's key too), in a table that, full,
 lets the count refused longest ago go (`audit::ADDRESSES`): never every
-count at once.
+count at once. An `admin` line is the route's that answered, marked as
+it is chosen from the decoded segments (`audit::admin_route`:
+`route_tenant`'s `/_admin/`, an import's, the router's `/_shard/` arms),
+never read off the target's text; a new admin route marks itself and
+reaches `audit::http`, which lets the mark go, and a `POST` that reads
+takes it back in its own arm (`audit::admin_read`). A request refused
+before any route -- `open_refusal`'s 403, a token-less router's -- is a
+`refused` line (`audit::refused_foreign`) whatever its path, a new such
+refusal too.
 
 **[Every request has an id, in its answer and every line it
 wrote.](../../docs/design/http.md#request-ids)** `tests/datadog.rs` and
