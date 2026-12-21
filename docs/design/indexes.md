@@ -939,6 +939,55 @@ merges two tenants' engine-written rows, and `web/fennec.test.js`,
 `web/fennec.sync.test.js` and Go's `TestAWholeFloat64From2To53FindsItsRows`
 find 2^60's rows by the number each language holds.
 
+**An integer a binding writes is every digit of it, or refused; one it
+reads is the type that holds it, or none.** The engine reads a whole number
+past an `i64` as the float nearest it (`json.rs`), so a binding sends an
+integer past 64 bits nowhere. Kotlin's `Json.write` sent any `Number` but a
+`Long`, an `Int`, a `Short`, a `Byte`, a `Float` and a `Double` through
+`toDouble()`: a `BigInteger` or a `BigDecimal` of 2^60 + 1 went out as
+`1.15292150460684698E18`, another number, which an `int` field kept as
+2^60 and a lookup by 2^60 + 1 did not find. It sends a `BigInteger`, a
+whole `BigDecimal`, an `AtomicLong` and a `LongAdder` as their digits now,
+and refuses one past a `Long` (`FennecException`, `BUILDER`) before
+anything is sent; a `BigDecimal` with a fraction goes as the `Double`
+nearest it, which is what the server reads its digits as, so that much is
+as it was. A `Number` of any other kind -- Guava's `UnsignedLong`, ICU's or
+Scala's decimals, a Clojure ratio, a caller's own -- goes by its own text
+from 1e15 on, where `number` stops writing a whole double as the integer
+it is (`Json.other`): digits are an integer, sent as every digit or
+refused, and any other text -- a point, an exponent, a ratio -- goes as
+the `Double` nearest it, as before. `toLong()` cannot tell the two apart:
+a `DoubleAdder` of 1e19 saturates it, and one of 2^60 would have gone as
+an int. Through `toDouble()` an `UnsignedLong` of 2^64 - 1 had gone as
+`1.8446744073709552E19`, which a `json` field kept as a float, and an
+integer past a double's range as `null`. A builder's refusal that names a
+value names one `Json.write` refuses by its text (`Builder.shown`), so it
+says what was wrong with the call rather than with the number. A whole `BigDecimal` is held to a `Long` by its digits
+(`precision - scale`) before any is made: `1E+999999999` is whole, and
+`toBigInteger()` of it would make a billion. Swift's encoder made an
+`Int64` of a `UInt64` or a `UInt` with `Int64(_:)`, which traps past
+`Int64.max`, so an `Encodable` value holding a hash crashed the app; it
+throws `EncodingError.invalidValue` naming the key now, as `JSONEncoder`
+throws for a value it cannot write. An unsigned 2^63 is refused too,
+although a float holds it exactly: an `int` field refuses that float, and
+a `json` one would keep a float where the caller wrote an int. Read back, Kotlin's `Row.long()`
+took a whole `Double` with `toLong()`, which saturates -- 1e19, which the
+engine writes with every digit and the reader takes as a `Double`, came back
+`Long.MAX_VALUE` -- and `int()` took `long()` with `toInt()`, which wraps: a
+time of 3 000 000 000 seconds, past 2038, read -1 294 967 296. Each answers
+`null` past its type now, as Swift's `Value.int` (`Int(exactly:)`) did;
+`double()` and `Value.double` stay any number as the `Double` nearest it.
+`NumbersTest.kt` and `NumbersTests.swift` hold each bound, and find 2^60 +
+1's row by the `BigInteger` or the `UInt64` it was written from. The new
+kinds are tested inside `Number`'s branch of `Json.write`, so a `Long`, a
+`Double`, a text, a list and a map take the type tests they took before
+(`javap` lists `BigInteger`, `BigDecimal`, `AtomicLong`, `AtomicInteger`,
+`LongAdder` and `LongAccumulator` between `Number` and `[F` alone, and
+`Json.write` of a request's usual parameters timed 557 ns against 562 in
+four alternated pairs, a JVM to a CPU); the getters add a comparison. The
+Kotlin jar grew 1 599 bytes (336 250 -> 337 849), the Swift module's
+release objects 2 128 (`Encoder.swift.o`, 171 760 -> 173 888).
+
 **A sync line is told by the replica's run of its write.** `FennecSync`
 runs a page's write on its replica before it queues the lines, and the
 module's reader counts every int past 2^53 it reads (`json::wide`, which

@@ -346,7 +346,18 @@ internal object Builder {
 
     /** A tag or an ellipsis: text, or refused naming the value as `JSON.stringify` writes it. */
     fun text(v: Any, what: String): String =
-        v as? String ?: throw refuse("$what must be text: ${Json.write(Values.normalize(v))}")
+        v as? String ?: throw refuse("$what must be text: ${shown(v)}")
+
+    /**
+     * A value as a refusal names it, as [Json.write] writes it; where that
+     * refuses the value -- an integer past 64 bits -- its own text, so the
+     * refusal names what was wrong with the call, not with the number.
+     */
+    fun shown(v: Any?): String = try {
+        Json.write(Values.normalize(v))
+    } catch (e: FennecException) {
+        v.toString()
+    }
 
     /**
      * A number as JavaScript's `String` writes it, the text every other
@@ -375,7 +386,7 @@ internal object Builder {
     fun toNode(c: Any): Node = when (c) {
         is Cond -> c.node
         is Map<*, *> -> objectCond(c.entries.associate { it.key.toString() to it.value })
-        else -> throw refuse("expected an object as a condition: ${Json.write(Values.normalize(c))}")
+        else -> throw refuse("expected an object as a condition: ${shown(c)}")
     }
 
     fun objectCond(fields: Map<String, Any?>): Node {
@@ -782,7 +793,7 @@ class Query private constructor(private val s: State) {
         val f = Builder.ident(field)
         // The words are text, or a param holding it.
         val words = if (query is Param) query.value else query
-        if (words !is String) throw refuse("match takes its words as text: ${Json.write(Values.normalize(words))}")
+        if (words !is String) throw refuse("match takes its words as text: ${Builder.shown(words)}")
         // The default is `fuzzy` alone; a number of edits is written out.
         val edits = when (fuzzy) {
             null, false -> ""

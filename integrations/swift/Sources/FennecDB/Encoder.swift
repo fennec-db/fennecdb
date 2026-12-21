@@ -145,13 +145,26 @@ enum ValueEncoder {
         mutating func encode(_ value: Int16) throws { box.value = .int(Int64(value)) }
         mutating func encode(_ value: Int32) throws { box.value = .int(Int64(value)) }
         mutating func encode(_ value: Int64) throws { box.value = .int(value) }
-        mutating func encode(_ value: UInt) throws { box.value = .int(Int64(value)) }
+        mutating func encode(_ value: UInt) throws { box.value = .int(try whole(value)) }
         mutating func encode(_ value: UInt8) throws { box.value = .int(Int64(value)) }
         mutating func encode(_ value: UInt16) throws { box.value = .int(Int64(value)) }
         mutating func encode(_ value: UInt32) throws { box.value = .int(Int64(value)) }
-        mutating func encode(_ value: UInt64) throws { box.value = .int(Int64(value)) }
+        mutating func encode(_ value: UInt64) throws { box.value = .int(try whole(value)) }
         mutating func encode<T: Encodable>(_ value: T) throws {
             try ValueEncoder.put(value, into: box, path: codingPath)
+        }
+
+        /// An unsigned integer as the `Int64` the engine keeps it as;
+        /// past `Int64.max` an error the caller catches, where `Int64(_:)`
+        /// trapped: as a `double` it would be rounded, and the engine has
+        /// no unsigned int.
+        func whole<U: BinaryInteger>(_ value: U) throws -> Int64 {
+            guard let n = Int64(exactly: value) else {
+                throw EncodingError.invalidValue(
+                    value,
+                    .init(codingPath: codingPath, debugDescription: "\(value) is past a 64-bit int, the widest integer fennecdb holds"))
+            }
+            return n
         }
     }
 }

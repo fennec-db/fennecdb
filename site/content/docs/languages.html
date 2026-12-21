@@ -447,7 +447,14 @@ let remote = Fennec.connect(url: "http://127.0.0.1:8080", token: "secret")
 try await remote.execute("put docs {title: $1, year: $2}", "Dunes", 2021)
 let recent = try await remote.from("docs").select("title", "year").where("year", "&gt;=", 2020).order("year", "desc").limit(5).rows()</pre>
 <p>Rows decode as any <code>Decodable</code>, and a <code>[Float]</code>
-goes to the library as its bytes. A live query for SwiftUI, where the file goes
+goes to the library as its bytes. A value of any integer type, an
+<code>Int</code> to a <code>UInt64</code>, goes as every digit of it;
+a <code>UInt64</code> or a <code>UInt</code> past <code>Int64.max</code>
+in an <code>Encodable</code> value throws
+<code>EncodingError.invalidValue</code> naming its key, since the engine
+holds no unsigned int and would read it as a float, rounded; a value's
+<code>int</code> is <code>nil</code> where an <code>Int</code> does not
+hold the number. A live query for SwiftUI, where the file goes
 and a replica a server keeps in step are on
 <a href="mobile.html">Mobile and native apps</a>. A device reaches a
 server through TLS: <code>URLSession</code> makes the requests; over it,
@@ -489,7 +496,20 @@ val remote = Fennec.connect("http://127.0.0.1:8080", token = "secret")
 remote.execute("put docs {title: \$1, year: \$2}", "Dunes", 2021)
 val recent = remote.from("docs").select("title", "year").where("year", "&gt;=", 2020).order("year", "desc").limit(5).rows()</pre>
 <p>The calls suspend, on <code>Dispatchers.IO</code>; Java calls the
-<code>...Blocking</code> ones. Live queries are <code>Flow</code>s, and a
+<code>...Blocking</code> ones. An integer goes as every digit of it -- a
+<code>Long</code>, a <code>BigInteger</code>, a whole
+<code>BigDecimal</code>, an <code>AtomicLong</code> or a
+<code>LongAdder</code>, or any other <code>Number</code> whose text is an
+integer's digits, as Guava's <code>UnsignedLong</code>'s is,
+2<sup>60</sup> + 1 as <code>1152921504606846977</code> -- and one past a
+64-bit int is refused before anything is sent
+(<code>FennecException</code>, <code>BUILDER</code>), since the engine
+would read it as a float, rounded; a <code>BigDecimal</code> with a
+fraction, or a <code>Number</code> whose text is a float's, goes as the
+<code>Double</code> nearest it. A row's <code>long()</code> and <code>int()</code> answer
+<code>null</code> where their type does not hold the number -- 3 000 000 000
+through <code>int()</code>, a float of 2<sup>63</sup> through
+<code>long()</code> -- never one wrapped or cut to fit. Live queries are <code>Flow</code>s, and a
 replica a server keeps in step is <code>Fennec.sync</code>
 (<a href="mobile.html">Mobile and native apps</a>). A device reaches a
 server through TLS: <code>HttpURLConnection</code> makes the requests; over
