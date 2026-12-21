@@ -28,7 +28,13 @@ with none is answered at a look (`Database::exactly_needs`).
 binding's.](../../docs/design/native-and-sync.md#sync-core)** `fennec_abi::sync`
 does no I/O: a binding feeds it events in turn and performs its actions.
 Only `fennec-ffi` turns on `fennec-abi`'s `sync` feature; the browser module
-has none of it.
+has none of it. A replica is one account's
+([native-and-sync.md](../../docs/design/native-and-sync.md#one-account)):
+`Sync::start` reads `_sync_account` before it writes anything and refuses
+a token of another account than the one kept, the file as it stands; a
+token of another handed over (`Sync::handed`) is taken no more than one
+never given, the status saying why (`account::FOREIGN`), never an error a
+binding's queue would drop.
 
 **[Both sync runners are held to one scenario
 file.](../../docs/design/native-and-sync.md#sync-scenarios)** A behaviour of

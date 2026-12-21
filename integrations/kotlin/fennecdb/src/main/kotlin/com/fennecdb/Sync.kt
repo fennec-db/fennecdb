@@ -240,7 +240,10 @@ data class Refusal @JvmOverloads constructor(
  * return: time out its own requests to the issuer and throw. One that never
  * returns holds the sync, `token` ASKED, until the app hands a token over
  * itself (`setToken`). [path] is one account's: a replica is never opened
- * for another. A lambda asking
+ * for another, and keeps the account of the first token it is handed -- a
+ * JWT's `iss` and `sub`, any other token the server's own -- so a start with
+ * another account's token throws, the file kept as it stands with its unsent
+ * writes. A lambda asking
  * nothing, `{ refresh() }`, still takes; a reference to a function of none,
  * `::refresh`, no longer does: `{ refresh() }` for it.
  */
@@ -328,9 +331,11 @@ class Replica internal constructor(
     }
 
     /**
-     * A fresh token, for the requests and streams from here on: what a `401` stopped goes on, whatever
-     * the status's `token` says -- a provider that never returned among them, called no second time
-     * meanwhile.
+     * A fresh token of the replica's account, for the requests and streams from here on: what a `401`
+     * stopped goes on, whatever the status's `token` says -- a provider that never returned among them,
+     * called no second time meanwhile. Another account's is not taken: nothing is sent under it and the
+     * status's error says so, its `token` FAILED where one was wanted. Another account closes this
+     * replica and opens its own file.
      */
     fun setToken(token: String) {
         this.token = token

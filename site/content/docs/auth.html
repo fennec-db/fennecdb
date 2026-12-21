@@ -798,9 +798,11 @@ alice reads                                [{"title":"alice note"}] [200]</pre>
     (<a href="/docs/sync#token-refusals">Sync</a>,
     <a href="/docs/mobile#sync">mobile</a>). A replica belongs to one
     account -- its file or <code>persist</code> key names the account, and it
-    is never opened for another -- and signing out keeps it, for that
-    account's next sign-in to send the writes the server has not taken;
-    deleting it loses them.</li>
+    refuses another's token, at its start and handed over
+    (<a href="/docs/sync#one-account">one account</a>), a JWT's
+    <code>iss</code> and <code>sub</code> telling accounts apart -- and
+    signing out keeps it, for that account's next sign-in to send the writes
+    the server has not taken; deleting it loses them.</li>
   <li><b><code>--jwt-max-age &lt;s&gt;</code></b> refuses a token whose
     <code>exp</code> lies further ahead than that: set to 3600, a provider
     configured for day-long tokens is refused, and the fix is at the provider,

@@ -1909,7 +1909,12 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
   wasm?: string | BufferSource | WebAssembly.Module;
   /** Where the local module's collation data comes from (`Fennec.open`). */
   collation?: CollationSource;
-  /** Sent from the first request on; none, and the first 401 asks `tokenProvider` with `hadToken` false. */
+  /**
+   * Sent from the first request on; none, and the first 401 asks
+   * `tokenProvider` with `hadToken` false. Its account -- a JWT's `iss` and
+   * `sub`, read unverified, any other token the server's own -- is the
+   * replica's: a replica kept for another account refuses the start.
+   */
   token?: string;
   /**
    * Asked for a token when the server answers 401: until one is handed
@@ -1942,7 +1947,9 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
    * A replica belongs to one account: the key names it (`tasks:${userId}`)
    * and is never opened for another, or another account's sign-in on the
    * same browser sends the writes left under its own token and shows their
-   * rows. Signing out keeps it, for that account's next sign-in to send
+   * rows. It keeps the account of the first token it is handed, and a
+   * start under another's is refused (`sync` rejects), the store kept as
+   * it stands with its unsent writes. Signing out keeps it, for that account's next sign-in to send
    * its `pending` writes; deleting it loses them. One stored that does not
    * restore -- sealed with another `cryptoKey` or none, stored in the clear
    * where a key is given, changed, a later client's, an IndexedDB read
@@ -1971,7 +1978,11 @@ export interface SyncOptions<S extends AnySchema<S> = Schema> {
   /**
    * `false` turns off multi-tab leader election: each tab sends its own
    * writes over its own streams, and a `persist` key is stored by one of
-   * them at a time.
+   * them at a time. With it, tabs of one url, set of shapes and account
+   * share a leader, and no others. Tabs started with no token, over a
+   * replica none was handed to, share one under one `persist` key, and the
+   * first token handed to any of them makes every one that account's:
+   * they move to its leader together, the writes they hold sent under it.
    */
   leader?: 'auto' | false;
   /**
@@ -2108,11 +2119,16 @@ export declare class FennecSync<S extends AnySchema<S> = Schema, Rel extends Rel
   stored(): Promise<void>;
   status(): ShapeStatus[];
   /**
-   * A new token: requests carry it from here on, and what a 401 stopped
-   * goes on, whatever its `token`'s stage -- a `tokenProvider` that never
-   * returned among them, which is called no second time meanwhile. An
-   * empty one is none. The token just refused, handed over again while the
-   * wait before the next ask runs, does not end the wait.
+   * A new token of the replica's account: requests carry it from here on,
+   * and what a 401 stopped goes on, whatever its `token`'s stage -- a
+   * `tokenProvider` that never returned among them, which is called no
+   * second time meanwhile. An empty one is none. The token just refused,
+   * handed over again while the wait before the next ask runs, does not end
+   * the wait. Another account's throws and is not taken: nothing is sent
+   * under it, and the status's error says so -- its `token` reading
+   * `failed` where one was wanted. Another account closes this replica and
+   * opens its own, under another `persist` key or file. The first token of
+   * a tab started with none binds the tabs it shares a leader with too.
    */
   setToken(token: string): void;
   /**

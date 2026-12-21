@@ -115,6 +115,22 @@ go, one closed while they wait too (`letting`, `letGone`), with a lock
 manager or none: with none, the next one claimed the store under the
 closed one's persist, which stored nothing, and its unsent writes were
 lost; another tab's close is not seen there.
+A replica is one account's
+([js-client.md](../docs/design/js-client.md#one-account)): it keeps the
+account of the first token it held in `_sync_account` -- a JWT's `iss` and
+`sub` as a digest, any other token the server's own (`accountOf`) --
+refuses a start under another before it writes or sends anything, and
+takes another's token, from `setToken`, which throws, or the provider, no
+more than one never given (`#foreign`); a tab taking the lead from another
+account's store stores nothing there and adopts none of its writes. Tabs
+elect by the url, a digest of every shape's fingerprint and the account
+(`#elect`), never the collections alone: a tab of another filter took the
+leader's rows as its own shape's, and one of another account had its writes
+sent under the leader's token. No one's tabs elect under one `persist` key,
+and the first token any is handed binds them all (`bound`): they move to
+its election, a leader leading on till elected or stepping down for one
+elected first, the writes they hold sent under it (`#move`). The scenario
+file holds the account in both runners.
 A key's chunks are `key#` and nine digits
 (`isChunk`): nothing reads or deletes another key's records but one named
 so, which the docs say to avoid. `unpersist` deletes one key's store,

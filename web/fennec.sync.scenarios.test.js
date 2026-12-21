@@ -339,6 +339,15 @@ class Run {
     return q.delete(opts);
   }
 
+  /** The app's own `setToken`, which throws at another account's token: the step's `error`. */
+  handOver(token) {
+    try {
+      this.db.setToken(token);
+    } catch (e) {
+      this.error = String(e.message ?? e);
+    }
+  }
+
   async step(st) {
     this.clear();
     switch (st.do) {
@@ -349,7 +358,8 @@ class Run {
         break;
       case 'restart':
         await this.settle();
-        if (!this.closed) this.db.close();
+        // A start refused left no replica: the store is as it stood.
+        if (!this.closed) this.db?.close();
         this.closed = false;
         if (st.shapes) this.shapes = st.shapes;
         this.startToken = 'token' in st ? st.token : 't0';
@@ -417,13 +427,13 @@ class Run {
         if (this.asking) {
           this.asking.res(st.token);
           this.asking = null;
-        } else this.db.setToken(st.token);
+        } else this.handOver(st.token);
         break;
       // The app's own token while the provider's call stays out -- one
       // that never returns -- whose answer, given later, answers the ask
       // out then.
       case 'set_token':
-        this.db.setToken(st.token);
+        this.handOver(st.token);
         break;
       // The provider asked threw, or handed over none.
       case 'token_failed':

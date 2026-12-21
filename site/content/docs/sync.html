@@ -339,8 +339,8 @@ One that never returns holds the sync, <code>token</code> reading
 none. Otherwise it says where the ask stands, its <code>stage</code> --
 <code>delayed</code> while the wait before the next ask runs (the token
 handed over was refused too), <code>asked</code> once the provider is
-asked and no token has come, <code>failed</code> where it threw or handed
-over none -- beside its <code>refusal</code>, the <code>TokenRefusal</code>
+asked and no token has come, <code>failed</code> where it threw, handed
+over none or handed over <a href="#one-account">another account's</a> -- beside its <code>refusal</code>, the <code>TokenRefusal</code>
 the provider was handed, or will be once the wait runs out. Nothing is
 sent meanwhile, and the <code>error</code> is the token's, its
 <code>errorCode</code> the code the 401 named, whatever else fails while it
@@ -354,14 +354,30 @@ if (t?.stage === 'failed') toast('Signing in again once the network is back');
 </pre>
 
 <p id="one-account"><b>One replica, one account.</b> A replica holds one
-account's rows and the writes it made: its <code>persist</code> key -- or a
-<code>local</code>'s file -- names the account, and it is never opened for
-another. On a browser two people share, the second signing in over the
-first's replica would send the writes left in it under their own token and
-be shown its rows. Signing out, an app closes the replica and keeps it
-while <code>status()</code> says <code>pending</code> writes, for that
-account's next sign-in to send under the keys they kept; deleting it loses
-them.</p>
+account's rows and the writes it made, and is held to it: it keeps the
+account of the first token it is handed -- a JWT's <code>iss</code> and
+<code>sub</code>, read without verifying it (the server verifies; a token
+refreshed is the same account's), any other token the server's own -- and
+refuses another's. Started with another account's token,
+<code>sync()</code> rejects before a write is sent or a stream opened (with
+<code>schema</code>, its plan is asked first), the replica kept as it
+stands with its unsent writes; <code>setToken</code> with one throws and
+sends nothing under it, the requests going on with the token held; a
+<code>tokenProvider</code> handing one over fails the ask
+(<code>token</code>'s <code>failed</code>, <code>onError</code> told). Its
+<code>persist</code> key -- or a <code>local</code>'s file -- names the
+account: on a browser two people share, the second signing in over the
+first's replica is refused, where it would have sent the writes left in it
+under their own token and been shown its rows. Signing out, an app closes
+the replica and keeps it while <code>status()</code> says
+<code>pending</code> writes, for that account's next sign-in to send under
+the keys they kept; deleting it (<code>unpersist</code>) loses them. Tabs
+share a leader only within one url, set of shapes and account: a tab of
+another filter or another account leads its own. Tabs started with no
+token, over a replica none was handed to, share one under one
+<code>persist</code> key, and the first token handed to any of them makes
+every one that account's: they move to its leader together, and the writes
+they hold go under its token.</p>
 
 <p><b>A <code>require</code>'s reason.</b> A write given
 <code>{ require: 1, reason: 'the task was taken' }</code> sends its <code>else
@@ -403,8 +419,9 @@ not, under the same keys. <code>stored()</code> resolves once every write made s
 there: a page that reloads or leaves itself awaits it first, since a reload
 in that moment took the write with it. A tab that follows asks the tab that
 leads, which stores its writes -- and is refused where that tab stores
-nothing under its <code>persist</code> key, since tabs on one
-<code>url</code> and shapes share a leader whatever they persist under.
+nothing under its <code>persist</code> key, since tabs of one
+<code>url</code>, shapes and <a href="#one-account">account</a> share a
+leader whatever they persist under.
 It rejects where the tab stores nothing
 (<code>status()</code>'s <code>unkept</code>), where its persist failed --
 a failed one is tried again first -- and where the replica closes before
@@ -851,8 +868,8 @@ in the browser for a stream to close.</p>
   <li><b>Fewer shapes, fewer streams.</b> A collection holding several kinds
     of row is one shape; what changes rarely can be a polled live query
     (<code>poll</code>), which holds no stream.</li>
-  <li><b>Leave leader election on.</b> With it, the tabs of one browser share
-    the leader's streams; with <code>leader: false</code> each tab holds its
+  <li><b>Leave leader election on.</b> With it, the tabs of one browser on
+    one url, set of shapes and account share the leader's streams; with <code>leader: false</code> each tab holds its
     own, and three tabs of a page with two streams each fill the six.</li>
   <li><b>Give the database its own origin.</b> A page reaching
     <code>fennec-server</code> or <code>fennec-shard</code> on another origin
@@ -951,11 +968,13 @@ deleted by that page.</p>
 
 <p id="one-writer"><b>One replica stores a key at a time.</b> It holds the
 key's lock (<code>navigator.locks</code>) while it stores there, whatever
-its url and shapes, so two replicas under one key -- other shapes, or tabs
-with <code>leader: false</code> -- never store over each other: the second
-stores nothing there, <code>status()</code>'s <code>unkept</code> saying
-so, and takes the store over, the first's unsent writes with it, once the
-first lets go. A tab with <code>leader: false</code> leads itself
+its url, shapes and account, so two replicas under one key -- other
+shapes, another account, or tabs with <code>leader: false</code> -- never
+store over each other: the second stores nothing there,
+<code>status()</code>'s <code>unkept</code> saying so, and takes the store
+over, the first's unsent writes with it, once the first lets go -- but a
+store another account's tab left, where it goes on storing nothing and
+sends none of those writes. A tab with <code>leader: false</code> leads itself
 meanwhile; an elected one waits to lead, and its tabs' <code>unkept</code>
 says so too. Each replica also claims the store as it takes it over, and
 each of its writes finds that claim in its own IndexedDB transaction or
