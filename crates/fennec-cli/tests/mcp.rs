@@ -219,6 +219,31 @@ fn a_session_over_a_server_carries_the_token_from_the_environment() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
+    // So is --read-only, which the server and the token decide over --url
+    // -- taken and ignored, it told a configuration its agent could not
+    // write -- and --url's own flags over --file, refused before the file
+    // is opened.
+    let out = Command::new(BIN)
+        .args(["mcp", "--url", &url, "--read-only"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--http-read-only"));
+    let never = scratch("never.fennec");
+    for flag in [
+        ["--tls-ca", "/nowhere/ca.pem"],
+        ["--token-env", "AGENT_TOKEN"],
+    ] {
+        let out = Command::new(BIN)
+            .args(["mcp", "--file", never.to_str().unwrap()])
+            .args(flag)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{flag:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(&format!("{} is --url's", flag[0])), "{said}");
+        assert!(!never.exists(), "{flag:?}");
+    }
     // An https URL is dialed over TLS, held to --tls-ca's CAs: a file that
     // is not there is refused, naming it, before anything is dialed.
     let out = Command::new(BIN)

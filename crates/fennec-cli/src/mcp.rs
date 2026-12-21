@@ -35,7 +35,8 @@ answer a line on stdout, logs on stderr.
     --max-bytes <size>    the most bytes a tool answers  default: 64K
   --url <url>             a server started with --mcp: its endpoint,
                           http://127.0.0.1:8080/_mcp, or /t/<tenant>/_mcp. The
-                          tools are the server's. https:// is dialed over TLS
+                          tools are the server's, and --file's options are
+                          refused with it. https:// is dialed over TLS
     --tls-ca <pem>        the CAs an https:// endpoint is held to, in place
                           of Mozilla's roots
     --token-env <name>    the environment variable holding the token
@@ -56,6 +57,9 @@ pub fn main(args: &[String]) -> Code {
         ..mcp::Options::default()
     };
     let mut local_flag: Option<&str> = None;
+    // A flag of `--url`'s, refused with `--file` as `--file`'s are with
+    // `--url`: taken and unused, it told its writer it did something.
+    let mut url_flag: Option<&str> = None;
     // Read once the line is: as it was read, `--tls-ca --help <no such
     // flag>` read a file named `--help` before the flag after it was refused.
     let mut tls_ca: Option<String> = None;
@@ -73,8 +77,14 @@ pub fn main(args: &[String]) -> Code {
             }
             "--file" => value().map(|v| file = Some(v)).is_some(),
             "--url" => value().map(|v| url = Some(v)).is_some(),
-            "--tls-ca" => value().map(|v| tls_ca = Some(v)).is_some(),
-            "--token-env" => value().map(|v| token_env = v).is_some(),
+            "--tls-ca" => {
+                url_flag = Some("--tls-ca");
+                value().map(|v| tls_ca = Some(v)).is_some()
+            }
+            "--token-env" => {
+                url_flag = Some("--token-env");
+                value().map(|v| token_env = v).is_some()
+            }
             "--read-only" => {
                 read_only = true;
                 true
@@ -132,12 +142,26 @@ pub fn main(args: &[String]) -> Code {
                 eprintln!("fennec mcp: --write and --read-only: pick one");
                 return Code::Refused;
             }
+            if let Some(f) = url_flag {
+                eprintln!("fennec mcp: {f} is --url's: over --file no server is dialed");
+                return Code::Refused;
+            }
             Session::File(path)
         }
         (None, Some(url)) => {
             if let Some(f) = local_flag {
                 eprintln!(
                     "fennec mcp: {f} is the server's to set (fennec-server --mcp ...): over --url the tools are its own"
+                );
+                return Code::Refused;
+            }
+            // Taken and ignored, it told an agent's configuration the agent
+            // could not write, which the server and the token decide.
+            if read_only {
+                eprintln!(
+                    "fennec mcp: --read-only is --file's: over --url the server decides what an agent \
+                     may write -- a server with --http-read-only, one without --mcp-write, or a token \
+                     whose rules grant no write"
                 );
                 return Code::Refused;
             }

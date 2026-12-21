@@ -51,7 +51,12 @@ none of a file with nothing past its image, what a compact or a backup
 writes: <a href="shell.html#the-lock">the shell's <code>--read-only</code></a>
 says what, as it opens a file the same way. Over
 <code>--url</code> the tools are the server's, under its options and the
-token's rules, and the bridge decides nothing.</p>
+token's rules, and the bridge decides nothing: <code>--read-only</code>,
+<code>--write</code>, <code>--memory</code> and the bounds are refused with it
+— what an agent may write is the server's <code>--mcp-write</code> and
+<code>--http-read-only</code> and the token's rules — as <code>--url</code>'s
+<code>--tls-ca</code> and <code>--token-env</code> are refused with
+<code>--file</code>.</p>
 
 <h2 id="claude-code">Claude Code</h2>
 
