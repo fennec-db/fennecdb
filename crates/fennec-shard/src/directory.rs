@@ -211,8 +211,9 @@ pub struct Left<'a> {
 /// A move across regions the global router began and has not recorded
 /// done (`moves`, [`Directory::note_move`]): written before the source is
 /// frozen, dropped in the flip's block or once the move is undone, and
-/// finished -- forward where the region it goes to holds the tenant, back
-/// otherwise -- by a router finding it at its start or a repair.
+/// finished -- forward where it landed and the region it goes to holds the
+/// tenant, back otherwise -- by a router finding it at its start or a
+/// repair.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Move {
     pub tenant: String,
@@ -223,8 +224,13 @@ pub struct Move {
     /// Its node there, where this directory keeps that region: the image
     /// is installed on it unrecorded until the flip.
     pub node: Option<String>,
-    /// What the flip records beside the placement, once the image is on
-    /// `node` ([`Directory::move_landed`]): none before.
+    /// What the flip records beside the placement, once the region it goes
+    /// to took the image -- on `node`, or recorded by that region's router
+    /// ([`Directory::move_landed`]) -- none before, and none again once the
+    /// move is being undone ([`Directory::move_unlanded`]). A landed move
+    /// names a source frozen since its export, which a finish takes
+    /// forward; an unlanded one, a source that may take writes again, which
+    /// a finish takes back alone.
     pub landed: Option<Landed>,
 }
 
@@ -1645,6 +1651,17 @@ impl Directory {
             return None;
         }
         self.moves().into_iter().find(|m| m.tenant == tenant)
+    }
+
+    /// Records that `tenant`'s move is being undone after it landed, before
+    /// anything of it is ([`Move::landed`] none again): a finish then takes
+    /// it back, never forward onto a copy the undoing deleted. One
+    /// statement.
+    pub fn move_unlanded(&mut self, tenant: &str) -> Result<()> {
+        self.run(
+            "set moves {landed: false} where tenant = $1",
+            &[Value::Text(tenant.into())],
+        )
     }
 
     /// Forgets `tenant`'s move: undone, or found done.
@@ -3597,6 +3614,12 @@ mod tests {
             ..m.clone()
         };
         assert_eq!(reopened.moves(), std::slice::from_ref(&want));
+        // Unlanded as it is undone, and landed again by the next try.
+        d.move_unlanded("acme").unwrap();
+        assert_eq!(d.move_of("acme"), Some(m.clone()));
+        d.move_landed("acme", &want.landed.clone().unwrap())
+            .unwrap();
+        assert_eq!(d.move_of("acme"), Some(want.clone()));
 
         let flip = Beside {
             moved: true,

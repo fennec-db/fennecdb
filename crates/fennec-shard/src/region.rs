@@ -605,6 +605,21 @@ impl Router {
         extra: &[(&str, &str)],
         body: &[u8],
     ) -> Outcome<Whole> {
+        self.call_region(region, method, target, extra, body)?
+            .map_err(|(e, _)| unreachable_region(region, &e))
+    }
+
+    /// [`Self::ask_region`], a call its routers did not answer given as
+    /// why and whether it ran nothing (`Ok(Err)`, [`Self::call_routers_tried`]).
+    /// `Err` where nothing was sent, the region keeping no directory.
+    fn call_region(
+        &self,
+        region: &str,
+        method: &str,
+        target: &str,
+        extra: &[(&str, &str)],
+        body: &[u8],
+    ) -> Outcome<std::result::Result<Whole, (String, bool)>> {
         let routers = self
             .read_dir()
             .routers(region)
@@ -621,8 +636,84 @@ impl Router {
             headers.push(("Authorization", a));
         }
         headers.extend_from_slice(extra);
-        self.call_routers(region, &routers, method, target, &headers, body)
-            .map_err(|e| unreachable_region(region, &e))
+        let call = (method, target, headers.as_slice(), body);
+        Ok(self.call_routers_tried(region, &routers, call))
+    }
+
+    /// [`Self::call_routers_by`] through the router's pool, a failure
+    /// telling whether it ran nothing: every router refusing it unserved,
+    /// following another or not reached before it went out whole (`true`),
+    /// or one that may have run it -- broken off, timed out, sent whole on
+    /// a connection that died (`false`). Kept apart from that one, which
+    /// relays a marked read on a request's path and needs no such word: a
+    /// move's step does, as a release that ran while its answer was lost
+    /// is not undone, and one a region cut off never took is.
+    fn call_routers_tried(
+        &self,
+        region: &str,
+        routers: &[String],
+        (method, target, headers, body): (&str, &str, &[(&str, &str)], &[u8]),
+    ) -> std::result::Result<Whole, (String, bool)> {
+        let start = self.first_router(region, routers);
+        let (mut last, mut unrun) = (String::from("no router is recorded"), true);
+        let mut refused = None;
+        for k in 0..routers.len() {
+            let i = (start + k) % routers.len();
+            let url = &routers[i];
+            let sent = (self.pool).send_tried(
+                host(url),
+                method,
+                target,
+                headers,
+                body,
+                Duration::ZERO,
+                None,
+            );
+            match sent {
+                Ok(a) => {
+                    let (status, hs, unserved) = (a.status, a.headers.clone(), a.unserved());
+                    let body = (a.read_body(&self.pool, false))
+                        .map_err(|e| (format!("{url} broke off: {e}"), false))?;
+                    let follows = hs
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case(FOLLOWS_HEADER))
+                        || contains(&body, b"follows another");
+                    if status == 409 && follows {
+                        last = format!("{url} follows another router");
+                        continue;
+                    }
+                    if unserved {
+                        last = format!("{url} refused the connection unserved");
+                        refused = Some((status, hs, body));
+                        continue;
+                    }
+                    self.note_answered(region, i);
+                    return Ok((status, hs, body));
+                }
+                Err(Tried::Unrun(e)) => last = format!("{url}: {e}"),
+                Err(Tried::Again(e)) => (last, unrun) = (format!("{url}: {e}"), false),
+                Err(Tried::MayHaveRun(e)) => return Err((format!("{url}: {e}"), false)),
+            }
+        }
+        refused.ok_or((last, unrun))
+    }
+
+    /// A step of a move across regions asked of `region`'s routers:
+    /// answered, or why not ([`Unmet`]).
+    fn step_in(
+        &self,
+        region: &str,
+        method: &str,
+        target: &str,
+        extra: &[(&str, &str)],
+        body: &[u8],
+    ) -> std::result::Result<Whole, Unmet> {
+        let called = self.call_region(region, method, target, extra, body);
+        match called.map_err(Unmet::Refused)? {
+            Ok(answer) => Ok(answer),
+            Err((why, true)) => Err(Unmet::Refused(unreachable_region(region, &why))),
+            Err((why, false)) => Err(Unmet::MayHaveRun(unanswered_region(region, &why))),
+        }
     }
 
     /// `req` sent on to `region`'s routers -- `""` and `routers` the global
@@ -799,9 +890,13 @@ impl Router {
                 // A tenant whose move across regions is noted and not
                 // finished is the repair's to finish first: deleted or
                 // moved meanwhile, the router finishing it would flip or
-                // thaw a tenant gone elsewhere.
-                (Method::Delete, ["tenants", t]) | (Method::Post, ["tenants", t, "move"])
-                    if dir.move_of(t).is_some() =>
+                // thaw a tenant gone elsewhere. A move across regions takes
+                // one that never landed back itself, first (`move_across`).
+                (Method::Delete, ["tenants", t]) if dir.move_of(t).is_some() => {
+                    Some(Do::Refuse(unfinished(t)))
+                }
+                (Method::Post, ["tenants", t, "move"])
+                    if dir.move_of(t).is_some_and(|m| m.landed.is_some()) =>
                 {
                     Some(Do::Refuse(unfinished(t)))
                 }
@@ -821,7 +916,7 @@ impl Router {
                         // tenant's own region, which keeps its own.
                         (None, _) => from.clone(),
                     };
-                    if from == into {
+                    let does = if from == into {
                         homed.then_some(Do::Relay(from))
                     } else if !homed && !keeps(&into) {
                         // Between two regions this directory keeps: as
@@ -838,6 +933,11 @@ impl Router {
                         )))
                     } else {
                         Some(Do::Across(from, into, to.map(str::to_string)))
+                    };
+                    match does {
+                        Some(Do::Across(..)) => does,
+                        _ if dir.move_of(t).is_some() => Some(Do::Refuse(unfinished(t))),
+                        _ => does,
                     }
                 }
                 (_, ["tenants", t])
@@ -1260,7 +1360,9 @@ impl Router {
 
     /// Installs `image` as `tenant` on the node `to` and gives it `quota`
     /// and its hook secrets, `hooks`: nothing recorded. Taken back off
-    /// where either is refused.
+    /// where either is refused, noted as left there where its node does not
+    /// take the `DELETE` ([`Router::take_back`]). The lineage its image is
+    /// of, and the identity its file carries as its node answered.
     fn install(
         &self,
         tenant: &str,
@@ -1268,7 +1370,7 @@ impl Router {
         image: &[u8],
         quota: Option<&str>,
         hooks: Option<&[u8]>,
-    ) -> Outcome<Option<String>> {
+    ) -> Outcome<(Option<String>, Vec<u64>)> {
         let dst = self.node(to)?;
         let base = format!("/_admin/tenants/{tenant}");
         let put = |image: &[u8]| {
@@ -1292,16 +1394,20 @@ impl Router {
             installed = install(&mut asks);
         }
         let answer = expect(installed, 201, to)?;
+        // What its file is taken back by, or noted as left there by: the
+        // `DELETE`s' answers unread, a file its node kept went unnoted.
+        let ids = crate::instances_at(&crate::fields_of(&answer));
         if let Some(w) = quota.and_then(|q| self.put_quota(tenant, to, q)) {
-            let _ = self.pool.call(&dst.addr, "DELETE", &base, &dst.token, b"");
+            self.take_back(tenant, to, "an install undone, its quota not taken", &ids);
             return Err(Fail(502, w));
         }
         if let Some(w) = hooks.and_then(|h| self.install_hook_set(tenant, to, Some(h))) {
-            let _ = self.pool.call(&dst.addr, "DELETE", &base, &dst.token, b"");
+            let what = "an install undone, its hook secrets not taken";
+            self.take_back(tenant, to, what, &ids);
             return Err(Fail(502, format!("its hook secrets: {w}")));
         }
         // The lineage its image is of, which the move keeps.
-        Ok(crate::lineage_in(&answer))
+        Ok((crate::lineage_in(&answer), ids))
     }
 
     /// Takes `tenant` in from another region: its image installed on the
@@ -1332,8 +1438,7 @@ impl Router {
                 format!("`{to}` is a standby: its tenants follow another node's"),
             ));
         }
-        let lineage = self.install(tenant, &to, image, quota, hooks)?;
-        let base = format!("/_admin/tenants/{tenant}");
+        let (lineage, ids) = self.install(tenant, &to, image, quota, hooks)?;
         // Recorded in one block, its quota, lineage and hook set beside its
         // placement ([`Directory::place_with`]).
         let set = hook_set(hooks);
@@ -1349,9 +1454,7 @@ impl Router {
             },
         );
         if let Err(e) = recorded {
-            if let Ok(n) = self.node(&to) {
-                let _ = self.pool.call(&n.addr, "DELETE", &base, &n.token, b"");
-            }
+            self.take_back(tenant, &to, "an import undone, its record refused", &ids);
             let _ = self.write_dir().remove_tenant(tenant);
             return Err(internal(e));
         }
@@ -1470,16 +1573,18 @@ impl Router {
 
     /// Moves a tenant from region `from` to region `into` where one of them
     /// keeps its own directory: noted in the global directory as begun,
-    /// frozen and taken out of `from`, installed and recorded in `into`,
-    /// let go of in `from` -- its directory no longer placing it, so no
-    /// lease there names it -- and only then its home moved in the global
-    /// directory, which routes it there, the note dropped in the same
-    /// block. Each step before the release undone where the next fails, so
-    /// a region that cannot be reached -- cut off -- leaves the tenant where
-    /// it was, taking writes again: 503, to be asked again. From the release
-    /// on nothing is undone: a flip refused, or a router stopped at any
-    /// step, leaves the note, and the router finishes the move it finds so
-    /// at its start and at each repair ([`Self::finish_moves`]).
+    /// frozen and taken out of `from`, installed and recorded in `into` --
+    /// noted landed then -- let go of in `from` -- its directory no longer
+    /// placing it, so no lease there names it -- and only then its home
+    /// moved in the global directory, which routes it there, the note
+    /// dropped in the same block. Each step before the release undone where
+    /// the next fails, so a region that cannot be reached -- cut off --
+    /// leaves the tenant where it was, taking writes again: 503, to be
+    /// asked again. From the release on nothing is undone -- a release
+    /// whose answer was lost too, which may have run -- a flip refused, or
+    /// a router stopped at any step, leaving the note, and the router
+    /// finishes the move it finds so at its start and at each repair
+    /// ([`Self::finish_moves`]).
     fn move_across(
         &self,
         tenant: &str,
@@ -1493,8 +1598,22 @@ impl Router {
             let dir = self.read_dir();
             (dir.routers(from).is_some(), dir.routers(into).is_some())
         };
-        if self.read_dir().move_of(tenant).is_some() {
-            return Err(unfinished(tenant));
+        // A move noted before it that never landed is taken back first, as
+        // a repair would take it back: one a region cut off as its import
+        // went out leaves -- its copy there not deletable, which it may
+        // hold -- and its client asking again once the region answers
+        // finishes. One that landed is a repair's, taken forward.
+        let noted = self.read_dir().move_of(tenant);
+        if let Some(m) = noted {
+            if m.landed.is_some() {
+                return Err(unfinished(tenant));
+            }
+            self.finish_move(&m)?;
+            fennec_http::log!(
+                "tenant `{tenant}`'s move from {} to {}, which never landed, is undone",
+                region_name(&m.source),
+                region_name(&m.region)
+            );
         }
         // Its node in `into` where this directory keeps that region: picked
         // before anything is frozen, and named in the note.
@@ -1530,87 +1649,145 @@ impl Router {
             landed: None,
         };
         self.write_dir().note_move(&noted).map_err(internal)?;
+        // Dropped where nothing was done since, or once everything was
+        // undone: a note left is a finish's ([`Self::finish_moves`]).
         let forget = || {
             if let Err(e) = self.write_dir().forget_move(tenant) {
                 fennec_http::log!(
-                    "tenant `{tenant}`'s move undone stays noted, for a repair to undo again: {e}"
+                    "tenant `{tenant}`'s move undone stays noted, for a repair to drop: {e}"
                 );
+            }
+        };
+        // Thawed in `from`: whether it takes writes again.
+        let thaw = || match self.thaw_across(tenant, from, keeps_from) {
+            Ok(()) => true,
+            Err(Fail(_, w)) => {
+                fennec_http::log!(
+                    "tenant `{tenant}` stayed frozen in {}: {w}",
+                    region_name(from)
+                );
+                false
+            }
+        };
+        // Its copy in `into` deleted -- by that region's router, or off this
+        // directory's node `to`, noted as left there under the identity its
+        // install answered where the node does not take the `DELETE`
+        // ([`Router::take_back`]): whether nothing of it is left there
+        // unnamed. Logged alone, an image its node kept stayed unnoted, and
+        // a move onto that node after was refused for a file nobody noted.
+        let unland = |to: &str, ids: &[u64]| match keeps_into {
+            false => {
+                self.take_back(tenant, to, "a move across regions undone", ids);
+                true
+            }
+            true => match self.unland_across(tenant, into, true, to) {
+                Ok(()) => true,
+                Err(Fail(_, w)) => {
+                    fennec_http::log!(
+                        "tenant `{tenant}`'s copy in {} stayed after its move was undone: {w}; \
+                         its move stays noted, and a repair deletes it",
+                        region_name(into)
+                    );
+                    false
+                }
+            },
+        };
+        // Undone before the release, in this order. A note saying the move
+        // landed is unlanded first: a finish takes a landed move forward,
+        // which would find `into`'s copy gone -- and not unlanded, nothing
+        // else is touched, the source left frozen and the copy kept for a
+        // finish to take forward. Then the copy `into` may hold (`copy`) is
+        // deleted and the source thawed: a source taking writes again is
+        // named by no note or by an unlanded one, which a finish only takes
+        // back. The note is dropped once both are done, and kept otherwise
+        // for a repair to finish undoing the move: dropped with the source
+        // left frozen, nothing named it; with a copy left in `into`, a
+        // move there after was refused 409 for good.
+        let back = |landed: bool, copy: Option<(&str, &[u64])>| {
+            if landed {
+                // Bound first: an `if let`'s scrutinee lives through its
+                // block.
+                let unlanded = self.write_dir().move_unlanded(tenant);
+                if let Err(e) = unlanded {
+                    fennec_http::log!(
+                        "tenant `{tenant}` stays frozen in {} and its copy in {} kept: its move \
+                         could not be marked undone ({e}), and a repair finishes it",
+                        region_name(from),
+                        region_name(into)
+                    );
+                    return;
+                }
+            }
+            let gone = copy.is_none_or(|(to, ids)| unland(to, ids));
+            let thawed = thaw();
+            if gone && thawed {
+                forget();
             }
         };
         self.step("noted")?;
         // Out of `from`: frozen there, its image taken, and its hook
         // secrets, in this router's memory only until `into` took them.
         let exported = match keeps_from {
-            false => self.export_held(tenant),
+            false => self.export_held(tenant).map_err(Unmet::Refused),
             true => self.export_from(tenant, from),
         };
-        let (image, quota, source, hooks) = exported.inspect_err(|_| forget())?;
-        self.step("exported")?;
-        let thaw = || {
-            if let Err(Fail(_, w)) = self.thaw_across(tenant, from, keeps_from) {
-                fennec_http::log!(
-                    "tenant `{tenant}` stayed frozen in {}: {w}",
-                    region_name(from)
-                );
+        let (image, quota, source, hooks) = match exported {
+            Ok(exported) => exported,
+            // Thawed where it failed ([`Self::export_held`]).
+            Err(Unmet::Refused(f)) => {
+                forget();
+                return Err(f);
             }
+            // Frozen there, maybe: thawed before its note goes.
+            Err(Unmet::MayHaveRun(f)) => {
+                back(false, None);
+                return Err(f);
+            }
+        };
+        self.step("exported")?;
+        let failed = |f: Fail| {
+            crate::metrics::moved(false, started.elapsed());
+            f
         };
         // Into `into`: installed there, and where `into` keeps its own
         // directory, recorded and leased by its router.
         let landed = match &here {
-            Some(to) => self
-                .install(tenant, to, &image, quota.as_deref(), hooks.as_deref())
-                .map(|lineage| (to.clone(), String::new(), lineage)),
+            Some(to) => (self.install(tenant, to, &image, quota.as_deref(), hooks.as_deref()))
+                .map(|(lineage, ids)| (to.clone(), String::new(), lineage, ids))
+                .map_err(Unmet::Refused),
             None => self.import_into(tenant, into, to, &image, &quota, &hooks),
         };
-        // Undone: the note dropped first, then the source thawed. A note
-        // left names a source frozen since its export, which a router
-        // finishing the move takes forward where `into` holds the tenant;
-        // thawed with its note kept, the writes the source took after it
-        // were lost to that finish. Dropped, nothing names the move.
-        let undo = || {
-            // Bound first: a `match`'s scrutinee lives through its arms,
-            // where the thaw takes the directory again.
-            let dropped = self.write_dir().forget_move(tenant);
-            match dropped {
-                Ok(()) => thaw(),
-                Err(e) => fennec_http::log!(
-                    "tenant `{tenant}` stays frozen in {}: its move could not be dropped ({e}), \
-                     and a repair undoes it",
-                    region_name(from)
-                ),
+        let (to, replica, lineage, ids) = match landed {
+            Ok(landed) => landed,
+            Err(Unmet::Refused(f)) => {
+                back(false, None);
+                return Err(failed(f));
+            }
+            // An import whose answer was lost, which `into`'s router may
+            // have recorded and leased: deleted there before the source
+            // thaws. Left, every move there after was refused 409.
+            Err(Unmet::MayHaveRun(f)) => {
+                back(false, Some(("", &[])));
+                return Err(failed(f));
             }
         };
-        let fail = |f: Fail| {
-            undo();
-            crate::metrics::moved(false, started.elapsed());
-            f
-        };
-        let (to, replica, lineage) = landed.map_err(&fail)?;
-        let unland = || {
-            if let Err(Fail(_, w)) = self.unland_across(tenant, into, keeps_into, &to) {
-                fennec_http::log!(
-                    "tenant `{tenant}`'s copy in {} stayed after its move was undone: {w}",
-                    region_name(into)
-                );
-            }
-        };
-        // What the flip records beside the placement where this directory
-        // keeps `into`: noted with the move before the release, so a router
-        // finishing it records what this one would have.
-        let set = hook_set(hooks.as_deref());
+        // Noted landed, `into` holding the image -- with what the flip
+        // records beside the placement where this directory keeps `into` --
+        // which a finish takes forward on alone. Where `into` keeps its own
+        // directory, its router answering that it held the tenant was taken
+        // for it, which a copy a lost import answer had left there answered
+        // too: taken forward, the writes its source took since were lost.
         let arrived = Landed {
-            lineage: lineage.clone(),
-            quota: quota.clone(),
-            hooks: set.clone(),
+            lineage,
+            quota,
+            hooks: hook_set(hooks.as_deref()),
         };
-        if !keeps_into {
-            // Bound first: an `if let`'s guard lives through its block,
-            // where the undoing takes the directory again.
-            let landed = self.write_dir().move_landed(tenant, &arrived);
-            if let Err(e) = landed {
-                unland();
-                return Err(fail(internal(e)));
-            }
+        // Bound first: an `if let`'s scrutinee lives through its block,
+        // where the undoing takes the directory again.
+        let landing = self.write_dir().move_landed(tenant, &arrived);
+        if let Err(e) = landing {
+            back(false, Some((&to, &ids)));
+            return Err(failed(internal(e)));
         }
         self.step("landed")?;
         // Let go of in `from`, where it keeps its own directory: before the
@@ -1620,9 +1797,29 @@ impl Router {
         if keeps_from {
             match self.release_from(tenant, from) {
                 Ok(removed) => removed_there = removed,
-                Err(f) => {
-                    unland();
-                    return Err(fail(f));
+                Err(Unmet::Refused(f)) => {
+                    back(true, Some((&to, &ids)));
+                    return Err(failed(f));
+                }
+                // The step not undone, its answer lost: it may have let the
+                // tenant go and deleted its source. Undone, the copy in
+                // `into` went after, and nothing of the tenant was left. Its
+                // note stays, landed, for a finish to take forward.
+                Err(Unmet::MayHaveRun(Fail(_, w))) => {
+                    fennec_http::log!(
+                        "tenant `{tenant}`'s release by {} went unanswered: {w}; its move \
+                         stays noted, and a repair finishes it",
+                        region_name(from)
+                    );
+                    return Err(failed(Fail(
+                        503,
+                        format!(
+                            "{w}; it may have let tenant `{tenant}` go, so its move to {} is \
+                             not undone: it stays noted, and a repair (POST /_shard/replicas) \
+                             finishes it",
+                            region_name(into)
+                        ),
+                    )));
                 }
             }
         }
@@ -1643,8 +1840,7 @@ impl Router {
                      record its move to {}: {e}",
                     region_name(into)
                 );
-                unland();
-                undo();
+                back(true, Some((&to, &ids)));
                 return Err(internal(e));
             }
             fennec_http::log!(
@@ -1686,18 +1882,17 @@ impl Router {
 
     /// Out of `from`, a region keeping its own directory: frozen there by
     /// its router, which answers the image, the quota, the node and the
-    /// hook secrets.
-    fn export_from(&self, tenant: &str, from: &str) -> Outcome<Exported> {
+    /// hook secrets. An answer that does not read came after the freeze.
+    fn export_from(&self, tenant: &str, from: &str) -> std::result::Result<Exported, Unmet> {
         let target = format!("/_shard/tenants/{tenant}/export");
-        let (_, hs, image) = self
-            .ask_region(from, "POST", &target, &[], b"")
-            .and_then(|answer| answered(answer, 200, from))?;
+        let answer = self.step_in(from, "POST", &target, &[], b"")?;
+        let (_, hs, image) = answered(answer, 200, from).map_err(Unmet::Refused)?;
         let header = |name: &str| {
             hs.iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.clone())
         };
-        let hooks = hooks_in(header(HOOKS_HEADER).as_deref(), 502)?;
+        let hooks = hooks_in(header(HOOKS_HEADER).as_deref(), 502).map_err(Unmet::MayHaveRun)?;
         Ok((
             image,
             header("fennec-quota"),
@@ -1708,7 +1903,9 @@ impl Router {
 
     /// Into `into`, a region keeping its own directory: installed,
     /// recorded and leased by its router, on its node `to` where one is
-    /// named. The node it went on, and what its router said of its replica.
+    /// named. The node it went on and what its router said of its replica,
+    /// as a move's landing is: no lineage, no identity of its file.
+    #[allow(clippy::type_complexity)]
     fn import_into(
         &self,
         tenant: &str,
@@ -1717,7 +1914,7 @@ impl Router {
         image: &[u8],
         quota: &Option<String>,
         hooks: &Option<Vec<u8>>,
-    ) -> Outcome<(String, String, Option<String>)> {
+    ) -> std::result::Result<(String, String, Option<String>, Vec<u64>), Unmet> {
         let mut target = format!("/_shard/tenants/{tenant}/file");
         if let Some(n) = to {
             target.push_str(&format!("?to={n}"));
@@ -1730,9 +1927,8 @@ impl Router {
         if let Some(h) = &sealed {
             extra.push((HOOKS_HEADER, h.as_str()));
         }
-        let (_, _, body) = self
-            .ask_region(into, "PUT", &target, &extra, image)
-            .and_then(|a| answered(a, 201, into))?;
+        let answer = self.step_in(into, "PUT", &target, &extra, image)?;
+        let (_, _, body) = answered(answer, 201, into).map_err(Unmet::Refused)?;
         let text = String::from_utf8_lossy(&body).into_owned();
         let node = fennec_core::json::parse_object(&text)
             .ok()
@@ -1752,7 +1948,7 @@ impl Router {
                     .map(|at| text[at..text.len() - 1].to_string())
             })
             .unwrap_or_default();
-        Ok((node, replica, None))
+        Ok((node, replica, None, Vec::new()))
     }
 
     /// The tenant thawed in `from` -- by its router where it keeps its own
@@ -1805,16 +2001,19 @@ impl Router {
 
     /// Let go of by `from`'s router: whether its source went. A tenant it
     /// places no more -- released by a move a router stopped after -- is
-    /// let go of.
-    fn release_from(&self, tenant: &str, from: &str) -> Outcome<bool> {
+    /// let go of. Any other answer is its refusal, the tenant kept: its
+    /// release is one block, after which it answers 200.
+    fn release_from(&self, tenant: &str, from: &str) -> std::result::Result<bool, Unmet> {
         let target = format!("/_shard/tenants/{tenant}/release");
-        let (status, _, body) = self.ask_region(from, "POST", &target, &[], b"")?;
+        let (status, _, body) = self.step_in(from, "POST", &target, &[], b"")?;
         match status {
             200 => Ok(!crate::fields_of(&body).iter().any(|(k, v)| {
                 k == "source_removed" && *v == fennec_core::prelude::Value::Bool(false)
             })),
             404 => Ok(true),
-            _ => answered((status, Vec::new(), body), 200, from).map(|_| true),
+            _ => answered((status, Vec::new(), body), 200, from)
+                .map(|_| true)
+                .map_err(Unmet::Refused),
         }
     }
 
@@ -1900,10 +2099,11 @@ impl Router {
     }
 
     /// Finishes each move across regions the global directory notes as
-    /// begun and not done ([`Move`]): forward where the region it goes to
-    /// holds the tenant -- `from`'s router asked to let go of it, which it
-    /// may have, then the flip -- and back otherwise, its copy there
-    /// deleted, the tenant thawed in `from` and the note dropped. Each
+    /// begun and not done ([`Move`]): forward where its note says it landed
+    /// and the region it goes to holds the tenant -- `from`'s router asked
+    /// to let go of it, which it may have, then the flip -- and back
+    /// otherwise, its copy there deleted, the tenant thawed in `from` and
+    /// the note dropped. Each
     /// under the tenant's claim, by the router leading the global
     /// directory, at its start and at each repair: the tenants whose move
     /// was finished, each whose move was not and why, and whether to try
@@ -1969,11 +2169,16 @@ impl Router {
                 "neither region keeps its own directory now, for an operator".into(),
             ));
         }
-        // Whether `into` holds it: its router places it, or its image is
-        // on this directory's node, as the note says once it is.
-        let landed = match keeps_into {
-            false => m.landed.is_some(),
-            true => {
+        // Whether it landed: its note says so -- written once `into` took
+        // this move's image, and unlanded before anything of the move is
+        // undone -- and, where `into` keeps its own directory, its router
+        // still places it. Its router's word alone took a copy a lost
+        // import answer left there for this move's, the source it released
+        // holding the writes taken since.
+        let landed = match (&m.landed, keeps_into) {
+            (None, _) => false,
+            (Some(_), false) => true,
+            (Some(_), true) => {
                 let target = format!("/_shard/tenants/{tenant}");
                 match self.ask_region(&m.region, "GET", &target, &[], b"")? {
                     (200, _, _) => true,
@@ -2022,6 +2227,8 @@ impl Router {
     /// repair, by the router
     /// leading the global directory.
     pub(crate) fn look_at_homes(&self, unfinished: &[String]) -> Vec<String> {
+        // Each home not listed looked at again under its tenant's claim
+        // ([`Self::placed_nowhere`]).
         if self.cfg.region.is_some() || self.read_dir().following() || self.stopped() {
             return Vec::new();
         }
@@ -2047,6 +2254,7 @@ impl Router {
             for (t, _) in homes
                 .iter()
                 .filter(|(t, r)| r == region && !listed.contains(t))
+                .filter(|(t, _)| self.placed_nowhere(t, region))
             {
                 fennec_http::log!(
                     "tenant `{t}` is at home in {}, whose directory does not place it: every \
@@ -2061,6 +2269,33 @@ impl Router {
         counted.dedup();
         (self.unhomed).store(counted.len(), std::sync::atomic::Ordering::Relaxed);
         unhomed
+    }
+
+    /// Whether `tenant`, at home in `region` and missing from its router's
+    /// list, is placed there by nothing: asked again under its claim, its
+    /// home read again and no move of it noted. A move or a create under
+    /// way holds the claim -- a region letting the tenant go before the
+    /// flip, one creating it after its home was taken -- and ends as its
+    /// own; one that ended since the list moved its home or placed it; a
+    /// move noted is a finish's, counted where it was not finished.
+    /// Counted from the list alone, a repair beside one of these named a
+    /// tenant that was fine, and the gauge kept it, critical in ten
+    /// minutes, until the next look.
+    fn placed_nowhere(&self, tenant: &str, region: &str) -> bool {
+        let Ok(_claim) = self.claim(tenant) else {
+            return false;
+        };
+        {
+            let dir = self.read_dir();
+            if dir.home(tenant) != Some(region) || dir.move_of(tenant).is_some() {
+                return false;
+            }
+        }
+        let target = format!("/_shard/tenants/{tenant}");
+        matches!(
+            self.ask_region(region, "GET", &target, &[], b""),
+            Ok((404, _, _))
+        )
     }
 }
 
@@ -2160,6 +2395,38 @@ fn unreachable_region(region: &str, why: &str) -> Fail {
     )
 }
 
+/// The failure a step of a move across regions is told of `region`'s
+/// routers not answering a call that went out ([`Unmet::MayHaveRun`]):
+/// 503, never saying nothing was changed.
+fn unanswered_region(region: &str, why: &str) -> Fail {
+    Fail(
+        503,
+        format!(
+            "{}'s router did not answer ({why}): what it was asked may have run there",
+            region_name(region)
+        ),
+    )
+}
+
+/// A step of a move across regions that another region's router did not
+/// do as asked: refused -- its router answered so, or nothing was sent --
+/// or not answered, or answered unreadably, after it may have run there.
+/// Taken for refused, a release whose answer was lost was undone: the
+/// copy the tenant went to deleted after the region it left had let it
+/// go and deleted its source, nothing of the tenant left on any node.
+enum Unmet {
+    Refused(Fail),
+    MayHaveRun(Fail),
+}
+
+impl From<Unmet> for Fail {
+    fn from(unmet: Unmet) -> Fail {
+        match unmet {
+            Unmet::Refused(f) | Unmet::MayHaveRun(f) => f,
+        }
+    }
+}
+
 /// A failure as a client is told it: a region not reached with when to ask
 /// again.
 fn failure(Fail(status, why): Fail) -> Response {
@@ -2221,6 +2488,18 @@ mod tests {
         assert_eq!(host("h:1"), "h:1");
         assert_eq!(host("https://h:1/"), "https://h:1");
         assert_eq!(label("us"), "@us");
+    }
+
+    /// The names a region's `GET /_shard/tenants?region=<r>` lists, as its
+    /// router writes them (`list_tenants`): a placement, one
+    /// frozen by a move, a home with no node. Read as none, every home a
+    /// repair looks at was asked again one by one.
+    #[test]
+    fn a_regions_list_is_read_by_name() {
+        let listed = br#"[{"name":"acme","node":"us1","state":"active","region":"us","replica":"us2","bytes":4096},{"name":"globex","node":"us2","state":"moving","region":"us"},{"name":"initech","state":"active","region":"us"}]"#;
+        assert_eq!(placed_in(listed), ["acme", "globex", "initech"]);
+        assert_eq!(placed_in(b"[]"), Vec::<String>::new());
+        assert_eq!(placed_in(b"not a list"), Vec::<String>::new());
     }
 
     /// A stand-in's target names its tenant past the mark, whatever else

@@ -19,7 +19,7 @@ use fennec_shard::{Config, Router};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -1484,11 +1484,12 @@ fn a_move_whose_flip_is_refused_after_the_release_is_finished_by_a_repair() {
     let (status, body) = shard(w.global, "DELETE", "/_shard/tenants/acme", "");
     assert_eq!(status, 409, "{body}");
 
-    // A repair with the disk still gone names it, and counts it.
+    // A repair with the disk still gone names it, once -- a move noted is
+    // the finish's to name, never a home looked at again -- and counts it.
     let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
     assert_eq!(status, 502, "{body}");
     assert!(body.contains("is not finished"), "{body}");
-    assert!(body.contains("does not place it"), "{body}");
+    assert_eq!(body.matches("acme").count(), 1, "{body}");
     assert_eq!(w.gauge(w.global, "fennec_router_tenants_unhomed"), "1");
 
     refusing.store(false, Ordering::SeqCst);
@@ -1672,6 +1673,350 @@ fn a_move_whose_landing_the_global_directory_refuses_is_undone() {
     refusing.store(false, Ordering::SeqCst);
     let (status, body) = move_to(&w, "acme", "eu");
     assert_eq!(status, 200, "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
+    assert!(write_one(&w, "acme").contains(r#""count":3"#));
+}
+
+/// Cuts a [`Proxy`] as the directory it is installed in lands the first
+/// `tenants` row of one kind after it -- a delete (a release), or an
+/// insert (an import's record) -- the router going on with what it was
+/// asked while the answer its caller waits for over the proxy is lost, as
+/// a link cut at that moment loses it. The proxy stays cut until healed.
+#[derive(Clone)]
+struct CutAt {
+    delete: bool,
+    armed: Arc<AtomicBool>,
+    cut: Arc<AtomicBool>,
+    open: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl CutAt {
+    fn install(db: &Arc<RwLock<fennec_core::prelude::Database>>, proxy: &Proxy, delete: bool) {
+        let plugin = CutAt {
+            delete,
+            armed: Arc::new(AtomicBool::new(true)),
+            cut: Arc::clone(&proxy.cut),
+            open: Arc::clone(&proxy.open),
+        };
+        db.write().unwrap().install_plugin(&plugin).unwrap();
+    }
+}
+
+impl fennec_core::prelude::Hook for CutAt {
+    fn name(&self) -> &str {
+        "cut-at"
+    }
+    fn rewrites(&self) -> bool {
+        false
+    }
+    fn after_write(
+        &self,
+        coll: &str,
+        op: fennec_core::prelude::WriteOp,
+        _: &fennec_core::prelude::Document,
+    ) -> fennec_core::prelude::Result<()> {
+        let kind = match self.delete {
+            true => matches!(op, fennec_core::prelude::WriteOp::Delete),
+            false => matches!(op, fennec_core::prelude::WriteOp::Insert),
+        };
+        if coll == "tenants" && kind && self.armed.swap(false, Ordering::SeqCst) {
+            self.cut.store(true, Ordering::SeqCst);
+            for s in self.open.lock().unwrap().drain(..) {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl fennec_core::prelude::Plugin for CutAt {
+    fn name(&self) -> &str {
+        "cut-at"
+    }
+    fn init(&self, reg: &mut fennec_core::prelude::Registry) -> fennec_core::prelude::Result<()> {
+        reg.register_hook(Arc::new(self.clone()));
+        Ok(())
+    }
+}
+
+/// A move out of us whose release us carried out -- letting the tenant go
+/// and deleting its copies there -- but whose answer the global router
+/// lost is the step not undone: answered 503, its note kept, landed, eu1's
+/// image kept, and the repair once us is reached again takes it forward,
+/// us's 404 taken as let go. Taken for a refusal, the move was undone: the
+/// image on eu1 deleted after us had deleted the source, and nothing of
+/// the tenant was left on any node.
+#[test]
+fn a_release_whose_answer_is_lost_is_not_undone_and_is_finished_forward() {
+    let w = World::new("lostrelease");
+    made_in_eu(&w, "acme");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    w.replicated("acme");
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+
+    CutAt::install(&w.us_db, &w.to_us, true);
+    let (status, body) = move_to(&w, "acme", "eu");
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("stays noted"), "{body}");
+    assert!(!body.contains("nothing was changed"), "{body}");
+    assert_eq!(w.globally("acme"), (Some("@us".into()), true));
+    assert!(w.files_of("acme")[0], "eu1's image went");
+
+    w.to_us.heal();
+    until("a repair finishes the move forward", || {
+        let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
+        assert!(status == 200 || status == 502, "{body}");
+        !w.globally("acme").1
+    });
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
+    assert_eq!(w.in_us("acme"), None);
+    until("us's copies are gone", || {
+        w.files_of("acme") == [true, false, false]
+    });
+    assert!(write_one(&w, "acme").contains(r#""count":3"#));
+}
+
+/// A move into us whose import us recorded and leased but whose answer the
+/// global router lost, us then out of reach: its copy there cannot be
+/// deleted, so its note stays, unlanded, the tenant thawed on eu1 taking
+/// writes, a move of it asked again failing as it takes that note back
+/// first; the repair once us is reached takes the move back, us's copy
+/// deleted -- never forward onto
+/// it, as the copy us's router answered it held was the import's alone,
+/// and the writes eu1 took since were lost to that finish. Undone with the
+/// note dropped, us kept a leased copy no note named, and every move into
+/// us after was refused 409 for good.
+#[test]
+fn an_import_whose_answer_is_lost_is_taken_back_by_a_finish_never_forward() {
+    let w = World::new("lostimport");
+    made_in_eu(&w, "acme");
+    CutAt::install(&w.us_db, &w.to_us, false);
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("may have run there"), "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), true));
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), true));
+
+    w.to_us.heal();
+    until("a repair takes the move back", || {
+        let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
+        assert!(status == 200 || status == 502, "{body}");
+        !w.globally("acme").1
+    });
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
+    assert_eq!(w.in_us("acme"), None);
+    until("us's copies are gone", || {
+        w.files_of("acme") == [true, false, false]
+    });
+    let (status, body) = query(w.global, "acme", "get notes count");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""count":2"#), "{body}");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    assert!(write_one(&w, "acme").contains(r#""count":3"#));
+}
+
+/// Lets the next `0` writes into the global directory's `moves` through,
+/// then refuses every one after, as a disk gone between them would.
+#[derive(Clone)]
+struct RefuseMovesAfter(Arc<AtomicUsize>);
+
+impl fennec_core::prelude::Hook for RefuseMovesAfter {
+    fn name(&self) -> &str {
+        "refuse-moves-after"
+    }
+    fn rewrites(&self) -> bool {
+        false
+    }
+    fn before_write(
+        &self,
+        schema: &fennec_core::prelude::Schema,
+        _: fennec_core::prelude::WriteOp,
+        _: &mut fennec_core::prelude::Document,
+    ) -> fennec_core::prelude::Result<()> {
+        if schema.name != "moves" {
+            return Ok(());
+        }
+        let left = self.0.load(Ordering::SeqCst);
+        if left == 0 {
+            return Err(fennec_core::prelude::Error::Io(
+                "the directory's disk is gone".into(),
+            ));
+        }
+        self.0.store(left - 1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+impl fennec_core::prelude::Plugin for RefuseMovesAfter {
+    fn name(&self) -> &str {
+        "refuse-moves-after"
+    }
+    fn init(&self, reg: &mut fennec_core::prelude::Registry) -> fennec_core::prelude::Result<()> {
+        reg.register_hook(Arc::new(self.clone()));
+        Ok(())
+    }
+}
+
+/// A move out of us whose release us refuses, after the global directory
+/// noted it landed, and whose undoing that directory then cannot note, is
+/// left whole: eu1's image kept, the tenant frozen in us, the note landed,
+/// and the repair once both disks are back takes it forward. Undone with
+/// its note left landed, eu1's image went first, and the finish took the
+/// move forward onto a node that held nothing, us deleting the source.
+#[test]
+fn a_move_whose_undoing_cannot_be_noted_is_left_whole_and_finished_forward() {
+    let w = World::new("unnotedundo");
+    made_in_eu(&w, "acme");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    w.replicated("acme");
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+
+    let releasing = crate::directory_writes::refuse(&w.us_db, "lineages");
+    // The note and its landing go through; marking it undone does not.
+    let moves = Arc::new(AtomicUsize::new(2));
+    let plugin = RefuseMovesAfter(Arc::clone(&moves));
+    w.global_db
+        .write()
+        .unwrap()
+        .install_plugin(&plugin)
+        .unwrap();
+    let (status, body) = move_to(&w, "acme", "eu");
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(w.globally("acme"), (Some("@us".into()), true));
+    assert!(w.in_us("acme").is_some());
+    assert!(w.files_of("acme")[0], "eu1's image went");
+
+    releasing.store(false, Ordering::SeqCst);
+    moves.store(usize::MAX, Ordering::SeqCst);
+    until("a repair finishes the move forward", || {
+        let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
+        assert!(status == 200 || status == 502, "{body}");
+        !w.globally("acme").1
+    });
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
+    assert_eq!(w.in_us("acme"), None);
+    until("us's copies are gone", || {
+        w.files_of("acme") == [true, false, false]
+    });
+    assert!(write_one(&w, "acme").contains(r#""count":3"#));
+}
+
+/// eu2, the global directory's, reached through a gate.
+fn eu2_gated(w: &World) -> (Node, crate::hooks::Gate) {
+    let eu2 = node(&format!("{}-eu2", w.tag));
+    let gate = crate::hooks::Gate::to(&format!("127.0.0.1:{}", eu2.port));
+    let body = format!(
+        r#"{{"addr":"{}","token":"adm-{}-eu2","region":"eu","zone":"eu-b"}}"#,
+        gate.addr, w.tag
+    );
+    let (status, answer) = shard(w.global, "PUT", "/_shard/nodes/eu2", &body);
+    assert_eq!(status, 201, "{answer}");
+    (eu2, gate)
+}
+
+/// A move out of us undone after eu2 took its image, whose `DELETE` eu2
+/// does not take: the image is noted as left there under the identity its
+/// install answered, counted, and taken back by the repair once eu2
+/// answers, and a move onto eu2 after goes through. Logged alone, it stayed
+/// on eu2 unnoted, and a move there after was refused for a file nobody
+/// noted.
+#[test]
+fn an_image_a_move_undone_could_not_delete_is_noted_and_taken_back() {
+    let w = World::new("unlandnoted");
+    made_in_eu(&w, "acme");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    w.replicated("acme");
+    let (eu2, gate) = eu2_gated(&w);
+    let refusing = Arc::new(AtomicBool::new(true));
+    w.global_db
+        .write()
+        .unwrap()
+        .install_plugin(&FailLanding(Arc::clone(&refusing)))
+        .unwrap();
+    gate.cut("DELETE /_admin/tenants/acme ");
+    let to_eu2 = r#"{"region":"eu","to":"eu2"}"#;
+    let (status, body) = shard(w.global, "POST", "/_shard/tenants/acme/move", to_eu2);
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(w.globally("acme"), (Some("@us".into()), false));
+    assert!(eu2.dir.join("acme.fennec").exists(), "{body}");
+    assert_eq!(w.gauge(w.global, "fennec_router_files_left"), "1");
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+
+    gate.open();
+    until("a repair takes the image back off eu2", || {
+        let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
+        assert!(status == 200 || status == 502, "{body}");
+        w.gauge(w.global, "fennec_router_files_left") == "0"
+    });
+    assert!(!eu2.dir.join("acme.fennec").exists(), "eu2 kept the image");
+    refusing.store(false, Ordering::SeqCst);
+    let (status, body) = shard(w.global, "POST", "/_shard/tenants/acme/move", to_eu2);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu2".into()), false));
+    assert!(write_one(&w, "acme").contains(r#""count":3"#));
+}
+
+/// A move out of us held after us let the tenant go and before the global
+/// directory flips its home -- us's `DELETE` of its source held at us3 --
+/// has its source noted in us's directory by the release's block, and a
+/// repair of the global router meanwhile neither names the tenant nor
+/// counts it as homed nowhere: its claim is held, the move its own. Counted
+/// from us's list alone, a repair beside a move named a tenant that was
+/// fine and the gauge kept it, critical ten minutes on, until the next
+/// look; and a tenant properly homed is never counted.
+#[test]
+fn a_move_held_between_its_release_and_its_flip_is_noted_there_and_counted_by_no_repair() {
+    let w = World::new("heldrelease");
+    made_in_eu(&w, "acme");
+    let us3 = node("heldrelease-us3");
+    let gate = crate::hooks::Gate::to(&format!("127.0.0.1:{}", us3.port));
+    let body = format!(
+        r#"{{"addr":"{}","token":"adm-heldrelease-us3","region":"us","zone":"us-c"}}"#,
+        gate.addr
+    );
+    let (status, answer) = shard(w.global, "PUT", "/_shard/nodes/us3", &body);
+    assert_eq!(status, 201, "{answer}");
+    let to_us3 = r#"{"region":"us","to":"us3"}"#;
+    let (status, body) = shard(w.global, "POST", "/_shard/tenants/acme/move", to_us3);
+    assert_eq!(status, 200, "{body}");
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+    // At home in us, which places it: no repair counts it.
+    let (_, body) = shard(w.global, "POST", "/_shard/replicas", "");
+    assert!(!body.contains("acme"), "{body}");
+    assert_eq!(w.gauge(w.global, "fennec_router_tenants_unhomed"), "0");
+
+    gate.close("DELETE /_admin/tenants/acme ");
+    let global = w.global;
+    let moving = std::thread::spawn(move || {
+        let to_eu = r#"{"region":"eu"}"#;
+        shard(global, "POST", "/_shard/tenants/acme/move", to_eu)
+    });
+    gate.held();
+    let us = Directory::load(Arc::clone(&w.us_db)).unwrap();
+    assert_eq!(us.placement("acme").map(|p| p.node.clone()), None);
+    let noted = us.leftover("acme", "us3").unwrap();
+    assert!(
+        noted.is_some_and(|l| !l.instances.is_empty()),
+        "us3's frozen source unnoted as us let the tenant go"
+    );
+    let (_, body) = shard(w.global, "POST", "/_shard/replicas", "");
+    assert!(!body.contains("acme"), "{body}");
+    assert_eq!(w.gauge(w.global, "fennec_router_tenants_unhomed"), "0");
+
+    gate.open();
+    let (status, body) = moving.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""source_removed":true"#), "{body}");
+    let us = Directory::load(Arc::clone(&w.us_db)).unwrap();
+    assert_eq!(us.leftover("acme", "us3").unwrap().map(|l| l.node), None);
+    assert!(!us3.dir.join("acme.fennec").exists(), "us3 kept its file");
     assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
     assert!(write_one(&w, "acme").contains(r#""count":3"#));
 }
