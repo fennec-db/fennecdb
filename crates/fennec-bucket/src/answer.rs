@@ -41,6 +41,8 @@ pub struct Head {
     pub chunked: bool,
     /// The store closes the connection after this answer.
     pub close: bool,
+    /// An HTTP/1.0 answer.
+    pub http10: bool,
     pub etag: Option<String>,
     /// `x-amz-meta-fennec-sum`: the SHA-256 of a single PUT's body, in hex.
     pub sum: Option<String>,
@@ -63,6 +65,7 @@ impl Head {
             length: self.length,
             chunked: self.chunked,
             close: self.close,
+            http10: self.http10,
         }
     }
 }
@@ -144,6 +147,7 @@ pub fn read_head<R: BufRead>(r: &mut R) -> io::Result<Head> {
     h.length = framed.length;
     h.chunked = framed.chunked;
     h.close = framed.close;
+    h.http10 = framed.http10;
     Ok(h)
 }
 
@@ -228,6 +232,8 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length : 1\r\n\r\n",
             "HTTP/1.1 200 OK\r\na: b\r\n folded\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
             "HTTP/1.1 200 OK\r\n",

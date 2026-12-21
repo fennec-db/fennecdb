@@ -2646,6 +2646,37 @@ fn bucket_answer_seeds() -> Vec<Vec<u8>> {
         "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551616\r\n\r\n".to_string(),
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\n".to_string(),
         format!("HTTP/1.1 200 OK\r\n{}\r\n", "a: b\r\n".repeat(101)),
+        // What fennec-http's reader refuses as its server's does: chunks
+        // named twice, a field's name no token, a close undone by a later
+        // keep-alive (read as close), chunks in HTTP/1.0.
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+            .to_string(),
+        "HTTP/1.1 200 OK\r\nContent-Length : 1\r\nTransfer-Encoding : chunked\r\n\r\nx".to_string(),
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n"
+            .to_string(),
+        "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n"
+            .to_string(),
+        "HTTP/1.0 503 Slow Down\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".to_string(),
+        // Chunks framed as the server's reader takes them, and not: a
+        // size's forms, a bare LF or CR, trailers that are no fields, and
+        // extensions past their budget.
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5 \t;a=b\r\nhello\r\n0\r\nT: t\r\n\r\n"
+            .to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 5\r\nhello\r\n5x\r\nhello\r\n5;\x01\r\nhello\r\n0\r\n\r\n"
+            .to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\nhello\n0\n\n".to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\r\nhello\r\n0\r\n\r\n".to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n folded\r\nno colon\r\nT : t\r\n\r\n"
+            .to_string(),
+        format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{}0\r\n\r\n",
+            format!("1;{}\r\na\r\n", "e".repeat(99)).repeat(170)
+        ),
+        format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n{}\r\n",
+            "t: v\r\n".repeat(101)
+        ),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n".to_string(),
     ];
     let mut kept = Vec::new();
     for a in &answers {
@@ -2693,6 +2724,7 @@ fn bucket_answer(data: &[u8]) {
             assert!(r.first <= r.last && r.last < r.total);
         }
         let Ok(f) = framing(&h, bodiless) else { return };
+        assert!(!(h.http10 && h.chunked), "HTTP/1.0 has no chunks");
         let mut held = fennec_bucket::answer::held(1 << 20);
         let mut sink = std::io::sink();
         let out: &mut dyn std::io::Write = if most <= 1 << 20 {
