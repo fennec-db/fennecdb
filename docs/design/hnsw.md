@@ -265,12 +265,21 @@ figure moved more than the control did: a single-row `put` -1 094 to +659
 instructions of 0.94 to 1.38 million (cosine and l2, f32 and f16; the
 control -18 to +950), `near ... limit 10` +165 to +1 151 of 0.24 to 4.65
 million (cosine, dot and l2 over f32 and f16, exact, and over int8 codes;
-the control +868 to +1 541). In the module, the base, its bytes again and
-this build in one process over 10 000 rows, their batches interleaved,
-`near` was within -0.4% to +0.6% of the base and a `put` within -0.4% to
-+1.0%, the control within ±0.9%; six builds of near-identical code put a
-cosine `put` within 1.6% of each other (medians of three). It costs the
-module 1 238 bytes, 708 brotli.
+the control +868 to +1 541). In the module it is the build's layout that
+moves, not the work: over 10 000 x 128 rows, the base, its bytes again, a
+control (the base with one string of an error made longer) and this build
+in one Node process, 200 `near ... limit 10` and 40 one-row `put`s a batch
+interleaved over 24 rounds, four processes, `near` and `put` over `cosine`
+f32 were 1.1% to 2.0% slower than the base (each process +0.2% to +2.7%),
+the control +0.5% to +0.9% and the base's bytes again within ±0.3%, while
+`dot` and `l2` over f32 were 0.4% to 1.2% faster and `cosine` and `l2` over
+f16 within ±0.9% (medians of the four). The base and this build make the same graph, their
+snapshots byte for byte alike, and builds of this one with the query's
+`normalized` (v1), and the arena's push and the copies' hash too (v2), put
+back as the base had them measured the same +1.2% and +1.5% to +1.9%: the
+code a cosine query or `put` runs more does not account for it, and the
+search the graph walks for both is a function whose size this change left
+alone (review of #977). It costs the module 1 238 bytes, 708 brotli.
 
 ## Flat graph records
 
