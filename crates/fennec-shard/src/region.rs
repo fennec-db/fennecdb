@@ -1567,13 +1567,18 @@ impl Router {
         // finishing the move takes forward where `into` holds the tenant;
         // thawed with its note kept, the writes the source took after it
         // were lost to that finish. Dropped, nothing names the move.
-        let undo = || match self.write_dir().forget_move(tenant) {
-            Ok(()) => thaw(),
-            Err(e) => fennec_http::log!(
-                "tenant `{tenant}` stays frozen in {}: its move could not be dropped ({e}), \
-                 and a repair undoes it",
-                region_name(from)
-            ),
+        let undo = || {
+            // Bound first: a `match`'s scrutinee lives through its arms,
+            // where the thaw takes the directory again.
+            let dropped = self.write_dir().forget_move(tenant);
+            match dropped {
+                Ok(()) => thaw(),
+                Err(e) => fennec_http::log!(
+                    "tenant `{tenant}` stays frozen in {}: its move could not be dropped ({e}), \
+                     and a repair undoes it",
+                    region_name(from)
+                ),
+            }
         };
         let fail = |f: Fail| {
             undo();
@@ -1599,7 +1604,10 @@ impl Router {
             hooks: set.clone(),
         };
         if !keeps_into {
-            if let Err(e) = self.write_dir().move_landed(tenant, &arrived) {
+            // Bound first: an `if let`'s guard lives through its block,
+            // where the undoing takes the directory again.
+            let landed = self.write_dir().move_landed(tenant, &arrived);
+            if let Err(e) = landed {
                 unland();
                 return Err(fail(internal(e)));
             }
