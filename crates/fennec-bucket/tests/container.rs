@@ -9,7 +9,7 @@
 
 use crate::Lines;
 use fennec_bucket::container::{Endpoint, TOKEN_FILE_MOST};
-use fennec_bucket::stand_in::{Key, StandIn};
+use fennec_bucket::stand_in::{Act, Key, StandIn, When};
 use fennec_bucket::{Address, Bucket, Source};
 use fennec_http::crypto::Secret;
 use fennec_http::objects::Objects;
@@ -35,6 +35,8 @@ enum Reply {
     Silent,
     /// The head, then a byte of the body every 50 ms.
     Trickle(Vec<u8>),
+    /// The whole answer, once this long has passed since the request.
+    Late(Duration, Vec<u8>),
 }
 
 /// A stand-in of the container agent: each request's head kept, each
@@ -98,6 +100,10 @@ impl Agent {
                             while !stop.load(Ordering::SeqCst) {
                                 std::thread::sleep(Duration::from_millis(20));
                             }
+                        }
+                        Reply::Late(after, r) => {
+                            std::thread::sleep(*after);
+                            let _ = c.write_all(r);
                         }
                         Reply::Trickle(r) => {
                             for byte in r {
@@ -169,6 +175,14 @@ fn pair(access: &str, secret: &str, token: &str, expires_in: i64) -> Reply {
         r#"{{"RoleArn":"arn:aws:iam::123456789012:role/task","AccessKeyId":"{access}","SecretAccessKey":"{secret}","Token":"{token}","Expiration":"{}"}}"#,
         iso(now() + expires_in)
     ))
+}
+
+/// `r`'s bytes, answered once `after` has passed since the request.
+fn late(after: Duration, r: Reply) -> Reply {
+    match r {
+        Reply::Raw(bytes) => Reply::Late(after, bytes),
+        _ => panic!("a late answer is a whole one"),
+    }
 }
 
 fn key(access: &str, secret: &str, token: &str) -> Key {
@@ -494,4 +508,133 @@ fn a_token_file_that_cannot_be_sent_asks_nothing() {
         }
     }
     assert!(s.keys("bucket").is_empty(), "nothing was written");
+}
+
+/// A pair that expires while its fetch is out is judged by the time the
+/// answer came: refused as expired, nothing sent with it. Read before the
+/// fetch, the clock took it as good, and the store refused the call it
+/// signed (an outside review, 20 December 2026). Mutation: the clock read
+/// once, before the fetch.
+#[test]
+fn a_pair_that_expired_while_it_was_fetched_is_refused() {
+    let s = StandIn::start(&["bucket"], vec![key("ASIAFIRST", SECRET_A, TOKEN_A)]).unwrap();
+    let agent = Agent::start(vec![late(
+        Duration::from_millis(2500),
+        pair("ASIAFIRST", SECRET_A, TOKEN_A, 1),
+    )]);
+    let (b, _lines) = bucket(&s, &agent, Duration::from_secs(5));
+    let e = b.create("k", b"v").unwrap_err();
+    assert!(e.to_string().contains("a pair that expired"), "{e}");
+    assert!(s.seen().is_empty(), "nothing is sent with it");
+    clean_err("the refusal", &e);
+}
+
+/// A call's patience counts its wait for credentials: a fetch longer than
+/// the patience leaves a failing store one try, where begun after the
+/// fetch the tries went on for a patience more -- past what
+/// `root::SETTLED` sums for a put gated before it (an outside review, 20
+/// December 2026). Mutation: `Tries::new` after `credentials`.
+#[test]
+fn a_calls_patience_counts_its_wait_for_credentials() {
+    let s = StandIn::start(&["bucket"], vec![key("ASIAFIRST", SECRET_A, TOKEN_A)]).unwrap();
+    let agent = Agent::start(vec![late(
+        Duration::from_millis(2500),
+        pair("ASIAFIRST", SECRET_A, TOKEN_A, 3600),
+    )]);
+    // A patience of 2 s, a fetch of 2.5 s.
+    let (b, _lines) = bucket(&s, &agent, Duration::from_secs(5));
+    s.next(When::any(), Act::Status(503, "SlowDown"), 10_000);
+    let e = b.create("k", b"v").unwrap_err();
+    assert!(e.to_string().contains("(tried 1 times"), "{e}");
+}
+
+/// Plain HTTP to the name `localhost` is dialed only at the loopback
+/// addresses its lookup gives, by the bucket and by the container's fetch:
+/// a name mapped elsewhere is refused before a byte -- or a session
+/// token -- is sent. Taken by its text alone, it was dialed wherever the
+/// name led (an outside review, 20 December 2026). Mutation: either dial
+/// told nothing of `localhost`.
+#[test]
+fn localhost_is_reached_only_on_this_machine() {
+    let s = StandIn::start(&["bucket"], vec![key("ASIAFIRST", SECRET_A, TOKEN_A)]).unwrap();
+    let away = |port: u16| -> std::net::SocketAddr { format!("10.0.0.1:{port}").parse().unwrap() };
+    let store = s.addr().port();
+    fennec_http::dial::stand_in(&format!("localhost:{store}"), move || Ok(vec![away(store)]));
+    let creds = fennec_bucket::Credentials::new(
+        "ASIAFIRST",
+        Secret::from(SECRET_A),
+        Some(Secret::from(TOKEN_A)),
+    )
+    .unwrap();
+    let b = Bucket::with(
+        &Address::parse("s3://bucket/p").unwrap(),
+        Some(&format!("http://localhost:{store}")),
+        None,
+        creds,
+    )
+    .unwrap()
+    .patience(Duration::from_secs(2));
+    let e = b.create("k", b"v").unwrap_err();
+    assert!(e.to_string().contains("10.0.0.1"), "{e}");
+    assert!(s.seen().is_empty());
+    clean_err("the bucket's refusal", &e);
+
+    let agent = Agent::start(vec![pair("ASIAFIRST", SECRET_A, TOKEN_A, 3600)]);
+    let port = agent.port;
+    fennec_http::dial::stand_in(&format!("localhost:{port}"), move || Ok(vec![away(port)]));
+    let url = format!("http://localhost:{port}{PATH}");
+    let env = |n: &str| match n {
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI" => Some(url.clone()),
+        "AWS_CONTAINER_AUTHORIZATION_TOKEN" => Some(AUTH.to_string()),
+        _ => None,
+    };
+    let Source::Container(e) = Source::from_env(&env).unwrap() else {
+        panic!("no key pair is set: the container's endpoint is read");
+    };
+    let e = e.fetch().unwrap_err();
+    assert!(e.to_string().contains("10.0.0.1"), "{e}");
+    assert!(agent.heads().is_empty(), "nothing asked of the agent");
+    clean_err("the fetch's refusal", &e);
+}
+
+/// Credentials that lapse in the middle of an upload in parts while their
+/// endpoint fails: a part refused for want of them, and the abort after
+/// it too, said in the log with its own error, the upload left for a
+/// line's next sweep or a lifecycle rule. Dropped unsaid until an outside
+/// review (20 December 2026). Mutation: the abort's error dropped.
+#[test]
+fn credentials_lapsing_mid_upload_leave_it_said() {
+    let s = StandIn::start(&["bucket"], vec![key("ASIAFIRST", SECRET_A, TOKEN_A)]).unwrap();
+    let failing = Reply::Raw(
+        b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            .to_vec(),
+    );
+    let t0 = now();
+    let agent = Agent::start(vec![pair("ASIAFIRST", SECRET_A, TOKEN_A, 2), failing]);
+    let (b, lines) = bucket(&s, &agent, Duration::from_secs(5));
+    let part = fennec_bucket::PART_MIN as usize;
+    let e = b
+        .create_with("img/1", part as u64 + 1, &mut |w| {
+            w.write_all(&vec![7u8; part])?;
+            // The pair's end, at t0 + 2 or t0 + 3, passes before the last
+            // part is put.
+            while now() <= t0 + 3 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            w.write_all(&[7])
+        })
+        .unwrap_err();
+    assert!(e.to_string().contains("no credentials to sign with"), "{e}");
+    assert_eq!(s.uploads().len(), 1, "the upload is left");
+    let lines = lines.lock().unwrap();
+    assert!(
+        lines.iter().any(
+            |l| l.contains("img/1: its upload in parts was left in progress")
+                && l.contains("no credentials to sign with")
+        ),
+        "{lines:?}"
+    );
+    for l in lines.iter() {
+        clean("a line", l);
+    }
 }

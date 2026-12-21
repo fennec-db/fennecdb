@@ -22,7 +22,8 @@
 //!   `Secret(..)` and wipes itself; the head a token is written into is
 //!   wiped once sent. An error is the store's `<Code>` and `<Message>`, cut
 //!   and quoted, nothing else of its body, the secret and the token taken
-//!   out of it first ([`scrubbed`]).
+//!   out of it first -- the pair its call signed with, and those held
+//!   ([`scrubbed`]).
 //! - **Every request bounded in time** ([`wire`]), over connections kept
 //!   alive, and **sent again only where it cannot have run or may run
 //!   twice** -- which every call here can: a read, a delete, a part, a
@@ -305,12 +306,17 @@ impl Keys {
     /// not expired. A fetch is made by one request while the others wait.
     fn current(&self, say: &dyn Fn(&str)) -> io::Result<(Arc<Credentials>, u64)> {
         let mut h = lock(&self.held);
-        let now = now_secs();
+        let mut now = now_secs();
         if let Some(from) = &self.from {
             if due(h.now.is_some(), h.expires, h.next, now) {
-                // An answer that expired already failed: asked again no
-                // sooner than a failure is.
-                let fetched = from.fetch().and_then(|f| match f.expires > now {
+                let fetched = from.fetch();
+                // Judged by the time the answer came: read before the
+                // fetch, which takes up to its bound, a pair that expired
+                // while it was asked for was taken and signed with (an
+                // outside review, 20 December 2026). An answer that expired
+                // already failed: asked again no sooner than a failure is.
+                now = now_secs();
+                let fetched = fetched.and_then(|f| match f.expires > now {
                     true => Ok(f),
                     false => Err(io::Error::other(format!(
                         "{}: it answered a pair that expired {} s ago",
@@ -364,7 +370,10 @@ struct Endpoint {
     /// `<bucket>.<endpoint>/<key>`.
     path_style: bool,
     tls: bool,
-    /// This machine: plain HTTP to it is no one else's to read.
+    /// This machine: plain HTTP to it is no one else's to read. Taken by
+    /// the name `localhost` as by a loopback address, as the SDKs take it,
+    /// and then dialed only at the loopback addresses the name's lookup
+    /// gives (`wire::connect_within`).
     loopback: bool,
 }
 
@@ -904,11 +913,13 @@ impl Bucket {
         let reused = pooled.is_some();
         let mut conn = match pooled {
             Some(c) => c,
-            None => wire::connect(&self.end.dial).map_err(|err| wire::Failed {
-                err,
-                nothing: false,
-                head: None,
-            })?,
+            None => wire::connect(&self.end.dial, !self.end.tls && self.end.loopback).map_err(
+                |err| wire::Failed {
+                    err,
+                    nothing: false,
+                    head: None,
+                },
+            )?,
         };
         let mut head = self.head(c, creds);
         let got = wire::exchange(
@@ -920,7 +931,16 @@ impl Bucket {
             want,
         );
         match got {
-            Ok(a) => {
+            Ok(mut a) => {
+                // Scrubbed of the pair it was signed with before anything
+                // reads it: a call signs every try with the pair it took,
+                // and an answer coming after two refreshes found it in
+                // neither pair [`Self::refused`] scrubs with (an outside
+                // review, 20 December 2026). A `2xx`'s body is what was
+                // asked for, never scanned.
+                if !(200..300).contains(&a.head.status) {
+                    scrub(&mut a.body, &creds.0);
+                }
                 if let Some(date) = a.head.date {
                     *lock(&self.seen) = Some(date.saturating_sub(now_secs()));
                 }
@@ -1036,8 +1056,12 @@ impl Bucket {
     /// `c` sent until it is answered with something it takes, or until it
     /// fails for good: a `2xx`'s body in memory, `most` bytes at the most.
     fn request(&self, c: &Call<'_>, most: usize) -> io::Result<Answer> {
-        let creds = self.credentials(c)?;
+        // The patience counts the wait for credentials: begun after it, a
+        // call gated once before its first send could send its last try a
+        // fetch -- or a queue of them -- later than `root::SETTLED`'s sum
+        // allows (an outside review, 20 December 2026).
         let mut tries = Tries::new(self);
+        let creds = self.credentials(c)?;
         let mut fresh = false;
         loop {
             match self.once(c, &creds, Want::Small(most), fresh) {
@@ -1211,8 +1235,21 @@ impl Bucket {
                 Err(_) => Err(self.refused(&c, &a)),
             },
             412 => self.whose(full, &ours),
-            // An earlier try that landed ended the upload.
-            404 if xml::error(&a.body).is_some_and(|(code, _)| code == "NoSuchUpload") => {
+            // An earlier try that landed ended the upload (`404
+            // NoSuchUpload`), or races this one on the key (AWS's `409
+            // ConditionalRequestConflict`, our keys having one writer):
+            // ours by the label, as a `412` is, and otherwise the caller's,
+            // to begin anew. A `409` failed a landed upload's call until an
+            // outside review (20 December 2026).
+            404 | 409
+                if matches!(
+                    (
+                        a.head.status,
+                        xml::error(&a.body).map(|(code, _)| code).as_deref()
+                    ),
+                    (404, Some("NoSuchUpload")) | (409, Some("ConditionalRequestConflict"))
+                ) =>
+            {
                 match self.whose(full, &ours) {
                     Ok(Created::Ours) => Ok(Created::Ours),
                     _ => Err(self.refused(&c, &a)),
@@ -1350,6 +1387,21 @@ impl<T: Clone + PartialEq> Pages<T> {
         }
         Ok(())
     }
+}
+
+/// `body` scrubbed of `c`'s secret and token ([`scrubbed`]), the bytes it
+/// held wiped where a secret was among them.
+fn scrub(body: &mut Vec<u8>, c: &Credentials) {
+    let secrets = [
+        Some(c.secret.as_bytes()),
+        c.token.as_ref().map(|t| t.as_bytes()),
+    ];
+    let clean = match scrubbed(body, secrets.into_iter().flatten()) {
+        std::borrow::Cow::Owned(clean) => clean,
+        std::borrow::Cow::Borrowed(_) => return,
+    };
+    let mut was = std::mem::replace(body, clean);
+    crypto::wipe(&mut was);
 }
 
 /// What a secret's echo in a store's answer is written as ([`scrubbed`]).
@@ -1727,16 +1779,27 @@ impl Objects for Bucket {
         // A completion refused leaves its upload in progress, and a failed
         // one may: aborted, but where it made the object. Aborting one an
         // earlier try completed finds none.
+        // One the abort fails to end -- the store down, the credentials
+        // lapsed -- is said with the abort's own error, never handed back
+        // in place of the call's: it is storage alone, aborted by a line's
+        // next sweep of its earlier generations, R2's seven days or an AWS
+        // lifecycle rule, and a backup's object by those two alone.
         if !matches!(done, Ok(Created::Created)) {
-            let _ = self.abort(&full, &id);
+            if let Err(e) = self.abort(&full, &id) {
+                self.say(&format!(
+                    "{}: {key}: its upload in parts was left in progress: {e}",
+                    self.name
+                ));
+            }
         }
         done
     }
 
     fn get(&self, key: &str, most: u64, out: &mut dyn Write) -> io::Result<u64> {
         let full = self.full(key)?;
-        let creds = self.credentials(&Call::new(Kind::Read, "GET", Some(&full)))?;
+        // The patience counts the wait for credentials, as a request's.
         let mut tries = Tries::new(self);
+        let creds = self.credentials(&Call::new(Kind::Read, "GET", Some(&full)))?;
         let mut fresh = false;
         let mut counted = Counted {
             out,
@@ -1888,6 +1951,10 @@ impl Objects for Bucket {
         let whole = format!("{}{prefix}", self.root);
         let mut resume: Option<(String, String)> = None;
         let mut aborted = 0usize;
+        // An abort that fails is counted and the walk goes on: stopped at
+        // the first, every upload listed after it stayed too, and nothing
+        // said so (an outside review, 20 December 2026).
+        let mut failed: Option<(usize, io::Error)> = None;
         let mut walked = 0u64;
         let mut pages = Pages::new(self.empty_most);
         let most = self.page.map(|n| n.to_string());
@@ -1914,12 +1981,27 @@ impl Objects for Bucket {
                 }
                 let rel = key.get(self.root.len()..).unwrap_or_default();
                 if stale(rel) {
-                    self.abort(key, id)?;
-                    aborted = aborted.saturating_add(1);
+                    match (self.abort(key, id), &mut failed) {
+                        (Ok(()), _) => aborted = aborted.saturating_add(1),
+                        (Err(_), Some((n, _))) => *n = n.saturating_add(1),
+                        (Err(e), None) => failed = Some((1, e)),
+                    }
                 }
             }
             match page.next {
-                None => return Ok(aborted),
+                None => {
+                    return match failed {
+                        None => Ok(aborted),
+                        Some((n, first)) => Err(io::Error::new(
+                            first.kind(),
+                            format!(
+                                "{n} of the {} uploads in progress to abort were not, the first: \
+                                 {first}",
+                                n.saturating_add(aborted)
+                            ),
+                        )),
+                    }
+                }
                 Some(next) if resume.as_ref() == Some(&next) => {
                     return Err(self.named("the listing of uploads' next page is the page it read"))
                 }
@@ -2223,5 +2305,79 @@ mod tests {
         assert!(lock(&b.idle).is_empty(), "the ended one was handed out");
         assert!(wire::quiet(&mut taken));
         assert!(b.pooled().is_none());
+    }
+
+    /// A store answering one request `400 InvalidRequest` with the session
+    /// token it was sent in its `<Message>`, as a store echoing a request's
+    /// headers does: its address.
+    fn echoing() -> std::net::SocketAddr {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((c, _)) = l.accept() else { return };
+            let mut r = BufReader::new(c);
+            let mut token = String::new();
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("x-amz-security-token") {
+                        token = value.trim().to_string();
+                    }
+                }
+            }
+            let body = format!(
+                "<Error><Code>InvalidRequest</Code><Message>x-amz-security-token: {token}</Message></Error>"
+            );
+            let _ = write!(
+                r.get_mut(),
+                "HTTP/1.1 400 Bad Request\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        at
+    }
+
+    /// A call answered after two refreshes of the container's pair: the
+    /// store's echo of the token it signed with is taken out, though the
+    /// bucket holds neither that pair nor the one after it -- scrubbed of
+    /// the pairs held alone, it went into the error (an outside review, 20
+    /// December 2026). Mutation: `once` leaving a refusal's body as it came.
+    #[test]
+    fn an_answer_is_scrubbed_of_the_pair_its_call_signed_with() {
+        let at = echoing();
+        let a = Address::parse("s3://bucket/p").unwrap();
+        let b = Bucket::with(
+            &a,
+            Some(&format!("http://{at}")),
+            None,
+            creds(Some("TOKEN-C")),
+        )
+        .unwrap();
+        {
+            let mut h = lock(&b.keys.held);
+            h.before = Some(Arc::new(creds(Some("TOKEN-B"))));
+        }
+        let signed = format!("TOKEN-A{}", "a".repeat(40));
+        let c = Call::new(Kind::Put, "PUT", Some("p/k"));
+        let answer = match b.once(
+            &c,
+            &(Arc::new(creds(Some(&signed))), 0),
+            Want::Small(SMALL),
+            true,
+        ) {
+            Ok(a) => a,
+            Err(f) => panic!("{}", f.err),
+        };
+        assert_eq!(answer.head.status, 400);
+        let e = b.refused(&c, &answer).to_string();
+        assert!(
+            e.contains("400 InvalidRequest") && e.contains("(a secret)"),
+            "{e}"
+        );
+        assert!(!e.contains("TOKEN-A") && !e.contains("aaaa"), "{e}");
     }
 }
