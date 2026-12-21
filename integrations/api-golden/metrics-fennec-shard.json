@@ -212,6 +212,10 @@
   "labels": [],
   "type": "gauge"
  },
+ "fennec_router_tenants_unhomed": {
+  "labels": [],
+  "type": "gauge"
+ },
  "fennec_router_tenants_unreplicated": {
   "labels": [
    "region"

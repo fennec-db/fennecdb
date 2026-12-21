@@ -1002,17 +1002,21 @@ impl Router {
         }
         // A move across regions a router before this one stopped at is
         // finished at once, on a thread of its own as its calls are to
-        // other regions' routers, and the tenants at home in a region whose
-        // directory does not place them counted: the global router's,
-        // leading its directory.
+        // other regions' routers, and where one was, the tenants at home in
+        // a region whose directory does not place them counted: the global
+        // router's, leading its directory. With none noted, the start asks
+        // no region anything.
         let global = self.cfg.region.is_none() && !self.read_dir().regions().is_empty();
         if global && !self.read_dir().following() {
             let router = Arc::clone(self);
             std::thread::Builder::new()
                 .name("fennec-moves".into())
                 .spawn(move || {
-                    let (_, _, again) = router.finish_moves();
-                    router.look_at_homes();
+                    let (done, unmoved, again) = router.finish_moves();
+                    if !done.is_empty() || !unmoved.is_empty() {
+                        let stuck: Vec<String> = unmoved.into_iter().map(|(t, _)| t).collect();
+                        router.look_at_homes(&stuck);
+                    }
                     if again {
                         router.repaired(true);
                     }
@@ -4049,7 +4053,7 @@ impl Router {
             out.family(
                 "fennec_router_tenants_unhomed",
                 "gauge",
-                "Tenants the global directory homes in a region whose router did not place them at the last look -- the router's start or a repair: every request for one answers 404.",
+                "Tenants the global directory homes in a region whose router did not place them, or whose move across regions a router stopped at could not be finished, at the last look -- a repair, or the router's start finishing a move: every request for one homed nowhere is answered 503 as one moving, for good.",
             );
             out.sample(
                 "fennec_router_tenants_unhomed",
@@ -5341,9 +5345,11 @@ impl Router {
         // directory does not place it, named and counted.
         let (_, unmoved, moves_again) = self.finish_moves();
         again |= moves_again;
-        failed.extend(unmoved);
-        for t in self.look_at_homes() {
-            let w = "its home's directory does not place it: every request for it answers 404";
+        let stuck: Vec<String> = unmoved.iter().map(|(t, _)| t.clone()).collect();
+        failed.extend(unmoved.iter().map(|(t, w)| why(t, w)));
+        for t in self.look_at_homes(&stuck) {
+            let w = "its home's directory does not place it: every request for it is answered \
+                     503 as one moving";
             failed.push(why(&t, w));
         }
         self.repaired(again);

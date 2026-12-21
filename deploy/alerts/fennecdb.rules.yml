@@ -233,6 +233,20 @@ groups:
         annotations:
           summary: "A move on {{ $labels.instance }} has not recorded done in 15 minutes"
           runbook: deploy/RUNBOOK.md#placing-and-moving-a-tenant
+      # A tenant the global directory homes in a region whose router does
+      # not place it, or whose move across regions a router stopped at could
+      # not be finished: every request for one homed nowhere is answered 503
+      # as one moving, for good. The global router finishes a move it finds
+      # noted at its start and at each repair, which counts these; a region
+      # out of reach leaves its move unfinished and the alert firing.
+      - alert: FennecTenantsUnhomed
+        expr: fennec_router_tenants_unhomed > 0 and on (instance) fennec_router_following == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} tenants {{ $labels.instance }} homes in a region that does not place them"
+          runbook: deploy/RUNBOOK.md#a-move-across-regions-not-finished
       - alert: FennecNodeUnreachable
         expr: sum by (instance, node) (rate(fennec_router_upstream_errors_total[5m])) > 0
         for: 2m

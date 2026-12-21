@@ -1498,7 +1498,7 @@ impl Router {
         }
         // Its node in `into` where this directory keeps that region: picked
         // before anything is frozen, and named in the note.
-        let to = match keeps_into {
+        let here = match keeps_into {
             true => None,
             false => {
                 let to = match to {
@@ -1518,14 +1518,15 @@ impl Router {
         // Noted before anything else, one block: a router stopped at any
         // step after finds the move and finishes it. Without it a router
         // stopped between the release and the flip left the tenant in
-        // `into` alone, every request answered 404 and no alert, and one
-        // stopped after the import left it frozen in `from` with a second,
-        // leased copy in `into`, every move again refused 409.
+        // `into` alone, every request answered 503 as one moving, for good,
+        // and no alert; and one stopped after the import left it frozen in
+        // `from` with a second, leased copy in `into`, every move again
+        // refused 409.
         let noted = Move {
             tenant: tenant.into(),
             source: from.into(),
             region: into.into(),
-            node: to.clone(),
+            node: here.clone(),
             landed: None,
         };
         self.write_dir().note_move(&noted).map_err(internal)?;
@@ -1555,7 +1556,7 @@ impl Router {
         };
         // Into `into`: installed there, and where `into` keeps its own
         // directory, recorded and leased by its router.
-        let landed = match &to {
+        let landed = match &here {
             Some(to) => self
                 .install(tenant, to, &image, quota.as_deref(), hooks.as_deref())
                 .map(|lineage| (to.clone(), String::new(), lineage)),
@@ -1885,12 +1886,14 @@ impl Router {
     /// may have, then the flip -- and back otherwise, its copy there
     /// deleted, the tenant thawed in `from` and the note dropped. Each
     /// under the tenant's claim, by the router leading the global
-    /// directory, at its start and at each repair: one finished, why each
-    /// that is not was not, and whether to try again in a while. A step a
-    /// stopped router left -- frozen, imported, released, flipped -- is
-    /// one of these two ends; the release is the one step not undone, a
-    /// tenant `from` let go of going forward.
-    pub(crate) fn finish_moves(&self) -> (Vec<String>, Vec<String>, bool) {
+    /// directory, at its start and at each repair: the tenants whose move
+    /// was finished, each whose move was not and why, and whether to try
+    /// again in a while. A step a stopped router left -- frozen, imported,
+    /// released, flipped -- is one of these two ends; the release is the
+    /// one step not undone, a tenant `from` let go of going forward. A move
+    /// whose tenant's claim is held is passed over: the move under way is
+    /// its own, which ends it.
+    pub(crate) fn finish_moves(&self) -> (Vec<String>, Vec<(String, String)>, bool) {
         let (mut done, mut failed, mut again) = (Vec::new(), Vec::new(), false);
         if self.cfg.region.is_some() || self.read_dir().following() || self.stopped() {
             return (done, failed, again);
@@ -1899,11 +1902,6 @@ impl Router {
         for m in noted {
             let tenant = m.tenant.as_str();
             let Ok(_claim) = self.claim(tenant) else {
-                again = true;
-                failed.push(crate::why(
-                    tenant,
-                    "its move is noted, and another operation holds it",
-                ));
                 continue;
             };
             // Asked again under it: a move that ended meanwhile is gone.
@@ -1918,11 +1916,7 @@ impl Router {
                         region_name(&m.source),
                         region_name(&m.region)
                     );
-                    done.push(format!(
-                        "{{\"tenant\":{},\"moved\":{}}}",
-                        quote(tenant),
-                        quote(how)
-                    ));
+                    done.push(tenant.to_string());
                 }
                 Err(Fail(_, w)) => {
                     again = true;
@@ -1932,7 +1926,7 @@ impl Router {
                         region_name(&m.region)
                     );
                     fennec_http::log!("tenant `{tenant}`: {why}");
-                    failed.push(crate::why(tenant, &why));
+                    failed.push((tenant.to_string(), why));
                 }
             }
         }
@@ -1999,12 +1993,16 @@ impl Router {
     /// Counts the tenants the global directory homes in a region keeping
     /// its own directory whose router, asked, does not place them
     /// (`fennec_router_tenants_unhomed`): each a tenant every request for
-    /// answers 404 -- a move across regions stopped between its release and
+    /// is answered 503 as one moving, for good -- a move across regions
+    /// stopped between its release and
     /// its flip and not finished yet, a region's directory restored from an
     /// older copy. A region not answering leaves its homes uncounted, and
-    /// says so. At the router's start and at each repair, by the router
+    /// says so. Counted with them, `unfinished`: the tenants whose noted
+    /// move a router finishing it could not finish, which a region out of
+    /// reach would leave uncounted. At the router's start and at each
+    /// repair, by the router
     /// leading the global directory.
-    pub(crate) fn look_at_homes(&self) -> Vec<String> {
+    pub(crate) fn look_at_homes(&self, unfinished: &[String]) -> Vec<String> {
         if self.cfg.region.is_some() || self.read_dir().following() || self.stopped() {
             return Vec::new();
         }
@@ -2033,14 +2031,16 @@ impl Router {
             {
                 fennec_http::log!(
                     "tenant `{t}` is at home in {}, whose directory does not place it: every \
-                     request for it answers 404",
+                     request for it is answered 503 as one moving",
                     region_name(region)
                 );
                 unhomed.push(t.clone());
             }
         }
-        self.unhomed
-            .store(unhomed.len(), std::sync::atomic::Ordering::Relaxed);
+        let mut counted: Vec<&String> = unhomed.iter().chain(unfinished).collect();
+        counted.sort_unstable();
+        counted.dedup();
+        (self.unhomed).store(counted.len(), std::sync::atomic::Ordering::Relaxed);
         unhomed
     }
 }

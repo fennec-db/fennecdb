@@ -227,8 +227,9 @@ fn serve(router: Arc<Router>, leasing: bool) -> u16 {
 }
 
 /// The global router over a directory of its own at `path`, or, with
-/// `follows`, a standby of the one at that URL; and the directory's
-/// database, for a test to make its writes fail.
+/// `follows`, a standby of the one at that URL; the directory's database,
+/// for a test to make its writes fail, and its replication, for a router
+/// started again over it.
 fn global_router(
     path: &Path,
     follows: Option<&str>,
@@ -236,12 +237,14 @@ fn global_router(
     Arc<Router>,
     u16,
     Arc<RwLock<fennec_core::prelude::Database>>,
+    Arc<Replication>,
 ) {
     let (db, repl) = directory(path, follows);
     let dir = Directory::load(Arc::clone(&db)).unwrap();
-    let router = Router::replicated(dir, config(None, None), repl.into_replication());
+    let repl = repl.into_replication();
+    let router = Router::replicated(dir, config(None, None), Arc::clone(&repl));
     let port = serve(Arc::clone(&router), follows.is_none());
-    (router, port, db)
+    (router, port, db, repl)
 }
 
 /// Region `region`'s router over its own directory at `path` -- following
@@ -255,9 +258,13 @@ fn region_router(
     follows: Option<&str>,
     global: &str,
     leasing: bool,
-) -> (Arc<Router>, u16) {
+) -> (
+    Arc<Router>,
+    u16,
+    Arc<RwLock<fennec_core::prelude::Database>>,
+) {
     let (db, repl) = directory(path, follows);
-    let dir = Directory::load(db).unwrap();
+    let dir = Directory::load(Arc::clone(&db)).unwrap();
     let (gdb, grepl) = directory(&path.with_extension("global.fennec"), Some(global));
     let gdir = Directory::load(gdb).unwrap();
     // The global copy's follower runs on a thread of its own, which holds
@@ -269,7 +276,7 @@ fn region_router(
     }
     let router = Router::regional(dir, cfg, Some(repl.into_replication()), gdir).unwrap();
     let port = serve(Arc::clone(&router), leasing);
-    (router, port)
+    (router, port, db)
 }
 
 fn call(port: u16, method: &str, target: &str, body: &str, auth: Option<&str>) -> (u16, String) {
@@ -385,8 +392,14 @@ struct World {
     global: u16,
     /// The global router's directory's database.
     global_db: Arc<RwLock<fennec_core::prelude::Database>>,
+    /// The global router, and its directory's replication, which a router
+    /// started again over the directory serves on.
+    global_router: Arc<Router>,
+    global_repl: Arc<Replication>,
     standby: u16,
     us: u16,
+    /// us's router's directory's database.
+    us_db: Arc<RwLock<fennec_core::prelude::Database>>,
 }
 
 impl World {
@@ -395,13 +408,14 @@ impl World {
         let eu1 = node(&format!("{tag}-eu1"));
         let us_nodes = [1, 2].map(|i| node(&format!("{tag}-us{i}")));
         let us_links = [0, 1].map(|i| Proxy::to(us_nodes[i].port));
-        let (_, global, global_db) = global_router(&files.0.join("global.fennec"), None);
+        let (global_at, global, global_db, global_repl) =
+            global_router(&files.0.join("global.fennec"), None);
         let to_global = Proxy::to(global);
-        let (_, standby, _) = global_router(
+        let (_, standby, _, _) = global_router(
             &files.0.join("standby.fennec"),
             Some(&format!("http://127.0.0.1:{global}")),
         );
-        let (_, us) = region_router(
+        let (_, us, us_db) = region_router(
             "us",
             &files.0.join("us.fennec"),
             None,
@@ -439,9 +453,61 @@ impl World {
             to_us,
             global,
             global_db,
+            global_router: global_at,
+            global_repl,
             standby,
             us,
+            us_db,
         }
+    }
+
+    /// The global router started again over its directory, as a process
+    /// started after one killed: the one before stopped at a move's step
+    /// (`Router::stop_moves_at`) -- its leasing and repairs ended -- and
+    /// asked nothing more. Its successor finishes the move at its start.
+    /// us reaches the directory's changes through the one before, which
+    /// serves the same file's.
+    fn restart_global(&mut self) {
+        let dir = Directory::load(Arc::clone(&self.global_db)).unwrap();
+        let router = Router::replicated(dir, config(None, None), Arc::clone(&self.global_repl));
+        self.global = serve(Arc::clone(&router), true);
+        self.global_router = router;
+    }
+
+    /// Where the global directory has `tenant` -- its node, or `@<region>`
+    /// -- and whether a move of it is noted and not finished.
+    fn globally(&self, tenant: &str) -> (Option<String>, bool) {
+        let d = Directory::load(Arc::clone(&self.global_db)).unwrap();
+        let at = (d.placement(tenant).map(|p| p.node.clone()))
+            .or_else(|| d.home(tenant).map(|r| format!("@{r}")));
+        (at, d.move_of(tenant).is_some())
+    }
+
+    /// The node us's directory places `tenant` on.
+    fn in_us(&self, tenant: &str) -> Option<String> {
+        let d = Directory::load(Arc::clone(&self.us_db)).unwrap();
+        d.placement(tenant).map(|p| p.node.clone())
+    }
+
+    /// Which nodes hold a file of `tenant`: eu1, us1, us2.
+    fn files_of(&self, tenant: &str) -> [bool; 3] {
+        let held = |i| self.lineage_on(i, tenant).0 == 200;
+        [
+            self.eu1.dir.join(format!("{tenant}.fennec")).exists(),
+            held(0),
+            held(1),
+        ]
+    }
+
+    /// A gauge of the router at `port`'s scrape.
+    fn gauge(&self, port: u16, name: &str) -> String {
+        let (_, scrape) = shard(port, "GET", "/_metrics", "");
+        let line = format!("{name} ");
+        scrape
+            .lines()
+            .find_map(|l| l.strip_prefix(&line))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("no {name} in {scrape}"))
     }
 
     /// eu and us cut off from each other.
@@ -859,10 +925,10 @@ fn a_tenants_home_is_named_to_a_request_asking_for_it() {
 fn a_promoted_region_router_fences_the_one_before_it_at_its_nodes() {
     let files = files("fence");
     let us1 = node("fence-us1");
-    let (_, global, _) = global_router(&files.0.join("global.fennec"), None);
+    let (_, global, _, _) = global_router(&files.0.join("global.fennec"), None);
     let global_url = format!("http://127.0.0.1:{global}");
-    let (a, a_port) = region_router("us", &files.0.join("a.fennec"), None, &global_url, false);
-    let (b, b_port) = region_router(
+    let (a, a_port, _) = region_router("us", &files.0.join("a.fennec"), None, &global_url, false);
+    let (b, b_port, _) = region_router(
         "us",
         &files.0.join("b.fennec"),
         Some(&format!("http://127.0.0.1:{a_port}")),
@@ -1181,6 +1247,7 @@ fn a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone() {
     );
     assert_eq!(status, 500, "{body}");
     assert!(body.contains("the directory's disk is gone"), "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
     let (_, acme) = shard(w.global, "GET", "/_shard/tenants/acme", "");
     assert!(
         acme.contains(r#""node":"eu1""#) && acme.contains(r#""state":"active""#),
@@ -1206,6 +1273,7 @@ fn a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone() {
         crate::directory_writes::rows(&w.global_db, "lineages", "acme"),
         0
     );
+    assert_eq!(w.globally("acme"), (Some("@us".into()), false));
     let (status, body) = query(w.global, "acme", "get notes count");
     assert_eq!(status, 200, "{body}");
     assert!(body.contains(r#""count":2"#), "{body}");
@@ -1286,4 +1354,250 @@ fn a_source_that_would_not_go_after_a_move_across_regions_is_said_and_noted() {
         files_left() == "0"
     });
     assert!(!us3.dir.join("acme.fennec").exists(), "us3 kept its file");
+}
+
+/// `tenant` made in eu with a note: the World's global copy in us waited
+/// for first, which the move's relays read.
+fn made_in_eu(w: &World, tenant: &str) {
+    until("us's copy of the global directory arrives", || {
+        shard(w.us, "GET", "/_shard/regions", "")
+            .1
+            .contains(r#""name":"us""#)
+    });
+    let body = r#"{"region":"eu","schema":"create collection notes (title text)"}"#;
+    let (status, answer) = shard(w.global, "PUT", &format!("/_shard/tenants/{tenant}"), body);
+    assert_eq!(status, 201, "{answer}");
+    let (status, body) = query(w.global, tenant, r#"put notes {title: "made"}"#);
+    assert_eq!(status, 200, "{body}");
+}
+
+/// A move of `tenant` across to `region` through the global router: the
+/// status and the body.
+fn move_to(w: &World, tenant: &str, region: &str) -> (u16, String) {
+    let body = format!(r#"{{"region":"{region}"}}"#);
+    shard(
+        w.global,
+        "POST",
+        &format!("/_shard/tenants/{tenant}/move"),
+        &body,
+    )
+}
+
+/// A note written through the global router, wherever `tenant` is: the
+/// count of its notes after it.
+fn write_one(w: &World, tenant: &str) -> String {
+    let (status, body) = query(w.global, tenant, r#"put notes {title: "one more"}"#);
+    assert_eq!(status, 200, "a write to {tenant}: {body}");
+    let (status, body) = query(w.global, tenant, "get notes count");
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+/// A move into a region keeping its own directory whose directory refuses
+/// to record it is undone, each step: the tenant on its node in eu,
+/// active and taking writes, nothing of it in us -- no record, no file --
+/// and its move's note dropped, so a move after it goes through.
+#[test]
+fn a_move_into_a_region_whose_directory_refuses_it_is_undone() {
+    let w = World::new("intorefused");
+    made_in_eu(&w, "acme");
+    let refusing = crate::directory_writes::refuse(&w.us_db, "tenants");
+    let (status, body) = move_to(&w, "acme", "us");
+    // us's router's 500, relayed.
+    assert_eq!(status, 502, "{body}");
+    assert!(body.contains("the directory's disk is gone"), "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
+    assert_eq!(w.in_us("acme"), None);
+    assert_eq!(w.files_of("acme"), [true, false, false]);
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+
+    refusing.store(false, Ordering::SeqCst);
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.globally("acme"), (Some("@us".into()), false));
+    assert!(write_one(&w, "acme").contains(r#""count":3"#));
+}
+
+/// A move out of a region keeping its own directory whose directory
+/// refuses to let it go is undone, each step: the tenant in us, active and
+/// taking writes, its copy in eu deleted, its move's note dropped.
+#[test]
+fn a_move_out_of_a_region_whose_directory_refuses_the_release_is_undone() {
+    let w = World::new("outrefused");
+    made_in_eu(&w, "acme");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    w.replicated("acme");
+    let held = w.files_of("acme");
+    // The release drops its lineage; the export and the thaw write none.
+    let refusing = crate::directory_writes::refuse(&w.us_db, "lineages");
+    let (status, body) = move_to(&w, "acme", "eu");
+    assert_eq!(status, 502, "{body}");
+    assert!(body.contains("the directory's disk is gone"), "{body}");
+    assert_eq!(w.globally("acme"), (Some("@us".into()), false));
+    assert!(w.in_us("acme").is_some());
+    assert_eq!(w.files_of("acme"), held);
+    assert!(!held[0], "{held:?}");
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+
+    refusing.store(false, Ordering::SeqCst);
+    let (status, body) = move_to(&w, "acme", "eu");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
+    assert_eq!(w.files_of("acme"), [true, false, false]);
+}
+
+/// A move out of a region keeping its own directory whose flip the global
+/// directory refuses after the region let the tenant go is the one step
+/// not undone -- the tenant's copies there are gone -- and is finished: its
+/// note stays, the tenant at home in a region whose directory does not
+/// place it is counted (`fennec_router_tenants_unhomed`) and named by a
+/// repair, and the repair once the disk is back flips it, the tenant on
+/// eu1 taking writes, nothing of it in us. Before the note the move left
+/// the tenant in eu alone, unrouted, every request answered 503 as one
+/// moving for good, and said nothing.
+#[test]
+fn a_move_whose_flip_is_refused_after_the_release_is_finished_by_a_repair() {
+    let w = World::new("flipfinish");
+    made_in_eu(&w, "acme");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    w.replicated("acme");
+    assert_eq!(w.gauge(w.global, "fennec_router_tenants_unhomed"), "0");
+
+    let refusing = crate::directory_writes::refuse(&w.global_db, "lineages");
+    let (status, body) = move_to(&w, "acme", "eu");
+    assert_eq!(status, 500, "{body}");
+    assert!(
+        body.contains("a repair (POST /_shard/replicas) finishes it"),
+        "{body}"
+    );
+    assert_eq!(w.globally("acme"), (Some("@us".into()), true));
+    assert_eq!(w.in_us("acme"), None);
+    assert_eq!(w.files_of("acme"), [true, false, false]);
+    // Its home's router places it nowhere: a tenant moving, for good.
+    let (status, body) = query(w.global, "acme", "get notes count");
+    assert_eq!(status, 503, "{body}");
+    // A move or a delete of it meanwhile is the repair's to finish first.
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = shard(w.global, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 409, "{body}");
+
+    // A repair with the disk still gone names it, and counts it.
+    let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
+    assert_eq!(status, 502, "{body}");
+    assert!(body.contains("is not finished"), "{body}");
+    assert!(body.contains("does not place it"), "{body}");
+    assert_eq!(w.gauge(w.global, "fennec_router_tenants_unhomed"), "1");
+
+    refusing.store(false, Ordering::SeqCst);
+    let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
+    assert!(status == 200 || status == 502, "{body}");
+    assert!(!body.contains("acme"), "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
+    assert_eq!(w.gauge(w.global, "fennec_router_tenants_unhomed"), "0");
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+    assert_eq!(w.files_of("acme"), [true, false, false]);
+}
+
+/// The global router killed at each step of a move into us -- its note
+/// written, the source frozen and exported, the image imported, the
+/// directory flipped -- and started again over its directory: the router
+/// started finishes the move it finds noted, back where us does not hold
+/// the tenant and forward where it does, and its repair takes back a
+/// source the flip left. At each, the global directory and us's place the
+/// tenant once, it takes writes, and only its node's files are left.
+#[test]
+fn a_global_router_killed_at_each_step_of_a_move_into_a_region_finishes_it_started_again() {
+    let mut w = World::new("killinto");
+    made_in_eu(&w, "acme");
+    let mut notes = 1;
+    for step in ["noted", "exported", "landed", "flipped"] {
+        w.global_router.stop_moves_at(step);
+        let (status, body) = move_to(&w, "acme", "us");
+        assert_eq!(status, 500, "{step}: {body}");
+        assert!(body.contains(&format!("after `{step}`")), "{step}: {body}");
+        w.restart_global();
+        until("the router started finishes the move", || {
+            !w.globally("acme").1
+        });
+        let forward = matches!(step, "landed" | "flipped");
+        match forward {
+            false => {
+                assert_eq!(w.globally("acme").0.as_deref(), Some("eu1"), "{step}");
+                assert_eq!(w.in_us("acme"), None, "{step}");
+                assert_eq!(w.files_of("acme"), [true, false, false], "{step}");
+            }
+            true => {
+                assert_eq!(w.globally("acme").0.as_deref(), Some("@us"), "{step}");
+                assert!(w.in_us("acme").is_some(), "{step}");
+                // The source the flip noted as left on eu1, taken back.
+                until("a repair takes the source off eu1", || {
+                    let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
+                    assert!(status == 200 || status == 502, "{step}: {body}");
+                    w.gauge(w.global, "fennec_router_files_left") == "0"
+                });
+                assert!(!w.files_of("acme")[0], "{step}: eu1 kept its file");
+            }
+        }
+        notes += 1;
+        let count = write_one(&w, "acme");
+        assert!(
+            count.contains(&format!(r#""count":{notes}"#)),
+            "{step}: {count}"
+        );
+        if forward {
+            let (status, body) = move_to(&w, "acme", "eu");
+            assert_eq!(status, 200, "{step}: {body}");
+        }
+    }
+}
+
+/// The global router killed at each step of a move out of us -- its note
+/// written, the source frozen and exported, the image installed on eu1,
+/// us's release, the flip -- and started again over its directory: back
+/// where the image is not on eu1 yet, forward from there, us asked to let
+/// go of the tenant again where it already had. At each, one directory
+/// places the tenant, it takes writes, and only its node's files are left.
+#[test]
+fn a_global_router_killed_at_each_step_of_a_move_out_of_a_region_finishes_it_started_again() {
+    let mut w = World::new("killout");
+    made_in_eu(&w, "acme");
+    let mut notes = 1;
+    for step in ["noted", "exported", "landed", "released", "flipped"] {
+        let (status, body) = move_to(&w, "acme", "us");
+        assert_eq!(status, 200, "{step}: {body}");
+        w.global_router.stop_moves_at(step);
+        let (status, body) = move_to(&w, "acme", "eu");
+        assert_eq!(status, 500, "{step}: {body}");
+        assert!(body.contains(&format!("after `{step}`")), "{step}: {body}");
+        w.restart_global();
+        until("the router started finishes the move", || {
+            !w.globally("acme").1
+        });
+        let forward = !matches!(step, "noted" | "exported");
+        match forward {
+            false => {
+                assert_eq!(w.globally("acme").0.as_deref(), Some("@us"), "{step}");
+                assert!(w.in_us("acme").is_some(), "{step}");
+                assert!(!w.files_of("acme")[0], "{step}: eu1 holds a copy");
+            }
+            true => {
+                assert_eq!(w.globally("acme").0.as_deref(), Some("eu1"), "{step}");
+                assert_eq!(w.in_us("acme"), None, "{step}");
+                assert_eq!(w.files_of("acme"), [true, false, false], "{step}");
+            }
+        }
+        notes += 1;
+        let count = write_one(&w, "acme");
+        assert!(
+            count.contains(&format!(r#""count":{notes}"#)),
+            "{step}: {count}"
+        );
+        if !forward {
+            let (status, body) = move_to(&w, "acme", "eu");
+            assert_eq!(status, 200, "{step}: {body}");
+        }
+    }
 }

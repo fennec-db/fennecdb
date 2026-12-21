@@ -414,6 +414,38 @@ A tenant made naming no region goes to the global router's
 delete need every region they touch and are refused, changing nothing,
 while one is out of reach. A move that does not record done
 (`FennecTenantsMoving`) left the tenant served where it was: move it again.
+A move across regions a global router stopped in the middle of is its
+successor's to finish ([below](#a-move-across-regions-not-finished)).
+
+## A move across regions not finished
+
+`FennecTenantsUnhomed`: for ten minutes the global router has counted
+tenants (`fennec_router_tenants_unhomed`) it homes in a region whose router
+does not place them, or whose move across regions it could not finish.
+Every request for one is answered 503 as one moving, and a move or a
+delete of it is refused 409 until its move is finished.
+
+A move across regions is noted in the global directory before its source
+is frozen, and the note goes in the block that flips the tenant's home. A
+global router stopped in between -- killed, restarted, its disk gone at the
+flip -- leaves the note, and the global router finishes the move at its
+start and at each repair: forward where the region the tenant goes to holds
+it (the region it leaves asked to let it go, then the flip), back otherwise
+(its copy there deleted, the source thawed where it was). The region it
+leaves letting it go is the one step not undone: from there it goes
+forward. A repair (`POST /_shard/replicas`, as in
+[Tenants without a replica](#tenants-without-a-replica)) names each move it
+could not finish under `failed`, with why:
+
+1. A region's router out of reach: [A router lost](#a-router-lost). The
+   repair after it answers again -- one comes on its own in a while --
+   finishes the move.
+2. The global directory refusing the flip (its disk): the global router's
+   log says why; once it takes writes again, the next repair flips it.
+3. A tenant counted with no move noted -- a region's directory restored
+   from an older copy, a tenant deleted there by hand -- is an operator's:
+   restore its file in that region, or delete the name on the global router
+   and make the tenant again.
 
 ## Quotas
 
@@ -1512,6 +1544,7 @@ names of the rules' scrape config (`fennecdb-node`, `fennecdb-router`,
 | `FennecSameZoneCopies` | warning | copies in their primary's zone | Adding a node |
 | `FennecReadReplicasGivenUp` | warning | read replicas no longer made again | Read replicas |
 | `FennecTenantsMoving` | warning | a move did not record done | Placing and moving a tenant |
+| `FennecTenantsUnhomed` | critical | tenants homed in a region that does not place them, or whose move across regions is not finished: every request for them answered 503 | A move across regions not finished |
 | `FennecNodeUnreachable` | warning | a router cannot reach a node | Errors and refusals |
 | `FennecRouter5xx` | warning | tenants' requests failing | Errors and refusals |
 | `FennecEntryMarkRefused` | warning | the entry's client marks not believed | The entry token |
