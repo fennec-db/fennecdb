@@ -1198,8 +1198,10 @@ mod tests {
     use std::cell::Cell;
 
     /// A handle closed answers no database and is never handed out again,
-    /// its slot a pointer's size: 10 000 opened and closed leave 10 000
-    /// words, and the next open takes a slot past them all.
+    /// its slot a pointer's size: 100 opened and closed leave 100 words,
+    /// and the next open takes a slot past them all. A hundred, not ten
+    /// thousand: Miri runs this crate's tests whole (`tools/miri.sh`), and
+    /// ten thousand opens there ran the job past its 30 minutes.
     #[test]
     fn a_closed_handle_is_a_word_and_never_reused() {
         assert_eq!(
@@ -1208,7 +1210,7 @@ mod tests {
         );
         let first = fennec_open();
         let mut last = first;
-        for _ in 0..10_000 {
+        for _ in 0..100 {
             let h = fennec_open();
             assert!(h > last, "handle {h} after {last}");
             fennec_close(h);

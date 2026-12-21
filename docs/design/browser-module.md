@@ -286,7 +286,8 @@ A closed database's handle costs a word and is never handed out again
 each slot in line, a database and its journal whole, so a page calling
 `restore` in a loop kept every closed one's size; boxed, a closed slot is
 `None`, a pointer's size (`a_closed_handle_is_a_word_and_never_reused`,
-10 000 opened and closed). Reusing a closed slot, as review 10 proposed,
+100 opened and closed: ten thousand ran CI's Miri job past its 30
+minutes, which interprets the crate's tests whole). Reusing a closed slot, as review 10 proposed,
 would have let a closed `Fennec`, which keeps its handle, reach the
 database that took it, a sibling in the same page; the native library
 never reuses one either. The box is one pointer more a call; the module
