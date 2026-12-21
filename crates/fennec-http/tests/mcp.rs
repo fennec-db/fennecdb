@@ -124,7 +124,7 @@ fn a_statement_is_a_tool_of_its_own_typed_by_its_signature() {
     assert_eq!(
         at(years, &["outputSchema"]),
         &json(
-            r#"{"type":"object","properties":{"rows":{"type":"array","items":{"type":"object","properties":{"title":{"type":["string","null"]},"year":{"type":["integer","null"]}}}}},"required":["rows"]}"#
+            r#"{"type":"object","properties":{"rows":{"type":"array","items":{"type":"object","properties":{"title":{"type":["string","null"]},"year":{"type":["integer","null"]}}}},"error":{"type":"string"},"status":{"type":"integer"},"retry_after":{"type":"integer"},"retry_after_ms":{"type":"integer"},"reason":{"type":"string"}},"anyOf":[{"required":["rows"]},{"required":["error","status"]}]}"#
         )
     );
     assert_eq!(
@@ -204,6 +204,61 @@ fn a_statement_is_a_tool_of_its_own_typed_by_its_signature() {
         r#"{"name":"call_years","arguments":{"from":2025}}"#,
     );
     assert!(c.body.contains(r#""title":"cat""#), "{}", c.body);
+}
+
+/// A statement's tool's schemas say what its call reads and what the
+/// server writes: an argument's timestamp as ISO 8601 text or epoch
+/// milliseconds, both read; an answer's list's elements `null` too whatever
+/// the list's own `required` -- typed as the list's, a required `[text]`
+/// holding `["a", null]` failed the official clients' whole call -- a
+/// nullable point typed, and a refusal's members beside the answer's.
+#[test]
+fn a_statement_tool_s_schemas_admit_what_the_server_writes() {
+    let n = start(opts());
+    define(
+        &n,
+        &[
+            "create collection shelves (tags [text] required, grid [[int]], at geo, made timestamp)",
+            "put shelves [{tags: ['a', null], grid: [[1, null], null], at: null, made: '2026-01-02T03:04:05Z'}]",
+            "create statement since($from timestamp) as get shelves select tags, grid, at, made where made >= $from",
+        ],
+    );
+    let tools = listed(&n, ROOT);
+    let since = named(&tools, "call_since").expect("call_since");
+    let json = |t: &str| fennec_core::json::parse_json(t).unwrap();
+    assert_eq!(
+        at(since, &["inputSchema", "properties", "from"]),
+        &json(
+            r#"{"type":["string","integer"],"format":"date-time","description":"timestamp (ISO 8601 text or epoch milliseconds)"}"#
+        )
+    );
+    let item = at(
+        since,
+        &["outputSchema", "properties", "rows", "items", "properties"],
+    );
+    assert_eq!(
+        item,
+        &json(
+            r#"{"tags":{"type":"array","items":{"type":["string","null"]}},
+                "grid":{"type":["array","null"],"items":{"type":["array","null"],"items":{"type":["integer","null"]}}},
+                "at":{"type":["array","null"],"items":{"type":"number"},"minItems":2,"maxItems":2},
+                "made":{"type":["string","null"]}}"#
+        )
+    );
+    for from in [r#""2026-01-01T00:00:00Z""#, "1767225600000"] {
+        let (err, s) = n.call(Some(ROOT), "call_since", &format!(r#"{{"from":{from}}}"#));
+        assert!(!err, "{from}: {s:?}");
+        assert_eq!(
+            at(&s, &["rows", "0", "tags"]),
+            &json(r#"["a", null]"#),
+            "{from}: {s:?}"
+        );
+    }
+    // A refusal: the members the schema's second branch requires.
+    let (err, s) = n.call(Some(ROOT), "call_since", r#"{"from":"soon"}"#);
+    assert!(err, "{s:?}");
+    assert!(matches!(at(&s, &["error"]), Value::Text(_)), "{s:?}");
+    assert_eq!(at(&s, &["status"]), &Value::Int(400), "{s:?}");
 }
 
 /// A statement's tool is held to `--mcp-max-rows` and `--mcp-max-bytes`
@@ -610,6 +665,19 @@ impl Node {
         method: &str,
         params: &str,
     ) -> Answer {
+        self.modern_with(path, token, id, method, params, &[])
+    }
+
+    /// [`Self::modern_at`], `extra` headers sent beside.
+    fn modern_with(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        id: i64,
+        method: &str,
+        params: &str,
+        extra: &[(&str, &str)],
+    ) -> Answer {
         let meta = format!(
             r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"{MODERN}","io.modelcontextprotocol/clientCapabilities":{{}},"io.modelcontextprotocol/clientInfo":{{"name":"test","version":"1"}}}}"#
         );
@@ -634,6 +702,7 @@ impl Node {
         if let Some(a) = &auth {
             headers.push(("Authorization", a.as_str()));
         }
+        headers.extend_from_slice(extra);
         self.post_raw("POST", path, &headers, &body)
     }
 
@@ -885,6 +954,36 @@ fn what_a_tool_refuses_comes_back_for_the_model_to_correct() {
     refused("query", r#"{"query":"get docs where"}"#, "");
     refused("get", r#"{"collection":"docs","ids":["a"]}"#, "row ids");
     assert_eq!(refused("query", r#"{"query":"get nope"}"#, "nope"), 404);
+    // A number no `f32` holds is refused naming its element, as a write
+    // and `near` refuse it: made an infinity, it went on as `null`.
+    let huge = "`vector`, element 0: a vector's component is a number at most 3.4028235e38";
+    refused(
+        "search",
+        r#"{"collection":"docs","vector":[1e300,0,0]}"#,
+        huge,
+    );
+    // A flag is true or false, never read as false from another type.
+    refused(
+        "query",
+        r#"{"query":"get docs","include_vectors":"yes"}"#,
+        "`include_vectors` is true or false",
+    );
+    let m = start(Options {
+        memory: Some("memories".into()),
+        ..opts()
+    });
+    for (tool, args) in [
+        ("remember", r#"{"text":"a","vector":[1e300,0,0]}"#),
+        ("recall", r#"{"vector":[1e300,0,0]}"#),
+    ] {
+        let (err, s) = m.call(Some(ROOT), tool, args);
+        assert!(err, "{tool}: {s:?}");
+        assert!(text(at(&s, &["error"])).contains(huge), "{tool}: {s:?}");
+        assert_eq!(at(&s, &["status"]), &Value::Int(400), "{tool}: {s:?}");
+    }
+    // Refused before anything was made of it: no memory collection.
+    let (err, s) = m.call(Some(ROOT), "query", r#"{"query":"get memories"}"#);
+    assert!(err && at(&s, &["status"]) == &Value::Int(404), "{s:?}");
 
     // An unknown tool is the protocol's error, not the tool's.
     let a = n.modern(
@@ -1836,6 +1935,7 @@ fn stdio_answers_a_line_with_a_line_and_a_notification_with_nothing() {
         who: &Who::Full,
         opts: &o,
         run: mcp::Run::local(),
+        tenant: None,
     };
     let meta = format!(
         r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"{MODERN}","io.modelcontextprotocol/clientCapabilities":{{}}}}"#
@@ -2188,5 +2288,374 @@ fn a_callers_rate_is_its_own_in_each_tenant_through_the_endpoint() {
         call("/t/acme/_mcp", &other),
         "another issuer's subject is counted apart"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A tenant's write tool, while the tenant is frozen for a move or its
+/// lease has lapsed, is told to come back -- status 503, `retry_after` 1
+/// -- as `/query` is, nothing written: inside the transport's 200 it was
+/// answered as a server in read-only mode, which an agent gives up on.
+/// `remember`'s collection, refused alike, is not said to be this token's
+/// to make. Let in again, the same calls write.
+#[test]
+fn a_write_tool_on_a_tenant_being_moved_is_told_to_come_back() {
+    fennec_http::audit::set_delay(0);
+    let dir = std::env::temp_dir().join(format!(
+        "fennec-mcp-moved-{}-{}",
+        std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    let tenants = Tenants::new(&dir).unwrap().with_lease();
+    let lease = Arc::clone(tenants.lease().unwrap());
+    let grant = || assert!(lease.grant(60_000, "e1", Some(vec!["acme".into()])).is_ok());
+    grant();
+    let tenants = Arc::new(tenants);
+    let t = tenants.create("acme").unwrap();
+    setup(&mut t.db.write().unwrap(), DOCS);
+    let server = Server::with_tenants(
+        Arc::clone(&tenants),
+        Config {
+            addr: "127.0.0.1:0".into(),
+            admin_token: Some("adm".into()),
+            mcp: Some(Arc::new(Options {
+                write: true,
+                memory: Some("memories".into()),
+                ..opts()
+            })),
+            ..Config::default()
+        },
+    );
+    let listener = server.bind().unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _ = server.serve_on(listener);
+    });
+    let n = Node { port, access: None };
+    let call = |tool: &str, args: &str| {
+        let a = n.modern_at(
+            "/t/acme/_mcp",
+            None,
+            7,
+            "tools/call",
+            &format!(r#"{{"name":"{tool}","arguments":{args}}}"#),
+        );
+        assert_eq!(a.status, 200, "{tool}: {}", a.body);
+        let v = a.json();
+        let error = at(&v, &["result", "isError"]) == &Value::Bool(true);
+        (error, at(&v, &["result", "structuredContent"]).clone())
+    };
+    let write = r#"{"statement":"insert docs {title: $1}","params":["moved"]}"#;
+    let remember = r#"{"text":"the move ran","vector":[1,0,0]}"#;
+    let told_to_come_back = |why: &str| {
+        for (tool, args) in [("write", write), ("remember", remember)] {
+            let (error, s) = call(tool, args);
+            assert!(error, "{why}: {tool}: {s:?}");
+            assert_eq!(
+                at(&s, &["status"]),
+                &Value::Int(503),
+                "{why}: {tool}: {s:?}"
+            );
+            assert_eq!(
+                at(&s, &["retry_after"]),
+                &Value::Int(1),
+                "{why}: {tool}: {s:?}"
+            );
+            let said = text(at(&s, &["error"]));
+            assert!(
+                !said.contains("read-only") && !said.contains("this token"),
+                "{why}: {tool}: {said}"
+            );
+        }
+        // A read passes a freeze and a lapsed lease, as a `get` does.
+        let (error, s) = call("query", r#"{"query":"get docs count"}"#);
+        assert!(!error, "{why}: {s:?}");
+        assert_eq!(
+            at(&s, &["rows", "0", "count"]),
+            &Value::Int(3),
+            "{why}: {s:?}"
+        );
+    };
+    tenants.freeze("acme").unwrap();
+    told_to_come_back("frozen");
+    tenants.thaw("acme").unwrap();
+    assert!(lease.grant(0, "e1", None).is_ok());
+    told_to_come_back("lapsed");
+    grant();
+    assert!(
+        t.db.read().unwrap().collection("memories").is_err(),
+        "no memory collection made"
+    );
+    for (tool, args) in [("write", write), ("remember", remember)] {
+        let (error, s) = call(tool, args);
+        assert!(!error, "{tool}: {s:?}");
+    }
+    let (_, s) = call("query", r#"{"query":"get docs count"}"#);
+    assert_eq!(at(&s, &["rows", "0", "count"]), &Value::Int(4), "{s:?}");
+    drop(t);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A write its client marked `Fennec-Read: replica`, or a server in
+/// read-only mode ran, keeps its own 403 on a tenant frozen for a move or
+/// one whose lease places it on another node -- a read replica's copy --
+/// as `/query`'s does: told to come back, a marked write went to the same
+/// replica again, where the router sends it, and never learnt to drop the
+/// header. An unmarked write on the home node is still told to come back.
+/// Mutation: `write_served` turning every tenant's 403 into the 503.
+#[test]
+fn a_write_tool_its_mark_or_its_server_runs_read_only_keeps_its_403() {
+    fennec_http::audit::set_delay(0);
+    let dir = std::env::temp_dir().join(format!(
+        "fennec-mcp-marked-{}-{}",
+        std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    let tenants = Tenants::new(&dir).unwrap().with_lease();
+    let lease = Arc::clone(tenants.lease().unwrap());
+    assert!(lease.grant(60_000, "e1", Some(vec!["acme".into()])).is_ok());
+    let tenants = Arc::new(tenants);
+    let t = tenants.create("acme").unwrap();
+    setup(&mut t.db.write().unwrap(), DOCS);
+    // The node itself and the same node's tenants served read-only.
+    let node = |read_only: bool| {
+        let server = Server::with_tenants(
+            Arc::clone(&tenants),
+            Config {
+                addr: "127.0.0.1:0".into(),
+                admin_token: Some("adm".into()),
+                read_only,
+                mcp: Some(Arc::new(Options {
+                    write: true,
+                    ..opts()
+                })),
+                ..Config::default()
+            },
+        );
+        let listener = server.bind().unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let _ = server.serve_on(listener);
+        });
+        Node { port, access: None }
+    };
+    let (home, read_only) = (node(false), node(true));
+    let marked = [("Fennec-Read", "replica")];
+    // The `write` tool's refusal, beside `/query`'s answer to the same
+    // write: the tool's status, `retry_after` and words, and `/query`'s
+    // status and body.
+    let refused = |n: &Node, extra: &[(&str, &str)]| {
+        let a = n.modern_with(
+            "/t/acme/_mcp",
+            None,
+            7,
+            "tools/call",
+            r#"{"name":"write","arguments":{"statement":"insert docs {title: $1}","params":["kept"]}}"#,
+            extra,
+        );
+        assert_eq!(a.status, 200, "{}", a.body);
+        let v = a.json();
+        assert_eq!(
+            at(&v, &["result", "isError"]),
+            &Value::Bool(true),
+            "{}",
+            a.body
+        );
+        let s = at(&v, &["result", "structuredContent"]).clone();
+        let q = n.post_raw(
+            "POST",
+            "/t/acme/query",
+            extra,
+            r#"{"query":"insert docs {title: 'kept'}"}"#,
+        );
+        (s, q)
+    };
+    let keeps_its_403 = |why: &str| {
+        for (n, extra, words) in [
+            (&home, &marked[..], "Fennec-Read"),
+            (&read_only, &[][..], "read-only mode"),
+        ] {
+            let (s, q) = refused(n, extra);
+            assert_eq!(q.status, 403, "{why}: /query: {}", q.body);
+            assert!(q.body.contains(words), "{why}: /query: {}", q.body);
+            assert_eq!(at(&s, &["status"]), &Value::Int(403), "{why}: {s:?}");
+            assert_eq!(at(&s, &["retry_after"]), &Value::Null, "{why}: {s:?}");
+            assert!(text(at(&s, &["error"])).contains(words), "{why}: {s:?}");
+        }
+    };
+    tenants.freeze("acme").unwrap();
+    keeps_its_403("frozen");
+    tenants.thaw("acme").unwrap();
+    assert!(lease
+        .grant(60_000, "e1", Some(vec!["other".into()]))
+        .is_ok());
+    keeps_its_403("placed elsewhere");
+    let (s, q) = refused(&home, &[]);
+    assert_eq!(q.status, 503, "/query: {}", q.body);
+    assert_eq!(at(&s, &["status"]), &Value::Int(503), "{s:?}");
+    assert_eq!(at(&s, &["retry_after"]), &Value::Int(1), "{s:?}");
+    let a = home.modern_at(
+        "/t/acme/_mcp",
+        None,
+        7,
+        "tools/call",
+        r#"{"name":"query","arguments":{"query":"get docs count"}}"#,
+    );
+    let count = at(
+        &a.json(),
+        &["result", "structuredContent", "rows", "0", "count"],
+    )
+    .clone();
+    assert_eq!(count, Value::Int(3), "nothing written: {}", a.body);
+    drop(t);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A server whose home is a bucket runs a write read-only while it may
+/// take none -- its archive past the lag bound -- and `/query` answers it
+/// 503 to come back; a write tool says so too, in the home's own words,
+/// where it said the server was in read-only mode. A marked write keeps
+/// its 403. Mutation: `come_back` asking no home.
+#[test]
+fn a_write_tool_on_a_bucket_home_taking_no_write_is_told_to_come_back() {
+    /// Reads and answers under its lease, its archive too far behind for
+    /// a write.
+    struct Lagging;
+    impl fennec_http::Home for Lagging {
+        fn writes(&self) -> std::result::Result<(), String> {
+            Err("the archive is 9 s behind the bucket, past its lag bound".into())
+        }
+        fn reads(&self) -> std::result::Result<(), String> {
+            Ok(())
+        }
+        fn answers(&self) -> std::result::Result<(), String> {
+            Ok(())
+        }
+        fn figures(&self) -> fennec_http::HomeFigures {
+            fennec_http::HomeFigures::default()
+        }
+    }
+    let n = serve(
+        Config {
+            token: Some(ROOT.into()),
+            home: Some(Arc::new(Lagging)),
+            mcp: Some(Arc::new(Options {
+                write: true,
+                ..opts()
+            })),
+            ..Config::default()
+        },
+        DOCS,
+    );
+    let auth = format!("Bearer {ROOT}");
+    let q = n.post_raw(
+        "POST",
+        "/query",
+        &[("Authorization", &auth)],
+        r#"{"query":"insert docs {title: 'lagging'}"}"#,
+    );
+    assert_eq!(q.status, 503, "{}", q.body);
+    let write = r#"{"statement":"insert docs {title: $1}","params":["lagging"]}"#;
+    let (error, s) = n.call(Some(ROOT), "write", write);
+    assert!(error, "{s:?}");
+    assert_eq!(at(&s, &["status"]), &Value::Int(503), "{s:?}");
+    assert_eq!(at(&s, &["retry_after"]), &Value::Int(1), "{s:?}");
+    assert!(text(at(&s, &["error"])).contains("lag bound"), "{s:?}");
+    let a = n.modern_with(
+        "/_mcp",
+        Some(ROOT),
+        7,
+        "tools/call",
+        &format!(r#"{{"name":"write","arguments":{write}}}"#),
+        &[("Fennec-Read", "replica")],
+    );
+    let v = a.json();
+    let s = at(&v, &["result", "structuredContent"]);
+    assert_eq!(at(s, &["status"]), &Value::Int(403), "{}", a.body);
+    assert!(
+        text(at(s, &["error"])).contains("Fennec-Read"),
+        "{}",
+        a.body
+    );
+    let (error, s) = n.call(Some(ROOT), "query", r#"{"query":"get docs count"}"#);
+    assert!(!error, "{s:?}");
+    assert_eq!(at(&s, &["rows", "0", "count"]), &Value::Int(3), "{s:?}");
+}
+
+/// An `Idempotency-Key` is refused at the endpoint before anything runs,
+/// a single database's and a tenant's alike (400, `-32600`): no tool's
+/// write keeps one, and the router and the entry Worker send a keyed POST
+/// again past a cut connection, which would make a cut write twice.
+#[test]
+fn the_endpoint_refuses_an_idempotency_key_before_anything_runs() {
+    let n = start(Options {
+        write: true,
+        ..opts()
+    });
+    let auth = format!("Bearer {ROOT}");
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write","arguments":{"statement":"insert secrets {x: 7}"}}}"#;
+    for key in ["k-1", ""] {
+        let a = n.post_raw(
+            "POST",
+            "/_mcp",
+            &[
+                ("Authorization", &auth),
+                ("MCP-Protocol-Version", "2025-11-25"),
+                ("Idempotency-Key", key),
+            ],
+            body,
+        );
+        assert_eq!(a.status, 400, "{}", a.body);
+        assert_eq!(error_code(&a), -32600, "{}", a.body);
+        assert!(a.body.contains("Idempotency-Key"), "{}", a.body);
+    }
+    let (_, s) = n.call(Some(ROOT), "query", r#"{"query":"get secrets count"}"#);
+    assert_eq!(
+        at(&s, &["rows", "0", "count"]),
+        &Value::Int(1),
+        "nothing written: {s:?}"
+    );
+
+    let dir = std::env::temp_dir().join(format!(
+        "fennec-mcp-keyed-{}-{}",
+        std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    let tenants = Arc::new(Tenants::new(&dir).unwrap());
+    let t = tenants.create("acme").unwrap();
+    setup(&mut t.db.write().unwrap(), DOCS);
+    let server = Server::with_tenants(
+        Arc::clone(&tenants),
+        Config {
+            addr: "127.0.0.1:0".into(),
+            admin_token: Some("adm".into()),
+            mcp: Some(Arc::new(Options {
+                write: true,
+                ..opts()
+            })),
+            ..Config::default()
+        },
+    );
+    let listener = server.bind().unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _ = server.serve_on(listener);
+    });
+    let tn = Node { port, access: None };
+    let a = tn.post_raw(
+        "POST",
+        "/t/acme/_mcp",
+        &[
+            ("MCP-Protocol-Version", "2025-11-25"),
+            ("Idempotency-Key", "k-2"),
+        ],
+        body,
+    );
+    assert_eq!(a.status, 400, "{}", a.body);
+    assert_eq!(error_code(&a), -32600, "{}", a.body);
+    let g = t.db.read().unwrap();
+    let all = fennec_ql::parse_one("get secrets").unwrap();
+    assert_eq!(g.query(&all, &[]).unwrap().rows().unwrap().rows.len(), 1);
+    drop(g);
+    drop(t);
     let _ = std::fs::remove_dir_all(dir);
 }

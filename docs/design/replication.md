@@ -4205,7 +4205,12 @@ tenant's writes go out as a segment every `put_every` through 32 workers,
 a tenant at most one put out at a time (`one_tenants_slow_put_holds_up_no_other`);
 the writes received and not put are held to 256 MiB, and the writers'
 spills to 64 MiB across tenants, the largest rolled up early
-(`the_spill_is_held_to_its_budget`). Every `image_every` the images
+(`the_spill_is_held_to_its_budget`). Besides those, at most 33 objects
+are in upload at once -- the 32 workers' and one image's, the images taking
+a tenant at a time -- each holding one part buffer, 16 MiB for an object
+below 140 GiB (`part_size`; a part grows with the object, 583 MiB at 5 TiB,
+out of reach of this alpha's databases): about 528 MiB of part buffers
+beside the 256 MiB and the 64 MiB. Every `image_every` the images
 beside take each tenant written since its last image, in turn, on a
 stream of its own, and an idle one costs a pass the load of its mark. A
 written tenant is owed its image until one is put: its mark is taken only
@@ -4679,6 +4684,12 @@ A router's directory, which only routers follow and only by replication,
 takes no run (`settle_history`'s `runs`): no note. Its open forks it where
 it did not stop clean, as any open that writes a file does, and the
 routers following it go on across the fork as across a promotion.
+
+A stream open across a promotion, or across a follower's hello that
+promises no image, goes on: the fork is made at the current change, so the
+histories agree up to its cursor and nothing it was sent changes. Its next
+resume past the fork, naming the old history, is seeded
+(`sse::resumes`).
 
 *When the run changes.* Only at an open that cannot tell its last writer
 stopped clean: the file ends neither with a close's mark nor at an image's

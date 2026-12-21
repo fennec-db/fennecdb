@@ -554,7 +554,12 @@ again under the lock where it moved, and every look of a stream holds it
 to the count its seed was at, reseeding where it moved -- a hole streams
 had before their seeds were pinned, an image adopted at the cursor's
 change (`an_image_adopted_while_a_seed_is_read_is_read_again`,
-`an_image_adopted_at_a_streams_change_reseeds_it`). Back to back,
+`an_image_adopted_at_a_streams_change_reseeds_it`). A stream resumed at
+its cursor, sent no seed, is held to the count read under the lock that
+judged its `since` (`sse::Opened::open`): read again as it started, under a
+lock of its own, an image adopted between the two at the cursor's change
+was taken for one it had been sent, and the rows it replaced never told
+(`an_image_adopted_as_a_resumed_stream_starts_seeds_it_again`). Back to back,
 the writes then went on beside the seeds at 46 500-49 300 a second, the
 longest 12-29 ms, against 4 600-10 100 and 550-1 284 ms under the lock, and
 a seed took 716-863 ms at its median against 531-1 346: it shares the cores

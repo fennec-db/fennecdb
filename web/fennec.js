@@ -41,7 +41,7 @@ import {
   statementOf,
   whole,
 } from './builder.js';
-import { FennecHttp, connect, sseEvents } from './http.js';
+import { FennecHttp, PROVED_MS, bounded, connect, heard, sseEvents, textOf } from './http.js';
 
 export {
   FennecError, Query, Call, Param, from, call, or, and, not, raw, inc, expr, bucket, countDistinct, distance, first, last, param,
@@ -2358,6 +2358,18 @@ const NO_SEQ = Number.MAX_SAFE_INTEGER;
 /** The longest a server's `retry_after` is waited: `setTimeout` fires at once past 2^31 ms. */
 const RETRY_AFTER_MAX_MS = 3_600_000;
 /**
+ * A replica's request waits 30 s for its answer's head and each piece, a
+ * stream 90 s for its head and each piece (a keep-alive comes every 20 s),
+ * as Kotlin's and Dart's transports: past it the request is aborted, a
+ * write sent again under its key, a stream opened from its cursor -- a
+ * silent proxy held them till a reload. A body past a `BODY_PIECE` of
+ * UTF-8 is given 30 s more each, as Dart sends each piece: `fetch` shows
+ * no upload's progress. `BOUNDS` sets them for the tests.
+ */
+const SYNC_BOUNDS = { request: 30000, stream: 90000 };
+const BODY_PIECE = 65536;
+const BOUNDS = Symbol.for('fennecdb.sync.bounds');
+/**
  * The code fennec-server tells a token past its `exp` by, on a request's
  * 401 and on the `error` event ending a stream at the `exp`: an app
  * refreshes the token silently at it. A 401 naming no code may be cured by
@@ -2394,6 +2406,22 @@ function said(body) {
     // later server's.
     code: typeof code === 'string' && code ? code : null,
   };
+}
+
+/**
+ * `res` as `sseEvents` reads it, `c`'s clock running `ms` only while a
+ * piece is waited for: the server's silence is bounded, never the time a
+ * seed's part takes to land. Held at a piece by a tick past any end, which
+ * sets no timer: 0.16 us a piece, where `end(true)` cleared one and set
+ * another at each, 0.47.
+ */
+function paced(res, c, ms) {
+  const r = res.body.getReader();
+  const read = () => {
+    c.tick(ms);
+    return r.read().finally(() => c.tick(Infinity));
+  };
+  return { body: { getReader: () => ({ read, cancel: (why) => r.cancel(why) }) } };
 }
 
 /** A key's text, as the native core writes it: a text as it is, else its JSON. */
@@ -2491,6 +2519,8 @@ export class FennecSync {
   /** The provider is at work: one call is out at a time. */
   #providing = false;
   #fetch;
+  /** `SYNC_BOUNDS`, or the tests' (`BOUNDS`). */
+  #bounds;
   #shapes = new Map();
   #lives;
   #scheduled = null;
@@ -2572,6 +2602,7 @@ export class FennecSync {
       throw new FennecError('fetch not found: pass one via opts.fetch');
     }
     this.#fetch = this.#fetch.bind(globalThis);
+    this.#bounds = { ...SYNC_BOUNDS, ...opts[BOUNDS] };
     this.#remote = new FennecHttp(this.#url, { token: this.#token, fetch: this.#fetch });
     this.#persistKey = opts.persist ?? null;
     this.#cryptoKey = opts.cryptoKey ?? null;
@@ -3088,7 +3119,7 @@ export class FennecSync {
         const rows = JSON.parse(s.put).filter((r) => !kept.has(r.id));
         if (rows.length) this.#local.run(...from(s.c).toInsert(rows));
       } catch (e) {
-        this.#onError?.(e);
+        this.#told(e);
       }
     }
     this.#touch();
@@ -3129,11 +3160,11 @@ export class FennecSync {
   #kick() {
     if (this.#closed || this.#offline) return;
     if ([...this.#shapes.values()].some((s) => s.rebuild || !s.made)) {
-      this.#schemas().catch((e) => this.#onError?.(e));
+      this.#schemas().catch((e) => this.#told(e));
       return;
     }
     if (!this.#leader) return;
-    this.#pump().catch((e) => this.#onError?.(e));
+    this.#pump().catch((e) => this.#told(e));
     if (this.#paused || (this.#flushing && this.#queue.length)) return;
     for (const s of this.#shapes.values()) this.#connect(s);
   }
@@ -3159,6 +3190,11 @@ export class FennecSync {
     };
     w.t.unref?.();
     this.#waits.add(w);
+  }
+
+  /** `onError` told `e`: one that throws is the page's error (`heard`), never the sync's. */
+  #told(e) {
+    heard(this.#onError, e);
   }
 
   #setFault(message, status, connection, quota = null) {
@@ -3268,14 +3304,14 @@ export class FennecSync {
           try {
             this.setToken(t);
           } catch (e) {
-            this.#onError?.(e);
+            this.#told(e);
           }
         },
         (e) => {
           this.#providing = false;
           // The status first: an `onError` that throws leaves it said.
           if (!this.#closed) this.#tokenFailed(String(e?.message ?? e));
-          this.#onError?.(e);
+          this.#told(e);
         },
       );
   }
@@ -3355,7 +3391,7 @@ export class FennecSync {
     } catch (e) {
       const s = said(body);
       this.#setFault(String(e.message ?? e), status, true, s.quota);
-      this.#onError?.(e);
+      this.#told(e);
       this.#schemaWaiting = true;
       this.#wait('schema', this.#schemaAttempt++, s.retryMs, () => {
         this.#schemaWaiting = false;
@@ -3398,7 +3434,7 @@ export class FennecSync {
       await this.#putRows(s, rows);
       // The code's schema checked again: the server's changed under it.
       const d = declared.get(this);
-      if (d) checked(this.#remote, d, 'follow').catch((e) => this.#onError?.(e));
+      if (d) checked(this.#remote, d, 'follow').catch((e) => this.#told(e));
     } else {
       this.#local.run(schemaDDL(schema));
     }
@@ -3475,14 +3511,24 @@ export class FennecSync {
     this.#kick();
   }
 
-  /** A request's `[status, Fennec-Seq, body]`; status 0 when none came. */
+  /**
+   * A request's `[status, Fennec-Seq, body]`; status 0 when none came, nor
+   * its answer within `SYNC_BOUNDS`.
+   */
   async #call(method, path, body, headers) {
     if (this.#token) headers.authorization = `Bearer ${this.#token}`;
+    const ms = this.#bounds.request;
+    // A body's UTF-8 bytes, counted only where they may pass a piece: a
+    // UTF-16 unit is three at most.
+    const n = body?.length * 3 > BODY_PIECE ? new TextEncoder().encode(body).length : 0;
+    const c = bounded(this.#abort.signal, n > BODY_PIECE ? ms * (1 + Math.ceil(n / BODY_PIECE)) : ms);
     try {
-      const res = await this.#fetch(`${this.#url}${path}`, { method, headers, body, signal: this.#abort.signal });
-      return [res.status, Number(res.headers?.get?.('fennec-seq')) || 0, await res.text()];
+      const res = await this.#fetch(`${this.#url}${path}`, { method, headers, body, signal: c.signal });
+      return [res.status, Number(res.headers?.get?.('fennec-seq')) || 0, await textOf(res, c, ms)];
     } catch (e) {
-      return [0, 0, String(e?.message ?? e)];
+      return [0, 0, String((c.late ?? e)?.message ?? e)];
+    } finally {
+      c.end();
     }
   }
 
@@ -4060,7 +4106,7 @@ export class FennecSync {
       if (this.#stores() && !this.#holding) {
         this.#awaitStore()
           .then(() => this.#unkept || this.#persistSoon())
-          .catch((e) => this.#onError?.(e));
+          .catch((e) => this.#told(e));
       }
       return;
     }
@@ -4069,7 +4115,7 @@ export class FennecSync {
     if (!leading) this.#leader = false;
     this.#chan = new BroadcastChannel(name);
     this.#chan.onmessage = (e) => {
-      this.#onRelay(e.data).catch((err) => this.#onError?.(err));
+      this.#onRelay(e.data).catch((err) => this.#told(err));
     };
     // Ask an existing leader for a seed, so we can work without waiting
     // for our turn at the lock. **Repeated**, because the leader may be
@@ -4103,7 +4149,7 @@ export class FennecSync {
           this.#release = r;
         });
       })
-      .catch((e) => this.#onError?.(e));
+      .catch((e) => this.#told(e));
   }
 
   /**
@@ -4257,7 +4303,7 @@ export class FennecSync {
     } catch (e) {
       this.#unkeptAgain = true;
       this.#unkeptBy(new FennecError(`${this.#persistKey} is kept as it is, and this tab stores nothing there: ${e.message}`, { cause: e }));
-      this.#onError?.(this.#unkept);
+      this.#told(this.#unkept);
     }
   }
 
@@ -4292,7 +4338,7 @@ export class FennecSync {
     } catch (e) {
       this.#unkeptAgain = unread.has(e);
       this.#unkeptBy(new FennecError(`${this.#persistKey} is kept as it is, and this tab stores nothing there: ${e.message}`, { cause: e }));
-      this.#onError?.(this.#unkept);
+      this.#told(this.#unkept);
     } finally {
       other.close();
     }
@@ -4320,7 +4366,7 @@ export class FennecSync {
     if (s.stream || s.waiting || this.#paused || this.#offline || this.#closed) return;
     const ctl = new AbortController();
     s.stream = ctl;
-    this.#stream(s, ctl).catch((e) => this.#onError?.(e));
+    this.#stream(s, ctl).catch((e) => this.#told(e));
   }
 
   /** Ends `s`'s stream from this side, and the parts of a seed it was sending: opened again, it seeds again. */
@@ -4338,11 +4384,14 @@ export class FennecSync {
     // `retry_after`, since asked again sooner it is only refused again.
     let refusal = { status: 0, quota: null, retryMs: 0 };
     let roomless = false;
+    let failed = null;
     const carried = this.#carried();
+    const ms = this.#bounds.stream;
+    const c = bounded(ctl.signal, ms);
     try {
       const headers = this.#headers();
       if (s.seeded && !s.fresh && s.history) headers['fennec-history'] = s.history;
-      const res = await this.#fetch(this.#streamUrl(s), { headers, signal: ctl.signal });
+      const res = await this.#fetch(this.#streamUrl(s), { headers, signal: c.signal });
       if (s.stream !== ctl) return;
       this.#answered(res.status, carried);
       if (res.status === 401) {
@@ -4362,9 +4411,16 @@ export class FennecSync {
         throw Object.assign(e, { status: refusal.status }, refusal.quota && { quota: refusal.quota });
       }
       s.connected = true;
-      s.attempt = 0;
+      // The count starts again once the stream stays open, not at its
+      // head: `PROVED_MS`, the native core's too.
+      if (s.attempt) {
+        const t = setTimeout(() => {
+          if (s.stream === ctl) s.attempt = 0;
+        }, PROVED_MS);
+        t.unref?.();
+      }
       this.#clearConnectionFault();
-      for await (const ev of sseEvents(res)) {
+      for await (const ev of sseEvents(paced(res, c, ms))) {
         if (s.stream !== ctl) return;
         // The server ends a stream at its token's `exp` with a 401 and
         // `token_expired`: a fresh token is wanted before it opens again,
@@ -4374,44 +4430,57 @@ export class FennecSync {
           this.#cancel(s);
           return this.#tokenRefused(said(ev.data).code, carried) || this.#kick();
         }
+        // The wait an error names -- past a bucket home's lease, as the
+        // 503 its open would meet does -- never sooner.
+        if (ev.name === 'error') refusal = { ...refusal, retryMs: said(ev.data).retryMs };
         await this.#onEvent(s, ev);
       }
     } catch (e) {
       if (s.stream !== ctl) return;
-      reason = String(e?.message ?? e);
+      reason = String((c.late ?? e)?.message ?? e);
       roomless = pastMemory(e);
       s.error = e;
-      this.#onError?.(e);
+      failed = e;
+    } finally {
+      // The clock alone: `#cancel`'s abort still ends the request.
+      c.end(true);
     }
     if (s.stream !== ctl) return;
     this.#cancel(s);
     this.#setFault(`the subscription to \`${s.collection}\` ended: ${reason}`, refusal.status, true, refusal.quota);
     // Waiting for a token, nothing is sent: the token opens it again, as it
     // does the stream a 401 ended, and a backoff begun now would hold it
-    // back past the token (the native core's `retry_stream`).
-    if (this.#paused) return;
-    // Refused again however long it waited, the whole shape fetched each
-    // time: it opens again at `setOnline(true)`.
-    if (roomless) {
+    // back past the token (the native core's `retry_stream`). One past the
+    // module's memory, refused however long it waited, opens again at
+    // `setOnline(true)`.
+    if (!this.#paused) {
       s.waiting = true;
-      return;
+      if (!roomless) {
+        this.#wait(s, s.attempt++, refusal.retryMs, () => {
+          s.waiting = false;
+          this.#kick();
+        });
+      }
     }
-    s.waiting = true;
-    this.#wait(s, s.attempt++, refusal.retryMs, () => {
-      s.waiting = false;
-      this.#kick();
-    });
+    // Told once cancelled and its retry asked for: a throwing `onError`
+    // left the shape's stream set, never opened again.
+    if (failed) this.#told(failed);
   }
 
+  /** A stream's event; a name it does not know, a later server's, is passed by. */
   async #onEvent(s, ev) {
     if (ev.name === 'seed') {
       if (await this.#seedPart(s, ev.data)) this.#relay({ t: 'seed', c: s.collection, data: ev.data });
-      return;
-    }
-    const msg = ev.data ? JSON.parse(ev.data) : {};
-    if (ev.name === 'change' && s.seeded) {
-      if (await this.#applyChange(s, msg)) this.#relay({ t: 'change', c: s.collection, ...msg });
+    } else if (ev.name === 'change') {
+      const msg = ev.data ? JSON.parse(ev.data) : {};
+      if (s.seeded && (await this.#applyChange(s, msg))) this.#relay({ t: 'change', c: s.collection, ...msg });
     } else if (ev.name === 'error') {
+      let msg = {};
+      try {
+        msg = JSON.parse(ev.data) ?? {};
+      } catch {
+        // an error that is not JSON
+      }
       throw new FennecError(msg.error ?? 'subscription error');
     }
   }
@@ -4576,7 +4645,7 @@ export class FennecSync {
         this.#unkeptAgain = false;
         this.#unkeptBy(failed);
       }
-      this.#onError?.(failed);
+      this.#told(failed);
     })();
   }
 

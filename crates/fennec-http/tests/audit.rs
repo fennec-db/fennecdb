@@ -209,8 +209,12 @@ fn refusals_wait_and_schema_changes_and_refusals_are_logged() {
     // never as far as its first `;`.
     let made = r#"{"query":"create collection ledger (n int)"}"#;
     assert_eq!(call(port, Some(ROOT), "POST", "/query", made), 200);
-    let defined = r#"{"query":"create statement bump() public scans as begin
-      set ledger {n: n + 1} where n >= 0; get ledger select n end"}"#;
+    // Its body on a line of its own, the break escaped: a raw one in a JSON
+    // string is refused (docs/design/http.md#escaped-characters).
+    let defined = concat!(
+        r#"{"query":"create statement bump() public scans as begin\n"#,
+        r#"      set ledger {n: n + 1} where n >= 0; get ledger select n end"}"#
+    );
     assert_eq!(call(port, Some(ROOT), "POST", "/query", defined), 200);
 
     // A scoped token's write waking a statement bound to it that no `wake`
@@ -310,6 +314,37 @@ fn refusals_wait_and_schema_changes_and_refusals_are_logged() {
         "once"
     );
 
+    // An agent's write on a tenant node: its `mcp` line names the tenant,
+    // which a node's log could not say otherwise.
+    let tenants = Arc::new(Tenants::new(dir.join("tenants")).unwrap());
+    let made = fennec_ql::parse_one("create collection pads (t text)").unwrap();
+    (tenants.create("acme").unwrap().db.write().unwrap())
+        .execute(&made)
+        .unwrap();
+    let node = serve(Server::with_tenants(
+        tenants,
+        Config {
+            addr: "127.0.0.1:0".into(),
+            admin_token: Some("adm".into()),
+            mcp: Some(Arc::new(fennec_http::mcp::Options {
+                write: true,
+                calls_per_sec: 0,
+                ..fennec_http::mcp::Options::default()
+            })),
+            ..Config::default()
+        },
+    ));
+    let write = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write","arguments":{"statement":"insert pads {t: $1}","params":["x"]}}}"#;
+    let (status, out) = ask(
+        node,
+        "POST",
+        "/t/acme/_mcp",
+        "MCP-Protocol-Version: 2025-11-25\r\n",
+        write,
+    );
+    assert_eq!(status, 200, "{out}");
+    assert!(out.contains(r#""isError":false"#), "{out}");
+
     let text = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     let events: Vec<&str> = lines
@@ -324,10 +359,18 @@ fn refusals_wait_and_schema_changes_and_refusals_are_logged() {
         [
             "refused", "refused", "refused", "schema", "refused", "schema", "schema", "schema",
             "schema", "schema", "schema", "unwoken", "schema", "schema", "bound", "schema",
-            "schema", "clock"
+            "schema", "clock", "mcp"
         ],
         "{text}"
     );
+    let agent = lines[18];
+    for has in [
+        r#""tool":"write""#,
+        r#""failed":false"#,
+        r#""tenant":"acme""#,
+    ] {
+        assert!(agent.contains(has), "{agent}");
+    }
     let unwoken = lines[11];
     assert!(unwoken.contains(r#""binding":"paid""#), "{unwoken}");
     assert!(

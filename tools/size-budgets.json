@@ -10,18 +10,18 @@
   "binaries": {
     "fennec": {
       "build": "cargo build --profile cli --target x86_64-unknown-linux-musl -p fennec-cli",
-      "measured": 5659632,
-      "budget": 5688000
+      "measured": 5667824,
+      "budget": 5697000
     },
     "fennec-server": {
       "build": "cargo build --release --target x86_64-unknown-linux-musl -p fennec-server",
-      "measured": 9231248,
-      "budget": 9278000
+      "measured": 9245584,
+      "budget": 9292000
     },
     "small": {
       "build": "make small TARGET=x86_64-unknown-linux-musl",
-      "measured": 3119816,
-      "budget": 3136000
+      "measured": 3123912,
+      "budget": 3140000
     }
   },
   "browser": {
@@ -51,8 +51,8 @@
         "budget": 272860
       },
       "brotli": {
-        "measured": 226535,
-        "budget": 228235
+        "measured": 228408,
+        "budget": 230122
       }
     },
     "fennec-min.wasm": {
@@ -73,23 +73,23 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 311987,
-        "budget": 314327
+        "measured": 317886,
+        "budget": 320271
       },
       "gzip": {
-        "measured": 96830,
-        "budget": 97854
+        "measured": 98887,
+        "budget": 99911
       },
       "brotli": {
-        "measured": 81544,
-        "budget": 82568
+        "measured": 83094,
+        "budget": 84118
       }
     },
     "app-client": {
       "of": "an app that connects to a server through @fennecdb/web/client (web/client.js), bundled by esbuild 0.28.2 --bundle --minify (site/build.py's APP)",
       "raw": {
-        "measured": 36211,
-        "budget": 37235
+        "measured": 37348,
+        "budget": 38372
       },
       "gzip": {
         "measured": 13096,
@@ -110,8 +110,8 @@
     "studio": {
       "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, as fennec-server sends each to a browser -- the gzip crates/fennec-http/build.rs embeds (site/build.py's studio_sent)",
       "gzip": {
-        "measured": 76955,
-        "budget": 77979
+        "measured": 78579,
+        "budget": 79603
       }
     }
   },

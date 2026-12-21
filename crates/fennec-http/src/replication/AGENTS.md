@@ -120,7 +120,8 @@ A seed's last part names its history after its rows; a stream resumed
 goes on only where the history it names -- `since=<seq>@<history>`, or
 `Fennec-History` beside no `Fennec-After` -- holds that change
 (`sse::resumes`, `History::holds`: none named is the root's, up to its
-first fork), and is seeded again otherwise. The sync keeps it per shape in
+first fork), and is seeded again otherwise; a stream open across a
+promotion goes on, its next resume past the fork is seeded. The sync keeps it per shape in
 `_sync_history`, written by seeds alone, and sends it back
 (`fennec_abi::sync`, `web/fennec.js`), both runners held to one scenario.
 Never answer a resume from the ring on a cursor no history holds.

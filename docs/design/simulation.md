@@ -376,7 +376,7 @@ framed by hand, seeds cut into parts by the harness -- is gone, and with it
 what the model did not do: a scoped stream seeded again at every resume,
 the deletions it tells only of rows it was sent, a stream ended at its
 token's `exp`. A seed comes in parts as `sse.rs` cuts them: past
-`SEED_PART`, 1 KiB under the cfg, a part a page of 64 rows. Its collection
+`SEED_PART`, 1 KiB under the cfg, a part a KiB and a row. Its collection
 and rows are the scenario file's (`tasks (key, title, status, priority)`,
 rows a, b and c), so a failure's skeleton is a scenario's.
 

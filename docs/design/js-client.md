@@ -181,6 +181,13 @@ image before or put after another chunk than the one it was sealed after is
 refused ([below](#sealed-chunks-in-a-chain)); a row persists in 0.16 ms
 either way, the 32 MB image in 129 ms against 76. The OPFS file stays
 plain: it is `fennec-server`'s.
+IndexedDB's transactions are opened with its default durability
+(relaxed): a resolved `persist` or `stored()` survives a reload or a browser
+crash, a power cut or an operating-system crash may take the last writes, and
+`openFile` flushes each one. Nothing asks for `navigator.storage.persist()`
+(Firefox asks the user, and an app that wants it makes the one-line call itself):
+the origin's storage can be evicted or cleared, IndexedDB and the file
+together, so a copy lives elsewhere, on the sync server or in `file.bytes()`.
 A database's `persist`, `restore` and `openFile` calls run one after another
 in call order (`inTurn`), each once the one before has settled, refused or
 not: a `persist` called while another is out stores what was written by its
@@ -1823,3 +1830,112 @@ connect to it with nothing, and the connect waits out its timeout. Dart's
 first connect is sent there by `IOOverrides`. Taking streaming mode away
 fails Kotlin's keyless write and its `asRead()` text: the JVM sent each
 twice.
+
+**A replica's transports are bounded too, and a stream's count of
+attempts starts again only once it stayed open 20 s.** `FennecSync`'s
+requests and streams carried the close's signal alone: a proxy that took a
+request and never answered, or a connection left half-open as the network
+changed, held the queue -- every write behind the stalled one -- or the
+shape until the page's online event or a reload (the fifth outside
+review's 29, beside Dart's, which #954 bounded). Now `#call` gives an
+answer's head 30 s and each piece of its body 30 s (`textOf`), and
+`#stream` a stream's head and each piece 90 s, past four keepalives:
+Kotlin's 30 s and 90 s, Dart's. Past either the request is aborted
+(`bounded`'s `TimeoutError`): a write goes again under its key, a stream
+opens again from its cursor. `fetch` shows nothing of a body's upload, so
+the head of a write whose body passes 64 KiB is given 30 s more for each
+64 KiB of it -- what Dart gives each piece it sends, summed -- rather than
+a bound a slow uplink would cut a large write at every try; a body of
+64 KiB or less is given the 30 s alone, as Dart's is. Its bytes are its
+UTF-8, counted only where a third of its UTF-16 units passes a piece. The
+first cut gave every write a bound more, `Math.ceil` being 1 for any body,
+and counted UTF-16 units (the outside review of #968). A stream's clock
+runs only while a piece is waited for (`paced`): what is bounded is the
+server's silence, never the seconds a seed's part takes to land -- a
+collated seed of several parts fetches its collation's data before its
+first write. A tick past any end holds it as the piece comes, setting no
+timer: `bounded`'s timer, due no later, sets itself again for what is left
+once a tick moves the end. Stopped by `end(true)` instead, each piece
+cleared a timer and set another. The scenarios' runner sets no bound
+(`Symbol.for('fennecdb.sync.bounds')`, the tests' seam): the native core
+bounds nothing, its bindings' transports do, and the script holds neither.
+`fennec.sync.test.js` meets each bound in milliseconds: a head that never
+comes, a stream silent after its seed, a write whose answer never comes,
+a stream whose keepalives hold it open past its bound, a seed whose
+collation's data comes past it, and a small write cut at its bound and a
+large one not, each against a timer due between (timers in one loop fire
+in the order they are due).
+
+The count of a stream's attempts started again at the stream's head in
+`FennecSync` and the native core, and at its first seed or change in
+`live()` and `subscribe()`; either way a shape the server refuses only
+once the stream is open -- a seed's look past a limit, a lapsed lease, a
+proxy that answers 200 and cuts -- was opened again every 250 ms for as
+long as the cause lasted, its query run or its shape fetched whole each
+time (reviews 34 and 69). One rule now holds all four: the count starts
+again once a stream stayed open 20 s (`PROVED_MS`), one keepalive. The two
+runners the scenario file holds ask for a timer of that long at a 200
+where the count stands past 0 -- the core a `wait`, `FennecSync` a
+`setTimeout` -- which resets it where the same stream is still open; the
+HTTP client, which no scenario holds and whose loop is its own, compares
+`performance.now()` at the stream's end and sets no timer. A keepalive
+comment was not taken for the proof: the server writes one only after 20 s
+with nothing else, so a busy stream has none. An `error` event naming
+`retry_after` -- past a bucket home's lease -- is waited that long in every
+runner, as the 503 its open would meet is (`streamError`'s `retryAfter`).
+
+An app's callback is called through `heard` (`web/http.js`): a throw out of
+it is the page's, handed to `reportError` (or a microtask's throw, where
+there is none, as in Node), never the loop's. An `onError` that threw
+left `live()`'s stream stopped for good, an unhandled rejection beside it,
+and `FennecSync`'s shape with its stream set, never opened again; an
+`onEvent` or `onState` that threw was taken for the stream's error, and
+the shape seeded again (review 70). `FennecSync` tells `onError` once the
+shape is cancelled and its retry asked for. `live()` takes the history a
+seed's last part names over the head's, for the seed and every change
+after it: read under a later lock than the head's, it may be past it
+(review 72).
+
+`sseEvents` reads a stream as WHATWG's "Parsing an event stream" does: a
+line ends at `\r\n`, `\n` or a lone `\r` (a `\r` ending a piece ends its
+line at once, and a `\n` starting the next piece is dropped: held for the
+next piece, an event a lone `\r` ended came only with the stream's next
+write), a value loses one leading space rather than being trimmed,
+`data:` lines are joined by `\n`, an event named by no `event:` is a
+`message`, and one with no `data:` line is none (review 79). fennec's events are one named line of JSON each, which read
+the same; but the function is exported and the docs said it takes any
+stream, and other services' nameless events were dropped. `live()`,
+`subscribe()` and `FennecSync` pass by a name they do not know. The native
+core's reader (`fennec_abi::sync::sse`), fed only fennec's own streams,
+was left as it is.
+
+Cost, rounds of main and of this alternated on 8 cores under a load of 2
+to 3 (other builds), medians: `sseEvents` over a seed of 20, 50 and 100 MB
+in 16 KB pieces 5.92, 25.4 and 40.1 ms before and 5.92, 25.5 and 40.0
+after; over 200 000 change events 74.1 ms before and 71.4 after. Read by
+the general field parser alone they cost 75.3 against 72.8, 13 ns an
+event, so fennec's own `data: ` and `event: ` lines are read with one
+slice before it. A replica's request pays its bound 1.05 us, 2.88 -> 3.93
+us over a `fetch` answering in-process (an `AbortController`, a timer,
+`textOf`'s reader), where a write is a round trip to the server and the
+module's apply. The client as served grew 311 987 -> 317 886 bytes,
+96 830 -> 98 887 gzip and 81 544 -> 83 094 brotli -- 1 458 bytes of it
+code, minified, the rest the comments that say why -- and an app bundling
+`connect` through the client entry 36 631 -> 37 348 bytes, 11 993 -> about
+12 294 brotli.
+
+The review's round, seven rounds of the first cut, of this and of the
+first cut's code again alternated under a load of 1.5 to 1.9, medians: a
+replica's request over a `fetch` answering in-process took 2.77 us on
+main, 3.81 at the first cut and 3.51 now, its bound +0.74 us -- the first
+cut's 60 s for every write was cut back to 30 s by `textOf`'s first tick,
+its timer set twice. `paced` costs a stream 0.16 us a piece (200 000
+one-event pieces read through it in 142.2 ms, plain in 109.2), where
+clearing a timer and setting another at each cost 0.47 (202.3 ms).
+Reading a lone `\r` at once moved nothing for fennec's streams, which
+carry none: seeds of 20, 50 and 100 MB 7.25, 20.3 and 40.1 ms before and
+7.07, 20.1 and 40.3 after, the same code again 6.72, 20.2 and 40.8;
+200 000 change events 109.1, 109.3 and 109.5. The client grew 317 886 ->
+318 367 bytes, 98 887 -> 99 089 gzip and 83 094 -> 83 232 brotli, 47
+bytes of it code, minified, and an app through the client entry by 1
+byte.

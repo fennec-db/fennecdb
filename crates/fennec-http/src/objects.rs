@@ -30,7 +30,9 @@ pub trait Objects: Send + Sync {
         fill: &mut dyn FnMut(&mut dyn Write) -> io::Result<()>,
     ) -> io::Result<Created>;
     /// `key`'s bytes into `out`, refused past `most`; `NotFound` as
-    /// `io::ErrorKind::NotFound`.
+    /// `io::ErrorKind::NotFound`. On an error `out` may hold the object's
+    /// first bytes, which the caller drops: they are written as they come,
+    /// a read cut off going on into the same writer.
     fn get(&self, key: &str, most: u64, out: &mut dyn Write) -> io::Result<u64>;
     fn exists(&self, key: &str) -> io::Result<bool>;
     /// Keys under `prefix` after `after`, ascending by their bytes, each

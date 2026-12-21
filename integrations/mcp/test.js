@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
 
 const root = new URL('../../', import.meta.url);
 const server = new URL('target/debug/fennec-server', root).pathname;
@@ -50,7 +51,15 @@ const SEED = [
   "create statement years($from int, $n int = 2) comment 'Titles from a year on, oldest first' " +
     'as get docs select title, year where year >= $from order year limit $n',
   'create statement retitle($id int, $title text) public as set docs {title: $title} where id = $id returning id, title',
+  // A required list holding a null element, which its outputSchema must
+  // admit, and a timestamp argument, taken as ISO text or epoch ms.
+  'create collection shelves (tags [text] required, made timestamp)',
+  'put shelves {tags: ["a", null], made: "2026-01-02T03:04:05Z"}',
+  'create statement shelf($from timestamp) as get shelves select tags, made where made >= $from',
 ];
+
+/** The client's own validator, formats asserted as it asserts them. */
+const validator = new AjvJsonSchemaValidator();
 
 /** fennec-server with every tool on, over a file of its own, seeded. A
  * test's calls come quicker than an agent's: no rate. */
@@ -103,7 +112,7 @@ function client(negotiation) {
 async function everyTool(c, { memory = 'memories' } = {}) {
   const { tools } = await c.listTools();
   const names = tools.map((t) => t.name);
-  assert.deepEqual(names, ['schema', 'search', 'query', 'get', 'write', 'remember', 'recall', 'forget', 'call_retitle', 'call_years']);
+  assert.deepEqual(names, ['schema', 'search', 'query', 'get', 'write', 'remember', 'recall', 'forget', 'call_retitle', 'call_shelf', 'call_years']);
   for (const t of tools) {
     assert.equal(t.inputSchema.type, 'object', t.name);
     assert.equal(typeof t.description, 'string');
@@ -120,6 +129,14 @@ async function everyTool(c, { memory = 'memories' } = {}) {
     const r = await c.callTool({ name, arguments: args });
     // The text a model reads is the structured content, written out.
     if (!r.isError) assert.deepEqual(JSON.parse(r.content[0].text), r.structuredContent);
+    // A statement's tool's result is what its outputSchema says, its
+    // refusal too: the client checks a success, and one that checks every
+    // result would take a refusal for the server's fault.
+    const tool = tools.find((t) => t.name === name);
+    if (tool?.outputSchema) {
+      const v = validator.getValidator(tool.outputSchema)(r.structuredContent);
+      assert.ok(v.valid, `${name}: ${v.errorMessage} ${JSON.stringify(r.structuredContent)}`);
+    }
     return r;
   };
 
@@ -164,6 +181,13 @@ async function everyTool(c, { memory = 'memories' } = {}) {
   r = await call('call_years', { from: 'last year' });
   assert.equal(r.isError, true);
   assert.equal(r.structuredContent.status, 400);
+  // A required list's null element, through the client's own check of
+  // the answer; the time as ISO text and as epoch milliseconds.
+  for (const from of ['2026-01-01T00:00:00Z', 1767225600000]) {
+    r = await call('call_shelf', { from });
+    assert.equal(r.isError, false, JSON.stringify(r));
+    assert.deepEqual(r.structuredContent.rows.map((x) => x.tags), [['a', null]]);
+  }
 
   // A refusal is the tool's result, for the model to correct.
   r = await call('query', { query: 'del docs' });

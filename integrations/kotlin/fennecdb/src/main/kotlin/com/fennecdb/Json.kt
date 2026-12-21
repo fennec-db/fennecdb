@@ -1,24 +1,41 @@
 package com.fennecdb
 
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.LongAccumulator
+import java.util.concurrent.atomic.LongAdder
+
 /**
  * A row of an answer, a document, an object of a json field: its fields in
  * order (a [LinkedHashMap] under it), each found by name, with getters
  * that say what they expect.
  *
  * A number written without a fraction or an exponent is a [Long], the rest
- * [Double]s; a list is a [List], an object a [Row].
+ * [Double]s -- and so is a whole one past a Long, which the engine writes a
+ * float of 2^63 and more as; a list is a [List], an object a [Row].
  */
 class Row(private val fields: Map<String, Any?>) : Map<String, Any?> by fields {
     fun string(key: String): String? = fields[key] as? String
 
+    /**
+     * A whole number a [Long] holds: an int, or a whole `Double` from -2^63
+     * up to 2^63 (which `toLong()` would have saturated to
+     * `Long.MAX_VALUE`); `null` for a fraction or a number past that.
+     */
     fun long(key: String): Long? = when (val v = fields[key]) {
         is Long -> v
-        is Double -> if (v == Math.floor(v) && !v.isInfinite()) v.toLong() else null
+        // -2^63 is a Long's least, and 2^63, its negation, the first whole
+        // Double past its greatest.
+        is Double -> if (v == Math.floor(v) && v >= Long.MIN_VALUE.toDouble() && v < -Long.MIN_VALUE.toDouble()) v.toLong() else null
         else -> null
     }
 
-    fun int(key: String): Int? = long(key)?.toInt()
+    /** A whole number an [Int] holds; `null` past it, where `toInt()` would wrap (3 000 000 000 as -1 294 967 296). */
+    fun int(key: String): Int? = long(key)?.takeIf { it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }?.toInt()
 
+    /** Any number, as the `Double` nearest it. */
     fun double(key: String): Double? = (fields[key] as? Number)?.toDouble()
 
     fun bool(key: String): Boolean? = fields[key] as? Boolean
@@ -188,7 +205,16 @@ internal object Json {
             is Long, is Int, is Short, is Byte -> out.append(v.toString())
             is Float -> out.append(number(v))
             is Double -> out.append(number(v))
-            is Number -> out.append(number(v.toDouble()))
+            // Inside `Number`'s branch: the kinds above, a list and a map
+            // test no more types than they did.
+            is Number -> out.append(
+                when (v) {
+                    is BigInteger -> integer(v)
+                    is BigDecimal -> decimal(v)
+                    is AtomicLong, is AtomicInteger, is LongAdder, is LongAccumulator -> v.toString()
+                    else -> other(v)
+                },
+            )
             is FloatArray -> list(v.size, out) { out.append(number(v[it])) }
             is DoubleArray -> list(v.size, out) { out.append(number(v[it])) }
             is IntArray -> list(v.size, out) { out.append(v[it]) }
@@ -233,6 +259,62 @@ internal object Json {
         if (d == Math.floor(d) && Math.abs(d) < 1e15) return d.toLong().toString()
         return d.toString()
     }
+
+    /**
+     * An integer as every digit of it, where the engine's 64-bit int holds
+     * it. Past that it is refused, never sent: the engine reads such digits
+     * as a float, rounding them -- as `toDouble()` had rounded every
+     * integer past 2^53 before the server saw it.
+     */
+    fun integer(n: BigInteger): String {
+        if (n.bitLength() > 63) throw past(n.toString())
+        return n.toString()
+    }
+
+    /**
+     * A whole [BigDecimal] as [integer] -- its integer part's digits counted
+     * before any is made, 1E+999999999 being whole -- and one with a
+     * fraction as the `Double` nearest it, which is what the server reads
+     * its digits as.
+     */
+    fun decimal(d: BigDecimal): String {
+        val s = d.stripTrailingZeros()
+        if (s.scale() > 0) return number(d.toDouble())
+        val n = if (s.precision().toLong() - s.scale() <= 19) s.toBigInteger() else null
+        if (n == null || n.bitLength() > 63) throw past(d.toString())
+        return n.toString()
+    }
+
+    /**
+     * A [Number] of a kind named nowhere above -- Guava's `UnsignedLong`,
+     * ICU's or Scala's decimals, a Clojure ratio, a caller's own -- by its
+     * own text where its `Double` cannot be trusted with it. Below 1e15
+     * [number] writes a whole double as the integer it is, every digit;
+     * from there a double is an integer rounded once past 2^53, and past
+     * its range an infinity that goes as `null`. So a text that is an
+     * integer's digits goes as [integer] does, every digit or refused, and
+     * any other -- a point, an exponent, a ratio -- is a fraction or a
+     * float, and goes as the `Double` nearest it, as it went before. The
+     * text tells them apart where `toLong()` cannot: a `DoubleAdder` of 1e19
+     * saturates it, and one of 2^60 would go as an int.
+     */
+    fun other(v: Number): String {
+        val d = v.toDouble()
+        if (Math.abs(d) < 1e15) return number(d)
+        val s = v.toString()
+        val from = if (s.startsWith('-')) 1 else 0
+        if (s.length == from) return number(d)
+        for (i in from until s.length) if (s[i] !in '0'..'9') return number(d)
+        // Its digits counted before a BigInteger is made of them: a Long
+        // has 19.
+        if (s.length - from - s.substring(from).takeWhile { it == '0' }.length > 19) throw past(s)
+        return integer(BigInteger(s))
+    }
+
+    private fun past(n: String) = FennecException(
+        FennecException.Code.BUILDER,
+        "$n is past a 64-bit int, the widest integer fennecdb holds",
+    )
 
     /**
      * A `Float` as the shortest text that reads back as it through a

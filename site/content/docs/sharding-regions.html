@@ -187,7 +187,9 @@ curl -X PUT router.eu.internal:8090/_shard/tenants/acme -H "Authorization: Beare
     Across a network you do not hold, use them: a relayed request carries
     the routers' <code>--token</code>, and a move across regions a tenant's
     <a href="sharding-tenants.html#webhooks">webhook secrets</a>, as plainly
-    as the link does.</li>
+    as the link does. The <code>--token</code> is one trust domain across
+    regions: a router that holds it can reach every region's
+    <code>/_shard/</code>, so rotate it everywhere together.</li>
   <li><b>What needs every region waits for them:</b> a create (the name is
     global), a delete and a move across regions go through the global router
     and are refused with <code>503</code> and <code>Retry-After</code> while a

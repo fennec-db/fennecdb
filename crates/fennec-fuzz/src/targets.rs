@@ -133,7 +133,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "bucket_answer",
-        about: "fennec_bucket::answer: a store's answer as the S3 client reads it -- its head held to 16 KiB and 100 fields (read_head), its body by its length or its chunks held to the most the request takes (framing, read_body) -- answers one after another on a connection kept alive, read whole or a few bytes at a time",
+        about: "fennec_bucket::answer over fennec_http::http::answer: a store's answer as the S3 client reads it -- its head held to 16 KiB and 100 fields (read_head), its body by its length or its chunks held to the most the request takes (framing, read_body) -- answers one after another on a connection kept alive, read whole or a few bytes at a time",
         max_len: 64 << 10,
         // `tz`'s CPU time under ASan on a Mac: 200 000 took 19.6 s where
         // `tz`'s took 20.0 in the same build (docs/design/conventions.md).
@@ -413,6 +413,11 @@ const JSON_TOKENS: &[&[u8]] = &[
     b"\\ud83d\\ude00",
     b"\\uDBFF\\uDFFF",
     b"\\u0000",
+    b"\\u+",
+    b"\\/",
+    b"\\q",
+    b"\x01",
+    b"\x1f",
     b"null",
     b"true",
     b"false",
@@ -447,6 +452,9 @@ fn json_seeds() -> Vec<Vec<u8>> {
         r#""\ud800""#,
         r#"{"\ud83d\ude00": ["\u00e9\ud83d\ude00x", "\ude00\ud83d", "\ud83d\ud83d\ude00"]}"#,
         r#"{"a": 1, "a": 2}"#,
+        r#"["\"\\\/\b\f\n\r\t", "\u0000\u001F\u007f\uFFFF"]"#,
+        r#"["\q", "\u+041", "\u-041", "\u 041", "\U0041", "\é"]"#,
+        "[\"a\tb\", \"\u{1}\", \"\\\n\"]",
     ]
     .iter()
     .map(|t| t.as_bytes().to_vec())
@@ -565,9 +573,12 @@ fn strings_in(v: &Value, out: &mut Vec<String>) {
 }
 
 /// Every string a JSON text the reader took says, decoded apart from it:
-/// its characters' and its escapes' UTF-16 units, an unknown escape the
-/// character it escapes, as the reader takes one, put together by the
-/// standard library.
+/// its characters' and its escapes' UTF-16 units, put together by the
+/// standard library. Each is one RFC 8259 (section 7) writes, or the reader
+/// took what it refuses (docs/design/http.md#escaped-characters): a
+/// character under U+0020, an escape other than its eight, a `\u` and
+/// anything but four hex digits -- `from_str_radix`, which the reader read
+/// them with, takes a sign, and `\u+041` was an `A`.
 fn strings_said(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = text.chars();
@@ -588,13 +599,18 @@ fn strings_said(text: &str) -> Vec<String> {
                     'r' => unit(&mut units, '\r'),
                     'b' => unit(&mut units, '\u{8}'),
                     'f' => unit(&mut units, '\u{c}'),
+                    c @ ('"' | '\\' | '/') => unit(&mut units, c),
                     'u' => {
                         let hex: String = chars.by_ref().take(4).collect();
-                        let code = u16::from_str_radix(&hex, 16).expect("four digits");
-                        units.push(code);
+                        assert!(
+                            hex.len() == 4 && hex.bytes().all(|d| d.is_ascii_hexdigit()),
+                            "{text:?}: `\\u{hex}` taken"
+                        );
+                        units.push(u16::from_str_radix(&hex, 16).expect("four digits"));
                     }
-                    other => unit(&mut units, other),
+                    other => panic!("{text:?}: the escape `\\{other}` taken"),
                 },
+                c if c < ' ' => panic!("{text:?}: U+{:04X} taken unescaped", c as u32),
                 c => unit(&mut units, c),
             }
         }
@@ -2616,6 +2632,8 @@ const BUCKET_ANSWER_TOKENS: &[&[u8]] = &[
     b"x-amz-meta-fennec-upload: ",
     b"x-amz-bucket-region: ",
     b"Retry-After: ",
+    b"Retry-After: Sun, 06 Nov 1994 08:50:07 GMT\r\n",
+    b"Content-Range: bytes */",
     b"Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n",
     b"\r\n",
     b"0\r\n\r\n",
@@ -2646,6 +2664,41 @@ fn bucket_answer_seeds() -> Vec<Vec<u8>> {
         "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551616\r\n\r\n".to_string(),
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\n".to_string(),
         format!("HTTP/1.1 200 OK\r\n{}\r\n", "a: b\r\n".repeat(101)),
+        // What fennec-http's reader refuses as its server's does: chunks
+        // named twice, a field's name no token, a close undone by a later
+        // keep-alive (read as close), chunks in HTTP/1.0.
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+            .to_string(),
+        "HTTP/1.1 200 OK\r\nContent-Length : 1\r\nTransfer-Encoding : chunked\r\n\r\nx".to_string(),
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n"
+            .to_string(),
+        "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n"
+            .to_string(),
+        "HTTP/1.0 503 Slow Down\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".to_string(),
+        // Chunks framed as the server's reader takes them, and not: a
+        // size's forms, a bare LF or CR, trailers that are no fields, and
+        // extensions past their budget.
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5 \t;a=b\r\nhello\r\n0\r\nT: t\r\n\r\n"
+            .to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 5\r\nhello\r\n5x\r\nhello\r\n5;\x01\r\nhello\r\n0\r\n\r\n"
+            .to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\nhello\n0\n\n".to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\r\nhello\r\n0\r\n\r\n".to_string(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n folded\r\nno colon\r\nT : t\r\n\r\n"
+            .to_string(),
+        format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{}0\r\n\r\n",
+            format!("1;{}\r\na\r\n", "e".repeat(99)).repeat(170)
+        ),
+        format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n{}\r\n",
+            "t: v\r\n".repeat(101)
+        ),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n".to_string(),
+        // A store's fields: Retry-After as a date its Date is taken from,
+        // a 416 naming the object's length.
+        format!("HTTP/1.1 503 Slow Down\r\nRetry-After: Sun, 13 Dec 2026 10:00:30 GMT\r\n{date}Content-Length: 0\r\n\r\n"),
+        format!("HTTP/1.1 416 Requested Range Not Satisfiable\r\n{date}Content-Range: bytes */10\r\nContent-Length: 0\r\n\r\n"),
     ];
     let mut kept = Vec::new();
     for a in &answers {
@@ -2692,8 +2745,14 @@ fn bucket_answer(data: &[u8]) {
         if let Some(r) = h.range {
             assert!(r.first <= r.last && r.last < r.total);
         }
+        // A date asked is the wait after the answer's own Date, none
+        // where it is gone by.
+        if let (None, Some(at), Some(date)) = (h.retry_after, h.retry_at, h.date) {
+            assert_eq!(h.asks(0), u64::try_from(at.saturating_sub(date)).ok());
+        }
         let Ok(f) = framing(&h, bodiless) else { return };
-        let mut held = fennec_bucket::answer::Held::new(1 << 20);
+        assert!(!(h.http10 && h.chunked), "HTTP/1.0 has no chunks");
+        let mut held = fennec_bucket::answer::held(1 << 20);
         let mut sink = std::io::sink();
         let out: &mut dyn std::io::Write = if most <= 1 << 20 {
             &mut held

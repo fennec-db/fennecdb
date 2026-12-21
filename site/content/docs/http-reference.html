@@ -655,6 +655,16 @@ emoji by default. A half alone, or the two in the wrong order, reads as
 U+FFFD, the replacement character, never as an error: what a client cut in
 the middle of a character is stored as broken as it was sent.</p>
 
+<p>What RFC 8259 does not write in a string is refused with
+<code>400</code>, naming what was found and its byte: a character under
+U+0020 written raw — a tab or a line break typed inside a string — an
+escape other than <code>\" \\ \/ \b \f \n \r \t</code> and
+<code>\u</code>, and a <code>\u</code> not followed by four hex digits
+(<code>unknown escape `\q` at byte 12 in a JSON string</code>). A statement
+written across lines goes as <code>\n</code>, as every official client
+and <code>JSON.stringify</code>, <code>json.dumps</code> and the other
+languages' JSON writers send it.</p>
+
 <details class="deep"><summary>What a chunked body may hold, and what is refused</summary>
 <ul>
   <li><b>A size</b> is 1 to 16 hex digits on a line of at most 1 KiB; a
@@ -867,11 +877,19 @@ the rows matching your filter, then each change to them as it happens.</p>
 # data: {"seq":12,"rows":[...]}
 </pre>
 
+<p>Each event is one <code>event:</code> line, one <code>data:</code> line of
+single-line JSON and an empty line; the server never splits a payload over
+several <code>data:</code> lines, and the clients rely on that: the
+JavaScript client's <code>sseEvents</code> joins an event's lines with a line
+break, as the HTML standard reads a stream, and the other clients and the
+native library's sync join them without a separator.</p>
+
 <p>A seed whose rows pass 1 MiB of JSON comes in parts, each an
 <code>event: seed</code> of the same <code>seq</code>. The first has no
 <code>part</code>, each later one carries it (1, 2, ...), and every part but
-the last says <code>"more":true</code>. A seed under 1 MiB is one event, with
-neither field.</p>
+the last says <code>"more":true</code>. A part holds 1 MiB of rows and one
+row more at most, however wide the rows. A seed under 1 MiB is one event,
+with neither field.</p>
 
 <pre data-lang="bash"># event: seed
 # data: {"seq":42,"rows":[...],"more":true}
@@ -921,7 +939,9 @@ last part (<a href="sync.html#seeds-in-parts">a seed in parts</a>).</p>
     again when it resumes with <code>since</code>. Its list is answered as
     a query of it is, beside the writers where the query would be; the
     shape runs again only where the list moved, and a long list is looked
-    up rather than walked at each change.</li>
+    up rather than walked at each change. Each stream answers its own inner
+    <code>get</code>s, at each write to what they read and each second where
+    they read <code>now()</code>: none is shared between streams.</li>
   <li><b>Sent after a write</b> (<code>Fennec-After</code>, and
     <code>Fennec-History</code> as the write's answer named it), a stream
     waits for it before its head, as a read does: its seed holds the write,
@@ -1016,7 +1036,10 @@ nothing (what <code>FennecHttp.live</code> opens): 45 to 57 KB of resident
 memory and a thread each, and every write wakes every stream, which reads
 what it changed: a write's p50 went from 0.26 ms with none to 0.94 with 60
 and 3.1 with 500. A page thousands view should not hold one a viewer; it
-polls (below).</p>
+polls (below). A stream that is scoped or reads an inner
+<code>get</code> also keeps the id of each row it follows, about 20 to 40 bytes
+a row in a table that grows by doubling and is not given back before the
+stream ends.</p>
 
 <p>Under a <a href="http-access.html#scoped-access">scoped token</a>, a stream of a shape that holds nothing
 (<code>where=false</code>) is told of the writes to rows the token may

@@ -46,8 +46,10 @@ BOUNDARIES = [
      "reads": "P-256 points and signatures inside a token or a webhook's proof"},
     {"path": "crates/fennec-archive/src/seal.rs",
      "reads": "a sealed archive or backup's bytes, authenticated before they are read"},
+    {"path": "crates/fennec-http/src/http/answer.rs",
+     "reads": "an HTTP answer's head and body, by length or chunked, off a connection this process dialed"},
     {"path": "crates/fennec-bucket/src/answer.rs",
-     "reads": "an S3-compatible store's HTTP answers, head and body, as the bucket client reads them"},
+     "reads": "an S3-compatible store's answer fields (ETag, ranges, dates) as the bucket client reads them"},
     {"path": "crates/fennec-bucket/src/xml.rs",
      "reads": "an S3-compatible store's XML: listings, errors, upload ids"},
     # The engine's load path is a file row and, within it, the functions that

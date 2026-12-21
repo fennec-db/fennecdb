@@ -21,6 +21,8 @@
 
 use std::io::{BufRead, IoSlice, Read, Write};
 
+pub mod answer;
+
 /// Ceiling of the header block. A large ceiling would let a single
 /// connection grow memory without bound.
 pub const MAX_HEADER_BYTES: usize = 64 << 10;

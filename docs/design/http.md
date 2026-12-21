@@ -442,6 +442,75 @@ own spread (a row by id 0.027 against 0.028 ms p50).
 eras over both transports, with every configuration `mcp.html` gives
 (`make mcp-test`).
 
+**What a tool's schemas say, and what an answer is held to.** A client
+checks a `call_` tool's answer by its `outputSchema` and fails the whole
+call past it -- the TypeScript client throws `-32602`, Python's session a
+`RuntimeError` -- so the model gets nothing for an answer the server wrote:
+the schema admits every answer (`type_schema`, `Way::Out`). A list's
+elements are `null` too at every depth whatever the list's `required`,
+since the engine holds `["a", null]` in a required `[text]`
+(`Value::coerce_as`); a timestamp is text with no `format`, since a year
+past 9999 is written in five digits, which `date-time` refuses; a nullable
+point is typed. The refusal (`Outcome::result_into`) is admitted beside the
+answer, its members optional and `"anyOf":[{"required":["rows"]},
+{"required":["error","status"]}]` in place of `required`: the revision's
+"MUST conform" makes no exception for `isError`, though both official
+clients check a success alone. Rejected: no `structuredContent` on a
+refusal, which drops what `mcp.html` promises and the clients read, and
+`rows: []` beside it, which reads as an empty answer. An argument's schema
+may be narrower than the call's reading -- no client checks one -- but says
+what it reads: a timestamp as ISO 8601 text or epoch milliseconds, both of
+which `Value::coerce` takes. `integrations/mcp` checks every `call_` result,
+success and refusal, with the client's own AJV, formats asserted.
+
+**A vector, a first memory, a flag.** A component is made the `f32` the
+field holds and refused naming its element where that is no number --
+`1e300` made an infinity, which `remember`'s insert wrote into its text as
+`null` and `/query` refused as one, after the vector field was added. An
+int is never past it. `remember` decides from the schema as it stands
+after each make, which another call's may have changed since it looked:
+two first memories with vectors, the second's `alter` refused as the
+field's duplicate (409), go on in the field of the same dimension, one of
+another refused naming it; a `create ... if not exists` another's memory
+made first without the field is followed by the `alter`. A flag of another
+type than `bool` is refused, never read as `false`.
+
+**A tenant's write told to come back.** On a tenant node a request runs
+read-only while its tenant is frozen or its lease lapsed, a write refused
+there turned into a 503 (`handle_admitted`) -- by the transport's status,
+which for `/_mcp` is a 200 whatever its tools answer: the model was told
+the server was in read-only mode, and an agent gave up for the seconds a
+move or a failover takes. A tool's write is answered as `/query`'s is
+(`tools::come_back`), inside its result: a 403 is the 503 that says to call
+again in a second, where nothing of the request landed. A server whose
+home is a bucket runs a write read-only past its lease or its archive's
+lag bound as well (`handle_home`), and its tool's 403 is the 503 in the
+home's words (`Home::writes`). Not a write the server's mode or its
+client's mark ran read-only: a marked write's 403 says to send it without
+`Fennec-Read`, as `/query`'s does, never told to come back, where the
+router would send it to the same replica again: written first to turn
+every tenant's 403 into the 503, a marked write on a read replica's copy
+looped on it. The tenant is handed down from the route (`handle_for`,
+`Ctx::tenant`): one argument more on `handle`'s path, rather than a
+thread-local set and cleared on every tenant request. A write whose
+lease lapses while it runs is refused by the engine's fence, and the
+transport's answer is asked of the lease after (`answered_under_lease`,
+`answered_at_home`), which reads the request as a write and says its
+outcome is unknown, the tool's 503 never shown: safe, nothing landed. The
+audit's `mcp` line names the tenant, as a schema change's does; no line
+names a caller beyond its address and request id.
+
+**No key.** `/_mcp` refuses a request carrying `Idempotency-Key` before
+anything runs (400, `-32600`): a tool's write goes through `/query`'s path
+with no header and keeps none, and the router and the entry Worker send a
+POST carrying one again past a cut connection (`replayable`), which would
+make a cut `remember`, `write` or writing `call_` twice. Forwarding the
+header was rejected: a host sends the headers of its configuration on every
+call, so every later write would be a 422 or the first one's replay. The
+JSON-RPC id is no key either: a retry of 2026-07-28's multi-round trip
+takes a new one. Refused now, a key is a 1.x growth -- a `_meta` member
+`com.fennecdb/idempotencyKey` on `tools/call`, if asked for.
+
 ## Open servers
 
 **A server that asks for no token answers only under this machine's name,
@@ -866,7 +935,8 @@ reviewing the F4 design; every path that finds a key had it -- a REST
 write, `/query` and `/_call/<name>` of a writing statement (`keyed_query`),
 `/batch`, and a call kept by a writing statement since made to read,
 answered under the read lock (`read_call`); a tenant's routes are these
-same paths, and MCP's tools send no key. Now each, finding a kept answer
+same paths, and MCP's tools send no key, its endpoint refusing one
+([MCP](#mcp)). Now each, finding a kept answer
 under `--sync always`, asks the database for its durability under the
 lock it holds -- the read lock does, as `save_graphs` does: `flush`'s
 first half on `&self`, clearing nothing -- and runs it once the lock is
@@ -1582,13 +1652,105 @@ not a refused import or a stopped mirror. Refusing it on the write paths
 alone was weighed and not done. A client's lone half comes from a string
 cut between its halves -- JavaScript's `JSON.stringify` writes one as its
 escape since ES2019, Python's `json.dumps` a `str` holding one from
-`surrogateescape` -- where the text was broken before it was sent; a 400
-for it narrows what the HTTP API takes, which the [compatibility
-rule](compatibility.md) allows only before 1.0, and the reader would carry
-a flag naming whom it reads for. If wanted, it is decided before 1.0 with
-the reader's other leniencies -- an unknown escape kept as the character it
-escapes, a raw control character in a string -- as the one question of how
-strict the reader is.
+`surrogateescape` -- where the text was broken before it was sent. How
+strict the reader is was decided before 1.0, as the [compatibility
+rule](compatibility.md) lets a surface narrow only then, and a lone half
+stays U+FFFD: of what RFC 8259 leaves a reader to decide, it is the one a
+standard writer makes, JavaScript's and Python's from a string their caller
+holds, so a 400 for it would refuse a body an SDK wrote; and the same
+function reads an imported cell, so the reader would carry a flag naming
+whom it reads for. What no writer makes is refused (below).
+
+*A string is read as RFC 8259 writes it.* A character under U+0020 written
+raw inside a string, an escape other than RFC 8259's eight (`\"`, `\\`,
+`\/`, `\b`, `\f`, `\n`, `\r`, `\t`) and `\u`, and a `\u` not followed by
+four hex digits are refused, each a query error -- 400 over HTTP --
+naming what was found and its byte, as a number past a float's range is
+named (`json::unwritten`): ``unknown escape `\q` at byte 12 in a JSON
+string``, ``unescaped control character `\u0009` at byte 5 in a JSON
+string``, ``invalid \u escape `\u+041` at byte 7 in a JSON string: it takes
+four hex digits``. A `\u` with fewer than four bytes left in the text is
+that last refusal too, where it was "truncated" with no byte, and what was
+found ends short of a quote, a `\` or a control character after the escape's
+own `\`: `{"a":"\u12"}` names `\u12` at byte 6, not `\u12"}`. Up to
+v0.2.0 the reader took all three: `\q` was `q`, a
+raw tab a tab, and `\u+041` an `A`, its four digits read by
+`u32::from_str_radix`, which takes a sign (found by the independent check of
+the pair's decoding). RFC 8259 lets a parser take such text (section 9), but
+a body one reader takes and another refuses is read two ways on its path --
+a proxy, a router or a client's own check refusing what the server stored,
+or the reverse -- and no writer needs it: every official client escapes
+every character under U+0020 and writes no other escape. JavaScript's
+`JSON.stringify` (ECMA-262's `QuoteJSONString`) in `web/` and the
+JavaScript tabs, whose bodies `site/builder_tabs.py` reads back with
+`JSON.parse`, which refuses a raw one; Python's `json.dumps`, which escapes
+them `ensure_ascii` or not (`fennecdb/__init__.py`'s bodies); Go's
+`encoding/json` and .NET's `Utf8JsonWriter`; and the writers of Swift
+(`Value.swift`), Kotlin (`Json.quote`) and Dart (`quote` in `values.dart`),
+which escape each by hand. Each of those five languages' docs-builder test
+sends U+0000, U+0001, a tab, both line ends and U+001F and holds the body
+to their escapes (`escapes: every character a literal escapes, in a
+filter`). fennec-core's writer escapes them too (`escape_into`), so nothing
+a server, the native library or the module writes and reads back holds
+one, and a PostgreSQL `json` or `jsonb` cell holds none: its own reader
+refuses all three. Between tokens the reader still steps over any Unicode
+space, where RFC 8259 names four: no valid text reads two ways by it.
+`a_string_is_read_as_rfc_8259_writes_one` refuses each of the three through
+every entry -- a value, a key, a document, a parameter, a listed one -- at
+its byte, reads each escape it takes, and every ASCII byte and characters
+past ASCII at each place of a string as themselves, a control character
+refused there; the json fuzz target panics on a string a text it took
+holds that RFC 8259 does not write, and failed at its 14th run, a seed
+holding a raw tab, against the reader before. The other
+decoders in the crates read the same: fennec-bench's BEIR reader stops the
+run naming the line, fennec-bucket's credentials reader refused all three
+already (`container.rs`), and the rest -- fennec-abi's `skip`, fennec-shard's
+`fanout::scan`, fennec-core's `named`, fennec-http's `statements` and
+`openapi` -- step over a string's escapes and decode nothing, its text read
+by fennec-core where it is read: the router's scanner takes a key as its
+bytes only where it holds no `\` and no control character, and hands any
+other to fennec-core's reader (`scan::key_text`), which refuses a raw one
+as it refuses an unknown escape -- it took one before, its key then matching
+no member's name.
+
+*What the strictness costs.* The three are looked for where the reader
+looked already: a control character in a run's scan, which ends at a byte
+of one table of the three (`ENDS_RUN`) -- one test a byte, where the
+quote's and the `\`'s were two -- and an escape in its arm, which reads a
+byte where it decoded a character, and four digits through one fold
+(`hex4`, the low half's too) where `from_str_radix` read them; a refusal is
+out of line (`unwritten`). Measured on an M-series Mac by instructions
+retired and cycles, a read of each body 100 times (a `/query` body 200 000
+times) against the reader before, the setup's count taken off, five
+rounds, the reader before built twice under two names as the control
+(within 0.32 % of instructions and 0.5 % of cycles of itself): 1 000 documents of
+raw UTF-8 and no escape, 772 KB, read in 17.91 M instructions before and
+16.52 M after (-7.8 %; cycles -7.7 %); the same as `json.dumps` writes
+them, every character past ASCII escaped, 952 KB, 32.67 M to 29.65 M
+(-9.3 %; cycles -4.8 %); a 96-byte `/query` body 5 119 to 4 981 (-2.7 %;
+cycles -2.0 %); 1 000 documents of twenty 2-byte strings and their keys,
+252 KB, 34.09 M to 33.99 M (-0.3 %; cycles +0.2 %, the control's +0.4 %); a string of 200 000
+escapes, a space after every four, 20.39 M to 17.23 M (-15.5 %; cycles
+-18.5 %). Three other scans were measured and not kept. The control
+characters' range tested beside the two compares cost a byte one more:
++7.8 % instructions and +10.8 % cycles on the first body. Eight bytes at a
+time, by the bit tests the writer escapes by (`needs_escape`) and the first
+byte found by its bit, read the first body in 25.7 % fewer instructions,
+but a string of a few bytes, or none between two escapes, paid a word's
+tests for it: 13 % more cycles on the short strings and on the escapes. A
+byte at a time to the eighth and words after kept most of that, -23.8 % on
+the first body, and still cost the short strings 1.35 % more instructions
+and 1.6 % more cycles. No shape of a body reads slower by the table. The
+browser module grew 806 bytes, 368 of them data -- the table's 256 and
+the refusals' words -- 301 gzip and none brotli, within what the layout
+alone moves (`make size-report`); the test build without the indexes 281
+brotli, its budget measured again (`tools/size-budgets.json`). Naming a
+`\u` with fewer than four bytes left at its byte -- the slice's `get` and
+the fold one chain to the one refusal, the "truncated" refusal's words gone
+-- moved no body's read past the control's noise, five rounds again: the
+`/query` body 4 981.0 to 4 981.1 instructions, the escapes 17.237 M to
+17.239 M (+0.008 %, the control +0.007 %), cycles within the control's
+1.35 %; and the module is 51 bytes smaller.
 
 *What it costs.* The pair is read where the reader found no character, in a
 function of its own handed the bytes after the escape: read inline, or
@@ -1613,6 +1775,14 @@ it read says to the standard library's decode of its UTF-16 units
 every character past ASCII escaped to reading back as itself: its round
 trip alone, whose writer escapes none, never met a pair, and the reader
 before failed it within 32 runs.
+
+## The path of a request
+
+A request's path is decoded as a query value is (`http::percent_decode`):
+`%XX` is a byte and `+` a space. A name holding `+` or a space, a
+consumer's, goes into the path and into `?consumer=` alike and is read the
+same in both; the entry Worker decodes so (`entry.js`), and a client sends a
+literal `+` as `%2B`.
 
 ## JSON from stored rows
 
@@ -2161,10 +2331,13 @@ mebibyte is the one event it always was. The rows are read a page at a time
 own terms -- a scan starts from it (`Expr::conjunct_id_floor`) -- and `limit
 $2`, one statement whose parameters each page's are, so a filter holding a
 long list is never copied a page. The first page is 1 000 rows; each after
-it is sized to the room left in the part by the bytes the rows so far took,
-64 to 65 536 rows. Each page is written straight into the part's event
-text, which is sent once it passes the mebibyte; the gzip of a stream
-deflates each event alone, as it always did ([A stream](#a-stream)).
+it is sized to the room left in the part by the bytes a row took -- the
+rows' so far, or the last page's where those were wider -- 64 to 65 536
+rows. Each row is written straight into the part's event text, which is
+sent once it passes the mebibyte and another row follows (`Part::push`):
+a part is a mebibyte and one row at most ([below](#a-part-and-a-row)).
+The gzip of a stream deflates each event alone, as it always did ([A
+stream](#a-stream)).
 
 Where the rows are read from is where the whole seed was:
 
@@ -2256,6 +2429,111 @@ at a load under 3): the writes beside the seeds 0.73 and 0.72 ms at p99
 before, 0.57 and 0.58 after, 5.6 and 5.3 ms at most against 5.1 and 5.1,
 and the seeds themselves 283 and 279 ms at their median against 217 and
 218, so 32 seeds in the run where 26 were.
+
+### A part and a row
+
+**A part is a mebibyte of rows and one row at most.** The part was checked
+once a page -- the whole answer's every 64 rows -- and each page sized by
+the bytes of the rows before it, so a shape whose rows grow wider by id
+made parts of any size: 1 000 rows of 100 bytes, then rows of 10 KB, read
+a second page of 9 485 rows into one part of about 95 MB, held as its text
+and its gzip at once, the footprint parts were built to end (the eighth
+outside review, #80). Now each row asks before it is written whether the
+part is full (`Part::push`), and is sent in the next part where it is:
+every part but the last ends past the mebibyte by less than its last row.
+The page after one of wider rows is sized by that page's bytes a row, not
+the average with the narrow ones (`next_page`). The first page of wider
+rows is still sized by the rows before it and held decoded: a page is read
+by `limit`, before its rows' bytes are known, so a jump in width costs one
+page of them, and the pages after it are sized by the wide. The part's
+text was reserved a mebibyte and an eighth as it began, for every seed --
+a live query's of 40 bytes among them (#84). It is now reserved as the
+first row of a page is written, by the bytes that row took (`Part::room`):
+the part's whole room where the page's rows reach it or more pages follow,
+else the page's rows alone. Reserved once the text passed 64 KiB, as the
+review proposed, a seed of 800 rows (130 KB) took 4% longer and one of
+5 000 rows 1.4%: the text doubled to 64 KiB and was copied into the room.
+Held by
+`a_seed_whose_rows_grow_wider_keeps_each_part_to_a_part_and_a_row`, on each
+path a seed is read by (the shape's pin, the rows the lock answered, the
+whole answer under the lock), `a_part_holds_a_part_and_a_row_at_most` and
+`a_seeds_next_page_is_sized_by_its_widest_rows`.
+
+The rows are written in a loop that asks only whether the part is full,
+the send outside it: asked beside each row with the send in the same loop,
+a seed of 5 000 rows took 15 instructions a row more.
+
+Measured in process through the stream's step (`Opened::start` into a sink
+counting the bytes: the socket and the client out of it), main's build and
+this one in ABAB turns, seven rounds, the two runs of main's a round the
+same-code control, at a load of 2.2 to 2.4 on an M1 (macOS 26), and the
+instructions an op by macOS's `time -l` (a run of N ops less one of none);
+each figure main's, then this one's:
+
+| seed | time (paired median; control) | instructions | allocated a seed | its peak |
+| --- | ---: | ---: | ---: | ---: |
+| 1 000 rows of 110 bytes, then 3 000 of 10 KB (30 MB) | 10.6-10.7 -> 7.7-7.9 ms (0.727; 1.008) | 128-133 -> 119 M | 106.5 -> 33.4 MB | 68.4 -> 31.8 MB |
+| 800 rows (130 KB, read whole) | 184-186 -> 184-187 us (1.004; 1.006) | 3.374 -> 3.374 M | 1.49 MB -> 454 KB | 1.42 MB -> 383 KB |
+| a live query's (`where=false`) | 10.9 -> 10.7-11.1 us (1.000; 1.004) | 221 -> 221 k | 1.18 MB -> 5.0 KB | 1.18 MB -> 4.3 KB |
+| 5 000 rows (827 KB, the lock's pin) | 1.56 -> 1.56-1.65 ms (0.998; 0.999) | 28.02 -> 27.78 M | 4.56 -> 4.56 MB | 2.52 -> 2.52 MB |
+| 100 000 rows (16.9 MB, the shape's pin) | 24.2-27.7 -> 24.4 ms (0.947; 0.957) | 448-451 -> 447-452 M | 42.1 -> 42.3 MB | 4.41 -> 4.39 MB |
+
+The widening seed's 31.8 MB left is the first page of wide rows, decoded:
+sized by the narrow ones, it is read whole, and the parts it is sent in
+are a mebibyte and a row each.
+
+### Seeds counted
+
+**Every seed is counted, by why** (`fennec_stream_seeds_total{reason}`,
+`sse::Seeded`): `open`, a stream opened with no cursor; `resume`, one
+opened at a `since` it could not go on from -- its history no longer holds
+it ([replication.md](replication.md#a-streams-history)) -- or one whose
+rows must be known to tell its deletions, a scoped token's or one whose
+shape reads another collection, seeded at every resume all the same;
+`overrun`, the change ring no longer reaching back to a stream's cursor
+-- a client resuming after more writes than `--changes` holds among
+them -- or a seed's pinned read the writes passed, read again; `image`,
+an image a replica adopted under the stream or its seed. Once a seed, as
+its first read is picked, and again for each read again the ring or an
+image made. The ring's hold bounds the
+writes beside a seed, not its time: a seed its client takes slower than
+the hold's bound (`HELD_TIMES` the ring's capacity, 262 144 writes at the
+default) is sent whole all the same, its first look finds its cursor past
+the ring, and it is sent again, round after round, while the writes
+outrun the client -- nothing lost, the link and the pins spent, and before
+the counter nothing said of it (the seventh outside review, #74). A rising
+`overrun` beside steady writes is that client, or `--changes` too small
+for the writes. Held by the tests each reason has: `a_short_seed_is_one_event`,
+`a_stream_resumed_past_a_lost_tail_is_seeded_again`,
+`a_stale_cursor_is_reseeded` and
+`a_seed_the_ring_overran_is_read_again_under_the_lock`,
+`an_image_adopted_at_a_streams_change_reseeds_it` and
+`an_image_adopted_while_a_seed_is_read_is_read_again`. A stream its client
+takes nothing of is let go at `stream_write_timeout`, counted as a client's
+`write` timeout and its `--max-streams` slot given back
+(`a_stream_its_client_takes_nothing_of_is_let_go`).
+
+### An event written once
+
+**A change event is written as one text, its rows' JSON straight into
+it** (`sse::change_event`, `api::push_rows_json`), as a seed's part is. The
+rows were written into a string of their own (`rows_json`), copied into
+the change's (`change_json`) and that into the event's (`event`'s
+`format!`): three copies of a block's rows, two alive at once, on every
+stream the block was told to (the eighth outside review, #81). An expiry's
+change and an `error` event are written so too. Measured as the seeds
+above, a stream over 1 000 rows, each op a write (not timed) and the turn
+telling it:
+
+| change | time (paired median; control) | instructions an op, the write's among them | allocations | allocated | peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| one row (151 bytes) | 1 000 -> 792 ns (0.791; 1.000) | 37.1-37.9 -> 33.1-33.8 k | 18 -> 13 | 1 446 -> 762 B | 959 -> 646 B |
+| a live query's (`where=false&select=id`) | 583 -> 375 ns (0.656; 1.000) | 31.0-31.2 -> 26.7-27.3 k | 13 -> 8 | 468 -> 308 B | 262 -> 186 B |
+| 100 rows (8.3 KB) | 31.2 -> 30.3 us (0.969; 1.005) | 2.115 -> 2.090-2.104 M | 325 -> 320 | 89.8 -> 41.0 KB | 55.2 -> 34.0 KB |
+
+With the parts, the seeds counted and the resumed stream's images above,
+`fennec-server`'s release binary is the same 7 755 872 bytes, its `__text`
+192 bytes more (macOS arm64).
 
 ## Connections without a thread
 

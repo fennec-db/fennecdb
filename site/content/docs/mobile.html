@@ -594,7 +594,7 @@ when the replica opens again, and the next stream seeds from its start.</p>
 <p>The browser's <code>sync</code> (<a href="sync.html">Sync</a>) is
 written apart -- this core in the browser module was 21 KB brotli more --
 and the two are held to one script: <code>integrations/sync-scenarios.json</code>,
-126 scenarios of shapes, writes, answers and server events, each step's
+129 scenarios of shapes, writes, answers and server events, each step's
 replica, queue and requests stated once and run against both. What is left
 between them is the platforms':</p>
 <ul>
@@ -659,7 +659,8 @@ body for 90 s, past four keepalives, opens again from its cursor, and a
 write that sends nothing for 30 s, or whose answer's head or next piece is
 30 s late (Swift's: 90 s), goes again under its key, which the server
 answers as the first time. A large write over a slow uplink still lands:
-the bound is on a pause, not on the whole upload.
+the bound is on a pause, not on the whole upload. The proxies' timeouts are
+under <a href="/docs/server#behind-a-proxy">Behind a proxy</a>.
 fennecdb's own HTTP client, the
 server's, dials <code>https://</code> as well as <code>http://</code>
 (<a href="/docs/server#dialing-https">Dialing HTTPS</a>) and is not used on a
@@ -682,7 +683,9 @@ changes land.</p>
 <p><code>setOnline(false)</code> as the app leaves the screen closes the
 streams at once rather than when the system cuts them, and spares the radio
 the keepalive. Backoff after a failure doubles from 250 ms to 15 s, with
-jitter, so a server back up is not met by every device at once;
+jitter, so a server back up is not met by every device at once, and a
+stream's starts again only once it stayed open 20 s, so one the server ends
+as it opens is not opened again four times a second;
 <code>resume()</code> and <code>setOnline(true)</code> forget it. Nothing
 here runs in the background: a write made just before suspension is sent on
 the next resume, or by an app's own background task (iOS's

@@ -431,8 +431,10 @@ export class FennecHttp {
    * collection is a change naming the ids written, which is what runs the
    * query again -- under a scoped token, a change naming nothing, at a
    * write to a row the token may read and at no other; the writes of one burst run it once, after the run under
-   * way. A stream that ends is opened again (250 ms, doubling to 15 s), and
-   * its seed runs the query, since writes may have come between.
+   * way. A stream that ends is opened again (250 ms, doubling to 15 s, the
+   * count started again once one stayed open 20 s: `PROVED_MS`), and its
+   * seed runs the query, since writes may have come between. A throw out of
+   * `onError` is the page's (`heard`), never the stream's.
    *
    * Reading near, the streams stay home and each run is a read near, sent
    * after the furthest position they named, or the client's own: a read
@@ -473,7 +475,7 @@ export class FennecHttp {
     const stop = new AbortController();
     const report = (err) => {
       if (stop.signal.aborted) return;
-      if (onError) onError(err);
+      if (onError) heard(onError, err);
       else Promise.reject(err);
     };
     let running = false;
@@ -508,24 +510,35 @@ export class FennecHttp {
       for (let attempt = 0; !stop.signal.aborted; attempt++) {
         const c = bounded(stop.signal, this.#timeout);
         let wait = 0;
+        let opened = 0;
         try {
           const res = await this.#open(url, headers, c, collection);
-          // The history each event's `seq` is of, as the head names it;
-          // the seed's `seq` is at or past the head's `Fennec-Seq`.
-          const history = res.headers.get('fennec-history');
+          opened = performance.now();
+          // The history each event's `seq` is of, as the head names it,
+          // then a seed's last part, read under a later lock. The seed's
+          // `seq` is at or past the head's `Fennec-Seq`.
+          let history = res.headers.get('fennec-history');
           // None (a server from before, or no replica): term-0 positions
           // never pass the client's, so the runs go home -- until every
           // stream's head names one again, as after an upgrade.
-          if (history) bare.delete(collection);
-          else bare.add(collection);
-          marked.read = !bare.size;
+          const named = (h) => {
+            if (h) bare.delete(collection);
+            else bare.add(collection);
+            marked.read = !bare.size;
+          };
+          named(history);
           for await (const ev of sseEvents(res)) {
             if (stop.signal.aborted) return;
             if (ev.name === 'error') throw streamError(ev.data);
+            // A name it does not know, a later server's, is passed by.
+            if (ev.name !== 'seed' && ev.name !== 'change') continue;
             const msg = JSON.parse(ev.data);
+            if (ev.name === 'seed' && !msg.more && typeof msg.history === 'string' && msg.history) {
+              history = msg.history;
+              named(history);
+            }
             const p = near && position(msg.seq, history);
             if (p?.seq > 0 && later(p, seen.at)) seen.at = p;
-            attempt = 0;
             // Seeded once the last part of a seed in parts came.
             if (ev.name === 'seed' && !seeded && !msg.more) {
               seeded = true;
@@ -545,6 +558,7 @@ export class FennecHttp {
           c.end();
         }
         if (stop.signal.aborted) return;
+        if (proved(opened)) attempt = 0;
         // Never sooner than the server said (`Retry-After`): nothing ran.
         await pause(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)));
       }
@@ -565,7 +579,9 @@ export class FennecHttp {
    * surface's: a field's filter (`{ team: 'eq.design' }`), `where` (a
    * FennecQL condition) and `select` (a list or a text); a scoped token's
    * rules are ANDed in by the server. A stream that ends -- a tenant moved,
-   * the network -- is opened again (250 ms, doubling to 15 s) and seeds
+   * the network -- is opened again (250 ms, doubling to 15 s, the count
+   * started again once one stayed open 20 s; a throw out of a callback the
+   * page's, never the stream's) and seeds
    * again; one refused or ended for its token (401, as the server ends one
    * at its token's `exp`, the error's `errorCode` then `token_expired`) is
    * not, for the app to subscribe again with a fresh one. `onError` hears
@@ -595,25 +611,28 @@ export class FennecHttp {
       for (let attempt = 0; !stop.signal.aborted; attempt++) {
         const b = bounded(stop.signal, this.#timeout);
         let wait = 0;
+        let opened = 0;
         try {
           const res = await this.#open(url, headers, b, c);
+          opened = performance.now();
           for await (const ev of sseEvents(res)) {
             if (stop.signal.aborted) return;
             if (ev.name === 'error') throw streamError(ev.data);
-            const msg = JSON.parse(ev.data);
+            // A callback's throw is the page's, never the stream's.
             if (ev.name === 'seed') {
-              attempt = 0;
+              const msg = JSON.parse(ev.data);
               const part = msg.part ?? 0;
-              if (part === 0) opts.onState?.('open');
-              onEvent({ type: 'seed', seq: msg.seq, rows: msg.rows ?? [], part, more: msg.more === true });
+              if (part === 0) heard(opts.onState, 'open');
+              heard(onEvent, { type: 'seed', seq: msg.seq, rows: msg.rows ?? [], part, more: msg.more === true });
             } else if (ev.name === 'change') {
-              onEvent({ type: 'change', seq: msg.seq, puts: msg.puts ?? [], dels: msg.dels ?? [], schema: !!msg.schema });
+              const msg = JSON.parse(ev.data);
+              heard(onEvent, { type: 'change', seq: msg.seq, puts: msg.puts ?? [], dels: msg.dels ?? [], schema: !!msg.schema });
             }
           }
         } catch (err) {
           if (stop.signal.aborted) return;
           wait = err?.retryAfter * 1000 || 0;
-          if (onError) onError(err);
+          if (onError) heard(onError, err);
           else Promise.reject(err);
           // A token refused is refused again: stopped, for a fresh one.
           if (err?.status === 401) return stop.abort();
@@ -621,7 +640,8 @@ export class FennecHttp {
           b.end();
         }
         if (stop.signal.aborted) return;
-        opts.onState?.('retry');
+        if (proved(opened)) attempt = 0;
+        heard(opts.onState, 'retry');
         await pause(Math.max(wait, Math.min(15000, 250 * 2 ** attempt)));
       }
     })();
@@ -756,11 +776,11 @@ function parsed(text) {
  * with its clock running (`late`, a `TimeoutError` as
  * `AbortSignal.timeout`'s, which cannot be stopped at a stream's head nor
  * started again at a piece of a body; `AbortSignal.any` is Safari 17.4's).
- * `tick(ms)` starts the clock again; `end(true)` stops it alone, `end()`
- * lets `signal` go too: a live query opens one at each stream, which would
- * each stay listening on it.
+ * `tick(ms)` starts the clock again, a stopped one too; `end(true)` stops
+ * it alone, `end()` lets `signal` go too: a live query opens one at each
+ * stream, which would each stay listening on it.
  */
-function bounded(signal, ms) {
+export function bounded(signal, ms) {
   const c = new AbortController();
   const pass = () => c.abort(signal.reason);
   if (signal?.aborted) pass();
@@ -783,6 +803,7 @@ function bounded(signal, ms) {
   c.tick(ms);
   c.end = (clock) => {
     clearTimeout(t);
+    due = undefined;
     if (!clock) signal?.removeEventListener('abort', pass);
   };
   return c;
@@ -794,7 +815,7 @@ function bounded(signal, ms) {
  * up. Bounded whole, a long read failed at the timeout however steadily it
  * came.
  */
-async function textOf(res, c, ms) {
+export async function textOf(res, c, ms) {
   const r = res.body?.getReader();
   if (!r) return c.tick(ms), res.text();
   const d = new TextDecoder();
@@ -824,9 +845,41 @@ function pause(ms, signal) {
 }
 
 /**
+ * A stream's count of attempts starts again once it stayed open this long,
+ * one keep-alive: started again at its seed, one the server ends past its
+ * head was opened every 250 ms, its query run each time. `FennecSync`'s
+ * and the native core's too.
+ */
+export const PROVED_MS = 20000;
+
+/** Whether a stream opened at `opened` (0 for one that never did) stayed open `PROVED_MS`. */
+function proved(opened) {
+  return opened > 0 && performance.now() - opened >= PROVED_MS;
+}
+
+/**
+ * Calls an app's callback where there is one: a throw is the page's
+ * (`reportError`, else a microtask's throw), never the loop's -- a throwing
+ * `onError` stopped a live query's stream for good.
+ */
+export function heard(fn, ...args) {
+  if (!fn) return;
+  try {
+    fn(...args);
+  } catch (e) {
+    if (typeof reportError === 'function') reportError(e);
+    else
+      queueMicrotask(() => {
+        throw e;
+      });
+  }
+}
+
+/**
  * A stream's `error` event as the error it is: `status` 401 and `errorCode`
  * `token_expired` where the server ended it at its token's `exp`, as it
- * refuses a request.
+ * refuses a request, and the wait it names (`retry_after`, past a bucket
+ * home's lease) as a refused open's.
  */
 function streamError(data) {
   let msg = {};
@@ -838,6 +891,8 @@ function streamError(data) {
   const e = new FennecError(msg.error ?? 'subscription error');
   if (typeof msg.status === 'number') e.status = msg.status;
   if (typeof msg.code === 'string' && msg.code) e.errorCode = msg.code;
+  const wait = waitOf({}, msg);
+  if (wait) e.retryAfter = wait;
   return e;
 }
 
@@ -900,7 +955,11 @@ export function connect(url, opts = {}) {
 }
 
 /**
- * Turns the SSE stream into events.
+ * Turns the SSE stream into events, as WHATWG's "Parsing an event stream"
+ * reads them: `\r\n`, `\n` or a lone `\r` ends a line, a value loses one
+ * leading space, `data:` lines are joined by `\n`, a nameless event is a
+ * `message` and one with no `data:` line none. Exported, it takes other
+ * services' streams, whose nameless events it dropped.
  *
  * `fetch` rather than `EventSource` because of one header: `EventSource`
  * cannot carry `Authorization`, so the token would have to travel in the
@@ -913,21 +972,27 @@ export async function* sseEvents(res) {
   // and normalized once, and the pieces stay apart in an array until an event
   // ends. `buf = (buf + piece).replace(...)` with `indexOf` from the start
   // rescanned and recopied the whole seed per piece, quadratic in its size
-  // (16 KB pieces: 20 MB 2 226 ms, 50 MB 14 003 ms, 100 MB 55 776 ms; now 8,
-  // 21 and 81 ms); `+=` then `indexOf` flattens V8's rope every time and is
+  // (16 KB pieces: 20 MB 2 226 ms, 50 MB 14 003 ms, 100 MB 55 776 ms; now 7,
+  // 20 and 40 ms); `+=` then `indexOf` flattens V8's rope every time and is
   // no better (2.6 s for 50 MB).
   let held = [];
   let tail = ''; // the last character held, for a blank line straddling two pieces
-  let cr = false; // a piece ended in `\r`: whether `\n` follows is for the next
+  // A piece ended in `\r`, which ended its line there: a `\n` starting the
+  // next is that line's end too. Held for the next piece, an event a lone
+  // `\r` ended came only with the stream's next write.
+  let cr = false;
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      if (done) return;
-      let t = decoder.decode(value, { stream: true });
-      if (cr) t = '\r' + t;
-      cr = t.endsWith('\r');
-      if (cr) t = t.slice(0, -1);
-      if (t.includes('\r')) t = t.replace(/\r\n/g, '\n');
+      let t = done ? decoder.decode() : decoder.decode(value, { stream: true });
+      if (cr && t) {
+        cr = false;
+        if (t[0] === '\n') t = t.slice(1);
+      }
+      if (t.includes('\r')) {
+        cr = t.endsWith('\r');
+        t = t.replace(/\r\n?/g, '\n');
+      }
       let from = 0;
       if (tail === '\n' && t[0] === '\n') {
         const ev = eventOf(held.join(''));
@@ -943,6 +1008,8 @@ export async function* sseEvents(res) {
         from = i + 2;
         if (ev) yield ev;
       }
+      // An event the stream ended in the middle of is none.
+      if (done) return;
       const rest = t.slice(from);
       if (rest) {
         held.push(rest);
@@ -958,12 +1025,26 @@ export async function* sseEvents(res) {
   }
 }
 
+/** The event a block of lines makes, null for none: no `data:` line. */
 function eventOf(block) {
   let name = '';
-  let data = '';
+  let data = null;
   for (const line of block.split('\n')) {
-    if (line.startsWith('event:')) name = line.slice(6).trim();
-    else if (line.startsWith('data:')) data += line.slice(5).trim();
+    // fennec's own lines read with one slice; then any line: one of no
+    // colon is a field of no value, one starting with it a comment. A
+    // seed's one line of megabytes is sliced, never copied.
+    let field, value;
+    if (line.startsWith('data: ')) (field = 'data'), (value = line.slice(6));
+    else if (line.startsWith('event: ')) (field = 'event'), (value = line.slice(7));
+    else {
+      const at = line.indexOf(':');
+      if (at === 0) continue;
+      field = at < 0 ? line : line.slice(0, at);
+      value = at < 0 ? '' : line.slice(at + 1);
+      if (value[0] === ' ') value = value.slice(1);
+    }
+    if (field === 'data') data = data === null ? value : `${data}\n${value}`;
+    else if (field === 'event') name = value;
   }
-  return name ? { name, data } : null;
+  return data === null ? null : { name: name || 'message', data };
 }

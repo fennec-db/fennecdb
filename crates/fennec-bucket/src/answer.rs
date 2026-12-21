@@ -1,9 +1,11 @@
-//! A store's answer read off the connection: its head, held to
-//! [`MAX_HEAD`] bytes and [`MAX_FIELDS`] fields, and its body, by its length
-//! or its chunks, held to what the request expects -- never read to the
-//! connection's close, never past the most its caller takes. A parser of
-//! untrusted bytes (the `bucket_answer` fuzz target): a bucket is whoever
-//! answers at its address, and a restore reads what it did not write.
+//! A store's answer read off the connection: fennec-http's reader
+//! ([`fennec_http::http::answer`]) frames it -- its head held to
+//! [`MAX_HEAD`] bytes and [`MAX_FIELDS`] fields, its body by its length or
+//! its chunks, held to what the request expects, never read to the
+//! connection's close, never past the most its caller takes -- and the
+//! fields an S3 client reads are kept here. A parser of untrusted bytes
+//! (the `bucket_answer` fuzz target): a bucket is whoever answers at its
+//! address, and a restore reads what it did not write.
 //!
 //! Only the fields the client reads are kept, each held to a length of its
 //! own; everything else is passed over, once its line is in the head's
@@ -11,14 +13,13 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+use fennec_http::http::answer::{self, number};
 use std::io::{self, BufRead, Write};
 
-/// The most a head may hold, its status line and fields together.
-pub const MAX_HEAD: usize = 16 << 10;
-/// The most fields a head may hold, a trailer's among them.
-pub const MAX_FIELDS: usize = 100;
-/// The most a chunk's size line may hold, its extensions among them.
-const MAX_CHUNK_LINE: usize = 1 << 10;
+pub use answer::{Framing, Held, MAX_FIELDS, MAX_HEAD};
+
+/// Who a refusal names.
+const WHO: &str = "the store";
 /// The longest ETag, sum or upload label kept.
 const MAX_TAG: usize = 256;
 
@@ -40,6 +41,8 @@ pub struct Head {
     pub chunked: bool,
     /// The store closes the connection after this answer.
     pub close: bool,
+    /// An HTTP/1.0 answer.
+    pub http10: bool,
     pub etag: Option<String>,
     /// `x-amz-meta-fennec-sum`: the SHA-256 of a single PUT's body, in hex.
     pub sum: Option<String>,
@@ -49,72 +52,38 @@ pub struct Head {
     pub date: Option<i64>,
     /// `Retry-After` in seconds.
     pub retry_after: Option<u64>,
+    /// `Retry-After` as a date, seconds after 1970 ([`Head::asks`]).
+    pub retry_at: Option<i64>,
     pub range: Option<Range>,
+    /// `Content-Range: bytes */<length>`: a `416`'s, the object's whole
+    /// length.
+    pub complete_length: Option<u64>,
     /// `x-amz-bucket-region`: where a 301 says the bucket is.
     pub region: Option<String>,
 }
 
-/// How an answer's body is framed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Framing {
-    /// None: a `HEAD`'s answer, a `204`, a `304`.
-    Empty,
-    Length(u64),
-    Chunked,
-}
+impl Head {
+    /// The seconds `Retry-After` asks: its number, or its date less the
+    /// answer's own `Date` -- this machine's clock, `now`, where it has none
+    /// -- and none for a date gone by. RFC 9110 §10.2.3 allows both forms;
+    /// a date was once not read, and the store's wait not kept.
+    pub fn asks(&self, now: i64) -> Option<u64> {
+        self.retry_after.or_else(|| {
+            let at = self.retry_at?;
+            u64::try_from(at.saturating_sub(self.date.unwrap_or(now))).ok()
+        })
+    }
 
-fn bad(what: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, what.into())
-}
-
-/// A line onto `out`, its `\r\n` or `\n` taken off, within `budget` bytes
-/// counted with its end: how many bytes it took. `UnexpectedEof` where the
-/// stream ends first.
-fn line<R: BufRead>(r: &mut R, out: &mut Vec<u8>, budget: usize) -> io::Result<usize> {
-    out.clear();
-    let mut taken: usize = 0;
-    loop {
-        let available = r.fill_buf()?;
-        if available.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "the store closed the connection in the middle of its answer",
-            ));
-        }
-        let (used, done) = match available.iter().position(|b| *b == b'\n') {
-            Some(i) => (&available[..i], true),
-            None => (available, false),
-        };
-        let n = used.len();
-        let room = budget.saturating_sub(taken);
-        if n >= room {
-            return Err(bad("the store's answer has a line past its head's bound"));
-        }
-        out.extend_from_slice(used);
-        // `n < room <= budget - taken`: within `budget`, a `usize`.
-        #[allow(clippy::arithmetic_side_effects)]
-        {
-            taken += n + usize::from(done);
-        }
-        r.consume(if done { n.saturating_add(1) } else { n });
-        if done {
-            if out.last() == Some(&b'\r') {
-                out.pop();
-            }
-            return Ok(taken);
+    /// Its framing, as fennec-http's reader judges it.
+    fn framed(&self) -> answer::Head {
+        answer::Head {
+            status: self.status,
+            length: self.length,
+            chunked: self.chunked,
+            close: self.close,
+            http10: self.http10,
         }
     }
-}
-
-/// Digits as a number, `None` for anything else or past `u64`.
-fn number(b: &[u8]) -> Option<u64> {
-    if b.is_empty() || b.len() > 20 {
-        return None;
-    }
-    b.iter().try_fold(0u64, |v, &c| {
-        let d = (c as char).to_digit(10)?;
-        v.checked_mul(10)?.checked_add(u64::from(d))
-    })
 }
 
 /// A field's value kept as text: printable ASCII and spaces, at most
@@ -153,6 +122,11 @@ pub fn http_date(v: &[u8]) -> Option<i64> {
     Some(crate::sign::seconds(year, month, day, hh, mm, ss))
 }
 
+/// `bytes */<length>`: the length a `416` names.
+fn complete_length(v: &[u8]) -> Option<u64> {
+    number(v.strip_prefix(b"bytes */")?)
+}
+
 /// `bytes <first>-<last>/<total>`, `first <= last < total`.
 fn content_range(v: &[u8]) -> Option<Range> {
     let v = v.strip_prefix(b"bytes ")?;
@@ -165,83 +139,14 @@ fn content_range(v: &[u8]) -> Option<Range> {
     (first <= last && last < total).then_some(Range { first, last, total })
 }
 
-/// An answer's head: its status line and its fields, up to the empty line
-/// that ends it. Held to [`MAX_HEAD`] bytes and [`MAX_FIELDS`] fields; an
-/// informational answer (`1xx`), a folded line, a length given twice
-/// unlike, or a length beside chunks is refused, as is a transfer coding
-/// other than `chunked`.
+/// An answer's head, framed by fennec-http's reader
+/// ([`answer::read_head`]: its bounds, and what it refuses), with the
+/// fields an S3 client reads kept.
 pub fn read_head<R: BufRead>(r: &mut R) -> io::Result<Head> {
-    let mut left = MAX_HEAD;
-    let mut buf = Vec::with_capacity(256);
-    let n = line(r, &mut buf, left)?;
-    left = left.saturating_sub(n);
     let mut h = Head::default();
-    let version = buf.get(..8).unwrap_or_default();
-    let http10 = match version {
-        b"HTTP/1.1" => false,
-        b"HTTP/1.0" => true,
-        _ => return Err(bad("the store's answer is no HTTP/1.x answer")),
-    };
-    let status = match buf.get(8..12) {
-        Some([b' ', a, b, c]) if [a, b, c].iter().all(|d| d.is_ascii_digit()) => {
-            number(&[*a, *b, *c]).and_then(|s| u16::try_from(s).ok())
-        }
-        _ => None,
-    };
-    let Some(status) = status.filter(|s| (200..600).contains(s)) else {
-        return Err(bad("the store's answer has no status this client takes"));
-    };
-    if buf.get(12).is_some_and(|b| *b != b' ') {
-        return Err(bad("the store's answer has no status this client takes"));
-    }
-    h.status = status;
-    h.close = http10;
-    let mut fields = 0usize;
-    loop {
-        let n = line(r, &mut buf, left)?;
-        left = left.saturating_sub(n);
-        if buf.is_empty() {
-            break;
-        }
-        fields = fields.saturating_add(1);
-        if fields > MAX_FIELDS {
-            return Err(bad(format!(
-                "the store's answer has more than {MAX_FIELDS} fields"
-            )));
-        }
-        if buf[0] == b' ' || buf[0] == b'\t' {
-            return Err(bad("the store's answer folds a field over two lines"));
-        }
-        let Some(colon) = buf.iter().position(|b| *b == b':') else {
-            return Err(bad("the store's answer has a field with no name"));
-        };
-        let (name, value) = (&buf[..colon], buf[colon..][1..].trim_ascii());
+    let framed = answer::read_head(r, WHO, |name, value| {
         let is = |n: &str| name.eq_ignore_ascii_case(n.as_bytes());
-        if is("content-length") {
-            let Some(len) = number(value) else {
-                return Err(bad("the store's answer has a length that is no number"));
-            };
-            if h.length.is_some_and(|l| l != len) {
-                return Err(bad("the store's answer gives two lengths"));
-            }
-            h.length = Some(len);
-        } else if is("transfer-encoding") {
-            if !value.eq_ignore_ascii_case(b"chunked") {
-                return Err(bad("the store's answer is in a coding other than chunks"));
-            }
-            h.chunked = true;
-        } else if is("connection") {
-            let has = |t: &[u8]| {
-                value
-                    .split(|b| *b == b',')
-                    .any(|v| v.trim_ascii().eq_ignore_ascii_case(t))
-            };
-            if has(b"close") {
-                h.close = true;
-            } else if has(b"keep-alive") {
-                h.close = false;
-            }
-        } else if is("etag") {
+        if is("etag") {
             h.etag = tag(value);
         } else if is("x-amz-meta-fennec-sum") {
             h.sum = tag(value);
@@ -251,168 +156,44 @@ pub fn read_head<R: BufRead>(r: &mut R) -> io::Result<Head> {
             h.date = http_date(value);
         } else if is("retry-after") {
             h.retry_after = number(value);
+            h.retry_at = http_date(value);
         } else if is("content-range") {
             h.range = content_range(value);
+            h.complete_length = complete_length(value);
         } else if is("x-amz-bucket-region") {
             h.region = tag(value).filter(|r| {
                 r.len() <= 64 && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             });
         }
-    }
-    if h.chunked && h.length.is_some() {
-        return Err(bad("the store's answer gives both a length and chunks"));
-    }
+    })?;
+    h.status = framed.status;
+    h.length = framed.length;
+    h.chunked = framed.chunked;
+    h.close = framed.close;
+    h.http10 = framed.http10;
     Ok(h)
 }
 
-/// How the body after `head` is framed, for a request whose answer has
-/// none when `bodiless` (a `HEAD`). A body with neither a length nor chunks
-/// is refused: read to the connection's close it would be as long as the
-/// store liked, and a cut one would pass for whole.
+/// How the body after `head` is framed ([`answer::framing`]), for a
+/// request whose answer has none when `bodiless` (a `HEAD`).
 pub fn framing(head: &Head, bodiless: bool) -> io::Result<Framing> {
-    if bodiless || head.status == 204 || head.status == 304 {
-        return Ok(Framing::Empty);
-    }
-    match (head.chunked, head.length) {
-        (true, _) => Ok(Framing::Chunked),
-        (false, Some(n)) => Ok(Framing::Length(n)),
-        (false, None) => Err(bad(
-            "the store's answer has a body with neither a length nor chunks",
-        )),
-    }
+    answer::framing(&head.framed(), bodiless, WHO)
 }
 
-/// `n` bytes of `r` into `out`.
-fn copy<R: BufRead>(r: &mut R, mut n: u64, out: &mut dyn Write) -> io::Result<()> {
-    while n > 0 {
-        let available = r.fill_buf()?;
-        if available.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "the store closed the connection in the middle of a body",
-            ));
-        }
-        let take = usize::try_from(n).map_or(available.len(), |n| n.min(available.len()));
-        out.write_all(&available[..take])?;
-        r.consume(take);
-        // `take <= n`: what is left of `n`.
-        #[allow(clippy::arithmetic_side_effects)]
-        {
-            n -= take as u64;
-        }
-    }
-    Ok(())
-}
-
-/// The body framed by `framing` into `out`, refused once it would pass
-/// `most` bytes -- by its length before a byte of it is read, by its
-/// chunks as they come: how many bytes it held.
+/// The body framed by `framing` into `out`, held to `most` bytes
+/// ([`answer::read_body`]): how many bytes it held.
 pub fn read_body<R: BufRead>(
     r: &mut R,
     framing: Framing,
     most: u64,
     out: &mut dyn Write,
 ) -> io::Result<u64> {
-    let past = |n: u64| {
-        bad(format!(
-            "the store's answer is {n} bytes or more, past the {most} it may be"
-        ))
-    };
-    match framing {
-        Framing::Empty => Ok(0),
-        Framing::Length(n) => {
-            if n > most {
-                return Err(past(n));
-            }
-            copy(r, n, out)?;
-            Ok(n)
-        }
-        Framing::Chunked => {
-            let mut total = 0u64;
-            let mut buf = Vec::with_capacity(32);
-            loop {
-                line(r, &mut buf, MAX_CHUNK_LINE)?;
-                let digits = buf
-                    .split(|b| *b == b';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_ascii();
-                if digits.is_empty() || digits.len() > 16 {
-                    return Err(bad("the store's answer has a chunk of no size"));
-                }
-                let mut size = 0u64;
-                for &d in digits {
-                    let Some(v) = (d as char).to_digit(16) else {
-                        return Err(bad("the store's answer has a chunk of no size"));
-                    };
-                    // At most 16 hex digits: below 2^64.
-                    #[allow(clippy::arithmetic_side_effects)]
-                    {
-                        size = size << 4 | u64::from(v);
-                    }
-                }
-                if size == 0 {
-                    break;
-                }
-                total = match total.checked_add(size) {
-                    Some(t) if t <= most => t,
-                    _ => return Err(past(total.saturating_add(size))),
-                };
-                copy(r, size, out)?;
-                line(r, &mut buf, 2)?;
-                if !buf.is_empty() {
-                    return Err(bad("the store's answer has a chunk longer than its size"));
-                }
-            }
-            // The trailer, passed over: fields to an empty line, within a
-            // head's bounds.
-            let mut left = MAX_HEAD;
-            for _ in 0..=MAX_FIELDS {
-                let n = line(r, &mut buf, left)?;
-                left = left.saturating_sub(n);
-                if buf.is_empty() {
-                    return Ok(total);
-                }
-            }
-            Err(bad(format!(
-                "the store's answer has more than {MAX_FIELDS} trailer fields"
-            )))
-        }
-    }
+    answer::read_body(r, framing, most, out, WHO)
 }
 
-/// A writer into memory that refuses what would take it past its bound:
-/// what a small answer -- an error, a listing, an upload's id -- is read
-/// into.
-pub struct Held {
-    pub bytes: Vec<u8>,
-    most: usize,
-}
-
-impl Held {
-    pub fn new(most: usize) -> Held {
-        Held {
-            bytes: Vec::new(),
-            most,
-        }
-    }
-}
-
-impl Write for Held {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        if b.len() > self.most.saturating_sub(self.bytes.len()) {
-            return Err(bad(format!(
-                "the store's answer is past the {} bytes it may be",
-                self.most
-            )));
-        }
-        self.bytes.extend_from_slice(b);
-        Ok(b.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+/// A writer into memory held to `most` bytes, its refusal the store's.
+pub fn held(most: usize) -> Held<'static> {
+    Held::new(most, WHO)
 }
 
 #[cfg(test)]
@@ -474,6 +255,8 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length : 1\r\n\r\n",
             "HTTP/1.1 200 OK\r\na: b\r\n folded\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
             "HTTP/1.1 200 OK\r\n",
@@ -515,6 +298,45 @@ mod tests {
             framing(&head("HTTP/1.1 200 OK\r\n\r\n").unwrap(), true).unwrap(),
             Framing::Empty
         );
+    }
+
+    /// `Retry-After` as a number, or as a date the answer's own `Date`
+    /// (this machine's clock without one) is taken from; a `416`'s length.
+    #[test]
+    fn a_retry_after_is_seconds_or_a_date() {
+        let date = "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n";
+        let asks = |field: &str, date: &str| {
+            head(&format!(
+                "HTTP/1.1 503 Slow Down\r\n{field}\r\n{date}Content-Length: 0\r\n\r\n"
+            ))
+            .unwrap()
+            .asks(784_111_000)
+        };
+        assert_eq!(asks("Retry-After: 7", date), Some(7));
+        assert_eq!(
+            asks("Retry-After: Sun, 06 Nov 1994 08:50:07 GMT", date),
+            Some(30)
+        );
+        // Its Date after it: read once the head is.
+        assert_eq!(
+            head(&format!(
+                "HTTP/1.1 503 Slow Down\r\nRetry-After: Sun, 06 Nov 1994 08:50:07 GMT\r\n{date}\r\n"
+            ))
+            .unwrap()
+            .asks(0),
+            Some(30)
+        );
+        assert_eq!(
+            asks("Retry-After: Sun, 06 Nov 1994 08:49:07 GMT", date),
+            None
+        );
+        assert_eq!(
+            asks("Retry-After: Sun, 06 Nov 1994 08:59:37 GMT", ""),
+            Some(1_377)
+        );
+        assert_eq!(asks("Retry-After: soon", date), None);
+        let h = head("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nContent-Length: 0\r\n\r\n").unwrap();
+        assert_eq!((h.complete_length, h.range), (Some(10), None));
     }
 
     #[test]

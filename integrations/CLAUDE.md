@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The integrations' invariants -- outside packages and the builders, the desktop app, Grafana's data source, the Flutter plugin's archive -- for code in `integrations/`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../CLAUDE.md).
+The integrations' invariants -- outside packages and the builders, the desktop app, Grafana's data source, the Flutter plugin's archive -- for code in `integrations/`. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../CLAUDE.md). Two of [web/CLAUDE.md](../web/CLAUDE.md)'s bind the SDKs here too: a number from 2^53 on goes out as every digit (Kotlin's and Swift's), and a client sends a request again only where it cannot have run or may run twice.
 
 ## Invariants
 

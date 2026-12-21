@@ -294,6 +294,12 @@
   "labels": [],
   "type": "gauge"
  },
+ "fennec_stream_seeds_total": {
+  "labels": [
+   "reason"
+  ],
+  "type": "counter"
+ },
  "fennec_tenants": {
   "labels": [],
   "type": "gauge"

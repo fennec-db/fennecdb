@@ -1370,6 +1370,36 @@ has.
   in the container. Rejected: a time after `will-navigate` (a slow page would
   be loaded again under itself, and a dropped one waited for), and a longer
   wait in the checks (the window never loads).
+- **GTK's start, before Electrobun's.** Twice on the Linux x64 runner the
+  app stayed with no window and never reported `ready` (`firstload` in
+  50565836851 on 20 December, `remote` and `keyring` in one run, 50749789053,
+  the next day; the arm64 job of the same commit passed both): its last
+  reports the launch and the instance guard, its log "GlobalShortcut event
+  loop failed to initialize" and no "GTK EVENT LOOP STARTED". Electrobun
+  2.0.4 runs the app in a Worker while the main thread runs gtk_init, and the
+  Worker's first evaluation of `electrobun/main` sets the global-shortcut
+  callback, whose thread opens a second X display at once
+  (linux/nativeWrapper.cpp's setGlobalShortcutCallback; its main branch the
+  same). GTK opens its display checking for an XSETTINGS manager under a
+  server grab, and inside it sets an error trap (xsettings-client.c's
+  check_manager_window, `XSetErrorHandler`), which takes libX11's
+  process-wide lock; the second `XOpenDisplay` holds that lock across its
+  connection (`_XConnectXCB`), which a grabbed server does not read until
+  the grab ends. Each waits for the other for good, and so does every
+  Electrobun call made to the main loop. In an `ubuntu:24.04` container
+  with the runner's GTK (3.24.41), libX11 (1.8.7) and Xvfb (21.1.12), a
+  program doing the same deadlocked every time the second display was
+  opened while GTK's grab was held, and never once it was opened after
+  `gtk_init` returned; unforced it came in none of 400 starts, the window
+  being one round trip wide. So the app waits for that event before
+  Electrobun's API loads: index.ts imports gtkfirst.ts first, which calls
+  the native library's `getPrimaryDisplay` (beside the executable, where
+  Electrobun's core loaded it), and that waits for gtk_init and then runs
+  on the main loop (`waitForGtk`, gtk.ts; the bundle evaluates it before
+  `init_main`, which sets the callback). `test/gtk.test.ts` holds the order
+  of the imports and the call. Rejected: a time before the import (a
+  gtk_init slower than it deadlocks as before), and waiting in the checks
+  (the app never starts).
 - **A window's first load on Windows.** Five Windows runs of the checks from
   12 to 14 November stopped at a studio window's `will-navigate` with no
   commit for the rest of their 30 s (`environment`, `storage`, `finder`,

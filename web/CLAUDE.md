@@ -172,7 +172,13 @@ module's count of such ints read (`fennec_wide`) around the replica's run
 of its write -- so a write marked `ran` sends no value that run did not
 read -- the rest walked. The module's parameters go by `JSON.stringify`,
 which it reads as JavaScript's doubles (`as_double`). `normalize` itself
-notes nothing: the module's builder runs through it.
+notes nothing: the module's builder runs through it. Kotlin's `Json.write`
+and Swift's `ValueEncoder` write an integer as every digit too, or refuse
+one past an `i64` before anything is sent, never rounding it -- Kotlin a
+`Number` of a kind it does not name by its text (`Json.other`), never by
+`toDouble()` -- and Kotlin's `Row.long()` and `int()` and Swift's
+`Value.int` answer `null` or `nil` past their type, never one saturated or
+wrapped.
 
 **[A client sends a request again only where it cannot have run or may
 run twice, and bounds every request in time.](../docs/design/js-client.md#retries)**
@@ -201,3 +207,17 @@ Swift's, Kotlin's and Dart's `FennecRemote` keep it too (`ask`, `asking`,
 coroutine or `withAbort` given up sending nothing again; Kotlin sends what
 must go once with its length fixed, which the JVM's `HttpURLConnection`
 never sends again on its own.
+A replica's transports bound a request's answer, its head and each piece,
+by 30 s and a stream's head and each piece by 90 s, past the keepalive
+every 20 s, aborting the request past either: `FennecSync`'s `#call` and
+`#stream` (`SYNC_BOUNDS`; a body past 64 KiB 30 s more each 64 KiB of its
+UTF-8, which `fetch` hides; no clock while the replica takes a piece,
+`paced`; the scenarios' runner sets none, as the native core has none),
+Kotlin's `Sync.kt`, Dart's `sync.dart`, Swift's `Sync.swift` (90 s both).
+A stream's count of attempts starts again only once it stayed open 20 s
+(`PROVED_MS`), never at its head or seed: `live()`, `subscribe()`,
+`FennecSync` and the native core, the last two held by the scenario file.
+An app's callback is called through `heard`, its throw the page's, never
+the loop's; `FennecSync` tells `onError` once the shape is cancelled and
+its retry asked for. `sseEvents` reads WHATWG's streams; a reader passes
+by an event name it does not know.
