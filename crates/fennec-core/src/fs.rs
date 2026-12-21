@@ -1310,10 +1310,10 @@ impl FileSink {
     ///
     /// `then`, a record kept after the mark -- the history an open forks
     /// where the file did not stop clean (`Database::fork_if_unclean`) --
-    /// goes in the mark's write, between the mark and the head past the
-    /// end: on the disk before the mark's kind byte is, so no state a power
-    /// cut leaves ends with the mark alone, which reads as a clean stop.
-    /// Unmarked, it is written after the cut, and synced.
+    /// goes in the mark's second write, between the mark and the head past
+    /// the end: on the disk before the mark's kind byte is, so no state a
+    /// power cut leaves ends with the mark alone, which reads as a clean
+    /// stop. Unmarked, it is written after the cut, and synced.
     pub fn cut(&mut self, len: usize, marked: bool, then: &[u8]) -> Result<u64> {
         // Out of the mapping first, which then covers no byte past the
         // file's end: a page wholly past it is the process's end to read

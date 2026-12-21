@@ -3141,6 +3141,27 @@ over no mark; the release build, arm64 macOS; the file the same
 7 123 776): what it costs that no file a power cut leaves of the cut is
 read otherwise but in the window; the browser module the same 862 018
 bytes, none of it built there.
+Measured again for the three writes at every marked cut (rusage's
+instruction counter, which counts the kernel's too, and the wall clock,
+arm64 macOS, release builds of main at e203d87e, of main again under
+another name as the control and of this tree, each open over an APFS clone
+of its file, the three binaries alternating, 5 rounds of 25 opens, medians
+of the rounds' medians, the 1-minute load 1.45 at the start and 1.68 at
+the end, 2026-12-22): an open cutting a torn last row off a file of 24
+rows, the cut 100 bytes into a sector and the history it forks in the
+mark's second write, takes 1.768 M -> 2.041 M instructions mapped (+273 k;
+the control -1 k) and 1.741 M -> 2.005 M read into memory (+264 k), of
+10 024 rows 12.356 M -> 12.632 M (+275 k; the control -3 k) and 12.666 M
+-> 12.928 M (+262 k; +5 k), and 12.0 ms -> 19.1 ms of wall time on the 24
+rows mapped, 17.6 ms -> 23.8 ms on the 10 024: two writes and two
+`F_FULLFSYNC`s more, about 3.5 ms each here. The files without a tail open
+in the count the control does, within 5 k (705 k -> 701 k, 9.632 M ->
+9.631 M mapped). An open only a crash leaves a tail for pays it, once. A
+run at a load of 2.46 to 2.30 gave the same, +258 k to +288 k with the
+control within 14 k; one beside it whose control moved 265 k was
+discarded. A binary linking the open has 192 bytes less `__text`
+(1 957 360 -> 1 957 168, the harness's, the release build), the one
+write's branch gone; the browser module builds none of it.
 Held by
 `a_cut_a_power_cut_stops_at_any_step_opens_as_the_cutting_open_read_it`
 (fs.rs: from the steps each way an open writes took, every file a power
