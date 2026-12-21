@@ -479,6 +479,33 @@ groups:
         annotations:
           summary: "A move on {{ $labels.instance }} has not recorded done in 15 minutes"
           runbook: deploy/RUNBOOK.md#placing-and-moving-a-tenant
+      - uid: fennec-tenants-unhomed
+        title: FennecTenantsUnhomed
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: fennec_router_tenants_unhomed > 0 and on (instance) fennec_router_following == 0
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: math
+              expression: is_number($A)
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $values.A.Value }} tenants {{ $labels.instance }} homes in a region that does not place them"
+          runbook: deploy/RUNBOOK.md#a-move-across-regions-not-finished
       - uid: fennec-node-unreachable
         title: FennecNodeUnreachable
         condition: B

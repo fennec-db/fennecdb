@@ -31,8 +31,10 @@ whatever writes rows -- a request, a scheduled run, a sweep's batch
 (`Router::compared`, waited for as the image takes to walk: the same rows
 at one change, or the move undone as a failed install is, both named; a
 node predating the route not compared, the move going on), the flip --
-one block with the target's identity and the hook set it holds -- the
-source deleted once the standbys were sent it (`standbys_sent`). A
+one block with the target's identity, the hook set it holds and the frozen
+source noted as a file left on its node (`Beside::left`), forgotten once
+its `DELETE` answers 204 or 404 -- the source deleted once the standbys
+were sent it (`standbys_sent`). A
 directory change is one block: a placement with what goes beside it, its
 file's identity, lineage, quota and hook set -- a promotion's too
 (`place_promoted`), a create dropping what its name kept -- and a tenant
@@ -156,11 +158,26 @@ and a pair's standby stay in the primary's region, another zone first
 (`Router::replica_node`).
 
 **[A region may keep its own directory, and leases and fails over inside itself.](../../docs/design/regions.md#region-directories)**
-A request is relayed once, never again (`regional_admin`), and a move
-across regions undoes each step where the next fails (`move_across`), its
-flip one block of the global directory -- a refusal undoing the move where
-that directory keeps the region left -- its answer's `source_removed` the
-releasing router's, and each copy that stayed noted (`remove_copies`). A
+A request is relayed once, never again (`regional_admin`). A move across
+regions is noted in the global directory before its source is frozen
+(`note_move`), noted landed once the region it goes to took its image
+(`move_landed`), and undoes each step before the release where the next
+fails (`move_across`): the note unlanded first (`move_unlanded`) -- or
+nothing touched -- then the copy deleted, or noted left (`take_back`), and
+the source thawed, the note dropped once both are done. A source takes
+writes again only under no note or an unlanded one. The release is the one
+step not undone, one whose answer was lost too (`Unmet::MayHaveRun`, 503),
+and the global router finishes a move it finds noted at its start and at
+each repair -- forward where it landed and the region it goes to holds the
+tenant, back otherwise (`finish_moves`) -- a move across regions taking back
+one that never landed first, any other move or a delete of it refused
+meanwhile (409). Its
+flip is one block of the global directory, the note dropped in it -- a
+refusal undoing the move where that directory keeps the region left -- its
+answer's `source_removed` the releasing router's, its source noted in the
+block letting it go and each copy that stayed noted (`remove_copies`); a
+home whose region's directory does not place it, asked again under its
+claim, is counted (`fennec_router_tenants_unhomed`, `placed_nowhere`). A
 node refuses a router its lease's holder superseded (409 `held_by`,
 `Lease::admits`), and another directory's grant while its lease runs.
 
