@@ -12,6 +12,7 @@ mod api_golden;
 mod chunked;
 mod cors;
 mod digests;
+mod directory_writes;
 mod fanout;
 mod gzip;
 mod hooks;

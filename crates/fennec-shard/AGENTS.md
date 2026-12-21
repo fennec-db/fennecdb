@@ -30,9 +30,15 @@ whatever writes rows -- a request, a scheduled run, a sweep's batch
 `Pool::call_streamed`), install, the two copies' digests compared
 (`Router::compared`, waited for as the image takes to walk: the same rows
 at one change, or the move undone as a failed install is, both named; a
-node predating the route not compared, the move going on), the flip in one
-statement, the source
-deleted once the standbys were sent it (`standbys_sent`). A create or an
+node predating the route not compared, the move going on), the flip --
+one block with the target's identity and the hook set it holds -- the
+source deleted once the standbys were sent it (`standbys_sent`). A
+directory change is one block: a placement with what goes beside it, its
+file's identity, lineage, quota and hook set -- a promotion's too
+(`place_promoted`), a create dropping what its name kept -- and a tenant
+forgotten with all of them (`Directory::place_with`, `remove_tenant`),
+never a statement synced apart, after which a crash or a refusal leaves a
+placement without its records or a name with another's. A create or an
 install answers once the file and its name in the directory are durable
 (`made_durable`, `fs::sync_dir`); either failing is a 500 that takes the
 file back under `<file>.lock` (`take_back_made`), never one its open took
@@ -123,7 +129,9 @@ failover could promote hold its version, a copy behind named and counted
 back, until `repair_hooks`, asking each copy its version, copies it; a
 copy that lacks it -- attached, following, a move's target before the flip,
 across regions (`Fennec-Hook-Secrets`, router to router) -- is sent it
-(`send_hooks`). Its directory holds names and versions, never a secret.
+(`send_hooks`), a standby its quota and its set each whatever the other
+answered (`sidecars_on_standby`). Its directory holds names and versions,
+never a secret.
 
 **[A tenant node runs its tenants' schedules from one thread, by name, a
 run no use of a tenant.](../../docs/design/named-statements.md#where-a-run-happens-and-once)**
@@ -149,7 +157,10 @@ and a pair's standby stay in the primary's region, another zone first
 
 **[A region may keep its own directory, and leases and fails over inside itself.](../../docs/design/regions.md#region-directories)**
 A request is relayed once, never again (`regional_admin`), and a move
-across regions undoes each step where the next fails (`move_across`). A
+across regions undoes each step where the next fails (`move_across`), its
+flip one block of the global directory -- a refusal undoing the move where
+that directory keeps the region left -- its answer's `source_removed` the
+releasing router's, and each copy that stayed noted (`remove_copies`). A
 node refuses a router its lease's holder superseded (409 `held_by`,
 `Lease::admits`), and another directory's grant while its lease runs.
 

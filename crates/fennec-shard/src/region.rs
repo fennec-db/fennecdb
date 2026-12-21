@@ -41,7 +41,7 @@
 //! reached: a router following the directory forwards from its copy, and
 //! answers a change 409 until it is promoted.
 
-use crate::directory::{Directory, State, HOME};
+use crate::directory::{Beside, Directory, State, HOME};
 use crate::upstream::{Answer, Tried};
 use crate::{body_fields, expect, field, internal, place_field, quote, region_name, Fail, Outcome};
 use crate::{read, replica_field, Config, Router};
@@ -1204,7 +1204,17 @@ impl Router {
             &src.token,
             b"",
         );
-        expect(freeze, 200, &from).map_err(thaw)?;
+        let frozen = expect(freeze, 200, &from).map_err(thaw)?;
+        // The identity the source carries frozen, where its node names one:
+        // what its file is noted by where it will not go once the tenant has
+        // left ([`Self::remove_copies`]), as a move's source within a region
+        // is. Unsynced, as every identity is: the release reads it before
+        // its block drops it.
+        if let Some(id) = crate::instances_at(&crate::fields_of(&frozen)).first() {
+            if let Err(e) = self.write_dir().note_placed(tenant, &from, Some(*id)) {
+                fennec_http::log!("tenant `{tenant}`'s frozen file went unnoted: {e}");
+            }
+        }
         let image = expect(
             self.pool
                 .call(&src.addr, "GET", &format!("{base}/file"), &src.token, b""),
@@ -1315,13 +1325,20 @@ impl Router {
         }
         let lineage = self.install(tenant, &to, image, quota, hooks)?;
         let base = format!("/_admin/tenants/{tenant}");
-        let recorded = {
-            let mut dir = self.write_dir();
-            dir.place(tenant, &to, State::Active)
-                .and_then(|_| dir.set_quota(tenant, quota))
-                .and_then(|_| dir.set_lineage(tenant, lineage.as_deref()))
-                .and_then(|_| dir.set_hook_set(tenant, hook_set(hooks).as_ref()))
-        };
+        // Recorded in one block, its quota, lineage and hook set beside its
+        // placement ([`Directory::place_with`]).
+        let set = hook_set(hooks);
+        let recorded = self.write_dir().place_with(
+            tenant,
+            &to,
+            State::Active,
+            Beside {
+                lineage: Some(lineage.as_deref()),
+                quota: Some(quota),
+                hooks: Some(set.as_ref()),
+                ..Beside::default()
+            },
+        );
         if let Err(e) = recorded {
             if let Ok(n) = self.node(&to) {
                 let _ = self.pool.call(&n.addr, "DELETE", &base, &n.token, b"");
@@ -1353,48 +1370,74 @@ impl Router {
     /// this directory has been sent the change. Whether the copy on its
     /// node went.
     fn release_held(&self, tenant: &str) -> Outcome<bool> {
-        let (from, replica) = {
-            let dir = self.read_dir();
-            let p = dir
-                .placement(tenant)
-                .ok_or_else(|| Fail(404, format!("no tenant `{tenant}` in the directory")))?;
-            (p.node.clone(), dir.replica(tenant).map(str::to_string))
-        };
+        let copies = self
+            .copies(tenant)
+            .ok_or_else(|| Fail(404, format!("no tenant `{tenant}` in the directory")))?;
         self.write_dir().remove_tenant(tenant).map_err(internal)?;
-        self.lease_now(&from);
-        Ok(self.remove_copies(tenant, &from, replica.as_deref()))
+        self.lease_now(&copies.from);
+        Ok(self.remove_copies(tenant, &copies))
     }
 
-    /// Deletes what a tenant that left `from` left behind: its standby's
-    /// copy, its replica's, and its own, once every standby router has been
-    /// sent the change -- one forwarding from a directory before it would
-    /// find the node holding the tenant no more. Whether its own went.
-    fn remove_copies(&self, tenant: &str, from: &str, replica: Option<&str>) -> bool {
+    /// `tenant`'s copies on this directory's nodes, and the identities its
+    /// files carry as this router placed them (`files`) -- its frozen
+    /// source's as the export's freeze answered it -- read before its
+    /// records go: `None` where the directory places it nowhere.
+    fn copies(&self, tenant: &str) -> Option<Copies> {
+        let dir = self.read_dir();
+        let from = dir.placement(tenant)?.node.clone();
+        let replica = dir.replica(tenant).map(str::to_string);
+        Some(Copies {
+            source: dir.placed_instance(tenant, &from).into_iter().collect(),
+            standby: dir.standby(&from).map(str::to_string),
+            replica_ids: (replica.as_deref())
+                .and_then(|r| dir.placed_instance(tenant, r))
+                .into_iter()
+                .collect(),
+            replica,
+            from,
+        })
+    }
+
+    /// Deletes what a tenant that left `copies.from` left behind: its
+    /// standby's copy, its replica's, and its own, once every standby
+    /// router has been sent the change -- one forwarding from a directory
+    /// before it would find the node holding the tenant no more. Each that
+    /// stays is noted as left there ([`Router::left_on`]) under the
+    /// identity its file carried, as a move's source within a region is:
+    /// logged alone, a source that would not go stayed frozen on its node
+    /// for good, which no repair took back and `files_left` never counted.
+    /// Whether its own went.
+    fn remove_copies(&self, tenant: &str, copies: &Copies) -> bool {
         self.standbys_sent();
+        let from = copies.from.as_str();
         let base = format!("/_admin/tenants/{tenant}");
+        let left = |node: &str, what: &str, why: &str, ids: &[u64]| {
+            fennec_http::log!("tenant `{tenant}`'s {what} on `{node}` stayed: {why}");
+            let why =
+                format!("{what} of a tenant moved to another region, that would not go: {why}");
+            self.left_on(tenant, node, &why, ids);
+        };
         if let Some(w) = self.on_standby(from, "DELETE", &base) {
-            fennec_http::log!("tenant `{tenant}`'s replica on `{from}`'s standby stayed: {w}");
-        }
-        if let Some(r) = replica.and_then(|r| self.read_dir().node(r).cloned()) {
-            if !matches!(
-                self.pool.call(&r.addr, "DELETE", &base, &r.token, b""),
-                Ok((204 | 404, _))
-            ) {
-                fennec_http::log!("tenant `{tenant}`'s replica on {} stayed", r.addr);
+            if let Some(s) = &copies.standby {
+                left(s, "standby's copy", &w, &[]);
             }
         }
-        let removed = match self.node(from) {
-            Ok(n) => matches!(
-                self.pool.call(&n.addr, "DELETE", &base, &n.token, b""),
-                Ok((204 | 404, _))
-            ),
-            Err(_) => false,
+        if let Some(r) = &copies.replica {
+            if let Ok(n) = self.node(r) {
+                let gone = self.pool.call(&n.addr, "DELETE", &base, &n.token, b"");
+                if !matches!(gone, Ok((204 | 404, _))) {
+                    left(r, "replica", &crate::said(r, &gone), &copies.replica_ids);
+                }
+            }
+        }
+        let gone = match self.node(from) {
+            Ok(n) => self.pool.call(&n.addr, "DELETE", &base, &n.token, b""),
+            Err(Fail(_, w)) => Err(std::io::Error::other(w)),
         };
+        let removed = matches!(gone, Ok((204 | 404, _)));
         if !removed {
-            fennec_http::log!(
-                "tenant `{tenant}` left `{from}`, but its copy there could not be removed; it is \
-                 frozen there and no longer routed to"
-            );
+            let why = crate::said(from, &gone);
+            left(from, "frozen source", &why, &copies.source);
         }
         removed
     }
@@ -1561,7 +1604,10 @@ impl Router {
         };
         // Let go of in `from`, where it keeps its own directory: before the
         // home moves, so no lease there names it once it takes writes in
-        // `into`.
+        // `into`. Whether the source went is that router's answer: taken
+        // as `true` whatever it said, a source its node would not delete
+        // was reported gone.
+        let mut removed_there = true;
         if keeps_from {
             let released = self
                 .ask_region(
@@ -1572,25 +1618,73 @@ impl Router {
                     b"",
                 )
                 .and_then(|a| answered(a, 200, from));
-            if let Err(f) = released {
+            match released {
+                Ok((_, _, body)) => {
+                    removed_there = !crate::fields_of(&body).iter().any(|(k, v)| {
+                        k == "source_removed" && *v == fennec_core::prelude::Value::Bool(false)
+                    });
+                }
+                Err(f) => {
+                    unland();
+                    thaw();
+                    crate::metrics::moved(false, started.elapsed());
+                    return Err(f);
+                }
+            }
+        }
+        // What the tenant leaves on this directory's nodes, read before the
+        // flip drops its records.
+        let copies = (!keeps_from).then(|| self.copies(tenant)).flatten();
+        // The flip, one block of the global directory: the placement, or
+        // the home, and beside it the lineage, the quota and the hook set
+        // where this directory now places the tenant -- its region's
+        // directory keeps them otherwise, and its records here, its
+        // replica's too, go ([`Directory::place_with`]). Written a statement
+        // at a time, a refusal after the placement answered 500 for a move
+        // that had happened, its copies kept and its lineage dropped.
+        let set = hook_set(hooks.as_deref());
+        let flipped = match keeps_into {
+            false => self.write_dir().place_with(
+                tenant,
+                &to,
+                State::Active,
+                Beside {
+                    lineage: Some(lineage.as_deref()),
+                    quota: Some(quota.as_deref()),
+                    hooks: Some(set.as_ref()),
+                    ..Beside::default()
+                },
+            ),
+            true => self.write_dir().place_with(
+                tenant,
+                &format!("{HOME}{into}"),
+                State::Active,
+                Beside {
+                    lineage: Some(None),
+                    quota: Some(None),
+                    hooks: Some(None),
+                    no_replica: true,
+                    ..Beside::default()
+                },
+            ),
+        };
+        if let Err(e) = flipped {
+            // Nothing points at `into`. A source this directory keeps is
+            // there still, frozen: the move is undone as a refused release
+            // undoes it. One `from`'s router let go of is not, its copies
+            // gone: the tenant is in `into` alone, which the global
+            // directory does not route to.
+            if !keeps_from {
+                fennec_http::log!(
+                    "tenant `{tenant}` stays on `{source}`: the global directory could not \
+                     record its move to {}: {e}",
+                    region_name(into)
+                );
                 unland();
                 thaw();
                 crate::metrics::moved(false, started.elapsed());
-                return Err(f);
+                return Err(internal(e));
             }
-        }
-        // The flip: one statement of the global directory, and the lineage
-        // where this directory now places the tenant -- its region's
-        // directory keeps it otherwise.
-        let flipped = {
-            let mut dir = self.write_dir();
-            match keeps_into {
-                false => dir.place(tenant, &to, State::Active),
-                true => dir.place_home(tenant, into),
-            }
-            .and_then(|_| dir.set_lineage(tenant, lineage.as_deref()))
-        };
-        if let Err(e) = flipped {
             fennec_http::log!(
                 "tenant `{tenant}` is in {} on `{to}`, but the global directory could not record \
                  it: {e}",
@@ -1602,15 +1696,6 @@ impl Router {
             // Arrived in a region this directory keeps: leased, its quota
             // and copies as a move's.
             false => {
-                if let Some(q) = &quota {
-                    if let Err(e) = self.write_dir().set_quota(tenant, Some(q)) {
-                        fennec_http::log!("tenant `{tenant}`'s quota stayed unrecorded: {e}");
-                    }
-                }
-                let recorded = hook_set(hooks.as_deref());
-                if let Err(e) = self.write_dir().set_hook_set(tenant, recorded.as_ref()) {
-                    fennec_http::log!("tenant `{tenant}`'s hook secrets stayed unrecorded: {e}");
-                }
                 self.lease_now(&to);
                 self.after_arrival(tenant, &to);
                 replica_field(&self.replicate(tenant, &to))
@@ -1618,19 +1703,12 @@ impl Router {
             true => replica,
         };
         // Left a region this directory keeps: its node leased without it,
-        // its records and copies here gone.
-        let removed = match keeps_from {
-            true => true,
-            false => {
-                let replica = self.read_dir().replica(tenant).map(str::to_string);
-                {
-                    let mut dir = self.write_dir();
-                    let _ = dir.set_quota(tenant, None);
-                    let _ = dir.set_hook_set(tenant, None);
-                    let _ = dir.set_replica(tenant, None);
-                }
+        // its copies here gone, each that stays noted.
+        let removed = match copies {
+            None => removed_there,
+            Some(copies) => {
                 self.lease_now(&source);
-                self.remove_copies(tenant, &source, replica.as_deref())
+                self.remove_copies(tenant, &copies)
             }
         };
         crate::metrics::moved(true, started.elapsed());
@@ -1667,6 +1745,17 @@ fn hooks_in(header: Option<&str>, status: u16) -> Outcome<Option<Vec<u8>>> {
 /// What a move's export takes off the source: its image, its quota, its
 /// node and its hook secrets.
 type Exported = (Vec<u8>, Option<String>, String, Option<Vec<u8>>);
+
+/// A tenant's copies on a directory's nodes as it leaves them for another
+/// region ([`Router::copies`]): the node holding it and the identity its
+/// file carries, its pair's standby, and its replica and that file's.
+struct Copies {
+    from: String,
+    source: Vec<u64>,
+    standby: Option<String>,
+    replica: Option<String>,
+    replica_ids: Vec<u64>,
+}
 
 /// What a directory records of a set of hook secrets a copy took whole:
 /// its names and version, no copy behind.

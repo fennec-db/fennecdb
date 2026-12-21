@@ -16,16 +16,16 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const REPL: &str = "tenant-replication";
 
-struct Node {
+pub(crate) struct Node {
     addr: String,
     port: u16,
     dir: PathBuf,
-    tenants: Arc<Tenants>,
+    pub(crate) tenants: Arc<Tenants>,
 }
 
 impl Drop for Node {
@@ -35,7 +35,7 @@ impl Drop for Node {
 }
 
 /// A node; `follows` makes it the standby of the node at that address.
-fn node(tag: &str, follows: Option<&str>) -> Node {
+pub(crate) fn node(tag: &str, follows: Option<&str>) -> Node {
     fennec_http::audit::set_delay(0);
     let dir = std::env::temp_dir().join(format!("fennec-shard-hooks-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -67,22 +67,30 @@ fn node(tag: &str, follows: Option<&str>) -> Node {
 }
 
 fn router(replicas: bool) -> u16 {
+    router_with(replicas).0
+}
+
+/// [`router`], and its directory's database, for a test to make its
+/// writes fail.
+pub(crate) fn router_with(replicas: bool) -> (u16, Arc<RwLock<fennec_core::prelude::Database>>) {
     let cfg = Config {
         addr: "127.0.0.1:0".into(),
         upstream_timeout: Duration::from_secs(10),
         replicas,
         ..Config::default()
     };
-    let router = Router::new(Directory::in_memory(), cfg);
+    let dir = Directory::in_memory();
+    let db = Arc::clone(dir.db());
+    let router = Router::new(dir, cfg);
     let listener = router.bind().unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let _ = router.serve_on(listener);
     });
-    port
+    (port, db)
 }
 
-fn register(port: u16, name: &str, nd: &Node, token: &str, standby: Option<&str>) {
+pub(crate) fn register(port: u16, name: &str, nd: &Node, token: &str, standby: Option<&str>) {
     let standby = standby.map_or(String::new(), |s| format!(r#","standby":"{s}""#));
     let body = format!(r#"{{"addr":"{}","token":"{token}"{standby}}}"#, nd.addr);
     let (status, body, _) = call(port, "PUT", &format!("/_shard/nodes/{name}"), &[], &body);
@@ -90,7 +98,7 @@ fn register(port: u16, name: &str, nd: &Node, token: &str, standby: Option<&str>
 }
 
 /// The status, body and head of `method target`.
-fn call(
+pub(crate) fn call(
     port: u16,
     method: &str,
     target: &str,
@@ -116,7 +124,7 @@ fn call(
     (status, body.to_string(), head.to_string())
 }
 
-fn query(port: u16, tenant: &str, sql: &str) -> (u16, String) {
+pub(crate) fn query(port: u16, tenant: &str, sql: &str) -> (u16, String) {
     let mut body = String::from("{\"query\":");
     fennec_core::json::escape_into(&mut body, sql);
     body.push('}');
@@ -660,7 +668,7 @@ impl Gate {
     }
 
     /// Ends unsent every request whose line holds `part` from now.
-    fn cut(&self, part: &str) {
+    pub(crate) fn cut(&self, part: &str) {
         self.state.0.lock().unwrap().cut = Some(part.to_string());
     }
 
@@ -936,4 +944,133 @@ fn a_set_kept_with_key_delivery_moves_with_its_tenant() {
         assert_eq!(armed(listed, "pushed"), Some(false), "{listed}");
         assert_eq!(armed(listed, "paid"), Some(true), "{listed}");
     }
+}
+
+/// A standby recorded for a node is sent each of its tenants' quota and
+/// hook secrets, each whatever the other's answer: one whose quota it does
+/// not take still holds the set, and one that takes neither is named
+/// behind -- counted, logged at a failover onto it, and copied the set by
+/// the repair once it answers. Chained, a quota not taken sent no set and
+/// noted nothing, and a failover onto that standby promoted a copy
+/// answering every event 401, unsaid.
+#[test]
+fn a_standby_that_does_not_take_a_quota_is_sent_the_hook_secrets_all_the_same() {
+    // What the gate in front of the standby ends unsent: its quota alone,
+    // or its quota and its set.
+    for (tag, cut, both) in [
+        ("sidequota", "PUT /_admin/tenants/acme/quota ", false),
+        ("sideboth", "PUT /_admin/tenants/acme/", true),
+    ] {
+        let n1 = node(&format!("{tag}1"), None);
+        let n2 = node(&format!("{tag}2"), Some(&n1.addr));
+        let gate = Gate::to(&n2.addr);
+        let port = router(false);
+        register(port, "n1", &n1, &format!("adm-{tag}1"), None);
+        let body = format!(r#"{{"addr":"{}","token":"adm-{tag}2"}}"#, gate.addr);
+        let (status, body, _) = call(port, "PUT", "/_shard/nodes/n2", &[], &body);
+        assert_eq!(status, 201, "{body}");
+        create(port, "acme", "n1");
+        let target = "/_shard/tenants/acme/quota";
+        let (status, body, _) = call(port, "PUT", target, &[], r#"{"rows":1000}"#);
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = set_hook(port, "acme", "stripe", "whsec_side");
+        assert_eq!(status, 200, "{body}");
+        let held = version_on(&n1, "acme");
+        assert!(held.is_some());
+
+        // The pair recorded: the standby takes its copy and its follow,
+        // and the gate ends what it was told to.
+        gate.cut(cut);
+        register(port, "n1", &n1, &format!("adm-{tag}1"), Some("n2"));
+        let (_, listing, _) = call(port, "GET", "/_shard/tenants/acme/hooks", &[], "");
+        let (_, scrape, _) = call(port, "GET", "/_metrics", &[], "");
+        if !both {
+            assert_eq!(
+                version_on(&n2, "acme"),
+                held,
+                "{tag}: the standby holds the set"
+            );
+            assert!(listing.contains(r#""behind":[]"#), "{tag}: {listing}");
+            continue;
+        }
+        assert_eq!(version_on(&n2, "acme"), None, "{tag}");
+        assert!(listing.contains(r#""behind":["n2"]"#), "{tag}: {listing}");
+        assert!(
+            scrape.contains("\nfennec_router_tenants_hooks_behind 1\n"),
+            "{tag}: {scrape}"
+        );
+
+        // Answering again, the standby is copied the set by the repair.
+        gate.open();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while version_on(&n2, "acme") != held {
+            assert!(
+                Instant::now() < deadline,
+                "{tag}: the repair never copied the set"
+            );
+            let (status, body, _) = call(port, "POST", "/_shard/replicas", &[], "");
+            assert!(status == 200 || status == 502, "{body}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (_, listing, _) = call(port, "GET", "/_shard/tenants/acme/hooks", &[], "");
+        assert!(listing.contains(r#""behind":[]"#), "{tag}: {listing}");
+    }
+}
+
+/// A move within a region records the hook set its target holds in its
+/// flip's block: a set the directory does not take undoes the move -- the
+/// tenant on its source, taking events and writes, the target holding no
+/// file of it. Recorded after the flip, the refusal was logged and the
+/// move answered 200, and a tenant whose set no record named then sent
+/// none to the standby and the replica made after it.
+#[test]
+fn a_move_whose_hook_set_the_directory_does_not_take_is_undone() {
+    let n1 = node("unset1", None);
+    let n2 = node("unset2", None);
+    let (port, db) = router_with(false);
+    register(port, "n1", &n1, "adm-unset1", None);
+    register(port, "n2", &n2, "adm-unset2", None);
+    create(port, "acme", "n1");
+    let (status, body) = set_hook(port, "acme", "stripe", "whsec_unset");
+    assert_eq!(status, 200, "{body}");
+    let held = version_on(&n1, "acme");
+    assert!(held.is_some());
+
+    let refusing = crate::directory_writes::refuse(&db, "hook_sets");
+    let (status, body, _) = call(
+        port,
+        "POST",
+        "/_shard/tenants/acme/move",
+        &[],
+        r#"{"to":"n2"}"#,
+    );
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("the directory's disk is gone"), "{body}");
+    let (_, list, _) = call(port, "GET", "/_shard/tenants", &[], "");
+    assert!(
+        list.contains(r#""name":"acme","node":"n1","state":"active""#),
+        "{list}"
+    );
+    assert!(n2.tenants.names().is_empty(), "{:?}", n2.tenants.names());
+    let (status, body, _) = event(port, "acme", "stripe", "whsec_unset", "evt_1", "o-1");
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = query(port, "acme", "put journal {what: 'after'}");
+    assert_eq!(status, 200, "{body}");
+
+    // With the directory taking it, the move records the set beside its
+    // placement.
+    refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (status, body, _) = call(
+        port,
+        "POST",
+        "/_shard/tenants/acme/move",
+        &[],
+        r#"{"to":"n2"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(version_on(&n2, "acme"), held);
+    let (_, listing, _) = call(port, "GET", "/_shard/tenants/acme/hooks", &[], "");
+    assert!(listing.contains(r#""name":"stripe""#), "{listing}");
+    let (status, body, replayed) = event(port, "acme", "stripe", "whsec_unset", "evt_1", "o-1");
+    assert_eq!((status, replayed), (200, true), "{body}");
 }

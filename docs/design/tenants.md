@@ -27,7 +27,7 @@ export; whatever writes rows holds it shared and looks at the flag under
 it -- a request for its handling, a scheduled run, and each batch of the
 `@ttl` sweep (`tenants::Fence`, `sweep::pass_held`), which before held neither and
 deleted rows past their time on a frozen source after its export. A move is freeze, copy the image, install, flip the directory in one
-statement, delete the source; the change sequence travels in the image, so a
+block ([below](#a-directory-change-is-one-block)), delete the source; the change sequence travels in the image, so a
 caught-up subscriber resumes on the target without a reseed. A tenant's
 file is on disk with its name before a create or an install answers that
 it is there, as every file renamed into a database's place is
@@ -859,6 +859,108 @@ standby forwards by, which the file does not hold and the digest does not
 cover; `catching_up_gives_the_maps_a_reading_gives` holds them to a
 reading of the file.
 
+### A directory change is one block
+
+**A placement and what goes beside it land in one block, and a tenant is
+forgotten in one** (`Directory::place_with`, `Directory::remove_tenant`,
+`Beside`, `Directory::place_promoted`). A create writes its file's
+identity, its placement, its lineage and its quota, and drops what its
+name kept of a tenant before it -- a quota, a hook set, a replica; a
+promotion its placement, the identity it minted, the lineage its node
+names where it is another and the history it forked (`Promoted`); a move's
+flip the target's identity, the placement and the hook set the target
+holds; a tenant taken in from another region its
+placement, lineage, quota and hook set; a move across regions' flip the
+placement or the home and the same records, or their drop where the
+tenant leaves the global directory's region ([regions.md](regions.md#region-directories));
+a removal the placement, the files' identities, lineage, quota, hook set
+and replica. Each is one `execute_block` and one sync: the engine's block
+is one record ([engine.md](engine.md#blocks)), so a crash leaves all of it
+or none, a refusal of any statement puts back the rest, and a router
+following the directory reads it whole. `files` and `hook_sets`, made on
+demand, are made first, apart, as `note_placed` and `set_hook_set` made
+them; a lineage replaced is its delete and its put in one block
+(`put_lineage`), two syncs before.
+
+*Found by the third outside review* (findings 20, 23 and 29, with 22 and
+26 in the same writes). Each record was a statement synced on its own. A
+removal was up to six writes -- identities unsynced, the placement, then
+lineage, quota, hook set and replica each synced -- so a crash after the placement
+left the rest under the name, and a tenant made again there was sent the
+old quota at its standby, counted its hooks behind for good and listed an
+old copy among those a failover could promote. A move across regions
+flipped the home, then dropped the lineage apart: refused there, it
+answered 500 for a move that had happened, its copies and records kept in
+the region it left. A move within one recorded its target's hook set after
+the flip, a refusal logged and the move answered 200: a tenant no record
+named before then sent no set to the standby and the replica made after
+it. A create wrote its lineage after its placement: refused, the file was
+taken back and the placement stayed, on a node holding no file. Its
+review found two more: a create recorded its quota after its placement,
+and a promotion of another lineage synced the lineage before its
+placement, so a router stopped between the two left a tenant placed with
+no quota on a node never sent one -- the create sent again refused 409 --
+or a lineage naming the promoted file and a placement naming the node it
+was promoted off. A removal in one block leaves no new records under a
+name; a create dropping its name's in its own block -- no sync more, a
+quota's and a replica's row dropped only where the maps, read from the
+file, know one, as `set_quota` and `set_replica` drop them -- clears those a
+router from before left. Clearing at a create alone was not taken: a
+router following the directory would read a removed tenant's quota and
+replica until its name was made again.
+
+*Held by* `a_tenant_is_forgotten_whole_or_not_at_all`,
+`a_placement_lands_with_what_goes_beside_it_or_not_at_all` and
+`a_promotion_lands_with_its_lineage_or_not_at_all` (the directory, a
+plugin refusing one of the block's statements: every row in place and the
+maps read again saying what they said), and through the router by
+`a_create_whose_lineage_the_directory_refuses_places_nothing`,
+`a_create_whose_quota_the_directory_refuses_places_nothing` (every write
+refused from the quota's on, as a disk gone stops them),
+`a_create_clears_what_its_name_kept_of_a_tenant_before_it`,
+`a_move_whose_hook_set_the_directory_does_not_take_is_undone` and
+`a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone`;
+each fails with its records written a block apiece. Not yet whole: a
+move's source is noted as left only once its `DELETE` failed, not in the
+flip's block, so a router stopped between the two leaves it unnoted; and a
+move across regions whose flip the global directory refuses after a
+region keeping its own released the tenant is not undone. Both are
+planned before 1.0.
+
+*Cost.* Fewer syncs on the router's admin paths, none on a request's
+path: a create's three (the placement, then the lineage's delete and its
+put) are one, a move's flip one or two (the placement, the hook set) one,
+a removal two to five (the placement, the lineage, then the quota, the
+hook set and the replica where each is) one, a tenant taken in from
+another region three to five one, and a move across regions' flip two to
+five one. A sync that finds nothing appended since the last costs nothing,
+so a create's lineage delete of no row was free and a create paid two. On a
+directory file alone (`m1-air`, APFS: one sync about 3.7 ms), the
+router's writes as each tree writes them, 200 each, five ABAB turns a side
+at loads of 2.6-3.0, medians: a create 7.37 -> 3.79 ms, a move's flip with
+its hook set 7.69 -> 3.83, a removal 16.0 -> 3.65 (half the tenants with a
+quota and a replica). Through the router over HTTP, one node, 100 each and
+four turns a side at loads of 2.2-3.0, a delete went 10.7 -> 5.7 ms the
+median, every run of this tree below every run of the base; a create
+(25.4 against 26.6) and a move (31.5 against 34.1, the same one sync each
+side with no hook set) moved inside their runs' spread of 7-9 ms, the
+node's own fsyncs and the image's copy most of what they cost.
+`fennec-shard`'s stripped release binary grew 16 528 bytes (6 068.3 ->
+6 084.4 KB, aarch64-apple-darwin, `make size-report BIN=fennec-shard`), its
+code 10 624: `place_with` 5.3 KB, the lineage's statements, `copies` and the
+notes of what a move across regions left, less `note_placed`,
+`set_hook_set` and `put_lineage`, which build their statements by the same
+helpers now. The review's two more, on the same machine and file, 100
+each, five ABAB turns a side at loads of 2.0-2.8, medians: a create with a
+quota 8.93 -> 4.00 ms and a promotion of another lineage 8.97 -> 4.00, one
+sync each where there were two; a create without one and a promotion of
+the same lineage stayed at the fsync's 4-5 ms. In process over an
+in-memory directory, which no sync hides, 2 000 each: a create 7.6 -> 8.7
+us -- the hook set's delete, where `hook_sets` is made; a quota's and a
+replica's cost nothing where the maps know none -- one with a quota 9.0 ->
+10.0, a promotion of another lineage 12.0 -> 9.8 and of the same 8.5 ->
+8.3.
+
 ### A move's copies compared
 
 **A move compares its two copies before its flip** (`Router::compared`).
@@ -1133,7 +1235,9 @@ install unanswered, a follow whose answer was lost. Each row carries the
 identities the router's calls in the operation that left the file learned
 (`leftovers.instances`, space-separated): the create's for a create taken
 back, the install's for a move undone, the freeze's for a move's source
-that would not go -- one is minted at the freeze where the file had none,
+that would not go -- within a region, or across one keeping its own
+directory, whose export notes it beside the source's placement for the
+release to read (`remove_copies`) -- one is minted at the freeze where the file had none,
 made before identities or promoted, known to no router where the move is
 thawed -- the `PUT`'s for an attach that failed, which its follow proposes
 again, and the recorded one with it where the follow was over a file

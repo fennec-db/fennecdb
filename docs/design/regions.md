@@ -73,9 +73,35 @@ back after, and a move across regions (`move_across`) freezes and exports
 in one directory, installs and records in the other, releases in the first
 -- whose directory then places the tenant nowhere, so no lease names it,
 and a source restarted takes no write before a grant from there -- and only
-then flips the home, one statement; each step undone where the next fails,
+then flips the home; each step undone where the next fails,
 so a region not reached refuses it 503 with `Retry-After` and nothing
-changed. A router relays a change it does not keep once (`regional_admin`),
+changed. The flip is one block of the global directory
+(`Directory::place_with`): the placement or the home and, beside it, the
+lineage, quota and hook set where the global directory now places the
+tenant, or those records and its replica's dropped where it leaves a
+region the global directory keeps. Written as a placement and then a
+lineage, each synced -- the third outside review's finding -- a refused
+lineage answered 500 for a home already moved, the tenant's quota, hook
+set and copies kept in the region it had left; now the block is refused
+whole and, where the global directory keeps the region left, the move is
+undone as a refused release is, the copy in `into` deleted and the source
+thawed (`a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone`).
+Where the region left keeps its own directory, its router has released the
+tenant and deleted its copies by then, so a refused flip is not undone: the
+tenant stays in `into` alone, which the global directory does not route
+to, until an operator acts -- a move's intent recorded before the release,
+for a router to finish, is planned before 1.0. The release answers whether
+the source went (`source_removed`), which the move answers as said -- read
+as `true` whatever it said, a source its node would not delete was
+reported gone -- and the releasing router, as the global router for a
+region it keeps, notes each copy that stays, the source under the identity
+its freeze answered, as a file left (`remove_copies`, `left_on`): counted
+by `fennec_router_files_left` and taken back by its node at the next repair
+(`a_source_that_would_not_go_after_a_move_across_regions_is_said_and_noted`,
+its tenant arrived in that region by a move, whose taking in records no
+identity: the freeze's is the only one naming the file, and noted with
+none, no repair took it back). A standby's copy that stays is noted with
+no identity, which no repair takes back: an operator removes it. A router relays a change it does not keep once (`regional_admin`),
 a region's to the global router, the global router's to the region's under
 `Fennec-Global`, which is carried out and never relayed on; a deployment
 whose regions keep none returns before reading a body (`route_global`), as

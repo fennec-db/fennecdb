@@ -127,10 +127,10 @@ armed, `Hook::delivery`, `Store::armed`) -- kept more than twice the
 tolerance and `SKEW_MS`. A sender is
 told 2xx only once its event
 is durable whatever `--sync` says (`hooks::taken` flushes as `--sync
-always` does), and a standby holds it (`Feed::standby_sent`, an archiver's
+always` does), and a standby is sent it (`Feed::standby_sent`, an archiver's
 or a read replica's stream none, each saying so on its request; else 503),
 or where resending changes nothing, a replay no sooner than its first try,
-a standby holding its key's block (`HeldKey::seq`); a tenant's asked of its
+a standby sent its key's block (`HeldKey::seq`); a tenant's asked of its
 lease after (`answered_under_lease`, 500 `outcome: unknown`). Any other
 answer is the refusal's status, told as a scoped caller is
 (`hooks::told`), never a 410 or a 3xx.
