@@ -283,6 +283,9 @@ fn remote(url: &str, up: &mcp::bridge::Upstream) -> Code {
             " with no token"
         }
     );
+    if let Some(said) = up.plain_past_loopback() {
+        eprintln!("fennec mcp: {said}");
+    }
     match mcp::bridge::bridge(up, io::stdin().lock(), io::stdout().lock()) {
         Ok(()) => Code::Ok,
         Err(e) => {

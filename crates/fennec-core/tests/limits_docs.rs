@@ -99,6 +99,7 @@ const UNWINDING: &str = "crates/fennec-core/src/engine/unwinding.rs";
 const MAINTENANCE: &str = "crates/fennec-core/src/engine/maintenance.rs";
 const HTTP: &str = "crates/fennec-http/src/lib.rs";
 const MCP_SRC: &str = "crates/fennec-http/src/mcp/mod.rs";
+const BRIDGE: &str = "crates/fennec-http/src/mcp/bridge.rs";
 
 /// Every row's entry, in the page's order.
 fn rows(problems: &mut Vec<String>) -> Vec<Row> {
@@ -775,6 +776,42 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
                 ),
                 (MCP, "a_caller_past_its_rate_is_told_when_to_call_again"),
             ]),
+        ),
+        row(
+            "an MCP message over stdio, and the answer fennec mcp --url reads",
+            vec![src(MCP_SRC, "", "pub(crate) const LINE_MOST: usize = ")],
+            "mcp::LINE_MOST",
+            Held::Driven(&[
+                (
+                    MCP,
+                    "a_stdio_line_past_its_bound_is_refused_and_the_next_is_served",
+                ),
+                (BRIDGE, "an_answer_is_read_by_its_framing_and_held_to_its_bounds"),
+                (
+                    BRIDGE,
+                    "a_server_s_answer_out_of_bounds_is_the_bridge_s_error_and_the_next_message_is_served",
+                ),
+            ]),
+        ),
+        row(
+            "the fennec mcp --url bridge's wait between two bytes",
+            vec![src(BRIDGE, "", "const IDLE_SECS: u64 = ")],
+            "mcp::bridge::IDLE",
+            Held::Typed(
+                "a wait of a minute is no test's to make: the bound is a field of the bridge's \
+                 `Upstream`, `IDLE` where `parse` makes one, which the tests set to 300 ms and \
+                 drive through a server that never answers and one that never reads",
+                &[
+                    (
+                        BRIDGE,
+                        "a_server_s_answer_out_of_bounds_is_the_bridge_s_error_and_the_next_message_is_served",
+                    ),
+                    (
+                        BRIDGE,
+                        "a_server_that_reads_nothing_holds_a_message_no_longer_than_its_bound",
+                    ),
+                ],
+            ),
         ),
         row(
             "rows a named statement's call examines",

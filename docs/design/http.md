@@ -498,7 +498,15 @@ transport's answer is asked of the lease after (`answered_under_lease`,
 `answered_at_home`), which reads the request as a write and says its
 outcome is unknown, the tool's 503 never shown: safe, nothing landed. The
 audit's `mcp` line names the tenant, as a schema change's does; no line
-names a caller beyond its address and request id.
+names a caller beyond its address and request id. Its fields are an array
+on the stack sliced to two or three (`counted`): built as a `Vec`, an
+allocation and its free a call, an audited write tool cost 1% more on a
+tenant node (#966's independent check); the array gives it back, 1 548 ±
+727 instructions of 157 500 a call there and 903 ± 625 of 146 600 on a
+file's server, twelve re-signed identities each of main, main again and
+the change. Every other request moved inside two standard errors (-0.17%
+to +0.58%, a `GET` of a row, a `/query` read and write, a `get` tool and an
+unaudited `write`), where main against itself moved up to +0.39%.
 
 **No key.** `/_mcp` refuses a request carrying `Idempotency-Key` before
 anything runs (400, `-32600`): a tool's write goes through `/query`'s path
@@ -510,6 +518,93 @@ call, so every later write would be a 422 or the first one's replay. The
 JSON-RPC id is no key either: a retry of 2026-07-28's multi-round trip
 takes a new one. Refused now, a key is a 1.x growth -- a `_meta` member
 `com.fennecdb/idempotencyKey` on `tools/call`, if asked for.
+
+**A message is one shape, and a handshake names its client.** A message
+naming a `method` beside a `result` or an `error` is refused (400,
+`-32600`, `read`): JSON-RPC 2.0 and MCP's base protocol make a request and
+a response two shapes, and one carrying both was run as the request, where
+a proxy or an auditor sorting messages by `result` takes it for an answer.
+An `initialize` names its `protocolVersion`, a string, the client's
+`capabilities`, an object, and its `clientInfo`, an object whose `name` and
+`version` are strings, or is refused (`-32602`), as the 2025-11-25
+lifecycle requires them: a missing version was read as none and given the
+newest revision, so a broken client had a handshake where its error was
+owed. A version well formed and not served keeps the newest's answer, the
+lifecycle's own rule. Both narrow what `/_mcp` takes and were made before
+1.0 ([compatibility.md](compatibility.md#what-10-refuses-that-v020-took));
+every official client sends the three members, `integrations/mcp`'s among
+them.
+
+**The bridge holds its server to bounds, in bytes and in time.** `fennec
+mcp --url` reads what answers at its URL through `http::answer`, the reader
+the bucket's client has and `bucket_answer` fuzzes: a head within 16 KiB
+and 100 fields; a body by its length or its chunks and at most
+`LINE_MOST`'s 64 MiB -- the endpoint's body ceiling, which a message in has
+as a line -- refused by its length before a byte of it is read; chunks'
+extensions and trailers read to their end within the head's bound; a `204`
+or a `304` ending at its head. Its own reader grew a body as it came with
+no ceiling, read one with no length to the connection's close -- a `204`
+kept alive was waited on for ever -- left a chunked answer's trailers
+unread, ignored the CRLF after a chunk and took a line of the head whole
+before counting it (the outside reviews' 55, 56, 188.3 and 189.1-189.4).
+A body with neither a length nor chunks is refused, not read to the close:
+fennec-server frames every answer, and one read to its close could be as
+long as its sender liked and a cut one pass for whole. An informational
+answer before it -- a front's `103`, a `100` sent unasked -- is read past
+within the head's bounds, as RFC 9110 §15.2 has a client read one whether
+it asked or not, and as the shared reader now reads one for the bucket
+too: refused, a call that had run was answered as one that may not have,
+and dropped. A `101` is refused: the bridge asks for no upgrade. Every read and write on its connection waits `bridge::IDLE`, 60
+s, between two bytes -- the official TypeScript client's own default for a
+request, so a host waiting as long as it does by default has given up on
+the call by then: with no timeout a server gone after it took a request,
+its host down and no reset sent, held the bridge and every message behind
+it until the host was started again (56; 188.4 the write, which a server
+reading nothing held as long). Between two bytes, not over the answer: a
+large one read slowly is read. A flag for it was rejected, a flag more for
+a bound no one has asked to move. A message it read no answer to -- the
+answer refused, the server silent, the connection cut -- is answered as
+its error (`-32603`) naming why, the connection let go and the message
+never sent again, saying the call may have run (`Failed::Unanswered`);
+only a connection never made says it could not reach the server. An
+answer is relayed as JSON-RPC 2.0's when its `jsonrpc` is `"2.0"`, where a
+`jsonrpc` member of any value was, and as one line, each CR and LF a space
+(`one_line`): stdio has a message a line, and in a text that parsed each is
+whitespace between tokens, since the reader refuses one raw in a string.
+Writing the value out again was rejected, since a number past an `i64`
+reads back as a float; matching the answer's id too, since the server's
+refusal of a message it could not read carries none (189.5). The bounds
+cost `fennec`'s code 5.9 KB on aarch64 macOS (`http::answer`'s reader made
+for the bridge's connection, the bucket's being another type), the
+stripped file 32 bytes; fennec-server's code 512 bytes for the message and
+`initialize` checks, its file not a byte.
+
+**A line is read no further than its bound.** stdio's 64 MiB was counted
+once the whole line had been read, so a line with no newline grew as long
+as its sender wrote (55's notes, 188.2, 191.1). Both stdio readers,
+`serve_lines` and the bridge, read through `line_within`: it stops at 64
+MiB, knows a line past them by a byte after them still unread -- read into
+the line, that byte doubled the buffer to 128 MiB for a message refused --,
+answers the line as one past the bound -- the server's `-32600`, the
+bridge's `-32603`, neither knowing the id it held -- and reads its rest a
+buffer at a time to its `\n`, keeping none of it, so the next line is
+served. `message_peak`'s
+`a_stdio_line_past_its_bound_holds_no_more_than_its_bound` holds it: a
+line of 192 MiB with no `\n`, read off a source holding none of it, held
+100 671 488 bytes at the most on its reading thread, 1.5 times the bound
+-- the buffer's growth to 64 MiB counted with the half it moves from --
+where a byte read past the bound held 201 334 784, three times it. The
+bridge's own test of a line past it
+(`a_line_past_its_bound_is_not_sent_and_the_next_is`) has its server read
+only the line after it.
+
+**A token in the clear is said.** Over `http://` to a host that is not
+this machine -- `localhost` or a loopback address -- the bridge says once on
+stderr that its token crosses the network unencrypted
+(`Upstream::plain_past_loopback`), as the bucket says its plain endpoint
+(188.1). Refusing it, as the bucket refuses a session token over plain
+HTTP, was rejected: no other bearer client here refuses one, and a TLS
+front on a private network is the user's to know of.
 
 ## Open servers
 
@@ -3062,8 +3157,9 @@ reaches it, as the router's relay of a node's answer (`zeroed`) and a
 replica's message are. A step costs its memset and a read of 64 KiB at
 most where a chunk was one read; `a_declared_chunk_grows_the_body_only_as_its_bytes_come`
 holds the buffer to a step for a gibibyte declared and ten bytes sent, and
-to twice the bytes and a step after more. `fennec mcp`'s bridge reads a
-server's answer, chunked or by its length, through the same function.
+to twice the bytes and a step after more. `fennec mcp`'s bridge read a
+server's answer through the same function until it took `http::answer`'s
+reader, held to a ceiling ([MCP](#mcp)).
 Extensions are read past and trailers
 read and dropped, the two together at most 64 KiB (`MAX_HEADER_BYTES`,
 431): without a bound on them, a body of one-byte chunks each carrying a

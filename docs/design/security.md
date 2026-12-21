@@ -1235,9 +1235,7 @@ on a bucket's own settings that would meet one; EKS Pod Identity's token
 file is not fuzzed, a file the kubelet writes on this machine and held
 to a header's bytes, never parsed; a store naming a new page of nothing
 for ever is refused only past 4 194 304 of them, each request within its
-bound; an informational `1xx` answer is refused, where RFC
-9110 has a client read past one, and none is asked for (no `Expect` is
-sent); an XML comment holding an element is read as that element -- the
+bound; an XML comment holding an element is read as that element -- the
 store's own bytes, which it could as well write plainly; a listing of
 uploads is held to its prefix, its size and the walk's bounds and not to
 order -- each upload is judged by its key alone, under the root and an

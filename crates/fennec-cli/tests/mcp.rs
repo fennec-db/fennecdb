@@ -263,6 +263,24 @@ fn a_session_over_a_server_carries_the_token_from_the_environment() {
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("https://"));
+    // A token sent over plain HTTP to another machine is said once; to
+    // this machine, or with no token, nothing is. No line comes, so none is
+    // sent.
+    let plain = |url: &str, token: Option<&str>| {
+        let mut c = Command::new(BIN);
+        c.args(["mcp", "--url", url]).env_remove("FENNEC_TOKEN");
+        if let Some(t) = token {
+            c.env("FENNEC_TOKEN", t);
+        }
+        let out = c.output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{url}");
+        String::from_utf8_lossy(&out.stderr)
+            .matches("plain HTTP to another machine")
+            .count()
+    };
+    assert_eq!(plain("http://db.example:9/_mcp", Some("s3cret")), 1);
+    assert_eq!(plain("http://db.example:9/_mcp", None), 0);
+    assert_eq!(plain(&url, Some("s3cret")), 0);
 }
 
 /// A local session lists the file's statements as tools of their own and
