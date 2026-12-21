@@ -1293,10 +1293,74 @@ fn parse_string(s: &str, i: &mut usize) -> Result<String> {
                 {
                     *i += 4;
                 }
-                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                // A surrogate is read apart, out of line, handed the bytes
+                // after its escape: read inline, or handed the text and
+                // `i`, an escape of any other character took two
+                // instructions more to read (docs/design/http.md#escaped-characters).
+                let c = match char::from_u32(code) {
+                    Some(c) => c,
+                    None => {
+                        let (c, read) = surrogate(b.get(*i..).unwrap_or_default(), code);
+                        // Past the escape `surrogate` read, within the text.
+                        #[allow(clippy::arithmetic_side_effects)]
+                        {
+                            *i += read;
+                        }
+                        c
+                    }
+                };
+                out.push(c);
             }
             other => out.push(other),
         }
+    }
+}
+
+/// The character a `\u` escape of the surrogate `code` makes, `rest` the
+/// bytes after its four digits, and how many of them it takes: with a low
+/// half's escape after a high one, the pair's character and those six;
+/// U+FFFD and none for any other.
+#[cold]
+#[inline(never)]
+fn surrogate(rest: &[u8], code: u32) -> (char, usize) {
+    // A character past the Basic Multilingual Plane is escaped as its UTF-16
+    // pair, `\ud83d\ude00` for U+1F600: Python's `json.dumps` and .NET's
+    // `Utf8JsonWriter` write every one so by default. Each half read alone,
+    // every emoji those SDKs sent was stored as two U+FFFD, and no error said
+    // so. A high half followed by `\u` and a low one is the character they
+    // make; any other half is U+FFFD, as Go's `encoding/json` reads it, never
+    // an error: the reader reads what a file or another system holds too, as
+    // it is (docs/design/http.md#escaped-characters). What follows a lone high
+    // half is read on its own.
+    let low = match code < 0xDC00 {
+        true => low_half(rest),
+        false => None,
+    };
+    match low {
+        // Within 0x10FFFF: the high half from 0xD800 (a surrogate) and
+        // under 0xDC00, the low one from 0xDC00 and under 0xE000.
+        #[allow(clippy::arithmetic_side_effects)]
+        Some(low) => {
+            let pair = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+            (char::from_u32(pair).unwrap_or('\u{fffd}'), 6)
+        }
+        None => ('\u{fffd}', 0),
+    }
+}
+
+/// The low surrogate the `\u` escape `rest` starts with says, if it starts
+/// with one: the second half of a pair whose first [`parse_string`] has
+/// read.
+fn low_half(rest: &[u8]) -> Option<u32> {
+    match rest {
+        // Four digits, each under 16, shifted into 16 bits.
+        #[allow(clippy::arithmetic_side_effects)]
+        [b'\\', b'u', hex @ ..] => hex
+            .get(..4)?
+            .iter()
+            .try_fold(0, |n: u32, &d| Some(n << 4 | (d as char).to_digit(16)?))
+            .filter(|low| (0xDC00..=0xDFFF).contains(low)),
+        _ => None,
     }
 }
 
@@ -1902,6 +1966,81 @@ mod tests {
         assert!(err("nul").contains("expected `null`"));
         assert!(err("1.2.3").contains("invalid number `1.2.3`"));
         assert!(err("[1] x").contains("trailing characters"));
+    }
+
+    /// A character past the Basic Multilingual Plane escaped as its UTF-16
+    /// pair -- as Python's `json.dumps` writes every one, and .NET's
+    /// `Utf8JsonWriter` in upper case -- reads as itself, sampled across
+    /// U+10000 to U+10FFFF, in a key, a value, a document and a parameter.
+    /// A lone or reversed half is U+FFFD, and what follows it reads on its
+    /// own, a refusal too.
+    #[test]
+    fn an_escaped_surrogate_pair_is_one_character() {
+        let pair = |c: char, upper: bool| {
+            let mut units = [0u16; 2];
+            let units = c.encode_utf16(&mut units);
+            assert_eq!(units.len(), 2, "{c:?}");
+            units
+                .iter()
+                .map(|u| match upper {
+                    true => format!("\\u{u:04X}"),
+                    false => format!("\\u{u:04x}"),
+                })
+                .collect::<String>()
+        };
+        // Every 97th character past the BMP, 10 811 of them, and the ends
+        // of each half's range.
+        let sampled = (0x10000..=0x10FFFFu32)
+            .step_by(97)
+            .chain([0x103FF, 0x10400, 0x1F600, 0x10FC00, 0x10FFFF]);
+        let mut n = 0;
+        for (k, code) in sampled.enumerate() {
+            let c = char::from_u32(code).unwrap();
+            let escaped = pair(c, k % 2 == 1);
+            assert_eq!(
+                parse(&format!("\"a{escaped}b\"")).unwrap(),
+                Value::Text(format!("a{c}b")),
+                "U+{code:X} as {escaped}"
+            );
+            n += 1;
+        }
+        assert_eq!(n, 10_816);
+        let smile = pair('😀', false);
+        let truck = pair('🚚', true);
+        assert_eq!(
+            parse_documents(&format!(r#"[{{"k{smile}": "{smile}{truck} {smile}"}}]"#)).unwrap(),
+            vec![vec![("k😀".to_string(), Value::Text("😀🚚 😀".into()))]]
+        );
+        assert_eq!(
+            parse_params(&format!(r#"["{smile}", ["{truck}"], {{"{truck}": 1}}]"#)).unwrap()[..2],
+            [
+                Value::Text("😀".into()),
+                Value::List(vec![Value::Text("🚚".into())])
+            ]
+        );
+        assert_eq!(
+            to_string(&parse_json(&format!(r#"{{"{truck}": "{smile}"}}"#)).unwrap()),
+            r#"{"🚚":"😀"}"#
+        );
+        // A half alone, either half first, a high one before a pair or
+        // before anything else: U+FFFD, the rest read as it was.
+        for (text, read) in [
+            (r#""\ud83d""#, "\u{fffd}"),
+            (r#""\ude00""#, "\u{fffd}"),
+            (r#""\ude00\ud83d""#, "\u{fffd}\u{fffd}"),
+            (r#""\ude00\ude00""#, "\u{fffd}\u{fffd}"),
+            (r#""\ud83d\ud83d\ude00""#, "\u{fffd}😀"),
+            (r#""\ud83dx\ude00""#, "\u{fffd}x\u{fffd}"),
+            (r#""\ud83d\n""#, "\u{fffd}\n"),
+            (r#""\ud83d\u0041""#, "\u{fffd}A"),
+            (r#""\ud83d\\ude00""#, "\u{fffd}\\ude00"),
+            (r#""\ud83d😀""#, "\u{fffd}😀"),
+        ] {
+            assert_eq!(parse(text).unwrap(), Value::Text(read.into()), "{text}");
+        }
+        let err = |src: &str| parse(src).unwrap_err().to_string();
+        assert!(err(r#""\ud83d\u12""#).contains("truncated \\u escape"));
+        assert!(err(r#""\ud83d\udx00""#).contains("invalid \\u escape"));
     }
 
     /// A number past a float's range is refused wherever JSON holds one --

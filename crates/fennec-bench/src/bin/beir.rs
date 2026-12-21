@@ -93,7 +93,21 @@ fn json_str(line: &str, key: &str) -> String {
                 Some('b') | Some('f') => out.push(' '),
                 Some('u') => {
                     let hex: String = chars.by_ref().take(4).collect();
-                    let code = u32::from_str_radix(&hex, 16).unwrap_or(0xfffd);
+                    let mut code = u32::from_str_radix(&hex, 16).unwrap_or(0xfffd);
+                    // A character past the BMP is its UTF-16 pair, as
+                    // Python's `json.dumps` writes BEIR's lines: read a half
+                    // at a time, each was U+FFFD, as fennec-core's reader
+                    // read them (docs/design/http.md#escaped-characters).
+                    if (0xD800..0xDC00).contains(&code) {
+                        let mut ahead = chars.clone();
+                        if ahead.next() == Some('\\') && ahead.next() == Some('u') {
+                            let low: String = ahead.by_ref().take(4).collect();
+                            if let Ok(low @ 0xDC00..=0xDFFF) = u32::from_str_radix(&low, 16) {
+                                code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                chars = ahead;
+                            }
+                        }
+                    }
                     out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
                 }
                 Some(other) => out.push(other),
@@ -582,5 +596,15 @@ fn main() {
                 ("p99_ms", times[times.len() * 99 / 100]),
             ],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A line's escaped pair is the character it says; a lone half U+FFFD.
+    #[test]
+    fn a_pair_is_one_character() {
+        let line = r#"{"_id": "1", "text": "a\ud83d\ude00b \ud83d \u00e9"}"#;
+        assert_eq!(super::json_str(line, "text"), "a\u{1f600}b \u{fffd} \u{e9}");
     }
 }
