@@ -9800,7 +9800,7 @@ impl Database {
                     &schema.fields[*p].ty,
                     schema.fields[*p].text_order(),
                     &mut std::mem::take(rows).into_iter(),
-                ));
+                )?);
             }
             for (p, ix, rows) in vector_ix.iter_mut() {
                 // More vectors in a field than a graph has nodes for, counted
@@ -17776,9 +17776,10 @@ fn refuse_shared(c: &Collection, field: &str) -> Result<()> {
 /// than go on to trap where the next allocation finds neither, as the text,
 /// ordered, sparse, point and composite builds did past their memory
 /// (WASM-2, review 3); natively nothing. Their rows are walked rather than
-/// listed, `store.ids()` 8 bytes an id made at once.
+/// listed, `store.ids()` 8 bytes an id made at once. What the ordered, point
+/// and composite builds make after the walk asks it too (`sorted::keys_room`).
 #[inline(always)]
-fn stops() -> Result<()> {
+pub(crate) fn stops() -> Result<()> {
     #[cfg(target_arch = "wasm32")]
     if room::short() {
         return Err(room::no_room_for_answer());
@@ -17843,11 +17844,7 @@ fn sorted_of(
             },
         ));
     }
-    Ok(SortedIndex::build(
-        &field.ty,
-        field.text_order(),
-        &mut rows.into_iter(),
-    ))
+    SortedIndex::build(&field.ty, field.text_order(), &mut rows.into_iter())
 }
 
 /// A build without ordered indexes holds none to build.
@@ -17911,7 +17908,7 @@ fn composite_of(store: &Store, schema: &Schema, c: &Composite) -> Result<Composi
     let ix = CompositeIndex::new(parts.clone());
     let mut keys = rows_for(store.len())?;
     composite_keys(store, schema, c, &ix, &mut |id, k| keys.push((id, k)))?;
-    Ok(CompositeIndex::build(parts, keys))
+    CompositeIndex::build(parts, keys)
 }
 
 /// Each document's key in `ix`, the index over the fields of `c`, handed
@@ -18052,7 +18049,7 @@ fn geo_of(store: &Store, pos: usize) -> Result<GeoIndex> {
             rows.push((id, p));
         }
     }
-    Ok(GeoIndex::build(&mut rows.into_iter()))
+    GeoIndex::build(&mut rows.into_iter())
 }
 
 /// A build without ordered indexes, or without points, holds no point

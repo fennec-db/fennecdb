@@ -474,10 +474,29 @@ the memory before it grows, and refused where the memory has no room:
   none it refused, as `Collection::hash` alone had. Each, over 100 000 rows
   loaded under 64 MiB filled but for the reserve and 64 KiB, stopped the
   module before and is refused now, the next read with room building it
-  (`web/fennec.test.js`). What a build makes in one piece past the 4 MiB
-  reserve -- a text index's table of words doubling -- still can. The
-  guards cost the module 1 099 bytes, 365 brotli; natively the builds are
-  the code they were.
+  (`web/fennec.test.js`). What the ordered, point and several-field builds
+  make after the walk is held so too (review of #977): the keys an ordered
+  or a point index sorts are asked at once, room for a key a row, the rows
+  holding none pushed only where the memory has room, and the sort's spare
+  is asked so (`sorted::keys_room`, `pushed`, `radix_sort`); the chunks the
+  keys go into, the entries again, stop once the module is short and the
+  build is refused after them (`Chunked::from_sorted`, `stops`), and an
+  index over several fields stops at each key it inserts. A loop out of
+  room stops and refuses once, after it: refused at each push, the builds
+  were 1.2 KB more of the module. Over 100 000 rows the keys fit in the
+  reserve; over 300 000 loaded under 64 MiB filled but for the reserve and
+  7 to 19 MiB more (12 to 24 for several fields), the rows fit and the
+  keys, doubled past the reserve, stopped the module. Met at every free
+  room from 4 to 28 MiB in steps of 2 MiB (to 40 for several fields), each
+  build is refused or answers now; an ordered index of ints answers from 16
+  MiB free where it needed 20, an index over several fields, the reserve
+  no longer spent on its inserts, from 32 where it answered from 26. What
+  a build makes in one piece past the 4 MiB reserve -- a text index's table
+  of words doubling -- still can: 300 000 distinct words stopped the module
+  with 20 to 26 MiB free. The guards cost the module 1 099 bytes, 365
+  brotli, and those after the walk 1 392, 214 brotli; natively
+  `keys_room` and `pushed` are `true` and a push, the builds as they were
+  but for the `Result` they return.
 - *A compact of a graph.* A compact rebuilds a graph holding tombstones
   beside the one it replaces (`build_graph`, `create index`'s too), and
   rewrites the image: under 64 MiB, 126 000 rows of 8 dimensions with a

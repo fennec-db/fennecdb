@@ -2000,6 +2000,70 @@ for (const [kind, create, row, read, param] of [
   });
 }
 
+// What an ordered, a point or a several-field index's build makes after
+// the rows it read -- the keys it sorts, the sort's spare, the chunks the
+// keys go into -- is asked of the memory or stops once short too. Over
+// 300 000 rows loaded under 64 MiB, the memory filled but for the reserve
+// and 7 to 19 MiB more, the rows fit and the keys, doubled past the
+// reserve, stopped the module (review of #977); 100 000 rows, whose keys
+// fit in the reserve, never came near. Each free room from where the read
+// is refused to where it answers: one or the other, never a module
+// stopped, and with the memory given back the read answers.
+for (const [kind, create, row, read, param, most] of [
+  ['an ordered index', 'create collection k (n int @sorted)', '({ n: N - i })', 'get k order by n limit 1', undefined, 448],
+  ['an ordered index of rows mostly without its field', 'create collection k (n int @sorted, m int)', '(i % 8 ? { m: i } : { n: N - i })', 'get k order by n limit 1', undefined, 448],
+  ['an ordered index of text', 'create collection k (s text @sorted)', '({ s: "t" + (N - i) })', 'get k order by s limit 1', undefined, 448],
+  ['a point index', 'create collection k (p geo @geo)', '({ p: [(i % 3600) / 10 - 179.95, (i % 1700) / 10 - 84.95] })', 'get k where distance(p, $1) <= 1000 limit 1', [-179.95, -84.95], 448],
+  ['an index over several fields', 'create collection k (a int, b int); create index on k (a, b) @sorted', '({ a: i % 97, b: i })', 'get k where a = 3 and b > 10 limit 1', undefined, 640],
+]) {
+  test(`${kind} a first read builds over 300 000 rows is refused or answers at every room the memory leaves`, { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, () => {
+    const r = pastMemory(1024, `
+      const N = 300000;
+      for (const s of ${JSON.stringify(create)}.split('; ')) db.run(s);
+      for (let at = 0; at < N; at += 20000) {
+        db.run('put k $1', [Array.from({ length: 20000 }, (_, j) => { const i = at + j; return ${row}; })]);
+      }
+      const params = ${JSON.stringify(param === undefined ? [] : [param])};
+      const want = JSON.stringify(db.rows(${JSON.stringify(read)}, params));
+      const image = db.snapshot();
+      db.close();
+      const bytes = readFileSync(new URL(${JSON.stringify(new URL('./fennec.wasm', import.meta.url).href)}));
+      const fill = (size) => {
+        const got = [];
+        for (let p; (p = exports.fennec_alloc(size) >>> 0); ) got.push(p);
+        return got;
+      };
+      const got = [];
+      for (let keep = 64; keep <= ${most}; keep += 32) {
+        const fresh = await Fennec.open(bytes);
+        fresh.load(image);
+        const big = fill(65536), small = fill(1024), tiny = fill(16);
+        for (const p of small) exports.fennec_free(p, 1024);
+        for (const p of tiny) exports.fennec_free(p, 16);
+        for (let i = 0; i < keep && big.length; i++) exports.fennec_free(big.pop(), 65536);
+        const first = tried(() => fresh.rows(${JSON.stringify(read)}, params));
+        for (const p of big) exports.fennec_free(p, 65536);
+        let again;
+        const failed = tried(() => { again = JSON.stringify(fresh.rows(${JSON.stringify(read)}, params)); });
+        got.push({ keep, first, again: failed ?? (again === want ? 'same' : again) });
+        tried(() => fresh.close());
+      }
+      process.stdout.write(JSON.stringify({ capped, want, got }));
+    `);
+    const said = JSON.stringify(r);
+    assert.equal(r.capped, true, said);
+    assert.notEqual(r.want, '[]', said);
+    const answer = "quota: the module's memory has no room for the answer: what the statement wrote stands";
+    for (const { keep, first, again } of r.got) {
+      assert.ok(first === null || first === answer, `${keep} pages free: ${first}`);
+      assert.equal(again, 'same', `${keep} pages free`);
+    }
+    // From a room the read is refused in to one it answers in.
+    assert.equal(r.got[0].first, answer, said);
+    assert.equal(r.got.at(-1).first, null, said);
+  });
+}
+
 // The page holds the image to the length its head says: one cut short --
 // as a module whose refused record it let go of unsaid cut it, its head
 // saying its body is empty -- is thrown in the place of its last chunk,

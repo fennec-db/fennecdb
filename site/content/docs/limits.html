@@ -252,7 +252,11 @@ answer the memory has no room for is refused with <code>quota: the module's
 memory has no room for the answer</code>, and so is a first read that would
 build an index it has no room for — a <code>@hash</code> table, a text,
 ordered, sparse or point index, or one over several fields; the next read
-tries again. A load replaces the database. Loading an image the memory cannot
+tries again. One exception remains: a text index of hundreds of thousands
+of distinct words grows its table of words past those 4 MiB in one piece,
+and the first read that builds it with too little room left stops the
+module, as any allocation the memory could not grow for once did. A load
+replaces the database. Loading an image the memory cannot
 build its database from is refused with <code>the module's memory has no
 room to load the image</code>, and one whose bytes do not read with
 <code>could not load image</code>; refused either way, the database is left
