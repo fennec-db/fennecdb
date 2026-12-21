@@ -94,7 +94,18 @@ calls off the main thread (a dispatch queue, `Dispatchers.IO`, a worker
 isolate a database), sends a vector as its `f32` bytes and a json field's
 `exact` refusal again as JSON, holds its builder to every golden case, and
 has live queries as `Lives` has them, the looks of a burst gathered a frame
-(16 ms) and taken once no write is under way. The libraries are built alone
+(16 ms) and taken once no write is under way. Dart's worker runs a
+database's calls one at a time, so a read there waits for the whole of
+`warm`, a durable write's fsync or a `checkpoint`, which Swift's
+concurrent queue and `Dispatchers.IO` run beside it, and writes arriving
+together share no fsync; the library allows more, a handle being good on
+any isolate, and a second isolate for reads is a 1.x item, measured
+first. Stopped at the close, the worker answers a call made after it, or
+waiting at it -- sent behind the close, its answer never to come from the
+isolate killed -- as the library answers a closed handle, misuse
+(`Worker.stop`); before, each waited for good, as did the replica's
+`refresh`, `ready` and `pushed` and a live query listened after the close,
+which end refused now too. The libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
 the shared one 4% larger. 3.23 MB stripped on aarch64-apple-darwin, 3.73 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
@@ -367,6 +378,92 @@ in as dead code, it still moved LLVM's inlining and left the module 155
 bytes larger; off, the module is the size it was, 512 400 bytes. Dart's is
 `Fennec.openSynced`, since a static `sync` cannot sit beside the instance's
 fsync `sync()`.
+
+**A binding bounds its requests and streams in time, and gives up by
+aborting.** The core sends one write at a time and keeps a shape's stream
+until the binding says it closed, timing neither out: a request with no
+answer held every write behind it, a stream with no head its shape. Kotlin
+bounds the connect at 10 s and each read at 30 s for a request, 90 s for a
+stream (`readTimeout`); Swift each wait at 90 s
+(`timeoutIntervalForRequest`); Dart each piece of a request's body, sent
+or read, and its head once the body went at 30 s, and a stream's head and
+pieces at 90 s (`_send`, `_body`, the stream's `Stream.timeout`), the
+connect at 10 s -- the server's keepalive comes every 20 s, so 90 s is
+past four. Past a bound the request is aborted and
+its connection closed: a write is status 0, sent again under its key after
+the backoff and answered as the first time if the first reached the
+server, and a stream is closed, opened again from its cursor. Dart's
+earlier bound covered the head alone and aborted nothing: it dropped the
+request from its table, left the socket open until the server answered or
+the replica stopped, and read the body unbounded, a stalled one holding
+the queue. A body read cancelled closes its connection, which `HttpClient`
+cannot reuse with a body unread. The bounds are on a gap, not the whole:
+a body trickling a piece inside each is held, as `FennecRemote` and
+Kotlin's `readTimeout` hold it; a cap on an answer's bytes is planned in
+every runner at once. An upload is bounded so too: a body past 64 KiB goes
+a piece at a time, each flushed within the bound of the one before --
+`flush` completes once the socket took the piece, so it waits as the
+network drains -- and the last goes with the close, the head's bound
+starting from it; 64 KiB in 30 s is 17 kbit/s, under EDGE's uplink. A
+body of one piece or less goes as before, with the close. The first
+round bounded the close whole, which covers the upload, the server's work
+and the head together: a write of a mebibyte over a 256 kbit/s uplink
+takes 33 s, so it was cut on every try and never landed while the uplink
+stayed slow, every write behind it waiting; a 32 MB body to a socket read
+without pause was cut at a 3 s bound with 21 of its 32 MiB read. Kotlin's
+`readTimeout` starts once its body is written, its socket's writes
+unbounded. What the kernel's send buffer holds once the last piece went
+still crosses the uplink inside the head's bound, as it does inside
+Kotlin's: a buffer of a mebibyte drains in 30 s at 280 kbit/s. A piece's
+flush is raced with the request's `done`, which an abort -- the replica
+stopping -- fails at once: alone, the flush it cut waited out the bound,
+a timer outliving the close by up to 30 s. A stream is marked before it
+connects (`_opening`): the core cancels a stream it dropped -- `setOnline(false)`, which an app
+calls as it leaves the screen -- and a cancel coming while it connects,
+which found nothing to cancel, takes the mark, so once connected it is
+aborted unsent. Opened anyway, it was a stream the core no longer knew,
+kept open by the keepalive beside the one `setOnline(true)` opens, holding
+the radio and a place in a tenant's quota of streams; Kotlin registers its
+connection before its thread starts. The browser's `FennecSync` bounds
+none of its requests yet, planned with the same numbers.
+`transport_test.dart` holds Dart's against a stub on loopback in front of
+a server, the bounds shortened (`openSyncedBounded`): a schemas' read
+never answered (its connection closed, asked again, the status's error 0),
+a stream with no head and then a 503 whose body stalls (both closed, a
+third opened), a write whose body stalls after its head (sent again under
+the same key, pushed, the row on the server once), a stream cancelled
+while a gated `connectionFactory` holds its connect (the connection closed
+with no byte sent), the replica used after its close, and a write of a
+mebibyte over a connection `connectionFactory` paces at 512 KiB/s
+(`_Paced`) under a bound of 1 s, which lands on its first try and,
+stopped after a quarter, is cut at the bound and lands from the next try
+under its key; with the close bounded whole, neither lands. Taking out
+the abort, the body's bound, a piece's bound or the cancel's check fails
+its test. The bounds cost about a microsecond a request, the timer over
+the head and each piece: a POST and its answer over a kept connection to
+a server in the same process, read as `_request` read them before and as
+the first round's `_head` and `_body` read them, rounds of 5 000
+alternated, AOT on an arm64 Mac at a 1-minute load near 3 -- a median of
+62.29 us before and 62.74 after over seven rounds, 47.46 and 48.67 over
+two in a faster stretch. A write's round trip to a server is
+milliseconds, and the app does not wait for it: its write returns once
+the replica holds it. A body of one piece or less goes as it went: a POST
+of 200 bytes to a server on an isolate of its own, `_open` and `_send` as
+they are against the first round's, eleven rounds of 5 000 alternated in
+both orders at a load near 2.3, a median of 75.17 us before and 75.07
+after. A body past it pays its pieces, 4 to 6 us each, every flush a
+write to the socket and a turn of the event loop: a mebibyte, rounds of
+200, 2 860 us before and 2 917 after over four steady rounds, medians of
+2 926 and 3 016 over eleven, +2 to 3% on loopback; it takes 84 ms to
+cross 100 Mbit/s, where the pieces are 0.1%, and they are what lands it
+over a slow uplink. `_open` adds a body of one piece itself and returns
+the request alone: returned with its body as a record, a request of 200
+bytes cost 1.2 us more. A generator paced by a timer re-armed at each
+piece cost a mebibyte 50 us where the flushes cost 87, the two measured
+in one run; its timer and generator were judged not worth 37 us a
+mebibyte. The worker's closed check
+costs a call nothing measured: 30 000 `changes(0)` a round, 7.15 us
+before and 7.11 after over seven rounds, 5.48 and 5.51 over three.
 
 ## Sync scenarios
 
