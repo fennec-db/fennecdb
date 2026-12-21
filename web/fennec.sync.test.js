@@ -1031,7 +1031,11 @@ test('a tab joining before the leader is seeded is not left hanging', opts, asyn
 // A write is kept until the server answers it: no answer and a 5xx send it
 // again under its key, which the server answers as the first time.
 
-/** A fetch that fails every POST while `down.on`, the server reached or not first. */
+/**
+ * A fetch that fails every POST while `down.on`, the server reached or not
+ * first; else a POST's answer, the server's work done, waits for
+ * `down.held` where one is set.
+ */
 function flaky(down) {
   const keys = [];
   return {
@@ -1045,7 +1049,10 @@ function flaky(down) {
         await fetch(u, init);
         throw new TypeError('the connection was reset');
       }
-      return fetch(u, init);
+      if (!down.held) return fetch(u, init);
+      const res = await fetch(u, init);
+      await down.held;
+      return res;
     },
   };
 }
@@ -1849,12 +1856,17 @@ test("tabs that move to their account's election are seeded again by its leader"
 // token binds it: those the store kept from a tab that closed, and those a
 // tab that closed handed it, go under its token. Dropped, as a tab that
 // still holds them would hand them over again, they were lost.
+//
+// The write's answer is held till the server is read holding it: a tab
+// hears its write landed only after the server landed it, so its queue,
+// read straight after a count that held the write, still held it where
+// the count's answer came first (1 !== 0, one run on CI).
 test("a write the store kept from a tab that closed goes under the first token handed to the tab that took the store", opts, async () => {
   installIndexedDB();
   const s = await server();
   const locks = fakeLocks();
-  let down = true;
-  const offline = (u, init) => (init?.method === 'POST' && down ? Promise.reject(new TypeError('fetch failed')) : fetch(u, init));
+  const down = { on: 'refused' };
+  const { fetch: offline } = flaky(down);
   const a = await open(s.url, { leader: 'auto', locks, fetch: offline, persist: 'tabs' });
   await a.ready();
   const b = await open(s.url, { leader: 'auto', locks, fetch: offline, persist: 'tabs' });
@@ -1865,10 +1877,14 @@ test("a write the store kept from a tab that closed goes under the first token h
     a.close();
     await until(() => b.status()[0].leader && b.status()[0].pending === 1, 'the next tab took the store and the write in it');
     b.setToken(fakeJwt({ sub: 'alice', exp: 1 }));
-    down = false;
+    let answer;
+    down.held = new Promise((r) => (answer = r));
+    down.on = null;
     b.setOnline(true);
     await until(async () => (await s.run('get tasks where title = "a1" count'))[0].count === 1, 'the write landed');
-    assert.equal(b.status()[0].pending, 0);
+    assert.equal(b.status()[0].pending, 1, 'kept till its answer comes');
+    answer();
+    await until(() => b.status()[0].pending === 0, 'its answer came');
     // Elected in alice's election with the store it held, it stores on.
     await until(() => !b.status()[0].unkept, 'it stores');
     await b.from('tasks').insert({ title: 'b1', status: 'open' });
@@ -1884,8 +1900,9 @@ test("a write the store kept from a tab that closed goes under the first token h
 test("a write a tab that closed handed the leader of no one goes under that leader's first token", opts, async () => {
   const s = await server();
   const locks = fakeLocks();
-  let down = true;
-  const offline = (u, init) => (init?.method === 'POST' && down ? Promise.reject(new TypeError('fetch failed')) : fetch(u, init));
+  // Its answer held as the test above holds it.
+  const down = { on: 'refused' };
+  const { fetch: offline } = flaky(down);
   const a = await open(s.url, { leader: 'auto', locks, fetch: offline });
   await a.ready();
   const b = await open(s.url, { leader: 'auto', locks, fetch: offline });
@@ -1895,10 +1912,14 @@ test("a write a tab that closed handed the leader of no one goes under that lead
     await until(() => a.status()[0].pending === 1, 'the leader holds the write');
     b.close();
     a.setToken(fakeJwt({ sub: 'alice', exp: 1 }));
-    down = false;
+    let answer;
+    down.held = new Promise((r) => (answer = r));
+    down.on = null;
     a.setOnline(true);
     await until(async () => (await s.run('get tasks where title = "b1" count'))[0].count === 1, 'the write landed');
-    assert.equal(a.status()[0].pending, 0);
+    assert.equal(a.status()[0].pending, 1, 'kept till its answer comes');
+    answer();
+    await until(() => a.status()[0].pending === 0, 'its answer came');
     assert.equal(a.status()[0].leader, true);
   } finally {
     a.close();
