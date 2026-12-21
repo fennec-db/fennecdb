@@ -242,14 +242,20 @@ tenant where it was.</p>
 
 <p><b>Letting go is the step not undone.</b> Once the region a tenant leaves
 has let it go, its copies there are deleted, and the move only goes
-forward. A global directory that cannot record the move from there, or a
-global router stopped at any step — killed, restarted, its disk gone — leaves
-the note, and the global router finishes the move it finds noted, at its
-start and at each repair (<code>POST /_shard/replicas</code>): forward where
-the region the tenant goes to holds it, back where it does not, its copy
-there deleted and the tenant thawed where it was. Until then the tenant's
-requests are answered <code>503</code> as a tenant moving, and a move or a
-delete of it is refused <code>409</code>; a repair lists each move it could
+forward — a release whose answer the global router lost too, which it
+answers <code>503</code> saying the move stays noted. A global directory
+that cannot record the move from there, or a global router stopped at any
+step — killed, restarted, its disk gone — leaves the note, and the global
+router finishes the move it finds noted, at its start and at each repair
+(<code>POST /_shard/replicas</code>): forward where the note says the region
+the tenant goes to took its image and that region holds it, back where it
+does not, its copy there deleted and the tenant thawed where it was. A move
+undone before the release whose copy cannot be deleted yet — its region cut
+off as its import went out — thaws the tenant and keeps the note for the
+repair, or for the same move asked again, to delete that copy. Until a
+move that went past its release is finished, the tenant's requests are
+answered <code>503</code> as a tenant moving, and a move or a delete of it
+is refused <code>409</code>; a repair lists each move it could
 not finish under <code>failed</code>, with why, and
 <code>fennec_router_tenants_unhomed</code> counts the tenants at home in a
 region whose directory does not place them (<a

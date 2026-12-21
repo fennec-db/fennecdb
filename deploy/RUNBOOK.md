@@ -429,10 +429,12 @@ A move across regions is noted in the global directory before its source
 is frozen, and the note goes in the block that flips the tenant's home. A
 global router stopped in between -- killed, restarted, its disk gone at the
 flip -- leaves the note, and the global router finishes the move at its
-start and at each repair: forward where the region the tenant goes to holds
-it (the region it leaves asked to let it go, then the flip), back otherwise
-(its copy there deleted, the source thawed where it was). The region it
-leaves letting it go is the one step not undone: from there it goes
+start and at each repair: forward where the note says the region the
+tenant goes to took its image and that region holds it (the region it
+leaves asked to let it go, then the flip), back otherwise (its copy there
+deleted, the source thawed where it was). The region it leaves letting it
+go is the one step not undone, a release whose answer was lost among them
+(the move answered 503 saying it stays noted): from there it goes
 forward. A repair (`POST /_shard/replicas`, as in
 [Tenants without a replica](#tenants-without-a-replica)) names each move it
 could not finish under `failed`, with why:

@@ -160,17 +160,24 @@ and a pair's standby stay in the primary's region, another zone first
 **[A region may keep its own directory, and leases and fails over inside itself.](../../docs/design/regions.md#region-directories)**
 A request is relayed once, never again (`regional_admin`). A move across
 regions is noted in the global directory before its source is frozen
-(`note_move`) and undoes each step before the release where the next fails
-(`move_across`); the release is the one step not undone, and the global
-router finishes a move it finds noted at its start and at each repair --
-forward where the region it goes to holds the tenant, back otherwise
-(`finish_moves`) -- refusing a move or a delete of it meanwhile (409). Its
+(`note_move`), noted landed once the region it goes to took its image
+(`move_landed`), and undoes each step before the release where the next
+fails (`move_across`): the note unlanded first (`move_unlanded`) -- or
+nothing touched -- then the copy deleted, or noted left (`take_back`), and
+the source thawed, the note dropped once both are done. A source takes
+writes again only under no note or an unlanded one. The release is the one
+step not undone, one whose answer was lost too (`Unmet::MayHaveRun`, 503),
+and the global router finishes a move it finds noted at its start and at
+each repair -- forward where it landed and the region it goes to holds the
+tenant, back otherwise (`finish_moves`) -- a move across regions taking back
+one that never landed first, any other move or a delete of it refused
+meanwhile (409). Its
 flip is one block of the global directory, the note dropped in it -- a
 refusal undoing the move where that directory keeps the region left -- its
 answer's `source_removed` the releasing router's, its source noted in the
 block letting it go and each copy that stayed noted (`remove_copies`); a
-home whose region's directory does not place it is counted
-(`fennec_router_tenants_unhomed`). A
+home whose region's directory does not place it, asked again under its
+claim, is counted (`fennec_router_tenants_unhomed`, `placed_nowhere`). A
 node refuses a router its lease's holder superseded (409 `held_by`,
 `Lease::admits`), and another directory's grant while its lease runs.
 
