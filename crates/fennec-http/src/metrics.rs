@@ -133,6 +133,9 @@ struct Shard {
     /// [`crate::conn::Timeout`] (`fennec_client_timeouts_total`): counted on
     /// the connection's thread, as its statements are.
     timeouts: [AtomicU64; 3],
+    /// Seeds sent to streams, by why ([`crate::sse::Seeded`],
+    /// `fennec_stream_seeds_total`): counted on the stream's thread.
+    seeds: [AtomicU64; 4],
 }
 
 #[allow(clippy::declare_interior_mutable_const)]
@@ -142,6 +145,7 @@ const SHARD: Shard = Shard {
     bound_runs: ZERO,
     bound_refused: ZERO,
     timeouts: [ZERO; 3],
+    seeds: [ZERO; 4],
 };
 
 static SHARDS: [Shard; SHARD_COUNT] = [SHARD; SHARD_COUNT];
@@ -324,6 +328,19 @@ pub(crate) fn scheduled(
 #[cold]
 pub(crate) fn timed_out(why: crate::conn::Timeout) {
     SHARDS[shard()].timeouts[why as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts a seed a stream this thread serves is sent, by why
+/// ([`crate::sse::Seeded`]): once a seed, and once more each time it is
+/// read again for the ring passing its pin or an image.
+#[inline(never)]
+pub(crate) fn seeded(why: crate::sse::Seeded) {
+    SHARDS[shard()].seeds[why as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// The seeds counted for `why` ([`seeded`]), every shard's.
+pub(crate) fn seeds(why: crate::sse::Seeded) -> u64 {
+    SHARDS.iter().map(|s| load(&s.seeds[why as usize])).sum()
 }
 
 /// What the statements bound to the writes of the request this thread
@@ -770,6 +787,18 @@ fn render(
     handshakes_failed(&mut out, "fennec_tls_handshakes_failed_total");
     tls_reloads(&mut out, "fennec_tls_reloads_total", tls);
     client_timeouts(&mut out, "fennec_client_timeouts_total");
+    out.family(
+        "fennec_stream_seeds_total",
+        "counter",
+        "Seeds sent to streams (GET /<collection>/changes), each the stream's shape sent whole, by why: open (a stream opened with no cursor), resume (one opened at a since it could not go on from, or a scoped token's, which is seeded all the same), overrun (the change ring no longer reaching back to a stream's cursor, the writes having outrun its client or its seed, or to a seed's read as it ended, read again), image (an image a replica adopted under the stream). An overrun rising beside steady writes is a stream sent its seed again and again: a client too slow for its shape, or --changes too small.",
+    );
+    for (why, reason) in crate::sse::SEEDS {
+        out.sample(
+            "fennec_stream_seeds_total",
+            &[("reason", reason)],
+            seeds(why),
+        );
+    }
     let held = crate::waits::totals();
     out.family(
         "fennec_held_requests",

@@ -258,6 +258,24 @@ fn count(data: &str, key: &str) -> usize {
     }
 }
 
+/// The sample of `family` labelled `reason` in `/_metrics`: the process's
+/// count, every test's in this binary, so a test asks only that it rose.
+fn counted(port: u16, family: &str, reason: &str) -> u64 {
+    let (st, text) = call(port, "GET", "/_metrics", None, &[]);
+    assert_eq!(st, 200, "{text}");
+    let sample = format!("{family}{{reason=\"{reason}\"}} ");
+    let n = text.lines().find_map(|l| l.strip_prefix(&sample));
+    n.unwrap_or_else(|| panic!("no {sample}"))
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// The seeds `/_metrics` counts for `reason` ([`counted`]).
+fn seeds(port: u16, reason: &str) -> u64 {
+    counted(port, "fennec_stream_seeds_total", reason)
+}
+
 // ------------------------------------------------------------------ tests
 
 #[test]
@@ -403,10 +421,12 @@ fn a_stale_cursor_is_reseeded() {
             &format!(r#"{{"key":"{k}","title":"{k}","status":"open"}}"#),
         );
     }
+    let overruns = seeds(h.port, "overrun");
     let mut s = Sub::open(h.port, "/tasks/changes?since=1");
     let (name, data) = s.next().expect("event");
     assert_eq!(name, "seed", "a stale cursor must be reseeded");
     assert_eq!(count(&data, "rows"), 6);
+    assert!(seeds(h.port, "overrun") > overruns, "counted as an overrun");
 }
 
 #[test]
@@ -1056,11 +1076,14 @@ fn a_seed_the_ring_overran_is_read_again_under_the_lock() {
     let beside = 2 * fennec_core::changes::HELD_TIMES + 1;
     put_tasks(h.port, 0, beside);
     let now = h.db.read().unwrap().change_seq();
+    let overruns = seeds(h.port, "overrun");
     drop(go);
     let (name, seed) = s.next().expect("seed");
     assert_eq!(name, "seed");
     assert_eq!(seq_of(&seed), now, "{seed}");
     assert_eq!(count(&seed, "rows"), 3 + beside, "{seed}");
+    // The read again is counted, as a seed the writes outran.
+    assert!(seeds(h.port, "overrun") > overruns);
     assert!(s.next_within(Duration::from_millis(300)).is_none());
 }
 
@@ -1108,6 +1131,7 @@ fn an_image_adopted_while_a_seed_is_read_is_read_again() {
         .recv_timeout(Duration::from_secs(5))
         .expect("the seed read");
     adopt_at_the_same_change(&h);
+    let images = seeds(h.port, "image");
     drop(go);
     let (name, seed) = s.next().expect("seed");
     assert_eq!(name, "seed");
@@ -1115,6 +1139,7 @@ fn an_image_adopted_while_a_seed_is_read_is_read_again() {
         seed.contains("\"uno\"") && !seed.contains("\"one\""),
         "a seed of what the image replaced: {seed}"
     );
+    assert!(seeds(h.port, "image") > images, "counted as an image");
     let mut replica: std::collections::BTreeMap<i64, String> =
         rows_of(&seed, "rows").into_iter().collect();
     while let Some((name, data)) = s.next_within(Duration::from_millis(300)) {
@@ -1136,9 +1161,11 @@ fn an_image_adopted_at_a_streams_change_reseeds_it() {
     let (name, seed) = s.next().expect("seed");
     assert_eq!(name, "seed");
     assert!(seed.contains("\"one\""), "{seed}");
+    let images = seeds(h.port, "image");
     adopt_at_the_same_change(&h);
     let (name, seed) = s.next().expect("seeded again");
     assert_eq!(name, "seed", "{seed}");
+    assert!(seeds(h.port, "image") > images, "counted as an image");
     let replica: std::collections::BTreeMap<i64, String> =
         rows_of(&seed, "rows").into_iter().collect();
     assert_eq!(replica, server_rows(h.port));
@@ -1993,6 +2020,7 @@ fn a_write_beside_a_seed_in_parts_comes_after_it() {
 #[test]
 fn a_short_seed_is_one_event() {
     let h = start(Config::default());
+    let opens = seeds(h.port, "open");
     let mut s = Sub::open(h.port, "/tasks/changes");
     let (name, data) = s.next().expect("seed");
     assert_eq!(name, "seed");
@@ -2001,4 +2029,103 @@ fn a_short_seed_is_one_event() {
         "{data}"
     );
     assert!(data.starts_with("{\"seq\":"), "{data}");
+    assert!(seeds(h.port, "open") > opens, "counted as a stream's open");
+}
+
+/// `narrow` rows of about 100 bytes, then `wide` rows of `width` bytes
+/// each, ids ascending: rows growing wider than the ones a seed's page
+/// before them was sized by. `pinned`: every read pinned, a shape this
+/// short too, so the seed is read on the shape's own pin rather than on
+/// the rows the lock answered.
+fn widening(narrow: usize, wide: usize, width: usize, pinned: bool) -> Database {
+    let mut db = Database::new();
+    if pinned {
+        db.set_pin_at(0);
+    }
+    db.execute(&fennec_ql::parse_one("create collection items (k int, title text)").unwrap())
+        .unwrap();
+    let put = fennec_ql::parse_one("put items $1").unwrap();
+    let rows: Vec<usize> = (0..narrow)
+        .map(|_| 80)
+        .chain((0..wide).map(|_| width))
+        .collect();
+    for (at, chunk) in rows.chunks(500).enumerate() {
+        let docs: Vec<Value> = (chunk.iter().enumerate())
+            .map(|(i, &w)| {
+                let k = at * 500 + i;
+                Value::Object(vec![
+                    ("k".into(), Value::Int(k as i64)),
+                    ("title".into(), Value::Text(format!("{k:0>w$}"))),
+                ])
+            })
+            .collect();
+        db.execute_with(&put, &[Value::List(docs)]).unwrap();
+    }
+    db
+}
+
+/// A seed whose rows grow wider than the ones before them goes in parts of
+/// `SEED_PART` and one row at most, whichever way it is read: on the
+/// shape's pin, on the rows the lock answered, or whole. Checked once a
+/// page, with the next page sized by the narrow rows, 1 000 rows of 100
+/// bytes and then rows of 10 KB made one part of about 95 MB; a shape read
+/// whole a part and 64 rows.
+#[test]
+fn a_seed_whose_rows_grow_wider_keeps_each_part_to_a_part_and_a_row() {
+    const WIDTH: usize = 4_000;
+    for (narrow, wide, pinned) in [(1_000, 800, true), (1_000, 800, false), (0, 600, false)] {
+        let h = start_over(widening(narrow, wide, WIDTH, pinned), Config::default());
+        let mut s = Sub::open(h.port, "/items/changes");
+        let got = parts(&mut s);
+        let case = format!("{narrow} narrow, {wide} wide, pinned {pinned}");
+        assert!(got.len() >= 3, "{case}: {} parts", got.len());
+        for p in &got {
+            // The row past the part's bytes, its id and key, and the part's
+            // head and end.
+            let most = fennec_http::sse::SEED_PART + WIDTH + 128;
+            assert!(p.bytes <= most, "{case}: part {} of {}", p.part, p.bytes);
+        }
+        let ids: Vec<i64> = got
+            .iter()
+            .flat_map(|p| p.rows.iter().map(|r| r.0))
+            .collect();
+        assert_eq!(
+            ids,
+            (1..=(narrow + wide) as i64).collect::<Vec<_>>(),
+            "{case}"
+        );
+    }
+}
+
+/// A stream whose client takes nothing of it is let go past its own
+/// bound (`Config::stream_write_timeout`): its write counted in
+/// `/_metrics` as a client's timeout, and its `--max-streams` slot given
+/// back, so the next stream is served where it was the only one allowed.
+#[test]
+fn a_stream_its_client_takes_nothing_of_is_let_go() {
+    let cfg = Config {
+        stream_write_timeout: Duration::from_millis(200),
+        max_streams: 1,
+        ..Config::default()
+    };
+    // A seed of 20 MB, far past what the socket's buffers hold.
+    let h = start_over(widening(0, 2_000, 10_000, false), cfg);
+    let timeouts = counted(h.port, "fennec_client_timeouts_total", "write");
+    // Its head read, and nothing after it.
+    let stalled = Sub::open(h.port, "/items/changes");
+    assert_eq!(stalled.status, 200, "{}", stalled.head_line());
+    let by = Instant::now() + Duration::from_secs(30);
+    while h.server.live_streams() > 0 {
+        assert!(Instant::now() < by, "the stream outlived its bound");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        counted(h.port, "fennec_client_timeouts_total", "write") > timeouts,
+        "a stream's write past its bound is counted"
+    );
+    let mut s = Sub::open(h.port, "/items/changes?where=false");
+    assert_eq!(s.status, 200, "{}", s.head_line());
+    let (name, _) = s.next().expect("seed");
+    assert_eq!(name, "seed");
+    drop(stalled);
 }
