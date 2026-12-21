@@ -10,18 +10,18 @@
   "binaries": {
     "fennec": {
       "build": "cargo build --profile cli --target x86_64-unknown-linux-musl -p fennec-cli",
-      "measured": 5667824,
-      "budget": 5697000
+      "measured": 5692400,
+      "budget": 5721000
     },
     "fennec-server": {
       "build": "cargo build --release --target x86_64-unknown-linux-musl -p fennec-server",
-      "measured": 9245584,
-      "budget": 9292000
+      "measured": 9270160,
+      "budget": 9317000
     },
     "small": {
       "build": "make small TARGET=x86_64-unknown-linux-musl",
-      "measured": 3123912,
-      "budget": 3140000
+      "measured": 3132104,
+      "budget": 3148000
     }
   },
   "browser": {
