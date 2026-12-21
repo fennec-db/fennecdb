@@ -1562,9 +1562,21 @@ impl Router {
                 .map(|lineage| (to.clone(), String::new(), lineage)),
             None => self.import_into(tenant, into, to, &image, &quota, &hooks),
         };
+        // Undone: the note dropped first, then the source thawed. A note
+        // left names a source frozen since its export, which a router
+        // finishing the move takes forward where `into` holds the tenant;
+        // thawed with its note kept, the writes the source took after it
+        // were lost to that finish. Dropped, nothing names the move.
+        let undo = || match self.write_dir().forget_move(tenant) {
+            Ok(()) => thaw(),
+            Err(e) => fennec_http::log!(
+                "tenant `{tenant}` stays frozen in {}: its move could not be dropped ({e}), \
+                 and a repair undoes it",
+                region_name(from)
+            ),
+        };
         let fail = |f: Fail| {
-            thaw();
-            forget();
+            undo();
             crate::metrics::moved(false, started.elapsed());
             f
         };
@@ -1624,8 +1636,7 @@ impl Router {
                     region_name(into)
                 );
                 unland();
-                thaw();
-                forget();
+                undo();
                 return Err(internal(e));
             }
             fennec_http::log!(
