@@ -576,8 +576,8 @@ fn no_handle(handle: u32) -> String {
 /// handle, and handed out again, a call it made after its close reached the
 /// database that took its slot, a sibling in the same page (the native
 /// library never reuses one either). So a closed slot stays, boxed to cost
-/// a word: in line it was the slot's whole size, 0.5 KB, a page calling
-/// `restore` in a loop never getting it back.
+/// a word: in line it kept the slot's whole size, a database's and its
+/// journal's, which a page calling `restore` in a loop never got back.
 #[no_mangle]
 pub extern "C" fn fennec_open() -> u32 {
     let h = table();

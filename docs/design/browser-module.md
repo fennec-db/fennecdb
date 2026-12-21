@@ -281,6 +281,17 @@ written 1 000 a request held 100 MB and holds 58, written as text 130 and
 bytes brotli. `web/fennec.test.js` holds an index over three chunks to the
 exact search, before and after an image.
 
+A closed database's handle costs a word and is never handed out again
+(fennec-wasm's `fennec_open`, reviews 5 #16 and 10 #90). The table held
+each slot in line, a database and its journal whole, so a page calling
+`restore` in a loop kept every closed one's size; boxed, a closed slot is
+`None`, a pointer's size (`a_closed_handle_is_a_word_and_never_reused`,
+10 000 opened and closed). Reusing a closed slot, as review 10 proposed,
+would have let a closed `Fennec`, which keeps its handle, reach the
+database that took it, a sibling in the same page; the native library
+never reuses one either. The box is one pointer more a call; the module
+is 30 bytes smaller and 109 brotli larger.
+
 ## Past the memory
 
 **A write past the module's memory is refused, never a trap.** A page's
@@ -464,7 +475,9 @@ the memory before it grows, and refused where the memory has no room:
   loaded under 64 MiB filled but for the reserve and 64 KiB, stopped the
   module before and is refused now, the next read with room building it
   (`web/fennec.test.js`). What a build makes in one piece past the 4 MiB
-  reserve -- a text index's table of words doubling -- still can.
+  reserve -- a text index's table of words doubling -- still can. The
+  guards cost the module 1 099 bytes, 365 brotli; natively the builds are
+  the code they were.
 - *A compact of a graph.* A compact rebuilds a graph holding tombstones
   beside the one it replaces (`build_graph`, `create index`'s too), and
   rewrites the image: under 64 MiB, 126 000 rows of 8 dimensions with a
