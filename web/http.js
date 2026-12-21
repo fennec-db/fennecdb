@@ -515,9 +515,8 @@ export class FennecHttp {
           const res = await this.#open(url, headers, c, collection);
           opened = performance.now();
           // The history each event's `seq` is of, as the head names it,
-          // then as a seed's last part does: read under a later lock than
-          // the head's, it may be past it. The seed's `seq` is at or past
-          // the head's `Fennec-Seq`.
+          // then a seed's last part, read under a later lock. The seed's
+          // `seq` is at or past the head's `Fennec-Seq`.
           let history = res.headers.get('fennec-history');
           // None (a server from before, or no replica): term-0 positions
           // never pass the client's, so the runs go home -- until every
@@ -619,9 +618,7 @@ export class FennecHttp {
           for await (const ev of sseEvents(res)) {
             if (stop.signal.aborted) return;
             if (ev.name === 'error') throw streamError(ev.data);
-            // The app's callbacks go through `heard`: one that throws is
-            // the page's error, never the stream's, which was opened and
-            // seeded again for it.
+            // A callback's throw is the page's, never the stream's.
             if (ev.name === 'seed') {
               const msg = JSON.parse(ev.data);
               const part = msg.part ?? 0;
@@ -848,14 +845,10 @@ function pause(ms, signal) {
 }
 
 /**
- * How long a stream stays open before its count of attempts starts again:
- * one keep-alive, which the server writes once 20 s passed with nothing
- * else. Started again at a seed or any event, as it was, a stream that
- * seeds and ends -- a look the server fails once the stream is open, a
- * lease lapsed, a proxy that answers 200 and cuts -- was opened again every
- * 250 ms for as long as the cause lasted, and ran its query or fetched its
- * whole shape each time. The rule is every runner's: `FennecSync` and the
- * native core (`PROVED_MS`), held by `integrations/sync-scenarios.json`.
+ * A stream's count of attempts starts again once it stayed open this long,
+ * one keep-alive: started again at its seed, one the server ends past its
+ * head was opened every 250 ms, its query run each time. `FennecSync`'s
+ * and the native core's too.
  */
 export const PROVED_MS = 20000;
 
@@ -865,11 +858,9 @@ function proved(opened) {
 }
 
 /**
- * Calls an app's callback, `fn` where there is one: a throw is the page's
- * to hear (`reportError`, a microtask's throw where there is none, as in
- * Node), never the loop that called it -- an `onError` that threw left a
- * live query's stream stopped for good, a replica's shape never opened
- * again, and an `onEvent` that threw was taken for the stream's error.
+ * Calls an app's callback where there is one: a throw is the page's
+ * (`reportError`, else a microtask's throw), never the loop's -- a throwing
+ * `onError` stopped a live query's stream for good.
  */
 export function heard(fn, ...args) {
   if (!fn) return;
@@ -964,15 +955,11 @@ export function connect(url, opts = {}) {
 }
 
 /**
- * Turns the SSE stream into events, read as the HTML standard reads one
- * (WHATWG's "Parsing an event stream"): a line ends at `\r\n`, `\n` or a
- * lone `\r`; a field's value loses one leading space; an event's `data:`
- * lines are joined with `\n`; one named by no `event:` is a `message`; and
- * an event with no `data:` line, as a comment (`: keepalive`), is none.
- * fennec's own events are one named line of JSON each, but this is
- * exported and the docs say it takes any stream: before, a nameless event
- * -- most other services' -- was dropped, a lone `\r` never ended a line,
- * and two `data:` lines came back run together.
+ * Turns the SSE stream into events, as WHATWG's "Parsing an event stream"
+ * reads them: `\r\n`, `\n` or a lone `\r` ends a line, a value loses one
+ * leading space, `data:` lines are joined by `\n`, a nameless event is a
+ * `message` and one with no `data:` line none. Exported, it takes other
+ * services' streams, whose nameless events it dropped.
  *
  * `fetch` rather than `EventSource` because of one header: `EventSource`
  * cannot carry `Authorization`, so the token would have to travel in the

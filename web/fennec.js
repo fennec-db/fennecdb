@@ -2358,19 +2358,13 @@ const NO_SEQ = Number.MAX_SAFE_INTEGER;
 /** The longest a server's `retry_after` is waited: `setTimeout` fires at once past 2^31 ms. */
 const RETRY_AFTER_MAX_MS = 3_600_000;
 /**
- * How long a replica's request waits for its answer's head and for each
- * piece of its body (`request`), and a stream for its head and each piece
- * (`stream`, past the server's keep-alive every 20 s): Kotlin's and Dart's
- * transports' 30 s and 90 s, the native core bounding nothing itself. Past
- * one the request is aborted: a write goes again under its key, a stream
- * opens again from its cursor. With only the close's signal, a proxy that
- * took a request and never answered, or a connection gone half-open, held
- * the queue or the shape until the page's online event or a reload. A
- * request's body is given `request` more for each `BODY_PIECE` of it, the
- * time Dart gives each piece it sends: a `fetch` says nothing of a body's
- * progress, and a write slower to send than the bound would be cut at
- * every try. `BOUNDS` sets them, for the tests to meet them in milliseconds
- * (the scenarios' runner, as the native core's, bounds nothing).
+ * A replica's request waits 30 s for its answer's head and each piece, a
+ * stream 90 s for its head and each piece (a keep-alive comes every 20 s),
+ * as Kotlin's and Dart's transports: past it the request is aborted, a
+ * write sent again under its key, a stream opened from its cursor -- a
+ * silent proxy held them till a reload. A body is given 30 s more a
+ * `BODY_PIECE`, as Dart sends each piece: `fetch` shows no upload's
+ * progress. `BOUNDS` sets them for the tests.
  */
 const SYNC_BOUNDS = { request: 30000, stream: 90000 };
 const BODY_PIECE = 65536;
@@ -2415,10 +2409,9 @@ function said(body) {
 }
 
 /**
- * `res` as `sseEvents` reads it, `c`'s clock running `ms` while a piece is
- * waited for and stopped once it came: what is bounded is the server's
- * silence, never the time the replica takes over what it was sent -- a
- * seed's part landing in the module and the store.
+ * `res` as `sseEvents` reads it, `c`'s clock running `ms` only while a
+ * piece is waited for: the server's silence is bounded, never the time a
+ * seed's part takes to land.
  */
 function paced(res, c, ms) {
   const r = res.body.getReader();
@@ -4444,8 +4437,7 @@ export class FennecSync {
       s.error = e;
       failed = e;
     } finally {
-      // The clock alone: `ctl`'s abort, at `#cancel`, still ends the
-      // request -- the shape's own, let go of with it.
+      // The clock alone: `#cancel`'s abort still ends the request.
       c.end(true);
     }
     if (s.stream !== ctl) return;
@@ -4453,9 +4445,9 @@ export class FennecSync {
     this.#setFault(`the subscription to \`${s.collection}\` ended: ${reason}`, refusal.status, true, refusal.quota);
     // Waiting for a token, nothing is sent: the token opens it again, as it
     // does the stream a 401 ended, and a backoff begun now would hold it
-    // back past the token (the native core's `retry_stream`). Refused again
-    // however long it waited, the whole shape fetched each time, a stream
-    // past the module's memory opens again at `setOnline(true)`.
+    // back past the token (the native core's `retry_stream`). One past the
+    // module's memory, refused however long it waited, opens again at
+    // `setOnline(true)`.
     if (!this.#paused) {
       s.waiting = true;
       if (!roomless) {
@@ -4465,8 +4457,8 @@ export class FennecSync {
         });
       }
     }
-    // Cancelled and its retry asked for before the app hears why: an
-    // `onError` that throws left the shape's stream set, never opened again.
+    // Told once cancelled and its retry asked for: a throwing `onError`
+    // left the shape's stream set, never opened again.
     if (failed) this.#told(failed);
   }
 
