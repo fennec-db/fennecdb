@@ -2807,6 +2807,34 @@ test('fuzzy and prefix on wasm', { skip: wasm ? false : 'no web/fennec.wasm (mak
   db.close();
 });
 
+// A word read loosely holds 255 characters in the module as on a server, and
+// the walk goes no deeper than it whatever the index holds: a word of
+// 100 000 letters a row holds, walked by a word at the bound and a short
+// prefix, overflowed the engine's stack before -- "the module stopped
+// (Maximum call stack size exceeded)" -- and is answered.
+test('a word read loosely holds 255 characters on wasm', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection p (title text @text, n int)');
+  const [at, over, long] = [255, 256, 100_000].map((n) => 'a'.repeat(n));
+  const refused = /reads a word of (256|100000) characters, and a word read loosely holds 255 at most/;
+  assert.throws(() => db.run('get p match title $1 fuzzy limit 3', [over]), refused);
+  await db.from('p').insert([{ title: long, n: 0 }, { title: at, n: 1 }]);
+  const ns = (text, opts) =>
+    db.from('p').select('n').match('title', text, opts).limit(10).rows().then((r) => r.map((x) => x.n).sort());
+  assert.deepEqual(await ns(at, { fuzzy: true }), [1]);
+  assert.deepEqual(await ns(at, { prefix: true }), [0, 1]);
+  assert.deepEqual(await ns(at, { fuzzy: true, prefix: true }), [0, 1]);
+  assert.deepEqual(await ns('aaaaa', { fuzzy: true, prefix: true }), [0, 1]);
+  for (const opts of [{ fuzzy: true }, { prefix: true }]) {
+    for (const word of [over, long]) {
+      await assert.rejects(ns(word, opts), refused);
+    }
+  }
+  assert.deepEqual(await ns(long), [0]);
+  db.close();
+});
+
 // ----------------------------------------------------------- HTTP endpoint
 //
 // Tests against a real server live on the Rust side (`crates/fennec-http/tests`).

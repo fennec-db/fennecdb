@@ -84,6 +84,19 @@ pub type Reads<'a> = Option<&'a dyn Fn(DocId) -> bool>;
 /// three 0.44 (`make fuzzy-bench`).
 pub const MAX_EXPANSIONS: usize = 10_000;
 
+/// The most characters a word `fuzzy` or `prefix` reads loosely holds:
+/// Lucene's and Elasticsearch's longest token, over five times English's
+/// longest dictionary word. Past it the query is refused, never cut
+/// (`TextIndex::loose_read`). It bounds the walk (`Dictionary::near`),
+/// which goes a level a character of its path, two stack frames each, and
+/// keeps a row of the query's length and one a level: never deeper than
+/// the word and its edits, 258 levels -- `prefix`'s words below a node it
+/// reaches read in a loop -- and 66 KB of rows, whatever the index holds.
+/// Unbounded, a fuzzy word as long as one a row held walked it to its end:
+/// 13 800 letters overflowed a server connection's 8 MiB stack, an abort
+/// of every tenant on the node.
+pub const MAX_LOOSE_CHARS: usize = 255;
+
 /// What a word found near a query's word counts for, by its distance: one
 /// it begins (`prefix`), one edit away, two. Of the weight the word's
 /// variants of that distance carry together, as one term (`Reach`).
@@ -820,20 +833,24 @@ impl TextIndex {
         loose: Loose,
         within: Option<&[DocId]>,
     ) -> Result<Vec<DocId>> {
+        let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
+        let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
+        let reads = within.map(|_| &test as &dyn Fn(DocId) -> bool);
+        let read = match loose.is_plain() {
+            true => None,
+            false => Some(self.loose_read(query, loose, reads)?),
+        };
         let most = self.lengths.len();
         if most == 0 {
             return Ok(Vec::new());
         }
-        let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
-        let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
-        let reads = within.map(|_| &test as &dyn Fn(DocId) -> bool);
         let qtf = self.query_terms(query, reads);
         let (n, avgdl) = self.counted(within);
         // A plain query's cursors are its terms' alone, as `search_within`
         // makes them; `loose_cursors` makes those first.
-        let reach = match loose.is_plain() {
-            true => Vec::new(),
-            false => self.reach(query, loose, &qtf, reads)?,
+        let reach = match &read {
+            None => Vec::new(),
+            Some(read) => self.reach(read, loose, &qtf)?,
         };
         let unions = unions(&reach);
         let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
@@ -1035,33 +1052,29 @@ impl TextIndex {
         if loose.is_plain() {
             return Ok(self.search_within(query, k, accept, within));
         }
-        if k == 0 || self.lengths.len() == 0 {
-            return Ok(Vec::new());
-        }
         let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
         let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
         let reads = within.map(|_| &test as &dyn Fn(DocId) -> bool);
+        let read = self.loose_read(query, loose, reads)?;
+        if k == 0 || self.lengths.len() == 0 {
+            return Ok(Vec::new());
+        }
         let qtf = self.query_terms(query, reads);
-        let reach = self.reach(query, loose, &qtf, reads)?;
+        let reach = self.reach(&read, loose, &qtf)?;
         let (n, avgdl) = self.counted(within);
         let unions = unions(&reach);
         let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
         Ok(self.ranked(cursors, k, accept, avgdl))
     }
 
-    /// What each word of `query` reaches read loosely, the words the query
-    /// holds as terms of its own left out; a word whose variants pass
-    /// [`MAX_EXPANSIONS`] refuses the query.
-    fn reach<'a>(
-        &'a self,
-        query: &str,
-        loose: Loose,
-        qtf: &Map<String, u32>,
-        reads: Reads,
-    ) -> Result<Vec<Reach<'a>>> {
-        // Each word's fold, what it reads and how often: its variants are
-        // its fold's, scaled below what it reads. A prefix of an index of
-        // them is no word.
+    /// The words of `query` a loose reading reads: each word's fold, what
+    /// it reads and how often -- its variants are its fold's, scaled below
+    /// what it reads -- and the last of them, which `prefix` reads as
+    /// begun. A word the walk would read past [`MAX_LOOSE_CHARS`] refuses
+    /// the query here, before a word is walked and whatever the index
+    /// holds, an empty one too: what a query is refused for is its own.
+    fn loose_read(&self, query: &str, loose: Loose, reads: Reads) -> Result<LooseRead> {
+        // A prefix of an index of them is no word.
         let mut words: Vec<(String, String, u32)> = Vec::new();
         let mut last = 0;
         self.read_words(query, reads, &mut |t, fold| {
@@ -1079,6 +1092,35 @@ impl TextIndex {
                 }
             };
         });
+        for (i, (w, ..)) in words.iter().enumerate() {
+            // Past 255 characters a word takes two edits, so `fuzzy` walks
+            // it, and `prefix` the last; its bytes are no fewer.
+            let walked = loose.fuzzy > 0 || (loose.prefix && i == last);
+            if walked && w.len() > MAX_LOOSE_CHARS {
+                let n = w.chars().count();
+                if n > MAX_LOOSE_CHARS {
+                    let how = if loose.fuzzy > 0 { "fuzzy" } else { "prefix" };
+                    return Err(Error::Query(format!(
+                        "`match ... {how}` reads a word of {n} characters, and a \
+                         word read loosely holds {MAX_LOOSE_CHARS} at most: refused rather than cut"
+                    )));
+                }
+            }
+        }
+        Ok(LooseRead { words, last })
+    }
+
+    /// What each word [`Self::loose_read`] read reaches, the words the
+    /// query holds as terms of its own left out; a word whose variants
+    /// pass [`MAX_EXPANSIONS`] refuses the query.
+    fn reach<'a>(
+        &'a self,
+        read: &LooseRead,
+        loose: Loose,
+        qtf: &Map<String, u32>,
+    ) -> Result<Vec<Reach<'a>>> {
+        let LooseRead { words, last } = read;
+        let last = *last;
         let mut out = Vec::new();
         let mut near: Vec<(&str, u8)> = Vec::new();
         for (i, (w, read, count)) in words.iter().enumerate() {
@@ -1182,8 +1224,9 @@ impl TextIndex {
         if loose.is_plain() {
             return Ok(Vec::new());
         }
+        let read = self.loose_read(query, loose, reads)?;
         let qtf = self.query_terms(query, reads);
-        let reach = self.reach(query, loose, &qtf, reads)?;
+        let reach = self.reach(&read, loose, &qtf)?;
         let mut out = Vec::new();
         for r in &reach {
             for f in &r.found {
@@ -1306,6 +1349,14 @@ impl TextIndex {
         out.sort_by(best_first);
         out
     }
+}
+
+/// A query's words as [`TextIndex::loose_read`] read them: each one's
+/// fold, what it reads and how often, and which is last.
+#[cfg(feature = "text")]
+struct LooseRead {
+    words: Vec<(String, String, u32)>,
+    last: usize,
 }
 
 /// One word of a loose `match`'s query and what it reaches.
@@ -1621,8 +1672,9 @@ impl TextIndex {
     where
         F: Fn(DocId) -> bool,
     {
+        let read = self.loose_read(query, loose, None).unwrap();
         let qtf = self.query_terms(query, None);
-        let reach = self.reach(query, loose, &qtf, None).unwrap();
+        let reach = self.reach(&read, loose, &qtf).unwrap();
         let (n, avgdl) = self.counted(None);
         let unions = unions(&reach);
         let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, None);

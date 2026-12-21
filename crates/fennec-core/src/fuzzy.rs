@@ -428,7 +428,10 @@ impl Dictionary {
 
     /// The words within `k` edits of `w` -- with `prefix`, the words one
     /// of whose prefixes is -- each with its distance, `w` itself among
-    /// them; `false` once they pass `cap`.
+    /// them; `false` once they pass `cap`. The walk goes a level a
+    /// character, `w`'s and `k` more at most, whatever the words hold, so
+    /// its caller holds `w` to [`crate::text::MAX_LOOSE_CHARS`]
+    /// (`TextIndex::loose_read`).
     pub fn near<'a>(
         &'a self,
         w: &str,
@@ -479,6 +482,21 @@ fn sat(n: usize) -> u8 {
 /// A character no query holds: no term holds what is not a letter or a
 /// digit, and U+10FFFF is neither.
 const OTHER: char = '\u{10FFFF}';
+
+/// The character `r` begins with, its bytes alone read: the rest of the
+/// word is no question of a node's. Read whole, as it was, a word written
+/// to the index was read again at every node of its path the walk went
+/// down -- a 255-character query near a 64 MB word took 565 ms, linear in
+/// the word, which this makes as long as the query's walk.
+fn first(r: &[u8]) -> Option<char> {
+    let n = match *r.first()? {
+        b @ 0..=0x7F => return Some(b as char),
+        0xF0.. => 4,
+        0xE0.. => 3,
+        _ => 2,
+    };
+    std::str::from_utf8(r.get(..n)?).ok()?.chars().next()
+}
 
 /// One walk of a dictionary for one word.
 struct Walk<'a, 'o> {
@@ -658,8 +676,7 @@ impl<'a> Walk<'a, '_> {
             let mut enc = [0u8; 4];
             let c = match every {
                 true => (self.dict.at(g0).get(off..))
-                    .and_then(|r| std::str::from_utf8(r).ok())
-                    .and_then(|s| s.chars().next())
+                    .and_then(first)
                     .unwrap_or(OTHER),
                 false => match cands[..n].get(next) {
                     Some(&c) => c,
@@ -972,6 +989,53 @@ mod tests {
             want.sort_unstable();
             assert_eq!(got, want, "{n}");
         }
+    }
+
+    /// A node reads the character a word goes on with, whatever its width,
+    /// and none of the word past it.
+    #[test]
+    fn a_node_reads_one_character_of_a_word() {
+        for c in ['a', 'é', '字', '𠀀'] {
+            assert_eq!(first(c.to_string().as_bytes()), Some(c));
+            assert_eq!(first(format!("{c}{}", "x".repeat(9)).as_bytes()), Some(c));
+        }
+        assert_eq!(first(b""), None);
+    }
+
+    /// The walk goes as deep as the query's word and its edits, whatever
+    /// the dictionary holds: a word of 100 000 letters is walked by a word
+    /// at the bound and by a short prefix on a stack a walk of a frame a
+    /// letter of it would overflow many times over, `prefix`'s words below
+    /// a node read in a loop.
+    #[test]
+    fn the_walk_is_as_deep_as_the_query_not_the_word() {
+        let max = crate::text::MAX_LOOSE_CHARS;
+        let long = "a".repeat(100_000);
+        let at = "a".repeat(max);
+        let near = format!("{}b", "a".repeat(max - 1));
+        let dict = Dictionary::of([long.as_str(), &at, &near, "aab"].into_iter());
+        let found = |w: &str, k: u8, prefix: bool| {
+            let mut out = Vec::new();
+            assert!(dict.near(w, k, prefix, 10, &mut out));
+            let mut got: Vec<(usize, u8)> = out.iter().map(|(w, d)| (w.len(), *d)).collect();
+            got.sort();
+            got
+        };
+        std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .name("the_walk_is_as_deep_as_the_query_not_the_word".into())
+                .stack_size(1 << 20)
+                .spawn_scoped(s, || {
+                    assert_eq!(found(&at, 2, false), [(max, 0), (max, 1)]);
+                    assert_eq!(found(&at, 0, true), [(max, 0), (100_000, 0)]);
+                    assert_eq!(found(&at, 2, true), [(max, 0), (max, 1), (100_000, 0)]);
+                    assert_eq!(found("aaaaa", 1, true), [(max, 0), (max, 0), (100_000, 0)]);
+                    assert_eq!(found("aa", 0, true).len(), 4);
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        });
     }
 
     #[test]

@@ -789,6 +789,14 @@ that stack). The one other way back into `Parser::statement` is a named
 statement's body, through `create`: one level, `create_statement` refusing
 a definition inside a body (`self.def.is_some()` at its top).
 
+*A word read loosely is 255 characters at most.* The walk of the words near
+a `fuzzy` or `prefix` word went a frame a character, as deep as the word,
+which no limit held and #780's hunt did not drive: a word of 13 800 letters
+a row held, queried as written, overflowed a connection's 8 MiB in a
+release build. A word the walk reads past 255 characters refuses the query
+before a row is read, and the walk is then 258 levels at most whatever the
+index holds ([text.md](text.md#fuzzy-and-prefix)).
+
 *The page is held to the code.* `crates/fennec-core/tests/limits_docs.rs`
 reads the page's table of fixed limits and holds every row to one entry of
 its list: the row's words, the numbers its value cell says -- read from

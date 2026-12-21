@@ -180,6 +180,11 @@ get products where category = $1 match title $2 fuzzy prefix limit 20   -- a sea
   <li><b>A word reaches 10 000 words of the index at most</b>, and the query
     is refused past that rather than cut — a prefix of one letter over a
     large vocabulary is.</li>
+  <li><b>A word read loosely holds 255 characters at most</b>, Lucene's
+    longest token, and a longer one refuses the query, naming its length,
+    rather than being cut: the search for the words near one goes as deep
+    as the word, and no one types a word that long. Read plainly, a word
+    may be as long as any.</li>
   <li><b><code>highlight()</code> and <code>snippet()</code> mark what was
     found</b>: <code>databse</code> marks <code>database</code>.</li>
 </ul>
