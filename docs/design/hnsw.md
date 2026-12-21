@@ -220,6 +220,58 @@ test, the module's memory growing to 4 GiB; its review found Node's cap.
 
 **Natively an open needs room for its graphs, and short of it the process ends.** The restore asks for its arena fallibly, since a crafted record's count is not to be believed, and a record whose arena the allocator refuses is built again from the vectors. That rebuild reserves with the infallible `ix.reserve(store.len())` (`VectorIndex::reserve`; the browser module's is `try_reserve`, and refuses the load with `room::refused`), so a machine short of memory for the field's own vectors aborts there instead of returning an error: native builds are not short of room by assumption (`room.rs`), and Linux usually kills the process first. `--max-memory` does not cover the open: it is asked before a write that grows the data, and a node of tenants asks it after each tenant opens, to close idle ones; it never refuses or bounds an open.
 
+## Unit vectors past a normal sum
+
+**A vector is made a unit one by its direction, whatever its length.**
+Cosine makes each vector a unit one from the sum of its squares in `f32`,
+and that sum leaves the normal `f32`s two ways: past `f32::MAX` from one
+component of about 1.8e19 (or 768 of 6.7e17), and below
+`f32::MIN_POSITIVE` -- subnormal, or 0 -- once every component is under
+about 1e-19. `[1e30, 0]` was made the zero vector (`1 / inf`) and
+`[1e-30, 0]` left as it was, so the graph, an exact `near`, the rows a
+quantized index found ordered by their vectors (`order_exactly`) and a
+query so written put such a row at distance 1 whatever its direction,
+and `cosine()` and `norm()` answered 0 and `null`. An `f16` field's arena
+cannot reach it -- its vectors are halved first, 65 504 at most -- but its
+query is held to an `f32`'s range, not the field's (reviews 3 #7, 11
+#103).
+
+So where the sum is no normal `f32` and a component is not zero, the
+vector is scaled by a power of two first -- exact, its largest component
+brought to [1, 4), or [2^-23, 1) for a subnormal one -- and made a unit
+one from the sum that then is (`vector::rescale`). One helper decides it
+for every path that makes a unit vector or takes a length: the arena's
+push and a restore's (`unit_of`, `unit_in`, eight at a time natively as
+before), the copies' hash (`find_copy`) and the build without the graph
+(`stored_hash`), a query (`normalized`), `order_exactly` (the candidate
+scaled in its read buffer) and `cosine()` and `norm()`. They agree on
+every target as the kernels do: the scaling is a scalar loop, the sums the
+ones each path already took. A vector whose sum is normal -- every
+embedding -- takes the one test `is_normal()` more and keeps its bits, so
+an arena restored by this build is the one an earlier build pushed, and
+`a_restored_arena_holds_the_vectors_it_had_bit_for_bit` holds vectors of
+1e30, 2e38, 1e-30 and 1e-44 among the others to it. Scaling by the
+largest component on every vector, as review 3 proposed, would have changed
+every vector's bits, and with them every graph's; a sum in `f64` would
+have done the same for the 8-strip `norm` a query takes. A zero vector
+stays one, every row at distance 1 from it, and a vector holding a
+component that is no finite number, which a file an earlier build wrote
+may, is made a unit one as before. `l2` and `dot` sum in `f32` with no
+such step: their distances overflow past 1.8e19 (`limits.html`).
+
+Measured on an M1 over 20 000 x 128 rows, natively as instructions an op
+(`proc_pid_rusage` around the loop, the base built twice for a control), no
+figure moved more than the control did: a single-row `put` -1 094 to +659
+instructions of 0.94 to 1.38 million (cosine and l2, f32 and f16; the
+control -18 to +950), `near ... limit 10` +165 to +1 151 of 0.24 to 4.65
+million (cosine, dot and l2 over f32 and f16, exact, and over int8 codes;
+the control +868 to +1 541). In the module, the base, its bytes again and
+this build in one process over 10 000 rows, their batches interleaved,
+`near` was within -0.4% to +0.6% of the base and a `put` within -0.4% to
++1.0%, the control within ±0.9%; six builds of near-identical code put a
+cosine `put` anywhere within 1.5% of each other. It costs the module 1 238
+bytes, 708 brotli.
+
 ## Flat graph records
 
 **A graph record is laid out flat.** Versions 7, an image's, and 8, a
