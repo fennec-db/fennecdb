@@ -617,3 +617,65 @@ fn near_ranks_a_file_s_vector_holding_no_number_as_ieee_orders_it() {
         }
     }
 }
+
+/// `cosine` measures a vector by its direction wherever the squares of its
+/// components sum past an `f32`, or below a normal one: in an `f32` field a
+/// component of about 1.8e19 or more, or every one below about 1e-19.
+/// Made a unit vector from that sum, `[1e30, 0]` was the zero vector and
+/// `[1e-30, 0]` was left as it was, so the graph, an exact `near`, the
+/// rows a quantized index found ordered by their vectors, and a query so
+/// written put each such row at distance 1 whatever its direction -- an
+/// `f16` field's query too, which is held to an `f32`'s range, not the
+/// field's. Each now answers as `[1, 0]` does, and `cosine()` and `norm()`
+/// with it.
+#[test]
+fn cosine_measures_a_vector_past_a_normal_sum_by_its_direction() {
+    fennec_ql::install();
+    let rows = |rs: &ResultSet| -> Vec<(u64, u32)> {
+        rs.rows
+            .iter()
+            .map(|r| (r.id, r.score.unwrap().to_bits()))
+            .collect()
+    };
+    for index in [
+        "@hnsw(cosine)",
+        "@hnsw(cosine, quant=int8)",
+        "@hnsw(cosine, quant=bit)",
+    ] {
+        let mut db = Database::new();
+        let create = format!("create collection t (e vector<2> {index}, h vector<2, f16> {index})");
+        run(&mut db, &create).unwrap();
+        run(
+            &mut db,
+            "put t [{id: 1, e: [1, 0], h: [1, 0]}, {id: 2, e: [1e30, 0], h: [0, 1]},
+                    {id: 3, e: [1e-30, 0], h: [-1, 1]}, {id: 4, e: [0, 1]},
+                    {id: 5, e: [-3e38, 3e38]}, {id: 6, e: [-1e-44, 0]}]",
+        )
+        .unwrap();
+        for how in ["", " exact"] {
+            let near = |field: &str, q: &str| {
+                let text = format!("get t near {field} {q}{how} limit 6");
+                rows(&read(&db, &text, &[]).unwrap())
+            };
+            let want = near("e", "[1, 0]");
+            let ids: Vec<u64> = want.iter().map(|r| r.0).collect();
+            assert_eq!(ids, [1, 2, 3, 4, 5, 6], "{index}{how}: {want:?}");
+            assert!(want[0].1 == want[1].1 && want[1].1 == want[2].1, "{index}{how}: {want:?}");
+            for q in ["[1e30, 0]", "[1e-30, 0]", "[3e38, 0]", "[1e-45, 0]"] {
+                assert_eq!(near("e", q), want, "{index}{how}: {q}");
+            }
+            let half = near("h", "[1, 0]");
+            assert_eq!(half.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2, 3], "{index}{how}");
+            for q in ["[1e30, 0]", "[1e-30, 0]", "[3e38, 3e30]"] {
+                assert_eq!(near("h", q), half, "{index}{how}: {q}");
+            }
+        }
+    }
+    let mut db = Database::new();
+    run(&mut db, "create collection t (e vector<2>); put t [{id: 1, e: [1e30, 0]}, {id: 2, e: [-1e-30, 1e-30]}]").unwrap();
+    assert_eq!(
+        json(&db, "get t select cosine(e, [1, 0]) as c, norm(e) as n, cosine(e, [-1e-20, 1e-20]) as d"),
+        "1 1000000015047466200000000000000 -0.7071067690849304\n\
+         -0.7071067690849304 0.0000000000000000000000000000014142135555081815 0.9999999403953552"
+    );
+}

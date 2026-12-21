@@ -638,8 +638,15 @@ what you might expect.</p>
     field or a query a component of about 1.8×10<sup>19</sup> or more makes an <code>l2</code>
     sum overflow, and so does a <code>dot</code> product against a vector
     whose matching component is large too; <code>near</code> then orders by
-    distances that are infinite, with no error. A <code>cosine</code> field
-    holding one scales its vector to zero, and every row's distance is 1. No embedding comes near it.</li>
+    distances that are infinite, with no error; no embedding comes near it.
+    <code>cosine</code> measures a vector by its direction alone: one whose
+    squares sum past an <code>f32</code>, or whose components are all under
+    about 10<sup>-19</sup>, is scaled by a power of two before it is made a
+    unit vector, so <code>[1e30, 0]</code>, <code>[1e-30, 0]</code> and
+    <code>[1, 0]</code> are at distance 0 from each other, as a query and as
+    a row, and <code>cosine()</code> and <code>norm()</code> answer them as
+    well (<code>norm([1e30, 0])</code> is 1e30). A zero vector has no
+    direction: every row is at distance 1 from it.</li>
   <li>The browser module needs WebAssembly SIMD: Chrome 91, Firefox 89, Safari
     16.4 (March 2023) or later. On an engine without it,
     <code>Fennec.open</code> fails with a <code>FennecError</code> that says

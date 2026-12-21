@@ -17,7 +17,7 @@ use crate::sparse::SparseIndex;
 use crate::store::{Store, OP_DEL, OP_PUT};
 use crate::text::{best_first, TextIndex};
 use crate::value::{DataType, DocId, Document, Value, VecPrec};
-use crate::vector::{distance, dot, norm, normalized, score_from_distance, VectorIndex};
+use crate::vector::{distance, dot, norm, normalized, rescale, score_from_distance, VectorIndex};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
@@ -19425,7 +19425,16 @@ fn order_exactly(
         // thousand allocations.
         let d = match metric {
             Metric::Cosine => {
-                let n = norm(&buf);
+                // A vector whose squares sum past an `f32`, or below a
+                // normal one, measured scaled by a power of two
+                // (`vector::rescale`): its norm had been infinite, and the
+                // row put at distance 1 whatever its direction.
+                let mut sq = dot(&buf, &buf);
+                if let Some(p) = rescale(&buf, sq) {
+                    buf.iter_mut().for_each(|x| *x *= p);
+                    sq = dot(&buf, &buf);
+                }
+                let n = sq.sqrt();
                 if n == 0.0 {
                     1.0
                 } else {
