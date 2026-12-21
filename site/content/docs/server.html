@@ -198,9 +198,11 @@ proxy was reached by:</p>
     silent, so keep the proxy's idle or read timeout above that, or lower the
     flag: nginx with <code>proxy_read_timeout 3s</code> cut a stream with
     <code>--http-keepalive 5</code> after 3 s. A timeout on the whole response
-    cuts every stream at that time, and a client opening it again is seeded
-    again. The server speaks HTTP/1.1 only, so HTTP/2 comes from a front that
-    terminates it (<a href="mobile.html">Mobile</a>).</li>
+    cuts every stream at that time, and a <code>subscribe()</code> or
+    <code>live()</code> opening it again is seeded again; a sync replica
+    opens again from its cursor (<a href="mobile.html">Mobile</a>). The
+    server speaks HTTP/1.1 only, so HTTP/2 comes from a front that
+    terminates it (<a href="sync.html">Sync</a>).</li>
 </ul>
 
 <div class="note trap">

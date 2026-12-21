@@ -1024,9 +1024,9 @@ memory and a thread each, and every write wakes every stream, which reads
 what it changed: a write's p50 went from 0.26 ms with none to 0.94 with 60
 and 3.1 with 500. A page thousands view should not hold one a viewer; it
 polls (below). A stream that is scoped or reads an inner
-<code>get</code> also keeps the id of each row it follows, 16 bytes a row in
-a table that grows by doubling and is not given back before the stream
-ends.</p>
+<code>get</code> also keeps the id of each row it follows, about 20 to 40 bytes
+a row in a table that grows by doubling and is not given back before the
+stream ends.</p>
 
 <p>Under a <a href="http-access.html#scoped-access">scoped token</a>, a stream of a shape that holds nothing
 (<code>where=false</code>) is told of the writes to rows the token may

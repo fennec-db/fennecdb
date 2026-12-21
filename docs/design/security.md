@@ -1197,8 +1197,9 @@ delete markers at best, and a loop of them was walked for ever);
 bucket names, a prefix of no empty part). The endpoint (`--s3-endpoint`,
 `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL`) and the container's URL are the
 operator's alone, set by flags and the environment, never by a request, a
-tenant or a webhook, so the dial applies no address policy: a private or
-link-local address is what MinIO and an on-premises store are reached at. A redirect is an answer, never followed, so a store cannot
+tenant or a webhook, so the dial applies no address policy: a private address
+is where MinIO and an on-premises store are reached, a link-local one the
+container credentials' agent. A redirect is an answer, never followed, so a store cannot
 send a signed request elsewhere. Fuzzed by `bucket_answer` (heads and
 bodies), `bucket_xml` (every XML reader above) and `bucket_credentials`
 (the container's answer) of `crates/fennec-fuzz`, and by `bucket_records`

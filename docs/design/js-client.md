@@ -185,7 +185,7 @@ IndexedDB's transactions are opened with its default durability
 (relaxed): a resolved `persist` or `stored()` survives a reload or a browser
 crash, a power cut or an operating-system crash may take the last writes, and
 `openFile` flushes each one. Nothing asks for `navigator.storage.persist()`
-(Firefox asks the user, and a one-line call would grow the frozen surface):
+(Firefox asks the user, and an app that wants it makes the one-line call itself):
 the origin's storage can be evicted or cleared, IndexedDB and the file
 together, so a copy lives elsewhere, on the sync server or in `file.bytes()`.
 A database's `persist`, `restore` and `openFile` calls run one after another

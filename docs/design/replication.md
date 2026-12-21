@@ -4208,7 +4208,7 @@ spills to 64 MiB across tenants, the largest rolled up early
 (`the_spill_is_held_to_its_budget`). Besides those, at most 33 objects
 are in upload at once -- the 32 workers' and one image's, the images taking
 a tenant at a time -- each holding one part buffer, 16 MiB for an object
-below 140 GiB (`part_size`; a part grows with the object, 585 MiB at 5 TiB,
+below 140 GiB (`part_size`; a part grows with the object, 583 MiB at 5 TiB,
 out of reach of this alpha's databases): about 528 MiB of part buffers
 beside the 256 MiB and the 64 MiB. Every `image_every` the images
 beside take each tenant written since its last image, in turn, on a
