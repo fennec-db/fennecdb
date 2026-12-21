@@ -1,9 +1,9 @@
 | target | stripped shared library |
 | --- | ---: |
-| `x86_64-unknown-linux-gnu` | 3.75 MB (3750192 bytes) |
-| `aarch64-linux-android` | 3.30 MB (3296384 bytes) |
-| `armv7-linux-androideabi` | 2.29 MB (2290196 bytes) |
-| `x86_64-linux-android` | 3.75 MB (3753808 bytes) |
+| `x86_64-unknown-linux-gnu` | 3.75 MB (3752616 bytes) |
+| `aarch64-linux-android` | 3.30 MB (3298264 bytes) |
+| `armv7-linux-androideabi` | 2.29 MB (2291844 bytes) |
+| `x86_64-linux-android` | 3.76 MB (3756216 bytes) |
 | `aarch64-apple-ios` | 3.22 MB (3224568 bytes) |
 | `aarch64-apple-ios-sim` | 3.22 MB (3216864 bytes) |
 | `x86_64-apple-ios` | 3.53 MB (3529560 bytes) |
