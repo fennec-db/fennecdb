@@ -204,11 +204,11 @@ never sends again on its own.
 A replica's transports bound a request's answer, its head and each piece,
 by 30 s and a stream's head and each piece by 90 s, past the keepalive
 every 20 s, aborting the request past either: `FennecSync`'s `#call` and
-`#stream` (`SYNC_BOUNDS`; a write's body 30 s more each 64 KiB, which
-`fetch` hides; no clock while the replica takes a piece, `paced`; the
-scenarios' runner sets none, as the native core has none), Kotlin's
-`Sync.kt`, Dart's `sync.dart`, Swift's `Sync.swift` (90 s both). A
-stream's count of attempts starts again only once it stayed open 20 s
+`#stream` (`SYNC_BOUNDS`; a body past 64 KiB 30 s more each 64 KiB of its
+UTF-8, which `fetch` hides; no clock while the replica takes a piece,
+`paced`; the scenarios' runner sets none, as the native core has none),
+Kotlin's `Sync.kt`, Dart's `sync.dart`, Swift's `Sync.swift` (90 s both).
+A stream's count of attempts starts again only once it stayed open 20 s
 (`PROVED_MS`), never at its head or seed: `live()`, `subscribe()`,
 `FennecSync` and the native core, the last two held by the scenario file.
 An app's callback is called through `heard`, its throw the page's, never

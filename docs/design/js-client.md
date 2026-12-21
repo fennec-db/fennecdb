@@ -1836,17 +1836,28 @@ answer's head 30 s and each piece of its body 30 s (`textOf`), and
 Kotlin's 30 s and 90 s, Dart's. Past either the request is aborted
 (`bounded`'s `TimeoutError`): a write goes again under its key, a stream
 opens again from its cursor. `fetch` shows nothing of a body's upload, so
-a write's head is given 30 s more for each 64 KiB of its body -- what Dart
-gives each piece it sends, summed -- rather than a bound a slow uplink
-would cut a large write at every try. A stream's clock runs only while a
-piece is waited for (`paced`, which stops it as the piece comes, `end(true)`
-then setting no timer until the next `tick`): what is bounded is the
-server's silence, never the seconds a seed's part takes to land. The
-scenarios' runner sets no bound (`Symbol.for('fennecdb.sync.bounds')`,
-the tests' seam): the native core bounds nothing, its bindings' transports
-do, and the script holds neither; `fennec.sync.test.js` meets each bound
-in milliseconds against a head that never comes, a stream silent after its
-seed and a write whose answer never comes.
+the head of a write whose body passes 64 KiB is given 30 s more for each
+64 KiB of it -- what Dart gives each piece it sends, summed -- rather than
+a bound a slow uplink would cut a large write at every try; a body of
+64 KiB or less is given the 30 s alone, as Dart's is. Its bytes are its
+UTF-8, counted only where a third of its UTF-16 units passes a piece. The
+first cut gave every write a bound more, `Math.ceil` being 1 for any body,
+and counted UTF-16 units (the outside review of #968). A stream's clock
+runs only while a piece is waited for (`paced`): what is bounded is the
+server's silence, never the seconds a seed's part takes to land -- a
+collated seed of several parts fetches its collation's data before its
+first write. A tick past any end holds it as the piece comes, setting no
+timer: `bounded`'s timer, due no later, sets itself again for what is left
+once a tick moves the end. Stopped by `end(true)` instead, each piece
+cleared a timer and set another. The scenarios' runner sets no bound
+(`Symbol.for('fennecdb.sync.bounds')`, the tests' seam): the native core
+bounds nothing, its bindings' transports do, and the script holds neither.
+`fennec.sync.test.js` meets each bound in milliseconds: a head that never
+comes, a stream silent after its seed, a write whose answer never comes,
+a stream whose keepalives hold it open past its bound, a seed whose
+collation's data comes past it, and a small write cut at its bound and a
+large one not, each against a timer due between (timers in one loop fire
+in the order they are due).
 
 The count of a stream's attempts started again at the stream's head in
 `FennecSync` and the native core, and at its first seed or change in
@@ -1879,11 +1890,12 @@ after it: read under a later lock than the head's, it may be past it
 (review 72).
 
 `sseEvents` reads a stream as WHATWG's "Parsing an event stream" does: a
-line ends at `\r\n`, `\n` or a lone `\r` (a `\r` ending a piece held for
-the next, read as an end at the stream's end), a value loses one leading
-space rather than being trimmed, `data:` lines are joined by `\n`, an event
-named by no `event:` is a `message`, and one with no `data:` line is none
-(review 79). fennec's events are one named line of JSON each, which read
+line ends at `\r\n`, `\n` or a lone `\r` (a `\r` ending a piece ends its
+line at once, and a `\n` starting the next piece is dropped: held for the
+next piece, an event a lone `\r` ended came only with the stream's next
+write), a value loses one leading space rather than being trimmed,
+`data:` lines are joined by `\n`, an event named by no `event:` is a
+`message`, and one with no `data:` line is none (review 79). fennec's events are one named line of JSON each, which read
 the same; but the function is exported and the docs said it takes any
 stream, and other services' nameless events were dropped. `live()`,
 `subscribe()` and `FennecSync` pass by a name they do not know. The native
@@ -1904,3 +1916,19 @@ module's apply. The client as served grew 311 987 -> 317 886 bytes,
 code, minified, the rest the comments that say why -- and an app bundling
 `connect` through the client entry 36 631 -> 37 348 bytes, 11 993 -> about
 12 294 brotli.
+
+The review's round, seven rounds of the first cut, of this and of the
+first cut's code again alternated under a load of 1.5 to 1.9, medians: a
+replica's request over a `fetch` answering in-process took 2.77 us on
+main, 3.81 at the first cut and 3.51 now, its bound +0.74 us -- the first
+cut's 60 s for every write was cut back to 30 s by `textOf`'s first tick,
+its timer set twice. `paced` costs a stream 0.16 us a piece (200 000
+one-event pieces read through it in 142.2 ms, plain in 109.2), where
+clearing a timer and setting another at each cost 0.47 (202.3 ms).
+Reading a lone `\r` at once moved nothing for fennec's streams, which
+carry none: seeds of 20, 50 and 100 MB 7.25, 20.3 and 40.1 ms before and
+7.07, 20.1 and 40.3 after, the same code again 6.72, 20.2 and 40.8;
+200 000 change events 109.1, 109.3 and 109.5. The client grew 317 886 ->
+318 367 bytes, 98 887 -> 99 089 gzip and 83 094 -> 83 232 brotli, 47
+bytes of it code, minified, and an app through the client entry by 1
+byte.

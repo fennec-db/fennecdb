@@ -972,8 +972,8 @@ export async function* sseEvents(res) {
   // and normalized once, and the pieces stay apart in an array until an event
   // ends. `buf = (buf + piece).replace(...)` with `indexOf` from the start
   // rescanned and recopied the whole seed per piece, quadratic in its size
-  // (16 KB pieces: 20 MB 2 226 ms, 50 MB 14 003 ms, 100 MB 55 776 ms; now 8,
-  // 21 and 81 ms); `+=` then `indexOf` flattens V8's rope every time and is
+  // (16 KB pieces: 20 MB 2 226 ms, 50 MB 14 003 ms, 100 MB 55 776 ms; now 7,
+  // 20 and 40 ms); `+=` then `indexOf` flattens V8's rope every time and is
   // no better (2.6 s for 50 MB).
   let held = [];
   let tail = ''; // the last character held, for a blank line straddling two pieces

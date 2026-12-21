@@ -2412,8 +2412,8 @@ function said(body) {
  * `res` as `sseEvents` reads it, `c`'s clock running `ms` only while a
  * piece is waited for: the server's silence is bounded, never the time a
  * seed's part takes to land. Held at a piece by a tick past any end, which
- * sets no timer: stopped by `end(true)`, each piece cleared one and set
- * another, 0.6 us.
+ * sets no timer: 0.16 us a piece, where `end(true)` cleared one and set
+ * another at each, 0.47.
  */
 function paced(res, c, ms) {
   const r = res.body.getReader();

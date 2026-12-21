@@ -444,7 +444,7 @@ long. One that ends while a token is wanted waits for the token instead,
 and opens with it. In the browser, as on a device
 (<a href="mobile.html#tls">TLS on devices</a>), a
 write's answer that does not come within 30 s, its head or a piece of its
-body (30 s more for each 64 KiB of a large write's body, which a page cannot
+body (30 s more for each 64 KiB of a body past 64 KiB, which a page cannot
 watch go), and a stream with no head or piece for 90 s, past four
 keepalives, are given up: the write goes again under its key, the stream
 opens again from its cursor.</p>
