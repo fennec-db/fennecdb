@@ -309,12 +309,6 @@ fn copy<R: BufRead>(r: &mut R, mut n: u64, out: &mut dyn Write, who: &str) -> io
     Ok(())
 }
 
-/// A control byte a chunk's extension may not hold, a tab being
-/// whitespace.
-fn ctl(b: u8) -> bool {
-    (b < 0x20 && b != b'\t') || b == 0x7f
-}
-
 /// A chunk's size line read as its size: 1 to [`MAX_SIZE_DIGITS`] hex
 /// digits from its start, then nothing, or extensions after whitespace and
 /// a `;` holding no control byte -- the size `5 ` or `5x` is no size, as
@@ -330,7 +324,7 @@ fn chunk_size(line: &[u8], spare: &mut usize, who: &str) -> io::Result<u64> {
         .iter()
         .take_while(|&&b| b == b' ' || b == b'\t')
         .count()..];
-    if !rest.is_empty() && (ext.first() != Some(&b';') || ext.iter().any(|&b| ctl(b))) {
+    if !rest.is_empty() && (ext.first() != Some(&b';') || ext.iter().any(|&b| super::ctl(b))) {
         return Err(bad(who, "has a chunk of no size"));
     }
     *spare = spend(*spare, rest.len(), who)?;
