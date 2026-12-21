@@ -402,8 +402,9 @@ const WHO: &str = "the server";
 
 /// An HTTP answer: its status, its body, and whether the connection stays
 /// open. Read by [`answer`] as the bucket's client reads a store's: a head
-/// within 16 KiB and 100 fields, an informational answer refused (the
-/// bridge asks for none: it sends no `Expect`), a `204` or a `304` with no
+/// within 16 KiB and 100 fields, an informational answer before it read
+/// past within the same bounds (a front's `103`, a `100` sent unasked) and
+/// a `101` refused (the bridge asks for no upgrade), a `204` or a `304` with no
 /// body whatever it names, a body by its length or its chunks and at most
 /// [`super::LINE_MOST`] -- refused by its length before a byte of it is
 /// read -- never one read to the close, which the server could make as long
@@ -486,13 +487,21 @@ mod tests {
         endless.resize(1 << 20, b'a');
         refused(&endless, "past its head's bound");
         refused(&[b'H'; 1 << 20], "past its head's bound");
-        // A stream, by its type in any case, and an informational answer.
+        // A stream, by its type in any case.
         refused(
             b"HTTP/1.1 200 OK\r\nContent-Type: Text/Event-Stream\r\nContent-Length: 0\r\n\r\n",
             "event stream",
         );
+        // Informational answers before it are read past, a front's `103`
+        // with its fields; a `101`, asked for by no one, is refused.
+        let (status, body, keep) = read(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n\
+              HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .unwrap();
+        assert_eq!((status, body.as_slice(), keep), (200, &b"{}"[..], true));
         refused(
-            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n",
             "no status",
         );
         // A chunk longer than its size, and its CRLF missing.
@@ -577,7 +586,9 @@ mod tests {
     /// kept; a body over lines goes out as one.
     #[test]
     fn a_server_s_answer_out_of_bounds_is_the_bridge_s_error_and_the_next_message_is_served() {
-        let idle = Duration::from_millis(300);
+        // The answers awaited meet it too, each its stand-in thread's accept
+        // and write: a few hundred milliseconds was a loaded runner's pause.
+        let idle = Duration::from_secs(2);
         let write = |answer: Vec<u8>| -> Box<dyn FnOnce(TcpStream) + Send> {
             Box::new(move |s: TcpStream| {
                 let mut r = BufReader::new(s);
@@ -682,7 +693,7 @@ mod tests {
             got[4]
         );
         assert!(
-            message(&got[5]).contains("was silent for 300ms"),
+            message(&got[5]).contains("was silent for 2s"),
             "{:?}",
             got[5]
         );
@@ -694,7 +705,7 @@ mod tests {
     /// error, and the next one goes on a connection of its own.
     #[test]
     fn a_server_that_reads_nothing_holds_a_message_no_longer_than_its_bound() {
-        let idle = Duration::from_millis(300);
+        let idle = Duration::from_secs(2);
         let (done, ended) = mpsc::channel::<()>();
         let ok = r#"{"jsonrpc":"2.0","id":2,"result":{}}"#;
         let answer = format!(
@@ -730,12 +741,66 @@ mod tests {
         let got = lines(&out);
         assert_eq!(got.len(), 2, "{}", String::from_utf8_lossy(&out));
         assert!(
-            message(&got[0]).contains("was silent for 300ms"),
+            message(&got[0]).contains("was silent for 2s"),
             "{:?}",
             got[0]
         );
         assert_eq!(id(&got[1]), Some(&Value::Int(2)));
         assert_eq!(message(&got[1]), "");
+    }
+
+    /// A line on stdin past its bound is the bridge's error, with no id --
+    /// the id is in what was let go -- and is never sent: the server reads
+    /// only the line after it, which is answered.
+    #[test]
+    fn a_line_past_its_bound_is_not_sent_and_the_next_is() {
+        let (tell, told) = mpsc::channel::<Vec<String>>();
+        let ok = r#"{"jsonrpc":"2.0","id":2,"result":{}}"#;
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{ok}",
+            ok.len()
+        );
+        let up = stand_in(
+            vec![Box::new(move |s: TcpStream| {
+                let mut r = BufReader::new(s);
+                let mut read = Vec::new();
+                while let Some(body) = request(&mut r) {
+                    read.push(body);
+                    r.get_mut().write_all(answer.as_bytes()).unwrap();
+                }
+                tell.send(read).unwrap();
+            })],
+            IDLE,
+        );
+        let ping = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+        // The bound and its `\n` a byte past it, off a source holding none
+        // of it.
+        let most = super::super::LINE_MOST;
+        let tail = format!("\n{ping}\n");
+        let input = BufReader::new(io::Read::chain(
+            io::Read::take(io::repeat(b'x'), most as u64),
+            tail.as_bytes(),
+        ));
+        let mut out = Vec::new();
+        bridge(&up, input, &mut out).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.starts_with(r#"{"jsonrpc":"2.0","error":{"code":-32603,"#),
+            "{text}"
+        );
+        let got = lines(&out);
+        assert_eq!(got.len(), 2, "{text}");
+        assert_eq!(id(&got[0]), None, "{:?}", got[0]);
+        assert!(
+            message(&got[0]).contains(&format!("longer than {most} bytes, not sent")),
+            "{:?}",
+            got[0]
+        );
+        assert_eq!(id(&got[1]), Some(&Value::Int(2)));
+        assert_eq!(message(&got[1]), "");
+        // The bridge let its connection go as it ended: what the server read.
+        let read = told.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(read, [ping]);
     }
 
     #[test]
