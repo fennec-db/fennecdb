@@ -371,12 +371,16 @@ fn read(text: &str) -> std::result::Result<Message, Reply> {
             ))
         }
     };
-    let response = member(&members, "result").is_some() || member(&members, "error").is_some();
+    let (result, error) = (member(&members, "result"), member(&members, "error"));
+    let response = result.is_some() || error.is_some();
     // A request and a response are two shapes (JSON-RPC 2.0, MCP's base
     // protocol): a message naming a method beside a result or an error was
     // run as the request, where a proxy or an auditor sorting messages by
-    // `result` took it for an answer.
-    if response && method.is_some() {
+    // `result` took it for an answer. A `null` one is none: a client
+    // writing one envelope type with its empty members (Jackson's default,
+    // a Go struct without `omitempty`) names no result.
+    let carries = |v: Option<&Value>| v.is_some_and(|v| !matches!(v, Value::Null));
+    if method.is_some() && (carries(result) || carries(error)) {
         return Err(Reply::error(
             400,
             id.as_ref(),
@@ -1108,36 +1112,37 @@ pub(crate) enum Line {
     Past,
 }
 
-/// The next line of `input` into `line`, read no further than `most` bytes.
-/// Past them its rest is read and let go a buffer at a time to its `\n`, so
-/// the line after it is served: a line read whole before it was measured
-/// held as much memory as its sender wrote before a newline, for ever with
-/// none.
+/// The next line of `input` into `line`, read no further than `most` bytes
+/// (at least one). Past them its rest is read and let go a buffer at a time
+/// to its `\n`, so the line after it is served: a line read whole before it
+/// was measured held as much memory as its sender wrote before a newline,
+/// for ever with none. A line past the bound is known by its `most` bytes
+/// read with no `\n` among them and a byte after them, never by a byte
+/// more read into `line`: that byte doubled the buffer a line of 64 MiB had
+/// filled, 128 MiB held for a message refused.
 pub(crate) fn line_within(
     input: &mut impl BufRead,
     line: &mut Vec<u8>,
     most: usize,
 ) -> std::io::Result<Line> {
     line.clear();
-    let room = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
+    let room = u64::try_from(most).unwrap_or(u64::MAX);
     if (&mut *input).take(room).read_until(b'\n', line)? == 0 {
         return Ok(Line::End);
     }
-    if line.len() <= most {
+    if line.len() < most || line.last() == Some(&b'\n') || input.fill_buf()?.is_empty() {
         return Ok(Line::Read);
     }
-    if line.last() != Some(&b'\n') {
-        loop {
-            let available = input.fill_buf()?;
-            if available.is_empty() {
-                break;
-            }
-            let end = available.iter().position(|b| *b == b'\n');
-            let n = end.map_or(available.len(), |i| i + 1);
-            input.consume(n);
-            if end.is_some() {
-                break;
-            }
+    loop {
+        let available = input.fill_buf()?;
+        if available.is_empty() {
+            break;
+        }
+        let end = available.iter().position(|b| *b == b'\n');
+        let n = end.map_or(available.len(), |i| i + 1);
+        input.consume(n);
+        if end.is_some() {
+            break;
         }
     }
     *line = Vec::new();
@@ -1220,6 +1225,8 @@ mod tests {
         assert_eq!(read(b"1234567\nab\n"), ["1234567\n", "ab\n"]);
         // Eight bytes with the `\n` is the bound; nine is past it.
         assert_eq!(read(b"12345678\nab\n"), ["PAST", "ab\n"]);
+        // Eight with no `\n`, the input ending after them, are within it.
+        assert_eq!(read(b"ab\n12345678"), ["ab\n", "12345678"]);
         assert_eq!(
             read(b"123456789012345678901234567890\nab\n"),
             ["PAST", "ab\n"]

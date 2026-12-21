@@ -1709,6 +1709,17 @@ fn what_is_not_one_request_is_refused_by_the_transport() {
         );
         assert_eq!((a.status, error_code(&a)), (400, -32600), "{}", a.body);
     }
+    // A `null` result and error are none: a client writing its envelope's
+    // empty members is served.
+    let a = n.post_raw(
+        "POST",
+        "/_mcp",
+        &h,
+        r#"{"jsonrpc":"2.0","id":4,"method":"ping","result":null,"error":null}"#,
+    );
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(at(&a.json(), &["id"]), &Value::Int(4));
+    assert_eq!(at(&a.json(), &["error"]), &Value::Null, "{}", a.body);
     // Without the token, 401 as anywhere; a stranger's token likewise.
     let a = n.post_raw(
         "POST",
