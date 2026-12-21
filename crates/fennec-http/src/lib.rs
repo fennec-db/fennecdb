@@ -5443,20 +5443,25 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
                 (stop, read_from_writes(&e))
             }),
         };
-        // A batch whose lines land one by one -- one holding a `compact` --
-        // holds a read line's rows to what the ceiling has left as the
-        // line runs, and stops there as at an error: measured once the
-        // last had run, a refusal would tell the lines made as not made.
-        // A block's are held as its answer is written, before it lands.
-        let unheld = block || cfg.max_answer_bytes == usize::MAX;
-        let r = r.map(|r| visible(who, r)).and_then(|r| {
-            match unheld || !reads_line(&guard, stmt) || api::line_within(&r, &mut room) {
-                true => Ok(r),
-                false => Err((past_stop(cfg.max_answer_bytes), true)),
-            }
-        });
         match r {
             Ok(r) => {
+                let r = visible(who, r);
+                // A batch whose lines land one by one -- one holding a
+                // `compact` -- holds a read line's rows to what the ceiling
+                // has left as the line runs, and stops there as at an
+                // error: measured once the last had run, a refusal would
+                // tell the lines made as not made. A block's are held as its
+                // answer is written, before it lands. Asked here, not
+                // through the result: a stop's `Result` moved through two
+                // closures cost each line of every batch its copies.
+                if !block
+                    && cfg.max_answer_bytes != usize::MAX
+                    && reads_line(&guard, stmt)
+                    && !api::line_within(&r, &mut room)
+                {
+                    let stop = past_stop(cfg.max_answer_bytes);
+                    return lines_made(db, cfg, guard, (stop, true), results.len());
+                }
                 statements::rows(counted(&r));
                 results.push(r)
             }
@@ -5472,24 +5477,7 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
                 }
                 return refused_under(db, cfg, guard, read, batch_stop(stop, 0, at));
             }
-            Err((stop, read)) => {
-                let n = results.len();
-                // The stop says `completed` statements were made: answered
-                // once they are durable -- and with them what the refusal
-                // read -- as a write is, a failed fsync the answer in its
-                // place (500), as everywhere: a stop told of statements a
-                // failing disk may have lost. With none applied, the
-                // refusal's own wait where it read what writes left.
-                if !results.is_empty() {
-                    let durability = match flush_for(cfg, &mut guard) {
-                        Ok(d) => d,
-                        Err(e) => return error_response(&e),
-                    };
-                    drop(guard);
-                    return refused_after(db, durability, batch_stop(stop, n, n));
-                }
-                return refused_under(db, cfg, guard, read, batch_stop(stop, n, n));
-            }
+            Err(stopped) => return lines_made(db, cfg, guard, stopped, results.len()),
         }
     }
     drop(running);
@@ -5536,20 +5524,16 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     // would tell a write that happened as one that did not, and a read
     // line held to nothing let one write's right read any collection
     // whole. A batch of writes alone is written after the lock, as before.
-    let early = match key.is_some() || most != usize::MAX {
-        false => None,
-        true => match batch_answer(&guard, &stmts, &results, most) {
-            Ok(resp) => Some(resp),
-            Err(at) => {
-                guard.rollback();
-                return refused_under(db, cfg, guard, true, batch_past(cfg, at));
-            }
+    let kept = match &key {
+        Some(k) => match batch_answer(&guard, &stmts, &results, most) {
+            Ok(resp) => keyed(&mut guard, k, &resp, true, ttl).map(|_| Some(resp)),
+            Err(at) => return block_past(db, cfg, guard, at),
         },
-    };
-    // A key's answer is always the one written above.
-    let kept = match (&key, early) {
-        (Some(k), Some(resp)) => keyed(&mut guard, k, &resp, true, ttl).map(|_| Some(resp)),
-        (_, early) => guard.commit().map(|_| early),
+        None if most != usize::MAX => match batch_answer(&guard, &stmts, &results, most) {
+            Ok(resp) => guard.commit().map(|_| Some(resp)),
+            Err(at) => return block_past(db, cfg, guard, at),
+        },
+        None => guard.commit().map(|_| None),
     };
     // Refused as it lands -- a quota past which the block would take the
     // tenant (`quota::limit`) -- the batch stops at its last statement,
@@ -5617,6 +5601,49 @@ fn past_stop(most: usize) -> api::Stop {
 #[inline(never)]
 fn batch_past(cfg: &Config, at: usize) -> Response {
     batch_stop(past_stop(cfg.max_answer_bytes), 0, at)
+}
+
+/// [`batch_past`] of a block whose answer passed the ceiling as it was
+/// written, before it landed: the block put back, and the refusal answered
+/// once what it read is durable.
+#[cold]
+#[inline(never)]
+fn block_past(
+    db: &RwLock<Database>,
+    cfg: &Config,
+    mut guard: held::Writing<'_>,
+    at: usize,
+) -> Response {
+    guard.rollback();
+    refused_under(db, cfg, guard, true, batch_past(cfg, at))
+}
+
+/// A batch whose lines land one by one, stopped at line `n` by `stop` --
+/// `read`, whether the refusal may be read from what writes left -- the
+/// `n` before it made. The stop says `completed` statements were made:
+/// answered once they are durable -- and with them what the refusal read
+/// -- as a write is, a failed fsync the answer in its place (500), as
+/// everywhere: a stop told of statements a failing disk may have lost.
+/// With none applied, the refusal's own wait where it read what writes
+/// left.
+#[cold]
+#[inline(never)]
+fn lines_made(
+    db: &RwLock<Database>,
+    cfg: &Config,
+    mut guard: held::Writing<'_>,
+    (stop, read): (api::Stop, bool),
+    n: usize,
+) -> Response {
+    if n > 0 {
+        let durability = match flush_for(cfg, &mut guard) {
+            Ok(d) => d,
+            Err(e) => return error_response(&e),
+        };
+        drop(guard);
+        return refused_after(db, durability, batch_stop(stop, n, n));
+    }
+    refused_under(db, cfg, guard, read, batch_stop(stop, n, n))
 }
 
 /// A stopped `/batch`'s answer: where it stopped and how much of it stayed
