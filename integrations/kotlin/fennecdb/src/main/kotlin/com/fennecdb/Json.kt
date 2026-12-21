@@ -1,24 +1,39 @@
 package com.fennecdb
 
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
 /**
  * A row of an answer, a document, an object of a json field: its fields in
  * order (a [LinkedHashMap] under it), each found by name, with getters
  * that say what they expect.
  *
  * A number written without a fraction or an exponent is a [Long], the rest
- * [Double]s; a list is a [List], an object a [Row].
+ * [Double]s -- and so is a whole one past a Long, which the engine writes a
+ * float of 2^63 and more as; a list is a [List], an object a [Row].
  */
 class Row(private val fields: Map<String, Any?>) : Map<String, Any?> by fields {
     fun string(key: String): String? = fields[key] as? String
 
+    /**
+     * A whole number a [Long] holds: an int, or a whole `Double` from -2^63
+     * up to 2^63 (which `toLong()` would have saturated to
+     * `Long.MAX_VALUE`); `null` for a fraction or a number past that.
+     */
     fun long(key: String): Long? = when (val v = fields[key]) {
         is Long -> v
-        is Double -> if (v == Math.floor(v) && !v.isInfinite()) v.toLong() else null
+        // -2^63 is a Long's least, and 2^63, its negation, the first whole
+        // Double past its greatest.
+        is Double -> if (v == Math.floor(v) && v >= Long.MIN_VALUE.toDouble() && v < -Long.MIN_VALUE.toDouble()) v.toLong() else null
         else -> null
     }
 
-    fun int(key: String): Int? = long(key)?.toInt()
+    /** A whole number an [Int] holds; `null` past it, where `toInt()` would wrap (3 000 000 000 as -1 294 967 296). */
+    fun int(key: String): Int? = long(key)?.takeIf { it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }?.toInt()
 
+    /** Any number, as the `Double` nearest it. */
     fun double(key: String): Double? = (fields[key] as? Number)?.toDouble()
 
     fun bool(key: String): Boolean? = fields[key] as? Boolean
@@ -185,9 +200,11 @@ internal object Json {
             null -> out.append("null")
             is String -> quote(v, out)
             is Boolean -> out.append(v)
-            is Long, is Int, is Short, is Byte -> out.append(v.toString())
+            is Long, is Int, is Short, is Byte, is AtomicLong, is AtomicInteger -> out.append(v.toString())
             is Float -> out.append(number(v))
             is Double -> out.append(number(v))
+            is BigInteger -> out.append(integer(v))
+            is BigDecimal -> out.append(decimal(v))
             is Number -> out.append(number(v.toDouble()))
             is FloatArray -> list(v.size, out) { out.append(number(v[it])) }
             is DoubleArray -> list(v.size, out) { out.append(number(v[it])) }
@@ -233,6 +250,36 @@ internal object Json {
         if (d == Math.floor(d) && Math.abs(d) < 1e15) return d.toLong().toString()
         return d.toString()
     }
+
+    /**
+     * An integer as every digit of it, where the engine's 64-bit int holds
+     * it. Past that it is refused, never sent: the engine reads such digits
+     * as a float, rounding them -- as `toDouble()` had rounded every
+     * integer past 2^53 before the server saw it.
+     */
+    fun integer(n: BigInteger): String {
+        if (n.bitLength() > 63) throw past(n.toString())
+        return n.toString()
+    }
+
+    /**
+     * A whole [BigDecimal] as [integer] -- its integer part's digits counted
+     * before any is made, 1E+999999999 being whole -- and one with a
+     * fraction as the `Double` nearest it, which is what the server reads
+     * its digits as.
+     */
+    fun decimal(d: BigDecimal): String {
+        val s = d.stripTrailingZeros()
+        if (s.scale() > 0) return number(d.toDouble())
+        val n = if (s.precision().toLong() - s.scale() <= 19) s.toBigInteger() else null
+        if (n == null || n.bitLength() > 63) throw past(d.toString())
+        return n.toString()
+    }
+
+    private fun past(n: String) = FennecException(
+        FennecException.Code.BUILDER,
+        "$n is past a 64-bit int, the widest integer fennecdb holds",
+    )
 
     /**
      * A `Float` as the shortest text that reads back as it through a
