@@ -240,6 +240,61 @@ class FennecTest {
         db.close()
     }
 
+    /**
+     * A close waits for the calls under way: one begun before it -- held here as a statement's call is
+     * held -- keeps the file until it ends, a call made once the close has begun is refused, and the
+     * file is let go once the last one ends. Checked apart from the count, a call that passed the check
+     * as the close began reached the library after `fennec_close`, refused as no database's.
+     */
+    @Test
+    fun aCloseWaitsForTheCallsUnderWay() {
+        val path = scratch()
+        val db = Fennec.open(path)
+        db.executeBlocking("create collection t (n int)")
+        db.enter()
+        val closing = Thread { db.close() }.apply { start() }
+        for (i in 0 until 1000) {
+            if (db.closing) break
+            Thread.sleep(10)
+        }
+        assertTrue(db.closing, "the close began")
+        val refused = assertFailsWith<FennecException> { db.executeBlocking("put t {n: 1}") }
+        assertEquals(FennecException.Code.MISUSE to "the database was closed", refused.code to refused.message)
+        assertEquals("the database was closed", assertFailsWith<FennecException> { db.syncBlocking() }.message)
+        assertEquals(FennecException.Code.LOCKED, assertFailsWith<FennecException> { Fennec.open(path) }.code)
+        // Still waiting: the file is let go only once the call held ends.
+        assertTrue(closing.isAlive)
+        db.leave()
+        closing.join(30_000)
+        assertTrue(!closing.isAlive, "the close ended")
+        val again = Fennec.open(path)
+        assertEquals(0L, again.from("t").countBlocking())
+        again.close()
+    }
+
+    /** Calls racing a close: each answered, or refused as a closed database's, and the close lets the file go. */
+    @Test
+    fun aCallRacingACloseIsAnsweredOrRefusedAsClosed() = runBlocking {
+        val path = scratch()
+        repeat(20) {
+            val db = Fennec.open(path, Fennec.NO_SYNC)
+            db.execute("create collection if not exists t (n int)")
+            val calls = (0 until 16).map { i ->
+                async(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        if (i % 2 == 0) db.query("get t limit 1") else db.execute("put t {n: \$1}", i)
+                        "answered"
+                    } catch (e: FennecException) {
+                        e.message
+                    }
+                }
+            }
+            val close = async(kotlinx.coroutines.Dispatchers.IO) { db.close(); "answered" }
+            for (r in (calls + close).awaitAll()) assertTrue(r == "answered" || r == "the database was closed", "$r")
+            Fennec.open(path, Fennec.NO_SYNC).close()
+        }
+    }
+
     /** An open leaves a `@text` index for its first read; [Fennec.warm] builds it beforehand, once. */
     @Test
     fun warmBuildsWhatAnOpenLeft() = runBlocking {

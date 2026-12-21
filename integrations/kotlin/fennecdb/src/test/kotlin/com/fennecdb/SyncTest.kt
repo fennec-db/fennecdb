@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -210,6 +211,29 @@ class SyncTest {
         assertEquals(listOf(TokenRefusal(hadToken = false, attempt = 1)), asked.toList())
         assertEquals(listOf("one", "two"), titles(db))
         db.close()
+    }
+
+    /**
+     * A provider still at work -- waiting on a sign-in that never comes -- has its coroutine cancelled
+     * by the close, where it went on after it on a thread of its own, holding the replica and its
+     * closed database.
+     */
+    @Test
+    fun aTokenProviderAtWorkIsCancelledByTheClose() = runBlocking {
+        val s = Server("token-close", token = "right").also { servers.add(it) }
+        val asked = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val db = Fennec.sync(url = s.url, shapes = listOf(open), path = path("token-close"), tokenProvider = {
+            asked.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        })
+        withTimeout(10_000) { asked.await() }
+        db.close()
+        withTimeout(10_000) { cancelled.await() }
     }
 
     @Test

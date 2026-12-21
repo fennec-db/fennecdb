@@ -1,6 +1,9 @@
 package com.fennecdb
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -8,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -239,7 +243,8 @@ data class Refusal @JvmOverloads constructor(
  * time. Nothing bounds its time, since it may wait on a sign-in, so it must
  * return: time out its own requests to the issuer and throw. One that never
  * returns holds the sync, `token` ASKED, until the app hands a token over
- * itself (`setToken`). [path] is one account's: a replica is never opened
+ * itself (`setToken`); `close()` cancels its coroutine, and what it hands
+ * over after goes nowhere. [path] is one account's: a replica is never opened
  * for another, and keeps the account of the first token it is handed -- a
  * JWT's `iss` and `sub`, any other token the server's own -- so a start with
  * another account's token throws, the file kept as it stands with its unsent
@@ -303,6 +308,13 @@ class Replica internal constructor(
 
     /** The provider is at work, on the queue's word: one call is out at a time. */
     private var providing = false
+
+    /**
+     * Where the provider is asked: cancelled as the replica stops, where a
+     * provider waiting on a sign-in went on after the close on a thread of
+     * its own, holding the replica and its closed database.
+     */
+    private val asking = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** The status now and at every change; `status.value` never waits. */
     val status: StateFlow<SyncStatus> = current.asStateFlow()
@@ -381,6 +393,7 @@ class Replica internal constructor(
             }.get()
         }
         queue.shutdownNow()
+        asking.cancel()
     }
 
     private fun signal(fields: Map<String, Any?>) {
@@ -419,12 +432,15 @@ class Replica internal constructor(
                 "token" -> provider?.takeIf { !providing }?.let { p ->
                     providing = true
                     val refusal = TokenRefusal(r.string("code"), r.bool("had_token") ?: true, r.int("attempt") ?: 1)
-                    Thread {
-                        val got = runCatching { kotlinx.coroutines.runBlocking { p(refusal) } }
+                    asking.launch {
+                        // A provider's own timeout (`withTimeout`) is a
+                        // cancellation too, so it is answered as any failure:
+                        // after the close nothing takes the answer anyway.
+                        val got = runCatching { p(refusal) }
                         val token = got.getOrNull()?.takeIf { it.isNotEmpty() }
                         val why = got.exceptionOrNull()?.let { it.message ?: it.toString() } ?: "it handed over no token"
                         provided(token, why)
-                    }.apply { isDaemon = true }.start()
+                    }
                 }
                 "changed" -> db.lives.touch()
                 "refused" -> refused.tryEmit(

@@ -3,7 +3,7 @@ package com.fennecdb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * What the library or the builder refused, and why. [code] is the kind:
@@ -175,10 +175,20 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
     private val released = java.util.concurrent.CountDownLatch(1)
 
     /**
-     * Writes under way, which a live query's look waits out. Internal for
-     * the tests, which hold a call under way across a burst.
+     * The library's calls under way, the writes among them -- which a live
+     * query's look waits out -- and [CLOSING] once [close] has begun: one
+     * word, so a call is counted in only while no close has begun, the
+     * check and the count one compare-and-set ([enter]), and the close lets
+     * the file go once none is left ([drained]). Checked apart from the
+     * count, a call let in as the close began reached the library after
+     * `fennec_close` and was refused as no database's, where the close says
+     * it waits for the calls under way. A write's call costs the two atomic
+     * operations its count of writes alone did.
      */
-    internal val inflight = AtomicInteger()
+    private val calls = AtomicLong()
+
+    /** Counted down by the last call to end, once a close waits for none to be left. */
+    private val drained = java.util.concurrent.CountDownLatch(1)
     internal val lives = Lives(this)
 
     /**
@@ -313,10 +323,9 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
     fun statementsBlocking(): List<NamedStatement> = queryBlocking("statements").map(NamedStatement::of)
 
     internal fun answerBlocking(text: String, params: List<Any?>, quiet: Boolean = false): Answer {
-        if (closed.get()) throw FennecException(FennecException.Code.MISUSE, "the database was closed")
-        val values = params.map { Values.normalize(it) }
-        if (!quiet) inflight.incrementAndGet()
+        enter(writing = !quiet)
         try {
+            val values = params.map { Values.normalize(it) }
             // Looked up only where a list of numbers is among the
             // parameters, so a call with none pays nothing.
             var asJson = if (values.any { Values.vector(it) != null }) asked[text] ?: emptySet() else emptySet()
@@ -336,8 +345,8 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
                 }
             }
         } finally {
+            leave(writing = !quiet)
             if (!quiet) {
-                inflight.decrementAndGet()
                 // After an error too: a text that failed may follow statements
                 // that wrote, and the change ring says what landed.
                 lives.touch()
@@ -347,7 +356,40 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
         }
     }
 
-    internal val writing: Boolean get() = inflight.get() > 0
+    internal val writing: Boolean get() = calls.get() and WRITES != 0L
+
+    /**
+     * A call into the library begun -- a write, which a live query's look
+     * waits out, where [writing] -- or refused once [close] has begun.
+     * Internal for the tests too, which hold a call under way across a
+     * burst or a close.
+     */
+    internal fun enter(writing: Boolean = false) {
+        val by = if (writing) CALL + WRITE else CALL
+        while (true) {
+            val n = calls.get()
+            if (n and CLOSING != 0L) throw FennecException(FennecException.Code.MISUSE, "the database was closed")
+            if (calls.compareAndSet(n, n + by)) return
+        }
+    }
+
+    /** The call [enter] began, ended: a close waiting for the last one goes on. */
+    internal fun leave(writing: Boolean = false) {
+        if (calls.addAndGet(-(if (writing) CALL + WRITE else CALL)) == CLOSING) drained.countDown()
+    }
+
+    /** [f], a call into the library: counted in by [enter], refused once a close has begun. */
+    internal inline fun <T> calling(f: () -> T): T {
+        enter()
+        try {
+            return f()
+        } finally {
+            leave()
+        }
+    }
+
+    /** Whether a close has begun, and so waits for the calls under way: internal for the tests. */
+    internal val closing: Boolean get() = calls.get() and CLOSING != 0L
 
     /**
      * Runs [text]: the vectors among the parameters -- a [FloatArray], or a
@@ -402,7 +444,7 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
 
     /** What changed since [since]: the counter now, and the collections written. */
     fun changes(since: Long): Changes {
-        val v = Json.parse(FennecNative.answer(FennecNative.changes(handle, since))) as Row
+        val v = Json.parse(calling { FennecNative.answer(FennecNative.changes(handle, since)) }) as Row
         return Changes(
             v.long("seq") ?: 0,
             v.long("horizon") ?: 0,
@@ -416,7 +458,7 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
     suspend fun sync() = withContext(Dispatchers.IO) { syncBlocking() }
 
     fun syncBlocking() {
-        FennecNative.answer(FennecNative.sync(handle))
+        calling { FennecNative.answer(FennecNative.sync(handle)) }
     }
 
     /**
@@ -427,14 +469,14 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
     suspend fun flush() = withContext(Dispatchers.IO) { flushBlocking() }
 
     fun flushBlocking() {
-        FennecNative.answer(FennecNative.flush(handle))
+        calling { FennecNative.answer(FennecNative.flush(handle)) }
     }
 
     /** The file written anew as an image of the database, graphs and all: the next open links nothing. */
     suspend fun checkpoint() = withContext(Dispatchers.IO) { checkpointBlocking() }
 
     fun checkpointBlocking() {
-        FennecNative.answer(FennecNative.checkpoint(handle))
+        calling { FennecNative.answer(FennecNative.checkpoint(handle)) }
     }
 
     /**
@@ -449,13 +491,15 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
 
     @JvmOverloads
     fun warmBlocking(only: List<String> = emptyList()): Int {
-        val out = FennecNative.answer(FennecNative.warm(handle, only.joinToString(",").encodeToByteArray()))
+        val out = calling { FennecNative.answer(FennecNative.warm(handle, only.joinToString(",").encodeToByteArray())) }
         return ((Json.parse(out) as? Row)?.long("built") ?: 0L).toInt()
     }
 
     /**
-     * Saves the graphs, syncs and lets the file go; the live queries stop. Waits for the calls under way,
-     * and a close called while another runs waits for it: returning at once, it let its caller open the
+     * Saves the graphs, syncs and lets the file go; the live queries stop, and a replica's sync, its
+     * token provider's coroutine cancelled. Waits for the calls under way, each answered as it would
+     * have been; a call made once the close has begun is refused, MISUSE "the database was closed".
+     * A close called while another runs waits for it: returning at once, it let its caller open the
      * file again before the first had let it go.
      */
     override fun close() {
@@ -464,14 +508,29 @@ class Fennec private constructor(internal val handle: Long) : AutoCloseable {
             return
         }
         try {
+            // No call begins from here; those under way are waited for below.
+            val under = calls.getAndAdd(CLOSING)
             syncing?.stop()
             lives.clear()
+            if (under != 0L) drained.await()
             FennecNative.answer(FennecNative.close(handle))
         } finally {
             released.countDown()
         }
     }
 }
+
+/** [Fennec]'s count of the library's calls under way: a call, in the low 31 bits. */
+private const val CALL = 1L
+
+/** A write among them, in the next 31. */
+private const val WRITE = 1L shl 31
+
+/** The writes' bits. */
+private const val WRITES = ((1L shl 31) - 1) shl 31
+
+/** The close begun: no call is counted in after it. */
+private const val CLOSING = 1L shl 62
 
 /** What a parameter or a document's field may be, and how it goes. */
 internal object Values {

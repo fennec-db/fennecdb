@@ -81,7 +81,7 @@ class LiveTest {
         // overlapped only as the scheduler had them: on a loaded runner one
         // insert ended, and its look ran a frame later, before the rest
         // began -- the query ran three times ([2, 10, 12]).
-        db.inflight.incrementAndGet()
+        db.enter(writing = true)
         try {
             (0 until 10).map { i -> async(Dispatchers.IO) { all.insert(mapOf("title" to "t$i", "done" to false)) } }.awaitAll()
             // Nothing runs while a write is under way.
@@ -89,7 +89,7 @@ class LiveTest {
             assertEquals(listOf(2), runs.toList())
         } finally {
             // The held call ending, as `answerBlocking` ends one.
-            db.inflight.decrementAndGet()
+            db.leave(writing = true)
             db.lives.touch()
         }
         until("the rows after the burst") { runs.lastOrNull() == 12 }
