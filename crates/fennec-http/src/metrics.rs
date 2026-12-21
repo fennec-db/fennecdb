@@ -790,7 +790,7 @@ fn render(
     out.family(
         "fennec_stream_seeds_total",
         "counter",
-        "Seeds sent to streams (GET /<collection>/changes), each the stream's shape sent whole, by why: open (a stream opened with no cursor), resume (one opened at a since it could not go on from, or a scoped token's, which is seeded all the same), overrun (the change ring no longer reaching back to a stream's cursor, the writes having outrun its client or its seed, or to a seed's read as it ended, read again), image (an image a replica adopted under the stream). An overrun rising beside steady writes is a stream sent its seed again and again: a client too slow for its shape, or --changes too small.",
+        "Seeds sent to streams (GET /<collection>/changes), each the stream's shape sent whole, by why: open (a stream opened with no cursor), resume (one opened at a since its history no longer holds, or one seeded at every resume, its rows needed to tell its deletions: a scoped token's, or one whose shape reads another collection), overrun (the change ring no longer reaching back to a stream's cursor, the writes having outrun its client or its seed or a client resuming after more writes than --changes holds, or to a seed's read as it ended, read again), image (an image a replica adopted under the stream). An overrun rising beside steady writes is a stream sent its seed again and again: a client too slow for its shape, or --changes too small.",
     );
     for (why, reason) in crate::sse::SEEDS {
         out.sample(

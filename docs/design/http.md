@@ -2317,12 +2317,15 @@ are a mebibyte and a row each.
 **Every seed is counted, by why** (`fennec_stream_seeds_total{reason}`,
 `sse::Seeded`): `open`, a stream opened with no cursor; `resume`, one
 opened at a `since` it could not go on from -- its history no longer holds
-it ([replication.md](replication.md#a-streams-history)),
-or a scoped token's, seeded all the same; `overrun`, the change ring no
-longer reaching back to a stream's cursor, or a seed's pinned read the
-writes passed, read again; `image`, an image a replica adopted under the
-stream or its seed. Once a seed, as its first read is picked, and again
-for each read again the ring or an image made. The ring's hold bounds the
+it ([replication.md](replication.md#a-streams-history)) -- or one whose
+rows must be known to tell its deletions, a scoped token's or one whose
+shape reads another collection, seeded at every resume all the same;
+`overrun`, the change ring no longer reaching back to a stream's cursor
+-- a client resuming after more writes than `--changes` holds among
+them -- or a seed's pinned read the writes passed, read again; `image`,
+an image a replica adopted under the stream or its seed. Once a seed, as
+its first read is picked, and again for each read again the ring or an
+image made. The ring's hold bounds the
 writes beside a seed, not its time: a seed its client takes slower than
 the hold's bound (`HELD_TIMES` the ring's capacity, 262 144 writes at the
 default) is sent whole all the same, its first look finds its cursor past
