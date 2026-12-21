@@ -550,8 +550,11 @@ before counting it (the outside reviews' 55, 56, 188.3 and 189.1-189.4).
 A body with neither a length nor chunks is refused, not read to the close:
 fennec-server frames every answer, and one read to its close could be as
 long as its sender liked and a cut one pass for whole. An informational
-answer is refused, as the shared reader refuses one: the bridge sends no
-`Expect`. Every read and write on its connection waits `bridge::IDLE`, 60
+answer before it -- a front's `103`, a `100` sent unasked -- is read past
+within the head's bounds, as RFC 9110 §15.2 has a client read one whether
+it asked or not, and as the shared reader now reads one for the bucket
+too: refused, a call that had run was answered as one that may not have,
+and dropped. A `101` is refused: the bridge asks for no upgrade. Every read and write on its connection waits `bridge::IDLE`, 60
 s, between two bytes -- the official TypeScript client's own default for a
 request, so a host waiting as long as it does by default has given up on
 the call by then: with no timeout a server gone after it took a request,
@@ -580,10 +583,20 @@ stripped file 32 bytes; fennec-server's code 512 bytes for the message and
 once the whole line had been read, so a line with no newline grew as long
 as its sender wrote (55's notes, 188.2, 191.1). Both stdio readers,
 `serve_lines` and the bridge, read through `line_within`: it stops at 64
-MiB and a byte, answers the line as one past the bound -- the server's
-`-32600`, the bridge's `-32603`, neither knowing the id it held -- and reads
-its rest a buffer at a time to its `\n`, keeping none of it, so the next
-line is served.
+MiB, knows a line past them by a byte after them still unread -- read into
+the line, that byte doubled the buffer to 128 MiB for a message refused --,
+answers the line as one past the bound -- the server's `-32600`, the
+bridge's `-32603`, neither knowing the id it held -- and reads its rest a
+buffer at a time to its `\n`, keeping none of it, so the next line is
+served. `message_peak`'s
+`a_stdio_line_past_its_bound_holds_no_more_than_its_bound` holds it: a
+line of 192 MiB with no `\n`, read off a source holding none of it, held
+100 671 488 bytes at the most on its reading thread, 1.5 times the bound
+-- the buffer's growth to 64 MiB counted with the half it moves from --
+where a byte read past the bound held 201 334 784, three times it. The
+bridge's own test of a line past it
+(`a_line_past_its_bound_is_not_sent_and_the_next_is`) has its server read
+only the line after it.
 
 **A token in the clear is said.** Over `http://` to a host that is not
 this machine -- `localhost` or a loopback address -- the bridge says once on

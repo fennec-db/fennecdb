@@ -417,7 +417,8 @@ step under concurrency, which the docs say per store.
 **Its parsers.** fennec-http's `http/answer.rs` frames an answer, a
 reader of its own so the MCP bridge and the router can share it, which
 cannot reach fennec-bucket (an answer's head, held to 16 KiB and 100
-fields; a `1xx`, a folded line, a field's name that is no token, two
+fields, a `1xx` before it read past within them; a `101`, a folded
+line, a field's name that is no token, two
 lengths unlike, a length beside chunks, chunks named twice or in
 HTTP/1.0 and a coding other than `chunked` refused, a `close` in any
 `Connection` field winning; a body by its length or its chunks, refused

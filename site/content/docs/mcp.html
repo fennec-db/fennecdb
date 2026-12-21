@@ -445,7 +445,8 @@ an <code>initialize</code> by the revision it agrees on.</p>
     <code>DELETE</code> are 405, and a batch is refused.</li>
   <li>A message is a request or a response: one naming its
     <code>method</code> beside a <code>result</code> or an
-    <code>error</code> is refused (400, <code>-32600</code>). An
+    <code>error</code> is refused (400, <code>-32600</code>); a
+    <code>null</code> one is none. An
     <code>initialize</code> names its <code>protocolVersion</code> (a
     string), its <code>capabilities</code> (an object) and its
     <code>clientInfo</code> (a <code>name</code> and a
