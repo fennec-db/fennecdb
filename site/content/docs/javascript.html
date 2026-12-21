@@ -510,7 +510,12 @@ throws nothing, enters the module no more and lets the file go.</p>
 IndexedDB, wherever a page runs: the image once, then only the writes since
 the last call, as chunks. <code>persist</code> stores what was written when
 it is called, and IndexedDB decides when that reaches the disk; the file is
-flushed before every answer. A synced replica persists itself after each
+flushed before every answer. A <code>restore</code>, as any
+<code>db.load()</code>, replaces what the database held with what was
+stored, collections the image does not name with the rest; refused by the
+module, it leaves the database empty, and refused before the module is
+handed the bytes (no room for them), it leaves the database as it was. The next <code>persist</code> after any load
+stores an image. A synced replica persists itself after each
 write, in the background, and its <code>stored()</code> resolves once every
 write made so far is in IndexedDB: what a page that reloads itself awaits
 first (<a href="sync.html#stored">Sync</a>). A database's <code>persist</code>,
@@ -531,7 +536,7 @@ failure was answered runs as any other -- unless a later restore, called
 before it, is still out: that restore decides it as it would a call made
 while it was out (one that found no record leaves it refused, naming the
 earlier failure). A <code>persist</code> after a restore that failed as it
-loaded stores the database whole as it left it; after one refused before
+loaded stores the database whole as it left it, empty; after one refused before
 the load (a wrong <code>cryptoKey</code>, a chunk that does not unseal, an
 IndexedDB error) it stores a chunk, the record standing. The calls share one connection, which closes
 as soon as a delete of the database

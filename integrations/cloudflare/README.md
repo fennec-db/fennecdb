@@ -139,6 +139,12 @@ rejects, and the request is answered with the error: drop the database,
 and the next request opens it again and restores what storage holds --
 answered from memory, it would have shown writes that were never stored.
 
+A new image the module has no memory to make -- a vector graph's record
+past it -- fails none: the writes go out after the image stored, as they
+would have without the new one, and the next flush tries the image again
+(`checkpoint` resolves to 0 meanwhile). Only a database's first image,
+which nothing stored can be followed by, is refused so.
+
 ## Maintenance
 
 A server sweeps the rows past their `@ttl`, compacts its file and keeps

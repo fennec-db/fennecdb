@@ -57,7 +57,8 @@ export function persist(fennec: Fennec<any>, storage: Storage, options?: Options
  * Writes a new image, graphs included, once the writes kept since the
  * last one reach `min` bytes (64 KiB by default), so a restore takes the
  * graphs rather than link every vector written since. Resolves to the
- * bytes written, 0 when it wrote no image.
+ * bytes written, 0 when it wrote no image -- as where the module had no
+ * memory to make it, the writes since stored without it.
  */
 export function checkpoint(fennec: Fennec<any>, storage: Storage, options?: Options & { min?: number }): Promise<number>;
 

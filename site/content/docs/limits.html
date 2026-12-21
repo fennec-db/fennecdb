@@ -245,14 +245,20 @@ graph again, the graph kept as it was. A read whose
 answer the memory has no room for is refused with <code>quota: the module's
 memory has no room for the answer</code>, and so is a first read that would
 build a <code>@hash</code> table it has no room for; the next read tries
-again. Loading an image the memory cannot build its database from is
-refused with <code>the module's memory has no room to load the image</code>,
-the database left empty and the stored image untouched. A snapshot whose
-vector graph the memory has no room to write is refused the same way:
-<code>snapshot()</code> and <code>snapshotChunks()</code> throw
-<code>quota: the module's memory has no room for the image</code> before
-any chunk, the database standing, rather than hand back an image cut
-short. Other structures
+again. A load replaces the database. Loading an image the memory cannot
+build its database from is refused with <code>the module's memory has no
+room to load the image</code>, and one whose bytes do not read with
+<code>could not load image</code>; refused either way, the database is left
+empty, the stored image untouched, and every live query runs again. A
+snapshot whose vector graph the memory has no room to write, or a chunk of
+it, is refused the same way: <code>snapshot()</code> and
+<code>snapshotChunks()</code> throw <code>quota: the module's memory has no
+room for the image</code>, the database standing, rather than hand back an
+image cut short. <code>persist</code>, a file kept with
+<code>openFile</code> and a Durable Object's flush then append the writes
+since, as they would have without the new image, and try it again at the
+next; a first image, which nothing stored can be followed by, is refused
+and nothing is stored. Other structures
 that grow past those 4 MiB at once, such as a text index's words, can still
 stop the module. When that happens, every call says so, and the database has to be
 opened again (from

@@ -222,6 +222,68 @@ test('a fold the module refuses appends the frames it drained instead', { skip: 
   assert.equal(rows(back).length, 401);
 });
 
+// A persist under another key begins the journal again, which lets go of
+// the writes since the last persist under the first. Its image refused by
+// the module, the record of the first stayed followed: the next persist
+// under it appended a chunk without those writes, and a restore lacked
+// them. It stores an image instead.
+test('an image the module refuses under another key leaves the next persist an image', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const idb = fakeIndexedDB();
+  globalThis.indexedDB = idb;
+  globalThis.IDBKeyRange = KeyRange;
+  const { Fennec, persist, restore, FennecError } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection t (n int)');
+  db.run('put t {n: 1}');
+  await persist(db, 'a');
+  db.run('put t {n: 2}');
+  db.snapshot = () => {
+    throw new FennecError("quota: the module's memory has no room for the image: the database stands");
+  };
+  await assert.rejects(persist(db, 'b'), /no room for the image/);
+  delete db.snapshot;
+  db.run('put t {n: 3}');
+  await persist(db, 'a');
+  assert.deepEqual(idb.log.at(-1)[0].slice(0, 2), ['put', 'a'], 'an image, not a chunk');
+  const back = await Fennec.open(wasm);
+  assert.equal(await restore(back, 'a'), true);
+  assert.deepEqual(back.rows('get t select n order n'), [{ n: 1 }, { n: 2 }, { n: 3 }]);
+});
+
+// A load replaces the database. What `persist` kept of the one before was
+// still followed: the next persist appended the loaded database's writes
+// to its record as a chunk, and a restore replayed them over the image of
+// the one before. The next persist after any load stores an image.
+test('a load lets go of what persist kept: the next persist stores an image', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const idb = fakeIndexedDB();
+  globalThis.indexedDB = idb;
+  globalThis.IDBKeyRange = KeyRange;
+  const { Fennec, persist, restore } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection t (n int)');
+  db.run('put t {n: 1}');
+  await persist(db, 'k');
+  const other = await Fennec.open(wasm);
+  other.run('create collection u (s text)');
+  other.run('put u {s: "theirs"}');
+  db.load(other.snapshot());
+  db.run('put u {s: "after"}');
+  await persist(db, 'k');
+  assert.deepEqual(idb.log.at(-1)[0].slice(0, 2), ['put', 'k'], 'an image, not a chunk');
+  const back = await Fennec.open(wasm);
+  assert.equal(await restore(back, 'k'), true);
+  assert.deepEqual(back.schemas().map((s) => s.name), ['u']);
+  assert.deepEqual(back.rows('get u select s order s'), [{ s: 'after' }, { s: 'theirs' }]);
+  // Refused, the database is left empty: the next persist stores that.
+  assert.throws(() => db.load(new Uint8Array(8)), /could not load image/);
+  db.run('create collection v (n int)');
+  await persist(db, 'k');
+  assert.deepEqual(idb.log.at(-1)[0].slice(0, 2), ['put', 'k'], 'an image again');
+  const again = await Fennec.open(wasm);
+  assert.equal(await restore(again, 'k'), true);
+  assert.deepEqual(again.schemas().map((s) => s.name), ['v']);
+});
+
 // Each call opened a connection of its own, left open until the collector
 // came for it, and a delete of the database -- or another page's upgrade of
 // it -- waited on every one (web/browser/ found it in Chrome). Closed after
