@@ -258,6 +258,10 @@ class Run {
         persist: 'scenario',
         shapes: structuredClone(this.shapes),
         fetch: this.fetch,
+        // The transport's bounds are none here: the native core bounds
+        // nothing, its bindings' transports do, and the script holds
+        // neither (web/fennec.sync.test.js meets FennecSync's).
+        [Symbol.for('fennecdb.sync.bounds')]: { request: Infinity, stream: Infinity },
         // Handed a `TokenRefusal`: its `expired` is its code's, always. Its
         // answer is the script's: a `token` step's, or a `token_failed`
         // step's error.
