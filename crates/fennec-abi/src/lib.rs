@@ -99,9 +99,11 @@ pub const EXACT: u32 = 1 << 31;
 /// one event of a stream: 128 MiB, one figure. Past it an answer is none
 /// (`sync::ANSWER_PAST`) and an event ends its stream (`sync::EVENT_PAST`),
 /// so the server's largest is under it: a seed's part is a mebibyte and a
-/// row, a row a default server takes coming in a body of 64 MiB at most;
-/// a change past it goes as a seed in parts; a replica's own requests are a
-/// write and the schema, answered in kilobytes. Read whole, a broken or
+/// row; a change past it goes as a seed in parts; a row whose JSON passes
+/// it -- one put's control bytes are written six bytes each, and `set`s
+/// grow a row past any body -- is not sent, the stream ended at it with an
+/// `error` naming the row; a replica's own requests are a write and the
+/// schema, answered in kilobytes. Read whole, a broken or
 /// hostile server or a proxy's page grew one answer until the app ran out
 /// of memory. Every transport holds it -- each binding reads an answer to
 /// it before it feeds the sync, `FennecSync` and `sseEvents` too, Go's and

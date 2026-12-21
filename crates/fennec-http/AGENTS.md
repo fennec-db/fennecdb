@@ -170,7 +170,10 @@ start, its first part without `part`, which a client takes as the seed
 begun anew. No event passes fennec-abi's `ANSWER_MOST` (128 MiB), what
 every client reads of one: changes whose event would are sent as a seed
 in parts instead (`Stream::change`, `Told::Past`), never as change parts,
-which would grow the sync protocol.
+which would grow the sync protocol; a row whose JSON alone passes it --
+one put's control bytes, six bytes each, or a row `set`s grew -- ends its
+seed with an `error` naming the row and a `retry_after` (`row_past`),
+never sent for every client to read the figure of and open again.
 
 **[A plain `get` is written as JSON from the stored
 documents.](../../docs/design/http.md#json-from-stored-rows)**

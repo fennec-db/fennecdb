@@ -456,7 +456,9 @@ opens again from its cursor.</p>
 a device alike, reads 128 MiB of one answer and of one event of its stream
 at most, and the server never sends more
 (<a href="http-reference.html#event-size">Subscriptions</a>): a large
-change comes as a seed in parts. A request's answer or a refused stream's
+change comes as a seed in parts, and a row whose JSON alone passes the
+figure ends the stream with an error naming it, the replica opening it
+again after the 300 seconds the server says. A request's answer or a refused stream's
 body past it -- a broken server's, a proxy's page -- is no answer: the write
 goes again under its key, the stream opens again, and the status names the
 figure (<code>an answer past 128 MiB</code>). An event past it ends its

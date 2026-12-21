@@ -2581,7 +2581,18 @@ are a mebibyte and a row each.
 and Go's and .NET's subscriptions read 128 MiB of one event (fennec-abi's
 `ANSWER_MOST`, [native-and-sync.md](native-and-sync.md#answers-held-to-a-figure))
 and end the stream past it, so the server sends none past it. A seed's
-part is `SEED_PART` and a row. Changes are the rows written past the
+part is `SEED_PART` and a row, and a row is as long as its JSON: a body
+of 64 MiB bounds no row -- control bytes go out `\u0001`, six bytes for
+one, so a put of 23 MB of them was a row of 138 MB of JSON, and `set`s
+grow a row past any body. A part a row took past the figure is not sent:
+the part's rows are checked against it once it is full (`Part::push`,
+once a part, not a row), and the stream ends at it with an `error`
+naming the row and a `retry_after` of 300 s (`row_past`), which every
+replica waits as it waits a lease's
+([native-and-sync.md](native-and-sync.md#answers-held-to-a-figure)).
+Sent, every client read 128 MiB of it, ended the stream and opened it
+again at its backoff, for good, told only the figure (the review of the
+pull request that set the figure). Changes are the rows written past the
 stream's cursor, as many as the ring holds, of any width: where their
 event would pass the figure they go as a seed in parts of the change
 they reach (`Stream::change`, `Told::Past`), counted as an overrun, which

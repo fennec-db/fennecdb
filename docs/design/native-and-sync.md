@@ -518,10 +518,18 @@ figure under the largest event the server writes would end a good shape's
 stream at every open and open it again for good (the eighth review's 69),
 so the figure sits above the server's largest, which it now has:
 
-- a seed's part is `SEED_PART` (a mebibyte) and one row; a row comes to
-  fennec-server in a body of 64 MiB at most (`Config::max_body`, which it
-  takes from no flag), and is written back about as long: one put with a
-  body of 67 108 834 bytes was a seed event of 67 108 857;
+- a seed's part is `SEED_PART` (a mebibyte) and one row, and a row whose
+  JSON alone takes its part past the figure is not sent: the stream ends
+  at it with an `error` naming the row and a `retry_after` of 300 s
+  ([http.md](http.md#seeds-in-parts)). No body bounds a row's JSON: a
+  body is 64 MiB at most (`Config::max_body`), and a row of plain text is
+  written back about as long -- one put with a body of 67 108 834 bytes
+  was a seed event of 67 108 857 -- but a control byte goes out
+  `\u0001`, six bytes for one, a quote or a newline two: one put of
+  23 000 021 bytes, a string of 23 MB of `\x01`, was a row of
+  138 000 042 bytes of JSON. `set`s grow a row past any body, and a row
+  written by the shell, an app's own database or an import (a node's
+  image, to 1 GiB) came through no body at all;
 - changes are the rows written past a stream's cursor, up to the ring's
   4 096 marks by default and 64 times that while a seed holds it, of any
   width: a put of 4 096 rows of 768-dimension vectors, its body 33 058 239
@@ -533,12 +541,33 @@ so the figure sits above the server's largest, which it now has:
   in kilobytes.
 
 128 MiB is twice the largest body fennec-server takes, so a row one put
-wrote still reaches every replica, and a page's JavaScript holds an event
-of it as one string and its join (V8's longest is 2^29 - 24 units). What
-it does not cover: a single row whose JSON passes it -- one grown so by
-later `set`s, or written through an embedder's `Config::max_body` raised
-past it -- reaches no replica, its seed's part ending the stream at every
-open, the status naming the figure.
+wrote of text that needs no escape reaches every replica, and a page's
+JavaScript holds an event of it as one string and its join (V8's longest
+is 2^29 - 24 units). What it does not cover: a single row whose JSON
+passes it -- six times escaped from a body of 23 MB, grown so by later
+`set`s, or written outside a body -- reaches no replica. The server does
+not send it: its seed ends at it with an `error` naming the row, `row 42's
+JSON passes the 128 MiB a client reads of an event`, and every replica
+waits the 300 s its `retry_after` says before it opens the stream again,
+as it waits a lease's (the scenario file's `retry_after` case), the
+status saying it; `subscribe()`, `live()` and Go's and .NET's
+subscriptions end with that error. Sent, every client read 128 MiB of
+it, ended the stream with only the figure named and opened it again at
+the backoff's 15 s, the server reading and sending the seed up to it each
+time, for good -- the loop the eighth review's 69 warned of, which the
+figure's own review found: a row of 23 MB of control bytes, delivered
+before the figure, was refused at every open.
+
+Rejected for the row past the figure: a figure above every row one put
+can write -- six times the body's 64 MiB and a part, 385 MiB, past what a
+page holds as one string and its join, and still under a row `set`s grew
+or a file's; a write refused whose row's JSON would pass it -- a new limit
+of the file format and of every write path, the engine's, which reads no
+JSON, measuring each document's escapes; and the row sent all the same,
+the loop above. 300 s: a person's write shortening or deleting the row is
+minutes away, and at the backoff's 15 s a shape of 1 GB before the row
+was sent 67 MB a second to each replica; five minutes is a twentieth of
+it, and an hour (`RETRY_AFTER_MAX_MS`) left a row fixed unsynced for one.
 
 Rejected: a figure of 16 MiB for a request's answer apart from the
 stream's (the sixth review's suggestion) -- two figures to keep in seven
@@ -626,7 +655,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 132 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 134 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the

@@ -795,6 +795,10 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
                     "crates/fennec-http/src/sse.rs",
                     "changes_past_the_figure_go_as_a_seed_in_parts",
                 ),
+                (
+                    "crates/fennec-http/src/sse.rs",
+                    "a_row_past_the_figure_ends_its_seed_named",
+                ),
             ]),
         ),
         row(
