@@ -62,7 +62,11 @@ fn ask(
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     // HTTP/1.1 names a `Host` (`http::read_head` refuses it none); a
     // request naming none is HTTP/1.0's.
-    let version = if host.is_some() { "HTTP/1.1" } else { "HTTP/1.0" };
+    let version = if host.is_some() {
+        "HTTP/1.1"
+    } else {
+        "HTTP/1.0"
+    };
     let mut head = format!("{method} {target} {version}\r\n");
     if let Some(h) = host {
         head.push_str(&format!("Host: {h}\r\n"));

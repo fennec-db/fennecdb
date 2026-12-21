@@ -188,11 +188,12 @@ impl Head {
 /// reader ([`Head`]). `Ok(None)` means the connection closed cleanly.
 ///
 /// Read one way: what a server in front could read another way is refused
-/// (RFC 9112 §3, §3.2; docs/design/http.md#chunked-bodies). The line is three parts between single SPs ([`request_line`]), an
-/// HTTP/1.1 request names exactly one valid `Host`, no request two `Host`s
-/// or two `Authorization`s, every `Connection` field's every token counts,
-/// and a path holds no `%2F` ([`decoded`]). Each is judged in the pass over
-/// the bytes the head is read in anyway.
+/// (RFC 9112 §3, §3.2; docs/design/http.md#chunked-bodies). The line is
+/// three parts between single SPs ([`request_line`]), an HTTP/1.1 request
+/// names exactly one valid `Host`, no request two `Host`s or two
+/// `Authorization`s, every `Connection` field's every token counts, and a
+/// path holds no `%2F` ([`decoded`]). Each is judged in the pass over the
+/// bytes the head is read in anyway.
 pub fn read_head<R: BufRead>(reader: &mut R) -> Result<Option<Head>, BadRequest> {
     let mut head = Vec::new();
     loop {
@@ -449,8 +450,8 @@ fn host_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
             b,
-            b'-' | b'.' | b'_' | b'~' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+'
-                | b';' | b'=' | b'%' | b':' | b'[' | b']'
+            // `!`, `$` to `+` (`%` among them), then past the comma.
+            b'!' | b'$'..=b'+' | b'-' | b'.' | b':' | b';' | b'=' | b'[' | b']' | b'_' | b'~'
         )
 }
 
@@ -1696,8 +1697,16 @@ mod tests {
             ("Connection: close, TE\r\n", "HTTP/1.1", false),
             ("Connection: TE,close\r\n", "HTTP/1.1", false),
             ("Connection: Close\r\n", "HTTP/1.1", false),
-            ("Connection: keep-alive\r\nConnection: close\r\n", "HTTP/1.1", false),
-            ("Connection: close\r\nConnection: keep-alive\r\n", "HTTP/1.1", false),
+            (
+                "Connection: keep-alive\r\nConnection: close\r\n",
+                "HTTP/1.1",
+                false,
+            ),
+            (
+                "Connection: close\r\nConnection: keep-alive\r\n",
+                "HTTP/1.1",
+                false,
+            ),
             ("Connection: keep-alive, close\r\n", "HTTP/1.0", false),
             // Neither, or a token only like one: the version's default.
             ("Connection: TE\r\n", "HTTP/1.1", true),
@@ -1709,7 +1718,11 @@ mod tests {
             // `keep-alive` anywhere keeps an HTTP/1.0 connection.
             ("Connection: keep-alive\r\n", "HTTP/1.0", true),
             ("Connection: TE, Keep-Alive\r\n", "HTTP/1.0", true),
-            ("Connection: TE\r\nConnection: keep-alive\r\n", "HTTP/1.0", true),
+            (
+                "Connection: TE\r\nConnection: keep-alive\r\n",
+                "HTTP/1.0",
+                true,
+            ),
         ] {
             let r = first(format!("GET / {version}\r\nHost: t\r\n{fields}\r\n").as_bytes());
             assert_eq!(r.unwrap().keep_alive, kept, "{version} {fields:?}");
@@ -1760,7 +1773,10 @@ mod tests {
         assert_eq!(x, Some(MAX_HEADER_BYTES - start.len() - 4));
         assert_eq!(first(head(1).as_bytes()).err(), Some(431));
         // The ceiling met by a line before the last, and one line past it.
-        let many = format!("GET / HTTP/1.1\r\nHost: t\r\n{}\r\n", "X: 1234567\r\n".repeat(6000));
+        let many = format!(
+            "GET / HTTP/1.1\r\nHost: t\r\n{}\r\n",
+            "X: 1234567\r\n".repeat(6000)
+        );
         assert_eq!(first(many.as_bytes()).err(), Some(431));
         let long = format!("{start}{}\r\n\r\n", "v".repeat(MAX_HEADER_BYTES));
         assert_eq!(first(long.as_bytes()).err(), Some(431));

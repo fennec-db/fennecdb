@@ -353,7 +353,12 @@ fn an_admin_line_is_the_routes_whatever_its_path_spells() {
     // Refused with its head, its connection ended after it: nothing made.
     let mut slashed = server.http().with_token(ADMIN);
     let a = slashed
-        .try_ask("PUT", "/_admin%2Ftenants%2Fd", "", &[("X-Request-Id", "slashed")])
+        .try_ask(
+            "PUT",
+            "/_admin%2Ftenants%2Fd",
+            "",
+            &[("X-Request-Id", "slashed")],
+        )
         .unwrap();
     assert_eq!(a.status, 400, "{}", a.body);
     let names = c.ask("GET", "/_admin/tenants", "").body;
