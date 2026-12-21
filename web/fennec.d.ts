@@ -1542,7 +1542,11 @@ export interface SseEvent {
 
 /**
  * The events of a server-sent event stream read off a `fetch` answer's
- * body -- `EventSource` cannot send `Authorization`.
+ * body -- `EventSource` cannot send `Authorization` -- as the HTML standard
+ * reads them: a line ends at `\r\n`, `\n` or a lone `\r`; a field's value
+ * loses one leading space; `data:` lines are joined by `\n`; an event
+ * named by no `event:` is a `message`, and one with no `data:` line, as a
+ * comment, is none.
  */
 export function sseEvents(res: Response): AsyncGenerator<SseEvent, void, unknown>;
 

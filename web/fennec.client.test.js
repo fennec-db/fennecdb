@@ -242,6 +242,93 @@ test('subscribe hands a shape its seed and changes, opens it again, and stops at
   assert.throws(() => db.subscribe('tasks', {}, null), /onEvent/);
 });
 
+/**
+ * The waits a stream's loop asks for (250 ms to 15 s), each written down and
+ * run at once, and `performance.now` moved on by `skew` ms: a stream's count
+ * of attempts starts again once it stayed open `PROVED_MS` by that clock.
+ */
+function backoffs(t) {
+  const real = globalThis.setTimeout;
+  const clock = { waits: [], skew: 0 };
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (!(ms >= 250 && ms <= 15000)) return real(fn, ms, ...args);
+    clock.waits.push(ms);
+    return real(fn, 0, ...args);
+  };
+  const now = performance.now.bind(performance);
+  performance.now = () => now() + clock.skew;
+  t.after(() => {
+    globalThis.setTimeout = real;
+    delete performance.now;
+  });
+  return clock;
+}
+
+test('a stream that seeds and ends at once is opened again later each time; one open past a keep-alive starts the count again', async (t) => {
+  const clock = backoffs(t);
+  const server = scripted(() => []);
+  const db = client.connect('http://db.test', { fetch: server.fetch });
+  const stops = [db.live('get docs', () => {}, { collections: ['docs'] }), db.subscribe('tasks', {}, () => {})];
+  // Each of the two, seeded and ended at once three times: 250, 500, 1000.
+  // Started again at the seed, as before, each waited 250 ms for good.
+  const each = (c) => server.streams.filter((s) => s.path === `/${c}/changes`);
+  for (let n = 1; n <= 3; n++) {
+    await until(() => each('docs').length === n && each('tasks').length === n);
+    for (const c of ['docs', 'tasks']) {
+      each(c)[n - 1].emit('seed', { seq: n, rows: [] });
+      each(c)[n - 1].end();
+    }
+  }
+  await until(() => each('docs').length === 4 && each('tasks').length === 4);
+  assert.deepEqual(clock.waits.sort((a, b) => a - b), [250, 250, 500, 500, 1000, 1000]);
+  // Open past one keep-alive, whatever it was sent: 250 again.
+  clock.skew += 20000;
+  clock.waits.length = 0;
+  for (const c of ['docs', 'tasks']) each(c)[3].end();
+  await until(() => each('docs').length === 5 && each('tasks').length === 5);
+  assert.deepEqual(clock.waits, [250, 250]);
+  for (const stop of stops) stop();
+});
+
+test("a callback that throws is the page's error, never the stream's: opened again after onError threw, not after onEvent did", async (t) => {
+  const reported = [];
+  // Node has none: a throw handed on would be an uncaught exception.
+  globalThis.reportError = (e) => reported.push(e);
+  t.after(() => delete globalThis.reportError);
+  const server = scripted(() => []);
+  const db = client.connect('http://db.test', { fetch: server.fetch });
+  const bug = () => {
+    throw new Error("the app's own bug");
+  };
+  // live(): an onError that threw stopped the collection's stream for good.
+  const stop = db.live('get docs', () => {}, { collections: ['docs'], onError: bug });
+  await until(() => server.streams.length === 1);
+  server.streams[0].emit('error', { error: 'the tenant was closed on this node' });
+  await until(() => server.streams.length === 2);
+  assert.equal(reported.length, 1);
+  stop();
+  // subscribe(): an onEvent or onState that threw was taken for the
+  // stream's error, the stream opened and seeded again.
+  const errors = [];
+  const events = [];
+  let once = true;
+  const onEvent = (ev) => {
+    events.push(ev.type);
+    if (once) (once = false), bug();
+  };
+  const stop2 = db.subscribe('tasks', {}, onEvent, { onError: (e) => errors.push(e), onState: bug });
+  await until(() => server.streams.length === 3);
+  server.streams[2].emit('seed', { seq: 1, rows: [] });
+  server.streams[2].emit('change', { seq: 2, puts: [], dels: [1], schema: false });
+  await until(() => events.length === 2);
+  await tick();
+  assert.deepEqual(errors, []);
+  assert.equal(server.streams.length, 3, 'not opened again');
+  assert.ok(!server.streams[2].aborted);
+  assert.equal(reported.length, 3, "onState's 'open', then onEvent");
+  stop2();
+});
+
 test('sseEvents reads the events of a stream cut anywhere', async () => {
   const text = 'event: seed\r\ndata: {"seq":1}\r\n\r\n: keepalive\n\nevent: change\ndata: {"seq":2}\n\n';
   const bytes = new TextEncoder().encode(text);
@@ -259,11 +346,35 @@ test('sseEvents reads the events of a stream cut anywhere', async () => {
   ]);
 });
 
-test('sseEvents reads the same events at every cut: \\r\\n endings, \\r | \\n and \\n | \\n splits', async () => {
+test('sseEvents yields an event its lone \\r ended before it reads the next piece', async () => {
+  // A source writing `data: a\r\r` and then nothing for a while: the event
+  // is whole, and EventSource dispatches it at once.
+  const pieces = ['data: a\r\r', 'data: b\r', '\r', 'data: c\r\n\r', '\n'];
+  const got = [];
+  const asked = []; // the events yielded when each piece was asked for
+  const body = new ReadableStream(
+    {
+      pull(c) {
+        asked.push(got.length);
+        if (pieces.length) c.enqueue(new TextEncoder().encode(pieces.shift()));
+        else c.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  for await (const ev of client.sseEvents({ body })) got.push(ev.data);
+  assert.deepEqual(got, ['a', 'b', 'c']);
+  assert.deepEqual(asked, [0, 1, 1, 2, 3, 3]);
+});
+
+test('sseEvents reads the same events at every cut: \\r\\n, \\n and lone \\r endings, \\r | \\n and \\n | \\n splits', async () => {
   const texts = [
     'event: seed\r\ndata: {"seq":1}\r\n\r\n: keepalive\r\n\r\nevent: change\r\ndata: a\r\ndata: b\r\n\r\n',
     'event: x\ndata: 1\n\n\n\nevent: y\ndata: 2\n\nevent: z\n\n',
     'event: x\r\ndata: 1\n\r\nevent: y\ndata: 2\n\n',
+    // WHATWG's: lone \r endings, a nameless event, one space stripped and
+    // the rest kept, a field of no colon, a stream ended at a \r.
+    'event: a\rdata: 1\r\rdata: plain\r\r: c\rdata:  two\rdata\r\rid: 7\rdata:last\r\r',
   ];
   const read = async (cuts, bytes) => {
     const body = new ReadableStream({
@@ -290,15 +401,24 @@ test('sseEvents reads the same events at every cut: \\r\\n endings, \\r | \\n an
     }
     assert.deepEqual(await read([...bytes.keys()].slice(1), bytes), whole, 'a byte a piece');
   }
+  // Two data lines are joined by a \n.
   assert.deepEqual(await read([], new TextEncoder().encode(texts[0])), [
     { name: 'seed', data: '{"seq":1}' },
-    { name: 'change', data: 'ab' },
+    { name: 'change', data: 'a\nb' },
   ]);
+  // An event with no data line is none.
   assert.deepEqual(await read([], new TextEncoder().encode(texts[1])), [
     { name: 'x', data: '1' },
     { name: 'y', data: '2' },
-    { name: 'z', data: '' },
   ]);
+  assert.deepEqual(await read([], new TextEncoder().encode(texts[3])), [
+    { name: 'a', data: '1' },
+    { name: 'message', data: 'plain' },
+    { name: 'message', data: ' two\n' },
+    { name: 'message', data: 'last' },
+  ]);
+  // An event the stream ends in the middle of is none.
+  assert.deepEqual(await read([], new TextEncoder().encode('data: 1\n\ndata: 2\n')), [{ name: 'message', data: '1' }]);
   // A \r ending one piece and the \n starting the next are one line ending.
   const split = await read([20], new TextEncoder().encode('event: a\r\ndata: 1\r\n\r\n'));
   assert.deepEqual(split, [{ name: 'a', data: '1' }]);

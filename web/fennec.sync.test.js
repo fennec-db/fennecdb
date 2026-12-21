@@ -893,6 +893,233 @@ test('a dropped connection resumes from the cursor, it does not reseed', opts, a
   }
 });
 
+// A replica's transport is bounded as Kotlin's and Dart's are: a request's
+// answer, and a stream's head and each piece, within their bounds, past
+// which the request is aborted -- a write sent again under its key, a
+// stream opened again from its cursor. Met here in milliseconds.
+const BOUNDS = Symbol.for('fennecdb.sync.bounds');
+
+/** A fetch's promise that never settles but at `signal`'s abort, rejected as a fetch is. */
+const never = (signal) =>
+  new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason), { once: true }));
+
+test("a replica's write whose answer never comes is given up at its bound, and lands once under its key", opts, async () => {
+  const s = await server();
+  const keys = [];
+  const db = await open(s.url, {
+    [BOUNDS]: { request: 1000 },
+    fetch: async (u, init) => {
+      if (init?.method !== 'POST') return fetch(u, init);
+      keys.push(init.headers['idempotency-key']);
+      if (keys.length > 1) return fetch(u, init);
+      // The first is taken and its answer never comes: a proxy that holds
+      // it, a connection gone half-open.
+      await fetch(u, { ...init, signal: undefined });
+      return never(init.signal);
+    },
+  });
+  try {
+    await db.ready();
+    assert.equal(await db.from('tasks').insert({ key: 'k', title: 'once', status: 'open' }), 1);
+    assert.equal(keys.length, 2);
+    assert.equal(keys[1], keys[0], 'sent again under its key');
+    assert.equal((await s.run('get tasks where title = "once"')).length, 1, 'made once');
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+test("a replica's stream whose head never comes, or that goes silent after its seed, is opened again past its bound", opts, async () => {
+  const s = await server();
+  const opened = [];
+  const errors = [];
+  const db = await open(s.url, {
+    [BOUNDS]: { stream: 300 },
+    onError: (e) => errors.push(String(e?.message ?? e)),
+    fetch: async (u, init) => {
+      if (!String(u).includes('/changes')) return fetch(u, init);
+      opened.push(String(u));
+      // The first: its head never comes.
+      if (opened.length === 1) return never(init.signal);
+      // The second: its seed, then nothing -- no keep-alive either, as on a
+      // connection gone half-open -- and each after it nothing at all. The
+      // server's own streams are not met here: a head a cold server takes
+      // longer than the bound over would be.
+      const seed = opened.length === 2 ? 'event: seed\ndata: {"seq":1,"rows":[]}\n\n' : '';
+      const body = new ReadableStream({
+        start(c) {
+          if (seed) c.enqueue(new TextEncoder().encode(seed));
+          init.signal.addEventListener('abort', () => c.error(init.signal.reason), { once: true });
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  try {
+    await db.ready();
+    await until(() => opened.length >= 3, 'opened again past the silence');
+    assert.ok(!opened[0].includes('since=') && !opened[1].includes('since='), 'seeded by the second');
+    assert.match(opened[2], /since=1\b/, 'the third goes on from its cursor');
+    // The head's bound, then the silence's.
+    assert.ok(errors.filter((e) => /no answer within 300 ms/.test(e)).length >= 2, JSON.stringify(errors));
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+/** A stream's body: `pieces` now, `more()`'s every `ms` till its request's abort, which errors it. */
+function streamOf(signal, pieces, more, ms) {
+  const enc = new TextEncoder();
+  const body = new ReadableStream({
+    start(c) {
+      for (const p of pieces) c.enqueue(enc.encode(p));
+      const t = more && setInterval(() => c.enqueue(enc.encode(more())), ms);
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearInterval(t);
+          c.error(signal.reason);
+        },
+        { once: true },
+      );
+    },
+  });
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+test("a replica's stream that keeps coming stays open past its bound: its clock starts again at each piece", opts, async () => {
+  const s = await server();
+  let opens = 0;
+  let beats = 0;
+  const db = await open(s.url, {
+    [BOUNDS]: { stream: 300 },
+    fetch: async (u, init) => {
+      if (!String(u).includes('/changes')) return fetch(u, init);
+      // One opened again is the failure; it is left without a head.
+      if (++opens > 1) return never(init.signal);
+      // Its seed, then a keep-alive every 50 ms: a stream bounded at its
+      // head alone was cut 300 ms in however steadily it came.
+      return streamOf(init.signal, ['event: seed\ndata: {"seq":1,"rows":[]}\n\n'], () => (beats++, ': keepalive\n\n'), 50);
+    },
+  });
+  try {
+    await db.ready();
+    await until(() => beats >= 20, 'twenty keep-alives, past three bounds');
+    assert.equal(opens, 1, 'never opened again');
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+test("a replica's seed whose part lands past the stream's bound is not cut: the clock runs only while a piece is waited for", opts, async () => {
+  const s = await server();
+  await s.run('create collection people (key text @hash, name text collate und)');
+  const bound = 300;
+  let opens = 0;
+  let fetching = 0;
+  let cutLanding = false;
+  const db = await sync({
+    url: s.url,
+    // A seed of two parts of a collated field fetches the collation's data
+    // before its first write: here it takes three bounds to come, timers
+    // set after the stream's clock and so due after it.
+    local: await Fennec.open(wasm, {
+      collation: async (name) => {
+        fetching++;
+        await new Promise((r) => setTimeout(r, 3 * bound));
+        fetching--;
+        return readFile(new URL(`./collate/${name}.bin`, import.meta.url));
+      },
+    }),
+    leader: false,
+    shapes: [{ collection: 'people', key: 'key' }],
+    [BOUNDS]: { stream: bound },
+    fetch: async (u, init) => {
+      if (!String(u).includes('/changes')) return fetch(u, init);
+      if (++opens > 1) return never(init.signal);
+      init.signal.addEventListener('abort', () => (cutLanding ||= fetching > 0), { once: true });
+      return streamOf(init.signal, [
+        'event: seed\ndata: {"seq":1,"rows":[{"id":1,"key":"1","name":"Ζωή"}],"more":true}\n\n',
+        'event: seed\ndata: {"seq":1,"part":1,"rows":[{"id":2,"key":"2","name":"anna"}]}\n\n',
+      ]);
+    },
+  });
+  try {
+    await db.ready();
+    assert.equal(cutLanding, false, 'not cut while its part landed');
+    assert.equal(opens, 1);
+    assert.deepEqual((await db.from('people').select('name').order('name').rows()).map((r) => r.name), ['anna', 'Ζωή']);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+test("a replica's write of 64 KiB or less is given up at the request's bound, one past it of UTF-8 given a bound more each 64 KiB", opts, async () => {
+  const s = await server();
+  const bound = 200;
+  const seen = { small: [], large: [] };
+  const db = await open(s.url, {
+    [BOUNDS]: { request: bound },
+    fetch: async (u, init) => {
+      if (init?.method !== 'POST') return fetch(u, init);
+      const which = init.body.length > 1000 ? 'large' : 'small';
+      if (seen[which].length) return fetch(u, init);
+      // Timers in one loop fire in the order they are due: one set here at
+      // a bound and a half, after the request's clock, holds its bound to
+      // either side of it.
+      setTimeout(() => seen[which].push('a bound and a half'), 1.5 * bound);
+      init.signal.addEventListener('abort', () => seen[which].push('given up'), { once: true });
+      return never(init.signal);
+    },
+  });
+  try {
+    await db.ready();
+    assert.equal(await db.from('tasks').insert({ key: 's', title: 'small', status: 'open' }), 1);
+    // 40 000 UTF-16 units, 80 000 bytes: two pieces, three bounds.
+    assert.equal(await db.from('tasks').insert({ key: 'l', title: 'é'.repeat(40000), status: 'open' }), 1);
+    await until(() => seen.small.length === 2 && seen.large.length === 2, 'both timers of each');
+    assert.deepEqual(seen.small, ['given up', 'a bound and a half'], 'one bound, as Dart gives a body of a piece or less');
+    assert.deepEqual(seen.large, ['a bound and a half', 'given up'], 'its UTF-8 counted, not its UTF-16');
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+test("an onError that throws is the page's error, and the replica's stream opens again all the same", opts, async (t) => {
+  const s = await server();
+  const reported = [];
+  // Node has none: a throw out of `onError` would be an uncaught exception.
+  globalThis.reportError = (e) => reported.push(e);
+  t.after(() => delete globalThis.reportError);
+  let opens = 0;
+  const db = await open(s.url, {
+    onError: () => {
+      throw new Error("the app's own bug");
+    },
+    fetch: async (u, init) => {
+      if (!String(u).includes('/changes') || ++opens > 1) return fetch(u, init);
+      // The first ends at the server's error, which `onError` is told.
+      return new Response('event: error\ndata: {"error":"the tenant was closed on this node"}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  try {
+    await db.ready();
+    assert.equal(opens, 2);
+    assert.ok(reported.some((e) => /own bug/.test(e.message)), 'the page hears it');
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
 // -------------------------------------------------------------------- tabs
 //
 // Each tab has its own WASM instance; if each opened its own subscription

@@ -1161,7 +1161,9 @@ impl World {
                     * 13
                     / 10
                     + 1;
-                if ms > most {
+                // But the one a reopened stream asks for, which starts its
+                // count again where it stays open that long.
+                if ms > most && ms != fennec_abi::sync::PROVED_MS {
                     self.violation("action", format!("a wait of {ms} ms, past {most}"));
                 }
                 self.q.after(ms, Ev::Timer { inc, id });

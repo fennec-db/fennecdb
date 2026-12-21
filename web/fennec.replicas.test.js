@@ -948,6 +948,38 @@ test("a live query's runs go after the furthest its streams named, a 504 sending
   await after;
 });
 
+// The head's history is read under the open's lock, a seed's under a later
+// one: a copy promoted between names another in the seed's last part,
+// which the seed's change and every change after it are of.
+test("a live query takes the history a seed's last part names over its head's", async () => {
+  const s = scripted();
+  const h1 = '1-00000000000000aa';
+  const h2 = '2-00000000000000aa';
+  const db = connect('http://x', { reads: 'nearest', fetch: s.fetch });
+  const run = async (seq, history, n) => {
+    const r = await s.next();
+    assert.equal(r.headers['fennec-read'], 'replica');
+    assert.equal(r.headers['fennec-after'], seq);
+    assert.equal(r.headers['fennec-history'], history);
+    r.resolve(answer(200, []));
+    await s.rows(n);
+  };
+  // One head names h1, the other none: the runs would go home unmarked
+  // until a stream names one.
+  s.heads.notes.push({ 'fennec-seq': '5', 'fennec-history': h1 });
+  s.heads.tags.push({ 'fennec-seq': '5' });
+  const stop = db.live('get notes', (r) => s.got.push(r), { collections: ['notes', 'tags'] });
+  const notes = await s.opened('notes', 1);
+  const tags = await s.opened('tags', 1);
+  notes.send('seed', { seq: 6, rows: [], history: h2 });
+  tags.send('seed', { seq: 6, rows: [], history: h2 });
+  await run('6', h2, 1);
+  notes.send('change', { seq: 7, puts: [1], dels: [] });
+  await run('7', h2, 2);
+  stop();
+  s.end();
+});
+
 test("a live query's rows never go back to before a run answered from home", async () => {
   // A replica behind home, as a router sees it: a run after a change the
   // replica holds is answered there, as it stands; one after a change it

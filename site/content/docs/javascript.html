@@ -51,7 +51,7 @@ the page does.</p>
 </div>
 
 <p>Beside a module the page loads <code>fennec.js</code> and the two modules it
-imports, 80 KB brotli as they are served with no build step; a bundler keeps
+imports, 81 KB brotli as they are served with no build step; a bundler keeps
 what the app uses of them. An app whose queries run on a server can import
 the client entry instead:</p>
 
@@ -82,7 +82,7 @@ re-exports the builder (<code>builder.js</code>) and the HTTP client
 its glue, persistence and the sync layer. It reaches nothing else — no
 WebAssembly, no IndexedDB, no files — and a test fails if it does. An app
 that calls <code>connect</code> and reads a builder query's rows bundles to
-12 KB brotli through it and to 15 KB through <code>@fennecdb/web</code>,
+12 KB brotli through it and to 16 KB through <code>@fennecdb/web</code>,
 whose <code>Fennec</code> class and its glue a bundler cannot drop (esbuild,
 minified): 2.5 KB of JavaScript, and no <code>.wasm</code> either way.</p>
 
@@ -173,11 +173,15 @@ const stop = db.subscribe('tasks', { team: 'eq.design', select: ['title', 'statu
 </pre>
 
 <p>A stream that ends -- a tenant moved, the network -- is opened again
-(250 ms, doubling to 15 s, or the wait a 503 names where that is longer)
-and seeds again; one refused or ended for its token is not. Its
+(250 ms, doubling to 15 s, or the wait a 503 or the error ending it names
+where that is longer; the count starts again once a stream stayed open
+20 s) and seeds again; one refused or ended for its token is not. Its
 <code>timeout</code> is to its head alone: a stream with nothing to say
-stays open. <code>sseEvents(res)</code>, the reader under it, takes any
-<code>fetch</code> answer of server-sent events: <code>EventSource</code>
+stays open. A callback that throws is the page's error, never the
+stream's. <code>sseEvents(res)</code>, the reader under it, takes any
+<code>fetch</code> answer of server-sent events, read as the HTML standard
+reads them (a nameless event is a <code>message</code>, its
+<code>data:</code> lines joined by <code>\n</code>): <code>EventSource</code>
 cannot send <code>Authorization</code>.</p>
 
 <h3 id="batch">Batches, retries and polling</h3>

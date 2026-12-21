@@ -102,6 +102,23 @@ const BACKOFF_MS: u64 = 250;
 #[doc(hidden)]
 pub const BACKOFF_MAX_MS: u64 = 15_000;
 
+/// How long a stream stays open before its count of attempts starts
+/// again: one keep-alive, which the server writes once 20 s passed with
+/// nothing else (`--http-keepalive`'s default). Started again at the head,
+/// as it was, a shape the server refuses only once the stream is open -- a
+/// seed's look past a limit, a storage error, a proxy that answers 200 and
+/// cuts -- opened again every 250 ms for as long as the cause lasted, and
+/// the whole shape was seeded each time; at a seed or a change it looped
+/// the same (`web/http.js`'s `live()` reset there and did). A stream that
+/// stays open this long proved itself whatever it was sent, a resumed one
+/// sent nothing at all among them. The timer is asked for only where the
+/// count stands past 0, so a stream opened at the first try asks for none,
+/// and one that ended before it runs out leaves it to run out unheard.
+/// Public for `crates/fennec-sim`, which holds every wait to the backoff's
+/// ceiling but this one.
+#[doc(hidden)]
+pub const PROVED_MS: u64 = 20_000;
+
 /// The wait before a token is asked for again where the one handed over at
 /// the last ask was refused too: from this, doubling, up to
 /// [`TOKEN_BACKOFF_MAX_MS`], 30% jitter on top. A token minted at once is
@@ -252,6 +269,8 @@ struct Temp {
 #[derive(Clone, Copy, PartialEq)]
 enum Timer {
     Stream(usize),
+    /// Stream `.1` of shape `.0` has stayed open [`PROVED_MS`].
+    Proved(usize, u64),
     Send,
     Schema,
     /// The wait before a token is asked for again ([`TOKEN_BACKOFF_MS`]).
@@ -2074,7 +2093,14 @@ impl Sync {
         match status {
             200 => {
                 self.shapes[i].connected = true;
-                self.shapes[i].attempt = 0;
+                // The count starts again once the stream stays open, not
+                // at its head: [`PROVED_MS`].
+                if self.shapes[i].attempt > 0 {
+                    let t = self.id();
+                    self.timers.push((t, Timer::Proved(i, id), false));
+                    self.outbox
+                        .push(format!("{{\"do\":\"wait\",\"id\":{t},\"ms\":{PROVED_MS}}}"));
+                }
                 if self.fault.as_ref().is_some_and(|f| f.connection) {
                     self.fault = None;
                 }
@@ -2157,7 +2183,14 @@ impl Sync {
                 let c = self.shapes[i].spec.collection.clone();
                 self.fault(format!("the subscription to `{c}` stopped: {e}"), 0, true);
                 self.drop_stream(i, true);
-                self.retry_stream(i, 0);
+                // The server's word on when to come back, where its error
+                // names one -- past a bucket home's lease, as the 503 its
+                // open would meet does -- never sooner.
+                let retry_ms = match ev.name.as_str() {
+                    "error" => said(&ev.data).retry_ms,
+                    _ => 0,
+                };
+                self.retry_stream(i, retry_ms);
                 return;
             }
         }
@@ -2193,6 +2226,11 @@ impl Sync {
         let (_, what, _) = self.timers.remove(at);
         match what {
             Timer::Stream(i) => self.shapes[i].waiting = false,
+            Timer::Proved(i, stream) => {
+                if self.shapes[i].stream == Some(stream) && self.shapes[i].connected {
+                    self.shapes[i].attempt = 0;
+                }
+            }
             Timer::Send => self.send_waiting = false,
             Timer::Schema => self.schema_waiting = false,
             Timer::Token => self.ask(),
