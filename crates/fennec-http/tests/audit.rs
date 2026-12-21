@@ -209,8 +209,12 @@ fn refusals_wait_and_schema_changes_and_refusals_are_logged() {
     // never as far as its first `;`.
     let made = r#"{"query":"create collection ledger (n int)"}"#;
     assert_eq!(call(port, Some(ROOT), "POST", "/query", made), 200);
-    let defined = r#"{"query":"create statement bump() public scans as begin
-      set ledger {n: n + 1} where n >= 0; get ledger select n end"}"#;
+    // Its body on a line of its own, the break escaped: a raw one in a JSON
+    // string is refused (docs/design/http.md#escaped-characters).
+    let defined = concat!(
+        r#"{"query":"create statement bump() public scans as begin\n"#,
+        r#"      set ledger {n: n + 1} where n >= 0; get ledger select n end"}"#
+    );
     assert_eq!(call(port, Some(ROOT), "POST", "/query", defined), 200);
 
     // A scoped token's write waking a statement bound to it that no `wake`

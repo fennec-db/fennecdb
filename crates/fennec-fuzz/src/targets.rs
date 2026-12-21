@@ -413,6 +413,11 @@ const JSON_TOKENS: &[&[u8]] = &[
     b"\\ud83d\\ude00",
     b"\\uDBFF\\uDFFF",
     b"\\u0000",
+    b"\\u+",
+    b"\\/",
+    b"\\q",
+    b"\x01",
+    b"\x1f",
     b"null",
     b"true",
     b"false",
@@ -447,6 +452,9 @@ fn json_seeds() -> Vec<Vec<u8>> {
         r#""\ud800""#,
         r#"{"\ud83d\ude00": ["\u00e9\ud83d\ude00x", "\ude00\ud83d", "\ud83d\ud83d\ude00"]}"#,
         r#"{"a": 1, "a": 2}"#,
+        r#"["\"\\\/\b\f\n\r\t", "\u0000\u001F\u007f\uFFFF"]"#,
+        r#"["\q", "\u+041", "\u-041", "\u 041", "\U0041", "\é"]"#,
+        "[\"a\tb\", \"\u{1}\", \"\\\n\"]",
     ]
     .iter()
     .map(|t| t.as_bytes().to_vec())
@@ -565,9 +573,12 @@ fn strings_in(v: &Value, out: &mut Vec<String>) {
 }
 
 /// Every string a JSON text the reader took says, decoded apart from it:
-/// its characters' and its escapes' UTF-16 units, an unknown escape the
-/// character it escapes, as the reader takes one, put together by the
-/// standard library.
+/// its characters' and its escapes' UTF-16 units, put together by the
+/// standard library. Each is one RFC 8259 (section 7) writes, or the reader
+/// took what it refuses (docs/design/http.md#escaped-characters): a
+/// character under U+0020, an escape other than its eight, a `\u` and
+/// anything but four hex digits -- `from_str_radix`, which the reader read
+/// them with, takes a sign, and `\u+041` was an `A`.
 fn strings_said(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = text.chars();
@@ -588,13 +599,18 @@ fn strings_said(text: &str) -> Vec<String> {
                     'r' => unit(&mut units, '\r'),
                     'b' => unit(&mut units, '\u{8}'),
                     'f' => unit(&mut units, '\u{c}'),
+                    c @ ('"' | '\\' | '/') => unit(&mut units, c),
                     'u' => {
                         let hex: String = chars.by_ref().take(4).collect();
-                        let code = u16::from_str_radix(&hex, 16).expect("four digits");
-                        units.push(code);
+                        assert!(
+                            hex.len() == 4 && hex.bytes().all(|d| d.is_ascii_hexdigit()),
+                            "{text:?}: `\\u{hex}` taken"
+                        );
+                        units.push(u16::from_str_radix(&hex, 16).expect("four digits"));
                     }
-                    other => unit(&mut units, other),
+                    other => panic!("{text:?}: the escape `\\{other}` taken"),
                 },
+                c if c < ' ' => panic!("{text:?}: U+{:04X} taken unescaped", c as u32),
                 c => unit(&mut units, c),
             }
         }
