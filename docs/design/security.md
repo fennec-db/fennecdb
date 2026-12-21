@@ -391,8 +391,10 @@ anyone but the router's token, a relaying router or the global entry
 naming its client (`Router::elsewhere`, `Router::vouches_for`). Until
 #677 (G14 F4) a missing tenant was the router's 404, before any token,
 v0.1.5 to v0.2.0, and one of another region a 503 naming it, from v0.1.11.
-*Not defended*: the router judges no token on `/t/` (the node does); a
-router without a token is an open server; a node dialed over `http://`
+*Not defended*: the router judges no token on `/t/` (the node does); the
+routers of a deployment share one `--token`, across its regions too, so a
+taken router's reaches every region's `/_shard/`: one trust domain, rotated
+together; a router without a token is an open server; a node dialed over `http://`
 sees its admin token in the clear; a tenant the global directory homes in
 this router's region and its own directory does not hold yet -- moving, or
 being made -- is a 503 naming the region to anyone
@@ -471,7 +473,8 @@ roots, never beside them). A PostgreSQL dial is bounded too, by
 fennec-wire's `negotiate`: the lookup, the connect, the answer to its
 `SSLRequest`, the handshake and the sign-in share one `connect_timeout`
 ([PostgreSQL dialed](#postgresql-dialed)). *Not defended*: an `http://`
-address goes plain. [http.md](http.md#dialing-https).
+address goes plain, and no CRL or OCSP answer is read, so a revoked
+certificate is taken until it expires. [http.md](http.md#dialing-https).
 
 ### Idempotency keys
 
@@ -1191,7 +1194,12 @@ finding -- and those that hold nothing as many as the keys a listing
 walks: a page holding keys moves past the last, an empty one moves past
 delete markers at best, and a loop of them was walked for ever);
 `Address::parse` (S3's
-bucket names, a prefix of no empty part). A redirect is an answer, never followed, so a store cannot
+bucket names, a prefix of no empty part). The endpoint (`--s3-endpoint`,
+`AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL`) and the container's URL are the
+operator's alone, set by flags and the environment, never by a request, a
+tenant or a webhook, so the dial applies no address policy: a private address
+is where MinIO and an on-premises store are reached, a link-local one the
+container credentials' agent. A redirect is an answer, never followed, so a store cannot
 send a signed request elsewhere. Fuzzed by `bucket_answer` (heads and
 bodies), `bucket_xml` (every XML reader above) and `bucket_credentials`
 (the container's answer) of `crates/fennec-fuzz`, and by `bucket_records`

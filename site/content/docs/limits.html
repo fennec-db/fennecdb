@@ -152,7 +152,7 @@ right; so does going past the nesting depths and the path length.</p>
 <tr><td>rows an MCP tool answers</td><td class="n"><b>100</b></td><td><code>--mcp-max-rows</code>; past it the call is refused (413) with what to narrow, never cut (<a href="/docs/mcp#limits">Agents and MCP</a>)</td></tr>
 <tr><td>bytes an MCP tool answers</td><td class="n"><b>64K</b></td><td><code>--mcp-max-bytes</code>, the answer's JSON; refused past it (413)</td></tr>
 <tr><td>MCP tool calls a second</td><td class="n"><b>20</b></td><td><code>--mcp-calls-per-sec</code>, a scoped token's issuer and subject or an address, in each database; 429, with when to call again</td></tr>
-<tr><td>rows a <a href="/docs/fennecql#named-statements">named statement</a>'s call examines</td><td class="n"><b>100 000</b></td><td><code>--call-max-rows</code>; counted wherever its statements read rows: a scan, an index, an ordered walk, <code>near</code>, <code>match</code> and a <code>lookup</code>'s children; past it the call is put back and refused (400) naming the bound, never answered from the rows it reached</td></tr>
+<tr><td>rows a <a href="/docs/fennecql#named-statements">named statement</a>'s call examines</td><td class="n"><b>100 000</b></td><td><code>--call-max-rows</code>; counted as a scan, an index, an ordered walk, <code>match</code> and a <code>lookup</code>'s children read rows, and as <code>near</code> returns them, not the vectors an exact <code>near</code> compared; a <code>required</code> level below the first and a facet's passes are not counted; past it the call is put back and refused (400) naming the bound, never answered from the rows it reached; it holds a <code>call</code> wherever it comes from (<code>/query</code>, <code>/batch</code>, an MCP tool), and no statement outside a call</td></tr>
 <tr><td>named statement calls a second</td><td class="n"><b>100</b></td><td><code>--call-rate</code>, a scoped token's subject and issuer in each tenant, the server's token not held; <code>0</code> for none; 429, with when to call again (<a href="/docs/http-access#calls">Calling a named statement</a>)</td></tr>
 <tr><td>requests a second from one scoped caller</td><td class="n"><b>1 000</b></td><td><code>--request-rate</code>, a scoped token's subject and issuer in each database or tenant, every route counted — reads, writes, <code>/batch</code>, calls, a subscription as it opens, MCP; the server's token and a server asking no token not held; <code>0</code> for none; 429 before anything of the request runs, with <code>Retry-After</code> and <code>retry_after_ms</code> (<a href="/docs/http-access#request-rate">Requests a second</a>)</td></tr>
 <tr><td>values of a list claim a named statement's call reads</td><td class="n"><b>1 000</b></td><td>as a token's list claim a policy reads; past it the call is refused (403), never run with the list cut short</td></tr>
@@ -176,6 +176,12 @@ read into memory and the documents count too, as with
     <code>f16</code>, 772 MB as int8 codes and 105 MB as bit codes.</li>
   <li><b>Set <code>--max-memory</code> to a third</b> of the container's
     memory.</li>
+  <li><b>An answer is built whole in memory</b> before it is sent, and
+    <code>--max-memory</code> does not bound it: it is checked before a write
+    that grows the data, not before a read. A <code>get</code> with no
+    <code>limit</code> over a large collection builds all of it, and each
+    request in flight builds its own; a client pages with <code>limit</code>
+    and <code>offset</code>.</li>
   <li><b>Data larger than the memory</b> is read from the disk as it is
     asked for: measured with live records more than twice a container's
     limit, beside the heap each index kind holds a row
@@ -627,7 +633,13 @@ what you might expect.</p>
     function over vectors computes over it — write its vector again to put
     it right. A component written past a float's own range
     (<code>1e400</code>) is refused as every number is, whatever its
-    field.</li>
+    field. The range held is the field's, not the arithmetic's: distances sum
+    squares and products in <code>f32</code>, so in an <code>f32</code>
+    field or a query a component of about 1.8×10<sup>19</sup> or more makes an <code>l2</code>
+    sum overflow, and so does a <code>dot</code> product against a vector
+    whose matching component is large too; <code>near</code> then orders by
+    distances that are infinite, with no error. A <code>cosine</code> field
+    holding one scales its vector to zero, and every row's distance is 1. No embedding comes near it.</li>
   <li>The browser module needs WebAssembly SIMD: Chrome 91, Firefox 89, Safari
     16.4 (March 2023) or later. On an engine without it,
     <code>Fennec.open</code> fails with a <code>FennecError</code> that says

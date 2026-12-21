@@ -41,8 +41,11 @@ match db.execute_block(&amp;block) {
 
 <div class="note trap">
   <p><b>One process per file.</b> Two processes opening the same file and
-  writing it corrupt it. There is no lock file and no advisory locking — the
-  single-writer rule is yours to keep.</p>
+  writing it corrupt it. <code>fennec-server</code>, the <code>fennec</code>
+  command and the native library take <code>&lt;file&gt;.lock</code> and
+  refuse a second writer; the engine's own open does not, so an embedding
+  beside them is refused by neither side — the single-writer rule is yours to
+  keep.</p>
 </div>
 
 <details class="deep"><summary>How a block is begun, committed and put back</summary>

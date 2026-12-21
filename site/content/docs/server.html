@@ -190,6 +190,19 @@ proxy was reached by:</p>
     <code>openssl rand -hex 32</code>. A server holding a shorter one logs a
     warning, once, at the first request carrying <code>Forwarded</code>,
     <code>X-Forwarded-For</code> or <code>X-Forwarded-Host</code>.</li>
+  <li><b>Streams behind a proxy.</b> nginx's <code>proxy_pass</code> and
+    Caddy's <code>reverse_proxy</code> on their defaults pass a change stream
+    event by event, nginx on its HTTP/1.0 upstream too (the stream ends where
+    the connection closes). The server writes a comment every
+    <code>--http-keepalive</code> seconds (20 by default) while a stream is
+    silent, so keep the proxy's idle or read timeout above that, or lower the
+    flag: nginx with <code>proxy_read_timeout 3s</code> cut a stream with
+    <code>--http-keepalive 5</code> after 3 s. A timeout on the whole response
+    cuts every stream at that time, and a <code>subscribe()</code> or
+    <code>live()</code> opening it again is seeded again; a sync replica
+    opens again from its cursor (<a href="mobile.html">Mobile</a>). The
+    server speaks HTTP/1.1 only, so HTTP/2 comes from a front that
+    terminates it (<a href="sync.html">Sync</a>).</li>
 </ul>
 
 <div class="note trap">
@@ -348,7 +361,8 @@ it cannot sign fails at once, the endpoint asked again no sooner than 10 s
 on. The secret and the token are held as every secret here is, never
 shown and wiped as they are let go of; a store's error is said by its code
 and message alone, never the request it echoes. EC2's instance metadata,
-profiles in <code>~/.aws</code> and web identity are not read
+profiles in <code>~/.aws</code> and web identity (EKS's IAM roles for service
+accounts: use EKS Pod Identity) are not read
 (<a href="/docs/replication#bucket-credentials">In object storage</a>).</p>
 
 <h2 id="tls">HTTPS</h2>

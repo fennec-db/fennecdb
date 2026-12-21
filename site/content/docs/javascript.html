@@ -443,6 +443,18 @@ const bytes = file.bytes();                        // what fennec and fennec-ser
     <code>restore</code> and <code>openFile</code> are held in Chrome, Firefox
     and Safari to what they keep, the page reloaded in the middle of their
     writes, and in Chrome and Firefox past its quota.</li>
+  <li><b>IndexedDB's durability is the browser's default:</b> a
+    <code>persist</code> that resolved survives a reload or a browser crash,
+    but the library asks for no stricter durability than IndexedDB's default
+    (relaxed), so a power cut or an operating-system crash can take the last
+    writes. <code>openFile</code> flushes each write before <code>run</code>
+    returns.</li>
+  <li><b>The origin's storage can be evicted or cleared:</b> IndexedDB and
+    the origin private file system go together, under storage pressure or
+    when the user clears the site's data. The app may call
+    <code>navigator.storage.persist()</code>; the library does not, since
+    Firefox asks the user. Keep a copy elsewhere: the sync server, or
+    <code>file.bytes()</code> downloaded.</li>
 </ul>
 
 <details class="deep"><summary>How openFile works, with timings</summary>
@@ -711,7 +723,9 @@ example: its database opens in the page or as a replica by one line of
     <code>openFile</code> and <code>load</code> hand every live query the
     loaded rows.</li>
   <li><b><code>live</code> returns its stop function.</b> An error goes to
-    <code>{ onError }</code>, or <code>db.onError</code>.</li>
+    <code>{ onError }</code>, or <code>db.onError</code>; over HTTP,
+    <code>live</code> and <code>subscribe</code> given neither reject with it
+    where nothing awaits the rejection, which ends a Node process.</li>
 </ul>
 
 <details class="deep"><summary>How a live query learns what changed</summary>

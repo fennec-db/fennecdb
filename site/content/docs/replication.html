@@ -1167,7 +1167,9 @@ under it that no line wrote is refused by its key where a listing meets
 it, and one whose key begins with a line's stops the line's listing on R2,
 which lists it out of order. AWS S3, Cloudflare R2, MinIO, SeaweedFS and other
 S3-compatible stores; <code>--s3-endpoint</code> names one that is not
-AWS's. A node's tenants go into a bucket too, a line each under one root
+AWS's. What ran where: SeaweedFS 4.57 runs weekly in CI, MinIO (the
+2025-07-23 build) and R2 were run by hand in December 2026, and AWS S3 has
+not been run. A node's tenants go into a bucket too, a line each under one root
 (<a href="#node-archive-bucket">Into a bucket</a>).</p>
 
 <pre data-lang="bash">export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
@@ -1197,8 +1199,8 @@ sent the token in the file <code>AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE</code>
 names, read again at every fetch as EKS rotates it, else
 <code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code> — asked within 5 s, and
 again five minutes before they expire. Profiles in
-<code>~/.aws</code>, SSO, EC2's instance metadata and web identity are not
-read; on a machine with the AWS CLI,
+<code>~/.aws</code>, SSO, EC2's instance metadata and web identity (EKS's IAM roles for service
+accounts) are not read; EKS Pod Identity's container credentials are. On a machine with the AWS CLI,
 <code>eval "$(aws configure export-credentials --format env)"</code> sets
 the variables. The region is <code>AWS_REGION</code>, else
 <code>AWS_DEFAULT_REGION</code>; with a store of its own and neither,
@@ -1343,6 +1345,9 @@ fennec restore /backups/archive before.fennec --to 2026-09-22T10:14:59Z \
 
 fennec backup http://primary:8080 today.sealed --key-file /secrets/archive.key
 fennec restore today.sealed today.fennec --key-file /secrets/archive.key</pre>
+
+<p>A sealed image is opened whole in memory by <code>restore</code> and
+<code>verify</code>, about twice its size at the peak; a plain one streams.</p>
 
 <details class="deep"><summary>How archives and backups are sealed</summary>
 <p>One archive key reads every tenant's archive on a node: tenants never hold
