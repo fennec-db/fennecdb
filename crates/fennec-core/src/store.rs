@@ -738,10 +738,12 @@ impl IdIndex {
             if self.sparse_floor <= id {
                 return self.grow_over(id, loc);
             }
-            // The slot just grown, past those `front` counts.
+            // The slot just grown, past those `front` counts; apart where
+            // the browser module's memory has no room to grow the array
+            // ([`doubled_or_short`]).
             let to = at as usize + 1;
-            if to > self.dense.capacity() {
-                self.grow(to);
+            if to > self.dense.capacity() && !self.grow(to) {
+                return self.apart(id, loc);
             }
             self.dense.resize(to, Loc::EMPTY);
             self.dense[to - 1] = loc;
@@ -811,12 +813,16 @@ impl IdIndex {
             taken += 1;
         }
         // To `id`, then to the last id taken over: main's two steps, so
-        // that the room grows as main's does.
+        // that the room grows as main's does. Where the browser module's
+        // memory has no room for either, the array is left as it was and
+        // `id` goes apart with the ids it would have taken over.
+        let had = self.dense.len();
         for to in [id, end] {
             let to = (to - floor + 1) as usize;
             if to > self.dense.len() {
-                if to > self.dense.capacity() {
-                    self.grow(to);
+                if to > self.dense.capacity() && !self.grow(to) {
+                    self.dense.truncate(had);
+                    return self.apart(id, loc);
                 }
                 self.dense.resize(to, Loc::EMPTY);
             }
@@ -840,9 +846,12 @@ impl IdIndex {
     /// drop doubled to 2 000 where main's 1 024 held the row, 24 000 bytes
     /// against 12 288. Out of line: the next id's insert asks only the
     /// compare `Vec` would.
+    ///
+    /// `false` where the browser module's memory has no room even for the
+    /// slots asked, nothing grown ([`doubled_or_short`]); natively `true`.
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, to: usize) {
+    fn grow(&mut self, to: usize) -> bool {
         let len = self.dense.len();
         let below = self.floor - 1;
         if below == 0 {
@@ -852,18 +861,26 @@ impl IdIndex {
                 return doubled_or_short(&mut self.dense, want - len, to - len);
             }
             #[cfg(not(target_arch = "wasm32"))]
-            return self.dense.reserve(to - len);
+            {
+                self.dense.reserve(to - len);
+                return true;
+            }
         }
         let mains = below + to as u64;
-        if mains > self.room {
-            self.room = mains.max(2 * self.room).max(4);
-        }
+        let room = match mains > self.room {
+            true => mains.max(2 * self.room).max(4),
+            false => self.room,
+        };
         let cap = self.dense.capacity() as u64;
-        let want = (2 * cap).max(to as u64).max(4).min(self.room - below);
+        let want = (2 * cap).max(to as u64).max(4).min(room - below);
         #[cfg(target_arch = "wasm32")]
-        doubled_or_short(&mut self.dense, want as usize - len, to - len);
+        if !doubled_or_short(&mut self.dense, want as usize - len, to - len) {
+            return false;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.dense.reserve_exact(want as usize - len);
+        self.room = room;
+        true
     }
 
     fn remove(&mut self, id: DocId) -> Option<Loc> {
@@ -1161,7 +1178,9 @@ impl IdIndex {
     fn reserve(&mut self, n: usize) {
         let to = self.dense.len() + n;
         if to > self.dense.capacity() {
-            self.grow(to);
+            // Short of room in the browser module, each id grows it again
+            // as it goes in, or goes apart.
+            let _ = self.grow(to);
         }
     }
 
@@ -1504,13 +1523,16 @@ impl DocMap {
         // In the array, or past its end within main's gap -- `id - main's
         // length <= MAX_DENSE_GAP` -- below the floor `at` wraps, asked
         // first: one write into a slot for both, as main's had.
-        let old = match at < len || (id >= self.floor && at - len < MAX_DENSE_GAP) {
+        // Apart too where the browser module's memory has no room to grow
+        // the array to the slot ([`doubled_or_short`]).
+        let slotted = at < len
+            || (id >= self.floor
+                && at - len < MAX_DENSE_GAP
+                && ((at as usize) < self.dense.capacity() || self.grow(at as usize + 1)));
+        let old = match slotted {
             true => {
                 let i = at as usize;
                 if i >= self.dense.len() {
-                    if i >= self.dense.capacity() {
-                        self.grow(i + 1);
-                    }
                     self.dense.resize(i + 1, 0);
                 }
                 match std::mem::replace(&mut self.dense[i], n) {
@@ -1602,9 +1624,12 @@ impl DocMap {
     /// main's room grown as `Vec`'s would be from the same writes -- twice
     /// the room or the length asked, 4 at least -- and this array's as
     /// `Vec`'s from its own room, but never past main's beyond the floor.
+    ///
+    /// `false` where the browser module's memory has no room even for the
+    /// slots asked, nothing grown ([`doubled_or_short`]); natively `true`.
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, to: usize) {
+    fn grow(&mut self, to: usize) -> bool {
         let len = self.dense.len();
         let below = self.floor - 1;
         if below == 0 {
@@ -1614,18 +1639,26 @@ impl DocMap {
                 return doubled_or_short(&mut self.dense, want - len, to - len);
             }
             #[cfg(not(target_arch = "wasm32"))]
-            return self.dense.reserve(to - len);
+            {
+                self.dense.reserve(to - len);
+                return true;
+            }
         }
         let mains = below + to as u64;
-        if mains > self.room {
-            self.room = mains.max(2 * self.room).max(4);
-        }
+        let room = match mains > self.room {
+            true => mains.max(2 * self.room).max(4),
+            false => self.room,
+        };
         let cap = self.dense.capacity() as u64;
-        let want = (2 * cap).max(to as u64).max(4).min(self.room - below);
+        let want = (2 * cap).max(to as u64).max(4).min(room - below);
         #[cfg(target_arch = "wasm32")]
-        doubled_or_short(&mut self.dense, want as usize - len, to - len);
+        if !doubled_or_short(&mut self.dense, want as usize - len, to - len) {
+            return false;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.dense.reserve_exact(want as usize - len);
+        self.room = room;
+        true
     }
 
     /// Cuts the empty run the array starts with where its first half holds
@@ -1759,8 +1792,22 @@ impl DocMap {
     pub fn reserve(&mut self, n: usize) {
         let to = self.dense.len() + n;
         if to > self.dense.capacity() {
-            self.grow(to);
+            // As [`IdIndex::reserve`].
+            let _ = self.grow(to);
         }
+    }
+
+    /// [`Self::reserve`] in the browser module, asked of its memory:
+    /// `false` where it has no room for the slots, nothing grown, the
+    /// restore or the `put` that asks refused rather than the module
+    /// trapped. Grown as `reserve` grows it, a graph's map restored whole --
+    /// a slot a node -- was past the 4 MiB reserve from about a million
+    /// nodes, and `Vec::reserve_exact` trapped once the doubling had given
+    /// the reserve up.
+    #[cfg(target_arch = "wasm32")]
+    pub fn try_reserve(&mut self, n: usize) -> bool {
+        let to = self.dense.len().saturating_add(n);
+        to <= self.dense.capacity() || self.grow(to)
     }
 
     /// Allocated bytes, approximate for the `HashMap`s as [`IdIndex::bytes`].
@@ -1999,14 +2046,22 @@ fn grow(b: &mut SegmentBytes) -> &mut Vec<u8> {
 /// where it is refused, where doubled past the memory it trapped. Grown
 /// so, every write that needs it to grow again is refused until the memory
 /// has room to double it.
+///
+/// `false` where the memory has no room for `need` either, nothing grown:
+/// an array past the 4 MiB reserve the failed doubling gave up, which
+/// `reserve_exact` copies whole -- an id index of half a million ids, a
+/// documents' map of a million -- trapped there for one row. Its caller
+/// keeps the id apart, in the map its ids past the array go to, whose few
+/// entries the reserve has room for, or refuses what asked.
 #[cfg(target_arch = "wasm32")]
 #[cold]
 #[inline(never)]
-fn doubled_or_short<T>(v: &mut Vec<T>, more: usize, need: usize) {
+fn doubled_or_short<T>(v: &mut Vec<T>, more: usize, need: usize) -> bool {
     if v.try_reserve_exact(more).is_err() {
         crate::engine::set_short(true);
-        v.reserve_exact(need);
+        return v.try_reserve_exact(need).is_ok();
     }
+    true
 }
 
 /// Where a store stood before a block of writes, for [`Store::rewind`] to

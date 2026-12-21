@@ -4019,21 +4019,19 @@ impl VectorIndex {
     /// module trapped (`engine/room.rs`). A load building the graph of
     /// 120 000 rows of 16 dimensions asked 15 MiB of level-0 links at once,
     /// which a memory capped at 32 MiB had no room for. The documents' map
-    /// grows by what it needs, or leaves the module short
-    /// (`doubled_or_short`).
+    /// is asked too (`DocMap::try_reserve`): grown by what it needs once
+    /// its doubling had no room, it trapped where that was past the
+    /// reserve.
     #[cfg(target_arch = "wasm32")]
     pub fn try_reserve(&mut self, n: usize) -> bool {
-        let fits = self.data.try_reserve(n, self.dim)
+        self.data.try_reserve(n, self.dim)
             && self.doc_ids.try_reserve_exact(n).is_ok()
             && self.l0.try_reserve_exact(n.saturating_mul(self.m0)).is_ok()
             && self.l0_len.try_reserve_exact(n).is_ok()
             && self.upper.try_reserve_exact(n).is_ok()
             && self.deleted.try_reserve_exact(n).is_ok()
-            && !short();
-        if fits {
-            self.by_doc.reserve(n);
-        }
-        fits
+            && !short()
+            && self.by_doc.try_reserve(n)
     }
 
     /// Reserves room up front for a known capacity (bulk loading).
@@ -6733,10 +6731,13 @@ impl VectorIndex {
         if entry.is_some_and(|e| e as usize >= count) {
             return None;
         }
+        // In the browser module the map is asked of the memory, the
+        // restore refused where it has no room, as the arena is.
         #[cfg(target_arch = "wasm32")]
-        if short() {
+        if short() || !self.by_doc.try_reserve(count) {
             return None;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         self.by_doc.reserve(count);
         let mut dead = 0;
         for (node, (&doc, &flag)) in read.docs.iter().zip(&read.flags).enumerate() {
