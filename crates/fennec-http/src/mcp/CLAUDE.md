@@ -20,4 +20,11 @@ lease, or its bucket home's lease or lag, is the tool's 503 to come back
 (`tools::come_back`); one its client marked `Fennec-Read` or a read-only
 server ran keeps its 403, as `/query`'s does. A request carrying
 `Idempotency-Key` is refused before anything runs: no tool's write keeps
-one, and a router sends a keyed POST again.
+one, and a router sends a keyed POST again. A message is a request or a
+response, never both (`-32600`), and an `initialize` names its version,
+capabilities and client, each of its type (`-32602`). A stdio line is read
+no further than 64 MiB (`line_within`), past it read past and the next
+served. `fennec mcp --url` reads its server's answer through
+`http::answer`, at most 64 MiB, waiting `bridge::IDLE` at most between two
+bytes either way; a message it read no answer to is its own error, never
+sent again.

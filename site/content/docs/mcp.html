@@ -58,6 +58,19 @@ token's rules, and the bridge decides nothing: <code>--read-only</code>,
 <code>--tls-ca</code> and <code>--token-env</code> are refused with
 <code>--file</code>.</p>
 
+<p>A message is one line of at most 64 MB, the endpoint's body bound: a
+longer one is answered as one (no id: it is not read) and read past, and
+the next line is served. The bridge holds its server's answer to the same
+64 MB, framed by its length or its chunks, and waits 60 seconds at most
+between two bytes, sending a message or reading its answer: past either, or
+on an answer it cannot read, the message is answered as the bridge's own
+error (<code>-32603</code>, saying why) and never sent again — the call may
+have run, a write with it, so read before making it again. Over
+<code>http://</code> the token crosses the network as it is: to a host that
+is not this machine the bridge says so once on stderr, and an
+<code>https://</code> URL, or a TLS front, keeps it between the two
+ends.</p>
+
 <h2 id="claude-code">Claude Code</h2>
 
 <pre data-lang="bash">claude mcp add fennecdb -- fennec mcp --file notes.fennec --memory memories
@@ -430,6 +443,15 @@ an <code>initialize</code> by the revision it agrees on.</p>
     a JSON-RPC body. An answer is one JSON object, never a stream: no tool
     here has anything to say before its answer. <code>GET</code> and
     <code>DELETE</code> are 405, and a batch is refused.</li>
+  <li>A message is a request or a response: one naming its
+    <code>method</code> beside a <code>result</code> or an
+    <code>error</code> is refused (400, <code>-32600</code>). An
+    <code>initialize</code> names its <code>protocolVersion</code> (a
+    string), its <code>capabilities</code> (an object) and its
+    <code>clientInfo</code> (a <code>name</code> and a
+    <code>version</code>, strings), or is refused (400,
+    <code>-32602</code>); a version not served is answered with the newest
+    that is.</li>
   <li>A request carrying <code>Idempotency-Key</code> is refused before
     anything runs (400, <code>-32600</code>): no tool's write is kept by a
     key, and a router sends a keyed request again past a cut connection. A
