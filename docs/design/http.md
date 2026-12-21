@@ -1674,7 +1674,13 @@ and 1.6 % more cycles. No shape of a body reads slower by the table. The
 browser module grew 806 bytes, 368 of them data -- the table's 256 and
 the refusals' words -- 301 gzip and none brotli, within what the layout
 alone moves (`make size-report`); the test build without the indexes 281
-brotli, its budget measured again (`tools/size-budgets.json`).
+brotli, its budget measured again (`tools/size-budgets.json`). Naming a
+`\u` with fewer than four bytes left at its byte -- the slice's `get` and
+the fold one chain to the one refusal, the "truncated" refusal's words gone
+-- moved no body's read past the control's noise, five rounds again: the
+`/query` body 4 981.0 to 4 981.1 instructions, the escapes 17.237 M to
+17.239 M (+0.008 %, the control +0.007 %), cycles within the control's
+1.35 %; and the module is 51 bytes smaller.
 
 *What it costs.* The pair is read where the reader found no character, in a
 function of its own handed the bytes after the escape: read inline, or
