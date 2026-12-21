@@ -4680,6 +4680,12 @@ takes no run (`settle_history`'s `runs`): no note. Its open forks it where
 it did not stop clean, as any open that writes a file does, and the
 routers following it go on across the fork as across a promotion.
 
+A stream open across a promotion, or across a follower's hello that
+promises no image, goes on: the fork is made at the current change, so the
+histories agree up to its cursor and nothing it was sent changes. Its next
+resume past the fork, naming the old history, is seeded
+(`sse::resumes`).
+
 *When the run changes.* Only at an open that cannot tell its last writer
 stopped clean: the file ends neither with a close's mark nor at an image's
 end with nothing after it, and holds a record (`Database::stopped_clean`,

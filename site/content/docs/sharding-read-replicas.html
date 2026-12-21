@@ -337,6 +337,9 @@ the one its streams named — a stream's head says where home stood as it
 opened, <code>Fennec-Seq</code> and <code>Fennec-History</code>, and each
 event's <code>seq</code> is a change of that history; a stream opened again
 after a failover names the later term, and never sets the position back. A
+stream names its history once, in its head: a fork on its server while it
+stays open (a promotion) is not named by its later events, which keep the
+head's history until the stream is opened again. A
 run waits a second on the replica (<code>Fennec-Wait: 1000</code>), not five:
 the replica has a write once home's fsync covers it — 283 ms behind at most
 under <code>--sync 250</code> — and a link later, so one later than that is
