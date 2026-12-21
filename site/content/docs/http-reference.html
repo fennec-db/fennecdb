@@ -655,6 +655,16 @@ emoji by default. A half alone, or the two in the wrong order, reads as
 U+FFFD, the replacement character, never as an error: what a client cut in
 the middle of a character is stored as broken as it was sent.</p>
 
+<p>What RFC 8259 does not write in a string is refused with
+<code>400</code>, naming what was found and its byte: a character under
+U+0020 written raw — a tab or a line break typed inside a string — an
+escape other than <code>\" \\ \/ \b \f \n \r \t</code> and
+<code>\u</code>, and a <code>\u</code> not followed by four hex digits
+(<code>unknown escape `\q` at byte 12 in a JSON string</code>). A statement
+written across lines goes as <code>\n</code>, as every official client
+and <code>JSON.stringify</code>, <code>json.dumps</code> and the other
+languages' JSON writers send it.</p>
+
 <details class="deep"><summary>What a chunked body may hold, and what is refused</summary>
 <ul>
   <li><b>A size</b> is 1 to 16 hex digits on a line of at most 1 KiB; a

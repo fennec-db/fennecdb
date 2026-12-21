@@ -1566,7 +1566,7 @@ key, a value, a document and a parameter; the Python and .NET suites send
 one as a parameter and in a REST document and read it back
 (`test_a_character_past_the_bmp_reads_back_as_itself`,
 `ACharacterPastTheBmpReadsBackAsItself`), and both failed against the
-reader before.
+the three's, against the reader before.
 
 *A lone half is U+FFFD, not an error.* A high half with no low one after
 it, a low one alone, the two in the wrong order: each reads as U+FFFD, and
@@ -1582,13 +1582,91 @@ not a refused import or a stopped mirror. Refusing it on the write paths
 alone was weighed and not done. A client's lone half comes from a string
 cut between its halves -- JavaScript's `JSON.stringify` writes one as its
 escape since ES2019, Python's `json.dumps` a `str` holding one from
-`surrogateescape` -- where the text was broken before it was sent; a 400
-for it narrows what the HTTP API takes, which the [compatibility
-rule](compatibility.md) allows only before 1.0, and the reader would carry
-a flag naming whom it reads for. If wanted, it is decided before 1.0 with
-the reader's other leniencies -- an unknown escape kept as the character it
-escapes, a raw control character in a string -- as the one question of how
-strict the reader is.
+`surrogateescape` -- where the text was broken before it was sent. How
+strict the reader is was decided before 1.0, as the [compatibility
+rule](compatibility.md) lets a surface narrow only then, and a lone half
+stays U+FFFD: of what RFC 8259 leaves a reader to decide, it is the one a
+standard writer makes, JavaScript's and Python's from a string their caller
+holds, so a 400 for it would refuse a body an SDK wrote; and the same
+function reads an imported cell, so the reader would carry a flag naming
+whom it reads for. What no writer makes is refused (below).
+
+*A string is read as RFC 8259 writes it.* A character under U+0020 written
+raw inside a string, an escape other than RFC 8259's eight (`\"`, `\\`,
+`\/`, `\b`, `\f`, `\n`, `\r`, `\t`) and `\u`, and a `\u` not followed by
+four hex digits are refused, each a query error -- 400 over HTTP --
+naming what was found and its byte, as a number past a float's range is
+named (`json::unwritten`): ``unknown escape `\q` at byte 12 in a JSON
+string``, ``unescaped control character `\u0009` at byte 5 in a JSON
+string``, ``invalid \u escape `\u+041` at byte 7 in a JSON string: it takes
+four hex digits``. Up to v0.2.0 the reader took all three: `\q` was `q`, a
+raw tab a tab, and `\u+041` an `A`, its four digits read by
+`u32::from_str_radix`, which takes a sign (found by the independent check of
+the pair's decoding). RFC 8259 lets a parser take such text (section 9), but
+a body one reader takes and another refuses is read two ways on its path --
+a proxy, a router or a client's own check refusing what the server stored,
+or the reverse -- and no writer needs it: every official client escapes
+every character under U+0020 and writes no other escape. JavaScript's
+`JSON.stringify` (ECMA-262's `QuoteJSONString`) in `web/` and the
+JavaScript tabs, whose bodies `site/builder_tabs.py` reads back with
+`JSON.parse`, which refuses a raw one; Python's `json.dumps`, which escapes
+them `ensure_ascii` or not (`fennecdb/__init__.py`'s bodies); Go's
+`encoding/json` and .NET's `Utf8JsonWriter`; and the writers of Swift
+(`Value.swift`), Kotlin (`Json.quote`) and Dart (`quote` in `values.dart`),
+which escape each by hand. Each of those five languages' docs-builder test
+sends U+0000, U+0001, a tab, both line ends and U+001F and holds the body
+to their escapes (`escapes: every character a literal escapes, in a
+filter`). fennec-core's writer escapes them too (`escape_into`), so nothing
+a server, the native library or the module writes and reads back holds
+one, and a PostgreSQL `json` or `jsonb` cell holds none: its own reader
+refuses all three. Between tokens the reader still steps over any Unicode
+space, where RFC 8259 names four: no valid text reads two ways by it.
+`a_string_is_read_as_rfc_8259_writes_one` refuses each of the three through
+every entry -- a value, a key, a document, a parameter, a listed one -- at
+its byte, reads each escape it takes, and every ASCII byte and characters
+past ASCII at each place of a string as themselves, a control character
+refused there; the json fuzz target panics on a string a text it took
+holds that RFC 8259 does not write, and failed at its 14th run, a seed
+holding a raw tab, against the reader before. The other
+decoders in the crates read the same: fennec-bench's BEIR reader stops the
+run naming the line, fennec-bucket's credentials reader refused all three
+already (`container.rs`), and the rest -- fennec-abi's `skip`, fennec-shard's
+`fanout::string`, fennec-core's `named`, fennec-http's `statements` and
+`openapi` -- step over a string's escapes and decode nothing, its text read
+by fennec-core where it is read.
+
+*What the strictness costs.* The three are looked for where the reader
+looked already: a control character in a run's scan, which ends at a byte
+of one table of the three (`ENDS_RUN`) -- one test a byte, where the
+quote's and the `\`'s were two -- and an escape in its arm, which reads a
+byte where it decoded a character, and four digits through one fold
+(`hex4`, the low half's too) where `from_str_radix` read them; a refusal is
+out of line (`unwritten`). Measured on an M-series Mac by instructions
+retired and cycles, a read of each body 100 times (a `/query` body 200 000
+times) against the reader before, the setup's count taken off, five
+rounds, the reader before built twice under two names as the control
+(within 0.32 % of instructions and 0.5 % of cycles of itself): 1 000 documents of
+raw UTF-8 and no escape, 772 KB, read in 17.91 M instructions before and
+16.52 M after (-7.8 %; cycles -7.7 %); the same as `json.dumps` writes
+them, every character past ASCII escaped, 952 KB, 32.67 M to 29.65 M
+(-9.3 %; cycles -4.8 %); a 96-byte `/query` body 5 119 to 4 981 (-2.7 %;
+cycles -2.0 %); 1 000 documents of twenty 2-byte strings and their keys,
+252 KB, 34.09 M to 33.99 M (-0.3 %; cycles +0.2 %, the control's +0.4 %); a string of 200 000
+escapes, a space after every four, 20.39 M to 17.23 M (-15.5 %; cycles
+-18.5 %). Three other scans were measured and not kept. The control
+characters' range tested beside the two compares cost a byte one more:
++7.8 % instructions and +10.8 % cycles on the first body. Eight bytes at a
+time, by the bit tests the writer escapes by (`needs_escape`) and the first
+byte found by its bit, read the first body in 25.7 % fewer instructions,
+but a string of a few bytes, or none between two escapes, paid a word's
+tests for it: 13 % more cycles on the short strings and on the escapes. A
+byte at a time to the eighth and words after kept most of that, -23.8 % on
+the first body, and still cost the short strings 1.35 % more instructions
+and 1.6 % more cycles. No shape of a body reads slower by the table. The
+browser module grew 806 bytes, 368 of them data -- the table's 256 and
+the refusals' words -- 301 gzip and none brotli, within what the layout
+alone moves (`make size-report`); the test build without the indexes 281
+brotli, its budget measured again (`tools/size-budgets.json`).
 
 *What it costs.* The pair is read where the reader found no character, in a
 function of its own handed the bytes after the escape: read inline, or

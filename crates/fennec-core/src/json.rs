@@ -1380,26 +1380,36 @@ enum Unwritten {
 #[inline(never)]
 fn unwritten(s: &str, at: usize, what: Unwritten) -> Error {
     let rest = s.get(at..).unwrap_or_default();
-    let (name, chars, after) = match what {
+    let (name, bytes, after) = match what {
         Unwritten::Control => ("unescaped control character", 0, ""),
         Unwritten::Escape => ("unknown escape", 2, ""),
         Unwritten::Hex => ("invalid \\u escape", 6, ": it takes four hex digits"),
     };
     // A control character as its escape; an escape as the text holds it,
-    // its first `chars` characters to the first control character.
-    let mut shown = String::new();
-    if chars == 0 {
+    // its first `bytes` on to the end of a character, short of a control
+    // character. Pushed, not formatted, and by bytes, not `chars`: each
+    // `format!` and iterator adapter is code of its own in the browser module.
+    let mut m = String::from(name);
+    m.push_str(" `");
+    if bytes == 0 {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let c = rest.as_bytes().first().copied().unwrap_or_default();
-        shown.push_str("\\u00");
-        shown.push(char::from(HEX[usize::from(c >> 4 & 15)]));
-        shown.push(char::from(HEX[usize::from(c & 15)]));
+        m.push_str("\\u00");
+        m.push(char::from(HEX[usize::from(c >> 4 & 15)]));
+        m.push(char::from(HEX[usize::from(c & 15)]));
     }
-    shown.extend(rest.chars().take(chars).take_while(|&c| c >= ' '));
-    // One `format!`: each is its own code in the browser module.
-    Error::Query(format!(
-        "{name} `{shown}` at byte {at} in a JSON string{after}"
-    ))
+    let mut end = rest.len().min(bytes);
+    while !rest.is_char_boundary(end) {
+        end = end.saturating_add(1);
+    }
+    let held = rest.as_bytes().get(..end).unwrap_or_default();
+    let end = held.iter().position(|&b| b < b' ').unwrap_or(end);
+    m.push_str(rest.get(..end).unwrap_or_default());
+    m.push_str("` at byte ");
+    int_into(&mut m, i64::try_from(at).unwrap_or(i64::MAX));
+    m.push_str(" in a JSON string");
+    m.push_str(after);
+    Error::Query(m)
 }
 
 /// The character a `\u` escape of the surrogate `code` makes, `rest` the
@@ -1439,7 +1449,9 @@ fn surrogate(rest: &[u8], code: u32) -> (char, usize) {
 /// read.
 fn low_half(rest: &[u8]) -> Option<u32> {
     match rest {
-        [b'\\', b'u', hex @ ..] => hex4(hex.get(..4)?).filter(|low| (0xDC00..=0xDFFF).contains(low)),
+        [b'\\', b'u', hex @ ..] => {
+            hex4(hex.get(..4)?).filter(|low| (0xDC00..=0xDFFF).contains(low))
+        }
         _ => None,
     }
 }
@@ -2140,7 +2152,10 @@ mod tests {
             (r#""\"\\\/\b\f\n\r\t""#, "\"\\/\u{8}\u{c}\n\r\t"),
             (r#""\u0041\u00e9\u00E9\u20ac\uFFFF""#, "Aéé€\u{ffff}"),
             (r#""\u0000\u001f\u007f""#, "\0\u{1f}\u{7f}"),
-            ("\"a\u{7f}é\u{80}\u{9f} \u{2028}\"", "a\u{7f}é\u{80}\u{9f} \u{2028}"),
+            (
+                "\"a\u{7f}é\u{80}\u{9f} \u{2028}\"",
+                "a\u{7f}é\u{80}\u{9f} \u{2028}",
+            ),
             (r#""a\\q""#, "a\\q"),
         ] {
             assert_eq!(parse(text).unwrap(), Value::Text(read.into()), "{text}");
@@ -2167,7 +2182,7 @@ mod tests {
             (r#""\u-041""#, "invalid \\u escape `\\u-041`", 1),
             (r#""\u 041""#, "invalid \\u escape `\\u 041`", 1),
             (r#""x\u00g1""#, "invalid \\u escape `\\u00g1`", 2),
-            (r#""\u0é0""#, "invalid \\u escape `\\u0é0\"`", 1),
+            (r#""\u0é0""#, "invalid \\u escape `\\u0é0`", 1),
             ("\"\\u0\u{1}00\"", "invalid \\u escape `\\u0`", 1),
             (r#""\ud83d\u+e00""#, "invalid \\u escape `\\u+e00`", 7),
         ] {
@@ -2186,7 +2201,11 @@ mod tests {
             let param = format!("[1, {text}]");
             refused(parse_params(&param).map(drop), 4, &param);
             let listed = format!(r#"{{"params": [{text}]}}"#);
-            refused(parse_object_listing(&listed, "params").map(drop), 12, &listed);
+            refused(
+                parse_object_listing(&listed, "params").map(drop),
+                12,
+                &listed,
+            );
         }
         // Each character a string holds unescaped reads as itself, wherever
         // it stands, and each control character is refused at its byte: the
@@ -2216,7 +2235,10 @@ mod tests {
         }
         // Between values a control character is no string's, and the
         // reader's refusal of it is the one it was.
-        assert!(parse("[1,\u{1}2]").unwrap_err().to_string().contains("unexpected JSON character"));
+        assert!(parse("[1,\u{1}2]")
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected JSON character"));
     }
 
     /// A number past a float's range is refused wherever JSON holds one --
