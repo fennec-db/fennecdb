@@ -81,6 +81,14 @@ fn json_str(line: &str, key: &str) -> String {
     let Some(rest) = rest.strip_prefix('"') else {
         return String::new();
     };
+    // What RFC 8259 does not write in a string -- a character under
+    // U+0020, an escape other than its eight, a `\u` and anything but four
+    // hex digits -- is no corpus's, and stops the run naming the line, as
+    // fennec-core's reader refuses it (docs/design/http.md#escaped-characters).
+    let unread = |what: &str| -> ! {
+        let shown: String = line.chars().take(120).collect();
+        panic!("a line that is no JSON, {what}: {shown}")
+    };
     let mut out = String::new();
     let mut chars = rest.chars();
     while let Some(c) = chars.next() {
@@ -91,9 +99,9 @@ fn json_str(line: &str, key: &str) -> String {
                 Some('t') => out.push('\t'),
                 Some('r') => out.push('\r'),
                 Some('b') | Some('f') => out.push(' '),
+                Some(c @ ('"' | '\\' | '/')) => out.push(c),
                 Some('u') => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    let mut code = u32::from_str_radix(&hex, 16).unwrap_or(0xfffd);
+                    let mut code = hex4(&mut chars).unwrap_or_else(|| unread("a \\u escape"));
                     // A character past the BMP is its UTF-16 pair, as
                     // Python's `json.dumps` writes BEIR's lines: read a half
                     // at a time, each was U+FFFD, as fennec-core's reader
@@ -101,8 +109,7 @@ fn json_str(line: &str, key: &str) -> String {
                     if (0xD800..0xDC00).contains(&code) {
                         let mut ahead = chars.clone();
                         if ahead.next() == Some('\\') && ahead.next() == Some('u') {
-                            let low: String = ahead.by_ref().take(4).collect();
-                            if let Ok(low @ 0xDC00..=0xDFFF) = u32::from_str_radix(&low, 16) {
+                            if let Some(low @ 0xDC00..=0xDFFF) = hex4(&mut ahead) {
                                 code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
                                 chars = ahead;
                             }
@@ -110,13 +117,21 @@ fn json_str(line: &str, key: &str) -> String {
                     }
                     out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
                 }
-                Some(other) => out.push(other),
+                Some(_) => unread("an escape it has not"),
                 None => break,
             },
+            c if c < ' ' => unread("a control character unescaped"),
             c => out.push(c),
         }
     }
     out
+}
+
+/// Four hex digits off `chars`, as a `\u` escape writes a UTF-16 unit;
+/// `None` for anything else, a sign among it: `from_str_radix`, which read
+/// them, took `\u+041` for an `A`.
+fn hex4(chars: &mut std::str::Chars) -> Option<u32> {
+    (0..4).try_fold(0, |n, _| Some(n << 4 | chars.next()?.to_digit(16)?))
 }
 
 /// `_id` and the text of each JSON line, the title before the text.
@@ -606,5 +621,20 @@ mod tests {
     fn a_pair_is_one_character() {
         let line = r#"{"_id": "1", "text": "a\ud83d\ude00b \ud83d \u00e9"}"#;
         assert_eq!(super::json_str(line, "text"), "a\u{1f600}b \u{fffd} \u{e9}");
+        let line = r#"{"_id": "1", "text": "\"\\\/\u00E9\ud83d\u+e00"}"#;
+        assert!(std::panic::catch_unwind(|| super::json_str(line, "text")).is_err());
+    }
+
+    /// A line is read as RFC 8259 writes one, and what it does not write
+    /// stops the run: `\u+041` was an `A`, `\q` a `q` and a raw tab a tab.
+    #[test]
+    fn what_json_does_not_write_stops_the_run() {
+        let line = r#"{"_id": "1", "text": "\"\\\/\b\u00E9"}"#;
+        assert_eq!(super::json_str(line, "text"), "\"\\/ \u{e9}");
+        for text in [r#"\u+041"#, r#"\u004"#, r#"\q"#, "a\tb", "\u{1}"] {
+            let line = format!(r#"{{"_id": "1", "text": "{text}"}}"#);
+            let read = std::panic::catch_unwind(|| super::json_str(&line, "text"));
+            assert!(read.is_err(), "{text:?} read as {read:?}");
+        }
     }
 }

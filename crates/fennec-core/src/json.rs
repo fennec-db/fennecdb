@@ -1233,6 +1233,30 @@ fn expect_word(s: &str, i: &mut usize, w: &str) -> Result<()> {
     Ok(())
 }
 
+/// The bytes a string's run of characters ends at: its closing quote, a
+/// `\` and every control character, which RFC 8259 writes escaped.
+static ENDS_RUN: [bool; 256] = {
+    let mut ends = [false; 256];
+    let mut c = 0;
+    while c < 0x20 {
+        ends[c] = true;
+        // Under 0x20, the loop's test.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            c += 1;
+        }
+    }
+    ends[b'"' as usize] = true;
+    ends[b'\\' as usize] = true;
+    ends
+};
+
+/// The string whose opening quote is at `i`, read as RFC 8259 (section 7)
+/// writes one: a character under U+0020 is refused, as is an escape other
+/// than its eight and a `\u` not followed by four hex digits, each named
+/// with its byte (`unwritten`) -- taken, `\q` was `q`, a raw tab a tab and
+/// `\u+041` an `A`, the last through `from_str_radix`, which reads a sign
+/// (docs/design/http.md#escaped-characters).
 fn parse_string(s: &str, i: &mut usize) -> Result<String> {
     let b = s.as_bytes();
     // Past the opening quote each caller found at `i`.
@@ -1242,10 +1266,14 @@ fn parse_string(s: &str, i: &mut usize) -> Result<String> {
     }
     let mut out = String::new();
     loop {
-        // Up to the next quote or escape, whole: both are ASCII, so the
-        // run ends where a character does.
+        // Up to the next quote, escape or control character, whole: each is
+        // ASCII, so the run ends where a character does. One test a byte,
+        // in a table (`ENDS_RUN`): the control characters' range tested
+        // beside the quote and the `\` was one more a byte, and eight bytes
+        // at a time cost a string of a few bytes more than it saved
+        // (docs/design/http.md#escaped-characters).
         let run = *i;
-        while *i < b.len() && b[*i] != b'"' && b[*i] != b'\\' {
+        while *i < b.len() && !ENDS_RUN[usize::from(b[*i])] {
             // Under the length the loop's test holds it to.
             #[allow(clippy::arithmetic_side_effects)]
             {
@@ -1253,8 +1281,9 @@ fn parse_string(s: &str, i: &mut usize) -> Result<String> {
             }
         }
         out.push_str(s.get(run..*i).unwrap_or(""));
+        let at = *i;
         let c = *b
-            .get(*i)
+            .get(at)
             .ok_or_else(|| Error::Query("unterminated JSON string".into()))?;
         // Past the byte `get` found.
         #[allow(clippy::arithmetic_side_effects)]
@@ -1264,31 +1293,38 @@ fn parse_string(s: &str, i: &mut usize) -> Result<String> {
         if c == b'"' {
             return Ok(out);
         }
-        let e = char_at(s, *i).ok_or_else(|| Error::Query("truncated escape sequence".into()))?;
-        // Past the character found at `i`.
+        if c != b'\\' {
+            return Err(unwritten(s, at, Unwritten::Control));
+        }
+        let escaped = *i;
+        let e = *b
+            .get(escaped)
+            .ok_or_else(|| Error::Query("truncated escape sequence".into()))?;
+        // Past the byte `get` found.
         #[allow(clippy::arithmetic_side_effects)]
         {
-            *i += e.len_utf8();
+            *i += 1;
         }
-        match e {
-            'n' => out.push('\n'),
-            't' => out.push('\t'),
-            'r' => out.push('\r'),
-            'b' => out.push('\u{8}'),
-            'f' => out.push('\u{c}'),
-            'u' => {
-                // `i` at most the text's length, past the `u` found.
-                #[allow(clippy::arithmetic_side_effects)]
-                if *i + 4 > b.len() {
-                    return Err(Error::Query("truncated \\u escape".into()));
-                }
-                // Four bytes the test above found the text holds.
-                #[allow(clippy::arithmetic_side_effects)]
-                let code = s
-                    .get(*i..*i + 4)
-                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                    .ok_or_else(|| Error::Query("invalid \\u escape".into()))?;
-                // Past those four.
+        let c = match e {
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'n' => '\n',
+            b't' => '\t',
+            b'r' => '\r',
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'u' => {
+                // Fewer than four bytes left in the text is the same
+                // refusal as four that are not all digits, named at its
+                // byte: `"\u12"` at the end of a body was "truncated"
+                // where `"\u12"}` was named.
+                let code = b
+                    .get(*i..)
+                    .and_then(|rest| rest.get(..4))
+                    .and_then(hex4)
+                    .ok_or_else(|| unwritten(s, at, Unwritten::Hex))?;
+                // Past the four digits `get` found.
                 #[allow(clippy::arithmetic_side_effects)]
                 {
                     *i += 4;
@@ -1297,7 +1333,7 @@ fn parse_string(s: &str, i: &mut usize) -> Result<String> {
                 // after its escape: read inline, or handed the text and
                 // `i`, an escape of any other character took two
                 // instructions more to read (docs/design/http.md#escaped-characters).
-                let c = match char::from_u32(code) {
+                match char::from_u32(code) {
                     Some(c) => c,
                     None => {
                         let (c, read) = surrogate(b.get(*i..).unwrap_or_default(), code);
@@ -1308,12 +1344,82 @@ fn parse_string(s: &str, i: &mut usize) -> Result<String> {
                         }
                         c
                     }
-                };
-                out.push(c);
+                }
             }
-            other => out.push(other),
-        }
+            // A control character after the `\` is refused as one, at its
+            // own byte: what is wrong there is the raw character.
+            ..=0x1f => return Err(unwritten(s, escaped, Unwritten::Control)),
+            _ => return Err(unwritten(s, at, Unwritten::Escape)),
+        };
+        out.push(c);
     }
+}
+
+/// Four hex digits, as a `\u` escape writes a UTF-16 unit; `None` for
+/// anything else, a sign among it.
+#[inline]
+fn hex4(digits: &[u8]) -> Option<u32> {
+    // Four digits, each under 16, shifted into 16 bits.
+    #[allow(clippy::arithmetic_side_effects)]
+    digits
+        .iter()
+        .try_fold(0, |n: u32, &d| Some(n << 4 | (d as char).to_digit(16)?))
+}
+
+/// What a string held that RFC 8259 does not write.
+enum Unwritten {
+    /// A character under U+0020, which a string holds escaped.
+    Control,
+    /// A `\` before a character no escape of RFC 8259's starts with.
+    Escape,
+    /// A `\u` and something other than four hex digits.
+    Hex,
+}
+
+/// The refusal of what a string holds at byte `at` -- the control
+/// character, or the `\` its escape starts with -- naming it and the byte,
+/// as a number's refusal names its own (`unread`). Out of line: a string's
+/// reading carries none of it.
+#[cold]
+#[inline(never)]
+fn unwritten(s: &str, at: usize, what: Unwritten) -> Error {
+    let rest = s.get(at..).unwrap_or_default();
+    let (name, bytes, after) = match what {
+        Unwritten::Control => ("unescaped control character", 0, ""),
+        Unwritten::Escape => ("unknown escape", 2, ""),
+        Unwritten::Hex => ("invalid \\u escape", 6, ": it takes four hex digits"),
+    };
+    // A control character as its escape; an escape as the text holds it,
+    // its first `bytes` on to the end of a character, short of a quote, a
+    // `\` or a control character after its own `\`: the string's end or
+    // the next escape is not what was found (`\u12"}` named `\u12`).
+    // Pushed, not formatted, and by bytes, not `chars`: each `format!` and
+    // iterator adapter is code of its own in the browser module.
+    let mut m = String::from(name);
+    m.push_str(" `");
+    if bytes == 0 {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let c = rest.as_bytes().first().copied().unwrap_or_default();
+        m.push_str("\\u00");
+        m.push(char::from(HEX[usize::from(c >> 4 & 15)]));
+        m.push(char::from(HEX[usize::from(c & 15)]));
+    }
+    let mut end = rest.len().min(bytes);
+    while !rest.is_char_boundary(end) {
+        end = end.saturating_add(1);
+    }
+    let held = rest.as_bytes().get(..end).unwrap_or_default();
+    let end = held
+        .iter()
+        .skip(1)
+        .position(|&b| ENDS_RUN[usize::from(b)])
+        .map_or(end, |p| p.saturating_add(1));
+    m.push_str(rest.get(..end).unwrap_or_default());
+    m.push_str("` at byte ");
+    int_into(&mut m, i64::try_from(at).unwrap_or(i64::MAX));
+    m.push_str(" in a JSON string");
+    m.push_str(after);
+    Error::Query(m)
 }
 
 /// The character a `\u` escape of the surrogate `code` makes, `rest` the
@@ -1353,13 +1459,9 @@ fn surrogate(rest: &[u8], code: u32) -> (char, usize) {
 /// read.
 fn low_half(rest: &[u8]) -> Option<u32> {
     match rest {
-        // Four digits, each under 16, shifted into 16 bits.
-        #[allow(clippy::arithmetic_side_effects)]
-        [b'\\', b'u', hex @ ..] => hex
-            .get(..4)?
-            .iter()
-            .try_fold(0, |n: u32, &d| Some(n << 4 | (d as char).to_digit(16)?))
-            .filter(|low| (0xDC00..=0xDFFF).contains(low)),
+        [b'\\', b'u', hex @ ..] => {
+            hex4(hex.get(..4)?).filter(|low| (0xDC00..=0xDFFF).contains(low))
+        }
         _ => None,
     }
 }
@@ -1942,8 +2044,12 @@ mod tests {
             parse(r#""a\u00e9b ü \"q\" \\ \/ \n\t 日本語""#).unwrap(),
             Value::Text("aéb ü \"q\" \\ / \n\t 日本語".into())
         );
-        // An unknown escape keeps the character it escapes, whole.
-        assert_eq!(parse(r#""\é\x""#).unwrap(), Value::Text("éx".into()));
+        // An unknown escape is refused, naming the character it is before
+        // whole (`a_string_is_read_as_rfc_8259_writes_one`).
+        assert!(parse(r#""\é\x""#)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown escape `\\é` at byte 1"));
         assert_eq!(
             parse(r#""\ud800""#).unwrap(),
             Value::Text("\u{fffd}".into())
@@ -1959,7 +2065,7 @@ mod tests {
         );
         let err = |src: &str| parse(src).unwrap_err().to_string();
         assert!(err("é").contains("unexpected JSON character `é`"));
-        assert!(err(r#""\u12""#).contains("truncated \\u escape"));
+        assert!(err(r#""\u12""#).contains("invalid \\u escape `\\u12` at byte 1"));
         assert!(err(r#""\u12é""#).contains("invalid \\u escape"));
         assert!(err(r#""abc"#).contains("unterminated JSON string"));
         assert!(err("[1 2]").contains("expected `,` or `]`"));
@@ -2039,8 +2145,128 @@ mod tests {
             assert_eq!(parse(text).unwrap(), Value::Text(read.into()), "{text}");
         }
         let err = |src: &str| parse(src).unwrap_err().to_string();
-        assert!(err(r#""\ud83d\u12""#).contains("truncated \\u escape"));
+        assert!(err(r#""\ud83d\u12""#).contains("invalid \\u escape `\\u12` at byte 7"));
         assert!(err(r#""\ud83d\udx00""#).contains("invalid \\u escape"));
+    }
+
+    /// A string is read as RFC 8259 (section 7) writes one: a character
+    /// under U+0020, an escape other than its eight and a `\u` not followed
+    /// by four hex digits are refused, naming what was found and its byte,
+    /// through every entry the reader has, a key's string too; its eight
+    /// escapes, `\u` in either case and every other character read as what
+    /// they say. Taken, `\q` read as `q`, a raw tab as a tab, and `\u+041`
+    /// as `A` (`from_str_radix` reads a sign).
+    #[test]
+    fn a_string_is_read_as_rfc_8259_writes_one() {
+        for (text, read) in [
+            (r#""\"\\\/\b\f\n\r\t""#, "\"\\/\u{8}\u{c}\n\r\t"),
+            (r#""\u0041\u00e9\u00E9\u20ac\uFFFF""#, "Aéé€\u{ffff}"),
+            (r#""\u0000\u001f\u007f""#, "\0\u{1f}\u{7f}"),
+            (
+                "\"a\u{7f}é\u{80}\u{9f} \u{2028}\"",
+                "a\u{7f}é\u{80}\u{9f} \u{2028}",
+            ),
+            (r#""a\\q""#, "a\\q"),
+        ] {
+            assert_eq!(parse(text).unwrap(), Value::Text(read.into()), "{text}");
+            let member = format!(r#"[{{{text}: {text}}}]"#);
+            assert_eq!(
+                parse_documents(&member).unwrap(),
+                vec![vec![(read.to_string(), Value::Text(read.into()))]],
+                "{member}"
+            );
+        }
+        for (text, what, byte) in [
+            (r#""\q""#, "unknown escape `\\q`", 1),
+            (r#""ab\'""#, "unknown escape `\\'`", 3),
+            (r#""\x41""#, "unknown escape `\\x`", 1),
+            (r#""\U0041""#, "unknown escape `\\U`", 1),
+            (r#""\ ""#, "unknown escape `\\ `", 1),
+            (r#""\é""#, "unknown escape `\\é`", 1),
+            ("\"a\tb\"", "unescaped control character `\\u0009`", 2),
+            ("\"\u{0}\"", "unescaped control character `\\u0000`", 1),
+            ("\"é\n\"", "unescaped control character `\\u000a`", 3),
+            ("\"\u{1f}\"", "unescaped control character `\\u001f`", 1),
+            ("\"\\\r\"", "unescaped control character `\\u000d`", 2),
+            (r#""\u+041""#, "invalid \\u escape `\\u+041`", 1),
+            (r#""\u-041""#, "invalid \\u escape `\\u-041`", 1),
+            (r#""\u 041""#, "invalid \\u escape `\\u 041`", 1),
+            (r#""x\u00g1""#, "invalid \\u escape `\\u00g1`", 2),
+            (r#""\u0é0""#, "invalid \\u escape `\\u0é0`", 1),
+            ("\"\\u0\u{1}00\"", "invalid \\u escape `\\u0`", 1),
+            (r#""\ud83d\u+e00""#, "invalid \\u escape `\\u+e00`", 7),
+            // Fewer than four digits, whatever follows in the text, named
+            // short of the quote, the `\` or the character ending them.
+            (r#""\u12""#, "invalid \\u escape `\\u12`", 1),
+            (r#""\u1""#, "invalid \\u escape `\\u1`", 1),
+            (r#""\u""#, "invalid \\u escape `\\u`", 1),
+            (r#""\u12\n""#, "invalid \\u escape `\\u12`", 1),
+            (r#""a\ud83d\u12""#, "invalid \\u escape `\\u12`", 8),
+        ] {
+            // At `byte`, or `k` bytes further in where the text is.
+            let says = |k: usize| format!("{what} at byte {} in a JSON string", byte + k);
+            let refused = |read: Result<()>, k: usize, how: &str| {
+                let e = read.expect_err(how).to_string();
+                assert!(e.contains(&says(k)), "{how}: {e}");
+            };
+            refused(parse(text).map(drop), 0, text);
+            refused(parse_json(text).map(drop), 0, text);
+            let key = format!("[{{{text}: 1}}]");
+            refused(parse_documents(&key).map(drop), 2, &key);
+            let value = format!(r#"{{"k": {text}}}"#);
+            refused(parse_object(&value).map(drop), 6, &value);
+            let param = format!("[1, {text}]");
+            refused(parse_params(&param).map(drop), 4, &param);
+            let listed = format!(r#"{{"params": [{text}]}}"#);
+            refused(
+                parse_object_listing(&listed, "params").map(drop),
+                12,
+                &listed,
+            );
+        }
+        // Each character a string holds unescaped reads as itself, wherever
+        // it stands, and each control character is refused at its byte: the
+        // table a run ends by (`ENDS_RUN`) holds the three and nothing else,
+        // every ASCII byte tried and characters whose bytes are past ASCII's,
+        // leading and following.
+        let held = (0x20u8..0x80)
+            .filter(|c| !matches!(c, b'"' | b'\\'))
+            .map(char::from)
+            .chain(['\u{80}', 'é', 'ÿ', '\u{7ff}', '日', '\u{ffff}', '😀']);
+        for c in held {
+            for len in 0..6 {
+                for at in 0..=len {
+                    let text = format!("{}{c}{}", "a".repeat(at), "b".repeat(len - at));
+                    let read = parse(&format!("[\"{text}\", 1]")).unwrap();
+                    assert_eq!(read, Value::List(vec![Value::Text(text), Value::Int(1)]));
+                }
+            }
+        }
+        for c in (0u8..0x20).map(char::from) {
+            for at in 0..6 {
+                let text = format!("[\"{}{c}b\", 1]", "a".repeat(at));
+                let e = parse(&text).unwrap_err().to_string();
+                let escaped = format!("`\\u{:04x}` at byte {}", u32::from(c), 2 + at);
+                assert!(e.contains(&escaped), "{text:?}: {e}");
+            }
+        }
+        // A text that ends inside a `\u`'s digits is refused as one whose
+        // digits end in a quote is, at its byte.
+        for text in [r#""\u12"#, r#""\u"#, r#"{"k": "\u004"#] {
+            let at = text.find('\\').unwrap();
+            let e = parse(text).unwrap_err().to_string();
+            let says = format!(
+                "invalid \\u escape `{}` at byte {at} in a JSON string",
+                &text[at..]
+            );
+            assert!(e.contains(&says), "{text}: {e}");
+        }
+        // Between values a control character is no string's, and the
+        // reader's refusal of it is the one it was.
+        assert!(parse("[1,\u{1}2]")
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected JSON character"));
     }
 
     /// A number past a float's range is refused wherever JSON holds one --

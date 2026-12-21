@@ -54,7 +54,12 @@ every string a text says to `char::decode_utf16` of its units: [a `\u`
 escape is a UTF-16 unit, and a pair of them one
 character](../docs/design/http.md#escaped-characters), read out of line
 (`json::surrogate`) or every other escape pays for it, a lone or reversed
-half U+FFFD, never a refusal, as a file's text is read as it holds it.
+half U+FFFD, never a refusal, as a file's text is read as it holds it; and
+to RFC 8259's strings: a character under U+0020 written raw, an unknown
+escape and a `\u` not of four hex digits are refused naming their byte
+(`json::unwritten`), looked for in the string's one scan and its escape's
+arm, never a pass of their own -- the target panics on a string it took
+holding one, and another JSON decoder in the crates refuses them too.
 
 **[Every `unsafe` block says why it is sound.](../docs/design/conventions.md#unsafe-code)**
 A `// SAFETY:` comment above each `unsafe` block and `unsafe impl`, or above

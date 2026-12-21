@@ -101,6 +101,14 @@ as a break:</p>
     character in its text keeps the U+FFFDs in its literal too, which no
     row written after the upgrade matches: define it again with
     <code>create or replace statement</code>.</li>
+  <li><b>A JSON string is read as RFC 8259 writes it.</b> v0.2.0 took a
+    tab or a line break written raw inside a string, an unknown escape as
+    the character it escapes (<code>\q</code> as <code>q</code>) and
+    <code>\u+041</code> as <code>A</code>. Now each is refused, naming
+    what was found and its byte: a body written by hand with a statement
+    across lines sends its line breaks as <code>\n</code>. Every official
+    client already escapes them, and what a file holds reads as before
+    (<a href="http-reference.html#bodies">Request bodies</a>).</li>
 </ul>
 
 <h2>Upgrading</h2>

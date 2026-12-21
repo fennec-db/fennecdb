@@ -51,8 +51,8 @@
         "budget": 272860
       },
       "brotli": {
-        "measured": 226535,
-        "budget": 228235
+        "measured": 228408,
+        "budget": 230122
       }
     },
     "fennec-min.wasm": {
