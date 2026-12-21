@@ -1085,6 +1085,18 @@ fn an_answer_past_its_bound_is_refused_never_cut() {
         &format!(r#"{{"collection":"many","ids":[{}]}}"#, ids.join(",")),
     );
     assert!(err && int(at(&s, &["status"])) == 413);
+    // Ten rows the row bound holds, past the bytes: the counted writer
+    // stops at the row that passed them, its size never written whole.
+    let (err, s) = n.call(
+        Some(ROOT),
+        "get",
+        &format!(r#"{{"collection":"many","ids":[{}]}}"#, ids[..10].join(",")),
+    );
+    assert!(err && int(at(&s, &["status"])) == 413, "{s:?}");
+    assert!(
+        text(at(&s, &["error"])).contains("more than 2000 bytes"),
+        "{s:?}"
+    );
 }
 
 #[test]

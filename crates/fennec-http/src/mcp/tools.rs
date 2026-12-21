@@ -184,6 +184,8 @@ impl Outcome {
 /// on the JSON the model would read; the rows' bound is each tool's, which
 /// can stop a read before it fetches them all.
 pub(super) fn bounded(outcome: Outcome, opts: &Options) -> Outcome {
+    // Past the bound, every answer is refused alike, whether the counted
+    // writer stopped it ([`over_bytes`]) or it is measured whole here.
     match outcome {
         Outcome::Done(body) if body.len() > opts.max_bytes => Outcome::refused(
             413,
@@ -690,7 +692,7 @@ pub(super) fn write_local(ctx: &Ctx, text: &str, params: &[Value]) -> crate::htt
         }
     }
     match r {
-        Ok(resp) => api::render_any(&resp, fennec_core::VERSION),
+        Ok(resp) => api::render_any(&resp, fennec_core::VERSION, crate::answer_most(ctx.cfg, &stmt)),
         Err(e) => crate::error_response(&e),
     }
 }
@@ -738,8 +740,17 @@ fn answered(resp: crate::http::Response) -> Checked<String> {
 
 /// The rows of a read as a tool answers them: `{"rows": [...], "count":
 /// n}`, the facets beside them where asked for, vector fields left out
-/// unless `vectors`, a column renamed where `rename` says.
-fn rows(resp: Response2, vectors: bool, rename: &[(&str, &str)], extra: &str) -> Checked<String> {
+/// unless `vectors`, a column renamed where `rename` says. Written by the
+/// counted writer, held to `most` bytes (`--mcp-max-bytes`): an answer
+/// past them is refused as it passes them, never written whole to be
+/// measured ([`bounded`] holds the rest of it).
+fn rows(
+    most: usize,
+    resp: Response2,
+    vectors: bool,
+    rename: &[(&str, &str)],
+    extra: &str,
+) -> Checked<String> {
     let mut rs = match resp {
         Response2::Rows(rs) => rs,
         Response2::Affected(n) => return Ok(format!("{{\"affected\":{n}}}")),
@@ -780,7 +791,9 @@ fn rows(resp: Response2, vectors: bool, rename: &[(&str, &str)], extra: &str) ->
     // A SQL join's rows flat, and counted so.
     let rs = rs.answered();
     let mut out = String::from("{\"rows\":");
-    json::rows_array_into(&mut out, &rs);
+    if !json::rows_array_within(&mut out, &rs, most) {
+        return Err(over_bytes(most));
+    }
     json::facets_into(&mut out, &rs);
     out.push_str(",\"count\":");
     json::int_into(&mut out, rs.rows.len() as i64);
@@ -1156,7 +1169,7 @@ fn search(ctx: &Ctx, args: Args) -> Checked<String> {
     let resp = read(ctx, Statement::Select(sel), &params)?;
     let label = marked.map(|f| format!("snippet({f})"));
     let rename: Vec<(&str, &str)> = label.iter().map(|l| (l.as_str(), "snippet")).collect();
-    rows(resp, true, &rename, "")
+    rows(ctx.opts.max_bytes, resp, true, &rename, "")
 }
 
 fn query(ctx: &Ctx, args: Args) -> Checked<String> {
@@ -1206,7 +1219,7 @@ fn query(ctx: &Ctx, args: Args) -> Checked<String> {
             ));
         }
     }
-    rows(resp, vectors, &[], "")
+    rows(ctx.opts.max_bytes, resp, vectors, &[], "")
 }
 
 /// `sel` asked for one row past `max` at most, so a read with more says so
@@ -1310,7 +1323,7 @@ fn get(ctx: &Ctx, args: Args) -> Checked<String> {
         }
     }
     missing.push(']');
-    rows(resp, true, &[], &missing)
+    rows(ctx.opts.max_bytes, resp, true, &[], &missing)
 }
 
 fn write(ctx: &Ctx, args: Args) -> Checked<String> {
@@ -1601,6 +1614,22 @@ pub(super) fn answer_len(body: &[u8]) -> usize {
     }
 }
 
+/// A tool's answer its writer stopped past `most` bytes
+/// (`json::rows_array_within`): the refusal [`bounded`] makes of one
+/// measured whole, but its size, which nothing wrote out.
+#[cold]
+#[inline(never)]
+fn over_bytes(most: usize) -> Outcome {
+    Outcome::refused(
+        413,
+        format!(
+            "the answer is more than {most} bytes, past this server's bound of {most} \
+             (--mcp-max-bytes): refused rather than cut. Ask for fewer fields (`fields`, \
+             `select`), fewer rows (`limit`), or narrow the filter"
+        ),
+    )
+}
+
 // ------------------------------------------------------------ memory
 
 /// The memory collection, as `remember` makes it at its first memory: the
@@ -1834,7 +1863,7 @@ fn recall(ctx: &Ctx, args: Args) -> Checked<String> {
     sql.push_str(&format!(" limit {n}"));
     let sel = built(&sql)?;
     let resp = read(ctx, Statement::Select(sel), &params)?;
-    let out = rows(resp, false, &[], "")?;
+    let out = rows(ctx.opts.max_bytes, resp, false, &[], "")?;
     // `{"rows": ...}` as `{"memories": ...}`.
     Ok(out.replacen("{\"rows\":", "{\"memories\":", 1))
 }

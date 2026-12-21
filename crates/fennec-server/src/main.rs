@@ -286,6 +286,10 @@ usage: fennec-server [options]
       --request-rate <n>    requests a second from one scoped token's subject
                             to a database, every route; past it 429 with
                             the wait (0 = no bound)  default: 1000
+      --http-max-answer-bytes <size>  the most bytes a read's answer holds,
+                            counted as it is written; past it refused (413),
+                            never cut: page it with limit and offset
+                            (0 = no ceiling)  default: 64M
       --http-max-streams <n>  ceiling on a database's concurrent subscriptions,
                             on a --dir node each tenant's (0 = unlimited)
                             default: 64. Subscriptions (`GET /<name>/changes`)
@@ -918,6 +922,16 @@ fn main() {
                         u32::MAX
                     ))
                 });
+            }
+            "--http-max-answer-bytes" => {
+                let v = next(&mut i, "--http-max-answer-bytes");
+                let Some(n) = fennec_http::quota::size(&v) else {
+                    fail(&format!("--http-max-answer-bytes expects a size, got `{v}`"));
+                };
+                http_cfg.max_answer_bytes = match n {
+                    0 => usize::MAX,
+                    n => usize::try_from(n).unwrap_or(usize::MAX),
+                };
             }
             "--http-max-streams" => {
                 let v = next(&mut i, "--http-max-streams");

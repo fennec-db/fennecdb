@@ -1946,12 +1946,15 @@ pub fn parse_batch(body: &str) -> Result<Vec<Query>> {
     Ok(out)
 }
 
-/// A single item of the batch response.
-fn result_json(out: &mut String, resp: &Response2) {
+/// A single item of the batch response, `false` where `out` passed
+/// `most` bytes in its rows ([`json::rows_array_within`]).
+fn result_json(out: &mut String, resp: &Response2, most: usize) -> bool {
     match resp {
         Response2::Rows(rs) => {
             out.push_str("{\"rows\":");
-            json::rows_array_into(out, rs);
+            if !json::rows_array_within(out, rs, most) {
+                return false;
+            }
             json::facets_into(out, rs);
             out.push('}');
         }
@@ -1967,19 +1970,36 @@ fn result_json(out: &mut String, resp: &Response2) {
             out.push('}');
         }
     }
+    true
 }
 
-/// `{"ok":N,"results":[...]}`
-pub fn render_batch(results: &[Response2], version: &'static str) -> Response {
+/// `{"ok":N,"results":[...]}`, its rows held to `most` bytes, the whole
+/// answer's: refused past them as they are written, never cut
+/// ([`past`]); a batch that writes answers whole (`usize::MAX`), as every
+/// write does.
+pub fn render_batch(results: &[Response2], version: &'static str, most: usize) -> Response {
     let mut out = format!("{{\"ok\":{},\"results\":[", results.len());
     for (i, r) in results.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        result_json(&mut out, r);
+        if !result_json(&mut out, r, most) {
+            return past(most);
+        }
     }
     out.push_str("]}");
+    if out.len() > most {
+        return past(most);
+    }
     Response::json(200, out).versioned(version)
+}
+
+/// A read's answer past `most` bytes, `--http-max-answer-bytes`: 413,
+/// naming the ceiling and how to ask for the rows in pages.
+#[cold]
+#[inline(never)]
+pub fn past(most: usize) -> Response {
+    crate::error_response(&json::past_answer(most))
 }
 
 /// A batch that stopped: we **have to say** what was applied -- nothing for
@@ -2060,9 +2080,15 @@ pub fn reason_into(out: &mut String, reason: Option<&str>) {
 }
 
 /// The JSON form of a raw query response: the shape follows the statement.
-pub fn render_any(resp: &Response2, version: &'static str) -> Response {
+/// Its rows held to `most` bytes, `--http-max-answer-bytes` for a read's
+/// and `usize::MAX` for a write's: refused past them as they are written,
+/// never cut ([`past`]).
+pub fn render_any(resp: &Response2, version: &'static str, most: usize) -> Response {
     match resp {
-        Response2::Rows(rs) => Response::json(200, rows_body(rs)),
+        Response2::Rows(rs) => match rows_body(rs, most) {
+            Some(body) => Response::json(200, body),
+            None => return past(most),
+        },
         Response2::Affected(n) => Response::json(200, format!("{{\"affected\":{n}}}")),
         Response2::Ok(msg) => {
             let mut out = String::from("{\"message\":");
@@ -2077,9 +2103,14 @@ pub fn render_any(resp: &Response2, version: &'static str) -> Response {
 
 // --------------------------------------------------------------- response
 
-pub fn render(resp: &Response2, shape: &Shape, version: &'static str) -> Response {
+/// [`render_any`] of a REST route, by its shape: its rows held to `most`
+/// bytes as there.
+pub fn render(resp: &Response2, shape: &Shape, version: &'static str, most: usize) -> Response {
     match (shape, resp) {
-        (Shape::Rows, Response2::Rows(rs)) => Response::json(200, rows_body(rs)),
+        (Shape::Rows, Response2::Rows(rs)) => match rows_body(rs, most) {
+            Some(body) => Response::json(200, body),
+            None => past(most),
+        },
         (Shape::Count, Response2::Rows(rs)) => {
             let n = rs
                 .rows
@@ -2095,7 +2126,10 @@ pub fn render(resp: &Response2, shape: &Shape, version: &'static str) -> Respons
         (Shape::Affected(name, status), Response2::Affected(n)) => {
             Response::json(*status, format!("{{\"{name}\":{n}}}"))
         }
-        (Shape::Written(status), Response2::Rows(rs)) => Response::json(*status, rows_body(rs)),
+        (Shape::Written(status), Response2::Rows(rs)) => match rows_body(rs, most) {
+            Some(body) => Response::json(*status, body),
+            None => past(most),
+        },
         (Shape::Info, Response2::Schemas(list)) => {
             let mut out = String::from("{\"fennecdb\":");
             json::escape_into(&mut out, version);
@@ -2128,10 +2162,15 @@ pub fn rows_json(rs: &ResultSet) -> String {
 
 /// [`rows_json`] as an answer's body, written into the connection's spare
 /// buffer (`http::spare_body`), which goes back to it once the answer is
-/// sent.
-fn rows_body(rs: &ResultSet) -> Vec<u8> {
-    let spare = String::from_utf8(crate::http::spare_body()).unwrap_or_default();
-    rows_json_into(spare, rs).into_bytes()
+/// sent; `None` past `most` bytes ([`json::rows_array_within`]), what it
+/// wrote let go of.
+fn rows_body(rs: &ResultSet, most: usize) -> Option<Vec<u8>> {
+    let mut out = String::from_utf8(crate::http::spare_body()).unwrap_or_default();
+    out.clear();
+    match push_rows_within(&mut out, rs, 0, most) && out.len() <= most {
+        true => Some(out.into_bytes()),
+        false => None,
+    }
 }
 
 fn rows_json_into(mut out: String, rs: &ResultSet) -> String {
@@ -2146,6 +2185,13 @@ fn rows_json_into(mut out: String, rs: &ResultSet) -> String {
 /// written as it was.
 #[inline(always)]
 pub(crate) fn push_rows_json(out: &mut String, rs: &ResultSet, after: usize) {
+    push_rows_within(out, rs, after, usize::MAX);
+}
+
+/// [`push_rows_json`] held to `most` bytes of `out`: `false` once its rows
+/// passed them ([`json::rows_array_within`]), the facets left unwritten.
+#[inline(always)]
+fn push_rows_within(out: &mut String, rs: &ResultSet, after: usize, most: usize) -> bool {
     // Room for the rows as the first one goes: grown from nothing, the
     // answer to a read by id of a 1 KB record was copied eight times.
     let first: usize = rs.rows.first().map_or(0, |r| {
@@ -2163,13 +2209,15 @@ pub(crate) fn push_rows_json(out: &mut String, rs: &ResultSet, after: usize) {
     });
     out.reserve((first * rs.rows.len()).min(1 << 20) + 16 + after);
     if rs.facets.is_empty() {
-        json::rows_array_into(out, rs);
-        return;
+        return json::rows_array_within(out, rs, most);
     }
     out.push_str("{\"rows\":");
-    json::rows_array_into(out, rs);
+    if !json::rows_array_within(out, rs, most) {
+        return false;
+    }
     json::facets_into(out, rs);
     out.push('}');
+    true
 }
 
 fn schemas_json(list: &[Schema]) -> String {
@@ -2254,6 +2302,10 @@ pub fn status_of(e: &Error) -> u16 {
         // A write's runs of the statements bound to it past its caller's
         // `--call-rate`, which waiting lets through (`calls::charge_runs`).
         Error::Query(m) if m.starts_with(crate::calls::RUNS_WAIT) => 429,
+        // A read's answer past `--http-max-answer-bytes`, refused as it
+        // was written: the MCP tools' and the router's fan-out's status for
+        // an answer past their bytes.
+        Error::Query(m) if m.starts_with(json::PAST_ANSWER) => 413,
         Error::Type(_) | Error::Query(_) => 400,
         // A compact the volume has no room for, refused before it wrote:
         // insufficient storage, the database as it was.

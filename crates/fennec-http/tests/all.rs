@@ -5,6 +5,7 @@
 //! without the indexes.
 
 mod access;
+mod answer_ceiling;
 mod api;
 mod bound;
 mod cdc;

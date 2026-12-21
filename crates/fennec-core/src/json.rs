@@ -321,6 +321,37 @@ pub struct Children<'a> {
 /// `rows_json` -- and `lookup` would have made a third place to forget, so
 /// both now come through here.
 pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
+    rows_array_within(out, rs, usize::MAX);
+}
+
+/// The words a refusal of an answer past a server's ceiling
+/// (`--http-max-answer-bytes`) begins with ([`past_answer`]), which
+/// fennec-http answers 413 (`api::status_of`).
+pub const PAST_ANSWER: &str = "the answer passed ";
+
+/// The refusal of an answer that passed `most` bytes as it was written:
+/// refused rather than cut -- a cut answer is a wrong one believed -- with
+/// how to ask for it in pages.
+#[cold]
+#[inline(never)]
+pub fn past_answer(most: usize) -> Error {
+    Error::Query(format!(
+        "{PAST_ANSWER}{most} bytes, this server's ceiling (--http-max-answer-bytes): refused \
+         rather than cut. Ask for it in pages, by `limit` and `offset` or by id (`where id > \
+         <the last id> order id limit <n>`), or for fewer fields"
+    ))
+}
+
+/// [`rows_array_into`] held to `most` bytes of `out`, the counted writer
+/// every answer a server sends passes (`--http-max-answer-bytes`): `false`
+/// once `out` is past `most`, its rows left unfinished for the caller to
+/// refuse, never to send. The count is `out`'s length, which each write
+/// keeps anyway, looked at after each row: `out` holds `most` bytes and the
+/// row that passed them at the most, a row's `lookup` children with it.
+pub fn rows_array_within(out: &mut String, rs: &ResultSet, most: usize) -> bool {
+    // The browser module has no ceiling, and writes as it did.
+    #[cfg(target_arch = "wasm32")]
+    let _ = most;
     // A SQL join's rows are flat ([`ResultSet::answered`]).
     let rs = &*rs.answered();
     // One cursor per nested level: the index of the next row to be emitted
@@ -357,7 +388,7 @@ pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
         if out.len() >= mark {
             match room_for_rows(out) {
                 Some(m) => mark = m,
-                None => return,
+                None => return true,
             }
         }
         if i > 0 {
@@ -365,8 +396,16 @@ pub fn rows_array_into(out: &mut String, rs: &ResultSet) {
         }
         let children = rs.nested.as_ref().map(|n| Children { level: n, group: i });
         row_object_into(out, &rs.columns, row, children, &mut cursors, 0);
+        #[cfg(not(target_arch = "wasm32"))]
+        if out.len() > most {
+            return false;
+        }
     }
     out.push(']');
+    #[cfg(target_arch = "wasm32")]
+    return true;
+    #[cfg(not(target_arch = "wasm32"))]
+    return out.len() <= most;
 }
 
 /// The room the browser module's answer holds before each row it writes
@@ -1747,6 +1786,41 @@ fn params(src: &str, exact: bool) -> Result<Vec<Value>> {
 #[allow(clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
+
+    /// The counted writer stops at the first row past its bound, holding
+    /// the bound and that row at the most however many rows are left --
+    /// 10 times the bound here -- and writes an answer the bound holds as
+    /// [`rows_array_into`] writes it, to the byte at the bound.
+    #[test]
+    fn the_counted_writer_stops_at_the_row_past_its_bound() {
+        let rs = ResultSet {
+            columns: vec!["id".into(), "s".into()],
+            rows: (0..200)
+                .map(|i| Row {
+                    id: i,
+                    values: vec![Value::Int(i as i64), Value::Text("x".repeat(90))],
+                    score: None,
+                })
+                .collect(),
+            ..ResultSet::default()
+        };
+        let mut whole = String::new();
+        rows_array_into(&mut whole, &rs);
+        let row = whole.len() / rs.rows.len() + 4;
+        let most = whole.len() / 10;
+        let mut out = String::new();
+        assert!(!rows_array_within(&mut out, &rs, most));
+        assert!(out.len() > most && out.len() <= most + row, "{} of {most}", out.len());
+        let mut out = String::new();
+        assert!(rows_array_within(&mut out, &rs, whole.len()));
+        assert_eq!(out, whole);
+        let mut out = String::new();
+        assert!(!rows_array_within(&mut out, &rs, whole.len() - 1));
+        // The refusal names the bound, the flag and how to page.
+        let why = past_answer(most).to_string();
+        assert!(why.contains(PAST_ANSWER) && why.contains(&most.to_string()), "{why}");
+        assert!(why.contains("--http-max-answer-bytes") && why.contains("limit"), "{why}");
+    }
 
     /// The words skipped eight bytes at a time escape as a byte at a
     /// time would: every byte to escape, at every place in a word, among

@@ -143,8 +143,20 @@ impl Pinned {
         params: &[Value],
         out: &mut String,
     ) -> Option<Result<Option<usize>>> {
+        self.query_json_within(stmt, params, out, usize::MAX)
+    }
+
+    /// [`Database::query_json_within`] as at the pin, `None` as
+    /// [`Self::query`].
+    pub fn query_json_within(
+        &self,
+        stmt: &Statement,
+        params: &[Value],
+        out: &mut String,
+        most: usize,
+    ) -> Option<Result<Option<usize>>> {
         let at = out.len();
-        let r = held(self.db.query_json(stmt, params, out));
+        let r = held(self.db.query_json_within(stmt, params, out, most));
         if r.is_none() {
             out.truncate(at);
         }
@@ -162,8 +174,20 @@ impl Pinned {
     /// [`Self::query_json`].
     #[cfg(feature = "statements")]
     pub fn read_call_json(&self, callee: &Callee, out: &mut String) -> Option<Result<CallRead>> {
+        self.read_call_json_within(callee, out, usize::MAX)
+    }
+
+    /// [`Database::read_call_json_within`] as at the pin, `None` as
+    /// [`Self::query_json`].
+    #[cfg(feature = "statements")]
+    pub fn read_call_json_within(
+        &self,
+        callee: &Callee,
+        out: &mut String,
+        most: usize,
+    ) -> Option<Result<CallRead>> {
         let at = out.len();
-        let r = held(self.db.read_call_json(callee, out));
+        let r = held(self.db.read_call_json_within(callee, out, most));
         if r.is_none() {
             out.truncate(at);
         }

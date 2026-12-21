@@ -16,6 +16,7 @@
    "--header-timeout": "value",
    "--help": "switch",
    "--http-cors": "value",
+   "--http-max-answer-bytes": "value",
    "--insecure": "switch",
    "--listen": "value",
    "--max-body": "value",

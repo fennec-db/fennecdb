@@ -274,6 +274,18 @@ impl Database {
     /// the `get` it runs, sent alone.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_call_json(&self, callee: &Callee, out: &mut String) -> Result<CallRead> {
+        self.read_call_json_within(callee, out, usize::MAX)
+    }
+
+    /// [`Self::read_call_json`], its JSON held to `most` bytes of `out` as
+    /// [`Self::query_json_within`] holds it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_call_json_within(
+        &self,
+        callee: &Callee,
+        out: &mut String,
+        most: usize,
+    ) -> Result<CallRead> {
         let Some((last, guards)) = callee.def.body.split_last() else {
             return self.read_call(callee).map(CallRead::Answer);
         };
@@ -284,7 +296,7 @@ impl Database {
         for s in guards {
             self.query(s, &callee.values)?;
         }
-        Ok(match self.query_json(last, &callee.values, out)? {
+        Ok(match self.query_json_within(last, &callee.values, out, most)? {
             Some(n) => CallRead::Json(n),
             None => CallRead::Answer(self.query(last, &callee.values)?),
         })

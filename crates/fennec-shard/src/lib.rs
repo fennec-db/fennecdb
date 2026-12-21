@@ -66,6 +66,11 @@ pub struct Config {
     /// Every connection is a thread, as in the nodes.
     pub max_connections: usize,
     pub max_body: usize,
+    /// `--http-max-answer-bytes`: the most bytes of a node's answer the
+    /// router reads whole to forward, a node's ceiling of a read's answer
+    /// ([`fennec_http::MAX_ANSWER_BYTES`]); past it the answer is refused
+    /// 502 from its head, never read nor cut. `usize::MAX` for none.
+    pub max_answer_bytes: usize,
     pub idle_timeout: Option<Duration>,
     /// `--header-timeout`: a client's request read in time as a node reads
     /// one ([`fennec_http::conn::Paced`]): within it of its first byte and
@@ -173,6 +178,7 @@ impl Default for Config {
             insecure: false,
             max_connections: 1000,
             max_body: 64 << 20,
+            max_answer_bytes: fennec_http::MAX_ANSWER_BYTES,
             idle_timeout: Some(Duration::from_secs(60)),
             header_timeout: Some(fennec_http::conn::HEADER_TIMEOUT),
             write_timeout: Some(fennec_http::conn::WRITE_TIMEOUT),
@@ -3559,6 +3565,21 @@ impl Router {
         });
 
         if let Some(length) = answer.content_length() {
+            // Read whole to go out in one `writev`, a node's answer is held
+            // here once more: past the node's ceiling of a read's answer
+            // (`--http-max-answer-bytes`) it is refused from its head, its
+            // body never read -- its connection let go of, not pooled with
+            // the body in it -- never cut. A node holding the same ceiling
+            // refused a read past it itself (413); a node's ceiling above
+            // the router's, or a write's answer, which a node answers
+            // whole, is the router's to refuse. A `HEAD` reads no body.
+            if length > self.cfg.max_answer_bytes && !head_only && read.is_none() {
+                forwarding.error("past the answer ceiling");
+                drop(forwarding);
+                drop(answer);
+                let past = past_answer(node, length, self.cfg.max_answer_bytes);
+                return reply(out, region::homed(past, home));
+            }
             let body = match read.map_or_else(|| answer.read_body(&self.pool, head_only), Ok) {
                 Ok(b) => b,
                 Err(e) => {
@@ -3719,6 +3740,9 @@ impl Router {
                     // client's to see, as from home.
                     let body = match a.content_length() {
                         None => None,
+                        // Past the ceiling: refused from its head, unread
+                        // ([`Self::answer_out`]).
+                        Some(n) if n > self.cfg.max_answer_bytes => None,
                         Some(_) => match a.read_body_kept(&self.pool, req.method == Method::Head) {
                             Ok(body) => Some(body),
                             Err(e) => {
@@ -7681,6 +7705,25 @@ fn may_have_run(node: &str) -> Response {
          it ran"
     );
     Response::error(502, &why)
+}
+
+/// A node's answer of `length` bytes, past the router's ceiling of `most`
+/// (`--http-max-answer-bytes`): 502, the node's answer refused from its
+/// head and never cut -- a gateway's to say, the node having answered;
+/// not a 503, which a client sends again to the same answer. Its words
+/// name the ceiling and how to ask for the rows in pages.
+#[cold]
+#[inline(never)]
+fn past_answer(node: &str, length: usize, most: usize) -> Response {
+    Response::error(
+        502,
+        &format!(
+            "node `{node}` answered {length} bytes, past this router's ceiling of {most} \
+             (--http-max-answer-bytes): refused rather than cut. Ask for it in pages, by `limit` \
+             and `offset` or by id (`where id > <the last id> order id limit <n>`), or for \
+             fewer fields"
+        ),
+    )
 }
 
 /// The router's own answer to a forward to `node` at `addr` -- or to a

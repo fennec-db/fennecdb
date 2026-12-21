@@ -4456,6 +4456,9 @@ fn told_call(name: &str, e: Error) -> Error {
         }),
         Error::Duplicate(_) => Error::Duplicate(ran("met a unique value taken")),
         Error::Query(m) if m.starts_with("a call examines at most") => Error::Query(m),
+        // Its answer past `--http-max-answer-bytes`: the caller's own
+        // answer's size and the ceiling, naming nothing of its rows.
+        Error::Query(m) if m.starts_with(fennec_core::json::PAST_ANSWER) => Error::Query(m),
         // Its runs' charge to `--call-rate`, the caller's own to know.
         Error::Query(m) if m.starts_with(crate::calls::TOO_MANY_RUNS) => Error::Query(m),
         Error::Query(_) | Error::Type(_) | Error::NotFound(_) | Error::Exists(_) => {
