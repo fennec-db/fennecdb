@@ -1903,10 +1903,12 @@ mod scan {
     }
 
     /// The text of the key at `raw` (its quotes included): its bytes
-    /// between the quotes, or decoded where it holds an escape.
+    /// between the quotes, or decoded where it holds an escape or a control
+    /// character, which fennec-core's reader refuses written raw as RFC
+    /// 8259 does (docs/design/http.md#escaped-characters).
     pub fn key_text(text: &str, raw: &Range<usize>) -> Result<String, String> {
         let raw = &text[raw.clone()];
-        if !raw.contains('\\') {
+        if !raw.bytes().any(|b| b == b'\\' || b < b' ') {
             return Ok(raw[1..raw.len() - 1].to_string());
         }
         match fennec_core::json::parse_json(raw) {
@@ -2065,6 +2067,13 @@ mod scan {
             let escaped = format!("{{\"t{}u0065nant\":2}}", '\\');
             let k = members(&escaped, 0..escaped.len()).unwrap();
             assert_eq!(k[0].0, "tenant");
+            // A key holding a control character written raw, or an escape
+            // RFC 8259 does not write, is refused as fennec-core refuses it.
+            for key in ["que\u{1}ry", "a\tb", "\\q"] {
+                let body = format!("{{\"{key}\":\"get x\"}}");
+                let e = object(&body).expect_err(&body);
+                assert!(e.contains("a key that does not read"), "{body:?}: {e}");
+            }
             for bad in ["[1,]", "[1 2]", "[", r#"["a]"#, "[1] x", "{}"] {
                 assert!(elements(bad).is_err(), "{bad}");
             }

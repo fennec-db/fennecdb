@@ -1566,7 +1566,7 @@ key, a value, a document and a parameter; the Python and .NET suites send
 one as a parameter and in a REST document and read it back
 (`test_a_character_past_the_bmp_reads_back_as_itself`,
 `ACharacterPastTheBmpReadsBackAsItself`), and both failed against the
-the three's, against the reader before.
+reader before.
 
 *A lone half is U+FFFD, not an error.* A high half with no low one after
 it, a low one alone, the two in the wrong order: each reads as U+FFFD, and
@@ -1599,7 +1599,11 @@ naming what was found and its byte, as a number past a float's range is
 named (`json::unwritten`): ``unknown escape `\q` at byte 12 in a JSON
 string``, ``unescaped control character `\u0009` at byte 5 in a JSON
 string``, ``invalid \u escape `\u+041` at byte 7 in a JSON string: it takes
-four hex digits``. Up to v0.2.0 the reader took all three: `\q` was `q`, a
+four hex digits``. A `\u` with fewer than four bytes left in the text is
+that last refusal too, where it was "truncated" with no byte, and what was
+found ends short of a quote, a `\` or a control character after the escape's
+own `\`: `{"a":"\u12"}` names `\u12` at byte 6, not `\u12"}`. Up to
+v0.2.0 the reader took all three: `\q` was `q`, a
 raw tab a tab, and `\u+041` an `A`, its four digits read by
 `u32::from_str_radix`, which takes a sign (found by the independent check of
 the pair's decoding). RFC 8259 lets a parser take such text (section 9), but
@@ -1631,9 +1635,13 @@ holding a raw tab, against the reader before. The other
 decoders in the crates read the same: fennec-bench's BEIR reader stops the
 run naming the line, fennec-bucket's credentials reader refused all three
 already (`container.rs`), and the rest -- fennec-abi's `skip`, fennec-shard's
-`fanout::string`, fennec-core's `named`, fennec-http's `statements` and
+`fanout::scan`, fennec-core's `named`, fennec-http's `statements` and
 `openapi` -- step over a string's escapes and decode nothing, its text read
-by fennec-core where it is read.
+by fennec-core where it is read: the router's scanner takes a key as its
+bytes only where it holds no `\` and no control character, and hands any
+other to fennec-core's reader (`scan::key_text`), which refuses a raw one
+as it refuses an unknown escape -- it took one before, its key then matching
+no member's name.
 
 *What the strictness costs.* The three are looked for where the reader
 looked already: a control character in a run's scan, which ends at a byte
