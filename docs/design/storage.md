@@ -2982,7 +2982,11 @@ block 2^63 - 1 bytes long), in three writes, each fsynced, wherever the
 cut falls in a sector: a zero over the torn record's kind byte, the other
 18 bytes, then the mark's kind byte, so the head at the cut is the torn
 record's, a zero or the whole mark, never a mix, whatever a power cut
-keeps of each write (*No sector taken whole*, below). 3. The file is cut
+keeps of each write (*No sector taken whole*, below). Where the open
+forks the history (the file did not stop clean, `fork_if_unclean`), its
+record goes between the mark and the head past the end, which then has a
+write of its own after the zero's: four writes, the head past the end
+on the disk before the record is (the window, below). 3. The file is cut
 after the mark (`set_len(whole + 8)`, which grows it back where the tail
 was shorter than what step 2 wrote) and fsynced. Unmarked -- a file of no
 sums, or a whole mark already ending what is kept -- the cut is step 1 and
@@ -3048,11 +3052,13 @@ checksum, and the whole record at 5692 says the file was durable past it",
 the test's) -- and cut, with every record after it, synced ones, where the
 judgment reaches none. It reaches none in two ways, three files the test
 holds to this window (`window_case`). Every record claiming past the row
--- one, in each file built -- has its head under the 19 bytes the cut
-writes, which take it: the dead spill whose head the zero is (a block that
+-- one, in each file built -- has its head under the bytes the cut
+writes, which take it (19, and a fork's record where the open forks: 38
+with one fork in the history's lineage, each fork more 9 to 18 bytes
+more): the dead spill whose head the zero is (a block that
 spilled just after an fsync and never landed: the row and the three synced
 after it cut, "a dead spill"), or the one record after a torn record
-shorter than those bytes, whose head the other 18 write over (a row of no
+shorter than those bytes, whose head the others write over (a row of no
 text, 13 bytes, torn, then one row, the only record claiming the fsync
 past the flipped row: the row and the synced one after it cut, "a torn
 record shorter than the cut writes, then one record"). Or the torn
@@ -3060,12 +3066,40 @@ record's own bytes, a client's text, are made a record whole by its sum
 that claims nothing and then a head whose length runs past the end: found
 before the cut's other 18 bytes reach it, that record sends the judgment
 on to the head, where it stops short of the records that claim past the
-row (the row and the synced one after it cut). So a cut of synced rows
-needs all of a row the disk damaged below D, a crash that tore the tail,
-and a power cut in the window -- three fsyncs, about 10 ms here -- or a
-write or an fsync failing there (above): at every marked cut now, where it
-was 18 cuts in 512 while a cut inside a sector wrote its 19 bytes in one
-write (*No sector taken whole*). Closing it needs a judgment that stops at
+row (the row and the synced one after it cut).
+
+A fork's record was a fourth way, and the general one, until this
+change's review found it: every open of a primary's file that did not
+stop clean forks the history (`fork_if_unclean`), and the cut keeps that
+record between the mark and the head past the end. Whole by its sum and
+claiming nothing, it was the record the look past the zero found, and the
+head after it, read as a torn tail, ended the judgment there: in
+`torn-wide`'s shape itself, no crafted text, dead spill or short record
+needed, the row and the synced rows after it were cut at every cut that
+forked, and after a failed fsync in the window (above) with no power cut
+at all. Before this change it was so where the cut's 38 bytes crossed a
+sector's end, 37 cuts in 512. Now the head past the end is a plain head,
+of no sum (`engine::CUT_SHORT`): the walk reads it as it read the checked
+one, its length past any file, but a judgment takes it for no record's
+head, so the record before it ends nowhere and the look goes on past
+both; and it goes on the disk in a write of its own before the record
+does, since written with it a power cut could keep the record whole and
+nothing of the head, the torn record's next bytes after the record then
+read as a head that may end it. Forking, the window's cases are the three
+above, the bytes the cut writes over the records past the torn one longer
+by the record's. The test holds each file of a flipped row again with
+the fork (its id fixed under test, `OPEN_FORK_ID`), held to the rows each
+open reads and where it cuts: with the head checked and written with the
+record, 295 opens of 4 of those 7 files failed, `torn-wide` as written
+among them, each reading 1 row of 3.
+
+So a cut of synced rows needs all of a row the disk damaged below D, a
+crash that tore the tail, and a power cut in the window -- three fsyncs,
+about 10 ms here, four where the open forks -- or a write or an fsync
+failing there (above): at every marked cut now, where it was the cuts
+whose bytes crossed a sector's end while a cut inside a sector wrote them
+in one write, 18 in 512 with no fork, 37 with one fork in the lineage
+(*No sector taken whole*). Closing it needs a judgment that stops at
 the cut's zero rather than looking past it: a byte no head of this version
 is, which a judgment reaching it refuses -- a change to how an open judges
 any damaged file, not made here.
@@ -3083,8 +3117,8 @@ one command. SATA's standard promises nothing of a sector a power cut
 stops. SQLite assumes a sector is written linearly, from one end, so that
 a power cut keeps a part of it at its front or its back, and that a write
 changes no byte outside it (its powersafe overwrite): what the cut now
-assumes, and what the test builds of every write. Until this change
-(2026-12-21) a cut inside a 512-byte sector wrote its 19 bytes in one
+assumes, the test building each write torn from either end. Until this
+change (2026-12-21) a cut inside a 512-byte sector wrote its 19 bytes in one
 write, taken to land whole as NVMe's promise was read. Torn so, that write
 was kept in part as a write across a sector's end can be, with no zero
 before it: a front of the mark and the torn record's next bytes framing a
@@ -3101,11 +3135,11 @@ writes, which hold under such a tear: a byte alone is kept or not; until
 the mark's kind byte is on the disk the walk stops at the zero, whatever
 part of the 18 bytes after it landed, and once it is those bytes are there
 whole before it. What it costs: two writes and two fsyncs more at an open
-that cuts, and at no other (*Measured*, below), and the window above at
-every marked cut rather than at 18 in 512, where a power cut has the next
-open refuse the file or, with a row the disk damaged below D, cut synced
-rows in the window's three shapes. No state of it reads a client's text as
-a write.
+that cuts, three where it forks, and at no other (*Measured*, below), and
+the window above at every marked cut rather than at 18 in 512 (37
+forking), where a power cut has the next open refuse the file or, with a
+row the disk damaged below D, cut synced rows in the window's three
+shapes. No state of it reads a client's text as a write.
 
 On Windows a view another process maps of the file refuses the cut itself
 (step 3; `cut_refused`, `SetEndOfFile`'s `ERROR_USER_MAPPED_FILE`, the
@@ -3162,6 +3196,17 @@ control within 14 k; one beside it whose control moved 265 k was
 discarded. A binary linking the open has 192 bytes less `__text`
 (1 957 360 -> 1 957 168, the harness's, the release build), the one
 write's branch gone; the browser module builds none of it.
+The fork's write of its own, after review (the same harness and fixtures,
+release builds of the three writes at a4862336, of them again under
+another name as the control and of this, 5 rounds of 25 opens, the
+1-minute load 2.37 to 2.71, and again 2.06 to 2.10, 2026-12-22): an open
+cutting a torn last row off 24 rows, forking, takes +124 k to +135 k
+instructions more, mapped and read into memory, of 10 024 rows +134 k to
++146 k, the control within 19 k, and 3.2 to 4.8 ms more wall time (20.7
+-> 25.5 ms on the 24 rows mapped): one write and one `F_FULLFSYNC` more,
+at an open that cuts and forks, once after a crash. The files without a
+tail open in the count the control does, and the harness's `__text` is
+the same 1 957 232 bytes.
 Held by
 `a_cut_a_power_cut_stops_at_any_step_opens_as_the_cutting_open_read_it`
 (fs.rs: from the steps each way an open writes took, every file a power
@@ -3184,7 +3229,17 @@ too: each as the cutting open read it, but in the window above, where 850
 opens were refused, and its three cases cut, 40 opens of the crafted
 record, 160 of the dead spill and 110 of the record after the short torn
 one (62 files, each after the zero's fsync, the other 18 bytes over that
-record's head kept whole or in part), each case held to be reached. Over
+record's head kept whole or in part), each case held to be reached. The
+7 files of a flipped row are cut again by an open that forks, its id
+fixed: 21 files, 997 states, those forking stopped 7 in the zero's write,
+146 in the head past the end's, 337 in the rest's and 7 in the kind
+byte's, each write held to be stopped in; each opened every way as the
+cutting open read it by its rows and its cut, but in the window, where
+1 760 opens were refused and the same three cases cut, 5 opens of the
+crafted record, 345 of the dead spill and 340 of the record after the
+short torn one (138 files); 30.3 s where it took 17.5 s. With the head
+past the end checked and written with the fork's record, 295 opens of 4
+of the 7 failed, each reading 1 row of 3 (the window, above). Over
 the one write a cut inside a sector made before, 395 opens of 8 of the 14
 files failed (*No sector taken whole*). On 57f77b58's cut 679 opens of 52
 of the 27 files then built failed: the record whole at the torn record's
