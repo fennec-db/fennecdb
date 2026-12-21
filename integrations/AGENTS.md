@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The integrations' invariants -- outside packages and the builders, the desktop app, Grafana's data source, the Flutter plugin's archive -- for code in `integrations/`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+The integrations' invariants -- outside packages and the builders, the desktop app, Grafana's data source, the Flutter plugin's archive -- for code in `integrations/`. The rules every change meets, and where every other area's are, are in the root's [AGENTS.md](../AGENTS.md). Two of [web/AGENTS.md](../web/AGENTS.md)'s bind the SDKs here too: a number from 2^53 on goes out as every digit (Kotlin's and Swift's), and a client sends a request again only where it cannot have run or may run twice. It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
