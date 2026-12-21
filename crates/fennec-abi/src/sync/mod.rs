@@ -142,6 +142,14 @@ pub const TOKEN_BACKOFF_MAX_MS: u64 = 60_000;
 /// at once past 2^31 ms and the JS layer keeps the same rule.
 const RETRY_AFTER_MAX_MS: u64 = 3_600_000;
 
+pub use crate::ANSWER_MOST;
+
+/// What an answer past [`ANSWER_MOST`] is told as: no answer, status 0.
+pub const ANSWER_PAST: &str = "an answer past 128 MiB";
+
+/// What a stream ended at an event past [`ANSWER_MOST`] says.
+pub const EVENT_PAST: &str = "an event past 128 MiB";
+
 /// The sync's own collections, and the statements over them, parsed once.
 const STATE: &[&str] = &[
     "create collection if not exists _sync_shapes (collection text, shape text, cursor int, seeded bool)",
@@ -1617,7 +1625,13 @@ impl Sync {
     /// A request's answer: its status (0 for none -- the network failed,
     /// `body` saying why), the `Fennec-Seq` it carried (0 for none), and its
     /// body.
+    /// A body past [`ANSWER_MOST`], which a binding reading to the figure
+    /// never feeds, is no answer.
     pub fn response(&mut self, db: &mut Database, id: u64, status: u16, seq: u64, body: &str) {
+        let (status, seq, body) = match body.len() > ANSWER_MOST {
+            true => (0, 0, ANSWER_PAST),
+            false => (status, seq, body),
+        };
         self.sweep(db);
         if let Some((_, carried)) = self.schema_req.filter(|(r, _)| *r == id) {
             self.schema_req = None;
@@ -2083,7 +2097,12 @@ impl Sync {
     }
 
     /// A stream's response began: `status`, and `body` when it is not 200.
+    /// A body past [`ANSWER_MOST`], which a binding reading to the figure
+    /// feeds as a [`Sync::closed`], is that.
     pub fn opened(&mut self, db: &mut Database, id: u64, status: u16, body: &str) {
+        if body.len() > ANSWER_MOST {
+            return self.closed(db, id, ANSWER_PAST);
+        }
         self.sweep(db);
         let Some(i) = self.shape_of(id) else {
             return;
@@ -2193,6 +2212,19 @@ impl Sync {
                 self.retry_stream(i, retry_ms);
                 return;
             }
+        }
+        // An event past the figure: what came before it was read, the
+        // stream ends at it and opens again after the backoff.
+        if self.shapes[i].stream == Some(id) && self.shapes[i].frames.past() {
+            let c = self.shapes[i].spec.collection.clone();
+            self.fault(
+                format!("the subscription to `{c}` ended: {EVENT_PAST}"),
+                0,
+                true,
+            );
+            self.drop_stream(i, true);
+            self.retry_stream(i, 0);
+            return;
         }
         if self.shapes[i].rebuild {
             self.kick(db);
