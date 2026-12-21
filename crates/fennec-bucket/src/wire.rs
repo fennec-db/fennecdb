@@ -5,7 +5,7 @@
 //! request in time"). A connection is made within [`CONNECT`], its name's
 //! lookup and its TLS handshake included (`dial::connect`).
 
-use crate::answer::{self, Head, Held};
+use crate::answer::{self, Head};
 use fennec_http::crypto::wipe;
 use fennec_http::dial;
 use std::io::{self, BufReader, Read, Write};
@@ -204,13 +204,13 @@ pub fn exchange<S: Wire>(
         }
         Err(e) => return Err(fail(conn, e, Some(Box::new(h)))),
     };
-    let mut held = Held::new(SMALL);
+    let mut held = answer::held(SMALL);
     let read = match want {
         Want::To(out, most) if (200..300).contains(&h.status) => {
             answer::read_body(conn, framing, most, out)
         }
         Want::Small(most) if (200..300).contains(&h.status) => {
-            held = Held::new(most);
+            held = answer::held(most);
             answer::read_body(conn, framing, most as u64, &mut held)
         }
         _ => answer::read_body(conn, framing, SMALL as u64, &mut held),

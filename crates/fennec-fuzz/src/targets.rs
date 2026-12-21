@@ -133,7 +133,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "bucket_answer",
-        about: "fennec_bucket::answer: a store's answer as the S3 client reads it -- its head held to 16 KiB and 100 fields (read_head), its body by its length or its chunks held to the most the request takes (framing, read_body) -- answers one after another on a connection kept alive, read whole or a few bytes at a time",
+        about: "fennec_bucket::answer over fennec_http::http::answer: a store's answer as the S3 client reads it -- its head held to 16 KiB and 100 fields (read_head), its body by its length or its chunks held to the most the request takes (framing, read_body) -- answers one after another on a connection kept alive, read whole or a few bytes at a time",
         max_len: 64 << 10,
         // `tz`'s CPU time under ASan on a Mac: 200 000 took 19.6 s where
         // `tz`'s took 20.0 in the same build (docs/design/conventions.md).
@@ -2693,7 +2693,7 @@ fn bucket_answer(data: &[u8]) {
             assert!(r.first <= r.last && r.last < r.total);
         }
         let Ok(f) = framing(&h, bodiless) else { return };
-        let mut held = fennec_bucket::answer::Held::new(1 << 20);
+        let mut held = fennec_bucket::answer::held(1 << 20);
         let mut sink = std::io::sink();
         let out: &mut dyn std::io::Write = if most <= 1 << 20 {
             &mut held

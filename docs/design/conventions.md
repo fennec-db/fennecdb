@@ -1189,8 +1189,8 @@ profile does not, so a release binary meets any other one silently.
 *The rule.* The parsers of untrusted bytes hold their arithmetic to
 `arithmetic_side_effects`: denied at a module's top where the module is a
 parser (`codec.rs`, `schema.rs`, `json.rs`, `num.rs`, `times.rs`, fennec-http's
-`http.rs`, fennec-ql's `lexer.rs`, a compact's reader `store/in_turn.rs`,
-fennec-bucket's `answer.rs` and `xml.rs`),
+`http.rs` and `http/answer.rs`, fennec-ql's `lexer.rs`, a compact's reader
+`store/in_turn.rs`, fennec-bucket's `answer.rs` and `xml.rs`),
 on each reading function where the module mixes reading with other work
 (the store's frame and image-index readers: `uvarint`, `index_entry`,
 `adopt_in_turn`, `adopt_shares`, `adopt_index`, `frames_fit`, `payload`,
