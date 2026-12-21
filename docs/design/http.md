@@ -498,7 +498,15 @@ transport's answer is asked of the lease after (`answered_under_lease`,
 `answered_at_home`), which reads the request as a write and says its
 outcome is unknown, the tool's 503 never shown: safe, nothing landed. The
 audit's `mcp` line names the tenant, as a schema change's does; no line
-names a caller beyond its address and request id.
+names a caller beyond its address and request id. Its fields are an array
+on the stack sliced to two or three (`counted`): built as a `Vec`, an
+allocation and its free a call, an audited write tool cost 1% more on a
+tenant node (#966's independent check); the array gives it back, 1 548 ±
+727 instructions of 157 500 a call there and 903 ± 625 of 146 600 on a
+file's server, twelve re-signed identities each of main, main again and
+the change. Every other request moved inside two standard errors (-0.17%
+to +0.58%, a `GET` of a row, a `/query` read and write, a `get` tool and an
+unaudited `write`), where main against itself moved up to +0.39%.
 
 **No key.** `/_mcp` refuses a request carrying `Idempotency-Key` before
 anything runs (400, `-32600`): a tool's write goes through `/query`'s path
@@ -562,7 +570,11 @@ answer is relayed as JSON-RPC 2.0's when its `jsonrpc` is `"2.0"`, where a
 whitespace between tokens, since the reader refuses one raw in a string.
 Writing the value out again was rejected, since a number past an `i64`
 reads back as a float; matching the answer's id too, since the server's
-refusal of a message it could not read carries none (189.5).
+refusal of a message it could not read carries none (189.5). The bounds
+cost `fennec`'s code 5.9 KB on aarch64 macOS (`http::answer`'s reader made
+for the bridge's connection, the bucket's being another type), the
+stripped file 32 bytes; fennec-server's code 512 bytes for the message and
+`initialize` checks, its file not a byte.
 
 **A line is read no further than its bound.** stdio's 64 MiB was counted
 once the whole line had been read, so a line with no newline grew as long
