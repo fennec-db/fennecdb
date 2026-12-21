@@ -57,13 +57,22 @@ pub const ENDS: &str = ".node/ends/";
 /// The start's probe (`fennec_bucket::Bucket::probe`).
 pub const PROBE: &str = ".probe-";
 
-/// How long after its claim a holder settles every line once: by then no
-/// record or note of an earlier generation can still land. A put is sent
-/// again until the client's patience is spent (`fennec_bucket::PATIENCE`,
-/// 120 s), each try bounded by `wire::REQUEST` (10 s), and the margin of
-/// 30 s is for a store applying what it received: neither S3 nor R2
-/// documents a bound, and one that applies a request minutes later is the
-/// hostile bucket's residual (docs/design/replication.md).
+/// How long after its claim a holder settles every line once, and sweeps
+/// the uploads earlier generations left once more: by then no record or
+/// note of an earlier generation can still land. A put is sent again until
+/// the client's patience is spent (`fennec_bucket::PATIENCE`, 120 s,
+/// counted from before the call waits for its credentials, a container's
+/// fetch within `container::FETCH`, 5 s, as a whole, and nothing sent
+/// once that wait spent it), its last try's connection made within
+/// `wire::CONNECT` (5 s: the lookup, every address and the handshake
+/// together) and the try bounded by `wire::REQUEST` (10 s), and the
+/// margin of 25 s is for a store applying what it received:
+/// neither S3 nor R2 documents a bound, and one that applies a request
+/// minutes later is the hostile bucket's residual
+/// (docs/design/replication.md). The sum left the connect out, and the
+/// credentials' wait came before the patience, until an outside review (20
+/// December 2026): each step of a connect had 5 s afresh, and the margin
+/// could be gone.
 pub const SETTLED: Duration = Duration::from_secs(160);
 
 /// The most a manifest's sealed object may be.

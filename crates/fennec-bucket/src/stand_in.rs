@@ -305,6 +305,8 @@ struct State {
     clock: Mutex<i64>,
     ignore_if_none_match: AtomicBool,
     if_match_missing_succeeds: AtomicBool,
+    /// A completion's upload looked for before its `If-None-Match`.
+    upload_first: AtomicBool,
     /// Listings in byte order, S3's, rather than R2's.
     bytes_order: AtomicBool,
     /// The `Retry-After` a `429` or `503` fault answers with: its seconds,
@@ -345,6 +347,7 @@ impl StandIn {
             clock: Mutex::new(0),
             ignore_if_none_match: AtomicBool::new(false),
             if_match_missing_succeeds: AtomicBool::new(false),
+            upload_first: AtomicBool::new(false),
             bytes_order: AtomicBool::new(false),
             retry_after: Mutex::new(None),
             page: Mutex::new(1000),
@@ -418,6 +421,14 @@ impl StandIn {
     /// A store that writes over a key whatever `If-None-Match` says.
     pub fn ignore_if_none_match(&self, on: bool) {
         self.state.ignore_if_none_match.store(on, Ordering::SeqCst);
+    }
+
+    /// A store that looks for a completion's upload before it reads its
+    /// `If-None-Match`: a completion sent again after its first landed is
+    /// answered `404 NoSuchUpload`, where the stand-in otherwise answers
+    /// `412` -- S3 documents neither order.
+    pub fn upload_first(&self, on: bool) {
+        self.state.upload_first.store(on, Ordering::SeqCst);
     }
 
     /// A store whose `If-Match` on a missing key writes it (MinIO's
@@ -1492,6 +1503,15 @@ fn complete_upload(state: &State, r: &Request, act: Option<Act>) -> Reply {
     let id = r.param("uploadId").unwrap_or_default().to_string();
     let mut store = lock(&state.store);
     let at = (r.bucket.clone(), r.key.clone());
+    let gone = |store: &Store| {
+        !store
+            .uploads
+            .get(&id)
+            .is_some_and(|u| u.bucket == r.bucket && u.key == r.key)
+    };
+    if state.upload_first.load(Ordering::SeqCst) && gone(&store) {
+        return error(404, "NoSuchUpload", "The specified upload does not exist.");
+    }
     if r.text("if-none-match").as_deref() == Some("*")
         && store.objects.contains_key(&at)
         && !state.ignore_if_none_match.load(Ordering::SeqCst)

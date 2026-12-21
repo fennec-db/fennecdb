@@ -2,8 +2,8 @@
 //! its `200` read to its end for an `<Error>`, its refusal read by the
 //! label it was begun with.
 
-use crate::{bucket, stand_in};
-use fennec_bucket::stand_in::{Act, When};
+use crate::{bucket, bucket_with, stand_in};
+use fennec_bucket::stand_in::{test_key, Act, When};
 use fennec_bucket::PART_MIN;
 use fennec_http::objects::{Created, Objects};
 use std::io::Write;
@@ -143,4 +143,118 @@ fn a_fill_of_the_wrong_length_is_refused() {
         .is_err());
     assert!(s.uploads().is_empty(), "{:?}", s.uploads());
     assert!(s.keys("bucket").is_empty());
+}
+
+/// A store that looks for the upload before the key: a completion that
+/// landed and lost its answer is sent again, answered `404 NoSuchUpload`,
+/// and read by its label -- ours, never an error and a second upload. The
+/// arm no test reached before an outside review (20 December 2026).
+/// Mutation: the `404` arm taken out.
+#[test]
+fn a_completion_landed_and_answered_no_such_upload_is_ours() {
+    let s = stand_in(None);
+    s.upload_first(true);
+    let b = bucket(&s);
+    let body = body();
+    s.next(
+        When::method("POST").query("uploadId"),
+        Act::StoreThenDrop,
+        1,
+    );
+    assert_eq!(
+        b.create_with("img/1", LEN as u64, &mut fill(&body))
+            .unwrap(),
+        Created::Ours
+    );
+    assert!(s.object("bucket", "p/img/1").unwrap() == body);
+    let completions: Vec<u16> = s
+        .seen()
+        .iter()
+        .filter(|r| r.method == "POST" && r.query.contains("uploadId"))
+        .map(|r| r.status)
+        .collect();
+    assert_eq!(completions[1..], [404], "{completions:?}");
+}
+
+/// AWS's `409 ConditionalRequestConflict`: a create-only PUT is sent again
+/// and lands; a completion is read by its label as a `412` is -- ours where
+/// its earlier try landed, an error otherwise, its upload aborted for the
+/// caller to begin anew. No test sent a `409` before an outside review (20
+/// December 2026). Mutations: the PUT's `409` not sent again; the
+/// completion's `409` not read by the label.
+#[test]
+fn a_conditional_conflict_is_sent_again_or_read_by_its_label() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    s.next(
+        When::method("PUT"),
+        Act::Status(409, "ConditionalRequestConflict"),
+        1,
+    );
+    assert_eq!(b.create("small", b"one").unwrap(), Created::Created);
+    assert_eq!(s.object("bucket", "p/small").unwrap(), b"one");
+    let body = body();
+    // Its earlier try landed, its answer lost; the next answered 409.
+    let completion = || When::method("POST").query("uploadId");
+    s.next(completion(), Act::StoreThenDrop, 1);
+    s.next(
+        completion(),
+        Act::Status(409, "ConditionalRequestConflict"),
+        1,
+    );
+    assert_eq!(
+        b.create_with("img/1", LEN as u64, &mut fill(&body))
+            .unwrap(),
+        Created::Ours
+    );
+    assert!(s.object("bucket", "p/img/1").unwrap() == body);
+    // Its only try answered 409: nothing landed, the upload aborted.
+    s.next(
+        completion(),
+        Act::Status(409, "ConditionalRequestConflict"),
+        1,
+    );
+    let e = b
+        .create_with("img/2", LEN as u64, &mut fill(&body))
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("409 ConditionalRequestConflict"),
+        "{e}"
+    );
+    assert!(s.object("bucket", "p/img/2").is_none());
+    assert!(s.uploads().is_empty(), "{:?}", s.uploads());
+}
+
+/// An abort that fails after a refused completion is said in the log with
+/// its own error, and the call's own error is the one handed back: the
+/// upload is left to a line's next sweep or a lifecycle rule. Mutation:
+/// the abort's result dropped unsaid.
+#[test]
+fn an_abort_that_fails_is_said_with_its_error() {
+    let s = stand_in(None);
+    let (b, lines) = bucket_with(&s, "s3://bucket/p", &test_key(None));
+    let body = body();
+    s.next(
+        When::method("POST").query("uploadId"),
+        Act::Status(400, "InvalidPart"),
+        1,
+    );
+    s.next(
+        When::method("DELETE").query("uploadId"),
+        Act::Status(403, "AccessDenied"),
+        1,
+    );
+    let e = b
+        .create_with("img/1", LEN as u64, &mut fill(&body))
+        .unwrap_err();
+    assert!(e.to_string().contains("400 InvalidPart"), "{e}");
+    assert_eq!(s.uploads().len(), 1);
+    let lines = lines.lock().unwrap();
+    assert!(
+        lines.iter().any(
+            |l| l.contains("img/1: its upload in parts was left in progress")
+                && l.contains("403 AccessDenied")
+        ),
+        "{lines:?}"
+    );
 }

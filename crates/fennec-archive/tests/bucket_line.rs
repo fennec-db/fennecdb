@@ -1349,3 +1349,108 @@ fn a_chain_out_of_shape_is_refused_by_name() {
         assert!(e.to_string().contains("gen/0000000003.start"), "{e}");
     }
 }
+
+/// One database's line followed from a primary (`follow::follow`), on a
+/// thread of its own: what it said kept.
+struct Following {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    done: std::thread::JoinHandle<std::io::Result<()>>,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+fn following(line: Arc<Line>, url: &str, settle: Duration) -> Following {
+    use fennec_archive::bucket_line::follow::{self, Archiving};
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let said: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (flag, words) = (Arc::clone(&stop), Arc::clone(&said));
+    let upstream =
+        fennec_http::replication::Upstream::new(url, crate::archive::TOKEN.into()).unwrap();
+    let a = Archiving {
+        timings: Timings {
+            renew: Duration::from_millis(200),
+            valid: Duration::from_millis(1000),
+            lag: Duration::from_millis(1000),
+        },
+        put_every: Duration::from_millis(20),
+        image_every: Duration::from_secs(3600),
+        keep: None,
+        settle,
+        host: "test".into(),
+        version: "0.0.0".into(),
+    };
+    let done = std::thread::spawn(move || {
+        let report = move |s: &str| words.lock().unwrap().push(s.to_string());
+        follow::follow(line, &upstream, &a, &flag, &report)
+    });
+    Following { stop, done, said }
+}
+
+impl Following {
+    fn said(&self, what: &str) -> bool {
+        self.said.lock().unwrap().iter().any(|s| s.contains(what))
+    }
+
+    /// Waits until `cond` holds, [`BOUND`] at most, a failure naming what
+    /// the archiver said.
+    fn until(&self, what: &str, mut cond: impl FnMut() -> bool) {
+        let end = Instant::now() + BOUND;
+        while !cond() {
+            let said = self.said.lock().unwrap().join("\n  ");
+            assert!(Instant::now() < end, "{what}; the archiver said:\n  {said}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn finish(self) -> std::io::Result<()> {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.done.join().unwrap()
+    }
+}
+
+/// A line's archiver sweeps the uploads in parts earlier generations left
+/// as it begins and again at its settle: one the begin's sweep missed --
+/// its store failing the listing, as a create landing after that sweep is
+/// missed -- is aborted then, never one of its own generation's, each
+/// sweep said. Nothing held either until an outside review's second round
+/// (21 December 2026). Mutations: no sweep at the settle; the begin's
+/// failed sweep unsaid; the settle's sweep of its own generation.
+#[test]
+fn an_archivers_line_sweeps_earlier_generations_uploads_again_at_its_settle() {
+    let d = dir("resweep");
+    let p = crate::archive::primary(&d.join("p.fennec"), 1 << 20);
+    p.exec("create collection t (n int)");
+    p.exec("put t {n: 1}");
+    let m = MemObjects::new();
+    let first = following(
+        line_of(m.client(), None),
+        &p.url,
+        Duration::from_millis(500),
+    );
+    first.until("generation 1 held", || first.said("holding generation 1"));
+    first.finish().unwrap();
+    // A crash's uploads of an image: generation 1's, and generation 2's,
+    // which the next holder's sweeps never take.
+    let image = |gen: u64| {
+        Name::Image {
+            seq: 9,
+            time: 9,
+            gen,
+        }
+        .key()
+    };
+    m.left_upload(&image(1));
+    m.left_upload(&image(2));
+    let c = m.client();
+    c.fail_aborts(1);
+    let next = following(line_of(c, None), &p.url, Duration::from_millis(500));
+    next.until("generation 2 held", || next.said("holding generation 2"));
+    assert!(next.said("were not all aborted"));
+    next.until("the settle swept generation 1's upload", || {
+        m.uploads() == [image(2)]
+    });
+    next.until("the settle's sweep said", || {
+        next.said("aborted 1 uploads in parts")
+    });
+    next.finish().unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}

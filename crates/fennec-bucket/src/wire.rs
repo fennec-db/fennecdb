@@ -2,8 +2,9 @@
 //! in time: [`REQUEST`] and a second more for every [`PER_SECOND`] bytes it
 //! sends or receives, however the store trickles them -- the bound the
 //! clients of fennecdb's own servers keep (web/CLAUDE.md, "bounds every
-//! request in time"). A connection is made within [`CONNECT`], its name's
-//! lookup and its TLS handshake included (`dial::connect`).
+//! request in time"). A connection is made within [`CONNECT`] as a whole,
+//! its name's lookup, every address tried and its TLS handshake included
+//! ([`connect_within`]).
 
 use crate::answer::{self, Head};
 use fennec_http::conn::Peer;
@@ -12,8 +13,8 @@ use fennec_http::dial;
 use std::io::{self, BufReader, Read, Write};
 use std::time::{Duration, Instant};
 
-/// The most a connection may take to be made: the lookup, the connect and
-/// the handshake.
+/// The most a connection may take to be made: the lookup, the connect to
+/// every address tried and the handshake, together.
 pub const CONNECT: Duration = Duration::from_secs(5);
 /// The most a request with no bytes to speak of may take, sent and
 /// answered.
@@ -123,10 +124,82 @@ impl<S: Wire> Write for Timed<S> {
 /// A connection to a store, read through a buffer.
 pub type Conn<S = dial::Stream> = BufReader<Timed<S>>;
 
-/// A connection to `addr` (`host:port`, or `https://host:port`).
-pub fn connect(addr: &str) -> io::Result<Conn> {
-    let s = dial::connect(addr, CONNECT)?;
+/// A connection to `addr` (`host:port`, or `https://host:port`), made
+/// within [`CONNECT`] as a whole; `loopback` as [`connect_within`] takes
+/// it.
+pub fn connect(addr: &str, loopback: bool) -> io::Result<Conn> {
+    let s = connect_within(addr, CONNECT, loopback)?;
     Ok(BufReader::with_capacity(64 << 10, Timed::new(s)))
+}
+
+/// A connection to `addr` (`host:port`, or `https://host:port`), made
+/// within `within` as a whole: its name looked up ([`dial::resolve`]),
+/// each address it stands for tried in what is left, and over TLS the
+/// handshake done in what is left then ([`dial::secure`]). `dial::connect`
+/// gives each step the whole bound afresh -- a lookup, then 5 s for every
+/// address that does not answer, then a handshake -- which held one
+/// connect up to 5 + 5n + 5 s where the bucket promised 5, and which
+/// `root::SETTLED`'s margin for a fenced generation does not count
+/// (an outside review, 20 December 2026). `loopback`: a plain endpoint
+/// taken as this machine by the name `localhost` dials only the loopback
+/// addresses its one lookup gave, and is refused without connecting where
+/// there is none -- a hosts file or a resolver mapping the name elsewhere
+/// would have had a session token cross the network in the clear. That
+/// refusal is `InvalidData`, an address the client refuses, never sent
+/// again -- and only where no loopback address was dialed: one that
+/// failed, a store restarting, is the error, sent again as any connect's.
+/// Kept by whichever address came last, the refusal failed the call at
+/// once (an outside review's second round, 21 December 2026).
+pub fn connect_within(addr: &str, within: Duration, loopback: bool) -> io::Result<dial::Stream> {
+    let start = Instant::now();
+    let (tls, authority) = dial::tls_of(addr);
+    let left = || {
+        within
+            .checked_sub(start.elapsed())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "no connection to {authority} within {} ms",
+                        within.as_millis()
+                    ),
+                )
+            })
+    };
+    let mut last = io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("{authority} does not resolve"),
+    );
+    let mut dialed = false;
+    for a in dial::resolve(authority, within)? {
+        if loopback && !a.ip().is_loopback() {
+            if dialed {
+                continue;
+            }
+            last = io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{authority} is plain HTTP taken as this machine, and its name resolves to {}, \
+                     no loopback address: name the address, or an https:// URL",
+                    a.ip()
+                ),
+            );
+            continue;
+        }
+        dialed = true;
+        match std::net::TcpStream::connect_timeout(&a, left()?) {
+            Ok(s) => {
+                let _ = s.set_nodelay(true);
+                return match tls {
+                    false => Ok(dial::Stream::Plain(s)),
+                    true => dial::secure(s, authority, left()?),
+                };
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 /// What a request's `2xx` body goes into.
@@ -533,5 +606,103 @@ pub(crate) mod tests {
         .ok()
         .unwrap();
         assert_eq!((a.head.status, a.body.as_slice()), (412, &b"abc"[..]));
+    }
+
+    /// A listener on loopback that accepts nothing, its queue filled until
+    /// a connect to it goes unanswered (std listens with a queue of 128,
+    /// and Linux and macOS drop a connect's first packet past it): an
+    /// address blackholed, with no network to do it. The connections that
+    /// filled it are held with it.
+    fn silent() -> (
+        std::net::TcpListener,
+        Vec<std::net::TcpStream>,
+        std::net::SocketAddr,
+    ) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = l.local_addr().unwrap();
+        let mut held = Vec::new();
+        for _ in 0..4096 {
+            match std::net::TcpStream::connect_timeout(&to, Duration::from_millis(200)) {
+                Ok(c) => held.push(c),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    return (l, held, to)
+                }
+                Err(e) => panic!("filling the listener's queue: {e}"),
+            }
+        }
+        panic!("the listener's queue took 4 096 connections and was never full")
+    }
+
+    /// A connection is made within its bound as a whole: a lookup that
+    /// takes a third of it, then four addresses that never answer, refused
+    /// at the bound -- where each step given the bound afresh took the
+    /// lookup and the whole bound for every address, 6.5 s here.
+    /// Mutation: `dial::connect(addr, within)`.
+    #[test]
+    fn a_connection_is_made_within_its_bound_as_a_whole() {
+        let (_l, _held, to) = silent();
+        let name = format!("silent-{}.test:{}", to.port(), to.port());
+        dial::stand_in(&name, move || {
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(vec![to; 4])
+        });
+        let within = Duration::from_millis(1500);
+        let began = Instant::now();
+        let e = match connect_within(&name, within, false) {
+            Ok(_) => panic!("a silent address answered"),
+            Err(e) => e,
+        };
+        let took = began.elapsed();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+        assert!(took >= within, "{took:?}");
+        assert!(
+            took < Duration::from_millis(3500),
+            "{took:?} for a bound of {within:?}"
+        );
+    }
+
+    /// A plain endpoint taken as this machine by the name `localhost`
+    /// dials only the loopback addresses its lookup gave: with none it is
+    /// refused unsent, naming the address; with one among others, that
+    /// one is dialed and the other never, and where it fails its error is
+    /// the call's, sent again, never the refusal of the other. Mutations:
+    /// `loopback` not read (10.0.0.1 dialed); the refusal kept past a
+    /// loopback address dialed.
+    #[test]
+    fn localhost_is_dialed_only_at_its_loopback_addresses() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let here = l.local_addr().unwrap();
+        let name = format!("localhost:{}", here.port());
+        let away: std::net::SocketAddr = format!("10.0.0.1:{}", here.port()).parse().unwrap();
+        dial::stand_in(&name, move || Ok(vec![away]));
+        let e = match connect_within(&name, CONNECT, true) {
+            Ok(_) => panic!("localhost dialed at 10.0.0.1"),
+            Err(e) => e,
+        };
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+        assert!(e.to_string().contains("10.0.0.1"), "{e}");
+        // Another name: a lookup just answered may still be joined
+        // (`dial::JOIN_WITHIN`), and `loopback` is the caller's, whatever
+        // the name.
+        let both = format!("both-{}.test:{}", here.port(), here.port());
+        dial::stand_in(&both, move || Ok(vec![away, here]));
+        let s = connect_within(&both, CONNECT, true).unwrap();
+        assert_eq!(s.socket().peer_addr().unwrap(), here);
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let down = format!("down-{}.test:{}", closed.port(), closed.port());
+        dial::stand_in(&down, move || Ok(vec![closed, away]));
+        let e = match connect_within(&down, CONNECT, true) {
+            Ok(_) => panic!("a closed port answered"),
+            Err(e) => e,
+        };
+        assert_ne!(e.kind(), io::ErrorKind::InvalidData, "{e}");
     }
 }

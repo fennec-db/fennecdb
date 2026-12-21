@@ -1043,6 +1043,7 @@ fn a_nodes_tenants_lines_read_alone_with_the_shell() {
         put_every: Duration::from_millis(100),
         image_every: Duration::from_secs(3600),
         keep: None,
+        settle: fennec_archive::bucket_line::root::SETTLED,
         host: "test".into(),
         version: "0.0.0".into(),
     });

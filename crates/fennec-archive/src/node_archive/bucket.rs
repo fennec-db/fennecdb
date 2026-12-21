@@ -38,7 +38,7 @@ use crate::bucket_line::names::{self, Name};
 use crate::bucket_line::read::{line_end, View};
 use crate::bucket_line::records::{End, Ended, Ends, Kind, Note, Start, TenantLine, Word};
 use crate::bucket_line::root::{self, LineAt, Root, RootKey};
-use crate::bucket_line::writer::{put_record, Images, LineWriter};
+use crate::bucket_line::writer::{self, put_record, Images, LineWriter};
 use crate::bucket_line::{Line, Timings, PLAIN_MOST};
 use crate::seal::Key;
 use fennec_core::history::History;
@@ -922,13 +922,9 @@ fn hold(
     };
     let (places, broken) = takeover(&lines, gen, after, report)?;
     // Every earlier generation's uploads left in progress, in one listing
-    // of the root rather than one a line.
-    let _ = root
-        .objects
-        .abort_uploads("", &|k| match RootKey::parse(k) {
-            Some(RootKey::Tenant { name, .. }) => name.gen().is_some_and(|g| g < gen),
-            _ => false,
-        });
+    // of the root rather than one a line, and again at `SETTLED`
+    // (`images_beside`).
+    writer::say_swept(sweep_root(&*root.objects, gen), report);
     let s = Session {
         root: lines,
         gate,
@@ -1961,6 +1957,16 @@ fn settle_notes(s: &Session<'_>, t: &Tenant, work: &mut Work) -> io::Result<()> 
     Ok(())
 }
 
+/// Every earlier generation's uploads in parts under the root, in one
+/// listing: a tenant line's at a generation below `gen`; none of `.node/`'s
+/// or a probe's, which no generation names.
+fn sweep_root(objects: &dyn Objects, gen: u64) -> io::Result<usize> {
+    objects.abort_uploads("", &|k| match RootKey::parse(k) {
+        Some(RootKey::Tenant { name, .. }) => name.gen().is_some_and(|g| g < gen),
+        _ => false,
+    })
+}
+
 /// The ticker: tenants whose writes are due queued, the settle pass begun
 /// at its time, the gate shut once the fence sees the root lost, and the
 /// writes taken and the lag said every `say_every`.
@@ -2047,8 +2053,21 @@ fn images_beside(s: &Session<'_>) {
     let a = &s.a.archiving;
     let mut last = Instant::now();
     let mut cut = false;
+    let mut swept = false;
     while !s.done.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(50));
+        // The uploads earlier generations left swept again at `SETTLED`,
+        // when none of their requests can land: a begin that passed its
+        // gate before the claim and landed after the takeover's listing
+        // left one no sweep saw before the next takeover's (an outside
+        // review, 20 December 2026). Here, not the ticker's: a listing
+        // waits on the store, and the ticker wakes the tenants' writes.
+        if !swept && Instant::now() >= s.claimed + s.a.settle {
+            swept = true;
+            if !s.halted() {
+                writer::say_swept(sweep_root(&*s.root.objects, s.gen), s.report);
+            }
+        }
         if (!cut && last.elapsed() < a.image_every)
             || s.halted()
             || s.finishing.load(Ordering::SeqCst)

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const TOKEN: &str = "t";
+pub(crate) const TOKEN: &str = "t";
 
 fn dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("fennec-archive-{}-{name}", std::process::id()));
@@ -20,12 +20,12 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
-struct Primary {
+pub(crate) struct Primary {
     db: Arc<RwLock<Database>>,
-    url: String,
+    pub(crate) url: String,
 }
 
-fn primary(file: &Path, buffer: usize) -> Primary {
+pub(crate) fn primary(file: &Path, buffer: usize) -> Primary {
     let (mut db, feed) = replication::open(file.to_str().unwrap(), buffer).unwrap();
     db.fork(fresh_id()).unwrap();
     let db = Arc::new(RwLock::new(db));
@@ -50,7 +50,7 @@ fn primary(file: &Path, buffer: usize) -> Primary {
 impl Primary {
     /// A write as a client makes one: executed, then fsynced -- which is
     /// what sends it to the archive.
-    fn exec(&self, sql: &str) {
+    pub(crate) fn exec(&self, sql: &str) {
         let durable = {
             let mut g = self.db.write().unwrap();
             g.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
