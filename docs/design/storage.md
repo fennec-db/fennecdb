@@ -2976,35 +2976,33 @@ fsync covers reach the disk in no set order, the file's length among them.
 the open read from the page cache after a crash of the process alone, the
 torn tail with them, and a close's mark that ends what the cut keeps,
 which a close writes unsynced. 2. Marked, the mark is written over the
-torn record's first eight bytes, in place, and right after it a head
-whose length runs past any file (`engine::CUT_SHORT`, 11 bytes: the head
-of a block 2^63 - 1 bytes long), and fsynced: one write inside a 512-byte
-sector, which a power cut is taken to leave whole or as it was (*The
-sector, an assumption*, below), and across a sector's
-end -- the cut in the 18 bytes before one -- three, each fsynced: a zero
-over the torn record's kind byte, the other 18 bytes, then the mark's
-kind byte, so the head at the cut is the torn record's, a zero or the
-whole mark, never a mix. 3. The file is cut after the mark (`set_len(whole
-+ 8)`, which grows it back where the tail was shorter than what step 2
-wrote) and fsynced. Unmarked -- a file of no sums, or a whole mark
-already ending what is kept -- the cut is step 1 and step 3.
+torn record's first eight bytes, in place, and right after it a head whose
+length runs past any file (`engine::CUT_SHORT`, 11 bytes: the head of a
+block 2^63 - 1 bytes long), in three writes, each fsynced, wherever the
+cut falls in a sector: a zero over the torn record's kind byte, the other
+18 bytes, then the mark's kind byte, so the head at the cut is the torn
+record's, a zero or the whole mark, never a mix, whatever a power cut
+keeps of each write (*No sector taken whole*, below). 3. The file is cut
+after the mark (`set_len(whole + 8)`, which grows it back where the tail
+was shorter than what step 2 wrote) and fsynced. Unmarked -- a file of no
+sums, or a whole mark already ending what is kept -- the cut is step 1 and
+step 3.
 
 A power cut leaves, before step 1 returns, the file the earlier crash
 left, nothing of the cut on the disk: the next open is a cutting open
 again. After step 1, the torn file the open read, durable, which the next
-open cuts as this one did. Inside step 2, inside a sector, that, or the 19
-bytes whole, or the length alone where the write grew the file (the torn
-bytes and zeros after them, cut as before). After step 2, the mark and the head past
-the end: the next open finds D at the cut, the mark's claim, reads every
-record before it as this open read them, and stops its walk at the head
-as at any torn tail -- nothing of the torn record after the mark read or
-judged, whatever it holds -- cutting right after the mark and marking
-nothing (a whole mark ends what it keeps). Inside step 3 that, or the file
-cut and marked; after it, the file cut and marked. Unmarked, the torn file
-with what it keeps durable, or the file cut. Each opens, every way a file
-opens, as the open that cut it read it, cutting nothing it kept, and
-every open that writes leaves it as the uninterrupted cut does: the bytes
-kept and one mark. A write or an fsync of the cut that fails fails the
+open cuts as this one did. Inside step 2, that until the zero is on the
+disk, then the window below until the mark's kind byte is. After step 2,
+the mark and the head past the end: the next open finds D at the cut, the
+mark's claim, reads every record before it as this open read them, and
+stops its walk at the head as at any torn tail -- nothing of the torn
+record after the mark read or judged, whatever it holds -- cutting right
+after the mark and marking nothing (a whole mark ends what it keeps).
+Inside step 3 that, or the file cut and marked; after it, the file cut and
+marked. Unmarked, the torn file with what it keeps durable, or the file
+cut. Each opens, every way a file opens, as the open that cut it read it,
+cutting nothing it kept, and every open that writes leaves it as the
+uninterrupted cut does: the bytes kept and one mark. A write or an fsync of the cut that fails fails the
 open, nothing after it written; an open tried again reads the file as the
 page cache holds it -- what the failed step wrote among it, the mark
 perhaps, which may never reach the disk -- and goes on from there, as
@@ -3012,10 +3010,9 @@ every reopen after a failed fsync takes the page cache's word for bytes
 the disk may not hold ([durability.md](durability.md#storage-errors): the
 kernel may have dropped the pages, and a failed fsync is never retried):
 that general case, which the cut neither widens nor closes but in one
-state. Across a sector's end, a failure once the zero is written -- its
-fsync, the write of the other 18 bytes or of the mark's kind byte (step
-2's second and third writes), or the fsync after either -- leaves the
-zero where an open tried again reads it, durable once its own fsync ran,
+state. A failure once the zero is written -- its fsync, the write of the
+other 18 bytes or of the mark's kind byte (step 2's second and third
+writes), or the fsync after either -- leaves the zero where an open tried again reads it, durable once its own fsync ran,
 and the kind byte perhaps not: that open reads the window's state below
 with no power cut, refused or, in the window's cases, cutting the flipped
 row and the synced rows after it. A failed cut (step 3) leaves the mark
@@ -3035,65 +3032,80 @@ the shorter length of the cut after it, which the next open then judged
 from the kept records' claims alone: the flipped row and those after it
 cut.
 
-One window is left, inside step 2 across a sector's end: between the zero
-and the mark's kind byte. The zero stops the walk at the cut, so D is the
-claim of the records kept alone, and what follows the zero is judged,
-never read (`judge_after`). Where that is the cutting open's D -- the torn
-record ran past the end or did not frame, or nothing past it claimed more
--- the open reads the file as the open that cut it did and cuts at the
-zero, or is refused where a whole record after the zero claims past it (a
-later spill of a dead block an fsync covered; a client's text so made).
-Where the records past the cut raised D and a row between the two points
-fails its sum (`torn-wide`'s shape), that row is judged across what
-follows the zero: refused where a record there claims past it -- the
-records past the torn record, still on the disk until step 3 ("the record
-at 289 fails its checksum, and the whole record at 5692 says the file was
-durable past it", the test's) -- and cut, with every record after it,
-synced ones, where the judgment reaches none. It reaches none in two
-ways, three files the test holds to this window (`window_case`). Every
-record claiming past the row -- one, in each file built -- has its head
-under the 19 bytes the cut writes, which take it: the dead spill whose head the zero is (a block
-that spilled just after an fsync and never landed: the row and the three
-synced after it cut, "a dead spill, 3 bytes before a sector's end"), or
-the one record after a torn record shorter than those bytes, whose head
-the other 18 write over (a row of no text, 13 bytes, torn, then one row,
-the only record claiming the fsync past the flipped row: the row and the
-synced one after it cut, "a torn record shorter than the cut writes, 3
-bytes before a sector's end, then one record", and 12 bytes before). Or
-the torn record's own bytes, a client's text, are made a record whole by
-its sum that claims nothing and then a head whose length runs past the
-end: found before the cut's other 18 bytes reach it, that record sends
-the judgment on to the head, where it stops short of the records that
-claim past the row (the row and the synced one after it cut). So a cut of
-synced rows needs all of a row the disk damaged below D, a crash that
-tore the tail, a power cut in the window -- three fsyncs, about 10 ms
-here -- or a write or an fsync failing there (above), and a cut in the 18
-bytes before a sector's end (18 in 512 cuts). Closing it needs a judgment that
-stops at the cut's zero rather than looking past it: a byte no head of
-this version is, which a judgment reaching it refuses -- a change to how
-an open judges any damaged file, not made here.
+One window is left, inside step 2: between the zero and the mark's kind
+byte. The zero stops the walk at the cut, so D is the claim of the records
+kept alone, and what follows the zero is judged, never read
+(`judge_after`). Where that is the cutting open's D -- the torn record ran
+past the end or did not frame, or nothing past it claimed more -- the open
+reads the file as the open that cut it did and cuts at the zero, or is
+refused where a whole record after the zero claims past it (a later spill
+of a dead block an fsync covered; a client's text so made). Where the
+records past the cut raised D and a row between the two points fails its
+sum (`torn-wide`'s shape), that row is judged across what follows the
+zero: refused where a record there claims past it -- the records past the
+torn record, still on the disk until step 3 ("the record at 289 fails its
+checksum, and the whole record at 5692 says the file was durable past it",
+the test's) -- and cut, with every record after it, synced ones, where the
+judgment reaches none. It reaches none in two ways, three files the test
+holds to this window (`window_case`). Every record claiming past the row
+-- one, in each file built -- has its head under the 19 bytes the cut
+writes, which take it: the dead spill whose head the zero is (a block that
+spilled just after an fsync and never landed: the row and the three synced
+after it cut, "a dead spill"), or the one record after a torn record
+shorter than those bytes, whose head the other 18 write over (a row of no
+text, 13 bytes, torn, then one row, the only record claiming the fsync
+past the flipped row: the row and the synced one after it cut, "a torn
+record shorter than the cut writes, then one record"). Or the torn
+record's own bytes, a client's text, are made a record whole by its sum
+that claims nothing and then a head whose length runs past the end: found
+before the cut's other 18 bytes reach it, that record sends the judgment
+on to the head, where it stops short of the records that claim past the
+row (the row and the synced one after it cut). So a cut of synced rows
+needs all of a row the disk damaged below D, a crash that tore the tail,
+and a power cut in the window -- three fsyncs, about 10 ms here -- or a
+write or an fsync failing there (above): at every marked cut now, where it
+was 18 cuts in 512 while a cut inside a sector wrote its 19 bytes in one
+write (*No sector taken whole*). Closing it needs a judgment that stops at
+the cut's zero rather than looking past it: a byte no head of this version
+is, which a judgment reaching it refuses -- a change to how an open judges
+any damaged file, not made here.
 
-*The sector, an assumption.* That a power cut leaves a 512-byte sector's
-bytes whole or as they were is what the cut assumes, not what every disk
-promises. NVMe promises it: a write no longer than its atomic write unit
-for a power failure (AWUPF, a logical block at least: 512 bytes or 4 KiB)
-that crosses no atomic boundary lands whole or not at all, and so any
-512-byte span inside one block. SATA's standard promises nothing of a
-sector a power cut stops. SQLite assumes less than the cut: that a sector
-is written linearly, from one end, so a power cut keeps a part of it at its
-front or its back. On a disk that tears a sector so, step 2's one write
-inside a sector can be kept in part as a write across a sector's end can,
-with no zero before it -- a front of the mark and the torn record's next
-bytes framing a head anew, or the mark whole and nothing of the head past
-the end -- the states 57f77b58 left (*What came before*): the next open
-may cut the flipped row and the synced rows after it in `torn-wide`'s
-shape, or read a record of the torn record's bytes whole by its sum as a
-write. The three writes hold under such a tear -- a byte alone kept or
-not, the 18 bytes kept at either end from any byte, as the test builds
-them across a sector's end -- and inside a sector too would cost every
-marked cut two writes and two fsyncs more (+257 k instructions and about
-7 ms an open here, as across a sector's end): not done here, as NVMe's
-promise makes them needless.
+*No sector taken whole.* The cut takes no sector to land whole, which a
+disk need not do for a write made through the page cache. NVMe promises it
+of one command: a write no longer than the drive's atomic write unit for a
+power failure (AWUPF, one logical block where the drive says no more) that
+crosses no atomic boundary lands whole or not at all. The cut's bytes
+reach the drive as the writeback of the page that holds them, 4 KiB, which
+on a 512-byte format is eight blocks: past an AWUPF of one block, a
+command the promise says nothing of. It covers the page only on a 4 KiB
+format, or where the drive's AWUPF is 4 KiB or more and the page goes as
+one command. SATA's standard promises nothing of a sector a power cut
+stops. SQLite assumes a sector is written linearly, from one end, so that
+a power cut keeps a part of it at its front or its back, and that a write
+changes no byte outside it (its powersafe overwrite): what the cut now
+assumes, and what the test builds of every write. Until this change
+(2026-12-21) a cut inside a 512-byte sector wrote its 19 bytes in one
+write, taken to land whole as NVMe's promise was read. Torn so, that write
+was kept in part as a write across a sector's end can be, with no zero
+before it: a front of the mark and the torn record's next bytes framing a
+head anew, or the mark whole and nothing of the head past the end -- the
+states 57f77b58 left (*What came before*). The next open could cut the
+flipped row and the synced rows after it in `torn-wide`'s shape, or read a
+record of the torn record's bytes whole by its sum as a write, with no row
+the disk damaged at all. The test as it now is, which tears every write
+from either end, run over that cut (each of its files cut inside a sector)
+failed 395 opens of 8 of its 14 files: 55 read a client's text crafted
+into the torn record as a write, 280 cut the flipped row and the synced
+rows after it, and 60 were refused. So every marked cut takes the three
+writes, which hold under such a tear: a byte alone is kept or not; until
+the mark's kind byte is on the disk the walk stops at the zero, whatever
+part of the 18 bytes after it landed, and once it is those bytes are there
+whole before it. What it costs: two writes and two fsyncs more at an open
+that cuts, and at no other (*Measured*, below), and the window above at
+every marked cut rather than at 18 in 512, where a power cut has the next
+open refuse the file or, with a row the disk damaged below D, cut synced
+rows in the window's three shapes. No state of it reads a client's text as
+a write.
 
 On Windows a view another process maps of the file refuses the cut itself
 (step 3; `cut_refused`, `SetEndOfFile`'s `ERROR_USER_MAPPED_FILE`, the
@@ -3129,31 +3141,38 @@ over no mark; the release build, arm64 macOS; the file the same
 7 123 776): what it costs that no file a power cut leaves of the cut is
 read otherwise but in the window; the browser module the same 862 018
 bytes, none of it built there.
-Held by `a_cut_a_power_cut_stops_at_any_step_opens_as_the_cutting_open_read_it`
+Held by
+`a_cut_a_power_cut_stops_at_any_step_opens_as_the_cutting_open_read_it`
 (fs.rs: from the steps each way an open writes took, every file a power
 cut after each may leave -- each write after the last fsync lost, whole,
-its length alone, and where it crosses a sector's end split at every byte
-either way, and before the first fsync bytes the earlier process never
-synced lost too -- of 30 files: one torn as `torn-wide` is and one whose
-kept rows no fsync covered, torn long and short, each cut inside a sector
-and 3 and 12 bytes before a sector's end, the torn record's bytes from its
-ninth as written, `83 01 ff ff 7f`, a record whole by its sum claiming its
-own start from its ninth byte and from its tenth, and one claiming
-nothing, that head after it; a dead spill; a torn record of 13 bytes, a
-row of no text, then the one record claiming past a flipped row, at the
-same three places; a close's mark, then a torn record. 639 files a power
-cut may leave, each opened every way, read-only too: each as the cutting
-open read it, but in the window above, where 1 080 opens were refused,
-and its three cases cut, 40 opens of the crafted record, 160 of the dead
-spill and 220 of the record after the short torn one (44 files, each
-after the zero's fsync, the other 18 bytes over that record's head kept
-whole or in part), each case held to be reached. On 57f77b58's cut 679
-opens of 52 of the 27 files then built failed: the record whole at the torn record's ninth byte read as a write
-after the mark, inside a sector too; the mark torn across a sector's end
-cutting the flipped and the synced rows or refusing the open; and the
-length cut after a close's mark kept with the mark lost, the flipped row
-and the four after it cut. On the cut's first form an earlier form of the
-test read lost bytes as zeros and cut the synced rows),
+its length alone, or split at every byte either way, inside a sector as
+across one's end, and before the first fsync bytes the earlier process
+never synced lost too -- of 14 files: one torn as `torn-wide` is and one
+whose kept rows no fsync covered, torn long and short, the torn record's
+bytes from its ninth as written, `83 01 ff ff 7f`, a record whole by its
+sum claiming its own start from its ninth byte and from its tenth, and one
+claiming nothing, that head after it; a dead spill; a torn record of 13
+bytes, a row of no text, then the one record claiming past a flipped row;
+a close's mark, then a torn record. Where in a sector each is cut is
+nothing to a cut of three writes at every place: until it was, the files
+were built inside a sector and 3 and 12 bytes before a sector's end, 30 of
+them. 486 files a power cut may leave -- 13 stopped in the zero's write,
+432 in the rest's and 13 in the mark's kind byte's, each of the three held
+to be stopped in at every marked cut -- each opened every way, read-only
+too: each as the cutting open read it, but in the window above, where 850
+opens were refused, and its three cases cut, 40 opens of the crafted
+record, 160 of the dead spill and 110 of the record after the short torn
+one (62 files, each after the zero's fsync, the other 18 bytes over that
+record's head kept whole or in part), each case held to be reached. Over
+the one write a cut inside a sector made before, 395 opens of 8 of the 14
+files failed (*No sector taken whole*). On 57f77b58's cut 679 opens of 52
+of the 27 files then built failed: the record whole at the torn record's
+ninth byte read as a write after the mark, inside a sector too; the mark
+torn across a sector's end cutting the flipped and the synced rows or
+refusing the open; and the length cut after a close's mark kept with the
+mark lost, the flipped row and the four after it cut. On the cut's first
+form an earlier form of the test read lost bytes as zeros and cut the
+synced rows),
 `a_file_an_open_cut_opens_again_as_that_open_read_it` (a file torn as
 `torn-wide` is, cut by each way an open writes and opened again by every
 way, read-only too) and
