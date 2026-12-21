@@ -241,13 +241,16 @@ vector is scaled by a power of two first -- exact, its largest component
 brought to [1, 4), or [2^-23, 1) for a subnormal one -- and made a unit
 one from the sum that then is (`vector::rescale`). One helper decides it
 for every path that makes a unit vector or takes a length: the arena's
-push and a restore's (`unit_of`, `unit_in`, eight at a time natively as
-before), the copies' hash (`find_copy`) and the build without the graph
+push (`Arena::push`, the copy out of line in `push_rescaled`) and a
+restore's (`unit_in`, eight at a time natively as before, `all_normal`),
+the copies' hash (`find_copy`) and the build without the graph
 (`stored_hash`), a query (`normalized`), `order_exactly` (the candidate
 scaled in its read buffer) and `cosine()` and `norm()`. They agree on
 every target as the kernels do: the scaling is a scalar loop, the sums the
 ones each path already took. A vector whose sum is normal -- every
-embedding -- takes the one test `is_normal()` more and keeps its bits, so
+embedding -- takes one test (`normal_sum`: its bits less the least normal's
+held to one bound), standing where a path tested its root against zero,
+and keeps its bits, so
 an arena restored by this build is the one an earlier build pushed, and
 `a_restored_arena_holds_the_vectors_it_had_bit_for_bit` holds vectors of
 1e30, 2e38, 1e-30 and 1e-44 among the others to it. Scaling by the
@@ -280,6 +283,43 @@ back as the base had them measured the same +1.2% and +1.5% to +1.9%: the
 code a cosine query or `put` runs more does not account for it, and the
 search the graph walks for both is a function whose size this change left
 alone (review of #977). It costs the module 1 238 bytes, 708 brotli.
+
+**The one test, and the rest out of line.** The independent check of #977
+found three costs deterministic in its counts: `order_exactly` -- an exact
+`near` and a `rerank` over int8 or bit codes -- 6 instructions a row
+natively and 39 operators in the module (+0.14% to +1.9%), where the zero
+test, the rescale test and the scaling sat inline; a cosine graph's
+restore, 9 instructions a vector natively (+0.2% to +0.8%) and 59 to 98
+operators in the module (+0.1% to +1.1%), a branch a vector in `put_units`
+and `DocMap::insert`'s growth test asked ahead of its length test natively
+and, in the module, `unit_of` and `rescale` called and the `Cow` dropped
+out of line; and an int8 `put` in the module +0.1% to +0.3%. So each hot
+path tests the sum once (`normal_sum`), the test standing for the zero test
+it had (a normal sum's root is no zero), and everything else is out of line
+(`cosine_off`, `push_rescaled`, `units_off`); `rescale` is inlined always,
+`Arena::push` calls `push_scaled` once, and a restore's eight share one
+test of their greatest (`all_normal`); `DocMap::insert` asks for room only
+once the array must grow, as main did. `is_normal()` itself clears the sign
+bit first, an instruction a row more natively and 2 operators in the
+module, and two float compares were 3 instructions and 7 operators more.
+Measured with the check's harnesses -- callgrind in Docker (aarch64 Linux,
+rustc 1.100.0, LTO) and wasmtime's fuel, 1 000 rows and 50 ops at 16, 128
+and 768 dimensions, against the base, the base run again and a control (the
+base with one error string made longer), the two within 19 instructions of
+the base but at 128 dimensions, where the control moved int8's `near` and
+`put` by -209 and +913: natively an exact `near` over int8 is +2
+instructions a row, +0.41%, +0.24% and +0.07%, and a restore 5 a vector
+fewer than the base (-0.48% to -0.12%), `unit_scale`'s own zero test no
+longer taken; in the module an exact `near` over int8 is -0.12% to -0.01%
+and a restore +0.08%, +0.08% and -0.04%, about 6 operators a vector the
+test takes beyond the select it stands for. An int8 `put` in the module
+stays +0.33%, +0.12% and +0.11%, and is not this code: the function entries
+and loops it adds (binaryen's `--log-execution`) are all the allocator's
+(`dlmalloc`'s `tmalloc_large`, `insert_large_chunk`, `insert_small_chunk`),
+whose free chunks a handle's boxed slot (`fennec-wasm`'s `HANDLES`) leaves
+in another order. This build with main's handle table measures +0.002%, and
+main itself with a block taken as each database opens -- the same code, the
+heap in another order -- moves it -0.06% to +0.38%.
 
 ## Flat graph records
 

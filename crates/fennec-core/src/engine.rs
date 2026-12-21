@@ -17,7 +17,9 @@ use crate::sparse::SparseIndex;
 use crate::store::{Store, OP_DEL, OP_PUT};
 use crate::text::{best_first, TextIndex};
 use crate::value::{DataType, DocId, Document, Value, VecPrec};
-use crate::vector::{distance, dot, norm, normalized, rescale, score_from_distance, VectorIndex};
+use crate::vector::{
+    distance, dot, norm, normal_sum, normalized, rescale, score_from_distance, VectorIndex,
+};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
@@ -19472,20 +19474,17 @@ fn order_exactly(
         // thousand allocations.
         let d = match metric {
             Metric::Cosine => {
-                // A vector whose squares sum past an `f32`, or below a
-                // normal one, measured scaled by a power of two
-                // (`vector::rescale`): its norm had been infinite, and the
-                // row put at distance 1 whatever its direction.
-                let mut sq = dot(&buf, &buf);
-                if let Some(p) = rescale(&buf, sq) {
-                    buf.iter_mut().for_each(|x| *x *= p);
-                    sq = dot(&buf, &buf);
-                }
-                let n = sq.sqrt();
-                if n == 0.0 {
-                    1.0
-                } else {
-                    1.0 - dot(&q, &buf) / n
+                // A normal sum of squares -- every vector an embedding
+                // holds -- is the one test a row, standing for the zero
+                // test, as its root is no zero; the rest is out of line
+                // (`cosine_off`). Inline, the two tests and the rescale
+                // had cost 6 instructions a row natively and 39 operators
+                // in the browser module, up to 1.9% of an exact `near`
+                // over codes; this is 2 natively and none in the module.
+                let sq = dot(&buf, &buf);
+                match normal_sum(sq) {
+                    true => 1.0 - dot(&q, &buf) / sq.sqrt(),
+                    false => cosine_off(&q, &mut buf, sq),
                 }
             }
             _ => distance(metric, &q, &buf),
@@ -19503,6 +19502,26 @@ fn order_exactly(
         h.1 = score_from_distance(metric, -h.1);
     }
     Ok((out, read))
+}
+
+/// [`order_exactly`]'s cosine distance from the unit `q` to `buf`, whose
+/// squares sum to `sq`, no normal `f32`. A vector whose sum is past an
+/// `f32`, or below a normal one, is measured scaled by a power of two
+/// (`vector::rescale`): its norm had been infinite, and the row put at
+/// distance 1 whatever its direction. A zero vector is at 1.
+#[cold]
+#[inline(never)]
+fn cosine_off(q: &[f32], buf: &mut [f32], mut sq: f32) -> f32 {
+    if let Some(p) = rescale(buf, sq) {
+        buf.iter_mut().for_each(|x| *x *= p);
+        sq = dot(buf, buf);
+    }
+    let n = sq.sqrt();
+    if n == 0.0 {
+        1.0
+    } else {
+        1.0 - dot(q, buf) / n
+    }
 }
 
 /// What `near` searches: a vector index, and when the index holds codes

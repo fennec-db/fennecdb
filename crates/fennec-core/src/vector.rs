@@ -1020,8 +1020,12 @@ fn flush_units(arena: &mut Arena, batch: &mut Vec<f32>, dim: usize, unit: bool) 
             let mut vs = batch.chunks_exact(dim);
             flat_sqs8(std::array::from_fn(|_| vs.next().unwrap_or(&[])))
         };
-        for (v, sq) in batch.chunks_exact_mut(dim).zip(sqs) {
-            let inv = unit_in(v, sq);
+        let mut inv = [1.0f32; 8];
+        match all_normal(&sqs) {
+            true => inv = sqs.map(|sq| 1.0 / sq.sqrt()),
+            false => units_off(batch.chunks_exact_mut(dim), sqs, &mut inv),
+        }
+        for (v, inv) in batch.chunks_exact(dim).zip(inv) {
             arena.push_scaled(v, inv);
         }
     } else {
@@ -1064,12 +1068,34 @@ fn unit_scale(sq: f32) -> f32 {
 /// a restore's, the copies' hash, a query, the build without the graph,
 /// `order_exactly` and `cosine()` and `norm()` -- so they agree, as the
 /// kernels do, on every target.
-#[inline]
+///
+/// Inlined always, as the one test it is: the browser module had called
+/// it, a call a vector pushed ([`Arena::push`]).
+#[inline(always)]
 pub(crate) fn rescale(v: &[f32], sq: f32) -> Option<f32> {
-    match sq.is_normal() {
+    match normal_sum(sq) {
         true => None,
         false => rescale_off(v, sq),
     }
+}
+
+/// Whether `sq`, a sum of squares -- no less than zero, or NaN -- is a
+/// normal `f32`, the test a vector's hot path makes ([`rescale`]): its
+/// bits less the least normal's below `0x7f00_0000`, one subtraction and
+/// one compare. A negative sum, which squares never give, reads as not
+/// normal. [`f32::is_normal`], which clears the sign bit first, was an
+/// instruction a row more of an exact `near` natively and 2 operators more
+/// in the browser module; two float compares, `>= MIN_POSITIVE` and
+/// `< INFINITY`, 3 instructions and 7 operators more.
+#[inline(always)]
+pub(crate) fn normal_sum(sq: f32) -> bool {
+    past_least_normal(sq) < 0x7f00_0000
+}
+
+/// `sq`'s bits less the least normal `f32`'s, wrapping: [`normal_sum`]'s.
+#[inline(always)]
+fn past_least_normal(sq: f32) -> u32 {
+    sq.to_bits().wrapping_sub(f32::MIN_POSITIVE.to_bits())
 }
 
 /// [`rescale`] past a normal sum, out of line: the common path is the one
@@ -1119,6 +1145,28 @@ fn unit_in(v: &mut [f32], sq: f32) -> f32 {
     match rescale(v, sq) {
         None => unit_scale(sq),
         Some(p) => rescale_in(v, p),
+    }
+}
+
+/// Whether eight sums of squares are all [`normal_sum`]s, as every
+/// embedding's is: the greatest of their [`past_least_normal`]s tested, so
+/// a restore's eight share one branch, and their scales are then
+/// [`unit_scale`]'s with no test of its own. A branch a vector
+/// ([`unit_in`]'s) had cost about 7 instructions a vector natively, 0.2 to
+/// 0.8% of a cosine graph's restore; this, 5 fewer than `unit_scale`'s.
+#[inline]
+fn all_normal(sq: &[f32; 8]) -> bool {
+    sq.iter().map(|&s| past_least_normal(s)).fold(0, u32::max) < 0x7f00_0000
+}
+
+/// The eight [`unit_in`] scales of `vs`, whose sums of squares are `sq`,
+/// into `inv` where [`all_normal`] is not: out of line, each the scale the
+/// common path gives where its sum is normal.
+#[cold]
+#[inline(never)]
+fn units_off<'a>(vs: impl Iterator<Item = &'a mut [f32]>, sq: [f32; 8], inv: &mut [f32; 8]) {
+    for ((v, sq), inv) in vs.zip(sq).zip(inv) {
+        *inv = unit_in(v, sq);
     }
 }
 
@@ -1212,8 +1260,9 @@ impl Part<'_> {
         let mut inv = [1.0f32; 8];
         if unit && n == 8 && BATCH_NORMS {
             let sq = flat_sqs8(std::array::from_fn(|j| &raws[j][..]));
-            for j in 0..n {
-                inv[j] = unit_in(&mut raws[j], sq[j]);
+            match all_normal(&sq) {
+                true => inv = sq.map(|sq| 1.0 / sq.sqrt()),
+                false => units_off(raws.iter_mut().map(|v| &mut v[..]), sq, &mut inv),
             }
         } else if unit {
             for j in 0..n {
@@ -2467,14 +2516,38 @@ impl Arena {
     /// (cosine). On the f32 path normalisation happens in place on the arena,
     /// so there is no intermediate `Vec` allocation; on the f16 path the
     /// scale is applied during the conversion anyway.
+    ///
+    /// One call of [`Self::push_scaled`], which the browser module inlines
+    /// so, and on the common path one [`normal_sum`] test: a call an arm
+    /// had put its 219 operators out of line, and a copy-or-not (`unit_of`,
+    /// its `Cow` dropped) cost the module 50 to 90 operators a vector, up
+    /// to 1.1% of a cosine graph's restore. The test is about 6 operators
+    /// a vector more than `unit_scale`'s zero test it stands for, 0.08% of
+    /// a restore of 16 dimensions in the module, which pushes a vector at a
+    /// time (natively eight, [`all_normal`]).
     fn push(&mut self, raw: &[f32], unit: bool) {
-        match unit {
-            true => {
-                let (raw, inv) = unit_of(raw, flat_sq(raw));
-                self.push_scaled(&raw, inv);
-            }
-            false => self.push_scaled(raw, 1.0),
-        }
+        let inv = match unit {
+            // A normal sum's root is no zero: `unit_scale` with no test of
+            // its own, the one this makes standing for it.
+            true => match flat_sq(raw) {
+                sq if normal_sum(sq) => 1.0 / sq.sqrt(),
+                sq => match rescale(raw, sq) {
+                    None => unit_scale(sq),
+                    Some(p) => return self.push_rescaled(raw, p),
+                },
+            },
+            false => 1.0,
+        };
+        self.push_scaled(raw, inv);
+    }
+
+    /// [`Self::push`] of `raw` past a normal sum, out of line: its copy
+    /// scaled by `p`, whose sum is normal, pushed as `unit_of` makes it.
+    #[cold]
+    #[inline(never)]
+    fn push_rescaled(&mut self, raw: &[f32], p: f32) {
+        let v: Vec<f32> = raw.iter().map(|x| x * p).collect();
+        self.push(&v, true);
     }
 
     /// Pushes `raw` times `inv`, the scale [`unit_scale`] gave it.

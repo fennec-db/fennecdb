@@ -1527,27 +1527,27 @@ impl DocMap {
         // In the array, or past its end within main's gap -- `id - main's
         // length <= MAX_DENSE_GAP` -- below the floor `at` wraps, asked
         // first: one write into a slot for both, as main's had.
-        // Apart too where the browser module's memory has no room to grow
-        // the array to the slot ([`doubled_or_short`]).
-        let slotted = at < len
-            || (id >= self.floor
-                && at - len < MAX_DENSE_GAP
-                && ((at as usize) < self.dense.capacity() || self.grow(at as usize + 1)));
-        let old = match slotted {
-            true => {
+        let old = 'old: {
+            if at < len || (id >= self.floor && at - len < MAX_DENSE_GAP) {
                 let i = at as usize;
                 if i >= self.dense.len() {
+                    // Apart where the browser module's memory has no room
+                    // to grow the array to the slot ([`doubled_or_short`]):
+                    // asked only once it must grow, as main's array was.
+                    if i >= self.dense.capacity() && !self.grow(i + 1) {
+                        break 'old self.put_apart(id, n);
+                    }
                     self.dense.resize(i + 1, 0);
                 }
-                match std::mem::replace(&mut self.dense[i], n) {
+                break 'old match std::mem::replace(&mut self.dense[i], n) {
                     0 => {
                         self.front += (i < self.front_end) as usize;
                         self.take_sparse(id)
                     }
                     old => old,
-                }
+                };
             }
-            false => self.put_apart(id, n),
+            self.put_apart(id, n)
         };
         if old != 0 {
             return Some(old);
