@@ -256,6 +256,14 @@ when a statement is defined or dropped: the server says
 Claude Code takes from one tool before it warns. A tenant node's quotas hold
 an agent's calls as they hold a client's requests.</p>
 
+<p>The rate counts calls begun. Calls running at once are held by
+<code>--max-connections</code> and, on a tenant node, the tenant's requests
+quota, as <code>/query</code>'s are. No call is cancelled: neither
+<code>notifications/cancelled</code> nor a closed connection stops one that
+runs, and a write may land after its client has gone. A write that was cut
+may have been made, and <code>/_mcp</code> takes no
+<code>Idempotency-Key</code> to make a retry safe.</p>
+
 <h2 id="security">Security</h2>
 
 <ul>
@@ -266,6 +274,16 @@ an agent's calls as they hold a client's requests.</p>
     sees exactly what its <code>/query</code> sees. <code>schema</code> lists
     only the collections it may read and counts none of their rows, and on a
     tenant node the token reaches only the tenant its claim names.</li>
+  <li><b>The bearer token is all the authorization there is.</b> The
+    endpoint takes the token as configured in the agent's client, in a header,
+    and offers no OAuth discovery: a client that can only sign in through
+    OAuth cannot use it.</li>
+  <li><b>What an agent reads is data, not instructions.</b> A tool's
+    description is the statement's comment, written only by the server's token
+    and audited, so it carries the operator's trust; the rows a tool returns
+    and the memories <code>recall</code> finds are untrusted text a model
+    should not obey. Without a policy, every agent on the server's token
+    shares one memory.</li>
   <li><b>Writes are off unless asked for.</b> <code>--mcp-write</code> adds
     <code>write</code>, and <code>--mcp-memory</code> the memory tools alone.
     <code>write</code> runs <code>put</code>, <code>insert</code>,

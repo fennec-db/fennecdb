@@ -1200,7 +1200,7 @@ names, read again at every fetch as EKS rotates it, else
 <code>AWS_CONTAINER_AUTHORIZATION_TOKEN</code> — asked within 5 s, and
 again five minutes before they expire. Profiles in
 <code>~/.aws</code>, SSO, EC2's instance metadata and web identity (EKS's IAM roles for service
-accounts) are not read, EKS Pod Identity is; on a machine with the AWS CLI,
+accounts) are not read; EKS Pod Identity's container credentials are. On a machine with the AWS CLI,
 <code>eval "$(aws configure export-credentials --format env)"</code> sets
 the variables. The region is <code>AWS_REGION</code>, else
 <code>AWS_DEFAULT_REGION</code>; with a store of its own and neither,
@@ -1345,6 +1345,9 @@ fennec restore /backups/archive before.fennec --to 2026-09-22T10:14:59Z \
 
 fennec backup http://primary:8080 today.sealed --key-file /secrets/archive.key
 fennec restore today.sealed today.fennec --key-file /secrets/archive.key</pre>
+
+<p>A sealed image is opened whole in memory by <code>restore</code> and
+<code>verify</code>, about twice its size at the peak; a plain one streams.</p>
 
 <details class="deep"><summary>How archives and backups are sealed</summary>
 <p>One archive key reads every tenant's archive on a node: tenants never hold

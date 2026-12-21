@@ -391,8 +391,10 @@ anyone but the router's token, a relaying router or the global entry
 naming its client (`Router::elsewhere`, `Router::vouches_for`). Until
 #677 (G14 F4) a missing tenant was the router's 404, before any token,
 v0.1.5 to v0.2.0, and one of another region a 503 naming it, from v0.1.11.
-*Not defended*: the router judges no token on `/t/` (the node does); a
-router without a token is an open server; a node dialed over `http://`
+*Not defended*: the router judges no token on `/t/` (the node does); the
+routers of a deployment share one `--token`, across its regions too, so a
+taken router's reaches every region's `/_shard/`: one trust domain, rotated
+together; a router without a token is an open server; a node dialed over `http://`
 sees its admin token in the clear; a tenant the global directory homes in
 this router's region and its own directory does not hold yet -- moving, or
 being made -- is a 503 naming the region to anyone
