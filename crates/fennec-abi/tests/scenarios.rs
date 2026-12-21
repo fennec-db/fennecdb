@@ -557,7 +557,7 @@ impl Run {
             "error" => {
                 let c = shape_collection(self);
                 let mut data = Vec::new();
-                for k in ["error", "status", "code"] {
+                for k in ["error", "status", "code", "retry_after"] {
                     if let Some(v) = member(step, k) {
                         data.push((k, v.clone()));
                     }

@@ -376,6 +376,7 @@ class Run {
         const data = { error: st.error };
         if ('status' in st) data.status = st.status;
         if ('code' in st) data.code = st.code;
+        if ('retry_after' in st) data.retry_after = st.retry_after;
         this.event(st.shape ?? 0, 'error', data);
         break;
       }
