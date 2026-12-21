@@ -200,12 +200,19 @@ internal object Json {
             null -> out.append("null")
             is String -> quote(v, out)
             is Boolean -> out.append(v)
-            is Long, is Int, is Short, is Byte, is AtomicLong, is AtomicInteger -> out.append(v.toString())
+            is Long, is Int, is Short, is Byte -> out.append(v.toString())
             is Float -> out.append(number(v))
             is Double -> out.append(number(v))
-            is BigInteger -> out.append(integer(v))
-            is BigDecimal -> out.append(decimal(v))
-            is Number -> out.append(number(v.toDouble()))
+            // Inside `Number`'s branch: the kinds above, a list and a map
+            // test no more types than they did.
+            is Number -> out.append(
+                when (v) {
+                    is BigInteger -> integer(v)
+                    is BigDecimal -> decimal(v)
+                    is AtomicLong, is AtomicInteger -> v.toString()
+                    else -> number(v.toDouble())
+                },
+            )
             is FloatArray -> list(v.size, out) { out.append(number(v[it])) }
             is DoubleArray -> list(v.size, out) { out.append(number(v[it])) }
             is IntArray -> list(v.size, out) { out.append(v[it]) }
