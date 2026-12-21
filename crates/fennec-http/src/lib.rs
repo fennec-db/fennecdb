@@ -5448,8 +5448,9 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         // line runs, and stops there as at an error: measured once the
         // last had run, a refusal would tell the lines made as not made.
         // A block's are held as its answer is written, before it lands.
+        let unheld = block || cfg.max_answer_bytes == usize::MAX;
         let r = r.map(|r| visible(who, r)).and_then(|r| {
-            match block || !reads_line(&guard, stmt) || api::line_within(&r, &mut room) {
+            match unheld || !reads_line(&guard, stmt) || api::line_within(&r, &mut room) {
                 true => Ok(r),
                 false => Err((past_stop(cfg.max_answer_bytes), true)),
             }
