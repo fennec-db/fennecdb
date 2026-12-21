@@ -1366,7 +1366,7 @@ fn hex4(digits: &[u8]) -> Option<u32> {
 enum Unwritten {
     /// A character under U+0020, which a string holds escaped.
     Control,
-    /// A `\` before a character other than the eight it escapes.
+    /// A `\` before a character no escape of RFC 8259's starts with.
     Escape,
     /// A `\u` and something other than four hex digits.
     Hex,
