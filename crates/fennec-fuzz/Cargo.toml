@@ -23,6 +23,8 @@ fennec-http.workspace = true
 fennec-import.workspace = true
 fennec-bucket.workspace = true
 fennec-archive.workspace = true
+# A replica's sync, whose stream is read from the server it syncs with.
+fennec-abi = { workspace = true, features = ["sync"] }
 
 [[test]]
 name = "all"

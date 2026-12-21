@@ -483,6 +483,7 @@ dependencies = [
 name = "fennec-fuzz"
 version = "0.2.0"
 dependencies = [
+ "fennec-abi",
  "fennec-archive",
  "fennec-bucket",
  "fennec-core",
