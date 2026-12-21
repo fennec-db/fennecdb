@@ -3575,7 +3575,8 @@ mod tests {
     /// where 103 fill the part.
     #[test]
     fn a_seeds_next_page_is_sized_by_its_widest_rows() {
-        let room = SEED_PART - 10_000;
+        // A room of its own, not `SEED_PART`'s: a simulation's is 1 KiB.
+        let room = 1_038_576;
         let average = (1_100, 100_000 + 1_000_000);
         assert_eq!(next_page(room, average, (100, 1_000_000)), room / 10_000);
         // Rows growing narrower: the average, which is the wider.
