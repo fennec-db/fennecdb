@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+Fixed:
+
+- A replica's requests and streams are bounded in time: 30 s for each
+  64 KiB of a request's body to go, for its answer's head once the body
+  went and for each piece of the answer, 90 s for a stream's head and
+  pieces; a large write over a slow uplink is bounded by its progress, not
+  its length. Past a bound the request is aborted and its connection
+  closed; a write goes again under its key, a stream opens again from its
+  cursor. A proxy that took a write and never answered held it, and every
+  write behind it, until the app went offline and online again.
+- `setOnline(false)` while a stream connects closes it as it connects,
+  where it opened anyway and stayed open beside the next.
+- A call after `close()` -- `changes`, `sync`, `flush`, `checkpoint`,
+  `warm`, `replica.refresh()`, `ready()`, `pushed()`, a live query listened
+  to -- throws a `FennecException` of `FennecCode.misuse`, as `run` does,
+  where it waited for good; so does a `ready()` or `pushed()` waiting at
+  the close.
+
 Changed before 1.0, which freezes the API:
 
 - `tokenProvider` is handed a `TokenRefusal` -- `errorCode`, `expired`,

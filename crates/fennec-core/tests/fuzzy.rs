@@ -568,3 +568,153 @@ fn under_accents_a_word_typed_with_them_reads_its_spelling() {
     );
     assert_eq!(r.facets[0].values.len(), 2, "{:?}", r.facets);
 }
+
+/// Every way a statement reads its words loosely: ranked, as a filter
+/// beside `order` and `count`, with a facet, with `highlight()`, and
+/// ranking no row at all.
+const LOOSE_FORMS: [&str; 9] = [
+    "get d select n match body $1 fuzzy limit 10",
+    "get d select n match body $1 prefix limit 0",
+    "get d select n match body $1 fuzzy 1 limit 10",
+    "get d select n match body $1 prefix limit 10",
+    "get d select n match body $1 fuzzy prefix limit 10",
+    "get d select n match body $1 fuzzy order n",
+    "get d match body $1 prefix count",
+    "get d select n match body $1 prefix limit 1 facet n",
+    r#"get d select n, highlight(body, "[", "]") match body $1 fuzzy limit 10"#,
+];
+
+/// A word `fuzzy` or `prefix` reads loosely holds 255 characters at most
+/// (`text::MAX_LOOSE_CHARS`): one more refuses the query, naming the bound
+/// and the word's length -- over an empty collection too, the refusal the
+/// query's own -- never a word cut. A word read plainly, or one `prefix`
+/// reads before its last, is no question of it: no walk reads it.
+#[test]
+fn a_word_read_loosely_holds_255_characters_at_most() {
+    let max = fennec_core::text::MAX_LOOSE_CHARS;
+    assert_eq!(max, 255);
+    let mut db = Database::new();
+    exec(&mut db, "create collection d (n int, body text @text)", &[]);
+    // A letter of two bytes no fold makes one.
+    let at = "ж".repeat(max);
+    let over = format!("{at}ж");
+    let refused = |db: &Database, q: &str| {
+        for sql in LOOSE_FORMS {
+            let e = error(db, sql, &[Value::Text(q.into())]);
+            assert!(
+                e.contains(&format!("reads a word of {} characters", max + 1))
+                    && e.contains(&format!("holds {max} at most: refused rather than cut")),
+                "{sql}: {e}"
+            );
+        }
+    };
+    refused(&db, &over);
+    for (n, body) in [
+        at.clone(),
+        format!("{}з", "ж".repeat(max - 1)),
+        over.clone(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        exec(
+            &mut db,
+            "put d {n: $1, body: $2}",
+            &[Value::Int(n as i64), Value::Text(body)],
+        );
+    }
+    refused(&db, &over);
+    // Characters, not bytes: 255 two-byte letters are taken, and found.
+    for sql in LOOSE_FORMS {
+        rows(&db, sql, &[Value::Text(at.clone())]);
+    }
+    let sorted = |sql: &str, q: &str| {
+        let mut got = ns(&db, sql, q);
+        got.sort();
+        got
+    };
+    let fuzzy = "get d select n match body $1 fuzzy limit 10";
+    let prefix = "get d select n match body $1 prefix limit 10";
+    assert_eq!(sorted(fuzzy, &at), [0, 1, 2]);
+    assert_eq!(sorted(prefix, &at), [0, 2]);
+    // The word past it plainly is a term like any, and so is one before
+    // the last under `prefix`.
+    assert_eq!(ns(&db, "get d select n match body $1 limit 10", &over), [2]);
+    let before = format!("{over} {at}");
+    assert_eq!(sorted(prefix, &before), [0, 2]);
+    let e = error(&db, fuzzy, &[Value::Text(before.clone())]);
+    assert!(
+        e.contains("`match ... fuzzy` reads a word of 256 characters"),
+        "{e}"
+    );
+}
+
+/// The stack a statement over a 100 000-letter word runs on below: what a
+/// walk of a frame or two a letter of it -- the word's length rather than
+/// the query's -- overflows many times over, natively and in a test's
+/// unoptimised build alike.
+const SMALL_STACK: usize = 1 << 20;
+
+/// A word as long as a row may hold is walked no deeper than the query's
+/// word: `fuzzy` and `prefix` at the bound, and a short prefix whose
+/// words below are the long one, answer on a small stack, the long word
+/// itself refused rather than walked.
+#[test]
+fn a_long_indexed_word_is_walked_as_deep_as_the_query() {
+    let max = fennec_core::text::MAX_LOOSE_CHARS;
+    let mut db = Database::new();
+    exec(&mut db, "create collection d (n int, body text @text)", &[]);
+    let long = "a".repeat(100_000);
+    let at = "a".repeat(max);
+    let near = format!("{}b", "a".repeat(max - 1));
+    for (n, body) in [long.clone(), at.clone(), near.clone(), "aab".into()]
+        .into_iter()
+        .enumerate()
+    {
+        exec(
+            &mut db,
+            "put d {n: $1, body: $2}",
+            &[Value::Int(n as i64), Value::Text(body)],
+        );
+    }
+    let sorted = |sql: &str, q: &str| {
+        let mut got = ns(&db, sql, q);
+        got.sort();
+        got
+    };
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("a_long_indexed_word_is_walked_as_deep_as_the_query".into())
+            .stack_size(SMALL_STACK)
+            .spawn_scoped(s, || {
+                let fuzzy = "get d select n match body $1 fuzzy limit 10";
+                let prefix = "get d select n match body $1 prefix limit 10";
+                let both = "get d select n match body $1 fuzzy prefix limit 10";
+                assert_eq!(sorted(fuzzy, &at), [1, 2]);
+                assert_eq!(sorted(prefix, &at), [0, 1]);
+                assert_eq!(sorted(both, &at), [0, 1, 2]);
+                // A short prefix: the long word is among the words below
+                // it, read in a loop, as is every word two letters begin.
+                assert_eq!(sorted(prefix, "aa"), [0, 1, 2, 3]);
+                assert_eq!(sorted(both, "aaaaa"), [0, 1, 2]);
+                let r = rows(
+                    &db,
+                    "get d match body $1 prefix count",
+                    &[Value::Text("aa".into())],
+                );
+                assert_eq!(r.rows[0].values, [Value::Int(4)]);
+                // The long word itself: a term plainly, refused loosely.
+                assert_eq!(ns(&db, "get d select n match body $1 limit 10", &long), [0]);
+                for sql in LOOSE_FORMS {
+                    let e = error(&db, sql, &[Value::Text(long.clone())]);
+                    assert!(
+                        e.contains("reads a word of 100000 characters"),
+                        "{sql}: {e}"
+                    );
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    });
+}

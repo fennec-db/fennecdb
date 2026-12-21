@@ -22,7 +22,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "json",
-        about: "fennec_core::json: parse_json, parse, a page's documents and a query's parameters; what parses is written back and read as itself",
+        about: "fennec_core::json: parse_json, parse, a page's documents and a query's parameters; what parses is written back and read as itself, written with every character past ASCII escaped too, and each string it holds is the one the standard library decodes from its UTF-16 units, a lone surrogate U+FFFD",
         max_len: 64 << 10,
         smoke: 70_000,
         seeds: json_seeds,
@@ -410,6 +410,8 @@ const JSON_TOKENS: &[&[u8]] = &[
     b"\\u",
     b"\\ud800",
     b"\\udc00",
+    b"\\ud83d\\ude00",
+    b"\\uDBFF\\uDFFF",
     b"\\u0000",
     b"null",
     b"true",
@@ -443,6 +445,7 @@ fn json_seeds() -> Vec<Vec<u8>> {
         r#"[{"id": 1, "title": "a", "v": [0.1, 0.2]}, {"id": 2, "meta": {"lang": "tr"}}]"#,
         r#"{"q": "get docs", "params": [1, "two", [3, 4], {"five": 5}]}"#,
         r#""\ud800""#,
+        r#"{"\ud83d\ude00": ["\u00e9\ud83d\ude00x", "\ude00\ud83d", "\ud83d\ud83d\ude00"]}"#,
         r#"{"a": 1, "a": 2}"#,
     ]
     .iter()
@@ -503,7 +506,105 @@ fn json(data: &[u8]) {
             again.cmp_value(&v) == std::cmp::Ordering::Equal,
             "{text:?} read as {v:?}, written as {out:?}, read back as {again:?}"
         );
+        // Written as Python's `json.dumps` and .NET's `Utf8JsonWriter`
+        // write it, every character past ASCII an escape and one past the
+        // BMP a pair, it reads as itself too: read a half at a time, every
+        // such character came back as two U+FFFD, and the round trip above,
+        // whose writer escapes none, never met a pair.
+        let escaped = ascii_escaped(&out);
+        let again = json::parse_json(&escaped)
+            .unwrap_or_else(|e| panic!("{escaped:?} written, then refused: {e}"));
+        assert!(
+            again.cmp_value(&v) == std::cmp::Ordering::Equal,
+            "{text:?} read as {v:?}, written as {escaped:?}, read back as {again:?}"
+        );
+        // Each string the text holds is the one the standard library
+        // decodes from the UTF-16 units it says (`char::decode_utf16`), a
+        // lone surrogate U+FFFD: a wrong decode reads the same both ways
+        // round, and only a reader beside it sees it. Members are sorted
+        // by key, so the strings are compared as a sorted list.
+        let mut read = Vec::new();
+        strings_in(&v, &mut read);
+        let mut said = strings_said(&text);
+        read.sort();
+        said.sort();
+        assert_eq!(read, said, "{text:?} read as {v:?}");
     }
+}
+
+/// `text` with every character past ASCII written as its `\u` escapes, a
+/// pair for one past the BMP.
+fn ascii_escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c.is_ascii() {
+            true => out.push(c),
+            false => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every key and text in `v`.
+fn strings_in(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Text(t) => out.push(t.clone()),
+        Value::List(items) => items.iter().for_each(|v| strings_in(v, out)),
+        Value::Object(members) => {
+            for (k, v) in members {
+                out.push(k.clone());
+                strings_in(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every string a JSON text the reader took says, decoded apart from it:
+/// its characters' and its escapes' UTF-16 units, an unknown escape the
+/// character it escapes, as the reader takes one, put together by the
+/// standard library.
+fn strings_said(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut units: Vec<u16> = Vec::new();
+        let unit = |units: &mut Vec<u16>, c: char| {
+            units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+        };
+        loop {
+            match chars.next().expect("a string the reader took ends") {
+                '"' => break,
+                '\\' => match chars.next().expect("an escape the reader took") {
+                    'n' => unit(&mut units, '\n'),
+                    't' => unit(&mut units, '\t'),
+                    'r' => unit(&mut units, '\r'),
+                    'b' => unit(&mut units, '\u{8}'),
+                    'f' => unit(&mut units, '\u{c}'),
+                    'u' => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        let code = u16::from_str_radix(&hex, 16).expect("four digits");
+                        units.push(code);
+                    }
+                    other => unit(&mut units, other),
+                },
+                c => unit(&mut units, c),
+            }
+        }
+        out.push(
+            char::decode_utf16(units)
+                .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect(),
+        );
+    }
+    out
 }
 
 // ------------------------------------------------------------- fennecql
@@ -2644,7 +2745,10 @@ const BUCKET_XML_TOKENS: &[&[u8]] = &[
 /// Answers a store gives -- listings, an upload begun, a completed upload
 /// and one whose `200` holds an error, a listing of uploads, an error --
 /// and listings that say what no store should: out of order, outside the
-/// prefix, a size past `u64`, a page cut short that names no next.
+/// prefix, a size past `u64`, a page cut short that names no next, a page
+/// that does not say whether it is the last, a page of uploads cut short
+/// that names no upload id, a key or an upload id holding a control
+/// character or a reference to one XML does not allow.
 fn bucket_xml_seeds() -> Vec<Vec<u8>> {
     let list = |contents: &str, more: &str| {
         format!(
@@ -2673,6 +2777,17 @@ fn bucket_xml_seeds() -> Vec<Vec<u8>> {
         "\n\n   <Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>".to_string(),
         "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>p/b</NextKeyMarker><NextUploadIdMarker>2</NextUploadIdMarker><Upload><Key>p/a</Key><UploadId>1</UploadId></Upload><Upload><Key>p/b</Key><UploadId>2</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
         "<Error><Code>SignatureDoesNotMatch</Code><Message>m</Message><StringToSign>s</StringToSign></Error>".to_string(),
+        // Refused since 20 December 2026: a page saying nothing of its end
+        // (read as the last), a page of uploads cut short naming no upload
+        // id or an empty one (sent on as an empty marker), and control
+        // characters in a key or an id, raw or as references.
+        list(&c("p/a", "1"), ""),
+        "<ListMultipartUploadsResult><Upload><Key>p/a</Key><UploadId>1</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
+        "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>p/a</NextKeyMarker><Upload><Key>p/a</Key><UploadId>1</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
+        "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>p/a</NextKeyMarker><NextUploadIdMarker></NextUploadIdMarker><Upload><Key>p/a</Key><UploadId>1</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
+        list(&format!("{}{}", c("p/a&#1;", "1"), c("p/b&#10;c", "1")), "<IsTruncated>false</IsTruncated>"),
+        list(&format!("{}{}", c("p/a\u{1b}[2J", "1"), c("p/b&#xFFFE;", "1")), "<IsTruncated>false</IsTruncated>"),
+        "<ListMultipartUploadsResult><IsTruncated>false</IsTruncated><Upload><Key>p/a&#13;</Key><UploadId>1&#10;</UploadId></Upload></ListMultipartUploadsResult>".to_string(),
     ];
     let mut s = Vec::new();
     for d in &docs {
@@ -2703,6 +2818,7 @@ fn bucket_xml(data: &[u8]) {
                 let mut before = after;
                 for (k, _) in &p.keys {
                     assert!(k.starts_with("p/") && k.len() <= MAX_KEY && k.as_str() > before);
+                    assert!(!k.bytes().any(|b| b.is_ascii_control()));
                     before = k;
                 }
                 assert!(p
@@ -2721,11 +2837,15 @@ fn bucket_xml(data: &[u8]) {
         }
         4 => {
             if let Ok(u) = uploads_page(x, "p/") {
+                let named = |t: &str| {
+                    !t.is_empty() && t.len() <= MAX_KEY && !t.bytes().any(|b| b.is_ascii_control())
+                };
                 assert!(u.uploads.len() <= MAX_ENTRIES);
                 assert!(u
                     .uploads
                     .iter()
-                    .all(|(k, id)| k.starts_with("p/") && !id.is_empty()));
+                    .all(|(k, id)| k.starts_with("p/") && named(k) && named(id)));
+                assert!(u.next.as_ref().is_none_or(|(k, id)| named(k) && named(id)));
             }
         }
         5 => {

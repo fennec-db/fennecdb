@@ -270,6 +270,21 @@ existence check walks the whole way down — a row is only kept if it has a
 descendant that is itself kept. Nothing acts at a distance, and the flag means
 the same thing wherever it is written.</p>
 
+<p>Parents that share a key share its answer. What a key's children come to
+— which pass the level's <code>where</code>, whether <code>required</code>
+keeps the parent, what a level that folds makes of them — depends on the key
+alone, so once working it out has tested more than 64 children, the levels
+below counted, a level keeps it for the rest of the statement rather than
+working it out again for each parent, and a chain costs its buckets rather
+than their product: 2 000 parents under one key whose 2 000 children
+<code>required</code> passes none of took 120 ms and take 0.21 ms, three
+such levels of 200 took 212 ms and take 0.04 ms. A key whose answer took 64
+tests or fewer is worked out again for each parent that leads to it. In a
+<a href="/docs/fennecql#named-statements">named statement</a> every level's
+children count against <code>--call-max-rows</code>: a kept key's once, any
+other each time it is worked out. 1 000 parents under one key of 100
+children are charged 1 100 rows; under one key of 10 children, 11 000.</p>
+
 <p><code>lookup</code> combines with neither <code>near</code>,
 <code>match</code> nor <code>rerank</code>: each ranks one collection's
 documents, and a score spanning a parent and its children has no defensible

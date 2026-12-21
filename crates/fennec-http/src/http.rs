@@ -91,6 +91,15 @@ impl Request {
     pub fn segments(&self) -> Vec<&str> {
         self.path.split('/').filter(|s| !s.is_empty()).collect()
     }
+
+    /// The first of [`segments`](Self::segments), made without its `Vec`:
+    /// a route asking the first alone, on a path many requests take, pays
+    /// no allocation for it -- a node's `/_replication` check asked it of
+    /// [`segments`](Self::segments) and cost every `/_admin/` request 700
+    /// to 1000 instructions, 2% (callgrind).
+    pub fn first_segment(&self) -> Option<&str> {
+        self.path.split('/').find(|s| !s.is_empty())
+    }
 }
 
 /// A parse error: maps directly onto an HTTP status.

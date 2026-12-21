@@ -101,6 +101,7 @@ right; so does going past the nesting depths and the path length.</p>
 <tbody>
 <tr><td><code>near</code>, <code>match</code>, <code>fuse</code> ranking (<code>limit + offset</code>)</td><td class="n"><b>10 000 rows</b></td><td>a query error when exceeded, by a number written or a parameter's (<code>limit $2</code>); without <code>limit</code>, the default top-k applies. A <a href="/docs/fennecql-search#match-as-a-filter"><code>match</code> beside <code>order</code>, <code>count</code> or an aggregate</a> ranks nothing and has no ceiling of its own</td></tr>
 <tr><td>words one word of a <a href="/docs/fennecql-search#typos"><code>match ... fuzzy</code> or <code>prefix</code></a> reaches</td><td class="n"><b>10 000</b></td><td>the word itself among them; a query error naming the word past it, never some of them taken — a search box sends its second letter, or its first over a smaller vocabulary (FiQA's 80 426 words: <code>s</code> reaches 7 020)</td></tr>
+<tr><td>characters of a word <a href="/docs/fennecql-search#typos"><code>match ... fuzzy</code> or <code>prefix</code></a> reads loosely</td><td class="n"><b>255</b></td><td>Lucene's longest token; past it a query error naming the bound and the word's length, before a row is read — over an empty collection too — never a word cut. The walk of the words near one goes no deeper than the word and its edits, whatever the index holds. A word read plainly, and under <code>prefix</code> alone one before the last, has no such bound</td></tr>
 <tr><td>edits <code>fuzzy N</code> takes</td><td class="n"><b>2</b></td><td>and only what a word's length allows: none under 5 characters, one up to 8; past 2, a parse or query error</td></tr>
 <tr><td><code>rerank</code> candidates, <code>fuse</code> candidates a side</td><td class="n"><b>10 000</b></td><td>from 1; a parse error naming the range when exceeded; never fewer than <code>limit + offset</code></td></tr>
 <tr><td><a href="/docs/fennecql-search#hybrid"><code>fuse k</code></a></td><td class="n"><b>1 000 000</b></td><td>from 0; the weights are <code>f32</code>, and far past it two neighbouring ranks weigh the same, so a parse error naming the range, never clamped</td></tr>
@@ -244,14 +245,20 @@ graph again, the graph kept as it was. A read whose
 answer the memory has no room for is refused with <code>quota: the module's
 memory has no room for the answer</code>, and so is a first read that would
 build a <code>@hash</code> table it has no room for; the next read tries
-again. Loading an image the memory cannot build its database from is
-refused with <code>the module's memory has no room to load the image</code>,
-the database left empty and the stored image untouched. A snapshot whose
-vector graph the memory has no room to write is refused the same way:
-<code>snapshot()</code> and <code>snapshotChunks()</code> throw
-<code>quota: the module's memory has no room for the image</code> before
-any chunk, the database standing, rather than hand back an image cut
-short. Other structures
+again. A load replaces the database. Loading an image the memory cannot
+build its database from is refused with <code>the module's memory has no
+room to load the image</code>, and one whose bytes do not read with
+<code>could not load image</code>; refused either way, the database is left
+empty, the stored image untouched, and every live query runs again. A
+snapshot whose vector graph the memory has no room to write, or a chunk of
+it, is refused the same way: <code>snapshot()</code> and
+<code>snapshotChunks()</code> throw <code>quota: the module's memory has no
+room for the image</code>, the database standing, rather than hand back an
+image cut short. <code>persist</code>, a file kept with
+<code>openFile</code> and a Durable Object's flush then append the writes
+since, as they would have without the new image, and try it again at the
+next; a first image, which nothing stored can be followed by, is refused
+and nothing is stored. Other structures
 that grow past those 4 MiB at once, such as a text index's words, can still
 stop the module. When that happens, every call says so, and the database has to be
 opened again (from

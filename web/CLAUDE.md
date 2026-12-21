@@ -19,7 +19,12 @@ read near.
 would.](../docs/design/js-client.md#durable-objects)** `persist` writes an
 image, then a row a flush (`storage.sql`), a new image and the old's drop
 in one `transactionSync`; a failed flush stores nothing and rejects every
-later `persist`. The example opens and restores inside
+later `persist`. An image the module refuses fails none: a flush keeps the
+writes it drained beside the image due, and appends them to the generation
+stored where it is refused, at its first chunk or a later one (`imageOf`,
+`b.refused`), as `persist`'s fold in a page does -- but for a state's first image and the one a torn write owes,
+which nothing stored can be followed by
+(`integrations/cloudflare/test.js`). The example opens and restores inside
 `blockConcurrencyWhile`.
 
 **[An object's alarm keeps its
@@ -56,9 +61,13 @@ the one a transaction failed on is let go (Firefox refuses its next
 requests). A chunk follows its image only over the connection that stored
 or read the image, open since (`stored`'s `db`, `inStore`'s `on`): past a
 delete of the database or the site's data cleared, the next `persist`
-stores an image, as it does after a `restore` that failed as it loaded,
-which lets go of `stored` first: the database may be another, its journal
-off or holding another's writes. A database's `persist`, `restore` and
+stores an image, as it does after any load the module is handed, landed
+or refused (`#take` lets go of `stored`), and after an image refused under another key
+(`persistNow`): the database is another, a load replacing it whole and one the
+module refused leaving it empty, every live query run again before the
+refusal is thrown (but for collation data `loadAsync` fetches: once it
+lands or gives up), and the journal holds another's writes or not those
+since. A database's `persist`, `restore` and
 `openFile` run one after another in call order (`inTurn`), each once the
 one before has settled, refused or not: two at once read one chunk
 number, and the second chunk was stored over the first; a retry inside
@@ -115,6 +124,22 @@ go, one closed while they wait too (`letting`, `letGone`), with a lock
 manager or none: with none, the next one claimed the store under the
 closed one's persist, which stored nothing, and its unsent writes were
 lost; another tab's close is not seen there.
+A replica is one account's
+([js-client.md](../docs/design/js-client.md#one-account)): it keeps the
+account of the first token it held in `_sync_account` -- a JWT's `iss` and
+`sub` as a digest, any other token the server's own (`accountOf`) --
+refuses a start under another before it writes or sends anything, and
+takes another's token, from `setToken`, which throws, or the provider, no
+more than one never given (`#foreign`); a tab taking the lead from another
+account's store stores nothing there and adopts none of its writes. Tabs
+elect by the url, a digest of every shape's fingerprint and the account
+(`#elect`), never the collections alone: a tab of another filter took the
+leader's rows as its own shape's, and one of another account had its writes
+sent under the leader's token. No one's tabs elect under one `persist` key,
+and the first token any is handed binds them all (`bound`): they move to
+its election, a leader leading on till elected or stepping down for one
+elected first, the writes they hold sent under it (`#move`). The scenario
+file holds the account in both runners.
 A key's chunks are `key#` and nine digits
 (`isChunk`): nothing reads or deletes another key's records but one named
 so, which the docs say to avoid. `unpersist` deletes one key's store,

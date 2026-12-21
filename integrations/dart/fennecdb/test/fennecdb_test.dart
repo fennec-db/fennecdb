@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:fennecdb/fennecdb.dart';
 import 'package:fennecdb/src/fennec.dart' show askedPlaces, namedStatement;
+import 'package:fennecdb/src/native.dart' show Worker;
 import 'package:fennecdb/src/values.dart' show iso, number, writeJson;
 import 'package:test/test.dart';
 
@@ -237,6 +238,35 @@ void main() {
     await db.close();
     expect(await codeOf(db.run('get t')), FennecCode.misuse);
     await db.close();
+  });
+
+  // Each refused as a closed handle is, where each went to the killed
+  // worker before and waited for good; a live query listened after ends
+  // with why.
+  test('every call after close is refused, none left waiting', () async {
+    final db = await Fennec.open(scratch());
+    await db.execute('create collection t (a int @hash)');
+    await db.close();
+    for (final (what, call) in <(String, Future<Object?> Function())>[
+      ('changes', () => db.changes(0)),
+      ('sync', db.sync),
+      ('flush', db.flush),
+      ('checkpoint', db.checkpoint),
+      ('warm', db.warm),
+      ('live', () => db.liveText('get t').first),
+    ]) {
+      expect(await codeOf(call().timeout(const Duration(seconds: 10))), FennecCode.misuse, reason: what);
+    }
+  });
+
+  // A call sent after the close's, whose answer the killed isolate never
+  // sends: the worker's stop answers it, and every call made after.
+  test("a call waiting at the worker's stop is answered as a closed handle's", () async {
+    final worker = await Worker.start(Fennec.library);
+    final waiting = worker.call('version', []);
+    worker.stop();
+    expect(await waiting.timeout(const Duration(seconds: 10)), Worker.closed);
+    expect(await worker.call('version', []), Worker.closed);
   });
 
   test("a tenant's quota refusal names the quota and the wait", () {

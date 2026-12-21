@@ -241,6 +241,129 @@ each('a checkpoint writes the writes since into a new image', async (make, kind)
   assert.deepEqual(rows(await back(storage)), rows(db));
 });
 
+// An image the module has no room to make -- a vector graph's record past
+// its memory: `snapshotChunks` throws at its first chunk -- failed the
+// flush, the writes it drained nowhere: every request after was refused
+// until the object opened the database again. A fold in a request and a
+// checkpoint append the writes instead after the generation stored, and
+// the next image, the module with room again, holds them all. The first
+// image, which nothing stored can be followed by, still fails.
+each('an image the module has no room for appends the writes instead, and the object goes on', async (make, kind) => {
+  const storage = make();
+  const db = await open();
+  db.run('create collection t (n int, s text, e vector<8> @hnsw(cosine))');
+  db.run(many(200, 0, 'a'));
+  await persist(db, storage);
+  const gen = async () => (kind === 'sql' ? storage.tables()[0] : (await storage.get('fennec:meta')).gen);
+  const first = await gen();
+  let asked = 0;
+  db.snapshotChunks = function* () {
+    asked++;
+    throw new Error("quota: the module's memory has no room for the image: the database stands");
+  };
+  // Past the fold, in a request.
+  db.run(many(400, 200, 'b'));
+  assert.ok((await persist(db, storage)) > 0);
+  assert.equal(asked, 1, 'the fold asked for an image');
+  // And a checkpoint and a maintenance: no image, the writes stored.
+  db.run(many(10, 600, 'c'));
+  assert.equal(await checkpoint(db, storage, { min: 1 }), 0);
+  db.run(many(10, 610, 'c'));
+  assert.equal((await maintain(db, storage, { min: 1 })).image, 0);
+  assert.equal(asked, 3);
+  assert.equal(await gen(), first, 'the generation stored, the writes after it');
+  assert.deepEqual(rows(await back(storage)), rows(db));
+  // With room again, the next fold writes the image, every write in it.
+  delete db.snapshotChunks;
+  db.run(many(10, 700, 'd'));
+  assert.ok((await checkpoint(db, storage, { min: 1 })) > 0);
+  assert.notEqual(await gen(), first);
+  assert.deepEqual(rows(await back(storage)), rows(db));
+  // A database's first image has nothing stored to follow.
+  const fresh = await open();
+  fresh.run('create collection t (n int, s text, e vector<8> @hnsw(cosine))');
+  fresh.snapshotChunks = function* () {
+    throw new Error("quota: the module's memory has no room for the image: the database stands");
+  };
+  await assert.rejects(persist(fresh, make()), /no room for the image/);
+});
+
+// A later chunk the module refuses -- no room for it, or the image found
+// cut short at its last -- is thrown as the flush writes the image, out of
+// the storage's writes: it failed the flush as a storage error would. The
+// SQL transaction rolls back, the pieces put are let go of, and the writes
+// the image held follow the generation stored, as at the first chunk.
+each('an image whose later chunk the module refuses appends the writes instead', async (make, kind) => {
+  const storage = make();
+  const db = await open();
+  db.run('create collection t (n int, s text, e vector<8> @hnsw(cosine))');
+  db.run(many(200, 0, 'a'));
+  await persist(db, storage);
+  const gen = async () => (kind === 'sql' ? storage.tables() : (await storage.get('fennec:meta')).gen);
+  const first = await gen();
+  const real = db.snapshotChunks;
+  let asked = 0;
+  db.snapshotChunks = function* () {
+    asked++;
+    const chunks = [...real.call(this)];
+    assert.ok(chunks.length > 1, `an image of ${chunks.length} chunk`);
+    yield* chunks.slice(0, -1);
+    throw new Error("the module's image is cut short");
+  };
+  // Past the fold, an image of two chunks.
+  db.run(many(4000, 200, 'b', 300));
+  assert.ok((await persist(db, storage)) > 0);
+  assert.equal(asked, 1, 'the fold asked for an image');
+  assert.deepEqual(await gen(), first, 'the generation stored, the writes after it');
+  if (kind === 'values') assert.equal((await storage.list({ prefix: 'fennec:2:' })).size, 0, 'no piece of the image refused is left');
+  assert.deepEqual(rows(await back(storage)), rows(db));
+  // With room again, the next image holds every write.
+  delete db.snapshotChunks;
+  db.run(many(10, 4200, 'd'));
+  assert.ok((await checkpoint(db, storage, { min: 1 })) > 0);
+  assert.notDeepEqual(await gen(), first);
+  assert.deepEqual(rows(await back(storage)), rows(db));
+});
+
+/** Cuts the last write `storage` holds 3 bytes short, as a crash part way through it would. */
+async function tear(storage, kind) {
+  if (kind === 'sql') {
+    const t = `"${storage.tables()[0]}"`;
+    storage.db.exec(`UPDATE ${t} SET data = substr(data, 1, length(data) - 3) WHERE id = (SELECT max(id) FROM ${t})`);
+    return;
+  }
+  const record = await storage.get('fennec:meta');
+  const key = `fennec:${record.gen}:l:${String(record.log[0] - 1).padStart(9, '0')}`;
+  const last = await storage.get(key);
+  await storage.put(key, last.subarray(0, last.length - 3));
+  record.log[1] -= 3;
+  await storage.put('fennec:meta', record);
+}
+
+// A write a crash cut short is cut off by the restore, and the next flush
+// owes an image: a write appended after the torn bytes would be read back
+// as the rest of them. The module refusing that image still fails the
+// flush, and storage keeps what it held.
+each('the image a torn write owes fails the flush where the module refuses it', async (make, kind) => {
+  const storage = make();
+  const db = await open();
+  db.run('create collection t (n int, s text, e vector<8> @hnsw(cosine))');
+  db.run(many(200, 0, 'a'));
+  await persist(db, storage);
+  const whole = rows(db);
+  db.run(many(1, 200, 'b'));
+  await persist(db, storage);
+  await tear(storage, kind);
+  const torn = await back(storage);
+  assert.deepEqual(rows(torn), whole, 'the cut write cut off');
+  torn.snapshotChunks = function* () {
+    throw new Error("quota: the module's memory has no room for the image: the database stands");
+  };
+  torn.run(many(1, 300, 'c'));
+  await assert.rejects(persist(torn, storage), /no room for the image/);
+  assert.deepEqual(rows(await back(storage)), whole, 'storage as it was');
+});
+
 each('databases under two keys are kept apart', async (make) => {
   const storage = make();
   const a = await open();

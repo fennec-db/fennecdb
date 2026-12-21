@@ -91,6 +91,11 @@ curl localhost:8090/_shard/tenants/acme/quota -H 'Authorization: Bearer root'
 #  "quota":{"bytes":1073741824,"rows":0,"streams":50,...},
 #  "usage":{"bytes":48211,"rows":312,"streams":1,"requests":0,"held":0}}</pre>
 
+<p>A quota given at the create is recorded in the same write as the
+tenant's placement: a create the router cannot record leaves neither, and a
+tenant made again under a deleted one's name starts with none of the old
+one's quota or replica.</p>
+
 <p>What each quota bounds, and what a write past one is answered, are in the <a href="sharding-reference.html#quota-bounds">reference</a>; why a quota bounds what it does, and what it costs, in the <a href="sharding-design.html#quota-design">design</a>.</p>
 
 <h2>Moving a tenant</h2>

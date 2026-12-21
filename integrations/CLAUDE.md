@@ -17,7 +17,15 @@ page's or written from the case, the JS and Python tabs run by its
 builder's API change owes its renderer. Go's and .NET's SDKs bound a request by its context or token, never the HTTP client's
 timeout; Python's, Go's and .NET's clients, and Swift's, Kotlin's and
 Dart's `FennecRemote`, send a request again by `FennecHttp`'s rule
-(web/CLAUDE.md); a store checks its names against FennecQL's and passes
+(web/CLAUDE.md). A replica's transport bounds each request and stream in
+time and aborts what it gives up, Dart's 30 s and 90 s for each piece of a
+body, sent or read, and a head once the body went (`_send`, `_body`), as
+an upload bounded whole never lands over a slow uplink; a stream
+cancelled while it connects is aborted unsent (`_opening`); Dart's worker
+answers a call made after its stop, or waiting at it, as a closed
+handle's misuse (`Worker.stop`)
+([sync core](../docs/design/native-and-sync.md#sync-core)). A store
+checks its names against FennecQL's and passes
 values as parameters. An `overrides` entry a `package.json` writes binds a
 copy the lock file beside it holds, and is what that file holds in every
 copy the entry binds (`tools/overrides_check.py`, the fmt job;
@@ -80,7 +88,9 @@ is gone ignored on Linux (`TryExec`), and what an uninstall leaves, every
 key and file, is the README's and the studio page's (`associate.ts`,
 `checks/finder.mjs`, its control the registration taken away). A saved server's token is in the system's
 credential store alone with its address (`token.ts`), never sent elsewhere
-or along a redirect: on Windows kept on the machine (`win32.ts`), on Linux
+or along a redirect: on Windows kept on the machine (`win32.ts`), its
+calls one at a time, as Credential Manager loses a delete or a write another
+call overlaps and answers it done (`oneAtATime`, `checks/remote.mjs`), on Linux
 refused in words where no Secret Service with a default collection answers
 within a bound, a "/" asked again on its connection, which gnome-keyring may
 not know yet (`secretservice.ts`, `checks/keyring.mjs`) -- never a file,

@@ -61,7 +61,15 @@ asked every credential as one held, then answered 404 before
 A refusal is counted by its address, an IPv6 one's /64
 (`audit::counted_ip`, the hooks' count's key too), in a table that, full,
 lets the count refused longest ago go (`audit::ADDRESSES`): never every
-count at once.
+count at once. An `admin` line is the route's that answered, marked as
+it is chosen from the decoded segments (`audit::admin_route`:
+`route_tenant`'s `/_admin/`, an import's, the router's `/_shard/` arms),
+never read off the target's text; a new admin route marks itself and
+reaches `audit::http`, which lets the mark go, and a `POST` that reads
+takes it back in its own arm (`audit::admin_read`). A request refused
+before any route -- `open_refusal`'s 403, a token-less router's -- is a
+`refused` line (`audit::refused_foreign`) whatever its path, a new such
+refusal too.
 
 **[Every request has an id, in its answer and every line it
 wrote.](../../docs/design/http.md#request-ids)** `tests/datadog.rs` and
@@ -127,10 +135,10 @@ armed, `Hook::delivery`, `Store::armed`) -- kept more than twice the
 tolerance and `SKEW_MS`. A sender is
 told 2xx only once its event
 is durable whatever `--sync` says (`hooks::taken` flushes as `--sync
-always` does), and a standby holds it (`Feed::standby_sent`, an archiver's
+always` does), and a standby is sent it (`Feed::standby_sent`, an archiver's
 or a read replica's stream none, each saying so on its request; else 503),
 or where resending changes nothing, a replay no sooner than its first try,
-a standby holding its key's block (`HeldKey::seq`); a tenant's asked of its
+a standby sent its key's block (`HeldKey::seq`); a tenant's asked of its
 lease after (`answered_under_lease`, 500 `outcome: unknown`). Any other
 answer is the refusal's status, told as a scoped caller is
 (`hooks::told`), never a 410 or a 3xx.

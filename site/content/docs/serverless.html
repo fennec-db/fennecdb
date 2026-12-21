@@ -125,7 +125,13 @@ restore an engine of their own and append to the storage as if alone.
 failed may follow ones in the same text that wrote. A <code>persist</code>
 that fails leaves the database in memory holding writes its storage never
 took, so the object lets it go and the next request restores what storage
-holds, rather than answer from writes nobody kept. Its refusal, and a
+holds, rather than answer from writes nobody kept. A new image the
+module has no memory to make (a vector graph's record past it) fails no
+<code>persist</code>: the writes go out after the image stored, as they
+would have without the new one, and the next flush past half the image
+tries it again, a <code>checkpoint</code> resolving to 0 meanwhile; only a
+database's first image, which nothing stored can be followed by, is
+refused there. Its refusal, and a
 failed <code>maintain</code>'s once <code>release</code> has let the
 database go, come only once nothing of that database is on its way to
 storage, and nothing more of it will be: the database restored next reads

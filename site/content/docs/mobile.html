@@ -482,11 +482,18 @@ providers fail. An app that hands its tokens over with
 <code>setToken</code> rather than a provider does so at asked.</p>
 
 <p>A replica belongs to one account: its file's path names the account,
-and it is never opened for another, or the next account signing in on the
-device sends the writes left in it under its own token and is shown its
-rows. Signing out, an app closes the replica and keeps the file while its
-status says <code>pending</code> writes, for that account's next sign-in to
-send; deleting it loses them.</p>
+and the replica holds it to the account of the first token it was handed
+-- a JWT's <code>iss</code> and <code>sub</code>, read without verifying
+it, any other token the server's own. Opened with another account's token,
+<code>sync</code> fails before anything is sent, the file kept as it stands
+with its unsent writes; a token of another account handed to
+<code>setToken</code>, or by the provider, is not taken -- nothing is sent
+under it, and the status's error says so, its <code>token</code> reading
+<code>failed</code> where one was wanted. Without it the next account
+signing in on the device would send the writes left in the file under its
+own token and be shown its rows. Signing out, an app closes the replica and
+keeps the file while its status says <code>pending</code> writes, for that
+account's next sign-in to send; deleting it loses them.</p>
 
 <div class="langs" data-langs>
 
@@ -587,7 +594,7 @@ when the replica opens again, and the next stream seeds from its start.</p>
 <p>The browser's <code>sync</code> (<a href="sync.html">Sync</a>) is
 written apart -- this core in the browser module was 21 KB brotli more --
 and the two are held to one script: <code>integrations/sync-scenarios.json</code>,
-124 scenarios of shapes, writes, answers and server events, each step's
+126 scenarios of shapes, writes, answers and server events, each step's
 replica, queue and requests stated once and run against both. What is left
 between them is the platforms':</p>
 <ul>
@@ -644,7 +651,16 @@ Caddy passes <code>text/event-stream</code> through as it comes; behind
 nginx, the server's <code>X-Accel-Buffering: no</code> does the same. A
 proxy that closes an idle connection sooner than the server's keepalive
 (a comment every 20 s) cuts the stream, which then opens again from its
-cursor -- harmless, a round trip each time. fennecdb's own HTTP client, the
+cursor -- harmless, a round trip each time. A connection that goes silent
+-- a proxy that takes a request and never answers, one left half-open as
+the network changed -- is given up by the replica itself, with no
+<code>setOnline</code> from the app: a stream with no head or piece of its
+body for 90 s, past four keepalives, opens again from its cursor, and a
+write that sends nothing for 30 s, or whose answer's head or next piece is
+30 s late (Swift's: 90 s), goes again under its key, which the server
+answers as the first time. A large write over a slow uplink still lands:
+the bound is on a pause, not on the whole upload.
+fennecdb's own HTTP client, the
 server's, dials <code>https://</code> as well as <code>http://</code>
 (<a href="/docs/server#dialing-https">Dialing HTTPS</a>) and is not used on a
 device.</p>
@@ -874,7 +890,8 @@ nothing.</p>
 open leaves each for the first statement that reads it, which builds it
 first -- a <code>@text</code> index of 100 000 products took that search
 141 ms. <code>warm()</code> builds them off the main thread as the app
-starts, each under the read lock on its own so reads go on beside it, and
+starts, each under the read lock on its own so reads go on beside it --
+in Dart a read waits for all of it (<a href="#threads">Threads</a>) -- and
 answers how many it built; <code>warm(["docs", "orders.status"])</code>
 builds those collections' and fields' alone (Kotlin
 <code>warm(listOf(...))</code>, Dart <code>warm([...])</code>).</p>
@@ -891,15 +908,25 @@ database while reads and writes go on. Every binding makes its calls
 off the main thread, since any of them may wait -- for the lock, an fsync, a
 whole open.</p>
 
+<p>In Dart a read does not run beside other calls: a database's calls run
+one at a time on the isolate it keeps, so a read there waits for the calls before
+it -- the whole of <code>warm()</code>, a durable write's fsync, a
+<code>checkpoint()</code>, the sync's own work -- and writes arriving
+together never share an fsync. Swift's concurrent queue and Kotlin's
+<code>Dispatchers.IO</code> spread the calls over threads, so reads there
+go on beside them. The library allows it in
+Dart too, a handle being good on any isolate; a second isolate for reads
+is planned, measured first.</p>
+
 <h2 id="numbers">Sizes and speed</h2>
 
 <div class="tbl">
 <table>
 <thead><tr><th>the native library, stripped</th><th class="n">size</th></tr></thead>
 <tbody>
-<tr><td>macOS, Apple silicon</td><td class="n">3.22 MB</td></tr>
-<tr><td>macOS, Intel</td><td class="n">3.51 MB</td></tr>
-<tr><td>Linux x86-64, with the JNI functions</td><td class="n">3.70 MB</td></tr>
+<tr><td>macOS, Apple silicon</td><td class="n">3.23 MB</td></tr>
+<tr><td>macOS, Intel</td><td class="n">3.53 MB</td></tr>
+<tr><td>Linux x86-64, with the JNI functions</td><td class="n">3.75 MB</td></tr>
 </tbody>
 </table>
 </div>

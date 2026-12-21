@@ -227,13 +227,21 @@ fn serve(router: Arc<Router>, leasing: bool) -> u16 {
 }
 
 /// The global router over a directory of its own at `path`, or, with
-/// `follows`, a standby of the one at that URL.
-fn global_router(path: &Path, follows: Option<&str>) -> (Arc<Router>, u16) {
+/// `follows`, a standby of the one at that URL; and the directory's
+/// database, for a test to make its writes fail.
+fn global_router(
+    path: &Path,
+    follows: Option<&str>,
+) -> (
+    Arc<Router>,
+    u16,
+    Arc<RwLock<fennec_core::prelude::Database>>,
+) {
     let (db, repl) = directory(path, follows);
-    let dir = Directory::load(db).unwrap();
+    let dir = Directory::load(Arc::clone(&db)).unwrap();
     let router = Router::replicated(dir, config(None, None), repl.into_replication());
     let port = serve(Arc::clone(&router), follows.is_none());
-    (router, port)
+    (router, port, db)
 }
 
 /// Region `region`'s router over its own directory at `path` -- following
@@ -375,6 +383,8 @@ struct World {
     /// us's router, as eu reaches it.
     to_us: Proxy,
     global: u16,
+    /// The global router's directory's database.
+    global_db: Arc<RwLock<fennec_core::prelude::Database>>,
     standby: u16,
     us: u16,
 }
@@ -385,9 +395,9 @@ impl World {
         let eu1 = node(&format!("{tag}-eu1"));
         let us_nodes = [1, 2].map(|i| node(&format!("{tag}-us{i}")));
         let us_links = [0, 1].map(|i| Proxy::to(us_nodes[i].port));
-        let (_, global) = global_router(&files.0.join("global.fennec"), None);
+        let (_, global, global_db) = global_router(&files.0.join("global.fennec"), None);
         let to_global = Proxy::to(global);
-        let (_, standby) = global_router(
+        let (_, standby, _) = global_router(
             &files.0.join("standby.fennec"),
             Some(&format!("http://127.0.0.1:{global}")),
         );
@@ -428,6 +438,7 @@ impl World {
             to_global,
             to_us,
             global,
+            global_db,
             standby,
             us,
         }
@@ -848,7 +859,7 @@ fn a_tenants_home_is_named_to_a_request_asking_for_it() {
 fn a_promoted_region_router_fences_the_one_before_it_at_its_nodes() {
     let files = files("fence");
     let us1 = node("fence-us1");
-    let (_, global) = global_router(&files.0.join("global.fennec"), None);
+    let (_, global, _) = global_router(&files.0.join("global.fennec"), None);
     let global_url = format!("http://127.0.0.1:{global}");
     let (a, a_port) = region_router("us", &files.0.join("a.fennec"), None, &global_url, false);
     let (b, b_port) = region_router(
@@ -1130,4 +1141,149 @@ fn a_hook_set_while_its_tenant_moves_across_regions_is_refused() {
     assert_eq!(status, 200, "{body}");
     let (status, body, _) = hook_event(w.global, "acme", "whsec_during", "evt_2", "o-2");
     assert_eq!(status, 401, "{body}");
+}
+
+/// A move across regions flips the global directory in one block -- the
+/// tenant's home, and beside it its lineage, quota, hook set and replica
+/// records dropped -- and where the global directory keeps the region it
+/// leaves, a flip it refuses undoes the move: the tenant on its node,
+/// active and taking writes, nothing of it in the region it was going to.
+/// Written a statement at a time, the home flipped, the lineage was
+/// refused after it, and the move answered 500 with the tenant routed to
+/// a region it was frozen out of.
+#[test]
+fn a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone() {
+    let w = World::new("flip");
+    until("us's copy of the global directory arrives", || {
+        shard(w.us, "GET", "/_shard/regions", "")
+            .1
+            .contains(r#""name":"us""#)
+    });
+    let body = r#"{"region":"eu","schema":"create collection notes (title text)"}"#;
+    let (status, answer) = shard(w.global, "PUT", "/_shard/tenants/acme", body);
+    assert_eq!(status, 201, "{answer}");
+    assert_eq!(
+        query(w.global, "acme", r#"put notes {title: "before"}"#).0,
+        200
+    );
+    // The lineage its node named, which the flip drops in its block.
+    assert_eq!(
+        crate::directory_writes::rows(&w.global_db, "lineages", "acme"),
+        1
+    );
+
+    let refusing = crate::directory_writes::refuse(&w.global_db, "lineages");
+    let (status, body) = shard(
+        w.global,
+        "POST",
+        "/_shard/tenants/acme/move",
+        r#"{"region":"us"}"#,
+    );
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("the directory's disk is gone"), "{body}");
+    let (_, acme) = shard(w.global, "GET", "/_shard/tenants/acme", "");
+    assert!(
+        acme.contains(r#""node":"eu1""#) && acme.contains(r#""state":"active""#),
+        "{acme}"
+    );
+    for i in 0..2 {
+        let (status, body) = w.lineage_on(i, "acme");
+        assert_eq!(status, 404, "us{} holds a copy: {body}", i + 1);
+    }
+    let (status, body) = query(w.global, "acme", r#"put notes {title: "after"}"#);
+    assert_eq!(status, 200, "{body}");
+
+    // With the disk back, the move goes through.
+    refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (status, body) = shard(
+        w.global,
+        "POST",
+        "/_shard/tenants/acme/move",
+        r#"{"region":"us"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        crate::directory_writes::rows(&w.global_db, "lineages", "acme"),
+        0
+    );
+    let (status, body) = query(w.global, "acme", "get notes count");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""count":2"#), "{body}");
+}
+
+/// A tenant leaving a region that keeps its own directory: that region's
+/// router says whether its source went, and the move answers as it said --
+/// a source its node would not delete is `source_removed: false`, noted as
+/// left there under the identity its freeze answered, counted by that
+/// router's `fennec_router_files_left`, and taken back by its node at the
+/// next repair once it answers. The release's answer unread, the move said
+/// `true`, and the frozen file stayed on its node unnoted, which no repair
+/// reached. The tenant arrived in us by a move, whose taking in records no
+/// identity: only the one its freeze answered names the file there, and
+/// noted with none, the repair never took it back.
+#[test]
+fn a_source_that_would_not_go_after_a_move_across_regions_is_said_and_noted() {
+    let w = World::new("left");
+    until("us's copy of the global directory arrives", || {
+        shard(w.us, "GET", "/_shard/regions", "")
+            .1
+            .contains(r#""name":"us""#)
+    });
+    // us3, reached through a gate that ends its tenant's `DELETE`s unsent.
+    let us3 = node("left-us3");
+    let gate = crate::hooks::Gate::to(&format!("127.0.0.1:{}", us3.port));
+    let body = format!(
+        r#"{{"addr":"{}","token":"adm-left-us3","region":"us","zone":"us-c"}}"#,
+        gate.addr
+    );
+    let (status, answer) = shard(w.global, "PUT", "/_shard/nodes/us3", &body);
+    assert_eq!(status, 201, "{answer}");
+    // Made in eu and moved to us3: us's directory has no identity of its
+    // file but the one the freeze out of us answers.
+    let body = r#"{"region":"eu","schema":"create collection notes (title text)"}"#;
+    let (status, answer) = shard(w.global, "PUT", "/_shard/tenants/acme", body);
+    assert_eq!(status, 201, "{answer}");
+    let (status, body) = shard(
+        w.global,
+        "POST",
+        "/_shard/tenants/acme/move",
+        r#"{"region":"us","to":"us3"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(us3.dir.join("acme.fennec").exists(), "{body}");
+    assert_eq!(query(w.global, "acme", r#"put notes {title: "us"}"#).0, 200);
+    let files_left = || {
+        let (_, scrape) = shard(w.us, "GET", "/_metrics", "");
+        scrape
+            .lines()
+            .find_map(|l| l.strip_prefix("fennec_router_files_left "))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("no fennec_router_files_left in {scrape}"))
+    };
+    assert_eq!(files_left(), "0");
+
+    gate.cut("DELETE /_admin/tenants/acme ");
+    let (status, body) = shard(
+        w.global,
+        "POST",
+        "/_shard/tenants/acme/move",
+        r#"{"region":"eu"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""to":"eu1""#), "{body}");
+    assert!(body.contains(r#""source_removed":false"#), "{body}");
+    assert_eq!(files_left(), "1");
+    let (status, body) = query(w.global, "acme", "get notes count");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""count":1"#), "{body}");
+
+    // Answering again, us3 takes the file back at the next repair: noted
+    // under the identity its file carries.
+    gate.open();
+    until("the repair takes the source back off us3", || {
+        let (status, body) = shard(w.us, "POST", "/_shard/replicas", "");
+        assert!(status == 200 || status == 502, "{body}");
+        files_left() == "0"
+    });
+    assert!(!us3.dir.join("acme.fennec").exists(), "us3 kept its file");
 }

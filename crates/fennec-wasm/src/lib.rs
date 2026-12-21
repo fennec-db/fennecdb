@@ -68,10 +68,17 @@ const CHUNK: usize = 1 << 20;
 /// bytes are held rather than copied ([`Kept`]) -- a segment written to
 /// meanwhile is copied then, and the image is the database as it stood --
 /// and each chunk is made as it is taken.
+///
+/// What it makes it asks the memory for first, and refuses where there is
+/// none (`try_reserve_exact`): a graph's record has its room asked whole
+/// (`Database::image_into`), and copied into parts made unasked, near the
+/// memory's end the copy -- the record a second time -- stopped the module.
 #[derive(Default)]
 struct Chunks {
     parts: Vec<Part>,
     len: u64,
+    /// The bytes handed out in chunks so far.
+    taken: u64,
     /// The first part not taken whole, and how much of it has been.
     next: usize,
     head: usize,
@@ -93,15 +100,23 @@ impl Part {
 }
 
 impl Chunks {
-    /// The next chunk: [`CHUNK`] bytes, or what is left.
-    fn take(&mut self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(CHUNK);
-        while out.len() < CHUNK {
+    /// The next chunk, [`CHUNK`] bytes or what is left, behind the four
+    /// bytes of its length: the buffer `fennec_snapshot_chunk` hands out,
+    /// made where it goes, its room asked first -- `None` where the memory
+    /// has none. Made apart and copied into a buffer of its own, as it
+    /// was, each chunk was in the module twice, and made unasked it could
+    /// stop the module.
+    fn take(&mut self) -> Option<Vec<u8>> {
+        let want = 4 + self.len.saturating_sub(self.taken).min(CHUNK as u64) as usize;
+        let mut out = Vec::new();
+        out.try_reserve_exact(want).ok()?;
+        out.extend_from_slice(&[0; 4]);
+        while out.len() < want {
             let Some(part) = self.parts.get_mut(self.next) else {
                 break;
             };
             let rest = &part.bytes()[self.head..];
-            let n = rest.len().min(CHUNK - out.len());
+            let n = rest.len().min(want - out.len());
             out.extend_from_slice(&rest[..n]);
             self.head += n;
             if self.head == part.bytes().len() {
@@ -111,7 +126,10 @@ impl Chunks {
                 self.head = 0;
             }
         }
-        out
+        let n = out.len() - 4;
+        out[..4].copy_from_slice(&(n as u32).to_le_bytes());
+        self.taken += n as u64;
+        Some(out)
     }
 }
 
@@ -120,7 +138,11 @@ impl fennec_core::engine::ImageOut for Chunks {
         self.len += bytes.len() as u64;
         while !bytes.is_empty() {
             if !matches!(self.parts.last(), Some(Part::Own(v)) if v.len() < CHUNK) {
-                self.parts.push(Part::Own(Vec::with_capacity(CHUNK)));
+                let mut part = Vec::new();
+                if part.try_reserve_exact(CHUNK).is_err() {
+                    return Err(fennec_core::engine::refused());
+                }
+                self.parts.push(Part::Own(part));
             }
             let Some(Part::Own(part)) = self.parts.last_mut() else {
                 break;
@@ -870,11 +892,25 @@ pub extern "C" fn fennec_snapshot_chunks(handle: u32) -> u32 {
 }
 
 /// The next chunk `fennec_snapshot_chunks` made, let go of here; empty when
-/// none is left.
+/// none is left. Null where the memory has no room for it, which the page
+/// reads as the image refused (`snapshotChunks`): the image is let go of
+/// with it, whose parts held what the page needs room in.
 #[no_mangle]
 pub extern "C" fn fennec_snapshot_chunk(handle: u32) -> *mut u8 {
-    let part = with_slot(handle, |s| s.chunks.take()).unwrap_or_default();
-    boxed(&part)
+    let chunk = with_slot(handle, |s| {
+        let chunk = s.chunks.take();
+        if chunk.is_none() {
+            s.chunks = Chunks::default();
+        }
+        chunk
+    });
+    match chunk {
+        // A box of exactly its length, which `fennec_free` frees with the
+        // layout it was made with, as `fennec_drain`'s.
+        Some(Some(c)) => Box::into_raw(c.into_boxed_slice()).cast::<u8>(),
+        Some(None) => std::ptr::null_mut(),
+        None => boxed(&[]),
+    }
 }
 
 /// Starts keeping the database's writes for `fennec_drain`, or with `off`
@@ -926,53 +962,73 @@ pub extern "C" fn fennec_drain(handle: u32) -> *mut u8 {
     Box::into_raw(bytes.into_boxed_slice()).cast::<u8>()
 }
 
-/// Loads from a byte image: 0 when it did, 1 when the bytes are not one,
+/// Loads from a byte image in place of the database, whatever it held:
+/// 0 when it did, 1 when the bytes are not one,
 /// and bit 1 when its collated text needs collation data the module has not
 /// been handed -- a bit a chunk from bit 2, a chunk's bit its place in
 /// `fennec_collation`'s list. Its `@sorted` indexes were then built comparing
 /// without it, so the database is emptied, to be loaded again once the
 /// module has it. -1, the database emptied too, when the module's memory had
 /// no room for what the load builds: never 1, which a page takes for bytes
-/// that are no database and lets go of (`loads` in web/fennec.js).
+/// that are no database and lets go of (`loads` in web/fennec.js). Refused
+/// for any of these, the database is left empty ([`took`]).
 ///
 /// # Safety
-/// `ptr` must be valid and `len` bytes long.
+/// `ptr` must be valid and `len` bytes long, or `len` 0.
 #[no_mangle]
 pub unsafe extern "C" fn fennec_load(handle: u32, ptr: *const u8, len: usize) -> i32 {
-    if ptr.is_null() || len == 0 {
-        return 1;
-    }
-    // SAFETY: not null and not empty, so valid for `len` bytes, as the
-    // contract says: the page's `fennec_alloc(len)` buffer holding the
-    // image, alive across the call, `len` at most `isize::MAX`.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let bytes = match ptr.is_null() || len == 0 {
+        // No image, refused as bytes that are not one.
+        true => &[][..],
+        // SAFETY: not null and not empty, so valid for `len` bytes, as the
+        // contract says: the page's `fennec_alloc(len)` buffer holding the
+        // image, alive across the call, `len` at most `isize::MAX`.
+        false => unsafe { std::slice::from_raw_parts(ptr, len) },
+    };
     collate::take_missing();
     loaded(with_slot(handle, |s| {
+        emptied(s);
         let r = loading(len).and_then(|()| s.db.load(bytes));
         took(s, r)
     }))
 }
 
+/// `s`'s database let go of for an empty one, its change ring's capacity
+/// and its journal kept, and an image begun of it with it: a load replaces
+/// the database whole. Loaded into as it stood, a load added the image's
+/// collections to its own under the ids the image gave them, two sharing
+/// one where each database had made its first -- the journal's frames
+/// name a collection by its id, and a restore replayed one's writes into
+/// the other -- and what the database held stood beside the image's in
+/// memory as it loaded, freed only where a create replaced it.
+fn emptied(s: &mut Slot) {
+    let mut empty = Database::new();
+    empty.set_change_capacity(s.db.change_capacity());
+    if let Some(j) = &s.journal {
+        empty.set_sink(Box::new(JournalSink(Arc::clone(j))));
+    }
+    s.db = empty;
+    s.chunks = Chunks::default();
+}
+
 /// What a load into `s` answers: the collation data it found missing, the
 /// database emptied when it did -- its `@sorted` indexes were built without
-/// it -- and when the module's memory had no room for what the load builds,
-/// of which it held part.
+/// it -- and on any refusal: no room for what the load builds, bytes that do
+/// not read, a record of a later version. A load applies each record as it
+/// reads it and builds the indexes after, so one refused part way held part
+/// of the image, its later collections' indexes built empty and its change
+/// ring reset; left so on a refusal for the bytes, as it was, the page
+/// read and stored that half.
 fn took(s: &mut Slot, r: Result<usize>) -> Result<u32> {
     let missing = match &r {
         Ok(n) => {
             s.loaded = *n;
             s.db.collation_missing() | collate::take_missing()
         }
-        Err(Error::Quota(_)) => 0,
-        Err(_) => return r.map(|_| 0),
+        Err(_) => 0,
     };
     if missing != 0 || r.is_err() {
-        let mut empty = Database::new();
-        empty.set_change_capacity(s.db.change_capacity());
-        if let Some(j) = &s.journal {
-            empty.set_sink(Box::new(JournalSink(Arc::clone(j))));
-        }
-        s.db = empty;
+        emptied(s);
     }
     r.map(|_| missing)
 }
@@ -995,19 +1051,26 @@ fn loaded(out: Option<Result<u32>>) -> i32 {
 /// `ptr` must come from `fennec_alloc(len)` and not be used after.
 #[no_mangle]
 pub unsafe extern "C" fn fennec_load_owned(handle: u32, ptr: *mut u8, len: usize) -> i32 {
-    if ptr.is_null() || len == 0 {
+    if ptr.is_null() {
         return 1;
     }
-    // SAFETY: as its contract says, `ptr` is `fennec_alloc(len)`'s, never
-    // used after: `System`'s block of `len` bytes at an alignment of 1 --
-    // the layout a `Vec<u8>` of capacity `len` frees with, through the
-    // global allocator, which frees through `System` (`Reserve`) -- `len`
-    // no more than `isize::MAX`, which `fennec_alloc` refuses past, and
-    // every byte written, the page having copied the image in.
-    let bytes: Vec<u8> = unsafe { Vec::from_raw_parts(ptr, len, len) };
+    let bytes: Vec<u8> = match len {
+        // `fennec_alloc(0)`'s dangling pointer, which owns nothing: no
+        // image, refused as bytes that are not one.
+        0 => Vec::new(),
+        // SAFETY: as its contract says, `ptr` is `fennec_alloc(len)`'s,
+        // never used after: `System`'s block of `len` bytes at an
+        // alignment of 1 -- the layout a `Vec<u8>` of capacity `len` frees
+        // with, through the global allocator, which frees through `System`
+        // (`Reserve`) -- `len` no more than `isize::MAX`, which
+        // `fennec_alloc` refuses past, and every byte written, the page
+        // having copied the image in.
+        _ => unsafe { Vec::from_raw_parts(ptr, len, len) },
+    };
     let base: fennec_core::store::Base = Arc::new(bytes);
     collate::take_missing();
     loaded(with_slot(handle, |s| {
+        emptied(s);
         let r = loading(len).and_then(|()| s.db.load_mapped(base));
         took(s, r)
     }))

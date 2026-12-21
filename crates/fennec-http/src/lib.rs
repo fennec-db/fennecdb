@@ -1066,7 +1066,13 @@ fn open_refusal(cfg: &Config, backend: &Backend, req: &Request) -> Option<Respon
     // nothing to an open node itself, and this holds a router from before,
     // whose one mark is this one. A router on loopback alone sends the
     // other mark, and `--insecure` says the network may reach it.
+    //
+    // Each refusal is its `refused` line (`audit::refused_foreign`): no
+    // route answered it, so no route's line -- an `admin` one -- is
+    // written for it, and a rebound page's write at `/_admin/` would
+    // otherwise leave no line anywhere.
     if !cfg.insecure && audit::routed_past_loopback() {
+        audit::refused_foreign(req, OPEN_BEHIND_A_ROUTER);
         return Some(Response::error(403, OPEN_BEHIND_A_ROUTER));
     }
     cors::foreign(
@@ -1075,7 +1081,10 @@ fn open_refusal(cfg: &Config, backend: &Backend, req: &Request) -> Option<Respon
         cfg.tls.is_some(),
         req,
     )
-    .map(|why| Response::error(403, &why))
+    .map(|why| {
+        audit::refused_foreign(req, &why);
+        Response::error(403, &why)
+    })
 }
 
 /// Why a request was not read whole: its head or its framing refused
@@ -1276,6 +1285,10 @@ fn serve_connection(
                     (status, sent.is_ok(), false)
                 }
                 None => {
+                    // An admin route, chosen from the head's segments
+                    // (`admin::is_import`): its audit line is the route's,
+                    // as `route_tenant`'s `/_admin/` is.
+                    audit::admin_route();
                     trace::begin(&req);
                     let r =
                         admin::import(&mut out, &mut reader, tenants, cfg, &req, len, keep_alive);
@@ -1438,9 +1451,14 @@ fn serve_connection(
 
         // The node's stream of every tenant (`node_stream.rs`), with the
         // node's replication token: a body with no end, as a replica's
-        // stream is, which takes the connection over.
+        // stream is, which takes the connection over. By its first segment,
+        // as every route reads a path: by its text's start, `/_replicationX`
+        // went there and `//_replication/` did not. The first segment
+        // alone, made with no `Vec` (`Request::first_segment`), and only
+        // past [`own_path`]'s look, which a tenant's `/t/` fails at its
+        // first letter.
         if let Backend::Tenants(tenants) = backend {
-            if req.path.starts_with("/_replication") {
+            if own_path(&req) && req.first_segment() == Some("_replication") {
                 if node_stream(&mut out, tenants, cfg, &req, peer) {
                     continue;
                 }
@@ -2347,6 +2365,10 @@ fn route_tenant(
 ) -> std::result::Result<(Arc<tenants::Tenant>, Option<tenant_hooks::Verified>), Response> {
     let segs = req.segments();
     if segs.first() == Some(&"_admin") {
+        // The audit's `admin` line is this route's, chosen from the
+        // segments: never the target's text, which `//_admin/` and
+        // `/%5Fadmin/` spell otherwise (`audit::admin_route`).
+        audit::admin_route();
         return Err(admin::handle(tenants, cfg, req));
     }
     // The node's own answer, before a tenant is chosen: which tenants the
@@ -6838,7 +6860,7 @@ mod tests {
     /// replica's stream that has not sent the event's block within
     /// `SENT_WAIT` makes its answer a 503 with `Retry-After`, the block
     /// landed and its key kept, and the event sent again is answered from
-    /// its key once the standby holds it -- never a 2xx a failover to that
+    /// its key once the standby has been sent it -- never a 2xx a failover to that
     /// standby would make a lie -- the block that took the key, not the
     /// database's latest change. An archiver's stream is no standby: no
     /// promotion takes an event from it. Counted by the answers, never the
@@ -6930,7 +6952,7 @@ mod tests {
         assert_eq!(body, r#"{"event":"evt_2","taken":1}"#);
         // A replay waits for the block that took its key, never the
         // database's latest: a write since, which the standby was never
-        // sent, holds back no replay of an event the standby holds.
+        // sent, holds back no replay of an event the standby was sent.
         let later = fennec_ql::parse_one("put orders {ref: 'o-3', status: 'open'}").unwrap();
         db.write().unwrap().execute(&later).unwrap();
         assert!(db.read().unwrap().change_seq() > seq);
@@ -6942,9 +6964,9 @@ mod tests {
 
     /// A tenant's event, verified against the secrets its node keeps beside
     /// its file and taken in its database: its 2xx waits for a standby of
-    /// the tenant's to hold it -- 503 with `Retry-After` past `SENT_WAIT`
+    /// the tenant's to be sent it -- 503 with `Retry-After` past `SENT_WAIT`
     /// otherwise, the block landed and its key kept, the event sent again
-    /// answered from its key once the standby holds it -- and a stream
+    /// answered from its key once the standby has been sent it -- and a stream
     /// marked as no standby's (a read replica's, an archiver's) is none it
     /// waits for. Its lease lapsing after its block landed is `outcome:
     /// unknown`, never the 2xx a failover meanwhile would make a lie; the

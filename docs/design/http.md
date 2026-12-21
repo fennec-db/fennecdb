@@ -977,7 +977,8 @@ of a build to the next: the process's start, its setup and its end.
 
 **Refusals and schema changes are logged; a refusal waits**
 (`fennec_http::audit`, `--audit`, `--auth-delay`). A JSON line an event: an
-HTTP 401, a statement whose shape starts with
+HTTP 401, a token-less server's 403 for where a request came from, a
+statement whose shape starts with
 `create`/`drop`/`alter`/`compact` -- found where `statements::record` shapes
 every statement, so no literal reaches the log -- and a
 `/_admin/` or `/_shard/` request that changes something. Who is a
@@ -1016,6 +1017,86 @@ builds), every median stayed inside the runs' spread. `tests/audit.rs` (fennec-h
 (fennec-shard) send a guessed token to each of those answers and hold the
 count where it was, a good token to the others and see it cleared, and
 fail with the inference put back.
+
+An `admin` line is the route's that answered the request, never the
+target's text (`audit::admin_route`). Each router chooses a route from
+the path's decoded segments, empty ones skipped, and the arm that takes
+`/_admin/` -- `route_tenant`'s, and an image's import, answered before
+it -- and the router's two `/_shard/` arms mark the request as they take
+it, a bit of the flags (`BOUND`) that `audit::http` reads and lets go
+of as it writes the line. Only a server under a router's mark starts each
+request's flags again (`audit::begin`); on a node with no
+`--admin-token`, whose `/_admin/` still marks the 404 it answers,
+`audit::http` letting go is all that keeps the mark from the next request
+on the connection, so every arm that marks reaches it. The audit read
+`/_admin/` or `/_shard/` at the start of the target as sent: with the
+admin token, `DELETE //_admin/tenants/<t>`, `/%5Fadmin/...`,
+`/_admin%2Ftenants%2F<t>` and the router's `//_shard/...` and
+`/%5Fshard/...` ran and wrote no line (outside review 17, 182 and 181).
+It also told the read a router's query across tenants sends each node by
+a path ending `/query`, whatever its method, so `PUT` and `DELETE
+/_admin/tenants/query` -- a tenant may be named `query` -- and a hook
+named `query` wrote none. That read now takes the mark back in its own
+arm, `POST` in its pattern (`audit::admin_read`). Splitting `req.path`
+again in the audit was turned down: `route_tenant` rewrites it, so
+`/t/<t>/_admin/x` would have been an admin line. Decoding the target was
+turned down too: it costs an allocation for each audited write. The line's
+`path` is still the target as sent, as every line's is. A request refused
+before a route is chosen writes no admin line, since no route answered
+it: `open_refusal`'s 403 and a router's without `--token`. Before, a path
+alone wrote one there, and a file's server wrote one for `PUT /_admin/x`,
+a path it has no route for. Such a refusal is its `refused` line instead
+(`audit::refused_foreign`), whatever its path, as the rule asks of a
+refusal: judged by the route alone, a page of another origin or a
+rebound name writing at `/_admin/` or `/_shard/` left no line anywhere,
+where the text's look had written an admin one (the review of #959). The
+line names the 403's words as its `reason` and carries `http_status`,
+which tells it from a token's 401. It does not wait and is not in
+`fennec_refused_total`: the wait slows guesses, and a name or an origin
+is no secret to guess; the count is of tokens refused. A 401 is its
+`refused` line, as before. A node's stream
+of every tenant is chosen by its first segment the same way (review 17,
+184): `starts_with("/_replication")` sent `/_replicationX` to it, and
+`//_replication/tenants` to `route_tenant`'s 404. The first segment is
+made with no `Vec` (`Request::first_segment`): asked of `segments()`, it
+allocated on every request whose path starts with an underscore, past
+`own_path`'s look, and cost a node's `/_admin/` request 700 to 1000
+instructions, 1.8 to 2.5% (callgrind, the review of #959), a router's
+per-tenant read of a query across tenants among them.
+`tests/logs.rs`'s `an_admin_line_is_the_routes_whatever_its_path_spells`
+(fennec-server) sends each spelling, the reads that stay unwritten, a
+tenant's path naming `_admin`, a streamed import and both replication
+paths, and holds the lines to the routes. `tests/admin_lines.rs`
+(fennec-shard) does the same for the router's. Each fails with its mark
+taken out, with the read's mark kept, or with the text's look put back.
+`a_request_refused_before_any_route_is_a_refused_line` (fennec-server)
+sends a node asking no token for its tenants two `/_admin/` writes, a
+tenant's query and a streamed import from another origin, and
+`a_routers_refusal_before_any_route_is_a_refused_line` (fennec-shard) a
+token-less router two `/_shard/` writes; each holds the `refused` lines
+to the requests and finds no `admin` line among them, and fails with
+`refused_foreign` writing nothing.
+`an_admin_mark_is_its_requests_alone` sends a node with no
+`--admin-token` an `/_admin/` request and then a tenant's on the same
+connection, and fails with `audit::http` letting go of `HOOKED` alone.
+A data request pays nothing measurable for it. `audit::http` now reads
+the flags once, where it read them once or twice, and its four compares
+of the path are gone. A tenant's path still passes the stream's look at
+one byte. On macOS, `make instr-compare EXAMPLE=served
+MODES=file,node,put,pipelined` against main (8 identities a build, 7
+rounds, the load under 2.8) read a request through a served connection at
++0.14% on a file's server, -0.31% on a node, -0.11% for a node's `PUT`
+and -0.22% pipelined, each inside 2 SE. Those modes send no `/_admin/`
+request, and it was that request the `Vec` of `segments()` cost
+(above). With `first_segment`, a node's `/_admin/` request measured
+against main on macOS -- 9 re-signed identities a build, 16 requests a
+write on one connection, the median of 7 rounds of 2000 each, the load
+at 3.0 at most, beside a control of main's own code under identities of
+its own -- read `POST /_admin/tenants/<t>/query` at +91 +/- 338
+instructions (1 SE, +0.12%; the control -190 +/- 275), `GET
+/_admin/tenants` at -1 094 +/- 1 342 (the control +1 243 +/- 2 252) and a
+tenant's get at +302 +/- 251 (the control +450 +/- 221): each inside
+what the same code read.
 
 The count is an address's, and a kind's (`audit::Kind`): a good token
 clears the count of refusals of its own kind alone. It was every count of
@@ -1460,6 +1541,78 @@ as text took it from 58 to 130 MB, which it never gives back. The text is sliced
 formatting back into the browser module, which is 1 KB smaller instead.
 `the_byte_walk_reads_as_the_char_walk_did` holds the tokens, positions and
 errors to the old lexer's over 40 000 generated texts.
+
+## Escaped characters
+
+**A `\u` escape is a UTF-16 unit, and a pair of them one character.**
+fennec-core's JSON reader (`json::parse_string`) reads every JSON text a
+server, the native library and the browser module are handed -- a `/query`
+body and its parameters, a REST document, `/batch`'s lines, `/_call`'s, an
+MCP tool's arguments, the router's bodies, an imported `json` or `jsonb`
+cell -- and a character past the Basic Multilingual Plane escaped in one is
+its UTF-16 pair (RFC 8259, section 7): `\ud83d\ude00` is U+1F600. Python's
+`json.dumps` (`ensure_ascii`, on by default) and .NET's `Utf8JsonWriter`
+(its default encoder, in upper case) write every such character so, PHP's
+`json_encode` and `jq -a` too; JavaScript, Go, Swift, Kotlin and Dart send
+it as its UTF-8 bytes. The reader decoded each `\u` alone, a half is no
+character, and each became U+FFFD: every emoji the Python and .NET SDKs
+sent was stored as two U+FFFD, through a parameter, a document, a batch or
+a tool's arguments, and no error said so (an outside review's finding). A
+high half followed by `\u` and a low one is the character they make, read
+out of line (`json::surrogate`) where `char::from_u32` finds no character.
+`an_escaped_surrogate_pair_is_one_character` reads every 97th character
+from U+10000 to U+10FFFF escaped as its pair, lower case and upper, in a
+key, a value, a document and a parameter; the Python and .NET suites send
+one as a parameter and in a REST document and read it back
+(`test_a_character_past_the_bmp_reads_back_as_itself`,
+`ACharacterPastTheBmpReadsBackAsItself`), and both failed against the
+reader before.
+
+*A lone half is U+FFFD, not an error.* A high half with no low one after
+it, a low one alone, the two in the wrong order: each reads as U+FFFD, and
+what follows is read on its own, a refusal of a broken escape after it too.
+Go's `encoding/json` reads one so; `serde_json` refuses it, and
+JavaScript's and Python's readers keep it, which a Rust `String` cannot
+hold. The reader is the one that reads what a file or another system holds
+-- a PostgreSQL `json` column checks a `\u` escape for its four digits
+alone and keeps the text as written, so an import and `--follow` meet a
+lone half as a cell holds it -- and what a file holds is read as it is, the
+root's rule for a vector's components: a broken character there is U+FFFD,
+not a refused import or a stopped mirror. Refusing it on the write paths
+alone was weighed and not done. A client's lone half comes from a string
+cut between its halves -- JavaScript's `JSON.stringify` writes one as its
+escape since ES2019, Python's `json.dumps` a `str` holding one from
+`surrogateescape` -- where the text was broken before it was sent; a 400
+for it narrows what the HTTP API takes, which the [compatibility
+rule](compatibility.md) allows only before 1.0, and the reader would carry
+a flag naming whom it reads for. If wanted, it is decided before 1.0 with
+the reader's other leniencies -- an unknown escape kept as the character it
+escapes, a raw control character in a string -- as the one question of how
+strict the reader is.
+
+*What it costs.* The pair is read where the reader found no character, in a
+function of its own handed the bytes after the escape: read inline, or
+handed the text and the place, the function's registers moved and every
+escape of any other character -- `\n` and `\"` among them -- took two
+instructions more. Measured on an M-series Mac by instructions retired, a
+read of each body 100 times against the reader before (`/usr/bin/time -l`,
+the setup's count taken off): 1 000 documents of raw UTF-8, 1.0 MB with
+three escapes each, 21.03 M to 21.02 M instructions a read (-0.04 %, two
+binaries of one source differing by about +-0.15 %); the same written as
+`json.dumps` writes them, 1.3 MB, 76 `\u` escapes a document, 28 of them
+the halves of 14 pairs, 38.27 M to 36.85 M (-3.6 %; cycles -3 to -6 %),
+each pair one 4-byte character where it was two of 3; those with no
+character past the BMP, every escape one unit, 32.70 M to 32.60 M (-0.1 %;
+cycles +0.5 to 1 %); a 116-byte escaped `/query` body with two emoji,
+8 246 to 8 052 (-2.3 %). A text of 200 000 escapes, a space after every
+four, reads in 35.18 M instructions to 34.78 M (-1.1 %) and 0.9 % more
+cycles, the loop's registers laid out anew. The browser module grew 288
+bytes, 153 brotli. The json fuzz target holds every string a text
+it read says to the standard library's decode of its UTF-16 units
+(`char::decode_utf16`, a lone half U+FFFD), and what it read written with
+every character past ASCII escaped to reading back as itself: its round
+trip alone, whose writer escapes none, never met a pair, and the reader
+before failed it within 32 runs.
 
 ## JSON from stored rows
 

@@ -52,14 +52,14 @@ alone.
 ## Language features
 
 **The rest of the language is features too, and the smallest module is
-198 KB brotli.** `language` is what a page may go without past the
+199 KB brotli.** `language` is what a page may go without past the
 indexes: `geo` (`distance`, `within`, `near` over a point and `@geo`,
 which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 (which marks what `match` found, so needs `text`) and `analytics` (the
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (571.9 KB, 197.7 brotli, against 865.6 and 296.8 with
+module with none (571.9 KB, 199.4 brotli, against 865.6 and 296.8 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
@@ -412,7 +412,26 @@ the memory before it grows, and refused where the memory has no room:
   and empties the database, as it does for collation data it lacks, never
   1, which `restore`'s `loads` takes for bytes that are no database and
   lets go of. A load that gave the reserve up is refused rather than leave
-  the module with none. A call that begins below 16 MiB holds no reserve:
+  the module with none. A load replaces the database whole: the module
+  empties it before the load begins (`emptied`), and again on any refusal
+  (`took`). Loaded into as it stood, a load added the image's collections
+  to what the database held under the ids the image gave them -- two
+  databases that each made one collection both call it 1, and the
+  journal's frames name a collection by its id, so a restore replayed one's
+  writes into the other (the ninth review's reading, ours) -- and a load
+  refused for its bytes returned with what it had read applied: a frame
+  that does not read (the walk), or a vector no graph can be built of (the
+  index build after it), left part of the image beside the database, the
+  later collections' indexes built empty and the change ring reset, and
+  the page threw before any live query ran again (the review's 93 and
+  94). The page now runs every live query before it throws, and lets go
+  of what `persist` kept at any load (`#take`). The review's atomic swap,
+  a load into a database of its own swapped in once whole, was rejected:
+  it holds the old database and the new one at once, about twice a load's
+  peak where the database held as much as the image, and the targets
+  that matter -- `openFile`, a Durable Object's restore, a replica's --
+  load into an empty one anyway. Emptied first, the old database's memory
+  is the load's to use. A call that begins below 16 MiB holds no reserve:
   the 15 MB image, copied in, left the memory at 15.6 MiB, and the load
   grew past 16 with none, trapping under 16 to 18, 35, 42 to 43.5 and 47
   MiB (steps of 512 KiB). A load takes the reserve from its start where its image, counted
@@ -451,7 +470,22 @@ the memory before it grows, and refused where the memory has no room:
   up to that record for the whole one -- stored, every collection after it
   was lost -- and now answers `u32::MAX` (room) or `u32::MAX - 1`, which
   `snapshotChunks` throws (the module's own words in a chunk were 456
-  bytes of it more).
+  bytes of it more). The image's own parts -- the records' heads and
+  schemas, a graph's record copied in from the room asked for it -- grow
+  a mebibyte at a time by `try_reserve_exact`, the image refused where one
+  has no room (`Chunks::write`): made unasked, under 64 MiB with one free
+  block of a mebibyte, a graph's record of 60 000 nodes (7.1 MB) and 4 to
+  6 MiB beside it, the rest filled through `fennec_alloc`, the record had
+  its room and its copy took the reserve and then stopped the module.
+  Each chunk is made in the buffer it is handed out in, its room asked
+  (`Chunks::take`), null where there is none, the image let go of with
+  it: under 16 MiB, where no reserve is held, the second chunk of a 3 MB
+  image past a filled memory stopped the module, and each chunk was made
+  once more to be copied there, a mebibyte the module held twice. The
+  page holds the image to the length its head says (`snapshotChunks`),
+  thrown in the place of its last chunk where it is not: the cut image
+  the module handed out before the refusal was answered said its body was
+  empty.
 - *One statement's documents.* The list of a `put`'s documents, the list
   of those it wrote, and the record a block of several collections is
   copied into as it lands are made by `try_reserve_exact` (`exactly`,

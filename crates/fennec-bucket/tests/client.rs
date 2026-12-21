@@ -6,6 +6,8 @@ use crate::{bucket, stand_in};
 use fennec_bucket::stand_in::{test_key, Act, When};
 use fennec_http::objects::{Created, Objects};
 use std::io;
+use std::num::NonZeroU16;
+use std::sync::Mutex;
 
 #[test]
 fn a_create_is_created_ours_or_theirs() {
@@ -181,6 +183,71 @@ fn uploads_left_over_are_aborted_by_their_key() {
             .write_all(&vec![7u8; 17 << 20]))
         .is_err());
     assert_eq!(s.uploads().len(), 3, "{:?}", s.uploads());
+}
+
+/// A bucket told a page size asks for it, a listing of keys by
+/// `max-keys` and one of uploads by `max-uploads`, so a listing of a few
+/// on a store that would send them in one page crosses pages -- the
+/// knob `tests/store.rs` takes a real store's pages with; untold, it asks
+/// for 1 000 keys and no number of uploads, as before. Two uploads of one
+/// key fall on either side of a page, so the next is found by its upload
+/// id. Mutation: the size not sent -- one page each.
+#[test]
+fn a_listing_asks_for_the_pages_it_is_told() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    for k in ["k/1", "k/2", "k/3", "k/4", "k/5"] {
+        b.create(k, b"x").unwrap();
+    }
+    for k in ["p/u/0", "p/u/1", "p/u/1", "p/u/2", "p/u/3"] {
+        s.upload("bucket", k);
+    }
+    let gets = |what: &str| -> Vec<String> {
+        s.seen()
+            .into_iter()
+            .filter(|r| r.method == "GET" && r.query.contains(what))
+            .map(|r| r.query)
+            .collect()
+    };
+    let listed = |b: &fennec_bucket::Bucket| {
+        let mut keys = Vec::new();
+        b.list("k/", "", &mut |k, _| {
+            keys.push(k.to_string());
+            true
+        })
+        .unwrap();
+        keys
+    };
+    let seen = |b: &fennec_bucket::Bucket| {
+        let seen = Mutex::new(Vec::new());
+        let aborted = b
+            .abort_uploads("u/", &|k| {
+                seen.lock().unwrap().push(k.to_string());
+                false
+            })
+            .unwrap();
+        assert_eq!(aborted, 0);
+        seen.into_inner().unwrap()
+    };
+    assert_eq!(listed(&b), ["k/1", "k/2", "k/3", "k/4", "k/5"]);
+    assert_eq!(seen(&b), ["u/0", "u/1", "u/1", "u/2", "u/3"]);
+    let (lists, ups) = (gets("list-type=2"), gets("uploads="));
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert!(lists[0].contains("max-keys=1000"), "{lists:?}");
+    assert_eq!(ups.len(), 1, "{ups:?}");
+    assert!(!ups[0].contains("max-uploads"), "{ups:?}");
+    s.forget();
+    let two = bucket(&s).page_size(NonZeroU16::new(2).unwrap());
+    assert_eq!(listed(&two), ["k/1", "k/2", "k/3", "k/4", "k/5"]);
+    assert_eq!(seen(&two), ["u/0", "u/1", "u/1", "u/2", "u/3"]);
+    let (lists, ups) = (gets("list-type=2"), gets("uploads="));
+    assert_eq!(lists.len(), 3, "{lists:?}");
+    assert!(lists.iter().all(|q| q.contains("max-keys=2&")), "{lists:?}");
+    assert_eq!(ups.len(), 3, "{ups:?}");
+    assert!(ups.iter().all(|q| q.contains("max-uploads=2&")), "{ups:?}");
+    assert!(ups[1].contains("key-marker=p%2Fu%2F1&"), "{ups:?}");
+    assert_eq!(two.abort_uploads("u/", &|_| true).unwrap(), 5);
+    assert!(s.uploads().is_empty(), "{:?}", s.uploads());
 }
 
 #[test]

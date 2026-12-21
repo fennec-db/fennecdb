@@ -676,6 +676,57 @@ either way. Core, in `text` and no feature of its own -- a search box is no
 domain's extra: the browser module grew 17.1 KB, 6.0 KB brotli, the
 standard library's sort for `&[u8]` (3.7 KB) a merge of its own there.
 
+**A word read loosely holds 255 characters** (`MAX_LOOSE_CHARS`, Lucene's
+and Elasticsearch's longest token), refused past them, never cut, by
+`TextIndex::loose_read`: a query's words are read and held to it before
+anything answers -- an empty index, `limit 0` -- so what a query is refused
+for is its own, as `in $n`'s list is. Only a word the walk reads is held:
+past 255 characters a word takes two edits, so under `fuzzy` every one,
+under `prefix` alone the last; a word read plainly is a term looked up, as
+long as any. The walk goes a level a character of its path, `node` and
+`child` a frame each, and keeps a row of `L + 1` cells a level, `L` the
+query's word: a row's cells within `k` of the diagonal end at level
+`L + k`, past which a row's least cell is its first, its level and one, so
+no level past `L + k + 1` is walked -- under `prefix` too, whose words
+below a node within reach are read in a loop (`all`), as are a path's with
+no edit left (`spent`). At the bound that is 258 levels and 66 KB of rows
+whatever the index holds: an unoptimised build's walk answers on a thread
+of 384 KiB and not of 256, 1 to 1.5 KB a level, a release build's 0.6.
+Unbounded, nothing
+held a word -- not the tokenizer, not the dictionary, not the query -- and
+a `fuzzy` word as long as one a row held walked it to its end: in a release
+build 13 800 letters overflowed an 8 MiB thread, a server connection's,
+which aborts the process and every tenant of a node with it, its rows
+`L^2` bytes; in the browser it stopped the module ("Maximum call stack
+size exceeded"), every database of the page with it. An explicit stack
+or rows of `2k + 1` cells was not needed once the query's word is bounded:
+each bounds what its length already does, and each rewrites the walk the
+figures above were measured on. Bounding the index's words instead refuses
+a write for what a search might do with it. A node reads the character a
+word goes on with alone (`first`): it read the rest of the word whole to
+take it, so a 255-character query near a 64 MB word took 565 ms, linear in
+the word, and takes 0.09 ms. `the_walk_is_as_deep_as_the_query_not_the_word`
+and `a_long_indexed_word_is_walked_as_deep_as_the_query` walk a word of
+100 000 letters at the bound -- by `fuzzy`, `prefix`, both, and a prefix
+of two letters and of five -- on a 1 MiB stack, which a walk going a frame
+a letter of the indexed word overflows: with `all` and `spent` taken out
+the walk is one, and both end "has overflowed its stack";
+`a_word_read_loosely_holds_255_characters_at_most` takes 255 two-byte
+letters and refuses 256 in every form a statement reads loosely in, over
+an empty collection too, and `web/fennec.test.js`'s `a word read loosely
+holds 255 characters on wasm` holds the browser module to both, which the
+module before failed. No query got slower, in instructions an
+op over 20 000 documents of 12 made-up words, each build under four
+identities and five runs each, as `make instr-compare` reads them: `match
+... fuzzy` over two words, a typo in one, 246 602 -> 242 613 (-1.6%),
+`prefix` -0.2% and both -0.5%, the walk alone -2.1% at a typo and -0.8%
+for a prefix, its node reading one character where it read the word's
+rest; a plain `match`, which none of it touches, +1.1% inside its noise.
+The browser module grew 835 bytes, 280 brotli, the check and its refusal's
+words: the word's first characters in it, sliced off, brought a slice's
+panic into the module, 5 KB of formatting and Unicode tables, and taken
+with `get` were 220 bytes more, which the length it names makes no need of.
+
 ## rerank
 
 **`rerank` deliberately uses no index.** `match ... rerank` takes candidates

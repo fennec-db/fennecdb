@@ -246,8 +246,14 @@ class Worker {
     }
   }
 
+  /// What a call made once the worker stopped is answered: the library's
+  /// misuse, as it answers a closed handle.
+  static const closed = (12, '{"kind":"misuse","message":"the database was closed"}');
+  var _stopped = false;
+
   /// Runs `op` on the worker: its code and its text.
   Future<(int, String)> call(String op, List<Object?> args) {
+    if (_stopped) return Future.value(closed);
     final id = _next++;
     final c = Completer<(int, String)>();
     _waiting[id] = c;
@@ -255,9 +261,19 @@ class Worker {
     return c.future;
   }
 
+  /// The isolate killed and its port closed: a call still waiting -- sent
+  /// after the close's, its answer never to come -- and every call made
+  /// after are answered as a closed handle is. Left to the isolate killed,
+  /// they waited for good.
   void stop() {
+    _stopped = true;
     _receive.close();
     _isolate.kill(priority: Isolate.beforeNextEvent);
+    final waiting = List.of(_waiting.values);
+    _waiting.clear();
+    for (final c in waiting) {
+      c.complete(closed);
+    }
   }
 
   static void _main(List<Object?> start) {

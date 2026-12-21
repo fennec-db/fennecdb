@@ -59,7 +59,18 @@ class Lives {
       onListen: () => _serial(() async {
         // With none before it no look has kept the cursor up: it starts here,
         // where the first run reads.
-        if (_subs.isEmpty) _cursor = (await _db.changes(9007199254740991)).seq;
+        try {
+          if (_subs.isEmpty) _cursor = (await _db.changes(9007199254740991)).seq;
+        } catch (e) {
+          // The database closed: the stream ends with why, as a run's error
+          // ends it, where the look's own catch left it waiting for good.
+          if (sub.on) {
+            sub.on = false;
+            sub.out.addError(e);
+            await sub.out.close();
+          }
+          return;
+        }
         _subs.add(sub);
         await _run(sub);
       }),

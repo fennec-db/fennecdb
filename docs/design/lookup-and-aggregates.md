@@ -42,6 +42,91 @@ root-to-leaf path, nulls below the first level that ran out); a
 Measured at 22.7 us in process against 0.332 ms for the same
 page as a `/batch` of 21 queries merged on the client.
 
+A level's answer for a key that took more than `MEMO_PAST` (64) tests to
+work out is worked out once a statement. It depends on the key alone -- a
+level's `where` reads its child and the parameters (`Step::passes`), never
+the row above -- so the rows that share a key share
+it: `required`'s verdict (`Step::holds`, kept on the step), a level's kept
+children and a folded level's rows (`run_level`, `fold_level`: the group
+the key made, cloned for the next row that leads to it) are kept by the
+place the key led to (`Kin`) -- a `@hash` bucket by its address, which no
+other bucket of the statement shares while the statement borrows the index,
+and a run of an index over several fields by its prefix. An `id` key's one
+row is not kept: it is one probe whatever the parents share, and the level
+below keeps its own. A level walked a key's children once a row instead,
+and a `required` level below multiplied that again, all of it under the
+read lock, since a `lookup` is never pinned ([engine.md](engine.md#pinned-reads)):
+`get a lookup b on status = status required where <false>` tested |a| x
+|bucket| children for an answer of none, from any token that reads two
+collections sharing a `@hash` value. 2 000 parents under one key whose
+2 000 children `required` passes none of took 120 ms, and take 0.21; a
+level whose `where` passes none of them 119 ms, and 0.29; three such levels
+of 200, 212 ms, and 0.04 (`make lookup-bench ARGS=shared`). What is kept is
+a key whose working out tested more than `MEMO_PAST` (64) children, the
+levels below counted. Kept at every key, 20 000 parents of 10 children each
+their own took 10.6 ms under `required` against 8.2 -- a map's insert a
+parent, never read back -- while at 64 nothing is kept there, and a key
+answered again unkept costs at most 64 tests: a statement's tests are
+bounded by its rows and its children, never their product -- a call over
+1 000 parents under one key of 10 children is charged 11 000, the 10 each
+time, and under one of 100, 1 100. Where no two rows can lead to one place
+-- the first level's documents keyed by their `id`, a page of foreign keys
+-- a level keeps nothing (`shares`), and nor does `required`'s verdict
+(`Step::holds`): a count of orders, each of whose own lines `required`
+walked past 64, kept an entry an order, a map as long as the collection
+never read back
+(`a_required_level_keeps_nothing_where_no_two_rows_share_a_key`). Each map
+is made at its first entry, so a `lookup` that keeps nothing hashes
+nothing. An address is hashed by `Fx`, a multiply a word, since no one
+writes an address: std's SipHash cost some 520 instructions more an entry,
+0.8% of a `required` over 2 000 parents of 100 children each their own. A
+prefix, which a row's values write, keeps std's random keys, as an index's
+map does, in the map a group's key and number are kept in, its value a
+bucket of one (`Bucket::one`) -- and in the browser module so does an
+address, as its bytes: maps of their own were 2.8 KB of it. The module grew
+0.7 KB, 0.3 KB brotli, and 1.3 KB, 0.5 KB and 0.6 KB brotli, without the
+indexes and with no feature (`make size-report BASE=fab7ec8b`). Keys each a parent's own are not slower for it: in instructions
+a request against main, six identities a build (`make instr-compare
+PKG=fennec-core EXAMPLE=lookups
+MODES=i-page,i-required,i-joined-page,i-joined-required,i-own10,i-own100,i-own100-level`),
+the `hash` page of 20 x 3 x 5 retires 1.3% fewer and its `required` count
+2.8%, the `joined` page 3.2% and its count 5.9%, `required` over 20 000
+parents of 10 children each their own 0.2% and over 2 000 of 100 0.9%, and
+a level picking 3 of 100 for 200 parents 3.4%: a key is read once into
+where it leads (`Kin`), where the probe cloned it first, and a child's test
+is in line in each loop that tests one (`survives`, `Step::passes`), where
+it was a call. An outside harness found two shapes of keys each a parent's
+own slower all the same, both put back. A walked page over an index of two
+fields (`lookup d on k = k order x desc limit 3`, 5 children a parent) ran
+3.2% past main: `Memo::get` made a key's `Vec` a parent before it asked
+whether anything was kept, and makes none now where nothing was. A
+`required` count over 20 000 parents of 3 children each their own ran 1.45%
+past main, some 40 instructions a parent -- `Step::holds` a call a parent,
+the memo borrowed and asked -- and 1.95% once its walk was charged a parent
+at a time. `holds` is now in line natively in the first level's loop, its
+one copy out of line (`Step::held`) the levels below's, the groups' and the
+browser module's (1.7 KB of the native binary, 20 bytes of the module); the
+memo is asked only once its flag says it kept something (`Step::kept`); and
+the walk is charged a parent at a time only inside a call held to a bound.
+In instructions against main, by that harness (six identities a build,
+three rounds, a second build of main beside it within 0.2% of main's but a
+`get` by id, 1.2%), the `required` count retires 0.72% fewer, keyed by a
+field 0.62%, a page with `required` 0.48%, over 2 000 parents of 100
+children 0.99%, a level picking 3 of 100 3.25%, a page by `id` 0.51%, a
+chain of two 0.31%, a folded level 0.25%, and the walked page, a level off
+groups and a `get` with no `lookup` read as main's. Every child a `required`
+walk tests, at every level, is charged to a call (`--call-max-rows`) -- the
+first level's alone were, once every parent was walked -- a parent at a time
+where the call is bounded, so a call past its bound stops at the parent that
+crossed it, and `explain`'s `required:` step says how many it tested.
+`tests/lookup_memo.rs` holds each shape -- a bucket's children and a walked
+run's, `required` at one level and three, a folded level, a level hung off
+groups -- to the answer assembled a parent at a time from plain `get`s,
+over keys a hundred parents share and buckets past 64, and the counts to
+each key's bucket once: `explain`'s, and a call's for a level's `where`, a
+folded level, `required` at one level and two, off groups and from the
+child side, and a key of 10 charged a parent at a time.
+
 ## required
 
 **`required` is the other half, and it is a pass.** `lookup ... required`

@@ -255,7 +255,8 @@ What the app does otherwise there (phase 2):
   `xdg-open` itself, the address one argument, never Electrobun's
   `openExternal` or `showItemInFolder`, which run `system("xdg-open ...")`.
 * **The credential store**: Windows' Credential Manager, the item kept on the
-  machine (Bun's own write roams it with a domain profile); on Linux a Secret
+  machine (Bun's own write roams it with a domain profile), its calls one at a
+  time (one beside another loses a delete); on Linux a Secret
   Service with a login keyring, asked first and bounded, so no store is said
   in words within seconds, never taken for "no token", and a token is kept
   in no file instead.

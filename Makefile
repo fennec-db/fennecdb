@@ -1498,7 +1498,9 @@ composite-bench:
 ## out of a `@hash` key, and that key walked through an index it leads; and
 ## `required` counted from the children's side (crates/fennec-core/examples/
 ## lookups.rs). ARGS="all 500 2": 500 orders a shop. ARGS=single: the
-## `@hash` key alone, for a build from before the feature.
+## `@hash` key alone, for a build from before the feature. ARGS=shared:
+## parents sharing a key -- `required` and a level's `where` passing none of
+## its children, three levels -- beside keys each parent's own.
 lookup-bench:
 	$(CARGO) build --release -p fennec-core --example lookups
 	./target/release/examples/lookups $(if $(ARGS),$(ARGS),all)

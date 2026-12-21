@@ -1248,10 +1248,10 @@ impl Feed {
     /// `upto`, waiting `timeout` at most -- a lagging one waited for too,
     /// which [`Self::wait_sent`] passes over -- or none is there to: a
     /// hook's 2xx, which its sender never sends again, waits for a standby
-    /// to hold the event (`docs/design/named-statements.md`, *What a sender
+    /// to be sent the event (`docs/design/named-statements.md`, *What a sender
     /// is told*), where a durable write's answer takes the streams keeping
     /// up. `false` past `timeout`: the answer is a 503 its sender retries,
-    /// answered from the event's key once a standby holds it.
+    /// answered from the event's key once a standby has been sent it.
     pub fn standby_sent(&self, upto: u64, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut s = lock(&self.senders);

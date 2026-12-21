@@ -84,6 +84,32 @@ public sealed class ClientTests(Servers servers)
         await Assert.ThrowsAsync<ArgumentException>(() => db.QueryAsync($"get {name} where f = $1", [float.NaN]));
     }
 
+    // System.Text.Json's default encoder -- the client's Utf8JsonWriter's and JsonSerializer's -- escapes every
+    // character past ASCII, one past the BMP as its UTF-16 pair: the server reads the pair as the one character it
+    // says, in a parameter and in a REST document alike, where it once stored each half as U+FFFD.
+    [Fact]
+    public async Task ACharacterPastTheBmpReadsBackAsItself()
+    {
+        using var db = Root();
+        var name = Fresh("emoji");
+        const string text = "kargo \U0001F69A \U0001F600 \U0001D11E \u00e7";
+        Assert.Contains("\\uD83D\\uDE9A", JsonSerializer.Serialize(text));
+        await db.ExecAsync($"create collection {name} (title text, n int)");
+        await db.ExecAsync($"put {name} {{title: $1, n: 1}}", [text]);
+        using (var http = new HttpClient())
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{servers.Primary}/{name}")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { title = text, n = 2 }), System.Text.Encoding.UTF8, "application/json"),
+            };
+            req.Headers.Authorization = new("Bearer", Servers.RootToken);
+            Assert.True((await http.SendAsync(req)).IsSuccessStatusCode);
+        }
+        var rows = await db.QueryAsync($"get {name} select title order n");
+        Assert.Equal([text, text], rows.Select(r => r.GetProperty("title").GetString()));
+        Assert.Equal(2, (await db.QueryAsync($"get {name} where title = $1", [text])).Count);
+    }
+
     [Fact]
     public void EveryFloatReadsBackThroughADouble()
     {

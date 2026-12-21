@@ -355,9 +355,11 @@ Chrome 158 a chunk's transaction took 0.11 ms p50 alone and 0.14 ms with the
 read before it (1 200 of each, in turns, at a load of 4 another agent
 made). A plain `persist` reads nothing more.
 
-The election's lock is named by the url and the collections, so two
-replicas under one `persist` key -- other shapes, another url, or two tabs
-with `leader: false` -- each led and stored there, each chunk after its
+The election's lock was named by the url and the collections -- by the
+url, the shapes' fingerprints and the account now ([One
+account](#one-account)) -- so two replicas under one `persist` key -- other
+shapes, another url or account, or two tabs with `leader: false` -- each
+led and stored there, each chunk after its
 own: the store spliced, then never restored. A replica stores its key only
 holding the key's own lock (`storeLock`, `fennecdb/persist:<key>`, a name
 no election's can be). A tab with no election asks for it as it stands
@@ -514,6 +516,118 @@ gzipped, minified. The third's grew it by 0.7 KB, nearly all comments,
 0.3 KB gzipped and 0.2 KB brotli (284, 88 and 74 KB; 363 KB brotli with
 the module), and by 28 bytes minified.
 
+### One account
+
+**A replica is one account's, and tabs share a leader only within one url,
+set of shapes and account.** A replica keeps the account of the first
+token it holds in `_sync_account`, beside its cursors and its queue, as the
+native core does (`fennec_abi::sync::account`, [native-and-sync.md](native-and-sync.md#one-account)):
+a JWT's `iss` and `sub`, read without verifying it, as a digest (`jwt:`
+and FNV-1a's 64 bits, `accountOf`); any other token is the server's own,
+one account whatever its text; no token names none. A start whose token
+names another account than the one kept is refused before a write is sent
+or a stream opened, and before anything of the replica is written, the
+store as it stands with its unsent writes (`start`, before the sync's
+collections are made) -- `sync()` asks a `schema`'s plan under the token
+first (`checked`), and a tab storing alone claims the store before it reads
+it (`claim`), as every replica does; `setToken` with one throws and
+takes it no more than one never given, the requests going on under the
+token held and the status's error saying why -- or, where a token is
+wanted, the ask failed as a provider's that handed over none
+(`#foreign`), which `setOnline(true)` asks again; a `tokenProvider`'s
+answer of one is that failure, `onError` told. A replica no token was
+handed to is bound by the first, written before anything goes under it
+(`#bind`). A tab taking the lead from a store another account's tab wrote
+stores nothing there and adopts none of its writes (`#takeStore`,
+`unkept`).
+
+The election's channel and lock are named by the url, the collections in
+order, and a digest of every shape's fingerprint -- the url, the filter
+and the projection, as the cursor's guard at `#load` reads them -- and the
+account (`#elect`). Named by the url and the collections alone (an outside
+review's items 24 and 25), a tab of another filter on one collection
+followed the first tab's leader, took its seed as its own shape's -- its
+cursor stored under its own fingerprint, so it kept those rows as its own
+after it led and across reloads, and never seeded its own -- and a tab of
+another account was fed the rows the leader's rules let it read and had its
+writes sent under the leader's token, judged by the leader's rules, stamped
+with its `sub` and kept in its store; an `Idempotency-Key` is its caller's
+(`idempotent.rs`), so a write whose answer was lost, sent again by a next
+leader of another account, landed twice. The same origin's scripts can read
+either account's IndexedDB and join the channel, so this is no escalation
+(SECURITY.md names the origin as the boundary): it is wrong data, silent
+and kept, for an honest page with two filters or two accounts open.
+
+A tab started with no token, over a replica none was handed to, elects with
+the tabs of no one under its `persist` key (the name's digest takes `\0`
+and the key for the account): they share one replica -- one leader sends
+their writes with no token and feeds them the rows a server shows anyone,
+one store keeps them. The first token handed to any of them binds them all,
+as natively a replica started with none is the first token's: the tab binds
+(`#bind`), tells the others (`bound`, which binds a tab no token was handed
+to) and they move to the account's election (`#move`). Each lets go of the
+lock or its ask for it (`#electGen`, counted again by `#elect`: a lock
+granted to an election it left asks nothing; taken, the tab led on its
+account's channel beside that election's leader, and three tabs never came
+to one). Its queue goes with it -- its own writes, those
+the store kept and those other tabs handed it -- under the account's token;
+a tab that handed one and lives hands it to its new leader again, and the
+key, one account's, lands it once. A leader leads on, its streams, sends
+and store as they were, till it is elected there (`#elect(true)`, the store
+step passed over while it holds the store), or hears of a tab elected
+before it (`leader` or `unkept`, which its `hello` asks for) and steps down
+(`#stepDown`): it stores what it holds, ends its streams and lets go of the
+store for that tab, which takes its queue over from it. Till then it feeds
+no tab (`#relay` is the elected leader's alone). Any other tab follows
+(`#follow`): its wait for the store ends (`#storeWait`, an
+`AbortController` a wait), a store its old election's step took is let go of
+(`#letGoOf`), and it is seeded again by its new leader, which may be further
+on than the one it followed; elected before a seed came, it goes on from its
+own rows and cursor, which were its old leader's (`moved`).
+
+The first round of this change (a review of it) had a tab elected as no
+one's leave that election alone at its first token, dropping the writes
+other tabs had handed it on the belief that they held them still: a write
+the store kept from a tab that closed, or a tab that closed had handed it,
+was lost, which is the usual offline case of a page that starts with no
+token and takes its tokens from `tokenProvider`; and every tab of such a
+page went on alone with streams of its own -- three tabs, three streams
+where one did -- since a follower sends nothing, is refused nothing, and is
+asked for no token.
+
+Rejected: a digest of an opaque token as its account, which the plan named
+-- `fennec-server` takes one token that is no JWT, its own `--token`, held
+to one authority (`Who::Full`) and one caller's keys, so a digest would
+refuse a replica its own server's token once rotated, and every scenario
+handing `t1` after `t0` (28 of them) would have been another account's; a
+caller-named `account` option (that review's item 27), which an app keeping
+one `persist` key for every account would leave unset, and which the token
+already names; a check of each channel message's fingerprint, which the
+name makes needless; tabs with no account running alone from their start,
+which would end the shared leader of every page on a server that asks for
+no token; no one's election kept by its tabs once bound, its leader the
+first account's, which would bind a tab started later with no token, and
+two elections of one account where some tabs start with its token; a tab
+moving alone, whose writes handed before would go under the first account
+by its old leader and under its own by it, twice where they differ; and clearing the queue at another account's token, which loses
+the first account's writes its next sign-in would send. The digest costs
+14 us for a 352-byte token and 7 us for the election's name of three
+shapes in Node 26 (median of seven runs of 20 000, under a load of 4 to 7
+other agents made, `accountOf` and `digestOf` copied out of the file), once at a start and at each token
+handed over. `fennec.js` grew 183 325 -> 190 419 bytes, 57.3 -> 59.5 KB
+gzipped, 49.2 -> 51.0 KB brotli, most of it comments, and 58.1 -> 60.4 KB
+minified by esbuild, 21.2 -> 21.9 KB gzipped so: the client a page loads
+with it (`tools/size-budgets.json`'s `client`) 299.8 -> 306.9 KB, 93.0 KB
+gzipped and 78.3 KB brotli. The browser module did not change by a byte
+(885 513 bytes before and after, built at the base and with the change).
+The tabs bound together and moving cost `fennec.js` 190 419 -> 193 779
+bytes (59 463 -> 60 531 gzipped, 50 990 -> 51 847 brotli), most of it
+comments, and 60 797 -> 61 324 bytes minified by esbuild 0.28.2 (22 148 ->
+22 323 gzipped so); the client 306 912 -> 310 272 bytes, 95 216 -> 96 249
+gzipped and 80 205 -> 81 013 brotli, its budget measured again. Nothing of
+it runs on a request or a write: `bound`, a move and a step-down happen
+once in a tab's life, at its first token.
+
 ### What a reload keeps
 
 A replica's write is applied in the call and queued in its `_sync_queue`,
@@ -566,8 +680,8 @@ fresh id on the same channel after them -- a channel delivers one sender's
 messages in order, and the leader handles `op` and `stored` before its
 first `await` -- and the leader answers `kept` once its own `stored()`
 settled, the failure's message with it. The ask carries the follower's key
-(`k`): tabs of one url and shapes share a leader whatever they persist
-under (the election's name holds no key), and one storing nothing under
+(`k`): tabs of one url, shapes and account share a leader whatever they
+persist under (the election's name holds no key), and one storing nothing under
 that key -- no `persist`, another key, a file -- answers that it stored
 nothing there, as it does a failure with an empty message, which `kept`
 would read as none. Answered by its own `stored()`, which resolves at once
@@ -817,6 +931,47 @@ What it found, fixed with it:
   319 gzip and 278 brotli as served (26 gzip minified), the client 73.10
   KiB gzip, 61.92 brotli and 235 KiB raw; a `restore` adds a promise
   reaction and `openFile` two, no request, and `persist` is unchanged.
+- (The ninth outside review, items 92 to 94, and our reading of it.) A
+  load added the image's collections to what the database held, under the
+  ids the image gave them, and a refusal for its bytes left part of the
+  image applied (browser-module.md, *A load*): the module now empties the
+  database before a load and on any refusal. The page let go of `stored`
+  only in `restore`, so a `db.load()` of a persisted database had the next
+  `persist` append the loaded database's writes to the record of the one
+  before, and a restore replayed them over its image: `#take` lets go of
+  it at every load, and runs every live query before it throws, where a
+  refused load left them showing a database emptied -- but for a refusal
+  for collation data that `loadAsync` and `loadParts` fetch and load
+  again (`#loading`): run at it, the live queries read the database
+  emptied while the data was fetched and were told their collection was
+  not there, with no `onError` a rejection nothing waited for and in
+  React the error boundary's, before the rows came. They are marked stale
+  there and run once the load lands, or where the fetch gives up
+  (web/fennec.test.js, *a load refused for collation data it fetches*). `persistNow` lets go
+  of `stored` before it begins the journal again for an image: an image
+  the module refused under another key left the first key's record
+  followed by a journal that no longer held the writes since its last
+  persist, and the next chunk under it lacked them. `openFile` begins the
+  journal once the image is in an empty file: begun before an image the
+  module refused, it kept every write after with no file to drain it.
+  `snapshotChunks` holds the image to the length its head says, thrown in
+  the place of its last chunk where it is not, and takes a null chunk (no
+  room for it in the module) for the image refused. `restore` no longer
+  opens a new handle for a database holding what its schema made
+  (`emptied`): the load replaces it in its slot, its change ring's
+  capacity kept. Each holds a test that fails with its change undone
+  (`web/fennec.test.js`, `web/fennec.persist.test.js`,
+  `web/fennec.file.test.js`). The client as served grows 846 bytes, 279
+  gzip and 233 brotli (93 328 bytes gzip, past its budget by 147: its
+  figure in tools/size-budgets.json and the docs' 90 KB move to 91); the
+  module 349 bytes, 245 gzip and 85 brotli. Measured in Node against main
+  (the scratchpad's modbench, 40 rounds a side, both orders, each paired
+  with a run of one build against itself, the load 2.3 to 2.7 on 8 cores
+  and the same from the rounds under 2.5 alone): a snapshot of the read
+  database 0.6 and 0.7% faster, its chunks made in the buffer they go out
+  in, a copy each fewer; `persist` of 200 puts -0.5 and +1.4% against
+  noise of 1.7; a load of a 3.9 ms image -0.3 and +0.2% against 0.6; a
+  `restore` 5.3 and 1.0% faster, no handle closed and opened.
 - A file past the quota: Chrome's file system throws QuotaExceededError,
   Firefox's writes nothing and says so by its count, which the file now
   names as the origin out of room. Either way the write is refused, every
@@ -1004,7 +1159,32 @@ requests to land, it cost a lone write 3.2 ms p50 against 1.4; this way
 2.0-2.3 against the 2.4-3.1 before. A flush that fails leaves the storage
 as it was and every `persist` on that database rejecting after: the
 example lets it go and the next request restores, where it answered 400
-and kept the write in memory for the next image to store. The example
+and kept the write in memory for the next image to store. An image the
+module refuses -- a vector graph's record past its memory, which since #952
+throws at the first chunk rather than cut the image -- failed the flush
+so, the writes it had drained nowhere: an object near its memory was
+refused every request until it was opened again. A flush now keeps the
+writes it drains beside an image due (`whole` no longer lets them go, and
+`absorb` keeps them when one is), takes the image's first chunk before its
+transaction, and where it is refused appends them to the generation
+stored, as `persist`'s fold in a page appends its frames (`imageOf`,
+`appendable`); the next flush past the fold tries the image again, and a
+`checkpoint` or `maintain` that wrote none says 0. A state's first image,
+and the one a write a crash cut owes (`torn`), have nothing stored to
+follow and still fail the flush. The writes kept beside an image due are
+those drained since the last flush, a request's or a few, held now until
+the image is written whole, where they were let go of as the image was
+decided. A later chunk the module refuses -- no room for it, or the image
+found cut short at its last (`snapshotChunks`) -- is thrown inside the
+storage's writes, out of `imageOf`'s reach: it failed the flush still, the
+ninth review's second reading found, while the rule and the docs said a
+refused image fails none. The flush notes it (`snapshot` sets
+`b.refused`) and tells it from a storage error: the SQL transaction has
+rolled back, the values' pieces of the generation no record names are
+dropped, and the writes held beside the image are appended as at the
+first chunk (`integrations/cloudflare/test.js`, a later chunk's refusal,
+and the torn write's image still failing). The
+example
 opens and restores inside `blockConcurrencyWhile` (a cold object sent
 requests at once could open an engine each, appending under the same
 indices; `wrangler dev` never showed it in a burst of 128),

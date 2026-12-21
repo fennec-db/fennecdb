@@ -406,10 +406,11 @@ pub(crate) fn verified(
     }
 }
 
-/// Waits for a standby to hold write `upto`, where the server feeds one a
-/// promotion could take it from -- a file's server's replica, a tenant's
-/// pair standby or `--replicas` copy, never an archiver nor a read replica,
-/// which mark their streams -- `false` past `SENT_WAIT`.
+/// Waits for a standby's stream to have sent write `upto`, where the
+/// server feeds one a promotion could take it from -- a file's server's
+/// replica, a tenant's pair standby or `--replicas` copy, never an
+/// archiver nor a read replica, which mark their streams -- `false` past
+/// `SENT_WAIT`.
 fn standby_holds(feed: Option<&Feed>, upto: u64) -> bool {
     feed.is_none_or(|f| f.standby_sent(upto, SENT_WAIT))
 }
@@ -1238,9 +1239,9 @@ fn answer(key: &str, taken: u32) -> String {
 
 /// A duplicate found under the read lock: answered as its first taking
 /// was, once the database's durability -- the key's block among it -- ran
-/// with no lock held and a standby holds it, as the first's answer waited
-/// for. After a storage error, the refusal every write meets: whether the
-/// disk kept the first taking, no one here knows.
+/// with no lock held and a standby has been sent it, as the first's answer
+/// waited for. After a storage error, the refusal every write meets:
+/// whether the disk kept the first taking, no one here knows.
 fn replayed(
     db: &Arc<RwLock<Database>>,
     feed: Option<&Feed>,
@@ -1270,8 +1271,8 @@ fn replayed(
 }
 
 /// A held key's answer -- `Idempotent-Replayed`, `Fennec-Seq` where the
-/// database stands at `at` -- once `durability` ran and a standby holds
-/// the block that took the key ([`HeldKey::seq`](fennec_core::engine::HeldKey)).
+/// database stands at `at` -- once `durability` ran and a standby has been
+/// sent the block that took the key ([`HeldKey::seq`](fennec_core::engine::HeldKey)).
 fn held_answer(
     db: &Arc<RwLock<Database>>,
     feed: Option<&Feed>,
@@ -1306,8 +1307,10 @@ fn held_answer(
 }
 
 /// `durability` run with no lock held -- the fsync, the streams keeping
-/// up -- then a standby holding write `upto`: the refusal to answer in the
-/// 2xx's place otherwise, a failed fsync's 500 or a standby's 503.
+/// up -- then a standby's stream having sent write `upto`: the refusal to
+/// answer in the 2xx's place otherwise, a failed fsync's 500 or a standby's
+/// 503. Sent, not held: no standby acknowledges what it read, and a
+/// primary's machine lost after the 2xx may take the event with it.
 fn durable(
     db: &Arc<RwLock<Database>>,
     feed: Option<&Feed>,
@@ -1319,8 +1322,8 @@ fn durable(
     if !standby_holds(feed, upto) {
         return Err(Response::retry_after(
             503,
-            "the event is taken and on disk, and no standby holds it yet: send it again, and \
-             it is answered from its key once one does",
+            "the event is taken and on disk, and no standby has been sent it yet: send it \
+             again, and it is answered from its key once one has",
             1,
         ));
     }

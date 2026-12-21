@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-fennec-core's text index's words -- the tokenizer's fold and the table of words -- for code in `crates/fennec-core/src/text/`, which binds `text.rs`'s tokenizer and its reading of a query (`text::grams`, `indexed_terms`, `read_words`) too. The rest of fennec-core's rules, *Text*'s among them, are in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
+fennec-core's text index's words -- the tokenizer's fold and the table of words -- for code in `crates/fennec-core/src/text/`, which binds `text.rs`'s tokenizer and its reading of a query (`text::grams`, `indexed_terms`, `read_words`, `loose_read`) too. The rest of fennec-core's rules, *Text*'s among them, are in [its CLAUDE.md](../../CLAUDE.md), the rules every change meets in the root's [CLAUDE.md](../../../../CLAUDE.md).
 
 ## Invariants
 
@@ -19,7 +19,11 @@ query through `read_words` (`query_terms`): a word typed with accents its
 spelling only where a row the statement reads holds it
 (`TextIndex::holds`, a scoped token's `within`), never a row it cannot,
 else its fold. Nothing else folds: `=`, `like`, `nocase`, collations and
-the other indexes compare as they did.
+the other indexes compare as they did. A word `fuzzy` or `prefix` reads
+loosely holds 255 characters (`MAX_LOOSE_CHARS`), past them [refused
+before a row is read](../../../../docs/design/text.md#fuzzy-and-prefix),
+never cut (`TextIndex::loose_read`): the walk goes as deep as the word and
+its edits.
 
 **[A text index's words are a table of their own
 (`text/terms.rs`).](../../../../docs/design/text.md#term-table)** `memory_bytes`

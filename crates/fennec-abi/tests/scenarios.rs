@@ -279,6 +279,10 @@ struct Run {
     up: bool,
     /// The token the replica starts with, `None` for none.
     start_token: Option<String>,
+    /// The starts so far: each seeds the keys it makes apart, as an app
+    /// opened again does -- the same seed made a write after a restart
+    /// under the key of the first one before it.
+    starts: u128,
     /// The status and body the next stream opened is answered with, and
     /// whether only at the next `release`.
     stream_status: Option<(u16, String, bool)>,
@@ -321,8 +325,9 @@ impl Run {
             Some(t) => json::to_string(&Value::Text(t.clone())),
             None => "null".into(),
         };
+        let seed = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef_u128 ^ self.starts;
         format!(
-            r#"{{"url":"{URL}","token":{token},"seed":"0123456789abcdef0123456789abcdef","shapes":{}}}"#,
+            r#"{{"url":"{URL}","token":{token},"seed":"{seed:032x}","shapes":{}}}"#,
             json::to_string(&self.shapes)
         )
     }
@@ -474,6 +479,7 @@ impl Run {
         self.asking = false;
         self.providing = false;
         let config = self.config();
+        self.starts += 1;
         match Sync::start(&mut self.db, &config) {
             Ok(s) => self.sync = Some(s),
             Err(e) => {
@@ -859,6 +865,7 @@ fn run(file: &Value, sc: &Value) -> Check {
         ),
         up: true,
         start_token: Some("t0".into()),
+        starts: 0,
         stream_status: None,
         schema_status: None,
         held: vec![],

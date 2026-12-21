@@ -136,9 +136,12 @@ const SCHEMA: [&str; 13] = [
     // slot as a reclaim is: a node back from a failover has its old primary
     // follow the tenant's new one, as before identities, while a file
     // another router placed since -- a live primary -- carries another or
-    // none. Written unsynced, beside a placement: lost to a crash, the file
-    // is reported instead. Read where asked, never mapped; a router from
-    // before it neither reads nor writes it.
+    // none. Written in the block of the placement it goes with
+    // (`place_with`, `place_promoted`); where no placement here goes with
+    // it -- a replica's, a move's frozen source -- unsynced, the write
+    // after it syncing it: lost to a crash, the file is reported instead.
+    // Read where asked, never mapped; a router from before it neither
+    // reads nor writes it.
     FILES,
 ];
 
@@ -165,6 +168,44 @@ pub struct HookSet {
     pub version: String,
     pub behind: Vec<String>,
 }
+
+/// What a placement writes beside it, in its block and under its one sync
+/// ([`Directory::place_with`]): each record left as it is where `None`,
+/// and dropped where `Some(None)`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Beside<'a> {
+    /// The identity the tenant's file on the node placed carries, as the
+    /// call that made or changed it answered ([`Directory::note_placed`]).
+    pub instance: Option<Option<u64>>,
+    /// Its lineage as a tenant made, or an image taken in, has it: none
+    /// succeeded, no history ([`Directory::set_lineage`]).
+    pub lineage: Option<Option<&'a str>>,
+    /// Its quota, the JSON a node is sent ([`Directory::set_quota`]).
+    pub quota: Option<Option<&'a str>>,
+    /// Its hook set ([`Directory::set_hook_set`]).
+    pub hooks: Option<Option<&'a HookSet>>,
+    /// Its replica's record dropped: a tenant leaving this directory's
+    /// region, whose copies here go.
+    pub no_replica: bool,
+}
+
+/// What a promotion's answer said beside the placement it records, in its
+/// block ([`Directory::place_promoted`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Promoted<'a> {
+    /// The identity the promotion minted for the file, where `Some` -- none
+    /// known, `Some(None)` ([`Directory::note_placed`]).
+    pub instance: Option<Option<u64>>,
+    /// The lineage its node says the promoted file is of: recorded where it
+    /// is another, the one before kept as one the tenant was
+    /// ([`Directory::succeed_lineage`]).
+    pub lineage: Option<&'a str>,
+    /// The history the promotion forked ([`Directory::set_history`]).
+    pub history: Option<&'a str>,
+}
+
+/// A statement of a directory's block and its parameters.
+type Stmt = (&'static str, Vec<Value>);
 
 const LEFTOVERS: &str = "create collection if not exists leftovers \
      (key text @hash, tenant text, node text, why text, noted int, instances text)";
@@ -1086,18 +1127,26 @@ impl Directory {
 
     /// Records `tenant` placed on `node` as a promotion there left it, the
     /// node `from` it was failed over off (`failed_from`, [`FailedOver`]),
-    /// and the history that promotion forked ([`Self::set_history`]): one
-    /// block, one sync -- the history a statement of its own was a second
-    /// fsync for every tenant a failover promotes, under the router's
-    /// write lock. `from` goes in the placement's own statement, so a
-    /// router following the directory reads the two together or neither.
+    /// and what the promotion said beside it ([`Promoted`]): the identity
+    /// it minted, the lineage the promoted file is of where it is another
+    /// ([`Self::succeed_lineage`]) and the history it forked
+    /// ([`Self::set_history`]). One block, one sync -- the history a
+    /// statement of its own was a second fsync for every tenant a failover
+    /// promotes, under the router's write lock, and another lineage synced
+    /// before the placement, a crash between the two left the lineage
+    /// naming the promoted file and the placement the node it was promoted
+    /// off. `from` goes in the placement's own statement, so a router
+    /// following the directory reads the two together or neither.
     pub fn place_promoted(
         &mut self,
         tenant: &str,
         node: &str,
-        history: Option<&str>,
         from: Option<&str>,
+        said: Promoted<'_>,
     ) -> Result<()> {
+        if said.instance.is_some() && !self.made("files") {
+            self.run(FILES, &[])?;
+        }
         let kept = self.keeps_failed_from();
         let place = match (self.exists(tenant), kept) {
             (true, true) => "set tenants {node: $2, state: $3, failed_from: $4} where name = $1",
@@ -1113,12 +1162,28 @@ impl Directory {
         if kept {
             params.push(from.map_or(Value::Null, |f| Value::Text(f.into())));
         }
-        let mut stmts = vec![(place, params.clone())];
-        stmts.extend(history.and_then(|h| self.history_change(tenant, h)));
+        let mut stmts = Vec::with_capacity(5);
+        if let Some(id) = said.instance {
+            stmts.extend(files_rows(tenant, node, id));
+        }
+        stmts.push((place, params.clone()));
+        // Another lineage is a record of its own, the history forked in it.
+        let succeeded = (said.lineage)
+            .and_then(|l| self.succeeded(tenant, l))
+            .map(|l| Lineage {
+                history: said.history.map(str::to_string),
+                ..l
+            });
+        match &succeeded {
+            Some(l) => stmts.extend(self.lineage_rows(tenant, Some(l))),
+            None => stmts.extend(said.history.and_then(|h| self.history_change(tenant, h))),
+        }
         self.write_block(&stmts)?;
         put_tenant(&mut self.tenants, &mut self.homes, tenant.into(), &params);
-        if let Some(h) = history {
-            self.history_noted(tenant, h);
+        match (succeeded, said.history) {
+            (Some(l), _) => drop(self.lineages.insert(tenant.into(), l)),
+            (None, Some(h)) => self.history_noted(tenant, h),
+            (None, None) => {}
         }
         Ok(())
     }
@@ -1127,7 +1192,7 @@ impl Directory {
     /// is known, the history is another and the collection has the field
     /// -- a standby router promoted where it stood, over a directory a
     /// router from before it wrote, never added it.
-    fn history_change(&self, tenant: &str, history: &str) -> Option<(&'static str, Vec<Value>)> {
+    fn history_change(&self, tenant: &str, history: &str) -> Option<Stmt> {
         let l = self.lineages.get(tenant)?;
         if l.history.as_deref() == Some(history) || lineage_fields(&read(&self.db)).len() <= 3 {
             return None;
@@ -1149,9 +1214,18 @@ impl Directory {
     /// of kept among those it was: the same tenant, its primary promoted
     /// from an older file of it, or an older file of it put in its place.
     pub fn succeed_lineage(&mut self, tenant: &str, lineage: &str) -> Result<()> {
+        match self.succeeded(tenant, lineage) {
+            None => Ok(()),
+            Some(l) => self.put_lineage(tenant, Some(l)),
+        }
+    }
+
+    /// `tenant`'s lineage record once its primary is of `lineage`
+    /// ([`Self::succeed_lineage`]): `None` where it is already.
+    fn succeeded(&self, tenant: &str, lineage: &str) -> Option<Lineage> {
         let mut l = self.lineages.get(tenant).cloned().unwrap_or_default();
         if l.now == lineage {
-            return Ok(());
+            return None;
         }
         if !l.now.is_empty() && !l.was.contains(&l.now) {
             l.was.push(std::mem::take(&mut l.now));
@@ -1160,23 +1234,36 @@ impl Directory {
         l.now = lineage.to_string();
         // Another file's: the history the one before forked is not in it.
         l.history = None;
-        self.put_lineage(tenant, Some(l))
+        Some(l)
     }
 
+    /// `tenant`'s lineage record replaced, its old row and the new one in
+    /// one block: two statements synced apart, a crash between them left
+    /// the tenant with none, and a promotion then sent its node none to
+    /// hold the copy to.
     fn put_lineage(&mut self, tenant: &str, lineage: Option<Lineage>) -> Result<()> {
-        self.run(
-            "del lineages where tenant = $1",
-            &[Value::Text(tenant.into())],
-        )?;
-        self.lineages.remove(tenant);
+        let stmts = self.lineage_rows(tenant, lineage.as_ref());
+        self.write_block(&stmts)?;
+        match lineage {
+            Some(l) => self.lineages.insert(tenant.into(), l),
+            None => self.lineages.remove(tenant),
+        };
+        Ok(())
+    }
+
+    /// The statements recording `lineage` as `tenant`'s, or that it has
+    /// none known: its row dropped, and the new one put.
+    fn lineage_rows(&self, tenant: &str, lineage: Option<&Lineage>) -> Vec<Stmt> {
+        let key = Value::Text(tenant.into());
+        let mut out = vec![("del lineages where tenant = $1", vec![key.clone()])];
         let Some(l) = lineage else {
-            return Ok(());
+            return out;
         };
         let was = match l.was.is_empty() {
             true => Value::Null,
             false => Value::Text(l.was.join(" ")),
         };
-        let mut params = vec![Value::Text(tenant.into()), Value::Text(l.now.clone()), was];
+        let mut params = vec![key, Value::Text(l.now.clone()), was];
         // Written where the collection has the field: a standby router
         // promoted where it stood, over a directory a router from before
         // it wrote, never added it.
@@ -1188,9 +1275,8 @@ impl Directory {
             }
             _ => "put lineages {tenant: $1, lineage: $2, was: $3}",
         };
-        self.run(sql, &params)?;
-        self.lineages.insert(tenant.into(), l);
-        Ok(())
+        out.push((sql, params));
+        out
     }
 
     /// The regions a read replica of `tenant`'s name may be kept in
@@ -1281,31 +1367,15 @@ impl Directory {
 
     /// Records the identity `tenant`'s file on `node` carries, as its node
     /// answered the call that made or changed it -- or forgets it, `None`
-    /// -- unsynced: the placement written at once after it syncs it, and
-    /// lost, the file is reported, never followed ([`FILES`]).
+    /// -- unsynced: the write at once after it -- a replica's record, a
+    /// release's block -- syncs it, and lost, the file is reported, never
+    /// followed ([`FILES`]). A placement writes its file's in its own block
+    /// ([`Self::place_with`], [`Self::place_promoted`]).
     pub fn note_placed(&mut self, tenant: &str, node: &str, id: Option<u64>) -> Result<()> {
-        if read(&self.db).collection("files").is_err() {
+        if !self.made("files") {
             self.run(FILES, &[])?;
         }
-        let key = Value::Text(format!("{tenant}/{node}"));
-        let row = vec![
-            key.clone(),
-            Value::Text(tenant.into()),
-            Value::Text(node.into()),
-            id.map_or(Value::Null, |id| {
-                Value::Text(fennec_http::instance::text(id))
-            }),
-        ];
-        self.write_block_as(
-            &[
-                ("del files where key = $1", vec![key]),
-                (
-                    "put files {key: $1, tenant: $2, node: $3, instance: $4}",
-                    row,
-                ),
-            ],
-            false,
-        )
+        self.write_block_as(&files_rows(tenant, node, id), false)
     }
 
     /// What the directory knows of `tenant`'s webhook secrets: `None` where
@@ -1351,30 +1421,13 @@ impl Directory {
     /// `None`, and where its set has no hook and no copy lacks it.
     pub fn set_hook_set(&mut self, tenant: &str, set: Option<&HookSet>) -> Result<()> {
         let set = set.filter(|s| !s.names.is_empty() || !s.behind.is_empty());
-        let made = read(&self.db).collection("hook_sets").is_ok();
-        if !made {
+        if !self.made("hook_sets") {
             if set.is_none() {
                 return Ok(());
             }
             self.run(HOOK_SETS, &[])?;
         }
-        let key = Value::Text(tenant.into());
-        let Some(s) = set else {
-            return self.run("del hook_sets where tenant = $1", &[key]);
-        };
-        let row = vec![
-            key.clone(),
-            Value::Text(s.names.join(" ")),
-            Value::Text(s.version.clone()),
-            Value::Text(s.behind.join(" ")),
-        ];
-        self.write_block(&[
-            ("del hook_sets where tenant = $1", vec![key]),
-            (
-                "put hook_sets {tenant: $1, names: $2, version: $3, behind: $4}",
-                row,
-            ),
-        ])
+        self.write_block(&hook_set_rows(tenant, set))
     }
 
     /// `tenant`'s file on `node`, where it is noted as left there.
@@ -1667,25 +1720,115 @@ impl Directory {
     /// directory reads this placement as the move or the create it is, not
     /// as the failover an earlier placement of the row was.
     pub fn place(&mut self, tenant: &str, node: &str, state: State) -> Result<()> {
-        let params = [
+        let ((sql, params), row) = self.placing(tenant, node, state);
+        self.run(sql, &params)?;
+        put_tenant(&mut self.tenants, &mut self.homes, tenant.into(), &row);
+        Ok(())
+    }
+
+    /// The statement [`Self::place`] writes, and the row the maps take of
+    /// it ([`put_tenant`]).
+    fn placing(&self, tenant: &str, node: &str, state: State) -> (Stmt, [Value; 4]) {
+        let row = [
             Value::Text(tenant.into()),
             Value::Text(node.into()),
             Value::Text(state.as_str().into()),
             Value::Null,
         ];
-        match (self.exists(tenant), self.keeps_failed_from()) {
-            (true, true) => self.run(
+        let stmt = match (self.exists(tenant), self.keeps_failed_from()) {
+            (true, true) => (
                 "set tenants {node: $2, state: $3, failed_from: $4} where name = $1",
-                &params,
-            )?,
-            (true, false) => self.run(
+                row.to_vec(),
+            ),
+            (true, false) => (
                 "set tenants {node: $2, state: $3} where name = $1",
-                &params[..3],
-            )?,
-            (false, _) => self.run("put tenants {name: $1, node: $2, state: $3}", &params[..3])?,
+                row[..3].to_vec(),
+            ),
+            (false, _) => (
+                "put tenants {name: $1, node: $2, state: $3}",
+                row[..3].to_vec(),
+            ),
+        };
+        (stmt, row)
+    }
+
+    /// [`Self::place`], and what `with` names beside the placement -- its
+    /// file's identity, its lineage, its quota, its hook set, its replica
+    /// dropped -- in one block, one sync: a create, a move's flip, a tenant
+    /// taken in from another region or moved to one. Written a statement
+    /// at a time, each synced, a crash or a refused write between two left
+    /// the placement without what goes with it: a move across regions
+    /// flipped, answered 500 and kept the copies of the region it left, its
+    /// lineage dropped; a move within one flipped with no hook set
+    /// recorded, which no copy made after it was then sent; a create placed
+    /// a tenant whose file it took back. One record, a router following
+    /// the directory reads all of it or none. `files` and `hook_sets`,
+    /// which a router from before them never made, are made first, apart,
+    /// where the block writes a row of one.
+    pub fn place_with(
+        &mut self,
+        tenant: &str,
+        node: &str,
+        state: State,
+        with: Beside<'_>,
+    ) -> Result<()> {
+        let hooks = (with.hooks).map(|s| s.filter(|s| !s.names.is_empty() || !s.behind.is_empty()));
+        if with.instance.is_some() && !self.made("files") {
+            self.run(FILES, &[])?;
         }
-        put_tenant(&mut self.tenants, &mut self.homes, tenant.into(), &params);
+        if matches!(hooks, Some(Some(_))) && !self.made("hook_sets") {
+            self.run(HOOK_SETS, &[])?;
+        }
+        let mut stmts = Vec::with_capacity(9);
+        if let Some(id) = with.instance {
+            stmts.extend(files_rows(tenant, node, id));
+        }
+        let (place, row) = self.placing(tenant, node, state);
+        stmts.push(place);
+        let lineage = (with.lineage).map(|l| {
+            l.map(|now| Lineage {
+                now: now.to_string(),
+                ..Lineage::default()
+            })
+        });
+        if let Some(l) = &lineage {
+            stmts.extend(self.lineage_rows(tenant, l.as_ref()));
+        }
+        // A quota's row and a replica's dropped where the maps, read from
+        // the file, know one, as `set_quota` and `set_replica` drop them: a
+        // statement deleting nothing is parsed and run all the same, a
+        // microsecond each of a create that pays for none.
+        if let Some(q) = with.quota {
+            stmts.extend(quota_rows(tenant, q, self.quotas.contains_key(tenant)));
+        }
+        if let Some(s) = hooks.filter(|s| s.is_some() || self.made("hook_sets")) {
+            stmts.extend(hook_set_rows(tenant, s));
+        }
+        if with.no_replica && self.replicas.contains_key(tenant) {
+            let key = vec![Value::Text(tenant.into())];
+            stmts.push(("del replicas where tenant = $1", key));
+        }
+        self.write_block(&stmts)?;
+        put_tenant(&mut self.tenants, &mut self.homes, tenant.into(), &row);
+        match lineage {
+            Some(Some(l)) => drop(self.lineages.insert(tenant.into(), l)),
+            Some(None) => drop(self.lineages.remove(tenant)),
+            None => {}
+        }
+        match with.quota {
+            Some(Some(q)) => drop(self.quotas.insert(tenant.into(), q.into())),
+            Some(None) => drop(self.quotas.remove(tenant)),
+            None => {}
+        }
+        if with.no_replica {
+            self.replicas.remove(tenant);
+        }
         Ok(())
+    }
+
+    /// Whether the directory holds collection `name`.
+    fn made(&self, name: &str) -> bool {
+        read(&self.db).collection(name).is_ok()
     }
 
     /// Whether `tenants` has `failed_from`: a standby router promoted
@@ -1700,23 +1843,39 @@ impl Directory {
         self.place(tenant, &format!("{HOME}{region}"), State::Active)
     }
 
-    /// Forgets a tenant: its placement or home, its quota and its replica.
-    /// Not its read replicas, whose files the router takes off their nodes
-    /// with them: a tenant leaving this directory for a region keeping its
-    /// own keeps the ones here, which follow it there.
+    /// Forgets a tenant -- its placement or home, its files' identities,
+    /// its lineage, its quota, its hook set and its replica -- in one
+    /// block, one sync. Each a statement synced on its own, a crash after
+    /// the placement went left the rest under the name: a tenant made again
+    /// there had the old quota sent to its standby and its replica, its
+    /// hooks counted behind for good, and an old copy among those a
+    /// failover could promote. Not its read replicas, whose files the
+    /// router takes off their nodes with them: a tenant leaving this
+    /// directory for a region keeping its own keeps the ones here, which
+    /// follow it there.
     pub fn remove_tenant(&mut self, tenant: &str) -> Result<()> {
-        // Its files' identities first, unsynced: the removal syncs them.
-        if read(&self.db).collection("files").is_ok() {
-            let of = vec![Value::Text(tenant.into())];
-            self.write_block_as(&[("del files where tenant = $1", of)], false)?;
-        }
-        self.run("del tenants where name = $1", &[Value::Text(tenant.into())])?;
+        let stmts: Vec<Stmt> = {
+            let g = read(&self.db);
+            [
+                ("files", "del files where tenant = $1"),
+                ("tenants", "del tenants where name = $1"),
+                ("lineages", "del lineages where tenant = $1"),
+                ("quotas", "del quotas where tenant = $1"),
+                ("hook_sets", "del hook_sets where tenant = $1"),
+                ("replicas", "del replicas where tenant = $1"),
+            ]
+            .into_iter()
+            .filter(|(c, _)| g.collection(c).is_ok())
+            .map(|(_, sql)| (sql, vec![Value::Text(tenant.into())]))
+            .collect()
+        };
+        self.write_block(&stmts)?;
         self.tenants.remove(tenant);
         self.homes.remove(tenant);
-        self.set_lineage(tenant, None)?;
-        self.set_quota(tenant, None)?;
-        self.set_hook_set(tenant, None)?;
-        self.set_replica(tenant, None)
+        self.lineages.remove(tenant);
+        self.quotas.remove(tenant);
+        self.replicas.remove(tenant);
+        Ok(())
     }
 
     /// The longest lease a router leasing from this directory recorded
@@ -1984,6 +2143,63 @@ fn text(v: &Value) -> String {
     }
 }
 
+/// The statements recording the identity `tenant`'s file on `node`
+/// carries, or that none is known ([`Directory::note_placed`]).
+fn files_rows(tenant: &str, node: &str, id: Option<u64>) -> [Stmt; 2] {
+    let key = Value::Text(format!("{tenant}/{node}"));
+    let row = vec![
+        key.clone(),
+        Value::Text(tenant.into()),
+        Value::Text(node.into()),
+        id.map_or(Value::Null, |id| {
+            Value::Text(fennec_http::instance::text(id))
+        }),
+    ];
+    [
+        ("del files where key = $1", vec![key]),
+        (
+            "put files {key: $1, tenant: $2, node: $3, instance: $4}",
+            row,
+        ),
+    ]
+}
+
+/// The statements recording `quota` as `tenant`'s, or that it has none:
+/// its row dropped first where it has one (`kept`).
+fn quota_rows(tenant: &str, quota: Option<&str>, kept: bool) -> Vec<Stmt> {
+    let key = Value::Text(tenant.into());
+    let mut out = Vec::with_capacity(2);
+    if kept {
+        out.push(("del quotas where tenant = $1", vec![key.clone()]));
+    }
+    if let Some(q) = quota {
+        let row = vec![key, Value::Text(q.into())];
+        out.push(("put quotas {tenant: $1, quota: $2}", row));
+    }
+    out
+}
+
+/// The statements recording `set` as `tenant`'s hook set, or that it has
+/// none ([`Directory::set_hook_set`]): over a directory holding
+/// [`HOOK_SETS`].
+fn hook_set_rows(tenant: &str, set: Option<&HookSet>) -> Vec<Stmt> {
+    let key = Value::Text(tenant.into());
+    let mut out = vec![("del hook_sets where tenant = $1", vec![key.clone()])];
+    if let Some(s) = set {
+        let row = vec![
+            key,
+            Value::Text(s.names.join(" ")),
+            Value::Text(s.version.clone()),
+            Value::Text(s.behind.join(" ")),
+        ];
+        out.push((
+            "put hook_sets {tenant: $1, names: $2, version: $3, behind: $4}",
+            row,
+        ));
+    }
+    out
+}
+
 /// A [`HookSet`] from its row's `names`, `version` and `behind`.
 fn hook_set_of(values: &[Value]) -> HookSet {
     let words = |v: Option<&Value>| -> Vec<String> {
@@ -2146,8 +2362,11 @@ mod tests {
         assert_eq!(d.history("acme").as_deref(), Some("aaaaaaaa000000bb"));
         assert_eq!(d.lineage("acme").as_deref(), Some("aaaaaaaa"));
         // A promotion's placement and history, in one block.
-        d.place_promoted("acme", "n2", Some("aaaaaaaa000000ff"), Some("n1"))
-            .unwrap();
+        let forked = Promoted {
+            history: Some("aaaaaaaa000000ff"),
+            ..Promoted::default()
+        };
+        d.place_promoted("acme", "n2", Some("n1"), forked).unwrap();
         d.reload().unwrap();
         assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n2"));
         assert_eq!(d.history("acme").as_deref(), Some("aaaaaaaa000000ff"));
@@ -2465,7 +2684,8 @@ mod tests {
         let mut d = Directory::in_memory();
         d.place("acme", "n1", State::Active).unwrap();
         assert_eq!(left(&d), Value::Null);
-        d.place_promoted("acme", "n2", None, Some("n1")).unwrap();
+        d.place_promoted("acme", "n2", Some("n1"), Promoted::default())
+            .unwrap();
         assert_eq!(left(&d), Value::Text("n1".into()));
         assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n2"));
         d.place("acme", "n3", State::Moving).unwrap();
@@ -2481,7 +2701,8 @@ mod tests {
         let mut d = Directory::load(Arc::new(RwLock::new(db))).unwrap();
         assert!(d.keeps_failed_from());
         assert_eq!(left(&d), Value::Null);
-        d.place_promoted("acme", "n2", None, Some("n1")).unwrap();
+        d.place_promoted("acme", "n2", Some("n1"), Promoted::default())
+            .unwrap();
         assert_eq!(left(&d), Value::Text("n1".into()));
     }
 
@@ -2832,6 +3053,264 @@ mod tests {
                 said.contains(&format!("`{name}`")),
                 "replication.md leaves `{name}` out of what a router's comparison holds"
             );
+        }
+    }
+
+    /// Refuses, as a failing disk would, every write to collection `.0`
+    /// -- a row put or one deleted -- while `.1` holds.
+    struct Refuse(&'static str, Arc<std::sync::atomic::AtomicBool>);
+
+    impl Refuse {
+        fn refusing(&self, coll: &str) -> Result<()> {
+            match coll == self.0 && self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                true => Err(Error::Io("the directory's disk is gone".into())),
+                false => Ok(()),
+            }
+        }
+    }
+
+    impl Hook for Refuse {
+        fn name(&self) -> &str {
+            "refuse"
+        }
+        fn rewrites(&self) -> bool {
+            false
+        }
+        fn before_write(&self, schema: &Schema, _: WriteOp, _: &mut Document) -> Result<()> {
+            self.refusing(&schema.name)
+        }
+        fn after_write(&self, coll: &str, op: WriteOp, _: &Document) -> Result<()> {
+            match op {
+                WriteOp::Delete => self.refusing(coll),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    impl Plugin for Refuse {
+        fn name(&self) -> &str {
+            "refuse"
+        }
+        fn init(&self, reg: &mut Registry) -> Result<()> {
+            reg.register_hook(Arc::new(Refuse(self.0, Arc::clone(&self.1))));
+            Ok(())
+        }
+    }
+
+    /// `coll`'s write of `tenant` refused, on `d`, until the switch
+    /// returned is turned off.
+    fn refuse(d: &Directory, coll: &'static str) -> Arc<std::sync::atomic::AtomicBool> {
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let plugin = Refuse(coll, Arc::clone(&on));
+        d.db().write().unwrap().install_plugin(&plugin).unwrap();
+        on
+    }
+
+    /// The rows of `tenant` in each collection a placement writes beside
+    /// it: its file's identity, its placement, lineage, quota, hook set
+    /// and replica.
+    fn rows_of(d: &Directory, tenant: &str) -> Vec<usize> {
+        let g = read(&d.db);
+        [
+            ("files", "tenant"),
+            ("tenants", "name"),
+            ("lineages", "tenant"),
+            ("quotas", "tenant"),
+            ("hook_sets", "tenant"),
+            ("replicas", "tenant"),
+        ]
+        .iter()
+        .map(|(coll, key)| {
+            let sql = format!("get {coll} where {key} = '{tenant}'");
+            rows(&g, coll, &sql).unwrap().len()
+        })
+        .collect()
+    }
+
+    fn a_set() -> HookSet {
+        HookSet {
+            names: vec!["stripe".into()],
+            version: "00000000000000a1".into(),
+            behind: Vec::new(),
+        }
+    }
+
+    /// A tenant is forgotten in one block: the placement, its file's
+    /// identity, lineage, quota, hook set and replica go together or none
+    /// does -- a refusal of the last leaves every row, and the maps read
+    /// again from the file say what they said. Each synced apart, a crash
+    /// after the placement left the quota, hook set and replica under the
+    /// name, for a tenant made again there to inherit.
+    #[test]
+    fn a_tenant_is_forgotten_whole_or_not_at_all() {
+        let mut d = Directory::in_memory();
+        d.set_node("n1", node("n1")).unwrap();
+        d.set_node("n2", node("n2")).unwrap();
+        let set = a_set();
+        let beside = Beside {
+            instance: Some(Some(0xa1)),
+            lineage: Some(Some("aaaaaaaa")),
+            quota: Some(Some(r#"{"rows":5}"#)),
+            hooks: Some(Some(&set)),
+            ..Beside::default()
+        };
+        d.place_with("acme", "n1", State::Active, beside).unwrap();
+        d.set_replica("acme", Some("n2")).unwrap();
+        assert_eq!(rows_of(&d, "acme"), [1; 6]);
+
+        let refusing = refuse(&d, "replicas");
+        let refused = d.remove_tenant("acme");
+        assert!(matches!(refused, Err(Error::Io(_))), "{refused:?}");
+        assert_eq!(
+            rows_of(&d, "acme"),
+            [1; 6],
+            "a refused removal left every row"
+        );
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n1"));
+            assert_eq!(d.quota("acme"), Some(r#"{"rows":5}"#));
+            assert_eq!(d.lineage("acme").as_deref(), Some("aaaaaaaa"));
+            assert_eq!(d.replica("acme"), Some("n2"));
+            assert_eq!(d.hook_set("acme"), Some(a_set()));
+            assert_eq!(d.placed_instance("acme", "n1"), Some(0xa1));
+        }
+
+        refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+        d.remove_tenant("acme").unwrap();
+        assert_eq!(rows_of(&d, "acme"), [0; 6]);
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert!(!d.exists("acme"));
+            assert_eq!(d.quota("acme"), None);
+            assert_eq!(d.lineage("acme"), None);
+            assert_eq!(d.replica("acme"), None);
+            assert_eq!(d.hook_set("acme"), None);
+        }
+    }
+
+    /// A placement and what goes beside it are one block: a refusal of the
+    /// hook set, its last statement, leaves the tenant where it was --
+    /// placement, file's identity, lineage and quota -- and the maps as
+    /// they were; `hook_sets`, made on demand, is made for the first set a
+    /// placement writes. Each synced apart, a move's flip landed and its
+    /// set went unrecorded, or a move across regions flipped with its
+    /// lineage refused, answered 500 for a move that had happened.
+    #[test]
+    fn a_placement_lands_with_what_goes_beside_it_or_not_at_all() {
+        let mut d = Directory::in_memory();
+        for n in ["n1", "n2", "n3"] {
+            d.set_node(n, node(n)).unwrap();
+        }
+        let made = Beside {
+            instance: Some(Some(0xa1)),
+            lineage: Some(Some("aaaaaaaa")),
+            ..Beside::default()
+        };
+        d.place_with("acme", "n1", State::Active, made).unwrap();
+        d.set_replica("acme", Some("n3")).unwrap();
+        assert!(read(&d.db).collection("hook_sets").is_err());
+        assert_eq!(rows_of(&d, "acme"), [1, 1, 1, 0, 0, 1]);
+
+        let set = a_set();
+        let moved = Beside {
+            instance: Some(Some(0xb2)),
+            lineage: Some(Some("bbbbbbbb")),
+            quota: Some(Some(r#"{"rows":5}"#)),
+            hooks: Some(Some(&set)),
+            no_replica: true,
+        };
+        let refusing = refuse(&d, "hook_sets");
+        let refused = d.place_with("acme", "n2", State::Active, moved);
+        assert!(matches!(refused, Err(Error::Io(_))), "{refused:?}");
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n1"));
+            assert_eq!(d.lineage("acme").as_deref(), Some("aaaaaaaa"));
+            assert_eq!(d.quota("acme"), None);
+            assert_eq!(d.replica("acme"), Some("n3"));
+            assert_eq!(d.hook_set("acme"), None);
+            assert_eq!(d.placed_instance("acme", "n2"), None);
+        }
+
+        refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+        d.place_with("acme", "n2", State::Active, moved).unwrap();
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n2"));
+            assert_eq!(d.lineage("acme").as_deref(), Some("bbbbbbbb"));
+            assert_eq!(d.quota("acme"), Some(r#"{"rows":5}"#));
+            assert_eq!(d.replica("acme"), None);
+            assert_eq!(d.hook_set("acme"), Some(a_set()));
+            assert_eq!(d.placed_instance("acme", "n2"), Some(0xb2));
+        }
+
+        // Home in another region: every record here dropped beside it.
+        let left = Beside {
+            lineage: Some(None),
+            quota: Some(None),
+            hooks: Some(None),
+            no_replica: true,
+            ..Beside::default()
+        };
+        d.place_with("acme", &format!("{HOME}us"), State::Active, left)
+            .unwrap();
+        assert_eq!(d.home("acme"), Some("us"));
+        assert_eq!(rows_of(&d, "acme")[1..], [1, 0, 0, 0, 0]);
+    }
+
+    /// A promotion lands whole: its placement, the identity it minted, the
+    /// lineage its node says the promoted file is of and the history it
+    /// forked, one block -- a refused placement leaves the tenant on the
+    /// node it was promoted off, of the lineage it had. Another lineage
+    /// synced before the placement, as a promotion by force wrote it, a
+    /// crash between the two left the lineage naming the promoted file and
+    /// the placement the node it was promoted off.
+    #[test]
+    fn a_promotion_lands_with_its_lineage_or_not_at_all() {
+        let mut d = Directory::in_memory();
+        for n in ["n1", "n2"] {
+            d.set_node(n, node(n)).unwrap();
+        }
+        let made = Beside {
+            instance: Some(Some(0xa1)),
+            lineage: Some(Some("aaaaaaaa")),
+            ..Beside::default()
+        };
+        d.place_with("acme", "n1", State::Active, made).unwrap();
+        let promoted = Promoted {
+            instance: Some(Some(0xb2)),
+            lineage: Some("bbbbbbbb"),
+            history: Some("bbbbbbbb000000ff"),
+        };
+        let refusing = refuse(&d, "tenants");
+        let refused = d.place_promoted("acme", "n2", Some("n1"), promoted);
+        assert!(matches!(refused, Err(Error::Io(_))), "{refused:?}");
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n1"));
+            assert_eq!(d.lineage("acme").as_deref(), Some("aaaaaaaa"));
+            assert!(d.former_lineages("acme").is_empty());
+            assert_eq!(d.history("acme"), None);
+            assert_eq!(d.placed_instance("acme", "n2"), None);
+        }
+
+        refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+        d.place_promoted("acme", "n2", Some("n1"), promoted)
+            .unwrap();
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert_eq!(d.placement("acme").map(|p| p.node.as_str()), Some("n2"));
+            assert_eq!(d.lineage("acme").as_deref(), Some("bbbbbbbb"));
+            assert_eq!(d.former_lineages("acme"), ["aaaaaaaa"]);
+            assert_eq!(d.history("acme").as_deref(), Some("bbbbbbbb000000ff"));
+            assert_eq!(d.placed_instance("acme", "n2"), Some(0xb2));
+        }
+        // The same lineage said again: no record of it written, the history
+        // the promotion forked set on it.
+        let again = Promoted {
+            lineage: Some("bbbbbbbb"),
+            history: Some("bbbbbbbb000000fe"),
+            ..Promoted::default()
+        };
+        d.place_promoted("acme", "n1", Some("n2"), again).unwrap();
+        for d in [&d, &Directory::load(Arc::clone(d.db())).unwrap()] {
+            assert_eq!(d.former_lineages("acme"), ["aaaaaaaa"]);
+            assert_eq!(d.history("acme").as_deref(), Some("bbbbbbbb000000fe"));
         }
     }
 }

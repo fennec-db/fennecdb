@@ -1679,6 +1679,7 @@ real store can be told to make it.
 | no secret reaches a log | `secrets_stay_out_of_logs`; `neither_the_secret_nor_the_token_reaches_an_error_or_a_log_line`; `no_secret_the_container_gave_reaches_an_error_or_a_log_line` | `bucket_home.rs`; fennec-bucket | CI |
 | the shell's round trip over a bucket | `archive_verify_restore_prune_over_a_bucket`; `a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either`; `an_image_beside_the_stream_of_another_database_is_not_put` | `bucket.rs` | CI, weekly |
 | every call of the client on a store | `every_call_against_a_real_store` | `store.rs` | weekly, by hand |
+| a listing across a store's pages is whole, and a page that does not say whether it is the last, or cut short says nowhere to go on, is refused | `a_listing_crosses_its_pages` (keys and uploads in pages of two, on the store); `a_listing_asks_for_the_pages_it_is_told`; `a_listing_that_says_nothing_of_its_end_is_refused`, `a_listing_of_uploads_cut_short_names_its_upload_id` | `store.rs`; fennec-bucket's `client.rs`, `xml.rs` | weekly, by hand; CI |
 | a container whose disk resets keeps its data | the recipe of `site/content/docs/cloud.html#disk-resets-try` | -- | by hand: SeaweedFS and MinIO, plain and sealed; R2 once |
 | no write-path cost without a bucket | the perf gate | `tools/perf_gate.py` | CI |
 
@@ -1729,6 +1730,18 @@ MinIO's `If-Match` on a deleted key (200, where S3 answers 404 and R2 412,
 A.3) is the third difference the design recorded; the fence never sends one.
 R2 is run by hand alone, with the owner's keys (the design's A.9, train #855),
 which a workflow of this public repository does not hold.
+
+**A listing across its pages** (20 December 2026). The weekly job's set,
+`tools/s3_compat.py` against SeaweedFS 4.57 started as the workflow starts it,
+natively on macOS: 16 of 16, `a_listing_crosses_its_pages` among them -- seven
+keys and six uploads, two of one key, in pages of two, each listed once and in
+order and each upload aborted as the walk went. Every test before it listed
+less than a page, so the client had read no real store's `IsTruncated`,
+continuation token or markers. A raw look by `curl` showed what SeaweedFS
+writes: `<IsTruncated>` on every page of both listings, the last key listed as
+its continuation token, both markers on a page of uploads cut short, and a page
+of up to 10 000 uploads where none is asked for
+([crates.md](crates.md#the-bucket-client)).
 
 **The recipe**, as `cloud.html` gives it, the server image built from this
 change by the root `Dockerfile` (no release carries the bucket's flags yet):

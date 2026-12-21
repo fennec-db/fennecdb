@@ -70,6 +70,7 @@
 //! all in one block ([`Sync::seed`]): nothing reads a shape half seeded,
 //! and nothing holds the seed whole.
 
+pub mod account;
 pub mod shape;
 pub mod sse;
 
@@ -131,6 +132,7 @@ const STATE: &[&str] = &[
     "create collection if not exists _sync_temps (collection text, key text, op int, until int)",
     "create collection if not exists _sync_seed (collection text, part int, rows text)",
     "create collection if not exists _sync_history (collection text, history text)",
+    "create collection if not exists _sync_account (account text)",
 ];
 const PUT_SHAPE: usize = 0;
 const PUT_OP: usize = 1;
@@ -141,6 +143,7 @@ const PUT_PART: usize = 5;
 const GET_PART: usize = 6;
 const DEL_PARTS: usize = 7;
 const PUT_HISTORY: usize = 8;
+const PUT_ACCOUNT: usize = 9;
 const STATEMENTS: &[&str] = &[
     "put _sync_shapes {id: $1, collection: $2, shape: $3, cursor: $4, seeded: $5}",
     "put _sync_queue {id: $1, path: $2, body: $3, key: $4, undo: $5, label: $6}",
@@ -151,14 +154,17 @@ const STATEMENTS: &[&str] = &[
     "get _sync_seed where id = $1 select rows",
     "del _sync_seed where collection = $1",
     "put _sync_history {id: $1, collection: $2, history: $3}",
+    "put _sync_account {id: 1, account: $1}",
 ];
 
 /// Whether a collection is the sync's own.
 fn own(name: &str) -> bool {
-    use fennec_core::declared::{SYNC_HISTORY, SYNC_QUEUE, SYNC_SEED, SYNC_SHAPES, SYNC_TEMPS};
+    use fennec_core::declared::{
+        SYNC_ACCOUNT, SYNC_HISTORY, SYNC_QUEUE, SYNC_SEED, SYNC_SHAPES, SYNC_TEMPS,
+    };
     matches!(
         name,
-        SYNC_SHAPES | SYNC_QUEUE | SYNC_TEMPS | SYNC_SEED | SYNC_HISTORY
+        SYNC_SHAPES | SYNC_QUEUE | SYNC_TEMPS | SYNC_SEED | SYNC_HISTORY | SYNC_ACCOUNT
     )
 }
 
@@ -397,6 +403,10 @@ impl Rng {
 pub struct Sync {
     url: String,
     token: Option<String>,
+    /// Whose the replica is ([`account::of`]): the first token's it held,
+    /// kept in `_sync_account`; `None` until one is handed over. A token of
+    /// another is refused ([`Sync::start`], [`Sync::signal`]).
+    account: Option<String>,
     /// Bumped at each other token handed over: what a request carried is
     /// this number, so a 401 to one sent before is told from a refusal of
     /// the token the sync holds now ([`Sync::carried`]).
@@ -941,8 +951,22 @@ impl Sync {
         if shapes.is_empty() {
             return Err(Error::Query("at least one shape is required".into()));
         }
+        // Whose the replica is, read before anything is written: started
+        // under another account's token, it is refused as it stands, its
+        // unsent writes kept for its own account's next start.
+        let kept = Self::account_kept(db)?;
+        let named = token.as_deref().and_then(account::of);
+        if matches!((&kept, &named), (Some(k), Some(n)) if k != n) {
+            return Err(Error::Query(format!("sync: {}", account::FOREIGN)));
+        }
+        let state = STATEMENTS
+            .iter()
+            .map(|s| fennec_ql::parse_one(s))
+            .collect::<Result<Vec<_>>>()?;
 
-        // The sync's collections, made in one block.
+        // The sync's collections, made in one block, and the account a
+        // replica no token was handed to before takes from this one's.
+        let bind = named.as_ref().filter(|_| kept.is_none());
         db.begin()?;
         for text in STATE {
             if let Err(e) = db.execute_with(&fennec_ql::parse_one(text)?, &[]) {
@@ -950,17 +974,20 @@ impl Sync {
                 return Err(e);
             }
         }
+        if let Some(n) = bind {
+            if let Err(e) = db.execute_with(&state[PUT_ACCOUNT], &[Value::Text(n.clone())]) {
+                db.rollback();
+                return Err(e);
+            }
+        }
         db.commit()?;
-        let state = STATEMENTS
-            .iter()
-            .map(|s| fennec_ql::parse_one(s))
-            .collect::<Result<Vec<_>>>()?;
 
         let mut sync = Sync {
             url,
             // The token started with is the first one handed over.
             untaken: token.as_ref().map(|_| 0),
             token,
+            account: kept.or(named),
             token_gen: 0,
             token_asks: 0,
             expired_gen: None,
@@ -1001,6 +1028,16 @@ impl Sync {
         sync.flushing = !sync.queue.is_empty();
         sync.kick(db);
         Ok(sync)
+    }
+
+    /// The account `_sync_account` keeps, `None` where it keeps none: a
+    /// replica no token was handed to, or one an older sync made.
+    fn account_kept(db: &mut Database) -> Result<Option<String>> {
+        if db.collection(fennec_core::declared::SYNC_ACCOUNT).is_err() {
+            return Ok(None);
+        }
+        let rs = Self::rows(db, "get _sync_account where id = 1 select account")?;
+        Ok(rs.rows.first().map(|r| text_of(&r.values[0])))
     }
 
     fn rows(db: &mut Database, text: &str) -> Result<ResultSet> {
@@ -1269,6 +1306,20 @@ impl Sync {
         let ms = (TOKEN_BACKOFF_MS << (attempt - 2).min(6)).min(TOKEN_BACKOFF_MAX_MS);
         // A floor, as a server's word is: kept when the network comes back.
         self.wait(Timer::Token, 0, ms);
+    }
+
+    /// A token of another account was handed over ([`account::FOREIGN`]):
+    /// where one is wanted the ask failed, as a provider's that handed over
+    /// none, and `{"online":true}` asks again; otherwise the status's error
+    /// says so, the sync going on under the token it holds.
+    fn foreign(&mut self) {
+        match self.want.as_mut().filter(|_| self.paused) {
+            Some(w) => {
+                w.stage = Stage::Failed(account::FOREIGN.into());
+                self.timers.retain(|t| t.1 != Timer::Token);
+            }
+            None => self.fault(account::FOREIGN, 0, false),
+        }
     }
 
     /// Asks the binding for the token wanted:
@@ -2149,45 +2200,69 @@ impl Sync {
         self.kick(db);
     }
 
+    /// A token handed over, `None` for none: the answer of the ask out,
+    /// or the app's own.
+    fn handed(&mut self, db: &mut Database, t: Option<String>) -> Result<()> {
+        let named = t.as_deref().and_then(account::of);
+        match (&self.account, named) {
+            // Another account's: taken no more than one never given,
+            // nothing sent under it and the streams left as they run,
+            // the status saying why -- where a token is wanted, as the
+            // provider's failure, which `{"online":true}` asks again.
+            (Some(a), Some(n)) if *a != n => {
+                self.foreign();
+                return Ok(());
+            }
+            // The first token of a replica started with none: whose it
+            // is from here on, kept before anything goes under it.
+            (None, Some(n)) => {
+                self.exec(db, PUT_ACCOUNT, &[Value::Text(n.clone())])?;
+                self.account = Some(n);
+            }
+            _ => {}
+        }
+        // Another token than the one held: a 401 to what was sent with
+        // that one is no longer a refusal of the token held. The same
+        // one handed over again keeps its number, and is asked about
+        // again where it is refused again.
+        let again = t == self.token;
+        if !again {
+            self.token = t;
+            self.token_gen += 1;
+            if self.untaken.is_none() {
+                self.untaken = self.carried();
+            }
+        }
+        // The token just refused, handed over again while the wait
+        // before the next ask runs -- an app handing back its cached
+        // one at the status's code -- is the token the wait is for: it
+        // stands, or every wait is skipped.
+        let waiting = again
+            && self
+                .want
+                .as_ref()
+                .is_some_and(|w| w.stage == Stage::Delayed);
+        // Any other ends the wait, at whatever stage: the ask's answer,
+        // or the app's own while its provider has not returned -- one
+        // waiting on a sign-in, or never returning, which no timer here
+        // ends.
+        if self.paused && !waiting {
+            self.paused = false;
+            self.fault = None;
+            // Another token handed over before the wait for a second
+            // ask ran out: it is what the ask would have brought.
+            self.want = None;
+            self.timers.retain(|t| t.1 != Timer::Token);
+        }
+        Ok(())
+    }
+
     /// `{"online":bool}`, `{"token":".."}`, `{"token_failed":".."}` or
     /// `{"stop":true}`.
     pub fn signal(&mut self, db: &mut Database, json_text: &str) -> Result<()> {
         let v = json::parse_json(json_text)?;
         if let Some(Value::Text(t)) = shape::member(&v, "token") {
-            // Another token than the one held: a 401 to what was sent with
-            // that one is no longer a refusal of the token held. The same
-            // one handed over again keeps its number, and is asked about
-            // again where it is refused again.
-            let t = Some(t.clone()).filter(|t| !t.is_empty());
-            let again = t == self.token;
-            if !again {
-                self.token = t;
-                self.token_gen += 1;
-                if self.untaken.is_none() {
-                    self.untaken = self.carried();
-                }
-            }
-            // The token just refused, handed over again while the wait
-            // before the next ask runs -- an app handing back its cached
-            // one at the status's code -- is the token the wait is for: it
-            // stands, or every wait is skipped.
-            let waiting = again
-                && self
-                    .want
-                    .as_ref()
-                    .is_some_and(|w| w.stage == Stage::Delayed);
-            // Any other ends the wait, at whatever stage: the ask's answer,
-            // or the app's own while its provider has not returned -- one
-            // waiting on a sign-in, or never returning, which no timer here
-            // ends.
-            if self.paused && !waiting {
-                self.paused = false;
-                self.fault = None;
-                // Another token handed over before the wait for a second
-                // ask ran out: it is what the ask would have brought.
-                self.want = None;
-                self.timers.retain(|t| t.1 != Timer::Token);
-            }
+            self.handed(db, Some(t.clone()).filter(|t| !t.is_empty()))?;
         }
         // The binding asked and none came: its provider threw, or handed
         // over none. The status says so, and the ask is no longer out, so

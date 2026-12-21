@@ -94,9 +94,20 @@ calls off the main thread (a dispatch queue, `Dispatchers.IO`, a worker
 isolate a database), sends a vector as its `f32` bytes and a json field's
 `exact` refusal again as JSON, holds its builder to every golden case, and
 has live queries as `Lives` has them, the looks of a burst gathered a frame
-(16 ms) and taken once no write is under way. The libraries are built alone
+(16 ms) and taken once no write is under way. Dart's worker runs a
+database's calls one at a time, so a read there waits for the whole of
+`warm`, a durable write's fsync or a `checkpoint`, which Swift's
+concurrent queue and `Dispatchers.IO` run beside it, and writes arriving
+together share no fsync; the library allows more, a handle being good on
+any isolate, and a second isolate for reads is a 1.x item, measured
+first. Stopped at the close, the worker answers a call made after it, or
+waiting at it -- sent behind the close, its answer never to come from the
+isolate killed -- as the library answers a closed handle, misuse
+(`Worker.stop`); before, each waited for good, as did the replica's
+`refresh`, `ready` and `pushed` and a live query listened after the close,
+which end refused now too. The libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
-the shared one 4% larger. 3.22 MB stripped on aarch64-apple-darwin, 3.70 on
+the shared one 4% larger. 3.23 MB stripped on aarch64-apple-darwin, 3.75 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
 `site/build.py`; where the bytes went since v0.1.8 is
 [below](#where-the-librarys-bytes-went)), the sync (below) 165 and 198 KB
@@ -368,12 +379,151 @@ bytes larger; off, the module is the size it was, 512 400 bytes. Dart's is
 `Fennec.openSynced`, since a static `sync` cannot sit beside the instance's
 fsync `sync()`.
 
+**A binding bounds its requests and streams in time, and gives up by
+aborting.** The core sends one write at a time and keeps a shape's stream
+until the binding says it closed, timing neither out: a request with no
+answer held every write behind it, a stream with no head its shape. Kotlin
+bounds the connect at 10 s and each read at 30 s for a request, 90 s for a
+stream (`readTimeout`); Swift each wait at 90 s
+(`timeoutIntervalForRequest`); Dart each piece of a request's body, sent
+or read, and its head once the body went at 30 s, and a stream's head and
+pieces at 90 s (`_send`, `_body`, the stream's `Stream.timeout`), the
+connect at 10 s -- the server's keepalive comes every 20 s, so 90 s is
+past four. Past a bound the request is aborted and
+its connection closed: a write is status 0, sent again under its key after
+the backoff and answered as the first time if the first reached the
+server, and a stream is closed, opened again from its cursor. Dart's
+earlier bound covered the head alone and aborted nothing: it dropped the
+request from its table, left the socket open until the server answered or
+the replica stopped, and read the body unbounded, a stalled one holding
+the queue. A body read cancelled closes its connection, which `HttpClient`
+cannot reuse with a body unread. The bounds are on a gap, not the whole:
+a body trickling a piece inside each is held, as `FennecRemote` and
+Kotlin's `readTimeout` hold it; a cap on an answer's bytes is planned in
+every runner at once. An upload is bounded so too: a body past 64 KiB goes
+a piece at a time, each flushed within the bound of the one before --
+`flush` completes once the socket took the piece, so it waits as the
+network drains -- and the last goes with the close, the head's bound
+starting from it; 64 KiB in 30 s is 17 kbit/s, under EDGE's uplink. A
+body of one piece or less goes as before, with the close. The first
+round bounded the close whole, which covers the upload, the server's work
+and the head together: a write of a mebibyte over a 256 kbit/s uplink
+takes 33 s, so it was cut on every try and never landed while the uplink
+stayed slow, every write behind it waiting; a 32 MB body to a socket read
+without pause was cut at a 3 s bound with 21 of its 32 MiB read. Kotlin's
+`readTimeout` starts once its body is written, its socket's writes
+unbounded. What the kernel's send buffer holds once the last piece went
+still crosses the uplink inside the head's bound, as it does inside
+Kotlin's: a buffer of a mebibyte drains in 30 s at 280 kbit/s. A piece's
+flush is raced with the request's `done`, which an abort -- the replica
+stopping -- fails at once: alone, the flush it cut waited out the bound,
+a timer outliving the close by up to 30 s. A stream is marked before it
+connects (`_opening`): the core cancels a stream it dropped -- `setOnline(false)`, which an app
+calls as it leaves the screen -- and a cancel coming while it connects,
+which found nothing to cancel, takes the mark, so once connected it is
+aborted unsent. Opened anyway, it was a stream the core no longer knew,
+kept open by the keepalive beside the one `setOnline(true)` opens, holding
+the radio and a place in a tenant's quota of streams; Kotlin registers its
+connection before its thread starts. The browser's `FennecSync` bounds
+none of its requests yet, planned with the same numbers.
+`transport_test.dart` holds Dart's against a stub on loopback in front of
+a server, the bounds shortened (`openSyncedBounded`): a schemas' read
+never answered (its connection closed, asked again, the status's error 0),
+a stream with no head and then a 503 whose body stalls (both closed, a
+third opened), a write whose body stalls after its head (sent again under
+the same key, pushed, the row on the server once), a stream cancelled
+while a gated `connectionFactory` holds its connect (the connection closed
+with no byte sent), the replica used after its close, and a write of a
+mebibyte over a connection `connectionFactory` paces at 512 KiB/s
+(`_Paced`) under a bound of 1 s, which lands on its first try and,
+stopped after a quarter, is cut at the bound and lands from the next try
+under its key; with the close bounded whole, neither lands. Taking out
+the abort, the body's bound, a piece's bound or the cancel's check fails
+its test. The bounds cost about a microsecond a request, the timer over
+the head and each piece: a POST and its answer over a kept connection to
+a server in the same process, read as `_request` read them before and as
+the first round's `_head` and `_body` read them, rounds of 5 000
+alternated, AOT on an arm64 Mac at a 1-minute load near 3 -- a median of
+62.29 us before and 62.74 after over seven rounds, 47.46 and 48.67 over
+two in a faster stretch. A write's round trip to a server is
+milliseconds, and the app does not wait for it: its write returns once
+the replica holds it. A body of one piece or less goes as it went: a POST
+of 200 bytes to a server on an isolate of its own, `_open` and `_send` as
+they are against the first round's, eleven rounds of 5 000 alternated in
+both orders at a load near 2.3, a median of 75.17 us before and 75.07
+after. A body past it pays its pieces, 4 to 6 us each, every flush a
+write to the socket and a turn of the event loop: a mebibyte, rounds of
+200, 2 860 us before and 2 917 after over four steady rounds, medians of
+2 926 and 3 016 over eleven, +2 to 3% on loopback; it takes 84 ms to
+cross 100 Mbit/s, where the pieces are 0.1%, and they are what lands it
+over a slow uplink. `_open` adds a body of one piece itself and returns
+the request alone: returned with its body as a record, a request of 200
+bytes cost 1.2 us more. A generator paced by a timer re-armed at each
+piece cost a mebibyte 50 us where the flushes cost 87, the two measured
+in one run; its timer and generator were judged not worth 37 us a
+mebibyte. The worker's closed check
+costs a call nothing measured: 30 000 `changes(0)` a round, 7.15 us
+before and 7.11 after over seven rounds, 5.48 and 5.51 over three.
+
+### One account
+
+**A replica is one account's: a start or a token of another is refused.**
+`Sync::start` reads `_sync_account` before it writes anything: a start
+whose token names another account than the one kept is an error, the file
+as it stands with its queue, for that account's next start to send; one
+the replica holds none for -- never handed a token, or made before this --
+binds it, in the block that makes the sync's collections. A token handed
+over later (`{"token":..}`, `Sync::handed`) naming another account is taken
+no more than one never given: nothing is sent under it, the streams go on
+under the token held, and the status says so -- where a token is wanted, as
+the ask failed (`Stage::Failed`, `{"online":true}` asking again), the
+provider's answer and the app's own alike, since a binding's `setToken`
+goes to the sync's queue and cannot throw back; otherwise as its error
+(`Sync::foreign`, `account::FOREIGN`). The first token of a replica started
+with none binds it before anything goes under it.
+
+An account is read as the server tells tokens apart (`sync::account::of`):
+a JWT -- three parts, the middle one a JSON object -- is its `iss` and
+`sub`, read without verifying it, as a digest (`jwt:` and FNV-1a's 64
+bits), so a token refreshed is its account's whatever its `exp`; any other
+token is the server's own, one account whatever its text, since
+`fennec-server` takes one token that is no JWT and holds it to one
+authority; no token names none. The base64url reader is the module's own,
+held to every length, padded or not, and to bytes outside its alphabet; a
+JSON payload goes through the core's reader. The page reads tokens the
+same (`accountOf`, [js-client.md](js-client.md#one-account)), and the
+scenario file holds both (`a replica is its token's account...`, `the
+server's own token is one account...`). Before (an outside review's items
+27 and 28), a file reopened under another account's token sent the first
+account's queue under it and kept its rows: a shape's fingerprint guards
+the cursor and not the queue, so another filter reseeded and still sent
+the old writes. The read costs 1.8 us for a 280-byte JWT (release build,
+median of seven runs of 20 000 on aarch64-apple-darwin, beside a load of 4
+other agents made), once at a start and at each token handed over, nothing
+on a request; the library's code grew 4 288 bytes (`__text` 2 429 528 ->
+2 433 816), its file not at all (3 233 488 bytes, 16 KiB pages).
+
+An account is coarser than the server's caller, at a cost taken knowingly.
+The server judges a write, and keys its `Idempotency-Key`, by the whole
+authority of its token (`Scope::authority`: `iss`, `sub`, the tenant and
+role claims and every claim a rule reads): two tokens of one `sub` with
+other roles are one account here, so a replica keeps its queue across a
+role refreshed, a page's tabs of both share a leader, each write judged by
+the role of the token it goes under, and one whose answer was lost, sent
+again under the other, can land twice. And every opaque token is one
+account: a file synced to one server under its `--token`, its writes
+unsent, and started against another under that server's own sends them
+there, since the url is no part of the account -- a file or `persist` key
+per server is the app's, as one per account is. A finer account would
+refuse a replica the token it was refreshed to, another role the same
+person was granted, or its server's token rotated.
+
 ## Sync scenarios
 
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 124 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 126 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the

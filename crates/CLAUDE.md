@@ -49,7 +49,12 @@ refusal, never saturated or wrapped where a wrap is wrong data; a new
 parser takes the deny. A length or count it reads is read whole into a
 `usize` (`codec::len_at!`, `codec::saturated`), never `as usize`, which a
 32-bit build cuts (`web/fennec.test.js` runs that arm in the module), and
-a varint's tenth byte holds its 64th bit alone.
+a varint's tenth byte holds its 64th bit alone. The json target holds
+every string a text says to `char::decode_utf16` of its units: [a `\u`
+escape is a UTF-16 unit, and a pair of them one
+character](../docs/design/http.md#escaped-characters), read out of line
+(`json::surrogate`) or every other escape pays for it, a lone or reversed
+half U+FFFD, never a refusal, as a file's text is read as it holds it.
 
 **[Every `unsafe` block says why it is sound.](../docs/design/conventions.md#unsafe-code)**
 A `// SAFETY:` comment above each `unsafe` block and `unsafe impl`, or above

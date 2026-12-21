@@ -21,7 +21,8 @@ db.live(db.from('todos').where('done', false)).listen((rows) => print(rows));
 ```
 
 Every call runs on an isolate the database keeps for itself, since a call
-may wait for the lock or an fsync and an FFI call blocks its isolate. A live
+may wait for the lock or an fsync and an FFI call blocks its isolate; it
+runs them one at a time, so a read waits for the calls before it. A live
 query is a Stream, run again after a write to a collection it reads, once a
 burst. Every write is fsynced before it returns unless the file is opened
 with `flags: Fennec.noSync`, which leaves the writes for `sync()`; `flush()`
@@ -98,7 +99,11 @@ never completes holds the sync, `token` reading `TokenStage.asked`, until
 the app hands a token over itself with `setToken`. A file is one account's
 -- its path names the account, and it is never opened for another -- and
 signing out keeps it, for that account's next sign-in to send its
-`pending` writes.
+`pending` writes. The replica holds it to the account of the first token it
+was handed (a JWT's `iss` and `sub`, any other token the server's own):
+`openSynced` with another account's token fails, the file kept as it
+stands, and `setToken` with one sends nothing under it, the status's error
+saying so.
 
 While a token is wanted `replica.status.token` says so: its `stage`
 (`delayed` while the wait before the next ask runs, `asked`, `failed`) and

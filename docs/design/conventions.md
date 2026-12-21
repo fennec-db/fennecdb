@@ -731,7 +731,9 @@ its body by length or chunks held to the most the request takes,
 on) and `bucket_xml` (the XML a store answers with: a ListObjectsV2 page,
 its keys inside the prefix and each after the one before, an upload's id,
 a completed upload's `200` that may hold an `<Error>`, a ListMultipartUploads
-page, an error reduced to its code and message, text unescaped,
+page, cut short naming both its markers, each page saying whether it is the
+last and each key or id it lists holding no control character, an error
+reduced to its code and message, text unescaped,
 [crates.md](crates.md#the-bucket-client)), `bucket_records` (a line in a
 bucket's records -- `fennec-line`, a claim, a slot, a want, a start and an
 end, each written back and read as itself -- and a segment or rollup
