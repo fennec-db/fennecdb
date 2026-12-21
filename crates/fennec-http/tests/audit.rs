@@ -312,7 +312,7 @@ fn refusals_wait_and_schema_changes_and_refusals_are_logged() {
 
     // An agent's write on a tenant node: its `mcp` line names the tenant,
     // which a node's log could not say otherwise.
-    let tenants = Arc::new(Tenants::new(&dir.join("tenants")).unwrap());
+    let tenants = Arc::new(Tenants::new(dir.join("tenants")).unwrap());
     let made = fennec_ql::parse_one("create collection pads (t text)").unwrap();
     (tenants.create("acme").unwrap().db.write().unwrap())
         .execute(&made)
