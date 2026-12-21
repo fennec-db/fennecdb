@@ -924,6 +924,14 @@ the last says <code>"more":true</code>. A part holds 1 MiB of rows and one
 row more at most, however wide the rows. A seed under 1 MiB is one event,
 with neither field.</p>
 
+<p id="event-size">No event passes 128 MiB, what every fennec client reads
+of one before it ends the stream naming it: changes whose event would pass
+it -- the rows written since a stream's cursor, a bulk write's among them --
+come as a seed in parts of the change they reach, which a client lands as
+the change it stands for. A seed's part is 1 MiB and a row, and a row comes
+in a body of 64 MiB at most, so only a single row grown past 127 MiB of
+JSON by later writes makes an event past it.</p>
+
 <pre data-lang="bash"># event: seed
 # data: {"seq":42,"rows":[...],"more":true}
 #

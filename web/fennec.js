@@ -4405,7 +4405,7 @@ export class FennecSync {
         return this.#tokenRefused(said(text).code, carried) || this.#kick();
       }
       if (!res.ok || !res.body) {
-        // Past `ANSWER_MOST` the stream ends naming it, as the native core's.
+        // Past the figure, ended naming it as the native core's.
         const text = await textOf(res, c, ms, ANSWER_MOST).catch((e) => {
           if (e?.message === ANSWER_PAST) throw e;
           return '';

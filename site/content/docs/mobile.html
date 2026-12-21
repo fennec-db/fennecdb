@@ -594,7 +594,7 @@ when the replica opens again, and the next stream seeds from its start.</p>
 <p>The browser's <code>sync</code> (<a href="sync.html">Sync</a>) is
 written apart -- this core in the browser module was 21 KB brotli more --
 and the two are held to one script: <code>integrations/sync-scenarios.json</code>,
-129 scenarios of shapes, writes, answers and server events, each step's
+132 scenarios of shapes, writes, answers and server events, each step's
 replica, queue and requests stated once and run against both. What is left
 between them is the platforms':</p>
 <ul>
@@ -659,7 +659,11 @@ body for 90 s, past four keepalives, opens again from its cursor, and a
 write that sends nothing for 30 s, or whose answer's head or next piece is
 30 s late (Swift's: 90 s), goes again under its key, which the server
 answers as the first time. A large write over a slow uplink still lands:
-the bound is on a pause, not on the whole upload. The proxies' timeouts are
+the bound is on a pause, not on the whole upload. An answer is read to 128
+MiB, as in the browser (<a href="sync.html#answers">An answer past 128
+MiB</a>): a proxy's page or a broken server's answer past it is no answer,
+the write going again under its key, and a stream's event past it ends the
+stream, which opens again from its cursor; the server sends none past it. The proxies' timeouts are
 under <a href="/docs/server#behind-a-proxy">Behind a proxy</a>.
 fennecdb's own HTTP client, the
 server's, dials <code>https://</code> as well as <code>http://</code>

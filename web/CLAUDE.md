@@ -213,7 +213,12 @@ every 20 s, aborting the request past either: `FennecSync`'s `#call` and
 `#stream` (`SYNC_BOUNDS`; a body past 64 KiB 30 s more each 64 KiB of its
 UTF-8, which `fetch` hides; no clock while the replica takes a piece,
 `paced`; the scenarios' runner sets none, as the native core has none),
-Kotlin's `Sync.kt`, Dart's `sync.dart`, Swift's `Sync.swift` (90 s both).
+Kotlin's `Sync.kt`, Dart's `sync.dart`, Swift's `Sync.swift` (90 s both);
+and in bytes: an answer and a refused stream's body past 128 MiB, the
+native core's `ANSWER_MOST`, are no answer, the read cancelled (`textOf`'s
+figure, Kotlin's `held`, Dart's `_body`, Swift's delegate, its requests on
+it), and `sseEvents`, the native core and Go's and .NET's subscriptions
+end a stream at an event past it, naming it.
 A stream's count of attempts starts again only once it stayed open 20 s
 (`PROVED_MS`), never at its head or seed: `live()`, `subscribe()`,
 `FennecSync` and the native core, the last two held by the scenario file.

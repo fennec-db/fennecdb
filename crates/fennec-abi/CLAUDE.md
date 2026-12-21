@@ -39,6 +39,11 @@ attempts stands past 0 asks for a `wait` of `PROVED_MS` (20 s), which
 starts the count again where that stream is still open: never at the head,
 a shape refused past it opened again every 250 ms (web/CLAUDE.md's retry
 rule, `crates/fennec-sim` taking that wait past the backoff's ceiling).
+A replica reads 128 MiB of one answer at most (`ANSWER_MOST`, the server's
+largest event under it): `sse::Frames` ends a stream at an event held past
+it (`EVENT_PAST`), and a body fed to `Sync::response` or `Sync::opened`
+past it is no answer (`ANSWER_PAST`), as each binding's transport reads it
+(web/CLAUDE.md's retry rule); the scenario file's `answer_most` is it.
 
 **[Both sync runners are held to one scenario
 file.](../../docs/design/native-and-sync.md#sync-scenarios)** A behaviour of

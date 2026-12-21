@@ -810,13 +810,10 @@ export function bounded(signal, ms) {
 }
 
 /**
- * The most a replica takes of one answer -- a request's body, a refused
- * stream's, one event of a stream -- the native core's `ANSWER_MOST`, one
- * figure every transport holds: past it an answer is none (`ANSWER_PAST`)
- * and an event ends its stream (`EVENT_PAST`). The server's largest is
- * under it (docs/design/native-and-sync.md#answers-held-to-a-figure);
- * unbounded, a broken or hostile server or a proxy's page grew one until
- * the page ran out of memory.
+ * What a replica reads of one answer or event, the native core's figure:
+ * the server's largest is under it; unbounded, a broken server or a proxy's
+ * page grew one until the page ran out of memory
+ * (docs/design/native-and-sync.md#answers-held-to-a-figure).
  */
 export const ANSWER_MOST = 128 * 2 ** 20;
 export const ANSWER_PAST = 'an answer past 128 MiB';
@@ -826,8 +823,7 @@ const EVENT_PAST = 'an event past 128 MiB';
  * `res`'s body as text, each piece within `ms` of the last (`c`'s clock):
  * a long answer is read for as long as it comes, one that stops is given
  * up. Bounded whole, a long read failed at the timeout however steadily it
- * came. Past `most` bytes it is given up too, the body cancelled
- * (`ANSWER_PAST`).
+ * came. Past `most` bytes it is given up, the body cancelled.
  */
 export async function textOf(res, c, ms, most = Infinity) {
   const r = res.body?.getReader();
@@ -979,8 +975,7 @@ export function connect(url, opts = {}) {
  * leading space, `data:` lines are joined by `\n`, a nameless event is a
  * `message` and one with no `data:` line none. Exported, it takes other
  * services' streams, whose nameless events it dropped. An event held past
- * `ANSWER_MOST` UTF-16 units -- never more than its UTF-8 bytes -- ends the
- * stream there, thrown (`EVENT_PAST`), the events before it read.
+ * `ANSWER_MOST` units, never more than its bytes, ends the stream, thrown.
  *
  * `fetch` rather than `EventSource` because of one header: `EventSource`
  * cannot carry `Authorization`, so the token would have to travel in the
@@ -997,7 +992,7 @@ export async function* sseEvents(res) {
   // 20 and 40 ms); `+=` then `indexOf` flattens V8's rope every time and is
   // no better (2.6 s for 50 MB).
   let held = [];
-  let size = 0; // the units `held` holds, `ANSWER_MOST` at most
+  let size = 0; // what `held` holds
   let tail = ''; // the last character held, for a blank line straddling two pieces
   // A piece ended in `\r`, which ended its line there: a `\n` starting the
   // next is that line's end too. Held for the next piece, an event a lone

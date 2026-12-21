@@ -452,6 +452,18 @@ watch go), and a stream with no head or piece for 90 s, past four
 keepalives, are given up: the write goes again under its key, the stream
 opens again from its cursor.</p>
 
+<p id="answers"><b>An answer past 128 MiB.</b> A replica, in the page and on
+a device alike, reads 128 MiB of one answer and of one event of its stream
+at most, and the server never sends more
+(<a href="http-reference.html#event-size">Subscriptions</a>): a large
+change comes as a seed in parts. A request's answer or a refused stream's
+body past it -- a broken server's, a proxy's page -- is no answer: the write
+goes again under its key, the stream opens again, and the status names the
+figure (<code>an answer past 128 MiB</code>). An event past it ends its
+stream there, the events before it applied, and the stream opens again from
+its cursor after the backoff (<code>an event past 128 MiB</code>). Read
+whole, such an answer grew until the app ran out of memory.</p>
+
 <p><b>A tenant's quota.</b> A tenant node holds each tenant to its quotas
 (<a href="sharding-reference.html#quota-bounds">Quotas</a>), and names the one that refused
 a request in its body, which the replica reads. A <code>507</code> of

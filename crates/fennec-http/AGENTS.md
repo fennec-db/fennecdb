@@ -167,7 +167,10 @@ the lock's answer names (`Database::pin_rows`) -- so no stream holds a
 seed whole, but past the pins' budget a seed is read whole under the lock
 (`Source::Whole`), its parts cut from that answer; one read again after parts of it went out is sent from its
 start, its first part without `part`, which a client takes as the seed
-begun anew.
+begun anew. No event passes fennec-abi's `ANSWER_MOST` (128 MiB), what
+every client reads of one: changes whose event would are sent as a seed
+in parts instead (`Stream::change`, `Told::Past`), never as change parts,
+which would grow the sync protocol.
 
 **[A plain `get` is written as JSON from the stored
 documents.](../../docs/design/http.md#json-from-stored-rows)**
