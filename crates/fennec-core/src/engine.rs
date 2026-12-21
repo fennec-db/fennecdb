@@ -1560,6 +1560,10 @@ thread_local! {
     /// of opening wrote, which a fork's random id would make differ
     /// ([`Database::fork_if_unclean`]).
     pub(crate) static NO_OPEN_FORK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test that holds a cut's states with the fork in them: the
+    /// id drawn for it in place of a random one, so that every way of
+    /// opening writes the same bytes.
+    pub(crate) static OPEN_FORK_ID: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// The head of a block record 2^63 - 1 bytes long, whose length runs past
@@ -1573,19 +1577,19 @@ thread_local! {
 /// ([`judge_after`]): a record past it whole by its sum and claiming past
 /// it -- a client's text so made, or a later spill of a dead block that an
 /// fsync covered -- refused the open.
+///
+/// Plain, of no sum: the walk reads it as it read a checked one, but a
+/// judgment takes it for no record's head ([`head_at`]), so a whole record
+/// right before it -- the history an open forks, which the cut keeps
+/// between the mark and this head -- never ends there to the judgment of a
+/// row below the cut while the mark's kind byte is still the cut's zero.
+/// Checked, it did: the look past the zero found that record, claiming
+/// nothing, stopped at this head as at a torn tail, and the row the disk
+/// had damaged was cut with the synced rows after it, at every cut that
+/// forked (docs/design/storage.md, *The cut's order*).
 #[cfg(feature = "std-fs")]
 pub(crate) const CUT_SHORT: [u8; 11] = [
-    CHECKED | REC_BLOCK,
-    0,
-    0xff,
-    0xff,
-    0xff,
-    0xff,
-    0xff,
-    0xff,
-    0xff,
-    0xff,
-    0x7f,
+    REC_BLOCK, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
 ];
 
 /// `records` as a version before checksums wrote them: each record's claim
@@ -7726,7 +7730,10 @@ impl Database {
         if self.stopped_clean || self.history.following {
             return None;
         }
-        let id = self.history.fork_id(crate::history::fresh_id());
+        let fresh = crate::history::fresh_id();
+        #[cfg(test)]
+        let fresh = OPEN_FORK_ID.with(|f| f.get()).unwrap_or(fresh);
+        let id = self.history.fork_id(fresh);
         self.history = self.history.forked(id, self.changes.seq());
         self.forked_open = Some(id);
         Some(self.history.record())

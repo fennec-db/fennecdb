@@ -1269,12 +1269,16 @@ impl FileSink {
     /// judged across what follows the zero, refused where the judgment
     /// reaches a whole record claiming past it, and cut with every record
     /// after it where it reaches none. Every record claiming past the row
-    /// has its head under the 19 bytes this cut writes -- a dead spill
-    /// whose head the zero is, or the record after a torn record shorter
-    /// than those bytes, whose head the other 18 take -- or the torn
-    /// record's text is made a record whole by its sum claiming nothing,
-    /// which the judgment finds before the cut's bytes reach it, and a head
-    /// past the end after it, where the judgment stops. A write or an fsync
+    /// has its head under the bytes this cut writes, 19 and a fork's
+    /// record -- a dead spill whose head the zero is, or the record after
+    /// a torn record shorter than those bytes, whose head the others take
+    /// -- or the torn record's text is made a record whole by its sum
+    /// claiming nothing, which the judgment finds before the cut's bytes
+    /// reach it, and a head past the end after it, where the judgment
+    /// stops. The fork's record, whole by its sum and claiming nothing, is
+    /// never where it stops: the head past the end, on the disk before the
+    /// record is, is no head to a judgment (`engine::CUT_SHORT`), and the
+    /// look goes on past both as where no fork is. A write or an fsync
     /// that fails there, the zero written, leaves that state for an open
     /// tried again with no power cut (docs/design/storage.md, *The cut's
     /// order*, each state and what it opens as).
@@ -1294,7 +1298,8 @@ impl FileSink {
     ///    fsynced: a zero over the torn record's kind, then the rest, then
     ///    the mark's kind byte, so the head is the torn record's, a zero or
     ///    the whole mark and never a mix, whatever a power cut keeps of
-    ///    each. Inside a 512-byte sector it was one write, taken to land
+    ///    each; four with `then`, the head past the end written on its own
+    ///    after the zero, before the rest. Inside a 512-byte sector it was one write, taken to land
     ///    whole, which a disk need not do: NVMe lands whole a command no
     ///    longer than its atomic write unit for a power failure (AWUPF, one
     ///    logical block where it says no more), and these bytes reach it as
@@ -1310,10 +1315,13 @@ impl FileSink {
     ///
     /// `then`, a record kept after the mark -- the history an open forks
     /// where the file did not stop clean (`Database::fork_if_unclean`) --
-    /// goes in the mark's second write, between the mark and the head past
-    /// the end: on the disk before the mark's kind byte is, so no state a
-    /// power cut leaves ends with the mark alone, which reads as a clean
-    /// stop. Unmarked, it is written after the cut, and synced.
+    /// goes in the write of the mark's rest, between the mark and the head
+    /// past the end: on the disk before the mark's kind byte is, so no
+    /// state a power cut leaves ends with the mark alone, which reads as a
+    /// clean stop, and after the head past the end is, so no state holds
+    /// the record whole with the torn record's next bytes after it, which
+    /// may read as a head that ends it to a judgment. Unmarked, it is
+    /// written after the cut, and synced.
     pub fn cut(&mut self, len: usize, marked: bool, then: &[u8]) -> Result<u64> {
         // Out of the mapping first, which then covers no byte past the
         // file's end: a page wholly past it is the process's end to read
@@ -1342,7 +1350,20 @@ impl FileSink {
                 // its bytes whole, as a disk need not (above).
                 written_step(&disk.file, at, &[0])?;
                 synced_step(&disk.file)?;
-                written_step(&disk.file, at + 1, &head[1..])?;
+                // A fork's record goes on the disk after the head past the
+                // end does, one fsync more (about 3.5 ms): written with it,
+                // a power cut could keep the record whole and nothing of the
+                // head, and the torn record's next bytes read as one that
+                // ends it, which a judgment from the zero stops at (above).
+                let rest = match then.is_empty() {
+                    true => &head[1..],
+                    false => {
+                        written_step(&disk.file, end, &crate::engine::CUT_SHORT)?;
+                        synced_step(&disk.file)?;
+                        &head[1..head.len() - crate::engine::CUT_SHORT.len()]
+                    }
+                };
+                written_step(&disk.file, at + 1, rest)?;
                 synced_step(&disk.file)?;
                 written_step(&disk.file, at, &head[..1])?;
                 synced_step(&disk.file)?;
@@ -3949,15 +3970,16 @@ mod tests {
     /// each write and length after the last fsync lost or kept -- a write
     /// whole, the length it grew the file to alone, or split at every
     /// byte, the bytes before the split landed and those after not, or the
-    /// other way: a sector torn from either end, as SQLite allows for, no
-    /// sector taken to land whole -- and, while no fsync of the cut has
+    /// other way: each write torn from either end, as SQLite allows a
+    /// sector to be, no sector taken to land whole -- and, while no fsync of the cut has
     /// run, bytes the earlier process never synced lost besides. Every such
     /// file, opened by every way a file opens, reads as the cutting open
     /// read it, cutting nothing it kept, and every way that writes leaves
     /// it as the cut does; but between the zero and the mark's kind byte,
     /// where it may be refused too, and in the cases left there, below.
-    /// Each of the cut's three writes is stopped in -- lost, torn at each
-    /// byte from either end, whole -- and the open after it held so.
+    /// Each of the cut's three writes, four where it forks, is stopped in
+    /// -- lost, torn at each byte from either end, whole -- and the open
+    /// after it held so.
     ///
     /// The files: one torn as v0.2.0's `torn-wide` is -- the records
     /// claiming the last fsync go with the tail, and a synced row the disk
@@ -3972,9 +3994,11 @@ mod tests {
     /// never landed, its spill claiming the fsync past a flipped row. One
     /// whose torn record, a row of no text, is 13 bytes, shorter than the
     /// 19 the cut writes, and the one record after it the only one claiming
-    /// past a flipped row. And one ending in a close's mark, unsynced, then
+    /// past a flipped row. Each of those with a flipped row is cut again by
+    /// an open that forks the history, its id fixed (`OPEN_FORK_ID`), as a
+    /// primary's open of a file that did not stop clean does. And one ending in a close's mark, unsynced, then
     /// a torn record: the cut the length's. Where in a sector each is cut
-    /// is nothing to the cut, which makes the same three writes wherever it
+    /// is nothing to the cut, which makes the same writes wherever it
     /// falls.
     ///
     /// The cases left, held to the window between the zero and the mark's
@@ -3983,11 +4007,14 @@ mod tests {
     /// flipped row below the cutting open's point is judged across what
     /// follows the zero, cut with the synced rows after it where the
     /// judgment reaches no record claiming past it. Every record claiming
-    /// past the row, one in each file built, has its head under the 19
-    /// bytes the cut writes -- the dead spill, under the zero; the record
-    /// after the torn record of 13 bytes, under the other 18 -- or the
-    /// crafted record claiming nothing sends the judgment to the head past
-    /// the end before the records that claim past the row.
+    /// past the row, one in each file built, has its head under the bytes
+    /// the cut writes, 19 and the fork's record -- the dead spill, under
+    /// the zero; the record after the torn record of 13 bytes, under the
+    /// others -- or the crafted record claiming nothing sends the judgment
+    /// to the head past the end before the records that claim past the
+    /// row. The fork's record is not a case: whole, it has the head past
+    /// the end after it, which the judgment takes for no head, and the
+    /// look goes on past both.
     ///
     /// On 57f77b58 -- the mark alone in one write, and the cut after a
     /// close's mark before any fsync -- 679 opens of 52 files failed: the
@@ -4000,16 +4027,23 @@ mod tests {
     /// until every marked cut took three, 395 opens of 8 files failed: a
     /// client's text crafted into the torn record read as a write (55), the
     /// flipped row and the synced rows after it cut (280), the open refused
-    /// (60).
+    /// (60). With the fork's record in the mark's second write and the
+    /// head past the end checked, 295 opens of 4 of the 7 files cut
+    /// forking failed, `torn-wide`'s own among them, with no crafted text:
+    /// the record found past the zero, claiming nothing, and that head
+    /// after it, read as a torn tail, cut the flipped row and the synced
+    /// rows after it.
     ///
-    /// The history an open forks where the file did not stop clean, which
-    /// the cut keeps in its mark's write, is left out here, each way's open
-    /// then writing the same bytes: its every state is held by
-    /// `a_file_that_did_not_stop_clean_forks_at_the_first_open_that_writes_it`.
+    /// Forking, an open after the mark's kind byte reads the fork and the
+    /// file, which did not stop clean, forks again: those files are held
+    /// to the rows each open reads and where it cuts, not to the bytes it
+    /// leaves.
     #[cfg(all(unix, target_pointer_width = "64"))]
     #[test]
     fn a_cut_a_power_cut_stops_at_any_step_opens_as_the_cutting_open_read_it() {
         crate::engine::NO_OPEN_FORK.with(|n| n.set(true));
+        /// The end of the name of a file whose cutting open forks.
+        const FORKING: &str = ", the history forked in the cut";
         use crate::query::{Expr, Statement};
         use crate::schema::{Field, Schema};
         use crate::value::{DataType, Value};
@@ -4400,6 +4434,19 @@ mod tests {
             let lost = whole - mark.len()..whole;
             files.push(("a close's mark, unsynced, then torn".into(), bad, lost));
         }
+        // Each file with a row the disk flipped below the cutting open's
+        // point again, the open forking the history in its cut, as an open
+        // of a primary's file that did not stop clean does.
+        let forked: Vec<_> = files
+            .iter()
+            .filter(|(name, ..)| {
+                name.starts_with("torn-wide")
+                    || name.starts_with("a dead spill")
+                    || name.starts_with("a torn record shorter")
+            })
+            .map(|(name, f, lost)| (format!("{name}{FORKING}"), f.clone(), lost.clone()))
+            .collect();
+        files.extend(forked);
         /// Whether `name` is one of the cases left between the zero and the
         /// mark's kind byte (above), where the flipped row is cut with the
         /// synced rows after it: every record claiming past the row has its
@@ -4420,7 +4467,9 @@ mod tests {
         // every file a power cut during its cut may leave, opened every way:
         // the failures, the refusals, and where it cut by which steps.
         let check = |n: usize, name: &str, torn: &[u8], lost: &Range<usize>| {
-            crate::engine::NO_OPEN_FORK.with(|n| n.set(true));
+            let fork = name.ends_with(FORKING);
+            crate::engine::NO_OPEN_FORK.with(|n| n.set(!fork));
+            crate::engine::OPEN_FORK_ID.with(|f| f.set(fork.then_some(0x5eed_f04c)));
             let path = dir.join(format!("stopped-{n}.fennec"));
             let mut cutting = None;
             for way in ways {
@@ -4456,11 +4505,11 @@ mod tests {
                 ),
                 _ => assert_eq!(want.len(), 5, "{name}"),
             }
-            let marked = steps.iter().any(|s| matches!(s, CutStep::Write(..)));
-            let left = match marked {
-                true => [&torn[..whole], &mark[..]].concat(),
-                false => torn[..whole].to_vec(),
-            };
+            // The file the cut leaves uninterrupted.
+            let mut left = torn.to_vec();
+            for s in &steps {
+                kept(&mut left, s, Left::All);
+            }
             let open = window_case(name);
             let (mut fails, mut refused, mut left_open) = (Vec::new(), Vec::new(), Vec::new());
             let files = stopped(torn, lost, &steps);
@@ -4497,7 +4546,11 @@ mod tests {
                         assert!(now == *file, "{at}: the look wrote");
                         continue;
                     }
-                    if now != left {
+                    // Forked, an open after the mark's kind byte reads the
+                    // fork and cuts the head past the end after it, and the
+                    // file, which did not stop clean, forks again: held to
+                    // the rows it reads alone.
+                    if now != left && !fork {
                         bad.push(format!(
                             "{at}: left {} bytes, not {}",
                             now.len(),
@@ -4565,13 +4618,40 @@ mod tests {
         // The order each cut took: the file synced; a zero over the torn
         // record's kind, the rest of the mark and the head past the end,
         // then the mark's kind byte, each synced, wherever the cut is in a
-        // sector; the cut synced. And each of the three writes stopped in
-        // by a power cut, the open after it held above.
-        let mut stopped_in = [0usize; 3];
+        // sector; the cut synced. Forking, the head past the end on its own
+        // after the zero, then the rest of the mark and the fork's record.
+        // And each of the writes stopped in by a power cut, the open after
+        // it held above.
+        let (mut stopped_in, mut stopped_forking) = ([0usize; 3], [0usize; 4]);
         for (name, (_, _, _, _, whole, steps, stops)) in done {
             let (at, sync) = (whole as u64, CutStep::Sync);
             let order = if name.starts_with("a close's") {
                 vec![sync.clone(), CutStep::SetLen(at), sync]
+            } else if name.ends_with(FORKING) {
+                let rest = match &steps[5] {
+                    CutStep::Write(_, b) => b.clone(),
+                    other => panic!("{name}: {other:?}, not the mark's rest"),
+                };
+                let record = &rest[mark.len() - 1..];
+                assert_eq!(
+                    record[0] & 0x1f,
+                    crate::history::RECORD,
+                    "{name}: no history after the mark"
+                );
+                let end = at + (mark.len() + record.len()) as u64;
+                vec![
+                    sync.clone(),
+                    CutStep::Write(at, vec![0]),
+                    sync.clone(),
+                    CutStep::Write(end, crate::engine::CUT_SHORT.to_vec()),
+                    sync.clone(),
+                    CutStep::Write(at + 1, [&mark[1..], record].concat()),
+                    sync.clone(),
+                    CutStep::Write(at, mark[..1].to_vec()),
+                    sync.clone(),
+                    CutStep::SetLen(end),
+                    sync,
+                ]
             } else {
                 vec![
                     sync.clone(),
@@ -4598,13 +4678,23 @@ mod tests {
                     n + 1,
                     writes.len()
                 );
-                stopped_in[n] += stops[w];
+                match name.ends_with(FORKING) {
+                    true => stopped_forking[n] += stops[w],
+                    false => stopped_in[n] += stops[w],
+                }
             }
         }
         eprintln!(
             "power cuts stopped in the zero's write {}, the rest's {}, the mark's kind \
-             byte's {}",
-            stopped_in[0], stopped_in[1], stopped_in[2]
+             byte's {}; forking, in the zero's {}, the head past the end's {}, the rest's \
+             {}, the mark's kind byte's {}",
+            stopped_in[0],
+            stopped_in[1],
+            stopped_in[2],
+            stopped_forking[0],
+            stopped_forking[1],
+            stopped_forking[2],
+            stopped_forking[3]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
