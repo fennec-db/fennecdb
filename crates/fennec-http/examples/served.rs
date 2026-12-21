@@ -18,6 +18,9 @@
 //!   * `mcp`: `file`'s row read by an agent, `POST /_mcp` calling the `get`
 //!     tool, of a server started with `--mcp`; `mcp-node` the same of a
 //!     tenant node, `POST /t/acme/_mcp`: a tool call's cost.
+//!   * `mcp-write`: `put`'s row written by an agent, the `write` tool
+//!     calling `put t {...}` through `/query`'s path, of a server started
+//!     with `--mcp --mcp-write`; `mcp-write-node` the same of a tenant node.
 //!
 //! The server and its client are threads of this process, over loopback.
 //! It prints ns a request, the median of 9 rounds of N / 9, and on macOS
@@ -124,11 +127,11 @@ fn main() {
         ..Config::default()
     };
     let (port, prefix) = match mode.as_str() {
-        "file" | "pipelined" | "mcp" => {
+        "file" | "pipelined" | "mcp" | "mcp-write" => {
             let db = Arc::new(RwLock::new(Database::new()));
             (serve(Server::new(db, with_mcp(&mode, base))), "")
         }
-        "node" | "put" | "mcp-node" => {
+        "node" | "put" | "mcp-node" | "mcp-write-node" => {
             let tenants = Arc::new(Tenants::new(&dir).unwrap());
             tenants.create("acme").unwrap();
             let cfg = Config {
@@ -137,7 +140,10 @@ fn main() {
             };
             (serve(Server::with_tenants(tenants, cfg)), "/t/acme")
         }
-        other => panic!("no mode {other}: file, node, put, pipelined, mcp or mcp-node"),
+        other => panic!(
+            "no mode {other}: file, node, put, pipelined, mcp, mcp-node, mcp-write or \
+             mcp-write-node"
+        ),
     };
     let mut c = Client::connect(port);
     let query = format!("{prefix}/query");
@@ -171,10 +177,29 @@ fn main() {
             request("POST", &format!("{prefix}/_mcp"), &body)
         })
         .collect();
+    let tool_writes: Vec<Vec<u8>> = (1..=ROWS)
+        .map(|id| {
+            let body = format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"write","arguments":{{"statement":"put t {{id: $1, n: $1, s: 'put'}}","params":[{id}]}}}}}}"#
+            );
+            request("POST", &format!("{prefix}/_mcp"), &body)
+        })
+        .collect();
     let batch: Vec<u8> = reads[..DEPTH].concat();
     // Warm: the parse cache, the connection's buffers, the rows read once.
     for i in 0..1_000 {
         c.ask(&reads[i % ROWS]);
+    }
+    // A tool's refusal is a 200 too: a mode counting refusals counts
+    // nothing it says it does.
+    if let Some(call) = match mode.as_str() {
+        "mcp" | "mcp-node" => Some(&calls[0]),
+        "mcp-write" | "mcp-write-node" => Some(&tool_writes[0]),
+        _ => None,
+    } {
+        c.ask(call);
+        let said = String::from_utf8_lossy(&c.body);
+        assert!(!said.contains(r#""isError":true"#), "{said}");
     }
 
     let per = n / ROUNDS;
@@ -190,6 +215,7 @@ fn main() {
                 "file" | "node" => c.ask(&reads[i % ROWS]),
                 "put" => c.ask(&writes[i % ROWS]),
                 "mcp" | "mcp-node" => c.ask(&calls[i % ROWS]),
+                "mcp-write" | "mcp-write-node" => c.ask(&tool_writes[i % ROWS]),
                 _ => {
                     c.send(&batch);
                     for _ in 1..DEPTH {
@@ -221,12 +247,13 @@ fn main() {
 }
 
 /// `cfg` serving MCP where `mode` calls its tools, at no rate: a loop's
-/// calls come quicker than an agent's.
+/// calls come quicker than an agent's. Its `write` tool where `mode` writes.
 fn with_mcp(mode: &str, cfg: Config) -> Config {
     match mode.starts_with("mcp") {
         true => Config {
             mcp: Some(Arc::new(fennec_http::mcp::Options {
                 calls_per_sec: 0,
+                write: mode.starts_with("mcp-write"),
                 ..fennec_http::mcp::Options::default()
             })),
             ..cfg
