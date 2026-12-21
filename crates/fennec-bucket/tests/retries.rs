@@ -175,32 +175,43 @@ fn a_backoff_waits_at_least_what_the_store_asks() {
 }
 
 /// A read cut off after streaming for longer than the bucket's patience
-/// goes on: a try that moved it starts the patience again. Mutation:
-/// `renew` taken out, the read fails at the cut.
+/// goes on where the try moved it on by 64 KiB at the least: such a try
+/// starts the patience again. One that moved it less starts nothing, and
+/// a read cut so after its patience fails at that cut: a store cutting
+/// every try after a few bytes is held to the patience, not to a try's
+/// bound for each of its bytes. Mutations: `renew` taken out, the first
+/// read fails at its cut; renewing on any byte, the second goes on.
 #[test]
-fn a_read_cut_after_its_patience_goes_on() {
+fn a_read_cut_after_its_patience_goes_on_where_it_moved() {
     let s = stand_in(None);
     let b = bucket(&s).patience(Duration::from_millis(200));
-    let body: Vec<u8> = (0..50_000u32).map(|i| (i % 253) as u8).collect();
+    let body: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
     b.create("big", &body).unwrap();
-    let gate = Gate::new();
-    s.next(When::method("GET"), Act::CutAtGate(10_000, gate.clone()), 1);
-    // The cut held until the read has gone on for twice its patience: the
-    // time is the property.
-    let opener = {
-        let gate = gate.clone();
-        std::thread::spawn(move || {
+    s.forget();
+    let cut_late = |n: usize| {
+        let gate = Gate::new();
+        s.next(When::method("GET"), Act::CutAtGate(n, gate.clone()), 1);
+        // The cut held until the read has gone on for twice its patience:
+        // the time is the property.
+        let opener = std::thread::spawn(move || {
             assert!(gate.reached(1, Duration::from_secs(60)));
             std::thread::sleep(Duration::from_millis(400));
             gate.open();
-        })
+        });
+        let mut out = Vec::new();
+        let got = b.get("big", 1 << 20, &mut out);
+        opener.join().unwrap();
+        (got, out)
     };
-    let mut out = Vec::new();
-    let got = b.get("big", 1 << 20, &mut out);
-    opener.join().unwrap();
-    assert_eq!(got.unwrap(), 50_000);
+    let (got, out) = cut_late(100_000);
+    assert_eq!(got.unwrap(), 200_000);
     assert!(out == body);
     assert_eq!(statuses(&s, "GET"), [200, 206]);
+    s.forget();
+    let (got, out) = cut_late(60_000);
+    let e = got.unwrap_err();
+    assert!(e.to_string().contains("(tried 1 times in "), "{e}");
+    assert_eq!((out.len(), statuses(&s, "GET")), (60_000, vec![200]));
 }
 
 /// A store that writes past its answer -- a second answer unasked, a

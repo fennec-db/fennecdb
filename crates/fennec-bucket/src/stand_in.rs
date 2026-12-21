@@ -206,10 +206,10 @@ pub enum Act {
     /// HTML page with neither a length nor chunks, its end the
     /// connection's close.
     Unframed(u16),
-    /// Served, a `200`'s body in chunks of 4 KiB with no length said, and
-    /// the connection closed after this many bytes of it where one is
-    /// given: at the body's length, after its last chunk and the line of
-    /// its zero-size one, before the empty line that ends it.
+    /// Served, a `200`'s or a `206`'s body in chunks of 4 KiB with no
+    /// length said, and the connection closed after this many bytes of it
+    /// where one is given: at the body's length, after its last chunk and
+    /// the line of its zero-size one, before the empty line that ends it.
     Chunks(Option<usize>),
     /// As [`Act::CutAfter`], its answer naming no ETag.
     CutNoEtag(usize),
@@ -243,6 +243,17 @@ pub enum Lie {
     Etag,
     /// The whole object, `200`: a store that ignored `Range`.
     Whole,
+    /// The rest as another object's: its range run to a length 10 000
+    /// bytes past the object's, its body grown to it.
+    Total,
+    /// The rest in chunks, a byte short of its range, their end as it
+    /// should be: a length only the chunks' end shows.
+    Chunked,
+    /// `416`, the object said to be this many bytes long.
+    Unsatisfiable(u64),
+    /// The rest answered with this status, as a transforming proxy may
+    /// (`203`).
+    Status(u16),
 }
 
 /// A fault: what it does, to which requests, how many more times (`None`:
@@ -904,6 +915,7 @@ fn reply_bytes(state: &State, reply: &Reply) -> Vec<u8> {
         404 => "Not Found",
         409 => "Conflict",
         412 => "Precondition Failed",
+        203 => "Non-Authoritative Information",
         416 => "Requested Range Not Satisfiable",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
@@ -1015,7 +1027,7 @@ fn serve(state: &State, conn: TcpStream) {
                     let reply = handle(state, &req, None);
                     seen.status = reply.status;
                     lock(&state.seen).push(seen);
-                    if reply.status != 200 || req.method != "GET" {
+                    if !matches!(reply.status, 200 | 206) || req.method != "GET" {
                         if write_reply(&mut w, state, &reply).is_err() {
                             return;
                         }
@@ -1054,6 +1066,13 @@ fn serve(state: &State, conn: TcpStream) {
                     }
                     seen.status = reply.status;
                     lock(&state.seen).push(seen);
+                    if lie == Lie::Chunked {
+                        let _ = write_chunks(&mut w, state, &reply, cut);
+                        if cut.is_some() {
+                            return;
+                        }
+                        continue;
+                    }
                     if let Some(n) = cut {
                         let whole = reply.body.len();
                         reply.body.truncate(n);
@@ -1225,6 +1244,24 @@ fn lied(state: &State, r: &Request, reply: &mut Reply, lie: Lie) {
                 reply.headers.retain(|(h, _)| h != "Content-Range");
             }
         }
+        Lie::Total => {
+            let more = 10_000u64;
+            let len = len.parse::<u64>().unwrap_or(0);
+            reply.body.resize(reply.body.len() + more as usize, 0);
+            set_range(
+                reply,
+                format!("bytes {first}-{}/{}", last + more, len + more),
+            );
+        }
+        Lie::Chunked => {
+            reply.body.pop();
+        }
+        Lie::Unsatisfiable(n) => {
+            reply.status = 416;
+            reply.body.clear();
+            set_range(reply, format!("bytes */{n}"));
+        }
+        Lie::Status(s) => reply.status = s,
     }
 }
 

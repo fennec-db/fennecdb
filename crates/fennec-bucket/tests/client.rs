@@ -139,8 +139,9 @@ impl io::Write for Trickle {
 /// cut twice; its first answer in chunks, which name no length, its rest
 /// then held to the first `206`'s; chunks cut after the body's last byte,
 /// before their end, whose rest from the object's length is the `416`
-/// naming that length; and into a writer that takes a few bytes a write
-/// and is interrupted once.
+/// naming that length; its rest in chunks, which end at the object's end;
+/// and into a writer that takes a few bytes a write and is interrupted
+/// once.
 #[test]
 fn a_read_cut_off_goes_on_however_it_came() {
     let s = stand_in(None);
@@ -168,6 +169,11 @@ fn a_read_cut_off_goes_on_however_it_came() {
     assert_eq!(gets(&s), [200, 416]);
     s.forget();
     s.next(When::method("GET"), Act::CutAfter(10_000), 1);
+    s.next(When::method("GET"), Act::Chunks(None), 1);
+    read(&b);
+    assert_eq!(gets(&s), [200, 206]);
+    s.forget();
+    s.next(When::method("GET"), Act::CutAfter(10_000), 1);
     let mut t = Trickle {
         out: Vec::new(),
         k: 7,
@@ -180,10 +186,12 @@ fn a_read_cut_off_goes_on_however_it_came() {
 
 /// The rest of a read cut off is held to its object before a byte of it
 /// is taken: a `206` short of the object's end, one whose length is unlike
-/// its range, one from a byte past the cut, one of another ETag, the whole
-/// object again -- whole or itself cut off -- each refused in the store's
-/// name, never read on from; so is a resume that would pass the read's
-/// most, and a cut answer that named no ETag to go on from.
+/// its range, one from a byte past the cut, one of another ETag, one
+/// naming another object's length, the whole object again, any other
+/// `2xx` -- whole or itself cut off -- each refused in the store's name,
+/// never read on from; so is a first answer that is any `2xx` but a
+/// `200`, a resume that would pass the read's most, and a cut answer that
+/// named no ETag to go on from.
 #[test]
 fn a_rest_that_is_not_the_objects_is_refused() {
     let s = stand_in(None);
@@ -194,8 +202,21 @@ fn a_rest_that_is_not_the_objects_is_refused() {
         (Lie::Start, None, "another range", 206),
         (Lie::Start, Some(100), "another range", 206),
         (Lie::Etag, None, "another object (its ETag)", 206),
+        (Lie::Total, None, "another object's length", 206),
         (Lie::Whole, None, "the whole object", 200),
         (Lie::Whole, Some(100), "the whole object", 200),
+        (
+            Lie::Status(203),
+            None,
+            "answered 203 where the rest of the object was asked",
+            203,
+        ),
+        (
+            Lie::Status(203),
+            Some(100),
+            "answered 203 where the rest of the object was asked",
+            203,
+        ),
     ] {
         s.forget();
         s.next(When::method("GET"), Act::CutAfter(10_000), 1);
@@ -210,6 +231,20 @@ fn a_rest_that_is_not_the_objects_is_refused() {
         assert_eq!(out.len(), 10_000, "{lie:?}: none of its bytes taken");
         assert_eq!(gets(&s), [200, status], "{lie:?}");
     }
+    // A first answer that is a `2xx` but not the `200` asked for, refused
+    // before its body reaches the writer: no store's bytes taken as the
+    // object's.
+    s.forget();
+    s.next(When::method("GET"), Act::Status(203, "Transformed"), 1);
+    let mut out = Vec::new();
+    let e = b.get("big", 1 << 20, &mut out).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+    assert!(
+        e.to_string()
+            .contains("answered 203 where the whole object was asked"),
+        "{e}"
+    );
+    assert_eq!((out.len(), gets(&s)), (0, vec![203]));
     // Its first answer in chunks, cut: the rest's length passes what is
     // left of the most, refused before a byte of it.
     s.forget();
@@ -224,6 +259,75 @@ fn a_rest_that_is_not_the_objects_is_refused() {
     let e = b.get("big", 1 << 20, &mut Vec::new()).unwrap_err();
     assert!(e.to_string().contains("named no ETag"), "{e}");
     assert_eq!(gets(&s), [200]);
+}
+
+/// A first answer in chunks names no length: the first `206` that came
+/// names it, and a later `206` naming another is refused. Mutation: the
+/// first `206`'s total not held, the third answer read on as the object.
+#[test]
+fn a_rest_after_chunks_is_held_to_the_first_206s_length() {
+    let s = stand_in(None);
+    let (b, _) = big(&s, 50_000);
+    s.next(When::method("GET"), Act::Chunks(Some(12_345)), 1);
+    s.next(When::method("GET"), Act::CutAfter(1_000), 1);
+    s.next(When::method("GET"), Act::Ranged(Lie::Total, None), 1);
+    let mut out = Vec::new();
+    let e = b.get("big", 1 << 20, &mut out).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+    assert!(e.to_string().contains("another object's length"), "{e}");
+    assert_eq!((out.len(), gets(&s)), (13_345, vec![200, 206, 206]));
+}
+
+/// A rest in chunks, which name no length, must end at the end its range
+/// named: chunks that end properly a byte short are refused, never the
+/// object read whole. Mutation: the end not checked, `Ok(49_999)`.
+#[test]
+fn a_rest_in_chunks_ending_short_of_its_range_is_refused() {
+    let s = stand_in(None);
+    let (b, _) = big(&s, 50_000);
+    s.next(When::method("GET"), Act::CutAfter(10_000), 1);
+    s.next(When::method("GET"), Act::Ranged(Lie::Chunked, None), 1);
+    let e = b.get("big", 1 << 20, &mut Vec::new()).unwrap_err();
+    assert!(
+        e.to_string().starts_with("s3://bucket/p: GET p/big: ")
+            && e.to_string()
+                .contains("the rest of the object ended at 49999 of its 50000 bytes"),
+        "{e}"
+    );
+    assert_eq!(gets(&s), [200, 206]);
+}
+
+/// A `416` to a resume is the read whole only where the length it names
+/// is where the read was cut and, where one was held, the object's: one
+/// naming the cut where the object was longer, or a length past the cut,
+/// is refused in the store's name. Mutation: any `416` naming a length
+/// taken as the end, `Ok` of the bytes that came.
+#[test]
+fn a_416_naming_another_length_is_refused() {
+    let s = stand_in(None);
+    let (b, _) = big(&s, 50_000);
+    for (first, lie, why) in [
+        (
+            Act::CutAfter(10_000),
+            Lie::Unsatisfiable(10_000),
+            "416: the object is 10000 bytes, where 10000 of it came of 50000",
+        ),
+        (
+            Act::Chunks(Some(12_345)),
+            Lie::Unsatisfiable(50_000),
+            "416: the object is 50000 bytes, where 12345 of it came",
+        ),
+    ] {
+        s.forget();
+        s.next(When::method("GET"), first, 1);
+        s.next(When::method("GET"), Act::Ranged(lie, None), 1);
+        let e = b.get("big", 1 << 20, &mut Vec::new()).unwrap_err();
+        assert!(
+            e.to_string().starts_with("s3://bucket/p: GET p/big: ") && e.to_string().ends_with(why),
+            "{lie:?}: {e}"
+        );
+        assert_eq!(gets(&s), [200, 416], "{lie:?}");
+    }
 }
 
 /// A writer of the caller's that takes none of a write fails as its own,

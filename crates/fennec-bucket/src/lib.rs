@@ -1388,6 +1388,12 @@ fn scrubbed<'b, 's>(
     out
 }
 
+/// What a try must move a read on by to start its call's patience again
+/// ([`Tries::renew`]): a try that streamed past a request's own bound,
+/// which grows a second for every [`wire::PER_SECOND`] bytes, moved more,
+/// and no record of an archive's line, a kilobyte, can.
+const RENEWS: u64 = 64 << 10;
+
 /// The tries of one call: how many were made, since when, and whether
 /// the one try sent again at once is spent.
 struct Tries<'b> {
@@ -1413,15 +1419,22 @@ impl<'b> Tries<'b> {
         !std::mem::replace(&mut self.at_once, true)
     }
 
-    /// A try that moved the call on -- a read's bytes -- starts its
-    /// patience and its backoff again: the patience is for a store that
-    /// does not answer, and a read cut off after streaming for longer than
-    /// it, a large image over a slow link, was given up on at its first
-    /// cut. A store cutting every try after a byte is held to the call's
-    /// bytes: each try moves one.
-    fn renew(&mut self) {
-        self.start = Instant::now();
-        self.n = 0;
+    /// A try that moved the call on by [`RENEWS`] bytes at the least -- a
+    /// read's -- starts its patience and its backoff again: the patience
+    /// is for a store that does not answer, and a read cut off after
+    /// streaming for longer than it, a large image over a slow link, was
+    /// given up on at its first cut. One that moved it less starts
+    /// nothing: renewed by any byte, a store cutting every try after one
+    /// held a read a try's bound and a backoff for each of its bytes -- a
+    /// fence's slot read, a kilobyte, for hours where its client is
+    /// bounded to a lease's renewal (an outside review's second round, 21
+    /// December 2026). One cutting every try past them is held to the
+    /// read's bytes, a try for each [`RENEWS`] of them.
+    fn renew(&mut self, moved: u64) {
+        if moved >= RENEWS {
+            self.start = Instant::now();
+            self.n = 0;
+        }
     }
 
     /// Waits before the next try after `e` -- full jitter under a bound
@@ -1506,11 +1519,15 @@ impl Write for Counted<'_> {
 /// December 2026) a `206` short of the end passed as the whole object,
 /// another object's bytes could be spliced onto the first part where a
 /// store ignored `If-Match`, and a `200` or a `206` from elsewhere, cut
-/// off, had its bytes counted and read on from.
+/// off, had its bytes counted and read on from; until its second round
+/// (21 December) any other `2xx` -- a transforming proxy's `203` -- did
+/// so too, and one that came whole reached the writer before its refusal.
 fn fits(h: &answer::Head, from: u64, total: Option<u64>, etag: Option<&str>) -> io::Result<()> {
     let no = |what: &str| Err(io::Error::new(io::ErrorKind::InvalidData, what.to_string()));
     match (from, h.status) {
+        (0, 200) => Ok(()),
         (0, 206) => no("answered a part of the object where the whole was asked"),
+        (0, s) => no(&format!("answered {s} where the whole object was asked")),
         (1.., 200) => no("answered the whole object where its rest was asked"),
         (1.., 206) => {
             let Some(r) = h.range.filter(|r| r.first == from) else {
@@ -1532,7 +1549,9 @@ fn fits(h: &answer::Head, from: u64, total: Option<u64>, etag: Option<&str>) -> 
             }
             Ok(())
         }
-        _ => Ok(()),
+        (1.., s) => no(&format!(
+            "answered {s} where the rest of the object was asked"
+        )),
     }
 }
 
@@ -1765,9 +1784,7 @@ impl Objects for Bucket {
                             self.said(&c, "cut off, and its answer named no ETag to go on from")
                         );
                     }
-                    if counted.n > from {
-                        tries.renew();
-                    }
+                    tries.renew(counted.n.saturating_sub(from));
                     if !(f.nothing && tries.at_once()) {
                         tries.again(self.failed(&c, f.err), None)?;
                     }
@@ -2171,5 +2188,40 @@ mod tests {
             head.starts_with("GET /bucket/p/a%20b%2Bc~d//e%25f%3Dg%26h%2A%C3%A9/./x HTTP/1.1\r\n"),
             "{head}"
         );
+    }
+
+    /// A kept connection its store ended while it was kept is dropped as
+    /// it is taken, the next one kept taken instead: the pool looks at each
+    /// (`wire::quiet`) rather than spend the call's one try sent at once on
+    /// it. The store's end is waited for as it lands, before the look.
+    /// Mutation: `pooled` taking what it pops unlooked at, the ended one
+    /// handed out and the live one left.
+    #[test]
+    fn a_kept_connection_its_store_ended_is_not_taken_again() {
+        use std::net::{TcpListener, TcpStream};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        let a = Address::parse("s3://bucket/p").unwrap();
+        let b = Bucket::with(&a, Some(&format!("http://{at}")), None, creds(None)).unwrap();
+        let kept = |tcp: TcpStream| -> Conn {
+            io::BufReader::new(wire::Timed::new(dial::Stream::Plain(tcp)))
+        };
+        let live = TcpStream::connect(at).unwrap();
+        let (_store_live, _) = l.accept().unwrap();
+        let ended = TcpStream::connect(at).unwrap();
+        let probe = ended.try_clone().unwrap();
+        let (store_ended, _) = l.accept().unwrap();
+        drop(store_ended);
+        // The store's FIN has landed: a blocking peek reads its end.
+        probe
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        assert_eq!(probe.peek(&mut [0u8; 1]).unwrap(), 0);
+        lock(&b.idle).push(kept(live));
+        lock(&b.idle).push(kept(ended));
+        let mut taken = b.pooled().expect("the live connection");
+        assert!(lock(&b.idle).is_empty(), "the ended one was handed out");
+        assert!(wire::quiet(&mut taken));
+        assert!(b.pooled().is_none());
     }
 }
