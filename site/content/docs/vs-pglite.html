@@ -100,7 +100,7 @@ fennecdb is at version {{version}}, and is alpha software.</p>
   <td><code>fuse</code>, reciprocal rank fusion (<a href="fennecql-search.html#hybrid">Hybrid search</a>)</td>
   <td>No operator; written in SQL</td></tr>
 <tr><td>Download, brotli</td>
-  <td>296 KB (<a href="#size">below</a>)</td>
+  <td>300 KB (<a href="#size">below</a>)</td>
   <td>3 740 KB, before pgvector (<a href="#size">below</a>)</td></tr>
 <tr><td>Licence</td>
   <td>Apache-2.0</td>
@@ -138,14 +138,14 @@ transaction held open while the page reads between its writes.</p>
 
 <p>The WebAssembly and data files each needs before its first query, as
 each project publishes them, compressed the way a static file is served.
-PGlite's files are about 13 times fennecdb's module, brotli against
+PGlite's files are about 12 times fennecdb's module, brotli against
 brotli.</p>
 
 <div class="tbl">
 <table>
 <thead><tr><th>&nbsp;</th><th class="n">brotli</th><th class="n">gzip</th></tr></thead>
 <tbody>
-<tr><td>fennecdb's module, <code>fennec.wasm</code> {{version}}</td><td class="n"><b>296 KB</b></td><td class="n"><b>360 KB</b></td></tr>
+<tr><td>fennecdb's module, <code>fennec.wasm</code> {{version}}</td><td class="n"><b>300 KB</b></td><td class="n"><b>360 KB</b></td></tr>
 <tr><td>PGlite 0.5.8: <code>pglite.wasm</code></td><td class="n">2 585 KB</td><td class="n">3 310 KB</td></tr>
 <tr><td>… <code>pglite.data</code></td><td class="n">1 038 KB</td><td class="n">1 816 KB</td></tr>
 <tr><td>… <code>initdb.wasm</code></td><td class="n">117 KB</td><td class="n">141 KB</td></tr>
