@@ -643,19 +643,26 @@ fn a_node_declaring_an_answer_no_memory_holds_is_a_502_and_the_router_goes_on() 
             });
         }
     });
-    let mut d = Directory::in_memory();
-    let placed = Node {
-        addr: node,
-        token: "adm".into(),
-        ..Node::default()
+    let placed = || {
+        let mut d = Directory::in_memory();
+        let n1 = Node {
+            addr: node.clone(),
+            token: "adm".into(),
+            ..Node::default()
+        };
+        d.set_node("n1", n1).unwrap();
+        d.place("acme", "n1", State::Active).unwrap();
+        d
     };
-    d.set_node("n1", placed).unwrap();
-    d.place("acme", "n1", State::Active).unwrap();
+    let (d, ceiling) = (placed(), placed());
+    // With no answer ceiling, which refuses such a length from its head
+    // (`answer_ceiling.rs`), the body's read is what meets it.
     let router = Router::new(
         d,
         Config {
             addr: "127.0.0.1:0".into(),
             upstream_timeout: Duration::from_secs(10),
+            max_answer_bytes: usize::MAX,
             ..Config::default()
         },
     );
@@ -667,6 +674,23 @@ fn a_node_declaring_an_answer_no_memory_holds_is_a_502_and_the_router_goes_on() 
     let r = call(&front, "GET", "/t/acme/notes", "", "");
     assert_eq!(r.0, 502, "{}", r.2);
     assert!(r.2.contains("broke off"), "{}", r.2);
+    // Under the default ceiling it is refused from its head, nothing read.
+    let router = Router::new(
+        ceiling,
+        Config {
+            addr: "127.0.0.1:0".into(),
+            upstream_timeout: Duration::from_secs(10),
+            ..Config::default()
+        },
+    );
+    let listener = router.bind().unwrap();
+    let held = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let _ = router.serve_on(listener);
+    });
+    let r = call(&held, "GET", "/t/acme/notes", "", "");
+    assert_eq!(r.0, 502, "{}", r.2);
+    assert!(r.2.contains("--http-max-answer-bytes"), "{}", r.2);
     let r = call(&front, "GET", "/_shard/nodes", "", "");
     assert_eq!(r.0, 200, "{}", r.2);
     assert!(r.2.contains(r#""name":"n1""#), "{}", r.2);

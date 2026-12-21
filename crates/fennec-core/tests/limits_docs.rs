@@ -100,6 +100,8 @@ const MAINTENANCE: &str = "crates/fennec-core/src/engine/maintenance.rs";
 const HTTP: &str = "crates/fennec-http/src/lib.rs";
 const MCP_SRC: &str = "crates/fennec-http/src/mcp/mod.rs";
 const BRIDGE: &str = "crates/fennec-http/src/mcp/bridge.rs";
+const ANSWERS: &str = "crates/fennec-http/tests/answer_ceiling.rs";
+const FORWARDED: &str = "crates/fennec-shard/tests/answer_ceiling.rs";
 
 /// Every row's entry, in the page's order.
 fn rows(problems: &mut Vec<String>) -> Vec<Row> {
@@ -750,6 +752,18 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             ]),
         )
         .words("none unless set"),
+        row(
+            "bytes a read's answer holds",
+            vec![src(HTTP, "", "pub const MAX_ANSWER_BYTES: usize = ")],
+            "fennec_http::MAX_ANSWER_BYTES",
+            Held::Driven(&[
+                (ANSWERS, "a_read_past_the_ceiling_is_refused_whole_at_it_answered"),
+                (
+                    FORWARDED,
+                    "a_forwarded_answer_past_the_routers_ceiling_is_refused_whole_at_it_forwarded",
+                ),
+            ]),
+        ),
         row(
             "rows an MCP tool answers",
             vec![src(MCP_SRC, "fn default() -> Options", "max_rows: ")],
