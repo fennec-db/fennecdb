@@ -69,39 +69,107 @@ routers (`regions`, the one keeping the directory first). A create takes the
 name there and asks the region's router to make it -- given back where it
 refuses or is not reached, kept where it says the tenant exists, which takes
 in a create whose answer was lost -- a delete asks first and gives the name
-back after, and a move across regions (`move_across`) freezes and exports
-in one directory, installs and records in the other, releases in the first
--- whose directory then places the tenant nowhere, so no lease names it,
-and a source restarted takes no write before a grant from there -- and only
-then flips the home; each step undone where the next fails,
-so a region not reached refuses it 503 with `Retry-After` and nothing
-changed. The flip is one block of the global directory
-(`Directory::place_with`): the placement or the home and, beside it, the
-lineage, quota and hook set where the global directory now places the
-tenant, or those records and its replica's dropped where it leaves a
-region the global directory keeps. Written as a placement and then a
-lineage, each synced -- the third outside review's finding -- a refused
-lineage answered 500 for a home already moved, the tenant's quota, hook
-set and copies kept in the region it had left; now the block is refused
-whole and, where the global directory keeps the region left, the move is
-undone as a refused release is, the copy in `into` deleted and the source
-thawed (`a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone`).
+back after, and a move across regions (`move_across`) is noted in the global
+directory before anything else (`moves`, `Directory::note_move`: the
+tenant, the region it leaves, the region it goes to and, where the global
+directory keeps that one, the node it goes on), freezes and exports in one
+directory, installs and records in the other -- noting, where the global
+directory keeps the region it goes to, what its flip records beside the
+placement (`move_landed`) -- releases in the first -- whose directory then
+places the tenant nowhere, so no lease names it, and a source restarted
+takes no write before a grant from there; its frozen source noted as a
+file left on its node in the release's block -- and only then flips the
+home, the note dropped in the flip's block. Each step before the release
+is undone where the next fails, so a region not reached refuses it 503
+with `Retry-After` and nothing changed; the release is the one step not
+undone: from there the move goes forward. The flip is one block of the
+global directory (`Directory::place_with`): the placement or the home and,
+beside it, the lineage, quota and hook set where the global directory now
+places the tenant, or those records and its replica's dropped -- its frozen
+source noted as a file left -- where it leaves a region the global directory
+keeps. Written as a placement and then a lineage, each synced -- the third
+outside review's finding -- a refused lineage answered 500 for a home
+already moved, the tenant's quota, hook set and copies kept in the region
+it had left; now the block is refused whole and, where the global
+directory keeps the region left, the move is undone as a refused release
+is, the copy in `into` deleted and the source thawed
+(`a_move_across_regions_whose_flip_the_global_directory_refuses_is_undone`).
 Where the region left keeps its own directory, its router has released the
-tenant and deleted its copies by then, so a refused flip is not undone: the
-tenant stays in `into` alone, which the global directory does not route
-to, until an operator acts -- a move's intent recorded before the release,
-for a router to finish, is planned before 1.0. The release answers whether
-the source went (`source_removed`), which the move answers as said -- read
-as `true` whatever it said, a source its node would not delete was
-reported gone -- and the releasing router, as the global router for a
-region it keeps, notes each copy that stays, the source under the identity
-its freeze answered, as a file left (`remove_copies`, `left_on`): counted
-by `fennec_router_files_left` and taken back by its node at the next repair
+tenant and deleted its copies by then, so a refused flip is not undone:
+the move answers 500 saying a repair finishes it, and its note stays. The
+release answers whether the source went (`source_removed`), which the move
+answers as said -- read as `true` whatever it said, a source its node would
+not delete was reported gone -- and the releasing router, as the global
+router for a region it keeps, forgets the source's note once its node
+deleted it and notes each copy that stays, the source under the identity
+its freeze answered, as a file left (`remove_copies`, `left_on`): counted by
+`fennec_router_files_left` and taken back by its node at the next repair
 (`a_source_that_would_not_go_after_a_move_across_regions_is_said_and_noted`,
 its tenant arrived in that region by a move, whose taking in records no
 identity: the freeze's is the only one naming the file, and noted with
 none, no repair took it back). A standby's copy that stays is noted with
-no identity, which no repair takes back: an operator removes it. A router relays a change it does not keep once (`regional_admin`),
+no identity, which no repair takes back: an operator removes it.
+
+**A move noted is finished by the global router at its start and at each
+repair** (`finish_moves`): forward where the region it goes to holds the
+tenant -- its router asked (`GET /_shard/tenants/<t>`), or, for a region the
+global directory keeps, the note landed -- the region left asked to let it
+go, 404 taken as let go, then the flip; back otherwise, its copy there
+deleted (204 or 404 taken as gone), the source thawed and the note
+dropped. Each under the tenant's claim, by the router leading the global
+directory; one whose claim is held is passed over, the move under way its
+own. A move or a delete of a tenant whose move is noted is refused 409
+until a repair finishes it, and a start with no move noted asks no region
+anything. *Found by the third outside review* (finding 25, with the
+twentieth's 208.5): nothing recorded a move across regions' intent. A
+router stopped -- or a flip refused -- between the release and the flip left
+the tenant in `into` alone, which the global directory does not route to:
+every request answered 503 as one moving, for good, a move again refused at
+the export (404), and no alert; one stopped after the import left it frozen
+in `from` with a second, leased copy in `into`, every move again refused
+409. Undone from the release on, the move would delete the only copy
+left, so the release is where it commits. Rejected: the note written only
+before the release, as the review put it -- a router stopped after the
+freeze and before the release left the source frozen with nothing naming
+it -- and the moves finished by the regions' routers, which each know one
+end alone.
+
+What a move costs in directory writes, each a synced block of a few rows:
+into a region keeping its own directory, from one the global directory
+keeps, the global directory's export mark (`place(.., Moving)`), the note,
+the flip and the forget of the source's note once its `DELETE` answered --
+four where it wrote two; from such a region into another keeping its own,
+the note and the flip, two where it wrote one; out of one into a region the
+global directory keeps, the note, its landing and the flip, three where it
+wrote one. A region letting a tenant go writes its directory once more, the
+forget of its source's note; a move undone, the global one once more, the
+note dropped. A move within a region writes
+one more, the forget of its source's note. Each is a millisecond or so of
+a move whose image's copy takes seconds, and nothing on a request's path
+reads `moves`: a move's and a delete's admin request alone (`move_of`).
+
+**A tenant at home nowhere is counted** (`look_at_homes`,
+`fennec_router_tenants_unhomed`, `FennecTenantsUnhomed`): at each repair,
+and at its start where a move was noted, the global router asks each
+region keeping its own directory for its tenants (`GET
+/_shard/tenants?region=<r>`) and counts the homes it does not place -- every
+request for one answered 503 as one moving, for good: a move stopped and
+not finished yet, a region's directory restored from an older copy -- with
+the tenants whose noted move it could not finish, which a region out of
+reach would leave uncounted; a repair names each under `failed`. Asked at
+every scrape, it would put a call to every region on a path Prometheus
+times out; counted from the note alone, it would miss a home a region lost
+otherwise. `tests/region_leases.rs` holds each step: a move into us whose
+directory refuses to record it and one out of us whose release us's
+directory refuses, each undone -- the tenant on its node taking writes,
+nothing of it in the other region, no note left; a flip refused after the
+release, named and counted until the disk is back and finished by the
+repair after; and a global router killed at each step of a move each way
+(`Router::stop_moves_at`: `noted`, `exported`, `landed`, `released`,
+`flipped`) and started again over its directory, which finishes the move --
+back before the region it goes to holds the tenant, forward from there --
+each asserting which directory places the tenant, that it takes writes and
+which nodes keep its files. A router relays a change it does not keep once (`regional_admin`),
 a region's to the global router, the global router's to the region's under
 `Fennec-Global`, which is carried out and never relayed on; a deployment
 whose regions keep none returns before reading a body (`route_global`), as

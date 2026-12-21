@@ -869,12 +869,14 @@ name kept of a tenant before it -- a quota, a hook set, a replica; a
 promotion its placement, the identity it minted, the lineage its node
 names where it is another and the history it forked (`Promoted`); a move's
 flip the target's identity, the placement and the hook set the target
-holds; a tenant taken in from another region its
+holds, and its frozen source noted as a file left on its node (`Left`,
+below); a tenant taken in from another region its
 placement, lineage, quota and hook set; a move across regions' flip the
 placement or the home and the same records, or their drop where the
 tenant leaves the global directory's region ([regions.md](regions.md#region-directories));
 a removal the placement, the files' identities, lineage, quota, hook set
-and replica. Each is one `execute_block` and one sync: the engine's block
+and replica, and a release into another region its source noted beside
+them (`remove_tenant_with`). Each is one `execute_block` and one sync: the engine's block
 is one record ([engine.md](engine.md#blocks)), so a crash leaves all of it
 or none, a refusal of any statement puts back the rest, and a router
 following the directory reads it whole. `files` and `hook_sets`, made on
@@ -1181,8 +1183,11 @@ taken back -- its placement unrecorded, its quota or its schema refused --
 whose `DELETE` the node did not take; a create whose `PUT` went unanswered,
 which the node may have made all the same; a move undone after its image
 was installed on the target (its quota refused there, the flip unrecorded)
-whose target kept the copy, and a move whose source would not go once it
-was done; a replica whose attach failed once its `PUT` was answered, made
+whose target kept the copy; a move's frozen source, noted in the flip's
+block -- or the release's, leaving a region keeping its own directory --
+under the identity its freeze answered, and forgotten once its node's
+`DELETE` answered 204 or 404, or noted again with the node's words where
+it would not go; a replica whose attach failed once its `PUT` was answered, made
 there (201), or a file it found there that neither `files` nor a row
 names (409); a copy a repair's look found that neither names; a replica
 detached, or a deleted tenant's replica or standby copy, that would not
@@ -1194,6 +1199,21 @@ identity recorded (`note_old_primary`). The `DELETE`s that took a create back ig
 failure, so the file stayed, unsaid: a create of the name sent again after
 the fence's 503 met the node's 409, and so did every create of it there
 after.
+
+*Found by the third outside review* (finding 24). A move's source was
+noted only once its `DELETE` failed. Between the flip and that `DELETE`
+the router sends the standby its copy, attaches the replica and waits for
+the standby routers (`standbys_sent`, up to a second), so a router stopped
+there left the frozen file on its node unnoted, outside `files_left`, and a
+repair reached it only for a tenant with no replica and no standby. Noted
+in the flip's block, it costs a move one directory write -- the forget once
+the `DELETE` answers; the note rides in the flip's sync -- and a router
+started after the stop counts it and its repair takes it back
+(`a_move_stopped_after_its_flip_leaves_its_source_noted_and_taken_back`,
+the move stopped at the flip by `Router::stop_moves_at`). A copy the
+directory gives the source's node by the `DELETE` -- a replica put there
+once the source was taken back by its identity -- is no source to delete,
+and the `DELETE` is not sent (`records_file`).
 
 **Such a file is taken back by its node where it still carries the
 identity the router noted, and reported otherwise.** Every repair lists
