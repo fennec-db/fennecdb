@@ -548,7 +548,8 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
 
     private func reload() {
-        guard let out = try? Fennec.call({ out, len in fennec_sync_status(handle, out, len) }),
+        // Stopped, the database may be closed: `refresh()` after it reached the handle.
+        guard !stopped, let out = try? Fennec.call({ out, len in fennec_sync_status(handle, out, len) }),
             let v = try? Value.parse(bytes: out)
         else { return }
         let s = SyncStatus(v)
