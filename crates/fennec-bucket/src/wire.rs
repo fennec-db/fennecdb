@@ -6,6 +6,7 @@
 //! lookup and its TLS handshake included (`dial::connect`).
 
 use crate::answer::{self, Head};
+use fennec_http::conn::Peer;
 use fennec_http::crypto::wipe;
 use fennec_http::dial;
 use std::io::{self, BufReader, Read, Write};
@@ -24,15 +25,21 @@ pub const PER_SECOND: u64 = 256 << 10;
 pub const SMALL: usize = 64 << 10;
 
 /// What a connection's reads and writes are bounded through: its socket's
-/// timeouts.
+/// timeouts; and what its server did while it was kept, looked at without
+/// waiting.
 pub trait Wire: Read + Write {
     fn bound(&self, d: Duration) -> io::Result<()>;
+    fn peer(&mut self) -> io::Result<Peer>;
 }
 
 impl Wire for dial::Stream {
     fn bound(&self, d: Duration) -> io::Result<()> {
         self.set_read_timeout(Some(d))?;
         self.set_write_timeout(Some(d))
+    }
+
+    fn peer(&mut self) -> io::Result<Peer> {
+        dial::Stream::peer(self)
     }
 }
 
@@ -126,8 +133,10 @@ pub fn connect(addr: &str) -> io::Result<Conn> {
 pub enum Want<'a> {
     /// Memory, held to this many bytes.
     Small(usize),
-    /// A writer, held to this many bytes.
-    To(&'a mut dyn Write, u64),
+    /// A writer, held to this many bytes, the answer's head held to the
+    /// check before a byte of its body reaches the writer: a resumed GET's
+    /// rest must be the object's, from where the cut was.
+    To(&'a mut dyn Write, u64, &'a dyn Fn(&Head) -> io::Result<()>),
 }
 
 /// An answer: its head and, but where it went to a writer, its body.
@@ -206,9 +215,10 @@ pub fn exchange<S: Wire>(
     };
     let mut held = answer::held(SMALL);
     let read = match want {
-        Want::To(out, most) if (200..300).contains(&h.status) => {
-            answer::read_body(conn, framing, most, out)
-        }
+        Want::To(out, most, fits) if (200..300).contains(&h.status) => match fits(&h) {
+            Ok(()) => answer::read_body(conn, framing, most, out),
+            Err(e) => Err(e),
+        },
         Want::Small(most) if (200..300).contains(&h.status) => {
             held = answer::held(most);
             answer::read_body(conn, framing, most as u64, &mut held)
@@ -224,9 +234,30 @@ pub fn exchange<S: Wire>(
     }
 }
 
-/// Whether an answer leaves its connection fit for the next request.
-pub fn reusable(a: &Answer) -> bool {
-    !a.head.close && !matches!(a.head.status, 500..=599)
+/// Whether an answer leaves its connection fit for the next request: not
+/// closed by the store, no `5xx`, no `204` naming a body -- read as empty,
+/// as RFC 9112 §6.3 has it, but a broken store's body after it would be
+/// the next answer's start -- and nothing read past its end: bytes a store
+/// wrote past its framing, a second answer among them, would be taken as
+/// the next request's answer (a create-only PUT reading a stray `200` as
+/// created).
+pub fn reusable<S: Wire>(a: &Answer, conn: &Conn<S>) -> bool {
+    let body_named = a.head.chunked || a.head.length.is_some_and(|n| n > 0);
+    !a.head.close
+        && !matches!(a.head.status, 500..=599)
+        && !(a.head.status == 204 && body_named)
+        && conn.buffer().is_empty()
+}
+
+/// Whether a connection kept alive is still fit to reuse, looked at as it
+/// is taken: nothing left in its buffer, and its store silent -- no end
+/// (a FIN, a `close_notify`), no bytes, no TLS alert. Sent on a connection
+/// its store had ended, a request found it closed and went again at once,
+/// spending the call's one try sent at once; one an alert other than
+/// `close_notify` had ended failed outright, its `InvalidData` never tried
+/// again (review 15). The router's and the MCP bridge's pools look so too.
+pub fn quiet<S: Wire>(conn: &mut Conn<S>) -> bool {
+    conn.buffer().is_empty() && matches!(conn.get_mut().s.peer(), Ok(Peer::Quiet))
 }
 
 #[cfg(test)]
@@ -252,6 +283,8 @@ pub(crate) mod tests {
         pub sent: Vec<u8>,
         pub answer: io::Cursor<Vec<u8>>,
         pub fail_writes: bool,
+        /// What its store did while it was kept.
+        pub peer: Peer,
     }
 
     impl Read for Canned {
@@ -277,6 +310,10 @@ pub(crate) mod tests {
         fn bound(&self, _: Duration) -> io::Result<()> {
             Ok(())
         }
+
+        fn peer(&mut self) -> io::Result<Peer> {
+            Ok(self.peer)
+        }
     }
 
     pub(crate) fn canned(answer: &[u8]) -> Conn<Canned> {
@@ -284,6 +321,7 @@ pub(crate) mod tests {
             sent: Vec::new(),
             answer: io::Cursor::new(answer.to_vec()),
             fail_writes: false,
+            peer: Peer::Quiet,
         }))
     }
 
@@ -327,7 +365,7 @@ pub(crate) mod tests {
             b"",
             false,
             (REQUEST, 0),
-            Want::To(&mut out, 3),
+            Want::To(&mut out, 3, &|_| Ok(())),
         )
         .ok()
         .unwrap();
@@ -342,7 +380,7 @@ pub(crate) mod tests {
             b"",
             false,
             (REQUEST, 0),
-            Want::To(&mut out, 3),
+            Want::To(&mut out, 3, &|_| Ok(())),
         )
         .ok()
         .unwrap();
@@ -370,8 +408,9 @@ pub(crate) mod tests {
     #[test]
     fn an_unframed_refusal_is_its_status() {
         let page = b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Type: text/html\r\n\r\n<html>busy</html>";
+        let mut c = canned(page);
         let a = exchange(
-            &mut canned(page),
+            &mut c,
             &mut b"x".to_vec(),
             b"",
             false,
@@ -381,10 +420,11 @@ pub(crate) mod tests {
         .ok()
         .unwrap();
         assert_eq!((a.head.status, a.body.len()), (503, 0));
-        assert!(!reusable(&a));
+        assert!(!reusable(&a, &c));
         let page = b"HTTP/1.1 403 Forbidden\r\n\r\n<html>no</html>";
+        let mut c = canned(page);
         let a = exchange(
-            &mut canned(page),
+            &mut c,
             &mut b"x".to_vec(),
             b"",
             false,
@@ -393,7 +433,7 @@ pub(crate) mod tests {
         )
         .ok()
         .unwrap();
-        assert!(a.head.status == 403 && a.head.close && !reusable(&a));
+        assert!(a.head.status == 403 && a.head.close && !reusable(&a, &c));
         let f = exchange(
             &mut canned(b"HTTP/1.1 200 OK\r\n\r\nbytes"),
             &mut b"x".to_vec(),
@@ -405,5 +445,92 @@ pub(crate) mod tests {
         .err()
         .unwrap();
         assert_eq!(f.err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    fn one(c: &mut Conn<Canned>) -> Answer {
+        exchange(
+            c,
+            &mut b"x".to_vec(),
+            b"",
+            false,
+            (REQUEST, 0),
+            Want::Small(SMALL),
+        )
+        .ok()
+        .unwrap()
+    }
+
+    /// A connection is kept only where nothing was read past its answer's
+    /// end and its answer framed no body it did not send; and taken again
+    /// only where its store said nothing while it was kept. Each mutation
+    /// -- a check taken out -- has one of these kept.
+    #[test]
+    fn a_connection_is_kept_and_taken_again_only_quiet() {
+        let mut c = canned(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        let a = one(&mut c);
+        assert!(reusable(&a, &c) && quiet(&mut c));
+        // A second answer after the first, unasked, in the same read.
+        let mut c = canned(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nstray",
+        );
+        let a = one(&mut c);
+        assert!(!reusable(&a, &c) && !quiet(&mut c));
+        // A 204 naming a body, read as empty and not kept.
+        for named in ["Transfer-Encoding: chunked", "Content-Length: 5"] {
+            let mut c = canned(format!("HTTP/1.1 204 No Content\r\n{named}\r\n\r\n").as_bytes());
+            let a = one(&mut c);
+            assert_eq!(a.body.len(), 0);
+            assert!(!reusable(&a, &c), "{named}");
+        }
+        let mut c = canned(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+        let a = one(&mut c);
+        assert!(reusable(&a, &c));
+        // Its store ended it, or wrote to it, while it was kept.
+        for (peer, kept) in [
+            (Peer::Quiet, true),
+            (Peer::Ended, false),
+            (Peer::Sent, false),
+        ] {
+            let mut c = canned(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            one(&mut c);
+            c.get_mut().s.peer = peer;
+            assert_eq!(quiet(&mut c), kept, "{peer:?}");
+        }
+    }
+
+    /// A body to a writer is held to the check before a byte of it reaches
+    /// the writer; a refusal's body is not checked.
+    #[test]
+    fn a_body_to_a_writer_is_checked_before_its_first_byte() {
+        let refuse = |h: &Head| -> io::Result<()> {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("not {}", h.status),
+            ))
+        };
+        let mut out = Vec::new();
+        let f = exchange(
+            &mut canned(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\n\r\nabc"),
+            &mut b"x".to_vec(),
+            b"",
+            false,
+            (REQUEST, 0),
+            Want::To(&mut out, 3, &refuse),
+        )
+        .err()
+        .unwrap();
+        assert_eq!((f.err.to_string().as_str(), out.len()), ("not 206", 0));
+        assert_eq!(f.head.map(|h| h.status), Some(206));
+        let a = exchange(
+            &mut canned(b"HTTP/1.1 412 Precondition Failed\r\nContent-Length: 3\r\n\r\nabc"),
+            &mut b"x".to_vec(),
+            b"",
+            false,
+            (REQUEST, 0),
+            Want::To(&mut out, 3, &refuse),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!((a.head.status, a.body.as_slice()), (412, &b"abc"[..]));
     }
 }

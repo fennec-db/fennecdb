@@ -29,9 +29,12 @@
 //!   create-only PUT whose `412` is then read by its sum, a completed
 //!   upload read by its label -- after a failure of the store's (a `5xx`, a
 //!   reset, a timeout) with full jitter from [`BACKOFF`], doubling to
-//!   [`BACKOFF_MOST`], `Retry-After` honoured, on a new connection, until
-//!   [`PATIENCE`] is spent. A `403`, a missing bucket and a redirect are
-//!   answers, never tried again; a redirect is never followed.
+//!   [`BACKOFF_MOST`], `Retry-After` honoured up to that longest backoff
+//!   -- a longer ask would spend the patience at once -- on a new
+//!   connection, until [`PATIENCE`] is spent, a read's try that moved it
+//!   on starting the patience again. A `403`, a missing bucket and a
+//!   redirect are answers, never tried again; a redirect is never
+//!   followed.
 //! - **A wrong clock** is corrected from the store's `Date` once it answers
 //!   `RequestTimeTooSkewed`, said once in the log.
 
@@ -897,7 +900,7 @@ impl Bucket {
                 self.name, self.end.dial
             ));
         }
-        let pooled = if fresh { None } else { lock(&self.idle).pop() };
+        let pooled = if fresh { None } else { self.pooled() };
         let reused = pooled.is_some();
         let mut conn = match pooled {
             Some(c) => c,
@@ -921,7 +924,7 @@ impl Bucket {
                 if let Some(date) = a.head.date {
                     *lock(&self.seen) = Some(date.saturating_sub(now_secs()));
                 }
-                if wire::reusable(&a) {
+                if wire::reusable(&a, &conn) {
                     let mut idle = lock(&self.idle);
                     if idle.len() < IDLE_MOST {
                         idle.push(conn);
@@ -942,6 +945,19 @@ impl Bucket {
                     ),
                 ..f
             }),
+        }
+    }
+
+    /// A connection kept alive whose store said nothing while it was kept
+    /// ([`wire::quiet`]), those it ended or wrote to dropped as they are
+    /// looked at -- outside the lock, a look being a syscall or a TLS
+    /// record read.
+    fn pooled(&self) -> Option<Conn> {
+        loop {
+            let mut conn = lock(&self.idle).pop()?;
+            if wire::quiet(&mut conn) {
+                return Some(conn);
+            }
         }
     }
 
@@ -1044,7 +1060,7 @@ impl Bucket {
                     }
                     Judged::Later(e) => {
                         fresh = true;
-                        tries.again(e, a.head.retry_after)?;
+                        tries.again(e, a.head.asks(now_secs()))?;
                     }
                 },
             }
@@ -1397,10 +1413,23 @@ impl<'b> Tries<'b> {
         !std::mem::replace(&mut self.at_once, true)
     }
 
+    /// A try that moved the call on -- a read's bytes -- starts its
+    /// patience and its backoff again: the patience is for a store that
+    /// does not answer, and a read cut off after streaming for longer than
+    /// it, a large image over a slow link, was given up on at its first
+    /// cut. A store cutting every try after a byte is held to the call's
+    /// bytes: each try moves one.
+    fn renew(&mut self) {
+        self.start = Instant::now();
+        self.n = 0;
+    }
+
     /// Waits before the next try after `e` -- full jitter under a bound
     /// doubling from the first backoff to the most, or the store's
-    /// `Retry-After` where it says longer -- or hands `e` back once the
-    /// wait would pass the bucket's patience.
+    /// `Retry-After` where it says longer, bounded by that most: a longer
+    /// ask, a throttled store's 120 s, would spend the patience at once
+    /// -- or hands `e` back once the wait would pass the bucket's
+    /// patience.
     fn again(&mut self, e: io::Error, retry_after: Option<u64>) -> io::Result<()> {
         let (first, most) = self.b.backoff;
         let bound = first.saturating_mul(1u32 << self.n.min(16)).min(most);
@@ -1426,22 +1455,84 @@ impl<'b> Tries<'b> {
 }
 
 /// A writer that counts what it passes on, and notes whether it failed
-/// itself -- its caller's disk, not the store.
+/// itself -- its caller's disk, not the store. An `Interrupted` is no
+/// failure: `write_all` writes again, and a cut after it was handed back
+/// rather than read on. A write taking none of a slice is its failure,
+/// which `write_all` would have handed on as a `WriteZero` the store's
+/// and asked the store again for the bucket's patience.
 struct Counted<'a> {
     out: &'a mut dyn Write,
     n: u64,
     failed: bool,
 }
 
+impl Counted<'_> {
+    fn judged<T>(&mut self, r: io::Result<T>) -> io::Result<T> {
+        if r.as_ref()
+            .is_err_and(|e| e.kind() != io::ErrorKind::Interrupted)
+        {
+            self.failed = true;
+        }
+        r
+    }
+}
+
 impl Write for Counted<'_> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        let n = self.out.write(b).inspect_err(|_| self.failed = true)?;
+        let r = self.out.write(b);
+        let n = self.judged(r)?;
+        if n == 0 && !b.is_empty() {
+            self.failed = true;
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "the caller's writer took none of the object's bytes",
+            ));
+        }
         self.n = self.n.saturating_add(n as u64);
         Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.out.flush().inspect_err(|_| self.failed = true)
+        let r = self.out.flush();
+        self.judged(r)
+    }
+}
+
+/// Whether a GET's `2xx` head is the object's from `from`, before a byte
+/// of its body is taken: from its start a `200`; past it a `206` whose
+/// range begins at `from` and runs to the object's end, its length that
+/// range's, its total the one held where one is, and its ETag, where it
+/// names one, the one `If-Match` held it to. A `206` short of the end
+/// passed as the whole object (review 11), one of another object's bytes
+/// spliced onto the first part where a store ignored `If-Match` (review
+/// 12), and a `200` or a `206` from elsewhere, cut off, had its bytes
+/// counted and read on from.
+fn fits(h: &answer::Head, from: u64, total: Option<u64>, etag: Option<&str>) -> io::Result<()> {
+    let no = |what: &str| Err(io::Error::new(io::ErrorKind::InvalidData, what.to_string()));
+    match (from, h.status) {
+        (0, 206) => no("answered a part of the object where the whole was asked"),
+        (1.., 200) => no("answered the whole object where its rest was asked"),
+        (1.., 206) => {
+            let Some(r) = h.range.filter(|r| r.first == from) else {
+                return no("the rest of the object came as another range");
+            };
+            if r.last.checked_add(1) != Some(r.total) {
+                return no("the rest of the object came short of its end");
+            }
+            if total.is_some_and(|t| t != r.total) {
+                return no("the rest of the object came as another object's length");
+            }
+            if h.length
+                .is_some_and(|n| n.checked_add(r.first) != r.last.checked_add(1))
+            {
+                return no("the rest of the object came with a length unlike its range");
+            }
+            if h.etag.as_deref().zip(etag).is_some_and(|(a, b)| a != b) {
+                return no("the rest of the object came as another object (its ETag)");
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1634,7 +1725,9 @@ impl Objects for Bucket {
             failed: false,
         };
         // The object a try cut off began to send: the rest is asked for by
-        // its range, held to the same object by its ETag and its length.
+        // its range, held to the same object by its ETag and its length --
+        // the first answer's, else, where it came in chunks, the first
+        // `206`'s.
         let mut etag: Option<String> = None;
         let mut total: Option<u64> = None;
         loop {
@@ -1646,7 +1739,10 @@ impl Objects for Bucket {
                 c.cond = held.as_deref().map_or(Cond::None, Cond::Matches);
             }
             let left = most.saturating_sub(from);
-            match self.once(&c, &creds, Want::To(&mut counted, left), fresh) {
+            // Held before a byte of its body reaches the writer, whether it
+            // then comes whole or is cut off.
+            let check = |h: &answer::Head| fits(h, from, total, held.as_deref());
+            match self.once(&c, &creds, Want::To(&mut counted, left, &check), fresh) {
                 // The store's answer refused, or the caller's writer
                 // failing: neither is the connection's, nor mended by
                 // asking again.
@@ -1655,14 +1751,22 @@ impl Objects for Bucket {
                 }
                 Err(f) => {
                     fresh = true;
-                    if let Some(h) = f.head.as_ref().filter(|h| from == 0 && h.status == 200) {
-                        etag.clone_from(&h.etag);
-                        total = h.length;
+                    // A `2xx` whose head came passed `fits`.
+                    if let Some(h) = f.head.as_ref().filter(|h| (200..300).contains(&h.status)) {
+                        if from == 0 {
+                            etag.clone_from(&h.etag);
+                            total = h.length;
+                        } else if let Some(r) = h.range {
+                            total.get_or_insert(r.total);
+                        }
                     }
                     if counted.n > 0 && etag.is_none() {
                         return Err(
                             self.said(&c, "cut off, and its answer named no ETag to go on from")
                         );
+                    }
+                    if counted.n > from {
+                        tries.renew();
                     }
                     if !(f.nothing && tries.at_once()) {
                         tries.again(self.failed(&c, f.err), None)?;
@@ -1673,25 +1777,41 @@ impl Objects for Bucket {
                     match h.status {
                         200 if from == 0 => return Ok(counted.n),
                         206 if from > 0 => {
-                            let fits = h.range.is_some_and(|r| {
-                                r.first == from && total.is_none_or(|t| r.total == t)
-                            });
-                            if !fits {
-                                return Err(
-                                    self.said(&c, "the rest of the object came as another range")
-                                );
+                            // `fits` held its range to reach the object's
+                            // end: chunks must have brought it there.
+                            let end = h.range.map_or(0, |r| r.total);
+                            if counted.n != end {
+                                return Err(self.said(
+                                    &c,
+                                    &format!(
+                                        "the rest of the object ended at {} of its {end} bytes",
+                                        counted.n
+                                    ),
+                                ));
                             }
                             return Ok(counted.n);
                         }
-                        200 | 206 => {
-                            return Err(
-                                self.said(&c, "answered the whole object where its rest was asked")
-                            )
+                        // A read cut after its last byte -- chunks ended
+                        // before their end -- asked on from the object's
+                        // length: `If-Match` is judged before `Range`
+                        // (RFC 9110 §13.2.2), so the same object, ended.
+                        416 if from > 0 && h.complete_length.is_some() => {
+                            let n = h.complete_length.unwrap_or_default();
+                            if n == from && total.is_none_or(|t| t == n) {
+                                return Ok(from);
+                            }
+                            return Err(self.said(
+                                &c,
+                                &format!(
+                                    "416: the object is {n} bytes, where {from} of it came{}",
+                                    total.map(|t| format!(" of {t}")).unwrap_or_default()
+                                ),
+                            ));
                         }
                         _ => match self.judge(&c, &a) {
                             Judged::Later(e) => {
                                 fresh = true;
-                                tries.again(e, h.retry_after)?;
+                                tries.again(e, h.asks(now_secs()))?;
                             }
                             Judged::Now(e) => {
                                 fresh = true;

@@ -148,17 +148,83 @@ fn a_proxys_unframed_503_is_tried_again() {
     assert!(e.to_string().ends_with(": 403"), "{e}");
 }
 
-/// `Retry-After` is waited out, bounded by the longest backoff.
+/// `Retry-After` is waited out, as a number of seconds or as a date the
+/// answer's own `Date` is taken from, bounded by the longest backoff: a
+/// store asking 60 s is asked again after 300 ms, the longest backoff
+/// here, where a wait past the patience would have failed the call at
+/// once. Mutation: the date not read, the second create waits under 1 ms.
 #[test]
 fn a_backoff_waits_at_least_what_the_store_asks() {
     let s = stand_in(None);
     let b = bucket(&s).backoff(Duration::from_millis(1), Duration::from_millis(300));
     s.next(When::any(), Act::Status(503, "SlowDown"), 1);
-    // The stand-in's 503 says no Retry-After: full jitter under 1 ms.
+    // S3's 503 says no Retry-After: full jitter under 1 ms.
     let t = Instant::now();
     b.create("a", b"x").unwrap();
     let quick = t.elapsed();
     assert!(quick < Duration::from_secs(2), "{quick:?}");
+    for (key, date) in [("b", false), ("c", true)] {
+        s.retry_after(Some((60, date)));
+        s.next(When::any(), Act::Status(503, "SlowDown"), 1);
+        let t = Instant::now();
+        b.create(key, b"x").unwrap();
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(300), "{date}: {took:?}");
+        assert!(took < Duration::from_secs(30), "{date}: {took:?}");
+    }
+}
+
+/// A read cut off after streaming for longer than the bucket's patience
+/// goes on: a try that moved it starts the patience again. Mutation:
+/// `renew` taken out, the read fails at the cut.
+#[test]
+fn a_read_cut_after_its_patience_goes_on() {
+    let s = stand_in(None);
+    let b = bucket(&s).patience(Duration::from_millis(200));
+    let body: Vec<u8> = (0..50_000u32).map(|i| (i % 253) as u8).collect();
+    b.create("big", &body).unwrap();
+    let gate = Gate::new();
+    s.next(When::method("GET"), Act::CutAtGate(10_000, gate.clone()), 1);
+    // The cut held until the read has gone on for twice its patience: the
+    // time is the property.
+    let opener = {
+        let gate = gate.clone();
+        std::thread::spawn(move || {
+            assert!(gate.reached(1, Duration::from_secs(60)));
+            std::thread::sleep(Duration::from_millis(400));
+            gate.open();
+        })
+    };
+    let mut out = Vec::new();
+    let got = b.get("big", 1 << 20, &mut out);
+    opener.join().unwrap();
+    assert_eq!(got.unwrap(), 50_000);
+    assert!(out == body);
+    assert_eq!(statuses(&s, "GET"), [200, 206]);
+}
+
+/// A store that writes past its answer -- a second answer unasked, a
+/// `204` naming chunks and sending them -- has its connection dropped, not
+/// kept: the next call reads its own answer on a new one, never the stray
+/// bytes.
+#[test]
+fn a_connection_written_past_its_answer_is_not_reused() {
+    let s = stand_in(None);
+    let b = bucket(&s);
+    b.create("a", b"first").unwrap();
+    b.create("b", b"second").unwrap();
+    let get = |k: &str| {
+        let mut out = Vec::new();
+        b.get(k, 64, &mut out).unwrap();
+        out
+    };
+    s.next(When::method("GET"), Act::Twice, 1);
+    assert_eq!(get("a"), b"first");
+    assert_eq!(get("b"), b"second");
+    s.next(When::method("DELETE"), Act::NoContentWithBody, 1);
+    b.delete("a").unwrap();
+    assert_eq!(get("b"), b"second");
+    assert!(!b.exists("a").unwrap());
 }
 
 /// A connection the store closed while it was kept alive is found closed

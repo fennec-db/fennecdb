@@ -52,12 +52,28 @@ pub struct Head {
     pub date: Option<i64>,
     /// `Retry-After` in seconds.
     pub retry_after: Option<u64>,
+    /// `Retry-After` as a date, seconds after 1970 ([`Head::asks`]).
+    pub retry_at: Option<i64>,
     pub range: Option<Range>,
+    /// `Content-Range: bytes */<length>`: a `416`'s, the object's whole
+    /// length.
+    pub complete_length: Option<u64>,
     /// `x-amz-bucket-region`: where a 301 says the bucket is.
     pub region: Option<String>,
 }
 
 impl Head {
+    /// The seconds `Retry-After` asks: its number, or its date less the
+    /// answer's own `Date` -- this machine's clock, `now`, where it has none
+    /// -- and none for a date gone by. RFC 9110 §10.2.3 allows both forms;
+    /// a date was not read, and the store's wait not kept (review 12).
+    pub fn asks(&self, now: i64) -> Option<u64> {
+        self.retry_after.or_else(|| {
+            let at = self.retry_at?;
+            u64::try_from(at.saturating_sub(self.date.unwrap_or(now))).ok()
+        })
+    }
+
     /// Its framing, as fennec-http's reader judges it.
     fn framed(&self) -> answer::Head {
         answer::Head {
@@ -106,6 +122,11 @@ pub fn http_date(v: &[u8]) -> Option<i64> {
     Some(crate::sign::seconds(year, month, day, hh, mm, ss))
 }
 
+/// `bytes */<length>`: the length a `416` names.
+fn complete_length(v: &[u8]) -> Option<u64> {
+    number(v.strip_prefix(b"bytes */")?)
+}
+
 /// `bytes <first>-<last>/<total>`, `first <= last < total`.
 fn content_range(v: &[u8]) -> Option<Range> {
     let v = v.strip_prefix(b"bytes ")?;
@@ -135,8 +156,10 @@ pub fn read_head<R: BufRead>(r: &mut R) -> io::Result<Head> {
             h.date = http_date(value);
         } else if is("retry-after") {
             h.retry_after = number(value);
+            h.retry_at = http_date(value);
         } else if is("content-range") {
             h.range = content_range(value);
+            h.complete_length = complete_length(value);
         } else if is("x-amz-bucket-region") {
             h.region = tag(value).filter(|r| {
                 r.len() <= 64 && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -275,6 +298,45 @@ mod tests {
             framing(&head("HTTP/1.1 200 OK\r\n\r\n").unwrap(), true).unwrap(),
             Framing::Empty
         );
+    }
+
+    /// `Retry-After` as a number, or as a date the answer's own `Date`
+    /// (this machine's clock without one) is taken from; a `416`'s length.
+    #[test]
+    fn a_retry_after_is_seconds_or_a_date() {
+        let date = "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n";
+        let asks = |field: &str, date: &str| {
+            head(&format!(
+                "HTTP/1.1 503 Slow Down\r\n{field}\r\n{date}Content-Length: 0\r\n\r\n"
+            ))
+            .unwrap()
+            .asks(784_111_000)
+        };
+        assert_eq!(asks("Retry-After: 7", date), Some(7));
+        assert_eq!(
+            asks("Retry-After: Sun, 06 Nov 1994 08:50:07 GMT", date),
+            Some(30)
+        );
+        // Its Date after it: read once the head is.
+        assert_eq!(
+            head(&format!(
+                "HTTP/1.1 503 Slow Down\r\nRetry-After: Sun, 06 Nov 1994 08:50:07 GMT\r\n{date}\r\n"
+            ))
+            .unwrap()
+            .asks(0),
+            Some(30)
+        );
+        assert_eq!(
+            asks("Retry-After: Sun, 06 Nov 1994 08:49:07 GMT", date),
+            None
+        );
+        assert_eq!(
+            asks("Retry-After: Sun, 06 Nov 1994 08:59:37 GMT", ""),
+            Some(1_377)
+        );
+        assert_eq!(asks("Retry-After: soon", date), None);
+        let h = head("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */10\r\nContent-Length: 0\r\n\r\n").unwrap();
+        assert_eq!((h.complete_length, h.range), (Some(10), None));
     }
 
     #[test]

@@ -2616,6 +2616,8 @@ const BUCKET_ANSWER_TOKENS: &[&[u8]] = &[
     b"x-amz-meta-fennec-upload: ",
     b"x-amz-bucket-region: ",
     b"Retry-After: ",
+    b"Retry-After: Sun, 06 Nov 1994 08:50:07 GMT\r\n",
+    b"Content-Range: bytes */",
     b"Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n",
     b"\r\n",
     b"0\r\n\r\n",
@@ -2677,6 +2679,10 @@ fn bucket_answer_seeds() -> Vec<Vec<u8>> {
             "t: v\r\n".repeat(101)
         ),
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n".to_string(),
+        // A store's fields: Retry-After as a date its Date is taken from,
+        // a 416 naming the object's length.
+        format!("HTTP/1.1 503 Slow Down\r\nRetry-After: Sun, 13 Dec 2026 10:00:30 GMT\r\n{date}Content-Length: 0\r\n\r\n"),
+        format!("HTTP/1.1 416 Requested Range Not Satisfiable\r\n{date}Content-Range: bytes */10\r\nContent-Length: 0\r\n\r\n"),
     ];
     let mut kept = Vec::new();
     for a in &answers {
@@ -2722,6 +2728,11 @@ fn bucket_answer(data: &[u8]) {
         }
         if let Some(r) = h.range {
             assert!(r.first <= r.last && r.last < r.total);
+        }
+        // A date asked is the wait after the answer's own Date, none
+        // where it is gone by.
+        if let (None, Some(at), Some(date)) = (h.retry_after, h.retry_at, h.date) {
+            assert_eq!(h.asks(0), u64::try_from(at.saturating_sub(date)).ok());
         }
         let Ok(f) = framing(&h, bodiless) else { return };
         assert!(!(h.http10 && h.chunked), "HTTP/1.0 has no chunks");

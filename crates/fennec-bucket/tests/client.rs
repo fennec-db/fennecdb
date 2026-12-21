@@ -3,7 +3,7 @@
 //! a time, deleted, and the probe of a store's conditional writes.
 
 use crate::{bucket, stand_in};
-use fennec_bucket::stand_in::{test_key, Act, When};
+use fennec_bucket::stand_in::{test_key, Act, Lie, StandIn, When};
 use fennec_http::objects::{Created, Objects};
 use std::io;
 use std::num::NonZeroU16;
@@ -92,6 +92,158 @@ fn a_read_cut_off_goes_on_by_its_range() {
         .to_string()
         .contains("the disk is full"));
     assert_eq!(s.seen().len(), 1);
+}
+
+/// The statuses of the GETs `s` answered.
+fn gets(s: &StandIn) -> Vec<u16> {
+    s.seen()
+        .into_iter()
+        .filter(|r| r.method == "GET")
+        .map(|r| r.status)
+        .collect()
+}
+
+/// An object of `n` bytes, no two runs alike, created as `big`.
+fn big(s: &StandIn, n: u32) -> (fennec_bucket::Bucket, Vec<u8>) {
+    let b = bucket(s);
+    let body: Vec<u8> = (0..n).map(|i| (i * 7 + i / 251) as u8).collect();
+    b.create("big", &body).unwrap();
+    s.forget();
+    (b, body)
+}
+
+/// A writer taking at most `k` bytes a write, the first `Interrupted`
+/// where it is told: `write_all` writes again, and neither is a failure of
+/// its own that stops the read.
+struct Trickle {
+    out: Vec<u8>,
+    k: usize,
+    interrupt: bool,
+}
+
+impl io::Write for Trickle {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if std::mem::take(&mut self.interrupt) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let n = b.len().min(self.k);
+        self.out.extend_from_slice(&b[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A read cut off goes on however it came and however often it is cut:
+/// cut twice; its first answer in chunks, which name no length, its rest
+/// then held to the first `206`'s; chunks cut after the body's last byte,
+/// before their end, whose rest from the object's length is the `416`
+/// naming that length; and into a writer that takes a few bytes a write
+/// and is interrupted once.
+#[test]
+fn a_read_cut_off_goes_on_however_it_came() {
+    let s = stand_in(None);
+    let (b, body) = big(&s, 50_000);
+    let read = |b: &fennec_bucket::Bucket| {
+        let mut out = Vec::new();
+        let n = b.get("big", 1 << 20, &mut out).unwrap();
+        assert!(n == 50_000 && out == body);
+    };
+    s.next(When::method("GET"), Act::CutAfter(10_000), 2);
+    read(&b);
+    assert_eq!(gets(&s), [200, 206, 206]);
+    s.forget();
+    s.next(When::method("GET"), Act::Chunks(None), 1);
+    read(&b);
+    assert_eq!(gets(&s), [200]);
+    s.forget();
+    s.next(When::method("GET"), Act::Chunks(Some(12_345)), 1);
+    s.next(When::method("GET"), Act::CutAfter(1_000), 1);
+    read(&b);
+    assert_eq!(gets(&s), [200, 206, 206]);
+    s.forget();
+    s.next(When::method("GET"), Act::Chunks(Some(50_000)), 1);
+    read(&b);
+    assert_eq!(gets(&s), [200, 416]);
+    s.forget();
+    s.next(When::method("GET"), Act::CutAfter(10_000), 1);
+    let mut t = Trickle {
+        out: Vec::new(),
+        k: 7,
+        interrupt: true,
+    };
+    assert_eq!(b.get("big", 1 << 20, &mut t).unwrap(), 50_000);
+    assert!(t.out == body);
+    assert_eq!(gets(&s), [200, 206]);
+}
+
+/// The rest of a read cut off is held to its object before a byte of it
+/// is taken: a `206` short of the object's end, one whose length is unlike
+/// its range, one from a byte past the cut, one of another ETag, the whole
+/// object again -- whole or itself cut off -- each refused in the store's
+/// name, never read on from; so is a resume that would pass the read's
+/// most, and a cut answer that named no ETag to go on from.
+#[test]
+fn a_rest_that_is_not_the_objects_is_refused() {
+    let s = stand_in(None);
+    let (b, _) = big(&s, 50_000);
+    for (lie, cut, why, status) in [
+        (Lie::Short, None, "short of its end", 206),
+        (Lie::Length, None, "a length unlike its range", 206),
+        (Lie::Start, None, "another range", 206),
+        (Lie::Start, Some(100), "another range", 206),
+        (Lie::Etag, None, "another object (its ETag)", 206),
+        (Lie::Whole, None, "the whole object", 200),
+        (Lie::Whole, Some(100), "the whole object", 200),
+    ] {
+        s.forget();
+        s.next(When::method("GET"), Act::CutAfter(10_000), 1);
+        s.next(When::method("GET"), Act::Ranged(lie, cut), 1);
+        let mut out = Vec::new();
+        let e = b.get("big", 1 << 20, &mut out).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{lie:?}: {e}");
+        assert!(
+            e.to_string().starts_with("s3://bucket/p: GET p/big: ") && e.to_string().contains(why),
+            "{lie:?}: {e}"
+        );
+        assert_eq!(out.len(), 10_000, "{lie:?}: none of its bytes taken");
+        assert_eq!(gets(&s), [200, status], "{lie:?}");
+    }
+    // Its first answer in chunks, cut: the rest's length passes what is
+    // left of the most, refused before a byte of it.
+    s.forget();
+    s.next(When::method("GET"), Act::Chunks(Some(10_000)), 1);
+    let mut out = Vec::new();
+    let e = b.get("big", 40_000, &mut out).unwrap_err();
+    assert!(e.to_string().contains("past the 30000"), "{e}");
+    assert_eq!((out.len(), gets(&s)), (10_000, vec![200, 206]));
+    // No ETag to hold the rest to.
+    s.forget();
+    s.next(When::method("GET"), Act::CutNoEtag(10_000), 1);
+    let e = b.get("big", 1 << 20, &mut Vec::new()).unwrap_err();
+    assert!(e.to_string().contains("named no ETag"), "{e}");
+    assert_eq!(gets(&s), [200]);
+}
+
+/// A writer of the caller's that takes none of a write fails as its own,
+/// never the store's: handed back at once, the store asked once.
+#[test]
+fn a_writer_taking_nothing_is_its_own_failure() {
+    struct Zero;
+    impl io::Write for Zero {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let s = stand_in(None);
+    let (b, _) = big(&s, 1_000);
+    let e = b.get("big", 1 << 20, &mut Zero).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::WriteZero, "{e}");
+    assert_eq!(gets(&s), [200]);
 }
 
 #[test]
