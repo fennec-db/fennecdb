@@ -468,7 +468,9 @@ Nothing bounds its time, since it may be waiting on a sign-in, so <b>a
 provider must return</b>: it times out its own requests to the issuer, and
 throws. One that never returns holds the sync until the app hands a token
 over itself with <code>setToken</code>, which gets it going whatever the
-stage.</p>
+stage. Closing the replica cancels a provider still at work -- Swift's task
+and Kotlin's coroutine are cancelled, Dart's future is left to end -- and
+what it hands over after goes nowhere.</p>
 
 <p>While a token is wanted the status's <code>token</code> says where the
 ask stands -- its <code>stage</code>: delayed while the wait before the
@@ -864,10 +866,15 @@ writes, open the file without it and sync when they are done:</p>
 <tr><td><code>noSync</code>, then <code>sync()</code></td><td>writes wait in a buffer, then one fsync</td><td>the device losing power, once synced</td></tr>
 <tr><td><code>flush()</code></td><td>the buffer handed to the system, no fsync: microseconds</td><td>the app being killed</td></tr>
 <tr><td><code>checkpoint()</code></td><td>the file written anew, graphs and all</td><td>-- (the next open links nothing)</td></tr>
-<tr><td><code>close()</code></td><td>saves the graphs, syncs, lets the file go</td><td>everything</td></tr>
+<tr><td><code>close()</code></td><td>waits for the calls under way, saves the graphs, syncs, lets the file go</td><td>everything</td></tr>
 </tbody>
 </table>
 </div>
+
+<p><code>close()</code> lets the file go once the calls under way have
+ended, each answered as it would have been; a call made once it has begun
+is refused, <code>misuse</code> "the database was closed", and so is every
+call after it.</p>
 
 <p>A phone ends an app in the background without a word, so an app opened
 with <code>noSync</code> calls <code>flush()</code> or <code>sync()</code>
@@ -973,8 +980,10 @@ Linux</a>).
 Every call returns a code -- 0, an error's kind, or the boundary's own:
 <code>FENNEC_MISUSE</code>, <code>FENNEC_LOCKED</code>,
 <code>FENNEC_PANIC</code> -- and writes its answer or its error as
-NUL-terminated JSON, freed with <code>fennec_free_string</code>.
-<code>fennec_query</code> takes the parameters that are vectors beside the
+NUL-terminated JSON, freed with <code>fennec_free_string</code>. A
+pointer goes in with its length, read for that length; a NULL with a
+length is refused, <code>FENNEC_MISUSE</code>, wherever it goes -- text,
+the vectors, an event's bytes. <code>fennec_query</code> takes the parameters that are vectors beside the
 JSON as their <code>f32</code>s, each its place and length first; a place
 with its top bit set (<code>FENNEC_VECTOR_EXACT</code>) says each
 <code>f32</code> is the number the caller had, and a list of numbers takes

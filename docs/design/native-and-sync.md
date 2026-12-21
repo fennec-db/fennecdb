@@ -29,7 +29,17 @@ write's fsync runs once the lock is let go (`Database::flush`'s
 runs under `catch_unwind` and returns a code -- an `Error`'s kind 1-10, 14
 (`FENNEC_UNMET`) or 15 (`FENNEC_QUOTA`), or `FENNEC_PANIC`, `FENNEC_MISUSE`,
 `FENNEC_LOCKED` -- with the error's JSON, so
-the library is built in the `ffi` profile, which unwinds. A panic leaves
+the library is built in the `ffi` profile, which unwinds. A pointer handed
+over with a length is read for that length, and a NULL with a length is
+refused as misuse wherever one goes -- text, the vectors and an event's
+bytes alike (`text`, `bytes`), naming what it found null. Up to 0.2.0 the
+vectors and an event's bytes read one as none (fennec.h said so), so a C
+caller's bug was taken as no data: a stream's piece lost, an event in it
+with it, whose change a later change's `seq` then passed over, the replica
+missing it until its next seed; a vector parameter left null for a `put`
+to store. No binding hands one over -- Swift a buffer's base and count,
+Dart at least a byte, JNI a `Vec`'s -- and `tests/bounds.rs` holds the
+refusal ([compatibility.md](compatibility.md#what-10-refuses-that-v020-took)). A panic leaves
 the database as a failed write does, as a server's does
 ([engine.md](engine.md#blocks)): the lock it poisoned is taken as it
 stands, and the write side is `fennec_abi::held::Writing`, which puts back
@@ -72,7 +82,20 @@ sink, at which `tests/behind.rs` holds the write behind or fails it, and
 the library's code grew 512 bytes. The Kotlin binding's JNI
 functions are the library's (feature `jni`), four entries of the JNI table
 by hand, a call one `byte[]` -- its code, its JSON -- and text as UTF-8
-bytes, since JNI's modified UTF-8 splits an emoji. A `byte[]`'s length is
+bytes, since JNI's modified UTF-8 splits an emoji. The code and the JSON
+are copied into the array where they lie, two regions of it (`answer`):
+laid end to end in a `Vec` first, as up to 0.2.0, an answer was copied once
+more and held twice beside the C text, a 100 MB answer 200 MB of the
+app's native memory as it went over, where the JVM's heap holds the
+`byte[]` and the `String` either way (1.0's review). Measured on
+HotSpot 17 (arm64, Docker on an M1, `JniBench` run by hand, three runs a
+side in turns at loads of 2.0-2.7, medians of nine): the version's 5 bytes
+39.4-39.6 ns before and 40.7-41.6 after, a call of the table more where a
+malloc of 6 bytes was; `fennec_changes`' answer 136-151 against 128-131; a
+`get` of a 16-byte row 4.08-4.12 us either way, of 2 000 bytes 11.8-12.4
+against 11.3-11.7, of a megabyte 3.78-3.80 ms against 3.58-4.10, the JVM's
+collections of its array and `String` the spread. The library's size did
+not move (3 291 672 bytes either way, aarch64 Linux with JNI). A `byte[]`'s length is
 a Java `int`: an answer it cannot hold, 2 GiB or more with its code, is a
 query error naming its length (`array_len`), what the statement wrote
 standing. Up to 0.2.0 (from 0.1.8) the length was cast to the `int`
@@ -105,7 +128,34 @@ waiting at it -- sent behind the close, its answer never to come from the
 isolate killed -- as the library answers a closed handle, misuse
 (`Worker.stop`); before, each waited for good, as did the replica's
 `refresh`, `ready` and `pushed` and a live query listened after the close,
-which end refused now too. The libraries are built alone
+which end refused now too. Swift's and Kotlin's `close()` waits the
+library calls under way out, as each said it did: every call is counted
+in with the closed check in one critical section -- Swift's lock, Kotlin's
+one `AtomicLong` of the calls, the writes among them and the close begun,
+a call let in by a compare-and-set (`enter`, `leave`) -- and the close lets
+the file go once none is left, a call made after it began refused as the
+library refuses a closed handle's, misuse ("the database was closed").
+Checked apart from the count, as both did up to 0.2.0, a call let in as
+the close began reached the handle after `fennec_close` and was refused,
+"the database was closed" or "no database is open under handle N" (1.0's
+review): memory stayed safe, the call holding its database's
+`Arc`, but the caller got an error the close said it would not. The count
+of writes a live query's look waits out is the same word in Kotlin, so a
+write's call costs the two atomic operations it did, a quiet one (a live
+query's run) and `changes`, `sync`, `flush`, `checkpoint`, `warm` and
+`schema` two more; Swift's write takes the lock twice where it took it
+three times, a quiet call twice where once. A replica's close cancels its
+token provider still at work: Swift keeps the provider's `Task` and
+cancels it as the sync stops, Kotlin runs it in a scope the replica cancels
+-- a provider's own `withTimeout` is answered as any failure, so a
+cancellation is never taken for the close -- where each went on after the
+close, a provider waiting on a sign-in holding the replica and, in Kotlin,
+its closed database; Dart's `Future` cannot be cancelled, and a late
+answer goes nowhere, as everywhere. `aCloseWaitsForTheCallsUnderWay`,
+`aCallRacingACloseIsAnsweredOrRefusedAsClosed` and
+`aTokenProviderAtWorkIsCancelledByTheClose` hold them in both suites, the
+first holding a call under way through `enter` and asserting the file
+still held (`locked`) while the close waits. The libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
 the shared one 4% larger. 3.25 MB stripped on aarch64-apple-darwin, 3.76 on
 x86_64 Linux with JNI (CI's figures, `integrations/ffi-sizes.md`, held by
