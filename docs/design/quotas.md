@@ -316,8 +316,10 @@ Its looks run on whichever held request's thread leads the looking, for
 every group, so each is held to the bound its group's runs were
 (`request_bound`, kept in its `Plan`; a scoped caller's and the server's
 token's of one shape wait apart), a look of its own: past it the look is
-the error its run meets, and is refused for. A subscription's turn is a
-request of its own: its look answers its filter's inner `get` again and
+the error its run meets, and is refused for. A subscription's look at
+each turn is a request of its own, and so is a seed again (a guard over
+each call: one over the whole turn put its drop at every way out of it,
+2 KB of the server): its look answers its filter's inner `get` again and
 binds the token's rules again where it must, each a scan where no index
 narrows it, and was uncharged at every write to the collection it reads,
 by anyone; past the bound the turn's `error` event ends the stream.
