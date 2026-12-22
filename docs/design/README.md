@@ -232,3 +232,4 @@ A proposal holds no invariant until it is built, and is listed apart:
 182. [A sync's event or action kind is drawn in the simulator](simulation.md#the-sync-subject) (added after the move, under *The native library and sync*)
 183. [A server whose home is a bucket answers only under its generation's lease, and past it only a marked read](durability.md#a-server-whose-home-is-a-bucket) (added after the move, under *Replication and archives*)
 184. [A stream's client is watched as it waits](http.md#closed-streams) (added after the move, under *The HTTP server*)
+185. [A body reads into at most `max_values` values](http.md#a-bodys-values) (added after the move, under *The HTTP server*)

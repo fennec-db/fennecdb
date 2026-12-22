@@ -288,6 +288,11 @@ enum Around {
 pub struct Parser {
     toks: Vec<Token>,
     i: usize,
+    /// Expressions the request's budget of values was charged for ahead
+    /// and none read yet ([`Parser::expr`]): charged sixteen at a time, a
+    /// thread-local being a call on macOS.
+    #[cfg(not(target_arch = "wasm32"))]
+    ahead: u32,
     /// The level a node built here stands at: the nodes above it.
     depth: usize,
     /// How many `(`s around an expression are open here: no node of the
@@ -549,6 +554,8 @@ fn statements(
     noting: Noting,
 ) -> Result<(Vec<Statement>, Noting)> {
     let mut p = Parser {
+        #[cfg(not(target_arch = "wasm32"))]
+        ahead: 0,
         toks,
         i: 0,
         depth: 0,
@@ -750,6 +757,8 @@ pub fn reading(src: &str) -> Reading {
         }
     };
     let mut p = Parser {
+        #[cfg(not(target_arch = "wasm32"))]
+        ahead: 0,
         toks,
         i: 0,
         depth: 0,
@@ -1075,6 +1084,8 @@ pub struct SelectList {
 /// string's list ends no statement (and so do `group=` and `facet=`'s).
 pub fn parse_select_list(src: &str) -> Result<SelectList> {
     let mut p = Parser {
+        #[cfg(not(target_arch = "wasm32"))]
+        ahead: 0,
         toks: tokenize(src)?,
         i: 0,
         depth: 0,
@@ -1098,6 +1109,8 @@ pub fn parse_select_list(src: &str) -> Result<SelectList> {
 /// group` reads one, for a query string's `group=`.
 pub fn parse_group_list(src: &str) -> Result<Vec<Expr>> {
     let mut p = Parser {
+        #[cfg(not(target_arch = "wasm32"))]
+        ahead: 0,
         toks: tokenize(src)?,
         i: 0,
         depth: 0,
@@ -1121,6 +1134,8 @@ pub fn parse_group_list(src: &str) -> Result<Vec<Expr>> {
 /// reads one, for a query string's `facet=`.
 pub fn parse_facet_list(src: &str) -> Result<Vec<Facet>> {
     let mut p = Parser {
+        #[cfg(not(target_arch = "wasm32"))]
+        ahead: 0,
         toks: tokenize(src)?,
         i: 0,
         depth: 0,
@@ -5909,9 +5924,23 @@ impl Parser {
 
     fn expr(&mut self) -> Result<Expr> {
         // The browser module stops reading where the call gave its reserve
-        // up: each value a document's (`engine/room.rs`).
+        // up: each value a document's (`engine/room.rs`). Natively a
+        // request stops at its budget of values, charged sixteen
+        // expressions ahead, at most fifteen more than a text reads.
         #[cfg(target_arch = "wasm32")]
         fennec_core::engine::read_on()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.ahead == 0 {
+                fennec_core::engine::charge(16)?;
+                self.ahead = 16;
+            }
+            // Above 0: made 16 just above where it was 0.
+            #[allow(clippy::arithmetic_side_effects)]
+            {
+                self.ahead -= 1;
+            }
+        }
         self.deepen()?;
         let outer = self.scope();
         let out = self.or_expr();
@@ -7649,6 +7678,8 @@ mod tests {
     /// numbers as one token, as written where `exact`.
     fn parse_plain(src: &str, exact: bool) -> Result<Vec<Statement>> {
         let mut p = Parser {
+            #[cfg(not(target_arch = "wasm32"))]
+            ahead: 0,
             toks: crate::lexer::tokenize(src)?,
             i: 0,
             depth: 0,

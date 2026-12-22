@@ -504,7 +504,10 @@ created after that is not in it.</p>
 <code>--fanout-max-rows</code> (100 000) and the bytes of their answers by
 <code>--fanout-max-bytes</code> (64 MiB), counted as the answers arrive: a
 query past either is refused (413), its partial rows or not, and the
-asking stops. The calls go out over the router's connections to the nodes,
+asking stops. Its body reads into 4 194 304 values at most, as a node's
+request does: <code>params</code> is read whole at the router, and past it
+the query is refused (413) before a tenant is asked
+(<a href="/docs/limits#fixed-limits">Limits</a>). The calls go out over the router's connections to the nodes,
 <code>--fanout-concurrency</code> (16) at once, the tenants taken node by
 node in turn, and each tenant's answer is read for the merge on the thread
 that fetched it, beside the calls still out.</p>

@@ -488,6 +488,11 @@ put docs [ ... 100 000 documents ... ]
 create index on docs (embed) @hnsw(cosine)
 </pre>
 
+<p>To a server the documents go some thousands a request, the list one
+parameter (<code>put docs $1</code>): a request takes at most 64 MiB and
+4 194 304 values, about 800 000 documents of four small fields
+(<a href="/docs/http-reference#bulk">Bulk loads over HTTP</a>).</p>
+
 <h2 id="update-and-delete">Update and delete</h2>
 
 {{builder "docs: an article set by id" "docs: an article's views counted" "docs: the articles before a year deleted"}}

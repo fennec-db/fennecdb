@@ -1049,6 +1049,9 @@ fn object(body: &[u8]) -> Result<Parsed, Refused> {
         std::str::from_utf8(body).map_err(|_| Refused(400, "the body is not UTF-8".into()))?;
     match fennec_core::json::parse_json(text) {
         Ok(Value::Object(m)) => Ok(Parsed(m)),
+        Err(fennec_core::error::Error::Query(m)) if crate::api::past_values_in(&m) => {
+            Err(Refused(413, m))
+        }
         _ => Err(Refused(400, "the body is a JSON object".into())),
     }
 }

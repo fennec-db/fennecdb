@@ -1196,6 +1196,12 @@ file before and after and how long it held the lock.</p>
 </table>
 </div>
 
+<p>Two bounds take no flag: a request's body is at most 64 MiB, and what it
+reads into at most 4 194 304 values — each value of its JSON, each token
+and expression of its statements, a vector's numbers one in eight. Past
+either it is refused (413) naming the bound, nothing run
+(<a href="/docs/limits#fixed-limits">Limits</a>).</p>
+
 <pre data-lang="bash">fennec-server --ping --http 127.0.0.1:8080   # exits 0 when the server is up</pre>
 
 <details class="deep"><summary>Connection ceilings and health checks</summary>

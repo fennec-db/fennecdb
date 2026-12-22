@@ -96,6 +96,10 @@ pub struct Limits {
     /// The longest a query runs, every call within it; a request may ask
     /// for less.
     pub timeout: Duration,
+    /// The values its body reads into, as a node's request does
+    /// (`fennec_http::MAX_VALUES`): past it 413, nothing sent; 0 bounds
+    /// nothing.
+    pub max_values: usize,
 }
 
 impl Default for Limits {
@@ -105,6 +109,7 @@ impl Default for Limits {
             max_bytes: 64 << 20,
             concurrency: 16,
             timeout: Duration::from_secs(30),
+            max_values: fennec_http::MAX_VALUES,
         }
     }
 }
@@ -296,6 +301,9 @@ impl Router {
         let limits = &self.cfg.fanout;
         let ask = match read_ask(&req.body, limits) {
             Ok(a) => a,
+            Err(why) if why.starts_with(fennec_core::engine::PAST_VALUES) => {
+                return refused(Response::error(413, &why))
+            }
             Err(why) => return refused(Response::error(400, &why)),
         };
         let targets = match self.targets(&ask.pick) {
@@ -873,6 +881,10 @@ fn failures_into(out: &mut String, failures: &[Failure]) {
 /// nothing else -- a member misspelt would otherwise be a merge left out.
 fn read_ask(body: &[u8], limits: &Limits) -> std::result::Result<Ask, String> {
     let text = std::str::from_utf8(body).map_err(|_| "the body is not UTF-8".to_string())?;
+    // Its members read into a node's budget of values: `params` is read
+    // whole here, and 64 MiB of `[0,0,..]` made a GiB of them.
+    let _values =
+        (limits.max_values > 0).then(|| fennec_core::engine::Values::budget(limits.max_values));
     let members = scan::object(text)?;
     let (mut query, mut params) = (None, None);
     let mut ask = Ask {
@@ -2470,6 +2482,23 @@ mod tests {
         for b in bad {
             assert!(read_ask(b.as_bytes(), &l).is_err(), "{b}");
         }
+        // Its body reads into a budget of values, the request's own.
+        let small = Limits {
+            max_values: 100,
+            ..Limits::default()
+        };
+        let list = |n: usize| {
+            format!(
+                r#"{{"query":"get x","params":[{}]}}"#,
+                vec!["0"; n].join(",")
+            )
+        };
+        assert!(read_ask(list(90).as_bytes(), &small).is_ok());
+        let Err(why) = read_ask(list(200).as_bytes(), &small) else {
+            panic!("200 values read under a budget of 100")
+        };
+        assert!(why.starts_with(fennec_core::engine::PAST_VALUES), "{why}");
+        assert!(read_ask(list(90).as_bytes(), &small).is_ok());
         let a = read_ask(
             br#"{"query":"get x where n = $1","params":[0.1, [1,2]],"timeout_ms":999999999}"#,
             &l,

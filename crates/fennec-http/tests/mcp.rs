@@ -2797,3 +2797,54 @@ fn the_endpoint_refuses_an_idempotency_key_before_anything_runs() {
     drop(t);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A message past the request's budget of values (`Config::max_values`) is
+/// 413 before any tool runs, a JSON-RPC error naming the bound; one inside
+/// it whose tool reads its parameters again through `/query`'s path, past
+/// it there, is the tool's 413 -- an argument is counted twice -- and
+/// nothing it would have written is.
+#[test]
+fn a_message_past_the_budget_of_values_is_413() {
+    let n = serve(
+        Config {
+            token: Some(ROOT.into()),
+            mcp: Some(Arc::new(Options {
+                write: true,
+                ..opts()
+            })),
+            max_values: 1000,
+            ..Config::default()
+        },
+        DOCS,
+    );
+    let titles = |k: usize| vec!["\"fox\""; k].join(",");
+    let read = |k: usize| {
+        format!(
+            r#"{{"query":"get docs select title where title in $1","params":[[{}]]}}"#,
+            titles(k)
+        )
+    };
+    let a = n.modern(
+        Some(ROOT),
+        3,
+        "tools/call",
+        &format!(r#"{{"name":"query","arguments":{}}}"#, read(2000)),
+    );
+    assert_eq!(a.status, 413, "{}", a.body);
+    assert_eq!(error_code(&a), -32600);
+    assert!(a.body.contains("more than 1000 values"), "{}", a.body);
+    let (err, s) = n.call(Some(ROOT), "query", &read(600));
+    assert!(err, "{s:?}");
+    assert_eq!(at(&s, &["status"]), &Value::Int(413));
+    let del = format!(
+        r#"{{"statement":"del docs where title in $1","params":[[{}]]}}"#,
+        titles(600)
+    );
+    let (err, s) = n.call(Some(ROOT), "write", &del);
+    assert!(err, "{s:?}");
+    assert_eq!(at(&s, &["status"]), &Value::Int(413));
+    // Within it, read twice.
+    let (err, s) = n.call(Some(ROOT), "query", &read(300));
+    assert!(!err, "{s:?}");
+    assert!(format!("{s:?}").contains("fox"), "{s:?}");
+}

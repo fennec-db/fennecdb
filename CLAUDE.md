@@ -419,6 +419,7 @@ Covers `crates/fennec-http/src/conn.rs` and `src/conn/`; its rules bind the acce
 
 *The HTTP server*
 - A body is held to the ceiling its head earns.
+- A body reads into at most `max_values` values.
 - A chunked body grows as it comes, held to the ceiling
 - A connection no thread can be made for is answered 503.
 - A request is read in time, and an answer written in time.

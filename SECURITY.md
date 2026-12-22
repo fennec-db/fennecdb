@@ -118,8 +118,9 @@ In scope, and worth reporting:
   regression there is a bug worth reporting.
 - Allocation driven by an unauthenticated peer. A request's head is capped and
   its body bounded by `max_body` before it is read -- a tenant node reads past
-  it an image's import alone, and only once its head carries the admin token;
-  a path around either is a vulnerability.
+  it an image's import alone, and only once its head carries the admin token --
+  and what the body reads into by `max_values`, 4 194 304 values, refused 413
+  before anything runs; a path around any of them is a vulnerability.
 - A connection held past its request's time by a slow peer. `fennec-server`
   and `fennec-shard` read a request within `--header-timeout` (10 s by
   default) of its first byte and a second more for each KiB of it that came
