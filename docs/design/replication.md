@@ -3566,6 +3566,25 @@ time after every one named in the process before (`Archive::image_time`,
 `timed`): the writes' stream's own and one beside it, pinned at one change
 within one millisecond, were one side file written by both. A failed image
 is tried again a minute on.
+On Windows a record renamed into its place from the side file just
+written -- an image, `history`, `began` (`renamed`) -- that another handle
+refuses, a scanner's or an indexer's opened on it without
+`FILE_SHARE_DELETE`, is tried again within the engine's bound, a second
+(`fennec_core::fs::rename_tried_again`, as `swap`'s rename is,
+[windows.md 7e](windows.md#7-what-else-windows-differs-in)), before the
+image fails. `an_image_by_bytes_lets_the_writes_go_on` failed on CI's
+`windows (server) arm` job, its image not there within its 20 s wait, and
+134 runs on macOS did not reproduce it. What is known: a failed image is
+put off the minute (`IMAGE_RETRY`), past every wait of the test, so any
+error on the image's path fails it so -- one image stream refused on
+purpose gave the same `not within 20s`. What is a hypothesis: that the
+error was a rename refused by Defender's or the indexer's handle, which
+the engine already met and waits out (`fs::windows::swap`). So each of the
+test's waits names what it waited for and the archive's last error and
+line (`Following::wait`): a next failure says what it was. Rejected: a
+shorter `IMAGE_RETRY`, which would ask a full disk once a look, where a
+refusal that clears in milliseconds is the rename's to wait out; a longer
+wait in the test, which hides what failed.
 
 *Its history.* A file an archive follows takes a history of its own at the
 start (`settle_history`), as one replicas follow does: on the root's, which
