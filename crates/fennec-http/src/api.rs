@@ -292,7 +292,9 @@ pub fn row_select(name: &str, id: i64) -> Statement {
 /// write. A refusal this cannot place counts as read: a wait too many, never
 /// one too few. Asked on the refusal's path alone, the body parsed again.
 pub fn refusal_read(req: &Request, e: &Error) -> bool {
-    if *e == unrouted(req) {
+    // Past its budget of values the request was refused by its own size,
+    // and its body read again here would be read into no budget at all.
+    if *e == unrouted(req) || past_values(e) {
         return false;
     }
     let refused = match body_str(req) {
@@ -1339,7 +1341,7 @@ pub fn parse_query(body: &str) -> Result<Query> {
                     seen.listing = Some(listing);
                     Arc::new(stmt)
                 })
-                .map_err(|e| Error::Query(e.to_string()))
+                .map_err(unparsed)
         }
         // Not looked up yet -- a body of no parameters, or naming them
         // first -- or looked up and not found.
@@ -1654,7 +1656,7 @@ fn parse_exact_one(text: &str) -> Result<Statement> {
                 "expected a single statement, found {n}"
             ))),
         })
-        .map_err(|e| Error::Query(e.to_string()))
+        .map_err(unparsed)
 }
 
 /// Two lists of places ascending, as one; `None` where both are empty.
@@ -1874,7 +1876,7 @@ fn parse_text(text: &str) -> Result<Arc<Statement>> {
     crate::timing::parsed();
     fennec_ql::parse_one(text)
         .map(Arc::new)
-        .map_err(|e| Error::Query(e.to_string()))
+        .map_err(unparsed)
 }
 
 /// [`parsed`], `text` -- of a kept length -- found in no shard: parsed, and
@@ -1931,8 +1933,13 @@ pub fn parse_batch(body: &str) -> Result<Vec<Query>> {
         }
         let q = parse_query(line).map_err(|e| {
             // The parse's own words: `{e}` said their kind again,
-            // `query error: query error: position 11: ...`.
+            // `query error: query error: position 11: ...`. Past the
+            // budget of values, the line after them, which a 413 is told
+            // by the beginning of.
             let why = match e {
+                Error::Query(m) if past_values_in(&m) => {
+                    return Error::Query(format!("{m} (batch line {})", i + 1))
+                }
                 Error::Query(m) => m,
                 e => e.to_string(),
             };
@@ -2310,6 +2317,27 @@ fn schemas_json(list: &[Schema]) -> String {
     out
 }
 
+/// Whether `e` refused a request past its budget of values
+/// (`Config::max_values`), told by its words' beginning.
+pub fn past_values(e: &Error) -> bool {
+    matches!(e, Error::Query(m) if past_values_in(m))
+}
+
+/// [`past_values`], of a query error's words.
+pub(crate) fn past_values_in(m: &str) -> bool {
+    m.starts_with(fennec_core::engine::PAST_VALUES)
+}
+
+/// A parse's refusal as a query error, its kind named before its words --
+/// but one past the request's budget of values as it is, which its words'
+/// beginning tells a 413 by ([`status_of`]).
+fn unparsed(e: Error) -> Error {
+    match past_values(&e) {
+        true => e,
+        false => Error::Query(e.to_string()),
+    }
+}
+
 /// Turns an engine error into an HTTP status.
 pub fn status_of(e: &Error) -> u16 {
     match e {
@@ -2322,6 +2350,9 @@ pub fn status_of(e: &Error) -> u16 {
         // A write's runs of the statements bound to it past its caller's
         // `--call-rate`, which waiting lets through (`calls::charge_runs`).
         Error::Query(m) if m.starts_with(crate::calls::RUNS_WAIT) => 429,
+        // Past the request's budget of values (`Config::max_values`): too
+        // large, as a body past `max_body` is, nothing run.
+        e if past_values(e) => 413,
         // A read's answer past `--http-max-answer-bytes`, refused as it
         // was written: the MCP tools' and the router's fan-out's status for
         // an answer past their bytes.
@@ -2356,6 +2387,39 @@ mod tests {
         route(db, &req)
             .map(|r| r.statement)
             .map_err(|e| e.to_string())
+    }
+
+    /// A request past its budget of values is 413, told by its words'
+    /// beginning, and refused by its own size: no fsync of another's write
+    /// waited for, and its body never read again into no budget at all.
+    #[test]
+    fn values_past_the_budget_are_413_and_read_nothing_of_the_database() {
+        let past = {
+            let _b = fennec_core::engine::Values::budget(3);
+            json::parse_params("[1,2,3,4]").unwrap_err()
+        };
+        assert_eq!(status_of(&past), 413);
+        assert!(past_values(&past));
+        assert!(!past_values(&Error::Query(format!(
+            "field `{}` is unknown",
+            fennec_core::engine::PAST_VALUES
+        ))));
+        let head = "POST /t HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n[1,2,3,4]";
+        let mut r = std::io::BufReader::new(head.as_bytes());
+        let Ok(Some(req)) = crate::http::read_request(&mut r, 1 << 20) else {
+            panic!("a request of {} bytes", head.len())
+        };
+        assert!(!refusal_read(&req, &past));
+        // A batch's line keeps the words' beginning.
+        let batch = {
+            let _b = fennec_core::engine::Values::budget(3);
+            let Err(e) = parse_batch("{\"query\":\"get t\",\"params\":[1,2,3]}") else {
+                panic!("a batch line of 4 values read under a budget of 3")
+            };
+            e
+        };
+        assert_eq!(status_of(&batch), 413, "{batch}");
+        assert!(batch.to_string().ends_with("(batch line 1)"), "{batch}");
     }
 
     /// A compact refused for room on its volume is insufficient storage,

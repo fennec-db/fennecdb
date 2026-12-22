@@ -386,10 +386,13 @@ fn vector(args: Args, name: &str) -> Checked<Option<Vec<f32>>> {
     }
 }
 
-fn params(args: Args) -> Checked<Vec<Value>> {
+/// The call's parameters, borrowed from its arguments: copied, a write's
+/// list of 8 M values took 787 MB where it takes 538 now
+/// (docs/design/http.md#a-bodys-values).
+fn params<'a>(args: Args<'a>) -> Checked<&'a [Value]> {
     match arg(args, "params") {
-        None => Ok(Vec::new()),
-        Some(Value::List(items)) => Ok(items.clone()),
+        None => Ok(&[]),
+        Some(Value::List(items)) => Ok(items),
         Some(_) => Err(Outcome::refused(
             400,
             "`params` is a list: [2024, \"rust\"]",
@@ -607,9 +610,22 @@ fn query_body(text: &str, params: &[Value]) -> String {
     let mut body = String::from("{\"query\":");
     json::escape_into(&mut body, text);
     body.push_str(",\"params\":");
-    json::value_into(&mut body, &Value::List(params.to_vec()));
+    params_into(&mut body, params);
     body.push('}');
     body
+}
+
+/// `params` as the JSON list `/query` reads its parameters from, written
+/// from the slice: none copied into a `Value::List` to be written.
+fn params_into(out: &mut String, params: &[Value]) {
+    out.push('[');
+    for (i, v) in params.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json::value_into(out, v);
+    }
+    out.push(']');
 }
 
 /// A read over a database this process holds for one caller (`fennec mcp
@@ -1135,7 +1151,8 @@ fn search(ctx: &Ctx, args: Args) -> Checked<String> {
         None => None,
     };
     let wanted = fields(args, &schema)?;
-    let mut params = params(args)?;
+    // Pushed to below: its own.
+    let mut params = params(args)?.to_vec();
     let cond = filter(&schema, text(args, "filter")?, params.len())?;
     let mut sql = format!("get {collection} select id");
     for f in &wanted {
@@ -1186,7 +1203,7 @@ fn query(ctx: &Ctx, args: Args) -> Checked<String> {
     let mut body = String::from("{\"query\":");
     json::escape_into(&mut body, text);
     body.push_str(",\"params\":");
-    json::value_into(&mut body, &Value::List(given));
+    params_into(&mut body, given);
     body.push('}');
     let (stmt, params) = api::parse_query(&body)
         .and_then(|q| api::exactly(ctx.db, &body, q))

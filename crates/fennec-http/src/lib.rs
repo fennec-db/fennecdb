@@ -163,6 +163,15 @@ pub struct Config {
     /// Request body ceiling. Bulk `put` bodies can be large, but leaving it
     /// uncapped hands memory to the client.
     pub max_body: usize,
+    /// The values a request reads into -- each JSON value, token and
+    /// expression of its statements one, a vector's `f32`s one in eight --
+    /// before it is refused 413, nothing run
+    /// ([`fennec_core::engine::Values`]): 4 Mi, one a 16 bytes of
+    /// `max_body`'s 64 MiB, 128 MiB of 32-byte values, where a body of
+    /// `[0,0,..]` was 1.07 GiB as parameters and past 3 GiB as a `json`
+    /// field's (docs/design/http.md#a-bodys-values). No flag: a test sets
+    /// it. 0 bounds nothing.
+    pub max_values: usize,
     /// `--http-max-answer-bytes`: the most bytes a read's answer holds,
     /// counted as it is written and refused 413 past it, never cut
     /// ([`MAX_ANSWER_BYTES`]); `usize::MAX` for no ceiling.
@@ -297,6 +306,7 @@ impl Default for Config {
             insecure: false,
             max_connections: 100,
             max_body: 64 << 20,
+            max_values: 4 << 20,
             max_answer_bytes: MAX_ANSWER_BYTES,
             idle_timeout: Some(Duration::from_secs(60)),
             header_timeout: Some(conn::HEADER_TIMEOUT),
@@ -1833,10 +1843,15 @@ fn serve_connection(
         }
         timing::lap(timing::Phase::Route);
         let started = std::time::Instant::now();
-        let run = || match (&tenant, &cfg.home) {
-            (None, None) => handle(db, cfg, &req),
-            (None, Some(home)) => handle_home(&**home, db, cfg, &req),
-            (Some(t), _) => handle_tenant(t, cfg, &req, hooked.as_ref()),
+        let run = || {
+            // Each run reads its request into a budget of its own: a held
+            // write run again reads its body again.
+            let _values = values(cfg);
+            match (&tenant, &cfg.home) {
+                (None, None) => handle(db, cfg, &req),
+                (None, Some(home)) => handle_home(&**home, db, cfg, &req),
+                (Some(t), _) => handle_tenant(t, cfg, &req, hooked.as_ref()),
+            }
         };
         // A client gone while its request was held: a peek finds the
         // connection closed and nothing more of it read.
@@ -1946,6 +1961,17 @@ fn bound_noted(tenant: Option<&str>, took: std::time::Duration) {
         statements::hooked(tenant, t);
         trace::hooked(t);
     }
+}
+
+/// The budget of values a run of a request reads into, on its thread
+/// (`Config::max_values`): its body's JSON, `/batch`'s every line, an MCP
+/// message and the `/query` its tool sends, and the statements they hold.
+/// Not reset inside: what each reads is held at once. A named statement's
+/// stored text is the database's own, and charged to none
+/// (`fennec_ql::stored_definition`).
+#[inline(always)]
+fn values(cfg: &Config) -> Option<fennec_core::engine::Values> {
+    (cfg.max_values > 0).then(|| fennec_core::engine::Values::budget(cfg.max_values))
 }
 
 /// A request's answer, run again while `Fennec-Wait` holds it ([`waits`]):
