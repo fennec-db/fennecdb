@@ -1919,6 +1919,28 @@ stream, and other services' nameless events were dropped. `live()`,
 core's reader (`fennec_abi::sync::sse`), fed only fennec's own streams,
 was left as it is.
 
+**A replica's answers and every stream's events are read to a figure.**
+`FennecSync` reads a request's answer and a refused stream's body to 128
+MiB (`textOf`'s `most`, `ANSWER_MOST`), the native core's figure: past it
+the read is cancelled and the answer is none, status 0 (`ANSWER_PAST`), a
+write sent again under its key, a stream opened again with its status
+naming it. `sseEvents` ends a stream at an event held past it -- the
+events before it yielded, a `FennecError`, `an event past 128 MiB`,
+thrown and the body cancelled -- so `live()`, `subscribe()` and
+`FennecSync` meet it alike. It counts the event's UTF-16 units, never more
+than its UTF-8 bytes, so it never ends a stream the byte figure takes.
+`FennecHttp`'s own answers, a query's, are read whole, as every SDK reads
+them: a figure there would be an option of the API (1.x). Why the figure,
+and the server's largest event under it:
+[native-and-sync.md](native-and-sync.md#answers-held-to-a-figure).
+Cost, main's modules and these in nine alternated rounds at a load near 5
+(other builds), medians: `sseEvents` over a seed of 50 MB in 16 KB pieces
+18.69 ms before and 18.90 after, over 200 000 change events 86.45 and
+84.85; `textOf` over 100 000 answers of 14 bytes 142.07 and 144.20 ms,
+the rounds overlapping. The client as served grew 318 367 -> 319 563
+bytes, 99 089 -> 99 522 gzip and 83 232 -> 83 578 brotli, and an app
+bundling `connect` through the client entry 229 bytes, 111 brotli.
+
 Cost, rounds of main and of this alternated on 8 cores under a load of 2
 to 3 (other builds), medians: `sseEvents` over a seed of 20, 50 and 100 MB
 in 16 KB pieces 5.92, 25.4 and 40.1 ms before and 5.92, 25.5 and 40.0

@@ -924,6 +924,23 @@ the last says <code>"more":true</code>. A part holds 1 MiB of rows and one
 row more at most, however wide the rows. A seed under 1 MiB is one event,
 with neither field.</p>
 
+<p id="event-size">No event passes 128 MiB, what every fennec client reads
+of one before it ends the stream naming it: changes whose event would pass
+it -- the rows written since a stream's cursor, a bulk write's among them --
+come as a seed in parts of the change they reach, which a client lands as
+the change it stands for. A seed's part is 1 MiB and a row. A row whose
+JSON alone passes 128 MiB is not sent: a body of 64 MiB bounds no row's
+JSON -- a control byte is written <code>\u0001</code>, six bytes for one,
+so one put of 23 MB of them makes such a row, and later writes grow one past
+any body. The stream ends at it with an <code>error</code> event naming the
+row and a <code>retry_after</code> of 300 seconds, which a replica waits
+before it opens the stream again; the shape reaches no replica,
+<code>subscribe()</code> or <code>live()</code> until a write shortens or
+deletes the row:</p>
+
+<pre><code>event: error
+data: {"error":"row 42's JSON passes the 128 MiB a client reads of an event: the shape reaches no replica while the row is that long","retry_after":300}</code></pre>
+
 <pre data-lang="bash"># event: seed
 # data: {"seq":42,"rows":[...],"more":true}
 #

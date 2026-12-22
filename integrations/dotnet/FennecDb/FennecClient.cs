@@ -148,6 +148,7 @@ public sealed partial class FennecClient : IDisposable
         (_http, _owns, _root, _base, _token, _timeout, _retry, _seq, _near) =
             (from._http, false, from._root, from._base, from._token, from._timeout, from._retry, from._seq, from._near);
         (_after, _key, _wait, _read) = (after, key, wait, read);
+        EventMost = from.EventMost;
     }
 
     /// <summary>The furthest change an answer from home -- a write's, a read-only batch's -- left the database at,
@@ -365,23 +366,30 @@ public sealed partial class FennecClient : IDisposable
         }
         using var reader = new StreamReader(
             await res.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), Encoding.UTF8);
+        var lines = new Lines(reader);
         string? name = null;
         var data = new StringBuilder();
         while (true)
         {
             string? line;
+            var past = false;
             try
             {
-                line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+                line = await lines.NextAsync(EventMost - (name?.Length ?? 0) - data.Length, cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (Exception e) when (e is IOException or HttpRequestException && !cancellationToken.IsCancellationRequested)
             {
                 line = null;
             }
+            catch (InvalidDataException)
+            {
+                (line, past) = (null, true);
+            }
             if (line is null)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                yield return Event.Failed("the subscription ended");
+                yield return Event.Failed(past ? EventPast : "the subscription ended");
                 yield break;
             }
             if (line.Length == 0)
@@ -399,6 +407,57 @@ public sealed partial class FennecClient : IDisposable
             else if (line.StartsWith("event:", StringComparison.Ordinal)) name = line[6..].Trim();
             else if (line.StartsWith("data:", StringComparison.Ordinal))
                 data.Append(line.AsSpan(line.Length > 5 && line[5] == ' ' ? 6 : 5));
+        }
+    }
+
+    /// <summary>The most a subscription holds of one event, 128 MiB of its UTF-16 units -- never more than its UTF-8
+    /// bytes -- its name, its data so far and the line not yet ended: past it the stream ends with an <c>error</c>
+    /// event naming the figure, as a replica's does. The server's largest event is under it; read whole, a line that
+    /// never ended -- a broken or hostile server's, a proxy's -- grew until the process ran out of memory. Set by the
+    /// tests alone, which shorten it, the error still naming 128 MiB.</summary>
+    internal int EventMost { get; init; } = 128 << 20;
+
+    private const string EventPast = "an event past 128 MiB";
+
+    /// <summary>A stream's lines, each read to a figure: <see cref="StreamReader.ReadLineAsync(CancellationToken)"/>
+    /// holds a line of any length.</summary>
+    private sealed class Lines(StreamReader reader)
+    {
+        private readonly char[] _buf = new char[16 * 1024];
+        private int _at, _end;
+        private readonly StringBuilder _line = new();
+        // The last line ended at a \r: a \n right after it, in the next read among them, is that end's.
+        private bool _cr;
+
+        /// <summary>The next line, its <c>\n</c>, <c>\r\n</c> or <c>\r</c> dropped, as SSE and the
+        /// <c>ReadLineAsync</c> it replaced end one, of <paramref name="most"/> units at most: past them
+        /// <see cref="InvalidDataException"/>; null at the stream's end.</summary>
+        public async Task<string?> NextAsync(int most, CancellationToken ct)
+        {
+            _line.Clear();
+            while (true)
+            {
+                if (_at == _end)
+                {
+                    _end = await reader.ReadAsync(_buf.AsMemory(), ct).ConfigureAwait(false);
+                    _at = 0;
+                    if (_end == 0) return null;
+                }
+                if (_cr)
+                {
+                    _cr = false;
+                    if (_buf[_at] == '\n' && ++_at == _end) continue;
+                }
+                var i = _buf.AsSpan(_at, _end - _at).IndexOfAny('\r', '\n');
+                var nl = i < 0 ? -1 : _at + i;
+                var to = nl < 0 ? _end : nl;
+                if (to - _at > most - _line.Length) throw new InvalidDataException(EventPast);
+                _line.Append(_buf, _at, to - _at);
+                _at = nl < 0 ? _end : nl + 1;
+                if (nl < 0) continue;
+                _cr = _buf[nl] == '\r';
+                return _line.ToString();
+            }
         }
     }
 

@@ -2577,6 +2577,45 @@ The widening seed's 31.8 MB left is the first page of wide rows, decoded:
 sized by the narrow ones, it is read whole, and the parts it is sent in
 are a mebibyte and a row each.
 
+**No event passes the figure every client reads.** A replica, `sseEvents`
+and Go's and .NET's subscriptions read 128 MiB of one event (fennec-abi's
+`ANSWER_MOST`, [native-and-sync.md](native-and-sync.md#answers-held-to-a-figure))
+and end the stream past it, so the server sends none past it. A seed's
+part is `SEED_PART` and a row, and a row is as long as its JSON: a body
+of 64 MiB bounds no row -- control bytes go out `\u0001`, six bytes for
+one, so a put of 23 MB of them was a row of 138 MB of JSON, and `set`s
+grow a row past any body. A part a row took past the figure is not sent:
+the part's rows are checked against it once it is full (`Part::push`,
+once a part, not a row), and the stream ends at it with an `error`
+naming the row and a `retry_after` of 300 s (`row_past`), which every
+replica waits as it waits a lease's
+([native-and-sync.md](native-and-sync.md#answers-held-to-a-figure)).
+Sent, every client read 128 MiB of it, ended the stream and opened it
+again at its backoff, for good, told only the figure (the review of the
+pull request that set the figure). The check costs a comparison a part:
+30 rounds of 100 000 rows of about 50 bytes pushed into parts counted
+2 698 945 890 instructions retired with it and 2 698 942 046 without
+(`time -l`, medians of eight runs each alternated, an M-series Mac), the
+same build's middle six runs 49 000 apart. Changes are the rows written past the
+stream's cursor, as many as the ring holds, of any width: where their
+event would pass the figure they go as a seed in parts of the change
+they reach (`Stream::change`, `Told::Past`), counted as an overrun, which
+a client lands as one block, as it lands a change -- a block is still
+seen whole or not at all. A put of 4 096 rows of 768-dimension vectors is
+one change event of 32.8 MB, a quarter of the figure. Rejected: changes in
+parts of their own, `more` as a seed's has it, which grow the sync
+protocol, and a client from before them would apply each part alone; and
+the change's rows read a page at a time into the one event across sends
+(the ninth outside review's 81), which bounds the server's memory, not
+the event a client holds. The server still writes a change's text before
+it knows its length, as it did; past the figure that text is dropped for
+the seed. A turn telling a one-row change costs what it did: in process
+(`Stream::turn` into a `Vec`, a put before each, 20 000 a round, nine
+rounds a run, the first dropped), main's build and this one in twelve
+pairs alternated at a 1-minute load of 3 to 4 on an M-series Mac, a median
+of 707 ns before and 686 after, the pairs' ratio 0.96, where main's own
+runs split in two gave 659 and 738.
+
 ### Seeds counted
 
 **Every seed is counted, by why** (`fennec_stream_seeds_total{reason}`,

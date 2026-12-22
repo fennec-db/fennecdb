@@ -47,6 +47,48 @@
             try await db.close()
         }
 
+        /// The schemas' answer and a stream's refusal each go on past the
+        /// figure: given up there, the connection let go, as no answer
+        /// naming it, and asked again -- read whole, a body that never
+        /// ended grew until the app ran out of memory. A stub on loopback,
+        /// the figure shortened.
+        @Test func anAnswerPastTheFigureIsGivenUpAndAskedAgain() async throws {
+            let collections = #"[{"name":"tasks","fields":[{"name":"key","type":"text","index":"unique","required":false},{"name":"title","type":"text","index":null,"required":false},{"name":"status","type":"text","index":"hash","required":false},{"name":"priority","type":"int","index":null,"required":false}]}]"#
+            let s = try Stub(.flood(200), .answer(200, collections), .flood(503), .hold)
+            defer { s.close() }
+            let most = Replica.answerMost
+            Replica.answerMost = 64 * 1024
+            defer { Replica.answerMost = most }
+            let db = try await Fennec.sync(url: s.url, shapes: [open], path: try scratch("sync-flood"))
+            let said = Said()
+            let watching = Task {
+                for await st in db.replica!.statuses() { if let m = st.error?.message { said.add(m) } }
+            }
+            try await eventually("each asked again") { s.seen.count >= 4 }
+            let lines = s.seen.map { $0.head[""] ?? "" }
+            #expect(lines[0].hasPrefix("GET /collections ") && lines[1].hasPrefix("GET /collections "))
+            #expect(lines[2].hasPrefix("GET /tasks/changes?") && lines[3].hasPrefix("GET /tasks/changes?"))
+            try await eventually("the figure named twice") { said.all.filter { $0.contains("an answer past 128 MiB") }.count >= 2 }
+            watching.cancel()
+            try await db.close()
+        }
+
+        /// What a status said, kept across tasks.
+        final class Said: @unchecked Sendable {
+            private let lock = NSLock()
+            private var said: [String] = []
+            func add(_ m: String) {
+                lock.lock()
+                said.append(m)
+                lock.unlock()
+            }
+            var all: [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return said
+            }
+        }
+
         /// What a provider whose issuer is out of reach throws.
         struct Unreachable: LocalizedError {
             var errorDescription: String? { "the issuer is out of reach" }

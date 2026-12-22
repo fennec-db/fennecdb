@@ -110,7 +110,7 @@ defended](#not-defended).
 | 29 | [PostgreSQL dialed](#postgresql-dialed) | a PostgreSQL server, or a stand-in | `crates/fennec-wire/src/proto.rs::read_message`, `crates/fennec-wire/src/client.rs::Url::parse_in`, `crates/fennec-wire/src/client.rs::RequireAuth`, `crates/fennec-wire/src/client.rs::Scram::last`, `crates/fennec-wire/src/client.rs::ServerFinal::verify`, `crates/fennec-wire/src/client.rs::negotiate`, `crates/fennec-wire/src/client.rs::peer_text`, `crates/fennec-import/src/follow.rs::ensure_copy` | `crates/fennec-wire/src/proto.rs::a_message_s_length_is_held_to_the_protocol_and_never_aborts`, `crates/fennec-wire/tests/tls.rs::off_this_machine_the_default_checks_the_certificate`, `crates/fennec-wire/tests/client.rs::an_authentication_ok_before_any_exchange_is_refused_where_a_password_is_held`, `crates/fennec-wire/tests/client.rs::a_password_goes_in_clear_only_where_the_string_says_so`, `crates/fennec-wire/tests/client.rs::the_client_refuses_a_server_signature_it_cannot_verify`, `crates/fennec-wire/tests/client.rs::scram_refuses_a_cheap_proof_its_own_nonce_and_an_extension`, `crates/fennec-wire/tests/client.rs::scram_refuses_iterations_past_the_bound`, `crates/fennec-wire/tests/tls.rs::a_sign_in_over_tls_is_bound_to_the_servers_certificate`, `crates/fennec-wire/tests/tls.rs::bytes_after_the_servers_s_are_never_read_as_the_servers`, `crates/fennec-wire/tests/tls.rs::verify_full_refuses_a_name_the_certificate_does_not_hold_before_a_byte_is_sent`, `crates/fennec-server/tests/follow.rs::a_copy_held_up_holds_up_no_request_nor_the_shutdown`, `crates/fennec-import/src/follow.rs::a_keepalive_moves_no_confirmed_position_on_a_stream_not_proven`; no test of a forged `Commit`'s end on a stream not proven, which is confirmed |
 | 30 | [A SQLite file](#a-sqlite-file) | whoever hands the importer a file | `crates/fennec-import/src/sqlite.rs::Pager::payload`, `crates/fennec-import/src/sqlite.rs::Reached`, `crates/fennec-import/src/sqlite.rs::Walk::cells_apart`, `crates/fennec-import/src/sqlite.rs::MIN_USABLE` | `crates/fennec-import/tests/sqlite.rs::a_payload_longer_than_the_file_is_refused_before_it_is_allocated`, `crates/fennec-import/tests/sqlite.rs::a_page_reached_twice_is_refused_not_walked_for_ever`, `crates/fennec-import/tests/sqlite.rs::an_overflow_chain_that_cycles_is_refused`, `crates/fennec-import/tests/sqlite.rs::a_leaf_naming_one_cell_again_and_again_is_refused_holding_a_page`, `crates/fennec-import/tests/sqlite.rs::a_cell_sharing_bytes_or_outside_the_cell_area_is_refused`, `crates/fennec-import/tests/sqlite.rs::a_page_under_sqlites_usable_floor_is_refused`, `crates/fennec-import/tests/sqlite.rs::a_hot_rollback_journal_is_refused` |
 | 31 | [The browser module's memory](#the-browser-modules-memory) | the embedding page; a stored image | `crates/fennec-wasm/src/lib.rs::with_slot`, `crates/fennec-wasm/src/lib.rs::str_from`, `crates/fennec-wasm/src/lib.rs::fennec_alloc`, `crates/fennec-wasm/src/lib.rs::boxed`, `web/fennec.js::lengthOf`, `web/fennec.js::guarded` | `crates/fennec-wasm/src/lib.rs::text_that_is_not_utf8_reads_as_from_utf8_lossy_reads_it`, `crates/fennec-wasm/src/lib.rs::an_allocation_past_isize_max_is_refused`, `web/fennec.test.js::a length that is no length is refused before the module is handed it`, `web/fennec.test.js::after the module traps every call says to open the database again`, `web/fennec.test.js::an address past 2 GiB is read as the unsigned one it is`, `crates/fennec-wasm/src/lib.rs::an_answer_the_memory_has_no_room_for_is_a_null`, `web/fennec.test.js::an answer past the module's memory is refused, what the statement wrote standing`, `web/fennec.test.js::an image whose load has no room in the module's memory is refused, never taken for no database`; no test of a handle the module never gave, nor of the glue's write's answer to an allocation the page's memory refuses |
-| 32 | [The native library and the sync](#the-native-library-and-the-sync) | the embedding app; the server a replica syncs with | `crates/fennec-ffi/src/lib.rs::native`, `crates/fennec-ffi/src/lib.rs::call`, `crates/fennec-ffi/src/lib.rs::text`, `crates/fennec-ffi/src/jni.rs::array_len`, `crates/fennec-ffi/src/jni.rs::guarded`, `crates/fennec-abi/src/sync/mod.rs::said` | `crates/fennec-ffi/src/lib.rs::a_panic_stops_at_the_boundary`, `crates/fennec-ffi/tests/ffi.rs::an_error_is_its_code_and_its_json`, `crates/fennec-ffi/tests/ffi.rs::a_closed_handle_is_refused_and_never_reused`, `crates/fennec-ffi/src/jni.rs::an_answer_no_jvm_array_holds_is_a_query_error_never_cut`, `crates/fennec-ffi/src/jni.rs::a_panic_in_a_jni_functions_own_work_is_answered_never_unwound`, `crates/fennec-abi/src/sync/mod.rs::an_answer_says_its_quota_and_its_wait_or_nothing` |
+| 32 | [The native library and the sync](#the-native-library-and-the-sync) | the embedding app; the server a replica syncs with | `crates/fennec-ffi/src/lib.rs::native`, `crates/fennec-ffi/src/lib.rs::call`, `crates/fennec-ffi/src/lib.rs::text`, `crates/fennec-ffi/src/jni.rs::array_len`, `crates/fennec-ffi/src/jni.rs::guarded`, `crates/fennec-abi/src/sync/mod.rs::said`, `crates/fennec-abi/src/sync/sse.rs::held` | `crates/fennec-ffi/src/lib.rs::a_panic_stops_at_the_boundary`, `crates/fennec-ffi/tests/ffi.rs::an_error_is_its_code_and_its_json`, `crates/fennec-ffi/tests/ffi.rs::a_closed_handle_is_refused_and_never_reused`, `crates/fennec-ffi/src/jni.rs::an_answer_no_jvm_array_holds_is_a_query_error_never_cut`, `crates/fennec-ffi/src/jni.rs::a_panic_in_a_jni_functions_own_work_is_answered_never_unwound`, `crates/fennec-abi/src/sync/mod.rs::an_answer_says_its_quota_and_its_wait_or_nothing`, `crates/fennec-abi/src/sync/sse.rs::an_event_is_held_to_the_figure` |
 | 33 | [A page's sealed persistence](#a-pages-sealed-persistence) | whoever reads or edits the browser's storage | `web/fennec.js::aad`, `web/fennec.js::seal`, `web/fennec.js::restoreNow`, `web/fennec.js::#loadPersist` | `web/fennec.persist.test.js::a sealed database restores with its key and nothing else`, `web/fennec.persist.test.js::a sealed store cut short opens as it stood or as the page went on, never spliced`, `web/fennec.sync.test.js::a store that does not open under the key given is kept with its writes, and the right key sends them` |
 | 34 | [FennecQL's text](#fennecqls-text) | any client | `crates/fennec-ql/src/parser.rs::Parser::deepen`, `crates/fennec-ql/src/parser.rs::Parser::sink`, `crates/fennec-core/src/query.rs::MAX_EXPR_DEPTH`, `crates/fennec-core/src/query.rs::AndChain`, `crates/fennec-ql/src/parser.rs::Parser::int_in`, `crates/fennec-core/src/query.rs::param_list` | `crates/fennec-ql/src/lib.rs::expression_depth_is_bounded`, `crates/fennec-ql/src/lib.rs::a_chain_stacks_over_what_came_before_it`, `crates/fennec-http/src/api.rs::the_query_string_is_held_to_the_expression_limit`, `crates/fennec-core/tests/in_param.rs::the_list_is_bounded_and_must_be_one` |
 | 35 | [Started as root](#started-as-root) | a bug reached over a connection | `crates/fennec-server/src/user.rs::become_user`, `crates/fennec-server/src/user.rs::wanted`, `crates/fennec-server/src/user.rs::hand_over` | `crates/fennec-server/tests/user.rs::a_user_the_server_cannot_become_is_refused_before_anything_is_opened`, `crates/fennec-server/src/user.rs::a_hand_over_changes_only_the_inode_it_found`, `crates/fennec-server/src/user.rs::a_link_in_a_files_place_is_not_followed`; no test of the drop itself, which CI, never root, cannot make |
@@ -739,10 +739,17 @@ handle or text, and the server a replica syncs with. *Enforced* by
 the boundary), `text` (a null with a length, or text not UTF-8, refused
 as misuse), the JNI binding's `array_len` (an answer no `byte[]` holds a
 query error naming its length, never cut) and `guarded` (each JNI
-function's own work under `catch_unwind`), and the sync's `said` (a
-server's wait held to its bound). `jni.rs` is built for the tests too, so
-a plain `cargo test -p fennec-ffi` runs its own. *Not defended*: a
-pointer's validity is the app's; the transport is the binding's. Until
+function's own work under `catch_unwind`), the sync's `said` (a
+server's wait held to its bound) and `ANSWER_MOST`: a replica reads 128
+MiB of one answer at most, its stream's events in the core (`sse::Frames`,
+the stream ended past it) and a request's answer or a refused stream's
+body in each binding's transport, which the core holds to it again
+(`Sync::response`, `Sync::opened`: no answer past it) -- read whole, a
+broken or hostile server or a proxy's page grew one until the app ran out
+of memory ([native-and-sync.md](native-and-sync.md#answers-held-to-a-figure)).
+`jni.rs` is built for the tests too, so a plain `cargo test -p fennec-ffi`
+runs its own. *Not defended*: a pointer's validity is the app's; the
+transport is the binding's, held by its own tests to the figure. Until
 #679 (G14 F6) an answer of 2 GiB or more went over as a negative length,
 or cut, v0.1.8 to v0.2.0. [native-and-sync.md](native-and-sync.md#the-native-library),
 [native-and-sync.md](native-and-sync.md#sync-core).
@@ -1301,14 +1308,14 @@ ChaCha20-Poly1305 under a fixed key).
 
 ### The fuzzing it has
 
-The nineteen targets of `crates/fennec-fuzz` (`make fuzz` lists them) run
+The twenty targets of `crates/fennec-fuzz` (`make fuzz` lists them) run
 under AddressSanitizer a fixed count of runs on every pull request
 (`fuzz-smoke`: `http` 120 000, `json` 70 000, `fennecql` 180 000, `codec`
 60 000, `image` 35 000, `sqlite` 45 000, `certificate` 300 000, `stream`
 90 000, `tail` 60 000, `times` 120 000, `tz` 200 000, `collate` 200 000,
 `bucket_answer` 200 000, `bucket_xml` 130 000, `bucket_records` 180 000,
 `bucket_names` 250 000, `bucket_credentials` 200 000, `jwt` 130 000,
-`sealed` 200 000)
+`sealed` 200 000, `sync_stream` 6 000)
 and half an hour each a week and on until 10 million runs (`fuzz.yml`);
 [conventions.md](conventions.md#fuzzing) has how. `certificate` walks the
 certificate a PostgreSQL server shows to the hash its channel binding
@@ -1335,7 +1342,16 @@ token taken names no `crit`, and is taken again with the same claims.
 others, a file cut at its frames' end opening the same and going on as an
 archiver goes on; its seeds are files sealed once and kept
 (`crates/fennec-fuzz/seeds/sealed/`). The archive's records inside a
-segment are `bucket_records`' (`read::checked`). Ten minutes of each
+segment are `bucket_records`' (`read::checked`). `sync_stream` starts a
+replica's sync over a database in memory, answers its schemas as the
+server does and opens its stream, then feeds the input as the stream's
+bytes, whole or a few at a time: `sse::Frames`, each event's JSON read
+(`members`, `skip`) and applied as a seed, its parts, a change or an
+error; or, its first byte past 0xFB, the input is the schemas' answer or
+a stream's refusal (401, 429, 503), the core's other readers of the
+server's words (`Sync::response`, `Sync::opened`, `said`). An event past
+128 MiB (`Frames::past`) is past its inputs' 64 KiB: the core's
+`an_event_is_held_to_the_figure` and the scenario file hold it. Ten minutes of each
 under ASan on an M1 when they came (1.0's hardening): `jwt` 2 622 494
 runs, 5 266 edges, `sealed` 5 029 142 runs, 1 791 edges, no finding.
 None reaches a webhook's headers, the SCRAM exchange or the rest of the

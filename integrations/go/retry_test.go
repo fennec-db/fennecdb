@@ -371,6 +371,36 @@ func TestASubscriptionsTimeoutIsItsHeadAlone(t *testing.T) {
 	}
 }
 
+// An event past the figure ends the subscription there, with an "error"
+// event naming it, the events before it read: read whole, a line that
+// never ended grew until the process ran out of memory.
+func TestAnEventPastTheFigureEndsTheSubscription(t *testing.T) {
+	defer func(most int) { eventMost = most }(eventMost)
+	eventMost = 4 << 10
+	piece := strings.Repeat("x", 1<<10)
+	s := newStub(t, func(n int, r *http.Request) step {
+		return step{status: 200, headers: []string{"Content-Type: text/event-stream"},
+			pieces: []string{"event: seed\ndata: {\"seq\":1,\"rows\":[]}\n\n", "event: change\ndata: " + piece,
+				piece, piece, piece, piece, piece}}
+	})
+	db := New(s.url())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events, err := db.Subscribe(ctx, "docs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := <-events; e.Type != "seed" {
+		t.Fatalf("before it: %+v", e)
+	}
+	if e := <-events; e.Type != "error" || !errors.Is(e.Err, errEventPast) {
+		t.Fatalf("past the figure: %+v", e)
+	}
+	if e, open := <-events; open {
+		t.Fatalf("the subscription went on: %+v", e)
+	}
+}
+
 // A timeout of the caller's own http.Client is the client's timeout as
 // much as WithTimeout is: the server may still be running the request, a
 // read the builder made included.

@@ -481,8 +481,8 @@ the replica stopped, and read the body unbounded, a stalled one holding
 the queue. A body read cancelled closes its connection, which `HttpClient`
 cannot reuse with a body unread. The bounds are on a gap, not the whole:
 a body trickling a piece inside each is held, as `FennecRemote` and
-Kotlin's `readTimeout` hold it; a cap on an answer's bytes is planned in
-every runner at once. An upload is bounded so too: a body past 64 KiB goes
+Kotlin's `readTimeout` hold it; its bytes are held to a figure
+([below](#answers-held-to-a-figure)). An upload is bounded so too: a body past 64 KiB goes
 a piece at a time, each flushed within the bound of the one before --
 `flush` completes once the socket took the piece, so it waits as the
 network drains -- and the last goes with the close, the head's bound
@@ -506,8 +506,9 @@ which found nothing to cancel, takes the mark, so once connected it is
 aborted unsent. Opened anyway, it was a stream the core no longer knew,
 kept open by the keepalive beside the one `setOnline(true)` opens, holding
 the radio and a place in a tenant's quota of streams; Kotlin registers its
-connection before its thread starts. The browser's `FennecSync` bounds
-none of its requests yet, planned with the same numbers.
+connection before its thread starts. The browser's `FennecSync` bounds its
+requests and streams with the same numbers
+([js-client.md](js-client.md#retries)).
 `transport_test.dart` holds Dart's against a stub on loopback in front of
 a server, the bounds shortened (`openSyncedBounded`): a schemas' read
 never answered (its connection closed, asked again, the status's error 0),
@@ -567,6 +568,117 @@ a bucket home's lease -- is waited that long, as the 503 its open would
 meet is. The browser's side, and the transports' bounds, are in
 [js-client.md](js-client.md#retries).
 
+### Answers held to a figure
+
+**A replica reads 128 MiB of one answer at most, and the server writes no
+event past it.** The figure is `fennec_abi::ANSWER_MOST`, one for every
+transport. A request's answer -- the schemas' read, a write's -- and a
+refused stream's body past it are no answer: the read is cancelled, its
+connection let go, and the core is told status 0, `an answer past 128
+MiB`, so a write goes again under its key after the backoff and a stream
+opens again (Kotlin's `held`, Swift's delegate, Dart's `_body`, the
+browser's `textOf`). A stream's event past it ends the stream there, `an
+event past 128 MiB`, the events before it applied, and the stream opens
+again from its cursor after the backoff: the core's `sse::Frames` holds
+what one event holds at once -- its name, its `data:` so far and the line
+not yet ended -- for whatever binding feeds it, `sseEvents` the same in
+the page (in UTF-16 units, never more than the bytes), and Go's and
+.NET's subscriptions too (`lineOf`, `Lines`), which read the same stream.
+The core holds a body fed to it to the figure again (`Sync::response`,
+`Sync::opened`), so a binding that read one whole still meets the same
+rule. `integrations/sync-scenarios.json` names the figure (`answer_most`)
+and holds both runners to an event that never ends, a write answered past
+it and a stream refused past it; each binding's tests hold its transport,
+the figure shortened (`openSyncedBounded`'s `answer`, Kotlin's
+`answerMost`, Swift's `Replica.answerMost`, .NET's `EventMost`, Go's
+`eventMost`).
+
+Read whole, an answer from a broken or hostile server, or a proxy's error
+page, grew until the app ran out of memory, and the server a replica syncs
+with is a boundary SECURITY.md names (the sixth outside review's 30). A
+figure under the largest event the server writes would end a good shape's
+stream at every open and open it again for good (the eighth review's 69),
+so the figure sits above the server's largest, which it now has:
+
+- a seed's part is `SEED_PART` (a mebibyte) and one row, and a row whose
+  JSON alone takes its part past the figure is not sent: the stream ends
+  at it with an `error` naming the row and a `retry_after` of 300 s
+  ([http.md](http.md#seeds-in-parts)). No body bounds a row's JSON: a
+  body is 64 MiB at most (`Config::max_body`), and a row of plain text is
+  written back about as long -- one put with a body of 67 108 834 bytes
+  was a seed event of 67 108 857 -- but a control byte goes out
+  `\u0001`, six bytes for one, a quote or a newline two: one put of
+  23 000 021 bytes, a string of 23 MB of `\x01`, was a row of
+  138 000 042 bytes of JSON. `set`s grow a row past any body, and a row
+  written by the shell, an app's own database or an import (a node's
+  image, to 1 GiB) came through no body at all;
+- changes are the rows written past a stream's cursor, up to the ring's
+  4 096 marks by default and 64 times that while a seed holds it, of any
+  width: a put of 4 096 rows of 768-dimension vectors, its body 33 058 239
+  bytes, was one change event of 32 753 286 (the ninth review's 81 had
+  estimated 37 MB). Changes whose event would pass the figure are sent as
+  a seed in parts instead ([http.md](http.md#seeds-in-parts)), which the
+  replica lands as one block as it lands a change ([below](#seeds-in-parts));
+- a replica's own requests are a write at a time and the schemas, answered
+  in kilobytes.
+
+128 MiB is twice the largest body fennec-server takes, so a row one put
+wrote of text that needs no escape reaches every replica, and a page's
+JavaScript holds an event of it as one string and its join (V8's longest
+is 2^29 - 24 units). What it does not cover: a single row whose JSON
+passes it -- six times escaped from a body of 23 MB, grown so by later
+`set`s, or written outside a body -- reaches no replica. The server does
+not send it: its seed ends at it with an `error` naming the row, `row 42's
+JSON passes the 128 MiB a client reads of an event`, and every replica
+waits the 300 s its `retry_after` says before it opens the stream again,
+as it waits a lease's (the scenario file's `retry_after` case), the
+status saying it; `subscribe()`, `live()` and Go's and .NET's
+subscriptions end with that error. Sent, every client read 128 MiB of
+it, ended the stream with only the figure named and opened it again at
+the backoff's 15 s, the server reading and sending the seed up to it each
+time, for good -- the loop the eighth review's 69 warned of, which the
+figure's own review found: a row of 23 MB of control bytes, delivered
+before the figure, was refused at every open.
+
+Rejected for the row past the figure: a figure above every row one put
+can write -- six times the body's 64 MiB and a part, 385 MiB, past what a
+page holds as one string and its join, and still under a row `set`s grew
+or a file's; a write refused whose row's JSON would pass it -- a new limit
+of the file format and of every write path, the engine's, which reads no
+JSON, measuring each document's escapes; and the row sent all the same,
+the loop above. 300 s: a person's write shortening or deleting the row is
+minutes away, and at the backoff's 15 s a shape of 1 GB before the row
+was sent 67 MB a second to each replica; five minutes is a twentieth of
+it, and an hour (`RETRY_AFTER_MAX_MS`) left a row fixed unsynced for one.
+
+Rejected: a figure of 16 MiB for a request's answer apart from the
+stream's (the sixth review's suggestion) -- two figures to keep in seven
+runners for answers a replica never sees past kilobytes; an option to set
+the figure (an SDK's API grows, and 1.x keeps it; a later release may add
+one); changes split into parts with `more`, as a seed's are -- the sync
+protocol grows, and a client from before them applies each part alone, a
+block seen half; and the server's change left unbounded, the clients'
+figure then under no largest event.
+
+What it costs: one sum and comparison a piece (`textOf`, `held`, `_body`,
+the delegate) and an event (`Frames`, `sseEvents`); the server one
+comparison of an event's length it already has. Measured on an M-series
+Mac beside other agents' builds, main's build and this one alternated,
+none of it past the noise: `make sync-bench`'s text row, six rounds a side
+at a 1-minute load of 4 to 5, a change of one row 4.2 us before and 3.65
+after, of 100 rows 1.2 and 1.15 us a row, a seed of 10 000 rows 17.6 and
+16.9 ms (medians; the same build's rounds spread 3.0 to 4.9 us); the
+server's turn telling a one-row change ([http.md](http.md#seeds-in-parts)),
+707 and 686 ns; in the page, `sseEvents` over a seed of 50 MB in 16 KB
+pieces 18.69 and 18.90 ms, over 200 000 change events 86.45 and 84.85,
+`textOf` over 100 000 small answers 1.42 and 1.44 us each, nine rounds
+alternated at a load near 5 ([js-client.md](js-client.md#retries)). The client
+(`fennec.js`, `builder.js` and `http.js`, as a page loads them) grew 1 196
+bytes, 433 gzipped and 346 by brotli (319 563, 99 522 and 83 578, under
+their budgets); an app bundled through `@fennecdb/web/client` 229 bytes,
+111 by brotli. Dart's `_body` now gathers in a `BytesBuilder` rather than
+a `List<int>`, which held eight bytes a byte.
+
 ### One account
 
 **A replica is one account's: a start or a token of another is refused.**
@@ -625,7 +737,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 129 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 134 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the

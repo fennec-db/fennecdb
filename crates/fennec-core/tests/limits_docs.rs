@@ -778,6 +778,30 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             ]),
         ),
         row(
+            "one answer a replica reads, and one event of a stream",
+            vec![src(
+                "crates/fennec-abi/src/lib.rs",
+                "",
+                "pub const ANSWER_MOST: usize = ",
+            )],
+            "fennec_abi::ANSWER_MOST",
+            Held::Driven(&[
+                ("crates/fennec-abi/src/sync/sse.rs", "an_event_is_held_to_the_figure"),
+                (
+                    "crates/fennec-abi/tests/scenarios.rs",
+                    "every_scenario_holds_for_the_core",
+                ),
+                (
+                    "crates/fennec-http/src/sse.rs",
+                    "changes_past_the_figure_go_as_a_seed_in_parts",
+                ),
+                (
+                    "crates/fennec-http/src/sse.rs",
+                    "a_row_past_the_figure_ends_its_seed_named",
+                ),
+            ]),
+        ),
+        row(
             "an MCP message over stdio, and the answer fennec mcp --url reads",
             vec![src(MCP_SRC, "", "pub(crate) const LINE_MOST: usize = ")],
             "mcp::LINE_MOST",
@@ -956,8 +980,11 @@ const BUILDS: [(&str, &str); 3] = [
 ];
 
 /// fennec-core's default features: every one but `statements`, which a
-/// crate depending on it asks for. Any other is taken as off.
+/// crate depending on it asks for; and fennec-abi's `sync`, its default,
+/// which no other crate names a feature of its own. Any other is taken as
+/// off.
 const FEATURES: &[&str] = &[
+    "sync",
     "std-fs",
     "full",
     "indexes",

@@ -18,12 +18,16 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { Fennec, sync, inc, expr } from './fennec.js';
+import { ANSWER_MOST } from './http.js';
 import { fakeIndexedDB, KeyRange } from './idb.fake.js';
 import { needs } from './ci-prereq.mjs';
 
 const wasm = await readFile(new URL('./fennec.wasm', import.meta.url)).catch(() => null);
 needs(['web/fennec.wasm', wasm, 'make wasm']);
 const file = JSON.parse(await readFile(new URL('../integrations/sync-scenarios.json', import.meta.url), 'utf8'));
+assert.equal(file.answer_most, ANSWER_MOST, "the scenario file's figure is FennecSync's");
+/** A body one byte past the figure (`past`). */
+const pastFigure = () => new Uint8Array(ANSWER_MOST + 1).fill(0x78);
 const URL_ = 'http://server';
 
 const skip = wasm ? false : 'no web/fennec.wasm (make wasm)';
@@ -101,7 +105,7 @@ function answered(text, status, signal, headers = {}) {
       signal?.addEventListener('abort', abort, { once: true });
       // Queued and closed: an abort before the queue is read errors the
       // stream all the same, its chunks dropped, as a fetch drops a body.
-      ctl.enqueue(new TextEncoder().encode(text));
+      ctl.enqueue(typeof text === 'string' ? new TextEncoder().encode(text) : text);
       ctl.close();
     },
   });
@@ -281,12 +285,18 @@ class Run {
   }
 
   event(n, name, data) {
+    const bytes = new TextEncoder().encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+    // Cut as a network cuts it.
+    const s = this.stream(n);
+    for (let i = 0; i < bytes.length; i += 7) s.ctl.enqueue(bytes.slice(i, i + 7));
+  }
+
+  /** The stream open for the shape at `n`. */
+  stream(n) {
     const c = this.shapes[n].collection;
     const s = this.open.find((x) => x.c === c);
     if (!s) throw new Error(`no stream open for \`${c}\``);
-    const bytes = new TextEncoder().encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
-    // Cut as a network cuts it.
-    for (let i = 0; i < bytes.length; i += 7) s.ctl.enqueue(bytes.slice(i, i + 7));
+    return s;
   }
 
   write(w, on) {
@@ -376,6 +386,16 @@ class Run {
         this.event(st.shape ?? 0, st.do, data);
         break;
       }
+      // A `change` whose `data:` line goes on past the figure, a mebibyte
+      // a piece, never ended.
+      case 'endless': {
+        const s = this.stream(st.shape ?? 0);
+        s.ctl.enqueue(new TextEncoder().encode('event: change\ndata: '));
+        const piece = new Uint8Array(2 ** 20).fill(0x78);
+        for (let n = 0; n < ANSWER_MOST; n += piece.length) s.ctl.enqueue(piece);
+        s.ctl.enqueue(piece.subarray(0, 1));
+        break;
+      }
       case 'error': {
         const data = { error: st.error };
         if ('status' in st) data.status = st.status;
@@ -398,7 +418,7 @@ class Run {
         if (!p) throw new Error('no request waits for an answer');
         if (!st.status) p.rej(new TypeError('connection reset'));
         else {
-          const body = st.body !== undefined ? JSON.stringify(st.body) : '{}';
+          const body = st.past ? pastFigure() : st.body !== undefined ? JSON.stringify(st.body) : '{}';
           p.res(answered(body, st.status, p.signal, st.seq ? { 'fennec-seq': String(st.seq) } : {}));
         }
         break;
@@ -414,7 +434,8 @@ class Run {
         break;
       case 'stream_status':
       case 'schema_status': {
-        const answer = { status: st.status, body: st.body !== undefined ? JSON.stringify(st.body) : '{"error":"refused"}', held: st.held === true };
+        const body = st.past ? pastFigure() : st.body !== undefined ? JSON.stringify(st.body) : '{"error":"refused"}';
+        const answer = { status: st.status, body, held: st.held === true };
         if (st.do === 'stream_status') this.streamStatus = answer;
         else this.schemaStatus = answer;
         break;

@@ -346,6 +346,46 @@ test('sseEvents reads the events of a stream cut anywhere', async () => {
   ]);
 });
 
+test('sseEvents reads an event of 128 MiB and ends the stream at one past it, cancelled, the events before it read', async () => {
+  const most = 128 * 2 ** 20;
+  const mebibyte = new Uint8Array(2 ** 20).fill(0x78);
+  // `head`, then `n` bytes of x, then `end`, a mebibyte a piece.
+  const stream = (head, n, end) => {
+    const s = { cancelled: false };
+    const pieces = [new TextEncoder().encode(head)];
+    for (; n >= mebibyte.length; n -= mebibyte.length) pieces.push(mebibyte);
+    pieces.push(mebibyte.subarray(0, n), new TextEncoder().encode(end));
+    s.body = new ReadableStream(
+      {
+        pull(c) {
+          if (pieces.length) c.enqueue(pieces.shift());
+          else c.close();
+        },
+        cancel() {
+          s.cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return s;
+  };
+  // Its text the figure, its framing and all.
+  const whole = [];
+  for await (const ev of client.sseEvents(stream('event: seed\ndata: ', most - 20, '\n\n'))) whole.push(ev);
+  assert.deepEqual(whole.map((e) => [e.name, e.data.length]), [['seed', most - 20]]);
+  // A line one byte past it, which never ends.
+  const past = stream('event: seed\ndata: {}\n\nevent: change\ndata: ', most + 1, '');
+  const got = [];
+  await assert.rejects(
+    async () => {
+      for await (const ev of client.sseEvents(past)) got.push(ev.name);
+    },
+    (e) => e instanceof client.FennecError && e.message === 'an event past 128 MiB',
+  );
+  assert.deepEqual(got, ['seed']);
+  assert.ok(past.cancelled, 'the stream was cancelled');
+});
+
 test('sseEvents yields an event its lone \\r ended before it reads the next piece', async () => {
   // A source writing `data: a\r\r` and then nothing for a while: the event
   // is whole, and EventSource dispatches it at once.
