@@ -115,7 +115,7 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
         false => vec![n(engine::MAX_NEAR_ROWS), n(engine::MAX_MATCH_ROWS)],
     };
     let share = src(QUOTA, "", "pub const SHARE: usize = ");
-    let max_values = src(HTTP, "impl Default for Config", "max_values: ");
+    let max_values = src(HTTP, "", "pub const MAX_VALUES: usize = ");
     // `1.5e308` as the page writes it, `1.5×10^308`.
     let sci = |e: String| {
         let (m, e) = e.split_once('e').unwrap();
@@ -824,7 +824,7 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
         row(
             "values a request reads into",
             vec![max_values],
-            "fennec_http::Config::max_values",
+            "fennec_http::MAX_VALUES, Config::max_values' default",
             Held::Driven(&[
                 (
                     VALUES,
@@ -834,6 +834,11 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
                 (
                     VALUES,
                     "a_document_past_the_budget_writes_nothing_and_keeps_no_key",
+                ),
+                (VALUES, "a_list_of_documents_is_a_value_a_document"),
+                (
+                    VALUES,
+                    "routes_answered_before_a_run_read_into_the_budget_too",
                 ),
                 (MCP, "a_message_past_the_budget_of_values_is_413"),
                 (
