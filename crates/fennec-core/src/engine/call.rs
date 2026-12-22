@@ -476,17 +476,30 @@ impl Database {
         Ok(())
     }
 
+    /// `examine`, for a query that says what it reads as it reads it, where
+    /// a budget holds this thread's statements; nothing where none does, and
+    /// the query counts nothing.
+    pub(super) fn budgeted<'a>(
+        &self,
+        examine: &'a impl Fn(usize) -> Result<()>,
+    ) -> crate::text::Charge<'a> {
+        (self.call_room() != usize::MAX).then_some(examine)
+    }
+
     /// Whether a facet over a set of `rows` tests an index's `entries`, of
     /// `values` distinct values, against it, rather than read the set's own
-    /// rows: only where that is the less work, and fits the rows left -- it
-    /// is charged each entry, and the set its rows. Over a million rows of
-    /// ten fields, a row's read took 96 ns, an entry's test 0.85 and a
+    /// rows: only where that is the less work. Over a million rows of
+    /// twelve fields, a row's read took 96 ns, an entry's test 0.85 and a
     /// value read back off its key 52 to 97: a set of 1 000 rows walked
-    /// every entry, 0.86 ms, for what its rows tell in 0.1, and charged
-    /// them a call at its default bound was refused it.
+    /// every entry, 0.86 ms, for what its rows tell in 0.1.
+    ///
+    /// It is charged the fewer of the two either way. Tested, the entries
+    /// cost less than reading the set does, so charged each one they spent
+    /// a call's rows on what took a hundredth of their time: four facets
+    /// over 10 000 rows of 90 000 were refused at the bound a call has
+    /// unless told.
     pub(super) fn entries_pay(&self, rows: u64, entries: usize, values: usize) -> bool {
-        entries <= self.call_room()
-            && rows.saturating_sub(values as u64) >= entries as u64 / ENTRIES_A_ROW
+        rows.saturating_sub(values as u64) >= entries as u64 / ENTRIES_A_ROW
     }
 }
 

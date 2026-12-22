@@ -15501,10 +15501,12 @@ impl Database {
         // its rules are part of ([`Match::within`]).
         let within = allowed.as_deref().filter(|_| m.within);
         // Charged (`--call-max-rows`, `--request-max-rows`) the documents
-        // its terms' lists hold, before they are walked: charged its hits,
-        // within its own 10 000, a word in every row of a million walked
-        // them all for 10. One closure for both arms, one `search` of it.
+        // it reads off its terms' lists: charged its hits, within its own
+        // 10 000, a word in every row of a million walked them all for 10;
+        // charged the lists whole, that word beside a rarer one was refused
+        // a call that skips nearly all of it.
         let charge = |n| self.examine(n);
+        let charge = self.budgeted(&charge);
 
         let Some(rr) = &sel.rerank else {
             let hits = search(ix, m, &query, want, accept, within, charge)?;
@@ -16727,7 +16729,9 @@ impl Database {
         };
         let within = allowed.as_deref().filter(|_| m.within);
         // Charged the documents its terms' lists hold, as a ranking is.
-        let mut ids = ix.scored(&query, m.loose(), within, |n| self.examine(n))?;
+        let charge = |n| self.examine(n);
+        let charge = self.budgeted(&charge);
+        let mut ids = ix.scored(&query, m.loose(), within, charge)?;
         let scored = ids.len();
         // The filter's rows among them: the list read already, and
         // otherwise what its index names, if one does, then each row the
@@ -16779,9 +16783,9 @@ impl Database {
     /// value -- text, int, bool, timestamp -- is counted from the buckets:
     /// each bucket's length over every row, or how many of its documents
     /// the set holds, where that is less work than reading the set's rows
-    /// (`Database::entries_pay`). Anything else, a path or a list among them, reads the
-    /// field of every row, a list counting once a row for each value it
-    /// holds. `null` is a value: a row whose field is null is counted
+    /// (`Database::entries_pay`). Anything else, a path or a list among
+    /// them, reads the field of every row, a list counting once a row for
+    /// each value it holds. `null` is a value: a row whose field is null is counted
     /// under it, so a scalar field's counts add up to the rows.
     ///
     /// A `disjunctive` facet counts over the rows its own set selects --
@@ -16867,8 +16871,9 @@ impl Database {
             // row a page charged, and a thousand over json paths took 7.5 s
             // of 100 000 rows. A pass reading the field of each row of its
             // set is charged those rows; one over a hash index's buckets,
-            // its values where it counts every row, its entries -- a row
-            // each, `null` filed too -- where it tests each against a set.
+            // its values where it counts every row, and where it tests its
+            // entries -- a row each, `null` filed too -- against a set, no
+            // more than that set's rows (`Database::entries_pay`).
             if let Some(bounds) = &f.ranges {
                 return self.facet_ranges(c, f, (pos, keys), bounds, ids, all, member);
             }
@@ -16888,7 +16893,7 @@ impl Database {
             self.examine(match ix {
                 None => rows as usize,
                 Some(ix) if all => ix.len(),
-                Some(_) => entries,
+                Some(_) => entries.min(rows as usize),
             })?;
             if let Some(ix) = ix {
                 if !all && member.is_none() {
@@ -17101,10 +17106,10 @@ impl Database {
         }
         let indexed = counts.is_some();
         // Two searches a range over every row, charged as a hash index's
-        // value is. The entries fit the rows left, as `entries_pay` asked.
+        // value is; over a set as its entries are.
         self.examine(match indexed {
             true if all => bounds.len() - 1,
-            true => entries,
+            true => entries.min(rows as usize),
             false => rows as usize,
         })?;
         let counts = match counts {
@@ -18257,6 +18262,11 @@ impl Database {
         Ok(())
     }
 
+    #[inline(always)]
+    fn budgeted<'a>(&self, _: &'a impl Fn(usize) -> Result<()>) -> crate::text::Charge<'a> {
+        crate::text::FREE
+    }
+
     /// The browser module's facet counts by the index it has, as it did.
     #[inline(always)]
     fn entries_pay(&self, _: u64, _: usize, _: usize) -> bool {
@@ -19392,7 +19402,7 @@ fn no_text_index(c: &Collection, field: &str) -> Error {
 
 /// `match`'s first `k`: a plain one down the path it always took, one
 /// reading its words loosely (`fuzzy`, `prefix`) through their variants,
-/// `charge` handed the documents their lists hold before either walks them
+/// `charge` told the documents either reads off their lists
 /// ([`TextIndex::search_charged`]).
 fn search<F>(
     ix: &TextIndex,
@@ -19401,7 +19411,7 @@ fn search<F>(
     k: usize,
     accept: F,
     within: Option<&[DocId]>,
-    charge: impl FnOnce(usize) -> Result<()>,
+    charge: crate::text::Charge,
 ) -> Result<Vec<(DocId, f32)>>
 where
     F: Fn(DocId) -> bool,
