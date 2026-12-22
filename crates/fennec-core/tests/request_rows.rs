@@ -610,22 +610,26 @@ fn a_call_ranking_a_common_word_beside_a_rare_one_is_answered() {
 }
 
 /// A `near` over a sparse field is charged the same way: a dimension every
-/// vector has beside a rarer one, over ids far apart, is walked, and read
-/// no further than the tenth vector holding both; over ids counted from 1
-/// its lists are summed, read whole and charged whole.
+/// vector has beside a rarer one is walked under a call's bound, its lists
+/// holding more, and read no further than the tenth vector holding both --
+/// with ids far apart, as an application brings them, and with ids counted
+/// from 1, whose lists are summed where they fit the rows left. That
+/// dimension alone, where every vector ties, is read whole and refused.
 #[test]
 fn a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered() {
     let mut db = database(
         "create collection far (n int, e sparse<600> @inverted);
-         create collection near_ (n int, e sparse<600> @inverted);
+         create collection counted (n int, e sparse<600> @inverted);
          create statement far_() public as begin
            get far select n near e '{1:0.25,118:2}/600' limit 10 end;
-         create statement summed() public as begin
-           get near_ select n near e '{1:0.25,118:2}/600' limit 10 end",
+         create statement counted_() public as begin
+           get counted select n near e '{1:0.25,118:2}/600' limit 10 end;
+         create statement common() public as begin
+           get counted select n near e '{1:0.25}/600' limit 10 end",
     );
     // Past `named::CALL_MAX_ROWS`, by a fifth.
     let rows = fennec_core::named::CALL_MAX_ROWS * 6 / 5;
-    for (into, apart) in [("far", 1000), ("near_", 1)] {
+    for (into, apart) in [("far", 1000), ("counted", 1)] {
         let put = fennec_ql::parse_one(&format!("put {into} $1")).unwrap();
         for from in (0..rows).step_by(10_000) {
             let docs = (from..from + 10_000)
@@ -641,19 +645,21 @@ fn a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered() {
                 .collect();
             db.execute_with(&put, &[Value::List(docs)]).unwrap();
         }
+        let Response::Rows(r) = run(&mut db, &format!("call {into}_()")).unwrap() else {
+            panic!("{into}");
+        };
+        let ns: Vec<Value> = r.rows.iter().map(|r| r.values[0].clone()).collect();
+        let first: Vec<Value> = (0..10).map(|i| Value::Int(i * 500 + 17)).collect();
+        assert_eq!(ns, first, "{into}");
+        // As a `match` reads its two words' lists, and the ten rows.
+        let q = format!("get {into} select n near e '{{1:0.25,118:2}}/600' limit 10");
+        let read = 4_518 + 10 + 2 * 230 + 10;
+        refused(within(&mut db, read - 1, &q));
+        assert!(within(&mut db, read, &q).is_ok(), "{into}");
+        // Room for every posting and not for the page past them: walked.
+        assert!(within(&mut db, rows + rows / 500, &q).is_ok(), "{into}");
     }
-    let Response::Rows(r) = run(&mut db, "call far_()").unwrap() else {
-        panic!("far_");
-    };
-    let ns: Vec<Value> = r.rows.iter().map(|r| r.values[0].clone()).collect();
-    let first: Vec<Value> = (0..10).map(|i| Value::Int(i * 500 + 17)).collect();
-    assert_eq!(ns, first);
-    // As a `match` reads its two words' lists, and the ten rows.
-    let q = "get far select n near e '{1:0.25,118:2}/600' limit 10";
-    let read = 4_518 + 10 + 2 * 230 + 10;
-    refused(within(&mut db, read - 1, q));
-    assert!(within(&mut db, read, q).is_ok());
-    let e = run(&mut db, "call summed()").unwrap_err().to_string();
+    let e = run(&mut db, "call common()").unwrap_err().to_string();
     assert!(e.contains("--call-max-rows"), "{e}");
 }
 

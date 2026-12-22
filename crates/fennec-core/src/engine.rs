@@ -15369,7 +15369,10 @@ impl Database {
             #[cfg(feature = "statements")]
             let hits = {
                 let charge = |n| self.examine(n);
-                ix.search_charged(&q, want, &accept, self.budgeted(&charge))?
+                match self.budgeted(&charge) {
+                    None => ix.search(&q, want, &accept),
+                    Some(charge) => ix.search_held(&q, want, &accept, charge, self.call_room())?,
+                }
             };
             #[cfg(not(feature = "statements"))]
             let hits = ix.search(&q, want, &accept);

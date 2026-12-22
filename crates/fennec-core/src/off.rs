@@ -382,12 +382,13 @@ impl SparseIndex {
         match self.never {}
     }
     #[cfg(feature = "statements")]
-    pub fn search_charged(
+    pub fn search_held(
         &self,
         query: &[(u32, f32)],
         k: usize,
         accept: &dyn Fn(DocId) -> bool,
-        charge: crate::text::Charge,
+        charge: &dyn Fn(usize) -> Result<()>,
+        room: usize,
     ) -> Result<Vec<(DocId, f32)>> {
         match self.never {}
     }

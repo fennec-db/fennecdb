@@ -33,7 +33,8 @@ a row where testing them is the less work (`entries_cost`); an exact
 `near`'s vectors; a `match`'s ranking and a sparse `near`'s walk the
 postings they read, told once a turn (fennec-core's `text/charge.rs`), whole
 lists where they are read whole (`match` as a filter, a sparse `near` that
-sums); a point walk's tests. 400 past it, a write put back, never cut. A
+sums, which is walked where they do not fit the rows left); a point walk's
+tests. 400 past it, a write put back, never cut. A
 held write's runs share one budget (`examined_across`), each look held to
 its bound apart. A call's body is held to `--call-max-rows` alone and hands
 the rest back (`call::LEFT`); the server's token is not held.
