@@ -236,6 +236,32 @@ class SyncTest {
         withTimeout(10_000) { cancelled.await() }
     }
 
+    /**
+     * A wait at the close or after it -- `pushed()` with a write still pending -- is refused as the
+     * closed database's misuse, where one at it waited on a status nothing changed again and one
+     * after it met the stopped queue's own refusal.
+     */
+    @Test
+    fun aWaitAtOrAfterTheCloseIsRefusedAsClosed() = runBlocking {
+        val s = server("wait-close")
+        val db = Fennec.sync(url = s.url, shapes = listOf(open), path = path("wait-close"))
+        val replica = db.replica!!
+        replica.ready()
+        offline(db)
+        db.from("tasks").insert(mapOf("title" to "kept", "status" to "open"))
+        // Undispatched, its refresh is on the queue before this one, so answered before the close:
+        // `at` goes on to wait on the status, not on a queue the close stopped.
+        val at = async(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) { runCatching { replica.pushed() }.exceptionOrNull() }
+        assertEquals(1, replica.refresh().pending)
+        db.close()
+        val after = runCatching { replica.pushed() }.exceptionOrNull()
+        for (e in listOf(withTimeout(10_000) { at.await() }, after, runCatching { replica.ready() }.exceptionOrNull())) {
+            val refused = e as? FennecException
+            assertEquals(FennecException.Code.MISUSE to "the database was closed", refused?.code to refused?.message, "$e")
+        }
+        assertEquals(1, replica.status.value.pending)
+    }
+
     @Test
     fun aLiveQueryRunsAgainOnAServerWrite() = runBlocking {
         val s = server("live")

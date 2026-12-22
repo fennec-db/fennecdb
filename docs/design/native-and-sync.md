@@ -167,7 +167,26 @@ the file stayed locked to the process, and the replica's stop, its
 still in the library (the pull request's review,
 `anInterruptedCloseStillLetsTheFileGo`). Swift's replica reads its status
 only before it stops (`reload`), where a `refresh()` after the close
-reached the closed handle and was refused, the stale status answered. The
+reached the closed handle and was refused, the stale status answered. A
+wait on the replica at its stop or after it ends there: Swift's stop
+finished the watchers it found, but `pushed()` after the close, a write
+pending, asked for its `statuses()` watcher once the stop was over and
+waited for good, so the stop sets `stopped` under the watchers' lock and a
+watcher asked for after it is finished at once, the status then its one
+(`statuses`, `refusals`; `ready` and `pushed` return). Kotlin's status is
+a `StateFlow`, which never ends, and its stop ended no wait: `ready` and
+`pushed` at the close waited for good, a `refresh` the stopped queue
+dropped (`shutdownNow`) too, and one after it threw the executor's
+`RejectedExecutionException`; each is refused now as a call after the
+close is, misuse "the database was closed", once the stop has run
+(`untilStopped`, `ended`). The browser's `pushed()` and `ready()` are
+refused at a replica's close and after it alike
+([js-client](js-client.md#what-a-reload-keeps)). A test in each holds it
+(`aWaitBegunAfterTheCloseEnds`, `aWaitAtOrAfterTheCloseIsRefusedAsClosed`,
+`a wait at the close or after it is refused`), each failing without the
+fix: Swift's past its time limit, the browser's past its runner's
+timeout, Kotlin's on the executor's refusal and on its wait at the close,
+which a bound ends. The
 libraries are built alone
 (`cargo rustc --crate-type cdylib`): beside the staticlib and rlib, LTO left
 the shared one 4% larger. 3.25 MB stripped on aarch64-apple-darwin, 3.76 on

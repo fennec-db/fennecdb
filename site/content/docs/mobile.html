@@ -875,7 +875,12 @@ writes, open the file without it and sync when they are done:</p>
 calls under way have ended, each answered as it would have been; a call
 made once it has begun is refused, <code>misuse</code> "the database was
 closed", and so is every call after it. Kotlin's waits through an
-interrupt of its thread and leaves the interrupt set for its caller.</p>
+interrupt of its thread and leaves the interrupt set for its caller. A
+wait on the replica ends at the close, or at once after it: Swift's
+<code>statuses()</code> and <code>refusals()</code> end, and with them
+<code>ready()</code> and <code>pushed()</code>, which return; Kotlin's
+<code>refresh()</code>, <code>ready()</code> and <code>pushed()</code> are
+refused as a call after the close is.</p>
 
 <p>A phone ends an app in the background without a word, so an app opened
 with <code>noSync</code> calls <code>flush()</code> or <code>sync()</code>

@@ -2115,9 +2115,9 @@ export declare class FennecSync<S extends AnySchema<S> = Schema, Rel extends Rel
   /** The remote endpoint; for queries outside the shapes. */
   readonly remote: FennecHttp<S, Rel>;
 
-  /** Resolves once the first seed of every shape has landed. */
+  /** Resolves once the first seed of every shape has landed; rejects once closed before it. */
   ready(): Promise<void>;
-  /** Resolves once the server has answered every write made so far. */
+  /** Resolves once the server has answered every write made so far; rejects once closed before it. */
   pushed(): Promise<void>;
   /**
    * Resolves once every write made so far is in IndexedDB, where `persist`

@@ -156,7 +156,8 @@ answers a closed replica with how its last ended (`#unstored`); a
 follower's asks the leader on the channel its writes went by, after them
 (`stored`, answered `kept` by its last ask's id), again of each new
 leader and of itself once it leads (`#lead`), and is refused at its
-close. Where the tab stores nothing (`#unkept`) it rejects, a follower's
+close, as `pushed()` with writes unanswered and `ready()` before the seed
+are at the close and after it (`UNPUSHED`). Where the tab stores nothing (`#unkept`) it rejects, a follower's
 too where its leader stores nothing under its key (`k`). A write never
 waits for its store: the optimistic apply stays synchronous and the
 write's promise means the server's answer. `web/fennec.sync.test.js`

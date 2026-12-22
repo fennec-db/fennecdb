@@ -425,7 +425,9 @@ leader whatever they persist under.
 It rejects where the tab stores nothing
 (<code>status()</code>'s <code>unkept</code>), where its persist failed --
 a failed one is tried again first -- and where the replica closes before
-it is answered. A <code>local</code> kept in a file (<code>openFile</code>)
+it is answered; <code>pushed()</code> with writes unanswered and
+<code>ready()</code> before the seed reject so too, asked at the close or
+after it. A <code>local</code> kept in a file (<code>openFile</code>)
 holds each write once it returns, and <code>stored()</code> resolves at
 once there, as it does without <code>persist</code>. Without either, a
 closed page takes its unsent writes with it. The write's own promise

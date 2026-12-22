@@ -4,15 +4,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -21,7 +23,6 @@ import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 
 /**
  * The rows of one collection a replica keeps: a filter the server applies,
@@ -306,6 +307,9 @@ class Replica internal constructor(
 
     @Volatile private var stopped = false
 
+    /** Set once the replica has stopped and its queue runs nothing more ([untilStopped]). */
+    private val ended = MutableStateFlow(false)
+
     /** The provider is at work, on the queue's word: one call is out at a time. */
     private var providing = false
 
@@ -322,25 +326,49 @@ class Replica internal constructor(
     /** The writes the server refused, each put back on the replica. */
     val refusals: SharedFlow<Refusal> = refused.asSharedFlow()
 
-    /** Returns once every shape has had its seed: at once for a replica opened again. */
+    /**
+     * Returns once every shape has had its seed: at once for a replica opened again. The replica
+     * stopped first (`close()`), it is refused, MISUSE "the database was closed".
+     */
     suspend fun ready() {
         refresh()
-        current.first { it.seeded }
+        untilStopped(current.map { s -> s.takeIf { it.seeded } })
     }
 
-    /** Returns once the server has answered every write made so far. */
+    /**
+     * Returns once the server has answered every write made so far. The replica stopped first
+     * (`close()`), it is refused, MISUSE "the database was closed".
+     */
     suspend fun pushed() {
         refresh()
-        current.first { it.pending == 0 }
+        untilStopped(current.map { s -> s.takeIf { it.pending == 0 } })
     }
 
-    /** The status once everything told the sync before this call is in it -- a write just made among its pending ones. */
-    suspend fun refresh(): SyncStatus = suspendCancellableCoroutine { cont ->
-        queue.execute {
-            reload()
-            cont.resume(current.value)
+    /**
+     * The status once everything told the sync before this call is in it -- a write just made among
+     * its pending ones. The replica stopped first, it is refused as [pushed] is.
+     */
+    suspend fun refresh(): SyncStatus {
+        val asked = MutableStateFlow<SyncStatus?>(null)
+        if (!stopped) {
+            runCatching {
+                queue.execute {
+                    reload()
+                    asked.value = current.value
+                }
+            }
         }
+        return untilStopped(asked)
     }
+
+    /**
+     * The first of [value] not null, or the closed database's misuse once the replica has stopped:
+     * a wait at the close or after it -- on a status nothing changes again, on a refresh the stopped
+     * queue refused or dropped (`shutdownNow`) -- waited for good.
+     */
+    private suspend fun <T : Any> untilStopped(value: Flow<T?>): T =
+        value.combine(ended) { v, end -> v to end }.first { (v, end) -> v != null || end }.first
+            ?: throw FennecException(FennecException.Code.MISUSE, "the database was closed")
 
     /**
      * A fresh token of the replica's account, for the requests and streams from here on: what a `401`
@@ -395,6 +423,7 @@ class Replica internal constructor(
             uninterruptibly { stopping.get() }
         }
         queue.shutdownNow()
+        ended.value = true
         asking.cancel()
     }
 
