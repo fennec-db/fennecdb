@@ -509,8 +509,13 @@ by the text ranking's `Tally`, which asks of a cursor its place and its
 list (`charge::Place`): 10 744 of those 1 001 000, 4 242 for two dimensions
 of middling frequency, 75 779 for thirty, and refused within a turn of the
 bound as a ranking is
-(`a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered`). No
-budget, no question: `SparseIndex::search` is the function it was.
+(`a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered`). Its
+lists are not [asked apart](#asked-apart): apart the budget's walk took 1.5%
+to 3.5% more cycles, not fewer. `SparseIndex::search_charged` is the one
+place the summing is called from, and the walk no budget holds: with a
+second, the summing was no longer made in line, asked the filter through a
+pointer a document and took 16% to 23% more cycles a request of 0.14 to 0.18
+ms, which only a server's own measurement showed.
 
 *What it costs.* The server's token's statements pay nothing new in a
 process that never took a budget: `call_room()` is `usize::MAX` and

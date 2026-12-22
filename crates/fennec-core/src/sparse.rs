@@ -500,17 +500,23 @@ impl SparseIndex {
         k: usize,
         accept: &dyn Fn(DocId) -> bool,
     ) -> Vec<(DocId, f32)> {
-        let mut lists = self.cursors(query);
-        if k == 0 || lists.is_empty() {
-            return Vec::new();
-        }
-        // The browser sums whatever the density: its collections span few
-        // ids, and the walk was 1.6 KB of its module.
-        match cfg!(target_arch = "wasm32") || dense(&lists) {
-            true => summed(&mut lists, k, accept),
-            false => {
-                let Ok(hits) = walk(lists, k, accept, ());
-                hits
+        // Only a budget refuses, and none holds it.
+        #[cfg(feature = "statements")]
+        return (self.search_charged(query, k, accept, None)).unwrap_or_default();
+        #[cfg(not(feature = "statements"))]
+        {
+            let mut lists = self.cursors(query);
+            if k == 0 || lists.is_empty() {
+                return Vec::new();
+            }
+            // The browser sums whatever the density: its collections span
+            // few ids, and the walk was 1.6 KB of its module.
+            match cfg!(target_arch = "wasm32") || dense(&lists) {
+                true => summed(&mut lists, k, accept),
+                false => {
+                    let Ok(hits) = walk(lists, k, accept, ());
+                    hits
+                }
             }
         }
     }
@@ -522,6 +528,11 @@ impl SparseIndex {
     /// ([`crate::text::charge`]). Charged whole, a dimension a million
     /// vectors have was refused a call beside a rarer one, over ids far
     /// apart, for what the walk answers in 0.2 ms.
+    ///
+    /// The summing is called from here alone, budget or none, and the walk
+    /// no budget holds too: called from two places [`summed`] was no longer
+    /// made in line, where the filter is known, and asked it through a
+    /// pointer a document, 16% to 23% more cycles for every short query.
     #[cfg(feature = "statements")]
     pub fn search_charged(
         &self,
@@ -530,22 +541,25 @@ impl SparseIndex {
         accept: &dyn Fn(DocId) -> bool,
         charge: Charge,
     ) -> Result<Vec<(DocId, f32)>> {
-        if charge.is_none() {
-            return Ok(self.search(query, k, accept));
-        }
         let mut lists = self.cursors(query);
         if k == 0 || lists.is_empty() {
             return Ok(Vec::new());
         }
         let mut meter = Meter::new(charge);
-        for c in &lists {
-            meter.list(c.list.docs.len(), None)?;
+        if !meter.is_free() {
+            for c in &lists {
+                meter.list(c.list.docs.len(), None)?;
+            }
         }
         if dense(&lists) {
             meter.rest()?;
             return Ok(summed(&mut lists, k, accept));
         }
-        walk(lists, k, accept, Read::new(meter))
+        if !meter.is_free() {
+            return held(lists, k, accept, meter);
+        }
+        let Ok(hits) = walk(lists, k, accept, ());
+        Ok(hits)
     }
 
     /// A cursor at the head of each list the query has a dimension in.
@@ -622,7 +636,9 @@ fn best(heap: BinaryHeap<ByScore>) -> Vec<(DocId, f32)> {
 /// can drift.
 ///
 /// Made twice, as the text index's is: over a `tally` that counts nothing,
-/// and over a budget's ([`crate::text::charge::Read`]).
+/// and over a budget's ([`crate::text::charge::Read`]). Its lists are asked
+/// in one loop in both ([`Tally::APART`] is the text index's): apart, a
+/// budget's walk took 1.5% to 3.5% more cycles here.
 #[cfg(feature = "sparse")]
 fn walk<T: Tally>(
     found: Vec<Cursor>,
@@ -677,17 +693,7 @@ fn walk<T: Tally>(
             continue;
         }
         let mut score = 0.0f64;
-        let mut driving = cursors[pivot..].iter_mut();
-        if T::APART {
-            for c in driving.by_ref() {
-                if c.list.docs.get(c.at) == Some(&doc) {
-                    score += c.weight * c.list.weights[c.at] as f64;
-                    c.at += 1;
-                    break;
-                }
-            }
-        }
-        for c in driving {
+        for c in cursors[pivot..].iter_mut() {
             if c.list.docs.get(c.at) == Some(&doc) {
                 score += c.weight * c.list.weights[c.at] as f64;
                 c.at += 1;
@@ -712,6 +718,19 @@ fn walk<T: Tally>(
     }
     tally.turn(&cursors, pivot)?;
     Ok(best(heap))
+}
+
+/// The walk a budget holds: one copy, called, that the other's makes no
+/// room for.
+#[cfg(all(feature = "sparse", feature = "statements"))]
+#[inline(never)]
+fn held(
+    found: Vec<Cursor>,
+    k: usize,
+    accept: &dyn Fn(DocId) -> bool,
+    meter: Meter,
+) -> Result<Vec<(DocId, f32)>> {
+    walk(found, k, accept, Read::new(meter))
 }
 
 /// Ids summed at a time by [`summed`]: their sums are 512 KB, the most a

@@ -42,8 +42,8 @@ pub(crate) trait Place {
 #[cfg(any(feature = "text", feature = "sparse"))]
 pub(crate) trait Tally {
     type Refusal;
-    /// Whether the driving lists after the first to hold a document are
-    /// asked in a loop of their own. Of two lists the second's answer is
+    /// Whether the text index's walk asks the driving lists after the first
+    /// to hold a document in a loop of their own. Of two lists the second's answer is
     /// the first's turned round, for a processor that tells the jump of a
     /// list holding the document from that of one that does not: Apple's
     /// M1 knows a jump by where it goes and bits 2 to 5 of where it
