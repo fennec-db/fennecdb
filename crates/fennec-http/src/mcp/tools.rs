@@ -1368,7 +1368,7 @@ fn write(ctx: &Ctx, args: Args) -> Checked<String> {
             ))
         }
     }
-    answered(through_query(ctx, text, &params))
+    answered(through_query(ctx, text, params))
 }
 
 // ------------------------------------------------------------ named statements

@@ -770,17 +770,17 @@ fn numbers_at(
     // A number written with a fraction or an exponent: only a list holding
     // one can hide a rounding in a whole `f32`.
     let mut floats = false;
-    // Natively a request's budget of values is charged one at every eighth
-    // `f32`, an eighth of a `Value`; at every second where each number is
-    // kept as written too, eight bytes more, which a json field then takes
-    // as a `Value` each (`read_listed`): a vector field's text is not
-    // charged as a json field's would be, nor the other way. Given back
-    // where the tokens read the list instead, a value each
-    // (`engine/room.rs`).
+    // Natively a request's budget of values is charged one for every
+    // eight `f32`s, an eighth of a `Value`; one for every two where each
+    // number is kept as written too, eight bytes more, which a json field
+    // then takes as a `Value` each (`read_listed`): a vector field's text is
+    // not charged as a json field's would be, nor the other way. Sixteen at
+    // a time, given back where the tokens read the list instead, a value
+    // each (`engine/room.rs`).
     #[cfg(not(target_arch = "wasm32"))]
-    let every = match kept.is_some() {
+    let shift = match kept.is_some() {
         true => 1,
-        false => 7,
+        false => 3,
     };
     #[cfg(not(target_arch = "wasm32"))]
     let mut charged = fennec_core::engine::Charged(0);
@@ -813,10 +813,8 @@ fn numbers_at(
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(x) = fennec_core::num::clinger(b, &mut i, &mut float) {
             floats |= float;
-            if v.len() & every == 0 {
-                charged.one().ok()?;
-            }
             v.push(x as f32);
+            charged.every(v.len(), shift).ok()?;
             if let Some(k) = kept.as_deref_mut() {
                 match float {
                     true => k.keep(keeping, &v, x.to_bits(), false, b.len()),
@@ -840,9 +838,10 @@ fn numbers_at(
                 // Past the byte `get` found.
                 #[allow(clippy::arithmetic_side_effects)]
                 Some(b']') => {
+                    let len = v.len();
                     let read = closed(v, i + 1, floats);
                     if read.is_some() {
-                        charged.kept();
+                        charged.rest(len, shift).ok()?;
                     }
                     return read;
                 }
@@ -907,10 +906,6 @@ fn numbers_at(
         let text = src.get(s..i)?;
         floats |= float;
         #[cfg(not(target_arch = "wasm32"))]
-        if v.len() & every == 0 {
-            charged.one().ok()?;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
         let bits;
         v.push(match float {
             true => {
@@ -934,6 +929,8 @@ fn numbers_at(
         if let Some(k) = kept.as_deref_mut() {
             k.keep(keeping, &v, bits, !float, b.len());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        charged.every(v.len(), shift).ok()?;
         while space(i) {
             // Past the space `space` found.
             #[allow(clippy::arithmetic_side_effects)]
@@ -948,10 +945,12 @@ fn numbers_at(
             // Past the byte `get` found.
             #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let len = v.len();
                 let read = closed(v, i + 1, floats);
                 #[cfg(not(target_arch = "wasm32"))]
                 if read.is_some() {
-                    charged.kept();
+                    charged.rest(len, shift).ok()?;
                 }
                 return read;
             }
@@ -973,8 +972,8 @@ fn values_at(src: &str, b: &[u8], mut i: usize) -> Option<(Vec<fennec_core::valu
     let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
     let space = |i: usize| matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r'));
     let mut v = Vec::new();
-    // A value of the request's budget each, given back where the tokens
-    // read the list instead (`engine/room.rs`).
+    // A value of the request's budget each, sixteen at a time, given back
+    // where the tokens read the list instead (`engine/room.rs`).
     let mut charged = fennec_core::engine::Charged(0);
     // Past the `[` the lexer found at `i`.
     #[allow(clippy::arithmetic_side_effects)]
@@ -1058,8 +1057,8 @@ fn values_at(src: &str, b: &[u8], mut i: usize) -> Option<(Vec<fennec_core::valu
                 }
             }
         };
-        charged.one().ok()?;
         v.push(x);
+        charged.every(v.len(), 0).ok()?;
         while space(i) {
             // Past the space `space` found.
             #[allow(clippy::arithmetic_side_effects)]
@@ -1074,7 +1073,7 @@ fn values_at(src: &str, b: &[u8], mut i: usize) -> Option<(Vec<fennec_core::valu
             // Past the byte `get` found.
             #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => {
-                charged.kept();
+                charged.rest(v.len(), 0).ok()?;
                 return Some((v, i + 1));
             }
             _ => return None,
@@ -1732,13 +1731,19 @@ fn room(out: &mut Vec<Token>) -> Result<()> {
     fennec_core::engine::read_on()
 }
 
-/// A token of the request's budget of values (`fennec_core`'s
-/// `engine/room.rs`): natively the list grows as a `Vec` does, and a
-/// request stops reading where its budget is spent.
+/// The request's budget of values charged for the tokens (`fennec_core`'s
+/// `engine/room.rs`), sixteen ahead -- at most fifteen more than a text
+/// holds -- a thread-local being a call on macOS: natively the list grows
+/// as a `Vec` does, and a request stops reading where its budget is spent.
+// The browser module's grows the list, and both are called alike.
+#[allow(clippy::ptr_arg)]
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
-fn room(_: &mut Vec<Token>) -> Result<()> {
-    fennec_core::engine::read_on()
+fn room(out: &mut Vec<Token>) -> Result<()> {
+    match out.len() & 15 {
+        0 => fennec_core::engine::charge(16),
+        _ => Ok(()),
+    }
 }
 
 // The tests count their inputs freely: no bytes of theirs come from outside.

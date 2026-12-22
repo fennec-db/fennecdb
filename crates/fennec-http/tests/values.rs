@@ -112,10 +112,11 @@ fn a_query_reads_its_budget_to_the_value_and_is_refused_past_it() {
     // Its statement kept: the text is read once (`api::parsed`), and the
     // body's values are each request's whole count.
     assert_eq!(query(n.port, sql, "[[\"x\"]]").0, 200);
-    // The text a value, the list one, and its elements.
-    let a = query(n.port, sql, &format!("[{}]", strings(MAX - 2)));
+    // The body's two members a value each, the list parameter one, and
+    // its elements.
+    let a = query(n.port, sql, &format!("[{}]", strings(MAX - 3)));
     assert_eq!(a.0, 200, "{}", a.1);
-    past(&query(n.port, sql, &format!("[{}]", strings(MAX - 1))));
+    past(&query(n.port, sql, &format!("[{}]", strings(MAX - 2))));
     // The next request has its own.
     assert_eq!(query(n.port, sql, "[[\"x\"]]").0, 200);
 }

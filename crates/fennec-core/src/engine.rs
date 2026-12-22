@@ -67,7 +67,7 @@ pub use room::no_room_for_answer;
 pub(crate) use room::short;
 pub use room::{asked_back, read_on, refused, set_short};
 #[cfg(not(target_arch = "wasm32"))]
-pub use room::{give_back, Charged, Values, PAST_VALUES};
+pub use room::{charge, give_back, Charged, Values, PAST_VALUES};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]

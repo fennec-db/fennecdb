@@ -670,6 +670,9 @@ pub fn error_to_string(e: &Error) -> String {
 
 pub fn parse(src: &str) -> Result<Value> {
     let mut i = 0;
+    // The one value at the top; what it holds its lists and members count.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::engine::charge(1)?;
     let v = parse_value(src, &mut i)?;
     skip_ws(src, &mut i);
     if i != src.len() {
@@ -684,6 +687,8 @@ pub fn parse(src: &str) -> Result<Value> {
 /// document's member for a json field (`parse_documents_json`).
 pub fn parse_json(src: &str) -> Result<Value> {
     let mut i = 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::engine::charge(1)?;
     let v = parse_exact_at(src, &mut i, 0)?;
     skip_ws(src, &mut i);
     if i != src.len() {
@@ -699,9 +704,6 @@ fn parse_exact_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
         // A level under the limit its guard holds `depth` to.
         #[allow(clippy::arithmetic_side_effects)]
         Some(b'[') if depth < crate::value::MAX_JSON_DEPTH => {
-            // The list itself is a value: `[[],[],..]` makes one each.
-            #[cfg(not(target_arch = "wasm32"))]
-            crate::engine::read_on()?;
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(v) = exact_numbers(s, i) {
                 return Ok(Value::List(v));
@@ -726,9 +728,9 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
     #[allow(clippy::arithmetic_side_effects)]
     let mut j = *i + 1;
     let mut out = Vec::new();
-    // Each number a value of the request's budget, given back where the
-    // general path reads the list instead -- and charges it again, or
-    // refuses it past the budget (`engine/room.rs`).
+    // Each number a value of the request's budget, sixteen at a time, given
+    // back where the general path reads the list instead -- and charges it
+    // again, or refuses it past the budget (`engine/room.rs`).
     let mut charged = crate::engine::Charged(0);
     let space = |j: &mut usize| {
         if b.get(*j).is_some_and(|&c| c <= b' ' || c >= 0x80) {
@@ -740,7 +742,6 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
         if !matches!(b.get(j), Some(b'-' | b'0'..=b'9')) {
             return None;
         }
-        charged.one().ok()?;
         let mut float = false;
         out.push(match crate::num::clinger(b, &mut j, &mut float) {
             // Clinger's path takes an integer of no more than 2^53.
@@ -760,6 +761,7 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
                 }
             }
         });
+        charged.every(out.len(), 0).ok()?;
         space(&mut j);
         match b.get(j) {
             // Past the byte `get` found.
@@ -768,8 +770,8 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
             // Past the byte `get` found.
             #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => {
+                charged.rest(out.len(), 0).ok()?;
                 *i = j + 1;
-                charged.kept();
                 return Some(out);
             }
             _ => return None,
@@ -817,8 +819,10 @@ fn parse_value(s: &str, i: &mut usize) -> Result<Value> {
 /// would otherwise take the stack down with a deep enough text.
 fn parse_value_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
     // The browser module stops reading where the call gave its reserve up:
-    // a value at a time, made a few bytes each; natively a request stops at
-    // its budget of values (`engine/room.rs`).
+    // a value at a time, made a few bytes each (`engine/room.rs`). Natively
+    // a request's budget of values is charged by the list or the document
+    // holding the value, sixteen at a time, and at the top by the reading.
+    #[cfg(target_arch = "wasm32")]
     crate::engine::read_on()?;
     skip_ws(s, i);
     let b = s.as_bytes();
@@ -978,8 +982,9 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
     // read a value at a time, as written where it did (`quick_vector`).
     let mut floats = false;
     // An `f32` is an eighth of a `Value`: a request's budget is charged one
-    // at each eighth, given back where the general path reads the list
-    // instead -- and charges it again, or refuses it past the budget.
+    // for each eight begun, sixteen at a time, given back where the general
+    // path reads the list instead -- and charges it again, or refuses it
+    // past the budget.
     let mut charged = crate::engine::Charged(0);
     // A space is looked for only where a byte could start one: a call a
     // side was an eighth of a vector's reading.
@@ -1004,10 +1009,8 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
                 }
             }
         };
-        if out.len() & 7 == 0 {
-            charged.one().ok()?;
-        }
         out.push(x as f32);
+        charged.every(out.len(), 3).ok()?;
         space(&mut j);
         match b.get(j) {
             // Past the byte `get` found.
@@ -1024,8 +1027,8 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
                 {
                     return None;
                 }
+                charged.rest(out.len(), 3).ok()?;
                 *i = end;
-                charged.kept();
                 return Some(out);
             }
             _ => return None,
@@ -1152,6 +1155,8 @@ pub fn exact_params(src: &str, list: Option<&str>, at: &[usize]) -> Result<Vec<(
     if b.get(i) != Some(&b'[') {
         // A single value is the one parameter.
         if at.first() == Some(&0) && list.is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::engine::charge(1)?;
             out.push((0, parse_exact_at(s, &mut i, 0)?));
         }
         return Ok(out);
@@ -1168,7 +1173,12 @@ pub fn exact_params(src: &str, list: Option<&str>, at: &[usize]) -> Result<Vec<(
             break;
         }
         match at.binary_search(&place).is_ok() {
-            true => out.push((place, parse_exact_at(s, &mut i, 0)?)),
+            true => {
+                // A parameter read again, held beside the one read first.
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::engine::charge(1)?;
+                out.push((place, parse_exact_at(s, &mut i, 0)?))
+            }
             false => skip_value(s, &mut i)?,
         }
         skip_ws(s, &mut i);
@@ -1210,6 +1220,8 @@ fn parse_array_at(s: &str, i: &mut usize, depth: usize, exact: bool) -> Result<V
             true => parse_exact_at(s, i, depth)?,
             false => parse_value_at(s, i, depth)?,
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        owed(items.len())?;
         skip_ws(s, i);
         match b.get(*i) {
             // Past the byte `get` found.
@@ -1224,7 +1236,35 @@ fn parse_array_at(s: &str, i: &mut usize, depth: usize, exact: bool) -> Result<V
             _ => return Err(Error::Query("expected `,` or `]` in JSON array".into())),
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    owed_rest(items.len())?;
     Ok(items)
+}
+
+/// What a list or a document read natively owes a request's budget of
+/// values, asked with its length after each element or member it took:
+/// sixty-four at a time, by the length's low bits, and the rest at its end
+/// ([`owed_rest`], `engine::charge`). Asked a value at a time, the
+/// thread-local -- a call on macOS -- cost a `[0,0,..]` parameter 1.24 ns
+/// a value more to read; with a counter of its own, sixteen at a time, 1.0;
+/// by the length's bits, 0.73 (docs/design/http.md#a-bodys-values).
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn owed(len: usize) -> Result<()> {
+    match len & 63 {
+        0 => crate::engine::charge(64),
+        _ => Ok(()),
+    }
+}
+
+/// [`owed`] at the list's or the document's end: what it left.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn owed_rest(len: usize) -> Result<()> {
+    match len & 63 {
+        0 => Ok(()),
+        n => crate::engine::charge(n as u64),
+    }
 }
 
 /// [`parse_array_at`] of a query's parameters, those at the places `at`
@@ -1257,6 +1297,8 @@ fn array_at_places(s: &str, i: &mut usize, at: &[usize]) -> Result<Vec<Value>> {
             Some(_) => parse_exact_at(s, i, 0)?,
             None => parse_value_at(s, i, 0)?,
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        owed(items.len())?;
         skip_ws(s, i);
         match b.get(*i) {
             // Past the byte `get` found.
@@ -1271,6 +1313,8 @@ fn array_at_places(s: &str, i: &mut usize, at: &[usize]) -> Result<Vec<Value>> {
             _ => return Err(Error::Query("expected `,` or `]` in JSON array".into())),
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    owed_rest(items.len())?;
     Ok(items)
 }
 
@@ -1737,6 +1781,8 @@ fn parse_members(
             parse_value_at(s, i, depth)?
         };
         out.push((key, value));
+        #[cfg(not(target_arch = "wasm32"))]
+        owed(out.len())?;
         skip_ws(s, i);
         match b.get(*i) {
             // Past the byte `get` found.
@@ -1755,6 +1801,8 @@ fn parse_members(
             }
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    owed_rest(out.len())?;
     Ok(out)
 }
 
@@ -2836,7 +2884,7 @@ mod tests {
         // Empty lists read as written are values too.
         {
             let _b = Values::budget(10);
-            assert!(parse_json(&format!("[{}]", vec!["[]"; 10].join(","))).is_err());
+            assert!(parse_json(&format!("[{}]", ["[]"; 10].join(","))).is_err());
         }
         // No budget on this thread: nothing refused.
         assert_eq!(parse_params(&list(100_000)).unwrap().len(), 100_000);

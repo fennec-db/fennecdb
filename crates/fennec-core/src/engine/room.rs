@@ -91,21 +91,34 @@ pub fn read_on() -> Result<()> {
     }
 }
 
-/// What reads a statement or its parameters, asked once a value it makes:
-/// refused -- the request with it, before anything runs -- once the
-/// thread's budget ([`Values`]) is spent. One thread-local countdown: a
-/// value cost 0.7-0.9 ns more to read on macOS, where a thread-local is a
-/// call, and nothing measurable on a document of 1 KiB.
+/// [`charge`] of one value.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
 pub fn read_on() -> Result<()> {
-    LEFT.with(|left| match left.get() {
-        0 => Err(past_values()),
-        // Above 0: the arm before takes 0.
-        #[allow(clippy::arithmetic_side_effects)]
-        n => {
-            left.set(n - 1);
+    charge(1)
+}
+
+/// `n` values more of the thread's budget ([`Values`]), or the refusal --
+/// the request's, before anything runs -- once it would be spent, the
+/// budget then spent whole. Asked a value at a time, the thread-local -- a
+/// call on macOS -- cost a `[0,0,..]` parameter 1.24 ns a value more to
+/// read, 10%, so the readers ask it seldom: a list's elements and a
+/// document's members sixty-four at a time by their length's low bits and
+/// the rest at the end, a text's tokens and expressions sixteen ahead, a
+/// quick list's numbers sixteen values at a time -- 0.74 ns a value, 5.9%,
+/// most of it the test of the length in the loop
+/// (docs/design/http.md#a-bodys-values).
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+pub fn charge(n: u64) -> Result<()> {
+    LEFT.with(|left| match left.get().checked_sub(n) {
+        Some(rest) => {
+            left.set(rest);
             Ok(())
+        }
+        None => {
+            left.set(0);
+            Err(past_values())
         }
     })
 }
@@ -155,23 +168,45 @@ pub struct Charged(pub u64);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Charged {
-    /// One more charged, or the refusal past the budget.
+    /// `n` more charged, or the refusal past the budget.
     #[inline(always)]
-    pub fn one(&mut self) -> Result<()> {
-        read_on()?;
-        // As many as `read_on` let through: under `u64::MAX`.
+    pub fn n(&mut self, n: u64) -> Result<()> {
+        charge(n)?;
+        // As many as `charge` let through: under `u64::MAX`.
         #[allow(clippy::arithmetic_side_effects)]
         {
-            self.0 += 1;
+            self.0 += n;
         }
         Ok(())
     }
 
-    /// The list was read: what it charged stays charged.
+    /// Asked with a list's length after each item it takes: a value for
+    /// every `1 << shift` items, sixteen at a time.
     #[inline(always)]
-    pub fn kept(&mut self) {
-        self.0 = 0;
+    pub fn every(&mut self, len: usize, shift: u32) -> Result<()> {
+        // `16 << shift` is at most 2^9 here: a power of two less one.
+        #[allow(clippy::arithmetic_side_effects)]
+        match len & ((16 << shift) - 1) {
+            0 => self.n(16),
+            _ => Ok(()),
+        }
     }
+
+    /// At the list's end, what [`Self::every`] left: a value for every
+    /// `1 << shift` items begun. The list is then read, and what it charged
+    /// stays charged.
+    #[inline(always)]
+    pub fn rest(&mut self, len: usize, shift: u32) -> Result<()> {
+        // Under `16 << shift`, rounded up to whole values: no overflow.
+        #[allow(clippy::arithmetic_side_effects)]
+        let n = ((len & ((16 << shift) - 1)) + (1 << shift) - 1) >> shift;
+        if n > 0 {
+            self.n(n as u64)?;
+        }
+        self.0 = 0;
+        Ok(())
+    }
+
 }
 
 #[cfg(not(target_arch = "wasm32"))]
