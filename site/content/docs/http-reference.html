@@ -687,7 +687,10 @@ reads into more than 4194304 values, the ceiling is 4194304</code> — before
 anything runs: no write, no <code>Idempotency-Key</code> kept, no wait for
 another write's fsync. A <code>/batch</code>'s lines share the one count,
 its refusal naming the line (<code>(batch line 3)</code>); a request held by
-<code>Fennec-Wait</code> counts afresh at each run. A 64 MiB body of
+<code>Fennec-Wait</code> counts afresh at each run. Every route that reads a
+body is held to it — a node's admin routes, a change feed's consumers, a
+webhook's event — and so is a router's query across tenants, before a
+tenant is asked. A 64 MiB body of
 <code>[0,0,…]</code> is 33.5 million values, which read as parameters took
 1.07 GiB and as a <code>json</code> field's more than 3 GiB: the bound holds
 such a request near 200 MiB (<a href="/docs/limits#fixed-limits">Limits</a>).</p>
