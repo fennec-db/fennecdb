@@ -381,6 +381,7 @@ impl SparseIndex {
     ) -> Vec<(DocId, f32)> {
         match self.never {}
     }
+    #[cfg(feature = "statements")]
     pub fn search_charged(
         &self,
         query: &[(u32, f32)],

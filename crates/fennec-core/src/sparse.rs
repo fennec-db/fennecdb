@@ -27,10 +27,10 @@
 #![cfg_attr(not(feature = "sparse"), allow(dead_code, unused_imports))]
 use crate::error::{Error, Result};
 #[cfg(all(feature = "sparse", feature = "statements"))]
-use crate::text::charge::{Meter, Read};
+use crate::text::charge::{Charge, Meter, Read};
 #[cfg(feature = "sparse")]
 use crate::text::charge::{Place, Tally};
-use crate::text::{ByScore, Charge};
+use crate::text::ByScore;
 use crate::value::DocId;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -548,20 +548,6 @@ impl SparseIndex {
         walk(lists, k, accept, Read::new(meter))
     }
 
-    /// A build that holds no budget -- the browser module -- searches as it
-    /// did.
-    #[cfg(not(feature = "statements"))]
-    #[inline(always)]
-    pub fn search_charged(
-        &self,
-        query: &[(u32, f32)],
-        k: usize,
-        accept: &dyn Fn(DocId) -> bool,
-        _: Charge,
-    ) -> Result<Vec<(DocId, f32)>> {
-        Ok(self.search(query, k, accept))
-    }
-
     /// A cursor at the head of each list the query has a dimension in.
     fn cursors(&self, query: &[(u32, f32)]) -> Vec<Cursor<'_>> {
         let mut found: Vec<Cursor> = Vec::with_capacity(query.len());
@@ -1077,7 +1063,7 @@ mod tests {
                 q.sort_by_key(|x| x.0);
                 q.dedup_by_key(|x| x.0);
                 let k = [1, 10, 50][i % 3];
-                let accept = |d: DocId| i % 5 != 0 || d % 2 == 0;
+                let accept = |d: DocId| i % 5 != 0 || d.is_multiple_of(2);
                 let held = |rows: usize| {
                     let read = std::cell::Cell::new(0);
                     let charge = |n: usize| {

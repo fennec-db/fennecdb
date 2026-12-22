@@ -15366,8 +15366,13 @@ impl Database {
             // Charged the documents it reads off its dimensions' lists, as
             // `match` is its words': a dimension every document has reads
             // every row for its page.
-            let charge = |n| self.examine(n);
-            let hits = ix.search_charged(&q, want, &accept, self.budgeted(&charge))?;
+            #[cfg(feature = "statements")]
+            let hits = {
+                let charge = |n| self.examine(n);
+                ix.search_charged(&q, want, &accept, self.budgeted(&charge))?
+            };
+            #[cfg(not(feature = "statements"))]
+            let hits = ix.search(&q, want, &accept);
             plan(|| {
                 format!(
                     "near: the inverted index on {field}, {} dimensions, {} ranked",
