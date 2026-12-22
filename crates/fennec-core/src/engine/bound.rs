@@ -578,12 +578,12 @@ impl Database {
         // noted whether they all stood or one refused, the time being spent
         // either way.
         let mut timed = vec![(None, Duration::ZERO); w.bound.len()];
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match super::call::in_call() {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || match super::call::in_call() {
                 false => self.bounded(|db| db.runs(&w, &mut timed)),
                 true => self.runs(&w, &mut timed),
-            }
-        }));
+            },
+        ));
         self.registry.swap_beside();
         self.clock = clock;
         self.unbound = unbound;

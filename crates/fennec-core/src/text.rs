@@ -892,7 +892,8 @@ impl TextIndex {
         F: Fn(DocId) -> bool,
     {
         // Charged nothing, it is refused nothing.
-        self.search_charged(query, k, accept, within, |_| Ok(())).unwrap_or_default()
+        self.search_charged(query, k, accept, within, |_| Ok(()))
+            .unwrap_or_default()
     }
 
     /// [`Self::search_within`], `charge` handed the documents its terms'
@@ -1206,7 +1207,11 @@ impl TextIndex {
         if !cfg!(feature = "statements") {
             return 0;
         }
-        let own: usize = qtf.keys().filter_map(|t| self.postings.get(t)).map(|l| l.len()).sum();
+        let own: usize = qtf
+            .keys()
+            .filter_map(|t| self.postings.get(t))
+            .map(|l| l.len())
+            .sum();
         let near: usize = reach.iter().flat_map(|r| &r.found).map(|f| f.2.len()).sum();
         own + near
     }
@@ -1798,7 +1803,8 @@ mod tests {
 
     /// Every document a plain `query` scores above zero.
     fn matching(ix: &TextIndex, query: &str) -> Vec<DocId> {
-        ix.scored(query, Loose::default(), None, |_| Ok(())).unwrap()
+        ix.scored(query, Loose::default(), None, |_| Ok(()))
+            .unwrap()
     }
 
     #[test]
@@ -2134,7 +2140,9 @@ mod tests {
                 let a = without
                     .search_loose(q, 10, test, Some(alice), loose, |_| Ok(()))
                     .unwrap();
-                let b = with.search_loose(q, 10, test, Some(alice), loose, |_| Ok(())).unwrap();
+                let b = with
+                    .search_loose(q, 10, test, Some(alice), loose, |_| Ok(()))
+                    .unwrap();
                 assert_eq!(a, b, "{q} {loose:?}");
                 let a = without.scored(q, loose, Some(alice), |_| Ok(())).unwrap();
                 let b = with.scored(q, loose, Some(alice), |_| Ok(())).unwrap();
@@ -2152,7 +2160,11 @@ mod tests {
             let plain = Loose::default();
             let mine = |ids: Vec<DocId>| ids.into_iter().filter(|d| test(*d)).collect::<Vec<_>>();
             let a = mine(without.scored(q, plain, Some(alice), |_| Ok(())).unwrap());
-            assert_eq!(a, mine(with.scored(q, plain, Some(alice), |_| Ok(())).unwrap()), "{q}");
+            assert_eq!(
+                a,
+                mine(with.scored(q, plain, Some(alice), |_| Ok(())).unwrap()),
+                "{q}"
+            );
             assert!(a.contains(&1), "{q}");
             let keys = |ix: &TextIndex, reads: Reads| {
                 let mut k: Vec<String> = ix.read_terms(q, reads).into_keys().collect();
@@ -2677,7 +2689,11 @@ mod tests {
             fuzzy: 0,
             prefix: true,
         };
-        let loose = |q: &str, l: Loose| ids(&ix.search_loose(q, 10, |_| true, None, l, |_| Ok(())).unwrap());
+        let loose = |q: &str, l: Loose| {
+            ids(&ix
+                .search_loose(q, 10, |_| true, None, l, |_| Ok(()))
+                .unwrap())
+        };
         assert!(ix.search("databse", 10, |_| true).is_empty());
         // Seven letters take one edit: `databases` is two away.
         assert_eq!(loose("databse", fuzzy()), [1]);
@@ -2705,7 +2721,10 @@ mod tests {
             prefix: true,
         };
         assert_eq!(loose("datbas", both), [1, 2]);
-        assert_eq!(ix.scored("databasse", fuzzy(), None, |_| Ok(())).unwrap(), [1, 2]);
+        assert_eq!(
+            ix.scored("databasse", fuzzy(), None, |_| Ok(())).unwrap(),
+            [1, 2]
+        );
         let mut words = ix.loose_words("databasse indexes", fuzzy(), None).unwrap();
         words.sort_unstable();
         assert_eq!(words, ["database", "databases"]);
@@ -2745,7 +2764,9 @@ mod tests {
                     1 => misspelt(&mut rng, w),
                     _ => w.chars().take(2 + rng.upto(w.len() - 1)).collect(),
                 };
-                let hits = ix.search_loose(&q, 1_000, |_| true, None, loose, |_| Ok(())).unwrap();
+                let hits = ix
+                    .search_loose(&q, 1_000, |_| true, None, loose, |_| Ok(()))
+                    .unwrap();
                 let holds = |d: DocId| docs[d as usize].contains(&q.as_str());
                 let first_variant = hits.iter().position(|h| !holds(h.0)).unwrap_or(hits.len());
                 assert!(
@@ -2805,7 +2826,9 @@ mod tests {
                     let odd = rng.upto(4) == 0;
                     let accept = |d: DocId| !odd || d.is_multiple_of(2);
                     let want = ix.search_loose_unpruned(&query, k, accept, loose);
-                    let got = ix.search_loose(&query, k, accept, None, loose, |_| Ok(())).unwrap();
+                    let got = ix
+                        .search_loose(&query, k, accept, None, loose, |_| Ok(()))
+                        .unwrap();
                     assert_eq!(
                         ids(&want),
                         ids(&got),
@@ -2833,7 +2856,9 @@ mod tests {
             fuzzy: 0,
             prefix: true,
         };
-        let hits = ix.search_loose("pre", 5, |_| true, None, prefix, |_| Ok(())).unwrap();
+        let hits = ix
+            .search_loose("pre", 5, |_| true, None, prefix, |_| Ok(()))
+            .unwrap();
         assert_eq!(hits.len(), 5);
         ix.insert(MAX_EXPANSIONS as u64, "prez");
         let e = ix
@@ -2841,7 +2866,9 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("refused rather than cut"), "{e}");
         assert!(ix.scored("pre", prefix, None, |_| Ok(())).is_err());
-        assert!(ix.search_loose("pre1", 5, |_| true, None, prefix, |_| Ok(())).is_ok());
+        assert!(ix
+            .search_loose("pre1", 5, |_| true, None, prefix, |_| Ok(()))
+            .is_ok());
     }
 
     /// The sorted words, once a loose `match` has made them, are kept up
@@ -2969,7 +2996,11 @@ mod tests {
                     b.sort_unstable();
                     assert_eq!(a, b, "{at} {q:?}");
                     let rows = ix.scored(q, loose, None, |_| Ok(())).unwrap();
-                    assert_eq!(rows, fresh.scored(q, loose, None, |_| Ok(())).unwrap(), "{at} {q:?}");
+                    assert_eq!(
+                        rows,
+                        fresh.scored(q, loose, None, |_| Ok(())).unwrap(),
+                        "{at} {q:?}"
+                    );
                 }
             }
         }

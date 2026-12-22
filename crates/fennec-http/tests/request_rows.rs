@@ -45,7 +45,9 @@ fn node(rows: usize) -> Node {
         for (c, n) in [("small", 1000), ("large", 2000)] {
             let made = format!("create collection {c} (n int, k text)");
             db.execute(&fennec_ql::parse_one(&made).unwrap()).unwrap();
-            let docs: Vec<String> = (0..n).map(|i| format!("{{n: {i}, k: 'k{}'}}", i % 5)).collect();
+            let docs: Vec<String> = (0..n)
+                .map(|i| format!("{{n: {i}, k: 'k{}'}}", i % 5))
+                .collect();
             let put = format!("put {c} [{}]", docs.join(", "));
             db.execute(&fennec_ql::parse_one(&put).unwrap()).unwrap();
         }
@@ -111,7 +113,10 @@ impl Node {
             }
         }
         let out = String::from_utf8_lossy(&out).into_owned();
-        let body = out.split_once("\r\n\r\n").map_or("", |(_, b)| b).to_string();
+        let body = out
+            .split_once("\r\n\r\n")
+            .map_or("", |(_, b)| b)
+            .to_string();
         Answer {
             status: out[9..12].parse().unwrap(),
             body,
@@ -131,8 +136,9 @@ impl Node {
         let body = format!(
             r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"query","arguments":{args},"_meta":{{"io.modelcontextprotocol/protocolVersion":"{MODERN}","io.modelcontextprotocol/clientCapabilities":{{}},"io.modelcontextprotocol/clientInfo":{{"name":"test","version":"1"}}}}}}}}"#
         );
-        let headers =
-            format!("MCP-Protocol-Version: {MODERN}\r\nMcp-Method: tools/call\r\nMcp-Name: query\r\n");
+        let headers = format!(
+            "MCP-Protocol-Version: {MODERN}\r\nMcp-Method: tools/call\r\nMcp-Name: query\r\n"
+        );
         self.ask(token, "POST", "/_mcp", &headers, &body)
     }
 }
@@ -146,7 +152,12 @@ fn a_scoped_request_past_its_rows_is_refused_on_every_route() {
     let node = node(BOUND);
     let alice = node.scoped();
     let refused = |a: &Answer, what: &str| {
-        assert!(a.body.contains("--request-max-rows"), "{what}: {} {}", a.status, a.body);
+        assert!(
+            a.body.contains("--request-max-rows"),
+            "{what}: {} {}",
+            a.status,
+            a.body
+        );
     };
     // `/query`: a scan of a thousand rows, then of two thousand.
     let a = node.query(&alice, "get small select n where n = -1");
@@ -155,7 +166,10 @@ fn a_scoped_request_past_its_rows_is_refused_on_every_route() {
     assert_eq!(a.status, 400, "{}", a.body);
     refused(&a, "/query");
     // `/batch`: two scans of a thousand, one budget for both.
-    let batch = [line("get small select n where n = -1"), line("get small select n where n = -2")];
+    let batch = [
+        line("get small select n where n = -1"),
+        line("get small select n where n = -2"),
+    ];
     let a = node.ask(&alice, "POST", "/batch", "", &batch.join("\n"));
     assert_eq!(a.status, 400, "{}", a.body);
     refused(&a, "/batch");
@@ -206,7 +220,10 @@ fn the_server_token_and_a_bound_of_zero_are_unheld() {
         };
         let a = node.query(&caller, "get large select n where n = -1");
         assert_eq!(a.status, 200, "{rows}: {}", a.body);
-        let batch = [line("get large select n where n = -1"), line("get large select n where n = -2")];
+        let batch = [
+            line("get large select n where n = -1"),
+            line("get large select n where n = -2"),
+        ];
         let a = node.ask(&caller, "POST", "/batch", "", &batch.join("\n"));
         assert_eq!(a.status, 200, "{rows}: {}", a.body);
         let a = node.ask(&caller, "GET", "/large/changes", "", "");
