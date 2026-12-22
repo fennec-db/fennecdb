@@ -78,6 +78,7 @@ mod queues_docs;
 mod redis_docs;
 mod release;
 mod replica;
+mod request_rows;
 mod require;
 mod returning;
 mod rewrite;

@@ -33,11 +33,17 @@ use crate::schema::TextIndexSpec;
 #[cfg(feature = "text")]
 use crate::store::DocMap;
 use crate::value::DocId;
+pub use charge::{Charge, FREE};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 #[cfg(feature = "text")]
-use terms::{List, Postings, Terms};
+use {
+    charge::{Meter, Tally},
+    terms::{List, Postings, Terms},
+};
 
+// What a `match` is charged, where a budget holds it.
+mod charge;
 #[cfg(feature = "text")]
 mod terms;
 
@@ -827,11 +833,16 @@ impl TextIndex {
     /// the lists' sum (`ids_of`): never more than twice their count in
     /// ids -- where copying every list first held a query of 200 words,
     /// each in half of a million documents, as 100 million ids: 800 MB.
+    ///
+    /// Charged, where a budget holds it, the documents its terms' lists
+    /// hold, its variants' among them, before any is walked: the set is
+    /// made of every one.
     pub fn scored(
         &self,
         query: &str,
         loose: Loose,
         within: Option<&[DocId]>,
+        charge: Charge,
     ) -> Result<Vec<DocId>> {
         let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
         let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
@@ -852,6 +863,9 @@ impl TextIndex {
             None => Vec::new(),
             Some(read) => self.reach(read, loose, &qtf)?,
         };
+        let mut meter = Meter::new(charge);
+        self.reached(&qtf, &reach, within, &mut meter)?;
+        meter.rest()?;
         let unions = unions(&reach);
         let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
         Ok(ids_of(&cursors, most))
@@ -885,8 +899,30 @@ impl TextIndex {
     where
         F: Fn(DocId) -> bool,
     {
+        // Charged nothing, it is refused nothing.
+        self.search_charged(query, k, accept, within, FREE)
+            .unwrap_or_default()
+    }
+
+    /// [`Self::search_within`], charged the documents it reads off its
+    /// terms' lists as it reads them ([`charge::Read`]). The rows it hands over
+    /// say nothing of them -- `the`, in every row of a million, took 20 ms
+    /// for its 10 -- nor do the lists' lengths: beside a rarer word the
+    /// walk is that word's, `the` looked up in once a document of it, and
+    /// the same million rows took 0.4 ms.
+    pub fn search_charged<F>(
+        &self,
+        query: &str,
+        k: usize,
+        accept: F,
+        within: Option<&[DocId]>,
+        charge: Charge,
+    ) -> Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
         if k == 0 || self.lengths.len() == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         // The browser holds no scoped token to ask for it: left in, the
         // counting was 151 bytes brotli of its module.
@@ -896,12 +932,14 @@ impl TextIndex {
         let qtf = self.query_terms(query, reads);
         let (n, avgdl) = self.counted(within);
         let mut cursors: Vec<Cursor> = Vec::with_capacity(qtf.len());
+        let mut meter = Meter::new(charge);
         for (term, count) in &qtf {
             if let Some(list) = self.postings.get(term) {
+                meter.list(list.len(), within)?;
                 cursors.extend(self.cursor(list, *count as f32, n, within));
             }
         }
-        self.ranked(cursors, k, accept, avgdl)
+        self.walk(cursors, k, accept, avgdl, meter)
     }
 
     /// The terms of `query` as the index reads them ([`Self::read_words`]),
@@ -1038,6 +1076,9 @@ impl TextIndex {
     /// The variants are cursors as any term's, their ceilings their own,
     /// so MaxScore is as safe over them as over a plain query, which
     /// `pruning_never_changes_a_loose_answer` holds it to.
+    ///
+    /// Charged as a plain query is ([`Self::search_charged`]), and the
+    /// lists it merges before it merges them.
     pub fn search_loose<F>(
         &self,
         query: &str,
@@ -1045,12 +1086,13 @@ impl TextIndex {
         accept: F,
         within: Option<&[DocId]>,
         loose: Loose,
+        charge: Charge,
     ) -> Result<Vec<(DocId, f32)>>
     where
         F: Fn(DocId) -> bool,
     {
         if loose.is_plain() {
-            return Ok(self.search_within(query, k, accept, within));
+            return self.search_charged(query, k, accept, within, charge);
         }
         let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
         let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
@@ -1061,10 +1103,12 @@ impl TextIndex {
         }
         let qtf = self.query_terms(query, reads);
         let reach = self.reach(&read, loose, &qtf)?;
+        let mut meter = Meter::new(charge);
+        self.reached(&qtf, &reach, within, &mut meter)?;
         let (n, avgdl) = self.counted(within);
         let unions = unions(&reach);
         let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
-        Ok(self.ranked(cursors, k, accept, avgdl))
+        self.walk(cursors, k, accept, avgdl, meter)
     }
 
     /// The words of `query` a loose reading reads: each word's fold, what
@@ -1161,6 +1205,35 @@ impl TextIndex {
         Ok(out)
     }
 
+    /// The lists of `qtf`'s terms and of `reach`'s variants told to
+    /// `meter`, the variants of one distance charged where they are merged
+    /// (`unions`), before one is.
+    fn reached(
+        &self,
+        qtf: &Map<String, u32>,
+        reach: &[Reach],
+        within: Option<&[DocId]>,
+        meter: &mut Meter,
+    ) -> Result<()> {
+        if meter.is_free() {
+            return Ok(());
+        }
+        for list in qtf.keys().filter_map(|t| self.postings.get(t)) {
+            meter.list(list.len(), within)?;
+        }
+        for r in reach {
+            let mut at = [0; NEAR_WEIGHT.len()];
+            r.found.iter().for_each(|f| at[f.1 as usize] += 1);
+            for f in &r.found {
+                match at[f.1 as usize] {
+                    1 => meter.list(f.2.len(), within)?,
+                    _ => meter.merged(f.2.len())?,
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The query's own terms' cursors, then each word's variants', a
     /// distance a cursor, scaled below the word's own (`search_loose`).
     #[allow(clippy::too_many_arguments)]
@@ -1236,18 +1309,68 @@ impl TextIndex {
         Ok(out)
     }
 
+    /// The ranking `cursors` make, charged to `meter` where a budget holds
+    /// it: by a walk of its own there ([`Self::held`]), so that one no
+    /// budget holds counts nothing and takes no instruction more.
+    #[inline(always)]
+    fn walk<F>(
+        &self,
+        cursors: Vec<Cursor>,
+        k: usize,
+        accept: F,
+        avgdl: f32,
+        meter: Meter,
+    ) -> Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
+        #[cfg(feature = "statements")]
+        if !meter.is_free() {
+            return self.held(cursors, k, accept, avgdl, meter);
+        }
+        #[cfg(not(feature = "statements"))]
+        let _ = meter;
+        let Ok(hits) = self.ranked(cursors, k, accept, avgdl, ());
+        Ok(hits)
+    }
+
+    /// The walk a budget holds ([`charge::Read`]): one copy, called, that
+    /// neither caller's own walk makes room for.
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    fn held<F>(
+        &self,
+        cursors: Vec<Cursor>,
+        k: usize,
+        accept: F,
+        avgdl: f32,
+        meter: Meter,
+    ) -> Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
+        self.ranked(cursors, k, accept, avgdl, charge::Read::new(meter))
+    }
+
     /// The first `k` documents `cursors` reach, best first. Natively in
     /// line with each caller, as the walk was before a loose `match` shared
     /// it: called, FiQA's `match` took 0.261 -> 0.269 ms p50; in line, 0.257.
     /// The browser module's `match` moved by noise alone either way, so it
     /// keeps one copy.
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
-    fn ranked<F>(&self, cursors: Vec<Cursor>, k: usize, accept: F, avgdl: f32) -> Vec<(DocId, f32)>
+    fn ranked<F, T: Tally>(
+        &self,
+        cursors: Vec<Cursor>,
+        k: usize,
+        accept: F,
+        avgdl: f32,
+        mut tally: T,
+    ) -> std::result::Result<Vec<(DocId, f32)>, T::Refusal>
     where
         F: Fn(DocId) -> bool,
     {
         if cursors.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let (k1, b) = (self.spec.k1(), self.spec.b());
 
@@ -1283,6 +1406,7 @@ impl TextIndex {
             // worst kept score still has to be compared against it, or the
             // tie-break on document id would depend on the pruning.
             while pivot < cursors.len() && reach[pivot + 1] < worst_kept {
+                tally.passed(&cursors, pivot);
                 pivot += 1;
             }
             if pivot == cursors.len() {
@@ -1301,8 +1425,12 @@ impl TextIndex {
                     }
                 }
             }
-            if doc == DocId::MAX {
-                break;
+            if doc >= tally.until() {
+                if doc == DocId::MAX {
+                    break;
+                }
+                tally.turn(&cursors, pivot)?;
+                continue;
             }
             let dl = self.lengths.get(doc).max(1) as f32;
             let denom_len = k1 * (1.0 - b + b * dl / avgdl);
@@ -1326,6 +1454,7 @@ impl TextIndex {
                     gave_up = true;
                     break;
                 }
+                tally.looked();
                 let c = &mut cursors[j];
                 // These are only ever asked about increasing document ids, so
                 // the search starts where the last one left off.
@@ -1344,10 +1473,11 @@ impl TextIndex {
                 }
             }
         }
+        tally.turn(&cursors, pivot)?;
 
         let mut out: Vec<(DocId, f32)> = heap.into_iter().map(|s| (s.1, s.0)).collect();
         out.sort_by(best_first);
-        out
+        Ok(out)
     }
 }
 
@@ -1748,7 +1878,7 @@ mod tests {
 
     /// Every document a plain `query` scores above zero.
     fn matching(ix: &TextIndex, query: &str) -> Vec<DocId> {
-        ix.scored(query, Loose::default(), None).unwrap()
+        ix.scored(query, Loose::default(), None, FREE).unwrap()
     }
 
     #[test]
@@ -2082,12 +2212,14 @@ mod tests {
             assert_eq!(a[0].0, 1, "{q}");
             for loose in [fuzzy, begun] {
                 let a = without
-                    .search_loose(q, 10, test, Some(alice), loose)
+                    .search_loose(q, 10, test, Some(alice), loose, FREE)
                     .unwrap();
-                let b = with.search_loose(q, 10, test, Some(alice), loose).unwrap();
+                let b = with
+                    .search_loose(q, 10, test, Some(alice), loose, FREE)
+                    .unwrap();
                 assert_eq!(a, b, "{q} {loose:?}");
-                let a = without.scored(q, loose, Some(alice)).unwrap();
-                let b = with.scored(q, loose, Some(alice)).unwrap();
+                let a = without.scored(q, loose, Some(alice), FREE).unwrap();
+                let b = with.scored(q, loose, Some(alice), FREE).unwrap();
                 let mine =
                     |ids: Vec<DocId>| ids.into_iter().filter(|d| test(*d)).collect::<Vec<_>>();
                 assert_eq!(mine(a), mine(b), "{q} {loose:?}");
@@ -2101,8 +2233,12 @@ mod tests {
             // engine holds it.
             let plain = Loose::default();
             let mine = |ids: Vec<DocId>| ids.into_iter().filter(|d| test(*d)).collect::<Vec<_>>();
-            let a = mine(without.scored(q, plain, Some(alice)).unwrap());
-            assert_eq!(a, mine(with.scored(q, plain, Some(alice)).unwrap()), "{q}");
+            let a = mine(without.scored(q, plain, Some(alice), FREE).unwrap());
+            assert_eq!(
+                a,
+                mine(with.scored(q, plain, Some(alice), FREE).unwrap()),
+                "{q}"
+            );
             assert!(a.contains(&1), "{q}");
             let keys = |ix: &TextIndex, reads: Reads| {
                 let mut k: Vec<String> = ix.read_terms(q, reads).into_keys().collect();
@@ -2300,6 +2436,126 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `query`'s ranking over a budget of `rows`: what it was charged, and
+    /// its hits, `None` where the budget refused it.
+    #[cfg(feature = "statements")]
+    fn held(
+        ix: &TextIndex,
+        (query, k, loose): (&str, usize, Loose),
+        accept: impl Fn(DocId) -> bool,
+        within: Option<&[DocId]>,
+        rows: usize,
+    ) -> (usize, Option<Vec<(DocId, f32)>>) {
+        let charged = std::cell::Cell::new(0);
+        let charge = |n: usize| {
+            charged.set(charged.get() + n);
+            match charged.get() > rows {
+                true => Err(Error::Query("past the rows".into())),
+                false => Ok(()),
+            }
+        };
+        let hits = ix.search_loose(query, k, accept, within, loose, Some(&charge));
+        (charged.get(), hits.ok())
+    }
+
+    /// Held to a budget, a ranking is the one it is without: ids, order and
+    /// scores to the bit, whatever the budget, so long as what it reads fits
+    /// it. One row less and it is refused, within a turn of the bound.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_budget_changes_no_answer_and_refuses_what_is_past_it() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let vocab = near_words(&mut rng, 200);
+        let mut ix = TextIndex::new(spec());
+        for id in 1..=8_000u64 {
+            let words: Vec<&str> = (0..3 + rng.upto(12))
+                .map(|_| match rng.upto(10) < 6 {
+                    true => vocab[rng.upto(3)].as_str(),
+                    false => vocab[rng.upto(vocab.len())].as_str(),
+                })
+                .collect();
+            ix.insert(id, &words.join(" "));
+        }
+        let mine: Vec<DocId> = (1..=8_000).filter(|d| d % 3 == 0).collect();
+        let bits = |h: &[(DocId, f32)]| h.iter().map(|h| (h.0, h.1.to_bits())).collect::<Vec<_>>();
+        let (mut fewer, mut turned) = (0, 0);
+        for i in 0..200 {
+            let words: Vec<&str> = (0..1 + rng.upto(5))
+                .map(|_| match rng.upto(10) < 4 {
+                    true => vocab[rng.upto(3)].as_str(),
+                    false => vocab[rng.upto(vocab.len())].as_str(),
+                })
+                .collect();
+            let query = words.join(" ");
+            let loose = Loose {
+                fuzzy: [0, 0, 1, 2][i % 4],
+                prefix: i % 8 > 5,
+            };
+            let q = (query.as_str(), [1, 10, 50][i % 3], loose);
+            // A scoped token's rows: what it reads and what BM25 counts.
+            let within = (i % 5 == 0).then_some(mine.as_slice());
+            let accept = |d: DocId| within.is_none_or(|w| w.binary_search(&d).is_ok());
+            let free = ix.search_loose(q.0, q.1, accept, within, loose, FREE);
+            let free = bits(&free.unwrap());
+            let (read, hits) = held(&ix, q, accept, within, usize::MAX - 1);
+            assert_eq!(free, bits(&hits.unwrap()), "{q:?}");
+            let every = std::cell::Cell::new(0);
+            let charge = |n: usize| {
+                every.set(every.get() + n);
+                Ok(())
+            };
+            ix.scored(q.0, loose, within, Some(&charge)).unwrap();
+            assert!(read <= every.get(), "{q:?}: {read} of {}", every.get());
+            fewer += (read * 2 < every.get()) as usize;
+            // Exactly what it read, the bound asked at every turn's end.
+            let (_, hits) = held(&ix, q, accept, within, read);
+            assert_eq!(free, bits(&hits.unwrap()), "{q:?}");
+            if read == 0 {
+                continue;
+            }
+            let (at, hits) = held(&ix, q, accept, within, read - 1);
+            assert!(hits.is_none() && at == read, "{q:?}: {at} of {read}");
+            // Far under it, it stops within a turn: at most `TURN`
+            // documents, each read off every list it has at most, past what
+            // is charged before the walk.
+            let (at, hits) = held(&ix, q, accept, within, read / 8);
+            assert!(hits.is_none() && at <= read, "{q:?}");
+            turned += (at < read) as usize;
+        }
+        assert!(fewer > 40, "{fewer} pruned to less than half");
+        assert!(turned > 40, "{turned} stopped before the walk's end");
+    }
+
+    /// The walk of a word every document holds, refused no further past the
+    /// bound than a turn: the documents it looked at are counted by the
+    /// filter each is asked.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_ranking_past_its_budget_stops_within_a_turn() {
+        let mut ix = TextIndex::new(spec());
+        for id in 1..=20_000u64 {
+            ix.insert(id, "common");
+        }
+        let looked = std::cell::Cell::new(0);
+        let accept = |_: DocId| {
+            looked.set(looked.get() + 1);
+            true
+        };
+        let q = ("common", 10, Loose::default());
+        for rows in [0, 1, 1_023, 1_024, 5_000, 19_999] {
+            looked.set(0);
+            assert!(held(&ix, q, accept, None, rows).1.is_none(), "{rows}");
+            let past = looked.get() - rows;
+            assert!(past <= charge::TURN, "{rows}: {past} past");
+        }
+        looked.set(0);
+        let (read, hits) = held(&ix, q, accept, None, 20_000);
+        assert_eq!(
+            (read, looked.get(), hits.unwrap().len()),
+            (20_000, 20_000, 10)
+        );
     }
 
     #[test]
@@ -2627,7 +2883,8 @@ mod tests {
             fuzzy: 0,
             prefix: true,
         };
-        let loose = |q: &str, l: Loose| ids(&ix.search_loose(q, 10, |_| true, None, l).unwrap());
+        let loose =
+            |q: &str, l: Loose| ids(&ix.search_loose(q, 10, |_| true, None, l, FREE).unwrap());
         assert!(ix.search("databse", 10, |_| true).is_empty());
         // Seven letters take one edit: `databases` is two away.
         assert_eq!(loose("databse", fuzzy()), [1]);
@@ -2655,7 +2912,7 @@ mod tests {
             prefix: true,
         };
         assert_eq!(loose("datbas", both), [1, 2]);
-        assert_eq!(ix.scored("databasse", fuzzy(), None).unwrap(), [1, 2]);
+        assert_eq!(ix.scored("databasse", fuzzy(), None, FREE).unwrap(), [1, 2]);
         let mut words = ix.loose_words("databasse indexes", fuzzy(), None).unwrap();
         words.sort_unstable();
         assert_eq!(words, ["database", "databases"]);
@@ -2695,7 +2952,9 @@ mod tests {
                     1 => misspelt(&mut rng, w),
                     _ => w.chars().take(2 + rng.upto(w.len() - 1)).collect(),
                 };
-                let hits = ix.search_loose(&q, 1_000, |_| true, None, loose).unwrap();
+                let hits = ix
+                    .search_loose(&q, 1_000, |_| true, None, loose, FREE)
+                    .unwrap();
                 let holds = |d: DocId| docs[d as usize].contains(&q.as_str());
                 let first_variant = hits.iter().position(|h| !holds(h.0)).unwrap_or(hits.len());
                 assert!(
@@ -2755,7 +3014,9 @@ mod tests {
                     let odd = rng.upto(4) == 0;
                     let accept = |d: DocId| !odd || d.is_multiple_of(2);
                     let want = ix.search_loose_unpruned(&query, k, accept, loose);
-                    let got = ix.search_loose(&query, k, accept, None, loose).unwrap();
+                    let got = ix
+                        .search_loose(&query, k, accept, None, loose, FREE)
+                        .unwrap();
                     assert_eq!(
                         ids(&want),
                         ids(&got),
@@ -2783,15 +3044,19 @@ mod tests {
             fuzzy: 0,
             prefix: true,
         };
-        let hits = ix.search_loose("pre", 5, |_| true, None, prefix).unwrap();
+        let hits = ix
+            .search_loose("pre", 5, |_| true, None, prefix, FREE)
+            .unwrap();
         assert_eq!(hits.len(), 5);
         ix.insert(MAX_EXPANSIONS as u64, "prez");
         let e = ix
-            .search_loose("pre", 5, |_| true, None, prefix)
+            .search_loose("pre", 5, |_| true, None, prefix, FREE)
             .unwrap_err();
         assert!(e.to_string().contains("refused rather than cut"), "{e}");
-        assert!(ix.scored("pre", prefix, None).is_err());
-        assert!(ix.search_loose("pre1", 5, |_| true, None, prefix).is_ok());
+        assert!(ix.scored("pre", prefix, None, FREE).is_err());
+        assert!(ix
+            .search_loose("pre1", 5, |_| true, None, prefix, FREE)
+            .is_ok());
     }
 
     /// The sorted words, once a loose `match` has made them, are kept up
@@ -2815,7 +3080,7 @@ mod tests {
                 ix.insert(id, &t);
                 docs.push((id, t));
             }
-            ix.search_loose("abcde", 10, |_| true, None, fuzzy())
+            ix.search_loose("abcde", 10, |_| true, None, fuzzy(), FREE)
                 .unwrap();
             for round in 0..300u64 {
                 let at = rng.upto(docs.len());
@@ -2918,8 +3183,12 @@ mod tests {
                     a.sort_unstable();
                     b.sort_unstable();
                     assert_eq!(a, b, "{at} {q:?}");
-                    let rows = ix.scored(q, loose, None).unwrap();
-                    assert_eq!(rows, fresh.scored(q, loose, None).unwrap(), "{at} {q:?}");
+                    let rows = ix.scored(q, loose, None, FREE).unwrap();
+                    assert_eq!(
+                        rows,
+                        fresh.scored(q, loose, None, FREE).unwrap(),
+                        "{at} {q:?}"
+                    );
                 }
             }
         }

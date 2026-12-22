@@ -483,7 +483,10 @@ end
     body's <code>retry_after_ms</code> past it; the server's token is not held. A call is a request too: it is held to
     <a href="#request-rate"><code>--request-rate</code></a> first, then to
     <code>--call-rate</code>. <code>--call-max-rows</code> bounds the rows
-    one call examines (<a href="/docs/limits#fixed-limits">Limits</a>).</li>
+    one call examines (<a href="/docs/limits#fixed-limits">Limits</a>),
+    and its body alone: the request it runs in is held to
+    <a href="#request-rows"><code>--request-max-rows</code></a> for its
+    other statements, and its call's rows are not counted there.</li>
   <li id="wakes"><b>Waking a bound statement.</b> A statement bound to a
     collection's writes (<a href="/docs/fennecql#write-bound-statements">Statements bound to
     writes</a>) runs in the block of the write that woke it, once a row.
@@ -865,6 +868,38 @@ messages   read,insert  where room in (get members select room where user = $jwt
     what the backend asks at its peak (<code>0</code> for none);
     <code>fennec_request_rate_refused_total</code> rising says the bound
     is biting.</li>
+  <li id="request-rows"><b>Rows a request examines.</b>
+    <code>--request-max-rows</code> holds each request of a scoped token
+    to 10 000 000 rows examined, counted where a call's are: as a scan, an
+    index or an ordered walk hands rows over, as a <code>lookup</code>
+    probes its children, as <code>near</code> returns rows, an exact one
+    measures its vectors, one through a sparse field's index walks its
+    dimensions' lists and one through a point index tests rows against its
+    filter, as <code>match</code> reads documents off its words' lists,
+    and before each facet pass, which over a filter's rows is charged no
+    more than those rows, whatever the collection holds, and far fewer
+    where the field's index answers it. A
+    <code>match</code> that ranks leaves most of a common word's list
+    unread beside a rarer word's, and is charged what it read; the common
+    word alone, or a <code>match</code> beside <code>order</code>,
+    <code>count</code> or an aggregate, reads every document its words
+    are in. A <code>/batch</code>'s
+    statements share one budget, and so does everything one request runs:
+    a collection's REST read or write, <code>/query</code>,
+    <code>/_schema</code>, an MCP tool call, a subscription's seed and
+    each of its turns after (past it, its <code>error</code> event, which
+    ends the stream), every run of a write held by
+    <code>Fennec-Wait</code> together. Past it the request is refused 400
+    naming the bound, a write it stopped put back, never an answer cut:
+    index what it filters, orders, counts or facets on, or page it. A
+    call's body is held to <code>--call-max-rows</code> instead, which its
+    definer chose, and gives the request back the rows it had; a statement
+    bound to a write runs under <code>--call-max-rows</code> too. At 0.04
+    to 0.1 µs a row, the default is 0.4 to 1 s of a core; on a collection
+    of a million rows a count, a <code>group</code> or a scan of every row
+    is a tenth of it. The server's token, and a server asking for no
+    token, is never held; <code>--request-max-rows 0</code> holds no
+    one.</li>
 </ul>
 
 <p>The server's own <code>--http-token</code> keeps full access alongside.</p>

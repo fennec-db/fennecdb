@@ -77,6 +77,7 @@
    "--replica-of": "value",
    "--replication-buffer": "value",
    "--replication-token": "value",
+   "--request-max-rows": "value",
    "--request-rate": "value",
    "--restore-from": "value",
    "--s3-endpoint": "value",

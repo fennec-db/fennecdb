@@ -37,6 +37,7 @@ mod providers;
 mod reach;
 mod replication;
 mod request_rate;
+mod request_rows;
 mod require;
 mod rules_first;
 mod scheduled;

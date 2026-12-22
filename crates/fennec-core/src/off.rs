@@ -281,6 +281,19 @@ impl TextIndex {
     {
         match self.never {}
     }
+    pub fn search_charged<F>(
+        &self,
+        query: &str,
+        k: usize,
+        accept: F,
+        within: Option<&[DocId]>,
+        charge: crate::text::Charge,
+    ) -> crate::error::Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
+        match self.never {}
+    }
     pub fn search_loose<F>(
         &self,
         query: &str,
@@ -288,6 +301,7 @@ impl TextIndex {
         accept: F,
         within: Option<&[DocId]>,
         loose: crate::text::Loose,
+        charge: crate::text::Charge,
     ) -> crate::error::Result<Vec<(DocId, f32)>>
     where
         F: Fn(DocId) -> bool,
@@ -299,6 +313,7 @@ impl TextIndex {
         query: &str,
         loose: crate::text::Loose,
         within: Option<&[DocId]>,
+        charge: crate::text::Charge,
     ) -> crate::error::Result<Vec<DocId>> {
         match self.never {}
     }
@@ -337,6 +352,9 @@ impl SparseIndex {
         match self.never {}
     }
     pub fn postings_count(&self) -> usize {
+        match self.never {}
+    }
+    pub fn postings_of(&self, query: &[(u32, f32)]) -> usize {
         match self.never {}
     }
     pub fn memory_bytes(&self) -> usize {

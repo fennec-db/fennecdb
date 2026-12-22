@@ -239,6 +239,10 @@ pub struct Config {
     /// `--request-rate`: the requests a second one scoped caller makes of
     /// a database, every route counted, 0 for no bound ([`rate::admitted`]).
     pub request_rate: u32,
+    /// `--request-max-rows`: the rows one request of a scoped token may
+    /// examine, a `/batch`'s statements together, 0 for no bound
+    /// ([`examined`]); a call's body is held to `call_max_rows` instead.
+    pub request_max_rows: usize,
     /// Token for `/_admin/` (tenant mode only). Without it the admin
     /// endpoints are off.
     pub admin_token: Option<String>,
@@ -326,6 +330,7 @@ impl Default for Config {
             call_max_rows: fennec_core::named::CALL_MAX_ROWS,
             call_rate: calls::CALL_RATE,
             request_rate: rate::REQUEST_RATE,
+            request_max_rows: fennec_core::named::REQUEST_MAX_ROWS,
             admin_token: None,
             max_import: 1 << 30,
             access: None,
@@ -629,6 +634,22 @@ impl Server {
 /// It stands apart from `handle` because of the subscription path: that path
 /// produces no response and takes the connection over -- but it cannot skip
 /// authentication.
+/// `--request-max-rows`: the rows the statements of a scoped token's
+/// request examine on this thread, a `/batch`'s together, held until the
+/// guard is dropped and refused 400 past them, never cut
+/// ([`fennec_core::engine::examined_at_most`]). Taken once its token is
+/// verified -- by [`handle_for`] for every route under it, by an MCP tool
+/// call ([`mcp`]) and a subscription's seed ([`sse::serve`]) -- and held to
+/// its answer. The server's token and a server that asks for none are held
+/// to nothing, as `--request-rate` holds them: the operator's studio,
+/// migrations and analytics run with it.
+pub(crate) fn examined(cfg: &Config, who: &Who) -> fennec_core::engine::Examined {
+    fennec_core::engine::examined_at_most(match who {
+        Who::Scoped(_) => cfg.request_max_rows,
+        Who::Full => 0,
+    })
+}
+
 /// The token `req` carries, checked. `db`, where the request runs in one
 /// (`handle`, MCP's endpoint, a subscription, `/_whoami`), is what a scoped
 /// token's writes charge the runs of the statements bound to them to,
@@ -2001,6 +2022,11 @@ fn respond(
     // A plan left by a caller of `handle` that holds nothing is not this
     // request's.
     drop(waits::planned());
+    // Its runs are one request's, held to one `--request-max-rows` between
+    // them: each run's guard (`examined`) starts from what the run before
+    // it left. A budget a run, a write held 30 s scanned the bound again at
+    // every wake.
+    let _across = fennec_core::engine::examined_across();
     let mut resp = run();
     let Some(plan) = waits::planned() else {
         return (resp, Duration::ZERO, None);
@@ -3169,6 +3195,9 @@ fn handle_for(
         Ok(who) => who,
         Err(deny) => return deny,
     };
+    // Its rows bounded from here to its answer, every route alike: one
+    // budget for a `/batch`, a call's body held to its own.
+    let _rows = examined(cfg, &who);
 
     // A preflight request never reaches the database.
     if req.method == Method::Options {
