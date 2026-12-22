@@ -358,7 +358,16 @@ pay what a call paid: one `examine` a pass, and the scan's `take(room +
 3.2), the other shapes within noise (a count -1.0%, an unindexed `order`
 +0.1%, a `required` lookup +0.5%); a request a thread-local swap and an
 atomic increment and decrement, tens of ns against a 4 us get by key.
-MEASURED_HERE
+Measured for this change in instructions a request (`make instr-compare
+EXAMPLE=rows MODES=scoped,token,get`, eight identities a build, seven
+rounds, at a load of 3.3-3.4): a scoped get by id +109 (+0.36%), the
+server's token's +68 (+0.27%), an open server's +13 (+0.06%), each inside
+two standard errors; main against itself read -90, +63 and +9. The
+browser module, which has no named statements and so no budget, +56
+bytes (+66 brotli, noise): its text index sums no list
+(`cfg!(feature = "statements")`), where summed the lists were 0.8 KB of
+it. fennec-server's code +2.5 KB, its stripped file the 7 606.6 KB it
+was.
 
 *Rejected.* Off by default, documented as advised: 1.x only grows a
 frozen surface, so a refusal turned on after 1.0 narrows `/query`, a
