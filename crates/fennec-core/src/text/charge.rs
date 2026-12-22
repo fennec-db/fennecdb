@@ -11,7 +11,8 @@
 //!
 //! A build without named statements holds no budget, the browser module
 //! first: there a [`Charge`] is of no size and nothing is counted, so that
-//! none of it reaches the module. Left in to fold away, it kept 215 bytes.
+//! none of it reaches the module. Left in to fold away, it was 176 bytes
+//! more.
 
 #[cfg(feature = "statements")]
 pub use counted::*;
@@ -101,6 +102,7 @@ mod counted {
         }
 
         /// `n` documents read, charged as far as the lists hold as many.
+        #[inline(never)]
         fn tell(&mut self, n: usize) -> Result<()> {
             let n = n.min(self.left);
             self.left -= n;
@@ -193,13 +195,18 @@ mod counted {
         #[inline(never)]
         fn turn(&mut self, cursors: &[Cursor], pivot: usize) -> Result<()> {
             let driving = &cursors[pivot..];
-            let read = self.read + driving.iter().map(|c| c.at).sum::<usize>();
-            self.meter.tell(read - self.told)?;
-            self.told = read;
             let step = (TURN / driving.len().max(1)).max(1);
-            let ends = driving.iter().filter_map(|c| c.list.docs.get(c.at + step));
-            self.until = ends.min().copied().unwrap_or(DocId::MAX);
-            Ok(())
+            let mut read = self.read;
+            self.until = DocId::MAX;
+            for c in driving {
+                read += c.at;
+                if let Some(&d) = c.list.docs.get(c.at + step) {
+                    self.until = self.until.min(d);
+                }
+            }
+            let new = read - self.told;
+            self.told = read;
+            self.meter.tell(new)
         }
     }
 }

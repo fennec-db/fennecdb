@@ -118,6 +118,11 @@ Measured, with identical output: SciFact 179 -> 47 us, FiQA 1918 -> 311 us,
 Turkish WebFAQ 401 -> 82 us. `pruning_never_changes_the_answer` compares it
 against an exhaustive reference over 25 000 generated cases; scores accumulate
 in `f64` so the two orders of summation agree once rounded back to `f32`.
+Where a budget holds its statement the walk is charged the postings it
+reads, not its lists' lengths
+([quotas.md](quotas.md#a-match-is-charged-what-it-reads)): the loop is made
+twice natively, one of them told nothing, and the answers are the same to
+the bit (`a_budget_changes_no_answer_and_refuses_what_is_past_it`).
 
 ## match as a filter
 

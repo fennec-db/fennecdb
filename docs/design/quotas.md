@@ -346,10 +346,12 @@ after as any `near`'s; a sparse field's `near` through `@inverted` the
 postings its dimensions' lists hold, before it walks them
 (`SparseIndex::postings_of`), a dimension every vector has being a scan;
 a point index's walk the rows it tested against its filter and passed
-by, up to an eighth of the collection before it gives up. A `match` the documents its words' lists hold --
-a `fuzzy` or `prefix` word's variants' among them, a word written twice
-once -- before the walk (`TextIndex::search_charged`, `scored`), in place
-of the hits it returned; rerank's candidates and fuse's vector side are
+by, up to an eighth of the collection before it gives up. A `match` the
+documents it reads off its words' lists, in place of the hits it returned:
+[what its ranking reads](#a-match-is-charged-what-it-reads), or every one
+its lists hold -- a `fuzzy` or `prefix` word's variants' among them, a
+word written twice once -- where it is a filter (`TextIndex::scored`),
+charged before the walk; rerank's candidates and fuse's vector side are
 charged as they were.
 
 *The figures* (a release server over 1M-row collections, a scoped
@@ -388,57 +390,106 @@ asking every 1 024 rows, as whether they have passed is a question a row
 too, and it refuses later.
 
 <a id="a-facet-over-a-set"></a>*A facet over a set does the less work of
-two, and is charged it* (`Database::entries_pay`). A hash index tests
-every id of every bucket against the set, one entry a row of the
-collection, `null` filed too; an ordered one the entries its ranges hold;
-and the set's own rows can be read instead. Over a million rows of twelve
-fields in memory a row's read and count took 96 ns, an entry's test 0.85
-and a value read back off its key 52 to 97, so the entries are tested only
-where there are fewer than 128 of them a row of the set past the values.
-Before, the entries were tested whatever the set: 0.86 ms a facet beside
-an owner's 1 000 rows of the million, 0.06 now, and 52 ms against 0.25
-over a field of a million values. Charged its values, a `/batch` of ten
+two, and is charged the set's rows at most* (`Database::entries_pay`). A
+hash index tests every id of every bucket against the set, one entry a row
+of the collection, `null` filed too; an ordered one the entries its ranges
+hold; and the set's own rows can be read instead. Over a million rows of
+twelve fields in memory a row's read and count took 96 ns, an entry's test
+0.85 and a value read back off its key 52 to 97, so the entries are tested
+only where there are fewer than 128 of them a row of the set past the
+values. Before, the entries were tested whatever the set: 0.86 ms a facet
+beside an owner's 1 000 rows of the million, 0.06 now, and 52 ms against
+0.25 over a field of a million values. Charged its values, a `/batch` of ten
 thousand such facets on a seven-valued field was 90 000 rows for some
-fifteen seconds of a core; charged every entry, a named statement asking
-one beside an owner's page was refused every token at the bound a call has
-unless told, over any collection past 100 000 rows. Where the entries are
-the less work and do not fit the rows left, the set's rows are read and
-charged: slower -- 100 000 rows of the million 74 million instructions for
-19 -- and answered, as it was before there was a bound on them. The
+fifteen seconds of a core; charged every entry, a named statement asking one
+beside an owner's page was refused every token at the bound a call has
+unless told, over any collection past 100 000 rows. Tested, the entries are
+charged as the set's rows where they are more: tested only where that costs
+less than reading the set, they are never charged less than they cost, and
+the way taken is the cheaper one whatever is left. Charged each entry, and
+the rows read where the entries did not fit the rows left, a statement of
+several facets was held to the collection's size: four over 10 000 rows, 0.3
+to 1 ms, were refused a call at the default bound over 40 000, 70 000, 80
+000 and 90 000 rows and answered over 60 000, 100 000 and 200 000, in four
+times main's time at 100 000 where they fell back to the rows (an
+independent recheck's finding;
+`a_call_with_several_facets_is_answered_whatever_the_collection_holds`). The
 browser module, which holds no budget, tests the entries as it did.
+
+<a id="a-match-is-charged-what-it-reads"></a>*A `match` is charged what it
+reads* (`text/charge.rs`). A ranking prunes: once its page is full of rows
+better than a common word alone can make, that word's list drives the walk
+no longer, and is looked up in once a document of the rarer ones. Charged
+its lists whole before the walk, `match body 'common w17' limit 10` over a
+million rows was 1 001 000 rows and refused a call at the default bound,
+where main answers it in 0.4 ms having read 11 008. So a ranking is charged
+each posting a list still driving hands it and each lookup in one that no
+longer does, never more in all than its lists hold; a list that `fuzzy` or
+`prefix` merges with others is read whole, and charged before the merge; and
+over a scoped token's rows, where BM25 counts how many of them hold each
+word (`held_by`), the shorter of the two lists that count walks, before it
+does: a thousand words over a million rows would count a billion. A word
+alone in every row, whose rows all tie, is read to its end, 20 ms a million,
+and refused as it was. A lookup counts one, as a posting does: a binary
+search over a million ids took 48 ns where its documents were 11 apart and
+120 where they were a thousand (1.2 us over ten million, and then few),
+beside a row's read, 96.
+
+Nothing is counted a posting: a cursor's place is how far its list was read,
+so the walk is told of them once a turn, `TURN` (1 024) documents shared
+among the driving lists, and asks the budget there; it is refused at most a
+turn past the bound (`a_ranking_past_its_budget_stops_within_a_turn`). A
+lookup adds one to a number, beside a search of twenty steps. The loop is
+made twice, over a `Tally` that does this (`TextIndex::held`) and over one
+that does nothing, so a `match` no budget holds -- the server's token's, an
+open server's -- runs the loop it ran, in line with its caller as it was. In
+instructions a query against main (in process, the median of five processes,
+whose own spread is under 0.2%), without a budget and under one: two words
+over 10 000 documents of 30, -3.9% and -3.2%; five words -3.7% and -2.7%;
+twenty -2.9% and -2.0%; a typo `fuzzy` 0.0% and -2.9%; a `prefix` -0.1% and
+-2.1%; a common word beside a rare one over 200 000 documents -4.5% and
+-4.1%, and alone, read to its end, -4.9% and -4.6%. No work was taken out of
+it: that is how the compiler laid the loop out, as main with a branch in it
+that never runs read +0.6% to +1.8%, and wall time, -1.6% to +2.1% without a
+budget, moved by up to 3% there too. Rejected: the lists' lengths, above;
+asking the budget at every document, a question a row, as a scan's was; and
+the driving lists' postings alone: a hundred common words beside one in 90
+000 rows would be nine million lookups for 90 000 rows.
 
 *What it costs.* The server's token's statements pay nothing new in a
 process that never took a budget: `call_room()` is `usize::MAX` and
 `examine` one relaxed load; once one was taken, a full token's statement
 takes one thread-local read a pass, never a row. A scoped token's statements
-pay the same and one `examine` a pass; a request two thread-local swaps,
-and one more pair for `examined_across`. The first form counted the
-budgets alive in one atomic (`call::BOUNDED`), bumped up and down by
-every scoped request and read by every statement: one cache line moving
-between the connection threads at each request, which a single client's
-instruction count cannot show (the review's finding). In a stand-alone
-model of it (`rustc -O`, requests of 1.7 us each asking three times, the
-median of eleven rounds, twice, at a load of 2.9-3.9), the count took 76
-to 125 ns more a request on six and eight threads (+3.6% to +5.4%) and
-nothing on one to four. A flag set once and never cleared is only read
-after the first budget, its line shared by every core: -19 to +8 ns
-against no budget at all, inside what no budget read against itself
-(-26 to +11). Measured after it in instructions a request (`make
-instr-compare EXAMPLE=rows MODES=scoped,token,get`, eight identities, seven
-rounds), against main: a scoped get +21 (+0.07%), the server's token's
-+16 (+0.06%), an open server's -12 (-0.05%); against the count's form
--11, -35 and +45; the tree against itself -83, 0 and -8; each inside two
-standard errors.
-Measured for this change in instructions a request (`make instr-compare
-EXAMPLE=rows MODES=scoped,token,get`, eight identities a build, seven
-rounds, at a load of 3.3-3.4): a scoped get by id +109 (+0.36%), the
-server's token's +68 (+0.27%), an open server's +13 (+0.06%), each inside
-two standard errors; main against itself read -90, +63 and +9. The
-browser module, which has no named statements and so no budget, +48
-bytes (-131 brotli, noise): its text index sums no list
-(`cfg!(feature = "statements")`), where summed the lists were 0.8 KB of
-it. fennec-server's code +4.2 KB of 5 558, its stripped macOS file a page
-of 16 KB more.
+pay the same and one `examine` a pass; a request two thread-local swaps, and
+one more pair for `examined_across`. The first form counted the budgets
+alive in one atomic (`call::BOUNDED`), bumped up and down by every scoped
+request and read by every statement: one cache line moving between the
+connection threads at each request, which a single client's instruction
+count cannot show (the review's finding). In a stand-alone model of it
+(`rustc -O`, requests of 1.7 us each asking three times, the median of
+eleven rounds, twice, at a load of 2.9-3.9), the count took 76 to 125 ns
+more a request on six and eight threads (+3.6% to +5.4%) and nothing on one
+to four. A flag set once and never cleared is only read after the first
+budget, its line shared by every core: -19 to +8 ns against no budget at
+all, inside what no budget read against itself (-26 to +11). Measured after
+it in instructions a request (`make instr-compare EXAMPLE=rows
+MODES=scoped,token,get`, eight identities, seven rounds), against main: a
+scoped get +21 (+0.07%), the server's token's +16 (+0.06%), an open server's
+-12 (-0.05%); against the count's form -11, -35 and +45; the tree against
+itself -83, 0 and -8; each inside two standard errors. Measured for this
+change in instructions a request (`make instr-compare EXAMPLE=rows
+MODES=scoped,token,get`, eight identities a build, seven rounds, at a load
+of 3.3-3.4): a scoped get by id +109 (+0.36%), the server's token's +68
+(+0.27%), an open server's +13 (+0.06%), each inside two standard errors;
+main against itself read -90, +63 and +9. The browser module, which has no
+named statements and so no budget, +48 bytes (-131 brotli, noise): its text
+index sums no list, where summed the lists were 0.8 KB of it. With a `match`
+charged what it reads it is +87 (+20 brotli, noise; the module without the
+indexes +46, as before): a charge there is of no size and the walk is made
+once (`text/charge.rs`), where left to fold away the second was 176 more.
+fennec-server's code is +6.6 KB of 5 567, 2.5 of it the ranking's second
+walk and what it is charged by; its stripped macOS file is +32 bytes, inside
+its last page.
 
 *Rejected.* Off by default, documented as advised: 1.x only grows a
 frozen surface, so a refusal turned on after 1.0 narrows `/query`, a

@@ -322,6 +322,10 @@ fn a_facet_over_a_set_is_charged_the_cheaper_of_its_rows_and_the_entries() {
     assert!(way(&mut db, most).contains("hash index"));
     charged(&mut db, set + set, most);
     refused(within(&mut db, set + set - 1, most));
+    // A second facet is left what the set's rows leave it, though the first
+    // tested more entries than that.
+    let two = "get h select id where most = 1 facet k, n limit 1";
+    charged(&mut db, set + 2 * set, two);
 
     // The ranges of an ordered index: over every row each is two searches,
     // charged as a hash index's value is; over a set its entries, or the
@@ -422,7 +426,8 @@ fn a_call_with_several_facets_is_answered_whatever_the_collection_holds() {
             })
             .collect();
         for docs in docs.chunks(10_000) {
-            db.execute_with(&put, &[Value::List(docs.to_vec())]).unwrap();
+            db.execute_with(&put, &[Value::List(docs.to_vec())])
+                .unwrap();
         }
         rows = size;
         let Response::Rows(r) = run(&mut db, "call four()").unwrap() else {
@@ -590,7 +595,11 @@ fn a_call_ranking_a_common_word_beside_a_rare_one_is_answered() {
         let e = e.to_string();
         assert!(e.contains("--call-max-rows"), "{call}: {e}");
     }
-    refused(within(&mut db, 100_000, "get d match body 'common' limit 10"));
+    refused(within(
+        &mut db,
+        100_000,
+        "get d match body 'common' limit 10",
+    ));
 }
 
 #[test]

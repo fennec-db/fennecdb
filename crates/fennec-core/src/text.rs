@@ -26,7 +26,6 @@
 #![cfg_attr(not(feature = "text"), allow(dead_code, unused_imports))]
 
 use crate::error::{Error, Result};
-pub use charge::{Charge, FREE};
 #[cfg(feature = "text")]
 use crate::fuzzy::{typos, Dictionary};
 use crate::maps::Map;
@@ -34,6 +33,7 @@ use crate::schema::TextIndexSpec;
 #[cfg(feature = "text")]
 use crate::store::DocMap;
 use crate::value::DocId;
+pub use charge::{Charge, FREE};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 #[cfg(feature = "text")]
@@ -1222,13 +1222,12 @@ impl TextIndex {
             meter.list(list.len(), within)?;
         }
         for r in reach {
-            for d in 0..NEAR_WEIGHT.len() as u8 {
-                let lists = r.of(d);
-                for list in &lists {
-                    match lists.len() {
-                        1 => meter.list(list.len(), within)?,
-                        _ => meter.merged(list.len())?,
-                    }
+            let mut at = [0; NEAR_WEIGHT.len()];
+            r.found.iter().for_each(|f| at[f.1 as usize] += 1);
+            for f in &r.found {
+                match at[f.1 as usize] {
+                    1 => meter.list(f.2.len(), within)?,
+                    _ => meter.merged(f.2.len())?,
                 }
             }
         }
@@ -1310,15 +1309,9 @@ impl TextIndex {
         Ok(out)
     }
 
-    /// The first `k` documents `cursors` reach, best first. Natively in
-    /// line with each caller, as the walk was before a loose `match` shared
-    /// it: called, FiQA's `match` took 0.261 -> 0.269 ms p50; in line, 0.257.
-    /// The browser module's `match` moved by noise alone either way, so it
-    /// keeps one copy.
-    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     /// The ranking `cursors` make, charged to `meter` where a budget holds
-    /// it: a walk of its own there ([`charge::Read`]), so that one no budget
-    /// holds counts nothing and takes no instruction more.
+    /// it: by a walk of its own there ([`Self::held`]), so that one no
+    /// budget holds counts nothing and takes no instruction more.
     #[inline(always)]
     fn walk<F>(
         &self,
@@ -1333,7 +1326,7 @@ impl TextIndex {
     {
         #[cfg(feature = "statements")]
         if !meter.is_free() {
-            return self.ranked(cursors, k, accept, avgdl, charge::Read::new(meter));
+            return self.held(cursors, k, accept, avgdl, meter);
         }
         #[cfg(not(feature = "statements"))]
         let _ = meter;
@@ -1341,6 +1334,30 @@ impl TextIndex {
         Ok(hits)
     }
 
+    /// The walk a budget holds ([`charge::Read`]): one copy, called, that
+    /// neither caller's own walk makes room for.
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    fn held<F>(
+        &self,
+        cursors: Vec<Cursor>,
+        k: usize,
+        accept: F,
+        avgdl: f32,
+        meter: Meter,
+    ) -> Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
+        self.ranked(cursors, k, accept, avgdl, charge::Read::new(meter))
+    }
+
+    /// The first `k` documents `cursors` reach, best first. Natively in
+    /// line with each caller, as the walk was before a loose `match` shared
+    /// it: called, FiQA's `match` took 0.261 -> 0.269 ms p50; in line, 0.257.
+    /// The browser module's `match` moved by noise alone either way, so it
+    /// keeps one copy.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     fn ranked<F, T: Tally>(
         &self,
         cursors: Vec<Cursor>,
@@ -1861,8 +1878,7 @@ mod tests {
 
     /// Every document a plain `query` scores above zero.
     fn matching(ix: &TextIndex, query: &str) -> Vec<DocId> {
-        ix.scored(query, Loose::default(), None, FREE)
-            .unwrap()
+        ix.scored(query, Loose::default(), None, FREE).unwrap()
     }
 
     #[test]
@@ -2536,7 +2552,10 @@ mod tests {
         }
         looked.set(0);
         let (read, hits) = held(&ix, q, accept, None, 20_000);
-        assert_eq!((read, looked.get(), hits.unwrap().len()), (20_000, 20_000, 10));
+        assert_eq!(
+            (read, looked.get(), hits.unwrap().len()),
+            (20_000, 20_000, 10)
+        );
     }
 
     #[test]
@@ -2864,11 +2883,8 @@ mod tests {
             fuzzy: 0,
             prefix: true,
         };
-        let loose = |q: &str, l: Loose| {
-            ids(&ix
-                .search_loose(q, 10, |_| true, None, l, FREE)
-                .unwrap())
-        };
+        let loose =
+            |q: &str, l: Loose| ids(&ix.search_loose(q, 10, |_| true, None, l, FREE).unwrap());
         assert!(ix.search("databse", 10, |_| true).is_empty());
         // Seven letters take one edit: `databases` is two away.
         assert_eq!(loose("databse", fuzzy()), [1]);
@@ -2896,10 +2912,7 @@ mod tests {
             prefix: true,
         };
         assert_eq!(loose("datbas", both), [1, 2]);
-        assert_eq!(
-            ix.scored("databasse", fuzzy(), None, FREE).unwrap(),
-            [1, 2]
-        );
+        assert_eq!(ix.scored("databasse", fuzzy(), None, FREE).unwrap(), [1, 2]);
         let mut words = ix.loose_words("databasse indexes", fuzzy(), None).unwrap();
         words.sort_unstable();
         assert_eq!(words, ["database", "databases"]);
