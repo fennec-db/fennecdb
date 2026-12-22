@@ -63,7 +63,7 @@ jobs:
       - name: Install esbuild and brotli
         run: |
           npm install -g esbuild@0.28.2
-          sudo apt-get install -y --no-install-recommends brotli
+          sh tools/apt_install.sh --no-install-recommends brotli
 
       # No Cloudflare token: a section new since the committed vectors goes
       # without one, which the scores do not depend on.

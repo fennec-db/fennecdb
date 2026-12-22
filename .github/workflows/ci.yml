@@ -340,6 +340,12 @@ jobs:
       - name: tools/release-latest.sh keeps GitHub's Latest and npm's latest on the newest release
         run: python3 tools/test_release_latest.py
 
+      # docs/design/integrations.md#a-runners-packages: the packages a job
+      # installs, against stand-ins for apt-get and the resolver: a mirror
+      # slow, gone or without a package given up for Ubuntu's own.
+      - name: tools/apt_install.sh gives a slow mirror up for Ubuntu's own
+        run: python3 tools/test_apt_install.py
+
       # RELEASING.md's step 6, against stand-ins for gh, npm and curl: every
       # asset there and no other, each attested by the workflow and at the
       # ref that built it, the image by its digest, npm's and PyPI's
@@ -679,7 +685,7 @@ jobs:
       - name: Check the sizes the docs quote, and the site's search
         if: matrix.os == 'ubuntu-latest'
         run: |
-          sudo apt-get install -y --no-install-recommends brotli
+          sh tools/apt_install.sh --no-install-recommends brotli
           npm install -g esbuild@0.28.2
           python3 site/build.py
           # The studio editor's live highlighter is written from build.py's rules
@@ -1566,8 +1572,7 @@ jobs:
         run: |
           rustup show
           rustup target add ${{ matrix.target }}
-          # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
-          command -v pkg-config >/dev/null || { sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update && sudo apt-get install -y pkg-config; }
+          command -v pkg-config >/dev/null || sh tools/apt_install.sh pkg-config
 
       - id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1676,9 +1681,7 @@ jobs:
           if [ -n "$base" ]; then
             rustup toolchain install "$base" --profile minimal --target x86_64-unknown-linux-musl,wasm32-unknown-unknown
           fi
-          # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends musl-tools brotli
+          sh tools/apt_install.sh --no-install-recommends musl-tools brotli
           npm --version
           brotli --version
 
@@ -3087,7 +3090,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: shellcheck
-        run: shellcheck --shell=sh site/install.sh site/test_install.sh tools/install-nfpm.sh tools/install-flutter.sh tools/linux-packages.sh tools/linux-packages-check.sh tools/windows-zip.sh tools/symbols.sh tools/linux-ffi.sh tools/linux-ffi-check.sh tools/image-check.sh tools/image-latest.sh tools/release-latest.sh tools/release-verify.sh crates/fennec-bench/ycsb/run-ab.sh
+        run: shellcheck --shell=sh site/install.sh site/test_install.sh tools/install-nfpm.sh tools/install-flutter.sh tools/apt_install.sh tools/linux-packages.sh tools/linux-packages-check.sh tools/windows-zip.sh tools/symbols.sh tools/linux-ffi.sh tools/linux-ffi-check.sh tools/image-check.sh tools/image-latest.sh tools/release-latest.sh tools/release-verify.sh crates/fennec-bench/ycsb/run-ab.sh
 
       - name: The installer, its checksum and its refusals
         run: sh site/test_install.sh
@@ -3172,9 +3175,7 @@ jobs:
           rustup show
           rustc -V
           rustup target add x86_64-unknown-linux-musl
-          # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends musl-tools
+          sh tools/apt_install.sh --no-install-recommends musl-tools
 
       # The crates from outside the workspace, built once for each profile:
       # the workspace's are compiled every run, their sources newer than

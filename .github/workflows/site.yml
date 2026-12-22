@@ -77,7 +77,7 @@ jobs:
       # unverified, which build.py treats as a failure under CI rather than
       # shipping a number nobody checked.
       - name: Install brotli
-        run: sudo apt-get install -y --no-install-recommends brotli
+        run: sh tools/apt_install.sh --no-install-recommends brotli
 
       # build.py also writes the search index through the module, and fails
       # when it is missing or empty or a known query does not find its page

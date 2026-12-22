@@ -139,7 +139,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install brotli
-        run: sudo apt-get install -y --no-install-recommends brotli
+        run: sh tools/apt_install.sh --no-install-recommends brotli
       - name: Every browser-module target, small
         run: make bench-smoke SMOKE=wasm
       - if: failure()
