@@ -1200,6 +1200,12 @@ impl TextIndex {
     /// hold, summed: what a `match` reading them is charged before it walks
     /// or merges one ([`Self::search_charged`]).
     fn reached(&self, qtf: &Map<String, u32>, reach: &[Reach]) -> usize {
+        // A build with no named statements holds no budget, and charges
+        // nothing (`Database::examine`): summed there, the lists were 0.8
+        // KB of the browser module.
+        if !cfg!(feature = "statements") {
+            return 0;
+        }
         let own: usize = qtf.keys().filter_map(|t| self.postings.get(t)).map(|l| l.len()).sum();
         let near: usize = reach.iter().flat_map(|r| &r.found).map(|f| f.2.len()).sum();
         own + near
