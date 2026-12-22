@@ -872,13 +872,17 @@ messages   read,insert  where room in (get members select room where user = $jwt
     <code>--request-max-rows</code> holds each request of a scoped token
     to 10 000 000 rows examined, counted where a call's are: as a scan, an
     index or an ordered walk hands rows over, as a <code>lookup</code>
-    probes its children, as <code>near</code> returns rows and an exact one
-    measures its vectors, as <code>match</code> walks the documents its
-    words' lists hold, and before each facet pass. A <code>/batch</code>'s
+    probes its children, as <code>near</code> returns rows, an exact one
+    measures its vectors, one through a sparse field's index walks its
+    dimensions' lists and one through a point index tests rows against its
+    filter, as <code>match</code> walks the documents its words' lists
+    hold, and before each facet pass. A <code>/batch</code>'s
     statements share one budget, and so does everything one request runs:
     a collection's REST read or write, <code>/query</code>,
-    <code>/_schema</code>, an MCP tool call, a subscription's seed (past
-    it, its <code>error</code> event). Past it the request is refused 400
+    <code>/_schema</code>, an MCP tool call, a subscription's seed and
+    each of its turns after (past it, its <code>error</code> event, which
+    ends the stream), every run of a write held by
+    <code>Fennec-Wait</code> together. Past it the request is refused 400
     naming the bound, a write it stopped put back, never an answer cut:
     index what it filters, orders, counts or facets on, or page it. A
     call's body is held to <code>--call-max-rows</code> instead, which its

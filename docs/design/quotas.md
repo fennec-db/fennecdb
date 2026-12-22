@@ -297,19 +297,30 @@ million vectors (charged its 10 rows).
 *Where it is held.* `fennec_core::engine::examined_at_most` sets this
 thread's budget (`call::LEFT`, with the bound it counts down from and
 whose it is, `call::CAP`, for the refusal's words) until its guard is
-dropped -- on a return and an unwinding panic alike -- and counts it
-among the process's budgets (`call::BOUNDED`): while none is alive,
-`examine` is the one relaxed load it was. The server takes it once a
+dropped -- on a return and an unwinding panic alike -- and sets a flag the
+process keeps (`call::ARMED`): until a budget was ever taken, `examine` is
+the one relaxed load it was, and from then on a read of the thread's rows
+left. The server takes it once a
 token checks out as scoped (`fennec_http::examined`): in `handle_for`,
 for every route under it (REST, `/query`, `/batch`, `/_call`, `/_schema`,
 each tenant's on a node), at an MCP tool call (the endpoint is judged
-before `handle_for`), and around a subscription's seed and each seed
-again. The server's token and an open server are not held, as
+before `handle_for`), around a subscription's seed and at each of its
+turns. The server's token and an open server are not held, as
 `--request-rate` and `--call-rate` hold them not: studio, migrations, an
 operator's analytics and the router's queries across tenants run with
-it. A held write (`Fennec-Wait`) is charged its first run; its wakes run
-in the waking writer's block and test the rows written since, charged to
-whoever wrote them. A subscription's turns after its seed are no request.
+it. A held write (`Fennec-Wait`) is one request however often it runs:
+`respond` holds `examined_across` over its runs, and each run's guard
+starts from the rows the one before left -- given the bound at every run,
+a `set` over an unindexed field held 30 s scanned it again at each wake.
+Its looks run on whichever held request's thread leads the looking, for
+every group, so each is held to the bound its group's runs were
+(`request_bound`, kept in its `Plan`; a scoped caller's and the server's
+token's of one shape wait apart), a look of its own: past it the look is
+the error its run meets, and is refused for. A subscription's turn is a
+request of its own: its look answers its filter's inner `get` again and
+binds the token's rules again where it must, each a scan where no index
+narrows it, and was uncharged at every write to the collection it reads,
+by anyone; past the bound the turn's `error` event ends the stream.
 
 *A call inside it.* A call's body, a scheduled run's and each run of the
 statements bound to a write are held to `--call-max-rows` alone while
@@ -322,13 +333,20 @@ statement, which take one of their own.
 
 *What it counts that a call's bound did not.* Each facet pass, before it
 runs: the rows of its set where it reads a field (a scan's facet, a
-`ranges` facet, a path's), or a hash index's values where it counts the
-buckets -- each bucket's walk a bit test an entry, about 1.5 ns, as an
-index's walks go uncharged; ten unindexed facets over a million rows are
-charged 10 000 001 with their page. An unfiltered exact `near` its
-vectors, before it measures them (the full build's `ix.len()`, a
-build's without the graph and a point's `near` every row), its hits
-after as any `near`'s. A `match` the documents its words' lists hold --
+`ranges` facet, a path's); a hash index's values where it counts every
+row off its buckets, and its entries where it tests each bucket's ids
+against a set -- a bit test an entry, about 1.5 ns, but one an entry
+whatever the set: charged its keys, a `/batch` of ten thousand facets on
+a seven-valued field of a million rows was 90 000 rows for some fifteen
+seconds of a core. Ten unindexed facets over a million rows are charged
+10 000 001 with their page. An unfiltered exact `near` its vectors,
+before it measures them (the full build's `ix.len()`, a build's without
+the graph, a point's `near` and a sparse field's every row), its hits
+after as any `near`'s; a sparse field's `near` through `@inverted` the
+postings its dimensions' lists hold, before it walks them
+(`SparseIndex::postings_of`), a dimension every vector has being a scan;
+a point index's walk the rows it tested against its filter and passed
+by, up to an eighth of the collection before it gives up. A `match` the documents its words' lists hold --
 a `fuzzy` or `prefix` word's variants' among them, a word written twice
 once -- before the walk (`TextIndex::search_charged`, `scored`), in place
 of the hits it returned; rerank's candidates and fuse's vector side are
@@ -348,16 +366,23 @@ Supabase's statement timeouts for its `anon` and `authenticated` roles (3
 s and 8 s), with an answer that is the same on every run, on a replica
 and in a test.
 
-*What it costs.* The server's token's statements pay nothing new while
-no scoped request is in flight: `call_room()` is `usize::MAX` and
-`examine` one relaxed load; once one is, a full token's statement takes
-one thread-local read a pass, never a row. A scoped token's statements
+*What it costs.* The server's token's statements pay nothing new in a
+process that never took a budget: `call_room()` is `usize::MAX` and
+`examine` one relaxed load; once one was taken, a full token's statement
+takes one thread-local read a pass, never a row. A scoped token's statements
 pay what a call paid: one `examine` a pass, and the scan's `take(room +
 1)` a tested row -- +1.0 ms on a 40.4 ms unindexed scan of a million rows
 (+2.5% on the minimum, +2.2% on the median at a load of 1.8; +1.1% at
 3.2), the other shapes within noise (a count -1.0%, an unindexed `order`
-+0.1%, a `required` lookup +0.5%); a request a thread-local swap and an
-atomic increment and decrement, tens of ns against a 4 us get by key.
++0.1%, a `required` lookup +0.5%); a request two thread-local swaps,
+and one more pair for `examined_across`. The first form counted the
+budgets alive in one atomic (`call::BOUNDED`), bumped up and down by
+every scoped request and read by every statement: one cache line moving
+between the connection threads at each request, which a single client's
+instruction count cannot show -- in a stand-alone model of it, requests
+of 2.5-5 us on six to eight threads took 73-127 ns more (+1.8% to
++4.6%), one to four threads nothing. A flag set once and never cleared is
+only read after the first budget, its line shared by every core.
 Measured for this change in instructions a request (`make instr-compare
 EXAMPLE=rows MODES=scoped,token,get`, eight identities a build, seven
 rounds, at a load of 3.3-3.4): a scoped get by id +109 (+0.36%), the

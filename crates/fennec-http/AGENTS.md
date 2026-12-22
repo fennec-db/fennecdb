@@ -25,12 +25,14 @@ a request, as `authenticate` verifies its token with its database
 (`rate::admitted`), never a held write's run again (`rate::again`). Its
 request examines at most `--request-max-rows` rows, a `/batch`'s
 together ([rows](../../docs/design/quotas.md#a-requests-rows)): the
-guard `examined` takes in `handle_for`, at an MCP tool call and around a
-subscription's seeds, charged where a call's rows are (`examine`, each
-facet pass, an exact `near`'s vectors, `match`'s postings); 400 past it,
-a write put back, never cut. A call's body is held to `--call-max-rows`
-alone and hands the rest back (`call::LEFT`); the server's token is not
-held.
+guard `examined` takes in `handle_for`, at an MCP tool call, around a
+subscription's seed and at each of its turns, charged where a call's rows
+are (`examine`, each facet pass, an exact or sparse `near`'s vectors or
+postings, `match`'s postings, a point walk's tests); 400 past it, a write
+put back, never cut. A held write's runs share one budget
+(`examined_across`), each look held to its bound apart. A call's body is
+held to `--call-max-rows` alone and hands the rest back (`call::LEFT`);
+the server's token is not held.
 
 **[Every 503 says when to come back, in its body
 too.](../../docs/design/quotas.md#retry-after-in-bodies)** Write one with

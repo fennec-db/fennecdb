@@ -7434,9 +7434,9 @@ pub struct Database {
     #[cfg(feature = "statements")]
     bound_due: bool,
     /// `--call-max-rows` ([`Self::set_call_max_rows`]): while a call runs,
-    /// the rows left are its thread's (`call::LEFT`), and while no call nor
-    /// a scoped request's budget is alive in the process, a statement asks
-    /// nothing more of them (`call::BOUNDED`).
+    /// the rows left are its thread's (`call::LEFT`), and until a call's
+    /// or a scoped request's budget was ever taken in the process, a
+    /// statement asks nothing more of them (`call::ARMED`).
     #[cfg(feature = "statements")]
     call_max_rows: usize,
     /// The marks of slots whose runs wrote nothing, by statement, each
