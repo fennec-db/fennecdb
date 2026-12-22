@@ -379,10 +379,19 @@ and one more pair for `examined_across`. The first form counted the
 budgets alive in one atomic (`call::BOUNDED`), bumped up and down by
 every scoped request and read by every statement: one cache line moving
 between the connection threads at each request, which a single client's
-instruction count cannot show -- in a stand-alone model of it, requests
-of 2.5-5 us on six to eight threads took 73-127 ns more (+1.8% to
-+4.6%), one to four threads nothing. A flag set once and never cleared is
-only read after the first budget, its line shared by every core.
+instruction count cannot show (the review's finding). In a stand-alone
+model of it (`rustc -O`, requests of 1.7 us each asking three times, the
+median of eleven rounds, twice, at a load of 2.9-3.9), the count took 76
+to 125 ns more a request on six and eight threads (+3.6% to +5.4%) and
+nothing on one to four. A flag set once and never cleared is only read
+after the first budget, its line shared by every core: -19 to +8 ns
+against no budget at all, inside what no budget read against itself
+(-26 to +11). Measured after it in instructions a request (`make
+instr-compare EXAMPLE=rows MODES=scoped,token,get`, eight identities, seven
+rounds), against main: a scoped get +21 (+0.07%), the server's token's
++16 (+0.06%), an open server's -12 (-0.05%); against the count's form
+-11, -35 and +45; the tree against itself -83, 0 and -8; each inside two
+standard errors.
 Measured for this change in instructions a request (`make instr-compare
 EXAMPLE=rows MODES=scoped,token,get`, eight identities a build, seven
 rounds, at a load of 3.3-3.4): a scoped get by id +109 (+0.36%), the

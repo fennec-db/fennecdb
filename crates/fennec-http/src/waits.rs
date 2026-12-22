@@ -1958,6 +1958,39 @@ mod tests {
         }
     }
 
+    /// A look is held to its group's `--request-max-rows`, a budget of its
+    /// own: past it, it is the error its run meets, a row found that no
+    /// one names, where unbounded it read past the bound for free and
+    /// found none.
+    #[test]
+    fn a_look_is_held_to_its_groups_rows() {
+        let mut db = Database::new();
+        let docs: Vec<String> = (0..2000).map(|i| format!("{{n: {i}, k: 'yy'}}")).collect();
+        for st in [
+            "create collection s (n int, k text)".to_string(),
+            "create collection t (n int)".to_string(),
+            "put t {n: 5}".to_string(),
+            format!("put s [{}]", docs.join(", ")),
+        ] {
+            db.execute(&parse(&st)).unwrap();
+        }
+        let test = select("get t where n in (get s select n where k = 'zz')");
+        let job = |rows| Job {
+            id: 1,
+            rows,
+            since: 0,
+            tests: Arc::new(vec![test.clone()]),
+            collections: Arc::new(vec!["s".to_string(), "t".to_string()]),
+            due: true,
+            known: None,
+        };
+        let t = db.now_ms().unwrap();
+        let mut looks = Looks::new(&db, 0, t);
+        assert!(looks.look(job(0)).found.is_none());
+        assert!(looks.look(job(2_001)).found.is_none());
+        assert!(matches!(looks.look(job(1_500)).found, Some((None, None))));
+    }
+
     /// `n` claims held in the order of `tests`, each a group of its own,
     /// and one order placed: which of them was run for, a claim run taking
     /// the order away as a courier's claim would.

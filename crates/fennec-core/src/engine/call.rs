@@ -541,9 +541,10 @@ thread_local! {
 /// so after the first it is only read and its line stays in every core's
 /// cache: a count of the budgets alive, bumped up and down by every scoped
 /// request, made the line move between the connection threads at each of
-/// them, and every statement's load of it miss -- +73 to +127 ns a request
-/// of 2.5 to 5 us on eight threads in a stand-alone measurement, where a
-/// flag read and never written cost nothing (`docs/design/quotas.md`). The
+/// them, and every statement's load of it miss -- +76 to +125 ns a
+/// request of 1.7 us on six and eight threads in a stand-alone model,
+/// where a flag read and never written cost nothing
+/// (`docs/design/quotas.md#a-requests-rows`). The
 /// process's, not a database's: a request's budget is taken before its
 /// database is known to the engine, and a tenant node's requests reach
 /// many databases.

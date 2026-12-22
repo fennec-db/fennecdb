@@ -16876,7 +16876,9 @@ impl Database {
             // its entries, which grow with the rows.
             self.examine(match ix {
                 None => rows as usize,
-                Some(ix) if all => ix.len(),
+                // A build with no named statements charges nothing: no walk
+                // of the buckets for it.
+                Some(ix) if all || !cfg!(feature = "statements") => ix.len(),
                 Some(ix) => ix.iter().map(|(_, d)| d.len()).sum(),
             })?;
             if let Some(ix) = ix {
