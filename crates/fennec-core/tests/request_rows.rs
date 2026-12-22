@@ -31,6 +31,7 @@ fn within(db: &mut Database, rows: usize, text: &str) -> Result<Response> {
     run(db, text)
 }
 
+#[track_caller]
 fn refused(r: Result<Response>) {
     let e = r.unwrap_err();
     assert!(matches!(e, Error::Query(_)), "{e:?}");
@@ -181,9 +182,9 @@ fn match_is_charged_its_terms_postings() {
     assert!(within(&mut db, 800, q).is_ok());
     // A word written twice is one list.
     assert!(within(&mut db, 400, "get d match body 'pear pear' limit 1").is_ok());
-    // A prefix's variants are charged their lists: `pe` reaches `pear`
+    // A prefix's variants are charged their lists: `p` reaches `pear`
     // and `pie`, 400 and 100.
-    let p = "get d match body 'pe' prefix limit 1";
+    let p = "get d match body 'p' prefix limit 1";
     refused(within(&mut db, 499, p));
     assert!(within(&mut db, 500, p).is_ok());
     // Beside `count`, `match` selects every row it scores, charged alike.
