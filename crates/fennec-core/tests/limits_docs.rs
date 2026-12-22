@@ -93,6 +93,7 @@ const QUOTAS: &str = "crates/fennec-http/tests/quotas.rs";
 const QUOTA: &str = "crates/fennec-http/src/quota.rs";
 const MCP: &str = "crates/fennec-http/tests/mcp.rs";
 const CALLS: &str = "crates/fennec-core/tests/calls.rs";
+const ROWS: &str = "crates/fennec-core/tests/request_rows.rs";
 const VECTOR: &str = "crates/fennec-core/src/vector.rs";
 const STORE: &str = "crates/fennec-core/src/store.rs";
 const UNWINDING: &str = "crates/fennec-core/src/engine/unwinding.rs";
@@ -862,6 +863,19 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             Held::Driven(&[
                 (CALLS, "a_call_past_its_rows_is_put_back"),
                 (CALLS, "near_match_and_a_lookups_children_count_against_a_calls_rows"),
+            ]),
+        ),
+        row(
+            "rows one request of a scoped token examines",
+            vec![n(named::REQUEST_MAX_ROWS)],
+            "named::REQUEST_MAX_ROWS",
+            Held::Driven(&[
+                (ROWS, "a_scan_past_the_request_s_rows_is_refused_naming_the_bound"),
+                (ROWS, "each_facet_pass_is_charged_its_rows"),
+                (
+                    "crates/fennec-http/tests/request_rows.rs",
+                    "a_scoped_request_past_its_rows_is_refused_on_every_route",
+                ),
             ]),
         ),
         row(

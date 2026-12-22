@@ -643,6 +643,11 @@ pub fn serve(
         }
     }
 
+    // A scoped token's subscription is held to `--request-max-rows` from
+    // its rules' reads to its seed's end, as a request is
+    // (`crate::examined`); a seed past it is told in its `error` event.
+    // Its turns after test the rows written since, a request of none.
+    let rows = crate::examined(cfg, who);
     let opened = match Opened::open(db, req, who) {
         Ok(o) => o,
         Err(refused) => {
@@ -669,6 +674,7 @@ pub fn serve(
     let Some(mut stream) = opened.start(db, out, &ServerClocks) else {
         return;
     };
+    drop(rows);
     // The one shutdown wakes the stream to end it, its end over TLS a
     // `close_notify` its client reads as the end it is.
     conn.on_ending({
@@ -798,6 +804,8 @@ pub struct Opened {
     seen: Option<Seen>,
     /// When the token's `exp` passes, ms.
     expires: Option<u64>,
+    /// A scoped token's: each seed held to `--request-max-rows`.
+    scoped: bool,
     at: crate::At,
     /// The images the database had adopted as `since` was judged, under
     /// the same lock: a resumed stream stands there. Read again as the
@@ -824,6 +832,7 @@ pub struct Stream {
     reach: Option<Reach>,
     seen: Option<Seen>,
     expires: Option<u64>,
+    scoped: bool,
     /// The stream's long `in` lists as its last look bound them -- an inner
     /// `get`'s answer, kept from one look to the next ([`Lists`]) -- where
     /// its filter reads another collection ([`Reach`]) and holds one, made
@@ -1003,6 +1012,7 @@ impl Opened {
         // as it takes a request refused for its token's expiry: a fresh
         // token, then the stream again.
         let expires = who.scope().and_then(|s| s.expires_ms());
+        let scoped = who.scope().is_some();
         Ok(Opened {
             sub,
             quiet,
@@ -1010,6 +1020,7 @@ impl Opened {
             reach,
             seen,
             expires,
+            scoped,
             at,
             adopted,
             asked,
@@ -1033,6 +1044,7 @@ impl Opened {
             mut reach,
             mut seen,
             expires,
+            scoped,
             at: _,
             mut adopted,
             asked,
@@ -1083,6 +1095,7 @@ impl Opened {
             reach,
             seen,
             expires,
+            scoped,
             lists,
             expiry,
             adopted,
@@ -1301,6 +1314,11 @@ impl Stream {
             }
             if let Changes::Reseed = step {
                 let began = clocks.at_ms() as i64;
+                // Seeded again, as its first seed was held.
+                let _rows = fennec_core::engine::examined_at_most(match self.scoped {
+                    true => cfg.request_max_rows,
+                    false => 0,
+                });
                 match seed(
                     out,
                     db,

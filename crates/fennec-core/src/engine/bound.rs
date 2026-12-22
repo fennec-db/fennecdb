@@ -545,8 +545,10 @@ impl Database {
     /// `run_one` with the row's values by place. The runs read the
     /// waking statement's `now()`, wake nothing themselves (depth one)
     /// and examine at most `--call-max-rows` rows together: a fresh budget
-    /// for a statement a client sent, what the call has left inside a
-    /// call's body. Each given back as the runs end, on a panic too.
+    /// for a statement a client sent -- a scoped token's request's
+    /// `--request-max-rows` set aside, its rows left as they were -- what
+    /// the call has left inside a call's body. Each given back as the runs
+    /// end, on a panic too.
     fn wake(&mut self, w: Woken) -> Result<()> {
         for (i, def) in w.bound.iter().enumerate() {
             if w.reached & (1 << i) == 0 {
@@ -577,9 +579,9 @@ impl Database {
         // either way.
         let mut timed = vec![(None, Duration::ZERO); w.bound.len()];
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match *self.calls.get_mut() {
-                0 => self.bounded(|db| db.runs(&w, &mut timed)),
-                _ => self.runs(&w, &mut timed),
+            match super::call::in_call() {
+                false => self.bounded(|db| db.runs(&w, &mut timed)),
+                true => self.runs(&w, &mut timed),
             }
         }));
         self.registry.swap_beside();

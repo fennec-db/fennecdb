@@ -22,7 +22,15 @@ longer than its backoff.
 **[A scoped caller is held to `--request-rate` before anything
 runs.](../../docs/design/quotas.md#a-callers-request-rate)** Charged once
 a request, as `authenticate` verifies its token with its database
-(`rate::admitted`), never a held write's run again (`rate::again`).
+(`rate::admitted`), never a held write's run again (`rate::again`). Its
+request examines at most `--request-max-rows` rows, a `/batch`'s
+together ([rows](../../docs/design/quotas.md#a-requests-rows)): the
+guard `examined` takes in `handle_for`, at an MCP tool call and around a
+subscription's seeds, charged where a call's rows are (`examine`, each
+facet pass, an exact `near`'s vectors, `match`'s postings); 400 past it,
+a write put back, never cut. A call's body is held to `--call-max-rows`
+alone and hands the rest back (`call::LEFT`); the server's token is not
+held.
 
 **[Every 503 says when to come back, in its body
 too.](../../docs/design/quotas.md#retry-after-in-bodies)** Write one with

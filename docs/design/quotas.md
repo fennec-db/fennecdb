@@ -277,6 +277,110 @@ six runs each. Sixteen threads on eight cores there, every one busy: what
 a request costs in CPU shows whole, and the half a percent is the +584
 instructions, not threads waiting on one another at the locks.
 
+## A request's rows
+
+**A scoped caller's request examines at most `--request-max-rows` rows**
+(10 000 000 unless told, 0 for none), its statements together -- a
+`/batch`'s share one budget -- counted where a call's are (`examine`: a
+scan, an index or an ordered walk handing rows over, a `lookup`'s probes,
+`near`'s rows) and refused past it as a query error, 400, naming the bound
+and the flag; a write it stopped is put back as any statement's error puts
+it back, and nothing is cut. `--request-rate` bounds how often one caller
+asks, `--mcp-max-rows` and `--http-max-answer-bytes` what an answer
+holds; nothing bounded what one request reads to make it. A read token
+could ask for ten unindexed facets over a million rows (815 ms of a core,
+charged nothing), a thousand facets on json paths over 100 000 rows from
+a 20 KB statement (7.5 s), a `match` of a word every row holds (20 ms
+for 10 rows, the walk bounded only by the index), an exact `near` over a
+million vectors (charged its 10 rows).
+
+*Where it is held.* `fennec_core::engine::examined_at_most` sets this
+thread's budget (`call::LEFT`, with the bound it counts down from and
+whose it is, `call::CAP`, for the refusal's words) until its guard is
+dropped -- on a return and an unwinding panic alike -- and counts it
+among the process's budgets (`call::BOUNDED`): while none is alive,
+`examine` is the one relaxed load it was. The server takes it once a
+token checks out as scoped (`fennec_http::examined`): in `handle_for`,
+for every route under it (REST, `/query`, `/batch`, `/_call`, `/_schema`,
+each tenant's on a node), at an MCP tool call (the endpoint is judged
+before `handle_for`), and around a subscription's seed and each seed
+again. The server's token and an open server are not held, as
+`--request-rate` and `--call-rate` hold them not: studio, migrations, an
+operator's analytics and the router's queries across tenants run with
+it. A held write (`Fennec-Wait`) is charged its first run; its wakes run
+in the waking writer's block and test the rows written since, charged to
+whoever wrote them. A subscription's turns after its seed are no request.
+
+*A call inside it.* A call's body, a scheduled run's and each run of the
+statements bound to a write are held to `--call-max-rows` alone while
+they run (`Database::bounded`, `Bound`), and hand the request back the
+rows it had as they end: a named statement runs with its own text's
+authority and the bound its operator chose, and a call's rows are not
+the request's. `in_call` tells the runs a write wakes inside a call's
+body -- which share the call's budget -- from those of a request's
+statement, which take one of their own.
+
+*What it counts that a call's bound did not.* Each facet pass, before it
+runs: the rows of its set where it reads a field (a scan's facet, a
+`ranges` facet, a path's), or a hash index's values where it counts the
+buckets -- each bucket's walk a bit test an entry, about 1.5 ns, as an
+index's walks go uncharged; ten unindexed facets over a million rows are
+charged 10 000 001 with their page. An unfiltered exact `near` its
+vectors, before it measures them (the full build's `ix.len()`, a
+build's without the graph and a point's `near` every row), its hits
+after as any `near`'s. A `match` the documents its words' lists hold --
+a `fuzzy` or `prefix` word's variants' among them, a word written twice
+once -- before the walk (`TextIndex::search_charged`, `scored`), in place
+of the hits it returned; rerank's candidates and fuse's vector side are
+charged as they were.
+
+*The figures* (a release server over 1M-row collections, a scoped
+token under `* read`, an M-series core; times the server's minimum over
+1-3 runs at a load of 1.8-2.5, the rows independent of load). Ordinary
+statements are charged 1 (a get by id) to about 100 100 (a page at offset
+100 000, a `lookup` on a page of 100 parents with 1 000-child buckets);
+a filtered `near` 10 010; a page of 10 with a `@hash` facet 1 000. The
+heaviest ordinary shape is charged 1 000 000 -- a count, a `group` or an
+unindexed scan of every row, 43-65 ms -- and the heaviest plausible one 2
+000 000-2 200 000, a `required` lookup over every parent (125-156 ms). At
+43-97 ns a charged row, 10 000 000 is 0.4-1 s of a core: the scale of
+Supabase's statement timeouts for its `anon` and `authenticated` roles (3
+s and 8 s), with an answer that is the same on every run, on a replica
+and in a test.
+
+*What it costs.* The server's token's statements pay nothing new while
+no scoped request is in flight: `call_room()` is `usize::MAX` and
+`examine` one relaxed load; once one is, a full token's statement takes
+one thread-local read a pass, never a row. A scoped token's statements
+pay what a call paid: one `examine` a pass, and the scan's `take(room +
+1)` a tested row -- +1.0 ms on a 40.4 ms unindexed scan of a million rows
+(+2.5% on the minimum, +2.2% on the median at a load of 1.8; +1.1% at
+3.2), the other shapes within noise (a count -1.0%, an unindexed `order`
++0.1%, a `required` lookup +0.5%); a request a thread-local swap and an
+atomic increment and decrement, tens of ns against a 4 us get by key.
+MEASURED_HERE
+
+*Rejected.* Off by default, documented as advised: 1.x only grows a
+frozen surface, so a refusal turned on after 1.0 narrows `/query`, a
+major version, while any read token could spend 7.5 s of a core. A
+deadline or a statement timeout: the engine has no point to cancel at,
+and a refusal by time depends on load and the machine, so replicas, the
+simulator and the tests would disagree; the conventions assert counts.
+A lower default, 100 000 (`--call-max-rows`'s) or 1 000 000: it refuses
+ordinary statements -- the page of 100 parents' `lookup`, the page at
+offset 100 000, a count over a million rows. A budget a statement: a
+`/batch` would multiply it, bounded by its body alone. A cap on facets a
+query (202.3's first form): it bounds the facets, never the rows each
+reads, where a charged pass bounds both with no new error. Holding the
+server's token: the operator's tools run with it, and the rates hold it
+not. The smaller of a call's budget and the request's inside a call: the
+call runs with its own text's authority under the bound its operator
+chose. Charging in cost units, an index's rows below a scan's (a `@hash`
+count 2-3 ns a row against 43): deferred, one row a unit being
+predictable, and a weight can only loosen later, which 1.x allows.
+`@hash` probes of an `in` list: bounded by the 100 000 values a list
+holds (6.4 ms).
+
 ## Retry-After in bodies
 
 **Every 503 says when to come back, in its body too.** A move's or a

@@ -127,6 +127,13 @@ pub const MAX_BODY: usize = 64;
 /// (`Database::set_call_max_rows`). With `scans` at definition, it and the
 /// write lock are what one call can cost every other writer.
 pub const CALL_MAX_ROWS: usize = 100_000;
+/// What `--request-max-rows` is unless told: the rows the statements of
+/// one request of a scoped token may examine, a `/batch`'s together,
+/// counted where a call's are ([`crate::engine::examined_at_most`]). At
+/// 0.04-0.1 us a row charged, about 0.4-1 s of a core, the scale of a
+/// hosted database's statement timeout for its public roles; nothing
+/// measured over a collection of a million rows reaches it.
+pub const REQUEST_MAX_ROWS: usize = 10_000_000;
 /// The most named statements a database holds.
 pub const MAX_STATEMENTS: usize = 1_000;
 /// The most statements bound to one collection's writes, refused past it,

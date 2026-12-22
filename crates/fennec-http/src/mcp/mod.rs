@@ -748,6 +748,10 @@ fn call(ctx: &Ctx, id: &Value, params: &[(String, Value)], era: Era) -> Reply {
             wait_ms,
         ),
         Ok(()) => {
+            // A scoped token's tool call is a request of its own, held to
+            // `--request-max-rows` as `/query` is (`crate::examined`): the
+            // endpoint is judged before `handle_for` takes the guard.
+            let _rows = crate::examined(ctx.cfg, ctx.who);
             let outcome = match statement {
                 Some((s, _)) => tools::call(ctx, s, args),
                 None => tools::run(ctx, tool, args),

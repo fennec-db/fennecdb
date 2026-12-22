@@ -286,6 +286,11 @@ usage: fennec-server [options]
       --request-rate <n>    requests a second from one scoped token's subject
                             to a database, every route; past it 429 with
                             the wait (0 = no bound)  default: 1000
+      --request-max-rows <n>  the most rows one request of a scoped token
+                            examines, a /batch's statements together; a
+                            call's body is held to --call-max-rows instead;
+                            past it 400, never cut (0 = no bound)
+                            default: 10000000
       --http-max-answer-bytes <size>  the most bytes a read's answer holds,
                             counted as it is written; past it refused (413),
                             never cut: page it with limit and offset
@@ -913,6 +918,15 @@ fn main() {
                     "--call-max-rows" => http_cfg.call_max_rows = n as usize,
                     _ => http_cfg.call_rate = n.min(u32::MAX as u64) as u32,
                 }
+            }
+            "--request-max-rows" => {
+                let v = next(&mut i, "--request-max-rows");
+                http_cfg.request_max_rows = v.parse::<usize>().unwrap_or_else(|_| {
+                    fail(&format!(
+                        "--request-max-rows expects rows, 0 to {} (0 = no bound), got `{v}`",
+                        usize::MAX
+                    ))
+                });
             }
             "--request-rate" => {
                 let v = next(&mut i, "--request-rate");

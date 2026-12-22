@@ -503,6 +503,20 @@ and the subject (`rate::keyed`). *Not defended*: the server's token is
 never held; past the table's callers a new one goes unheld; tokens with
 no subject share one count. [quotas.md](quotas.md#a-callers-request-rate).
 
+### A scoped request's rows
+
+*Protects* a core and a connection thread from one scoped request: an
+unindexed scan, facets read pass after pass, a `match` of a word in
+every row. *Enforced* by `fennec_core::engine::examined_at_most`, taken
+as the token is verified (`fennec_http::examined`: `handle_for`, an MCP
+tool call, a subscription's seeds), charged where a call's rows are
+(`examine`), refused 400 past it, a write put back. *Not defended*: the
+server's token and an open server are never held; a call's body is held
+to `--call-max-rows` instead; a subscription's turns after its seed, a
+held write's wakes and the rows a `required` level below the first tests
+are uncharged; a request's time is bounded by its rows, never by a clock.
+[quotas.md](quotas.md#a-requests-rows).
+
 ### MCP's tools
 
 *Protects* what `/query` protects, from an agent holding a token.

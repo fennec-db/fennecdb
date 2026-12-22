@@ -387,10 +387,14 @@ range that an earlier version clamped, say — or whose collection, field or
 index the schema lacks, is a 409 saying why, once its claims, arguments and
 <code>check</code> were asked. A call examines at most
 <code>--call-max-rows</code> rows, 100 000, counted however its statements
-read them — a scan, an index, an ordered walk, <code>near</code>,
-<code>match</code> and a <code>lookup</code>'s children alike: past it the
+read them — a scan, an index, an ordered walk, <code>near</code> and an
+exact one's vectors, the documents <code>match</code>'s words' lists hold,
+each facet pass and a <code>lookup</code>'s children alike: past it the
 block is put back and the call is a 400 naming the bound, never answered
-from the rows it reached.</p>
+from the rows it reached. Its body is held to that bound alone: a scoped
+token's request held to <code>--request-max-rows</code>
+(<a href="/docs/http-access#request-rows">Rows a request examines</a>) gets
+back the rows it had as the call returns.</p>
 
 <p><code>statements</code> lists them and <code>describe statement</code>
 describes one, its text and what it depends on included, to the server's
@@ -488,7 +492,8 @@ Each condition is asked as its row is written, and only a row passing one
 is kept; <code>now()</code> is read once for the whole write, condition and
 bodies alike. A write waking more than 10 000 rows is refused (400), and the
 bodies one statement runs examine at most <code>--call-max-rows</code> rows
-together — a call's own budget when the write is in a call's body: past
+together — a call's own budget when the write is in a call's body, never a
+scoped token's request's <code>--request-max-rows</code>: past
 either, nothing lands, never a part. A binding's error is its writer's — a
 guard's <code>require</code> is a 412 with its <code>reason</code>, a unique
 value taken a 409 — and the block is put back whole, a

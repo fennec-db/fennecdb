@@ -827,11 +827,16 @@ impl TextIndex {
     /// the lists' sum (`ids_of`): never more than twice their count in
     /// ids -- where copying every list first held a query of 200 words,
     /// each in half of a million documents, as 100 million ids: 800 MB.
+    ///
+    /// `charge` is handed the documents its terms' lists hold, its
+    /// variants' among them ([`Self::search_charged`]), before any is
+    /// walked; its refusal is the query's.
     pub fn scored(
         &self,
         query: &str,
         loose: Loose,
         within: Option<&[DocId]>,
+        charge: impl FnOnce(usize) -> Result<()>,
     ) -> Result<Vec<DocId>> {
         let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
         let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
@@ -852,6 +857,7 @@ impl TextIndex {
             None => Vec::new(),
             Some(read) => self.reach(read, loose, &qtf)?,
         };
+        charge(self.reached(&qtf, &reach))?;
         let unions = unions(&reach);
         let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
         Ok(ids_of(&cursors, most))
@@ -885,8 +891,28 @@ impl TextIndex {
     where
         F: Fn(DocId) -> bool,
     {
+        // Charged nothing, it is refused nothing.
+        self.search_charged(query, k, accept, within, |_| Ok(())).unwrap_or_default()
+    }
+
+    /// [`Self::search_within`], `charge` handed the documents its terms'
+    /// lists hold before any is walked -- what a `match` is charged
+    /// (`--call-max-rows`, `--request-max-rows`): a ranking walks those
+    /// lists, however few rows it hands over, so `the` in every row of a
+    /// million took 20 ms for its 10 rows. Its refusal is the query's.
+    pub fn search_charged<F>(
+        &self,
+        query: &str,
+        k: usize,
+        accept: F,
+        within: Option<&[DocId]>,
+        charge: impl FnOnce(usize) -> Result<()>,
+    ) -> Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
         if k == 0 || self.lengths.len() == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         // The browser holds no scoped token to ask for it: left in, the
         // counting was 151 bytes brotli of its module.
@@ -896,12 +922,15 @@ impl TextIndex {
         let qtf = self.query_terms(query, reads);
         let (n, avgdl) = self.counted(within);
         let mut cursors: Vec<Cursor> = Vec::with_capacity(qtf.len());
+        let mut reached = 0;
         for (term, count) in &qtf {
             if let Some(list) = self.postings.get(term) {
+                reached += list.len();
                 cursors.extend(self.cursor(list, *count as f32, n, within));
             }
         }
-        self.ranked(cursors, k, accept, avgdl)
+        charge(reached)?;
+        Ok(self.ranked(cursors, k, accept, avgdl))
     }
 
     /// The terms of `query` as the index reads them ([`Self::read_words`]),
@@ -1038,6 +1067,10 @@ impl TextIndex {
     /// The variants are cursors as any term's, their ceilings their own,
     /// so MaxScore is as safe over them as over a plain query, which
     /// `pruning_never_changes_a_loose_answer` holds it to.
+    ///
+    /// `charge` is handed the documents its terms' lists hold, its
+    /// variants' among them ([`Self::search_charged`]), before any is
+    /// walked or merged; its refusal is the query's.
     pub fn search_loose<F>(
         &self,
         query: &str,
@@ -1045,12 +1078,13 @@ impl TextIndex {
         accept: F,
         within: Option<&[DocId]>,
         loose: Loose,
+        charge: impl FnOnce(usize) -> Result<()>,
     ) -> Result<Vec<(DocId, f32)>>
     where
         F: Fn(DocId) -> bool,
     {
         if loose.is_plain() {
-            return Ok(self.search_within(query, k, accept, within));
+            return self.search_charged(query, k, accept, within, charge);
         }
         let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
         let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
@@ -1061,6 +1095,7 @@ impl TextIndex {
         }
         let qtf = self.query_terms(query, reads);
         let reach = self.reach(&read, loose, &qtf)?;
+        charge(self.reached(&qtf, &reach))?;
         let (n, avgdl) = self.counted(within);
         let unions = unions(&reach);
         let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
@@ -1159,6 +1194,15 @@ impl TextIndex {
             });
         }
         Ok(out)
+    }
+
+    /// The documents the lists of `qtf`'s terms and of `reach`'s variants
+    /// hold, summed: what a `match` reading them is charged before it walks
+    /// or merges one ([`Self::search_charged`]).
+    fn reached(&self, qtf: &Map<String, u32>, reach: &[Reach]) -> usize {
+        let own: usize = qtf.keys().filter_map(|t| self.postings.get(t)).map(|l| l.len()).sum();
+        let near: usize = reach.iter().flat_map(|r| &r.found).map(|f| f.2.len()).sum();
+        own + near
     }
 
     /// The query's own terms' cursors, then each word's variants', a
@@ -1748,7 +1792,7 @@ mod tests {
 
     /// Every document a plain `query` scores above zero.
     fn matching(ix: &TextIndex, query: &str) -> Vec<DocId> {
-        ix.scored(query, Loose::default(), None).unwrap()
+        ix.scored(query, Loose::default(), None, |_| Ok(())).unwrap()
     }
 
     #[test]
@@ -2082,12 +2126,12 @@ mod tests {
             assert_eq!(a[0].0, 1, "{q}");
             for loose in [fuzzy, begun] {
                 let a = without
-                    .search_loose(q, 10, test, Some(alice), loose)
+                    .search_loose(q, 10, test, Some(alice), loose, |_| Ok(()))
                     .unwrap();
-                let b = with.search_loose(q, 10, test, Some(alice), loose).unwrap();
+                let b = with.search_loose(q, 10, test, Some(alice), loose, |_| Ok(())).unwrap();
                 assert_eq!(a, b, "{q} {loose:?}");
-                let a = without.scored(q, loose, Some(alice)).unwrap();
-                let b = with.scored(q, loose, Some(alice)).unwrap();
+                let a = without.scored(q, loose, Some(alice), |_| Ok(())).unwrap();
+                let b = with.scored(q, loose, Some(alice), |_| Ok(())).unwrap();
                 let mine =
                     |ids: Vec<DocId>| ids.into_iter().filter(|d| test(*d)).collect::<Vec<_>>();
                 assert_eq!(mine(a), mine(b), "{q} {loose:?}");
@@ -2101,8 +2145,8 @@ mod tests {
             // engine holds it.
             let plain = Loose::default();
             let mine = |ids: Vec<DocId>| ids.into_iter().filter(|d| test(*d)).collect::<Vec<_>>();
-            let a = mine(without.scored(q, plain, Some(alice)).unwrap());
-            assert_eq!(a, mine(with.scored(q, plain, Some(alice)).unwrap()), "{q}");
+            let a = mine(without.scored(q, plain, Some(alice), |_| Ok(())).unwrap());
+            assert_eq!(a, mine(with.scored(q, plain, Some(alice), |_| Ok(())).unwrap()), "{q}");
             assert!(a.contains(&1), "{q}");
             let keys = |ix: &TextIndex, reads: Reads| {
                 let mut k: Vec<String> = ix.read_terms(q, reads).into_keys().collect();
@@ -2627,7 +2671,7 @@ mod tests {
             fuzzy: 0,
             prefix: true,
         };
-        let loose = |q: &str, l: Loose| ids(&ix.search_loose(q, 10, |_| true, None, l).unwrap());
+        let loose = |q: &str, l: Loose| ids(&ix.search_loose(q, 10, |_| true, None, l, |_| Ok(())).unwrap());
         assert!(ix.search("databse", 10, |_| true).is_empty());
         // Seven letters take one edit: `databases` is two away.
         assert_eq!(loose("databse", fuzzy()), [1]);
@@ -2655,7 +2699,7 @@ mod tests {
             prefix: true,
         };
         assert_eq!(loose("datbas", both), [1, 2]);
-        assert_eq!(ix.scored("databasse", fuzzy(), None).unwrap(), [1, 2]);
+        assert_eq!(ix.scored("databasse", fuzzy(), None, |_| Ok(())).unwrap(), [1, 2]);
         let mut words = ix.loose_words("databasse indexes", fuzzy(), None).unwrap();
         words.sort_unstable();
         assert_eq!(words, ["database", "databases"]);
@@ -2695,7 +2739,7 @@ mod tests {
                     1 => misspelt(&mut rng, w),
                     _ => w.chars().take(2 + rng.upto(w.len() - 1)).collect(),
                 };
-                let hits = ix.search_loose(&q, 1_000, |_| true, None, loose).unwrap();
+                let hits = ix.search_loose(&q, 1_000, |_| true, None, loose, |_| Ok(())).unwrap();
                 let holds = |d: DocId| docs[d as usize].contains(&q.as_str());
                 let first_variant = hits.iter().position(|h| !holds(h.0)).unwrap_or(hits.len());
                 assert!(
@@ -2755,7 +2799,7 @@ mod tests {
                     let odd = rng.upto(4) == 0;
                     let accept = |d: DocId| !odd || d.is_multiple_of(2);
                     let want = ix.search_loose_unpruned(&query, k, accept, loose);
-                    let got = ix.search_loose(&query, k, accept, None, loose).unwrap();
+                    let got = ix.search_loose(&query, k, accept, None, loose, |_| Ok(())).unwrap();
                     assert_eq!(
                         ids(&want),
                         ids(&got),
@@ -2783,15 +2827,15 @@ mod tests {
             fuzzy: 0,
             prefix: true,
         };
-        let hits = ix.search_loose("pre", 5, |_| true, None, prefix).unwrap();
+        let hits = ix.search_loose("pre", 5, |_| true, None, prefix, |_| Ok(())).unwrap();
         assert_eq!(hits.len(), 5);
         ix.insert(MAX_EXPANSIONS as u64, "prez");
         let e = ix
-            .search_loose("pre", 5, |_| true, None, prefix)
+            .search_loose("pre", 5, |_| true, None, prefix, |_| Ok(()))
             .unwrap_err();
         assert!(e.to_string().contains("refused rather than cut"), "{e}");
-        assert!(ix.scored("pre", prefix, None).is_err());
-        assert!(ix.search_loose("pre1", 5, |_| true, None, prefix).is_ok());
+        assert!(ix.scored("pre", prefix, None, |_| Ok(())).is_err());
+        assert!(ix.search_loose("pre1", 5, |_| true, None, prefix, |_| Ok(())).is_ok());
     }
 
     /// The sorted words, once a loose `match` has made them, are kept up
@@ -2815,7 +2859,7 @@ mod tests {
                 ix.insert(id, &t);
                 docs.push((id, t));
             }
-            ix.search_loose("abcde", 10, |_| true, None, fuzzy())
+            ix.search_loose("abcde", 10, |_| true, None, fuzzy(), |_| Ok(()))
                 .unwrap();
             for round in 0..300u64 {
                 let at = rng.upto(docs.len());
@@ -2918,8 +2962,8 @@ mod tests {
                     a.sort_unstable();
                     b.sort_unstable();
                     assert_eq!(a, b, "{at} {q:?}");
-                    let rows = ix.scored(q, loose, None).unwrap();
-                    assert_eq!(rows, fresh.scored(q, loose, None).unwrap(), "{at} {q:?}");
+                    let rows = ix.scored(q, loose, None, |_| Ok(())).unwrap();
+                    assert_eq!(rows, fresh.scored(q, loose, None, |_| Ok(())).unwrap(), "{at} {q:?}");
                 }
             }
         }

@@ -47,7 +47,7 @@ pub use bound::{HookRuns, Ran, Runs, RUNS_KEPT};
 #[cfg(feature = "statements")]
 mod call;
 #[cfg(feature = "statements")]
-pub use call::{claims_carried, CallRead, Callee};
+pub use call::{claims_carried, examined_at_most, CallRead, Callee, Examined};
 #[cfg(feature = "statements")]
 mod due;
 #[cfg(feature = "statements")]
@@ -7430,15 +7430,10 @@ pub struct Database {
     /// as a statement ends, a flag beside the database's others.
     #[cfg(feature = "statements")]
     bound_due: bool,
-    /// The calls running over this database, a write's under its lock and
-    /// reads' beside each other: while none runs, a statement asks nothing
-    /// more of `--call-max-rows` ([`Self::set_call_max_rows`]), and while
-    /// one does, the rows left are its thread's (`call::LEFT`). One number
-    /// read a statement, as the rows left were when only the writer ran a
-    /// call; a read beside the others cannot hold them in the database.
-    #[cfg(feature = "statements")]
-    calls: std::sync::atomic::AtomicUsize,
-    /// `--call-max-rows`.
+    /// `--call-max-rows` ([`Self::set_call_max_rows`]): while a call runs,
+    /// the rows left are its thread's (`call::LEFT`), and while no call nor
+    /// a scoped request's budget is alive in the process, a statement asks
+    /// nothing more of them (`call::BOUNDED`).
     #[cfg(feature = "statements")]
     call_max_rows: usize,
     /// The marks of slots whose runs wrote nothing, by statement, each
@@ -7601,7 +7596,6 @@ impl Database {
             #[cfg(feature = "statements")]
             bound_due: false,
             #[cfg(feature = "statements")]
-            calls: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(feature = "statements")]
             call_max_rows: crate::named::CALL_MAX_ROWS,
             #[cfg(feature = "statements")]
@@ -14955,6 +14949,12 @@ impl Database {
                 let (mut ef, mut exact, mut widened) = (near.ef, near.exact, false);
                 loop {
                     if exact {
+                        // Every vector measured, charged before it is
+                        // (`--call-max-rows`, `--request-max-rows`): its
+                        // hits alone, 10 rows were charged for a million
+                        // vectors read. Its caller charges its hits as any
+                        // `near`'s, the rows handed over.
+                        self.examine(ix.len())?;
                         break sp.search_exact(&qv, want, &|_| true)?;
                     }
                     let hits = sp.search(&qv, want, ef, &mut |_| Ok(true))?;
@@ -15007,9 +15007,10 @@ impl Database {
             .schema
             .field_pos(field)
             .expect("a declared field is in the schema");
+        // Every vector measured, charged as the full build's exact scan is.
         let ids = match &sel.filter {
             Some(_) => self.matching_ids(&sel.collection, &sel.filter, params)?,
-            None => c.store.ids(),
+            None => self.examine(c.store.len()).map(|()| c.store.ids())?,
         };
         plan(|| {
             format!(
@@ -15091,9 +15092,10 @@ impl Database {
                 return Ok(hits);
             }
         }
+        // Every point measured, charged as an exact vector scan is.
         let ids = match &sel.filter {
             Some(_) => self.matching_ids(&sel.collection, &sel.filter, params)?,
-            None => c.store.ids(),
+            None => self.examine(c.store.len()).map(|()| c.store.ids())?,
         };
         plan(|| format!("near: every point measured, {} rows", ids.len()));
         nearest_of(&c.store, pos, from, &ids, want)
@@ -15462,13 +15464,14 @@ impl Database {
         // A scoped token's BM25 counts the rows its filter selects, which
         // its rules are part of ([`Match::within`]).
         let within = allowed.as_deref().filter(|_| m.within);
+        // Charged (`--call-max-rows`, `--request-max-rows`) the documents
+        // its terms' lists hold, before they are walked: charged its hits,
+        // within its own 10 000, a word in every row of a million walked
+        // them all for 10. One closure for both arms, one `search` of it.
+        let charge = |n| self.examine(n);
 
         let Some(rr) = &sel.rerank else {
-            let hits = search(ix, m, &query, want, accept, within)?;
-            // Charged to a call (`--call-max-rows`) as the rows a scan hands
-            // over are: within its own 10 000, a `match` is no way around
-            // the call's bound.
-            self.examine(hits.len())?;
+            let hits = search(ix, m, &query, want, accept, within, charge)?;
             plan(|| {
                 format!(
                     "match: the text index on {}{}, {} ranked",
@@ -15515,7 +15518,7 @@ impl Database {
                 qv.len()
             )));
         }
-        let hits = search(ix, m, &query, candidates, accept, within)?;
+        let hits = search(ix, m, &query, candidates, accept, within, charge)?;
         // Every candidate's vector is read from the store.
         self.examine(hits.len())?;
         plan(|| {
@@ -16687,8 +16690,8 @@ impl Database {
             _ => None,
         };
         let within = allowed.as_deref().filter(|_| m.within);
-        let mut ids = ix.scored(&query, m.loose(), within)?;
-        self.examine(ids.len())?;
+        // Charged the documents its terms' lists hold, as a ranking is.
+        let mut ids = ix.scored(&query, m.loose(), within, |n| self.examine(n))?;
         let scored = ids.len();
         // The filter's rows among them: the list read already, and
         // otherwise what its index names, if one does, then each row the
@@ -16821,7 +16824,16 @@ impl Database {
         {
             let (pos, keys) = source_or_err(&c.schema, &f.field, "")?;
             let field = &c.schema.fields[pos];
+            // Each pass charged before it runs (`--call-max-rows`,
+            // `--request-max-rows`), as a scan's rows are: uncharged, ten
+            // facets read every row of a collection ten times for the one
+            // row a page charged, and a thousand over json paths took 7.5 s
+            // of 100 000 rows. A pass reading the field of each row of its
+            // set is charged those rows; one over a hash index's buckets,
+            // its values, each bucket's walk a bit test an entry as an
+            // index's walks go uncharged.
             if let Some(bounds) = &f.ranges {
+                self.examine(rows as usize)?;
                 return self.facet_ranges(c, f, (pos, keys), bounds, ids, all, member);
             }
             let bucketed = keys.is_none()
@@ -16835,6 +16847,7 @@ impl Database {
             // wrote it.
             let fold = keys.is_none().then(|| field.case_fold()).flatten();
             let ix = bucketed.then(|| c.hash(&f.field)).transpose()?.flatten();
+            self.examine(ix.map_or(rows as usize, HashIndex::len))?;
             if let Some(ix) = ix {
                 if !all && member.is_none() {
                     *member = Some(member_bits(ids));
@@ -19298,7 +19311,9 @@ fn no_text_index(c: &Collection, field: &str) -> Error {
 }
 
 /// `match`'s first `k`: a plain one down the path it always took, one
-/// reading its words loosely (`fuzzy`, `prefix`) through their variants.
+/// reading its words loosely (`fuzzy`, `prefix`) through their variants,
+/// `charge` handed the documents their lists hold before either walks them
+/// ([`TextIndex::search_charged`]).
 fn search<F>(
     ix: &TextIndex,
     m: &Match,
@@ -19306,13 +19321,14 @@ fn search<F>(
     k: usize,
     accept: F,
     within: Option<&[DocId]>,
+    charge: impl FnOnce(usize) -> Result<()>,
 ) -> Result<Vec<(DocId, f32)>>
 where
     F: Fn(DocId) -> bool,
 {
     match m.fuzzy == 0 && !m.prefix {
-        true => Ok(ix.search_within(query, k, accept, within)),
-        false => ix.search_loose(query, k, accept, within, m.loose()),
+        true => ix.search_charged(query, k, accept, within, charge),
+        false => ix.search_loose(query, k, accept, within, m.loose(), charge),
     }
 }
 
