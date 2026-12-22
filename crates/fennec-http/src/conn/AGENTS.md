@@ -1,6 +1,6 @@
 # AGENTS.md
 
-fennec-http's connections -- the thread a connection gets or its 503, the HTTPS listener, a request read and an answer written in time, a body's ceiling and chunked bodies -- for code in `crates/fennec-http/src/conn.rs` and `crates/fennec-http/src/conn/`, which binds the accept loops (`accept.rs`), a body's framing (`http.rs`), a connection's loop (`lib.rs`), the router's clients, fennec-tls's reads (`read_by`), a follower's cut (`replication::Link`), a stream's wait (`sse.rs`) and the router's relay of one (`fennec_shard::upstream::Answer::relay`) too; the rest of fennec-http's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
+fennec-http's connections -- the thread a connection gets or its 503, the HTTPS listener, a request read and an answer written in time, a body's ceiling and chunked bodies -- for code in `crates/fennec-http/src/conn.rs` and `crates/fennec-http/src/conn/`, which binds the accept loops (`accept.rs`), a body's framing (`http.rs`), a connection's loop (`lib.rs`), the router's clients, fennec-tls's reads (`read_by`), a follower's cut (`replication::Link`), a stream's wait (`sse.rs`) and the router's relay of one (`fennec_shard::upstream::Answer::relay`) too, and a body's budget of values binds fennec-core's and fennec-ql's `read_on` hooks (`engine/room.rs`, `json.rs`, the lexer and the parser), `api.rs`'s refusals and MCP's tools; the rest of fennec-http's rules are in [its AGENTS.md](../../AGENTS.md), the rules every change meets in the root's [AGENTS.md](../../../../AGENTS.md). It is written from CLAUDE.md by `make agents-md`: edit that one.
 
 ## Invariants
 
@@ -15,6 +15,26 @@ alone (`admin::carries`), and refuses one carrying another or none with its
 route's 401, waited out as every refusal is, its body unread. A route
 reading past `max_body` is judged so there, from its head, never by a
 ceiling raised for every request and refused after the read.
+
+**[A body reads into at most `max_values`
+values.](../../../../docs/design/http.md#a-bodys-values)** Each run of a
+request reads into one budget on its thread (`Values::budget`, at the top
+of `serve_connection`'s `run`, so a `Fennec-Wait` rerun counts afresh),
+counted down at the `read_on` hooks natively: a JSON value, a token and an
+expression one each, a vector's `f32`s one in eight, a `put` text's numbers
+kept as written one in two. Past it the request is 413 naming the bound
+(`api::status_of`, by `PAST_VALUES`), nothing run, no fsync waited
+(`api::refusal_read`), no key kept. `/batch`'s lines, an MCP message and
+the `/query` its tool sends share the one budget, never reset inside a
+request; what the engine reads of its own -- a named statement's stored
+text (`fennec_ql::stored_definition`) -- reads under `Values::unbounded`, so
+no read refuses what a write took. A new reader of a request's bytes
+charges `read_on` as it makes values, a quick path giving back (`Charged`)
+what the general one charges again; the browser module's `read_on` stays
+the reserve's. Held by fennec-http's `tests/values.rs` and
+`a_message_past_the_budget_of_values_is_413`, fennec-core's
+`a_budget_of_values_reads_its_count_and_refuses_the_next`, fennec-ql's
+`tests/values.rs` and the `json` fuzz target under a budget of 16.
 
 **[A chunked body grows as it comes, held to the
 ceiling](../../../../docs/design/http.md#chunked-bodies)** (`read_onto`); a framing

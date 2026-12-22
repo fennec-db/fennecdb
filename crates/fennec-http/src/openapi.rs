@@ -1376,7 +1376,9 @@ rules; a server started with neither takes requests with no token. Every answer 
 X-Request-Id; a refusal is {\"error\": \"...\"} under a status that says what to do about \
 it, and a 429 or a 503 says when to come back in Retry-After and its body's retry_after: \
 a scoped token's caller past --request-rate is answered 429 on every route, before anything \
-of the request runs. A route \
+of the request runs. A request whose body reads into more than 4194304 values -- each value \
+of its JSON, each token and expression of its statements one -- is refused 413 naming the \
+bound, nothing of it run. A route \
 marked x-fennec-flag is served under those flags. A GET answering HEAD lists a head \
 operation beside it, and every path answers a CORS preflight under --http-cors.";
 

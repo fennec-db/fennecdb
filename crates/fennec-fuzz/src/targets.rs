@@ -527,6 +527,31 @@ fn json(data: &[u8]) {
     let _ = json::parse_documents(&text);
     let _ = json::parse_params(&text);
     let _ = json::parse_object(&text);
+    // Under a server's budget of values (`Config::max_values`), small here,
+    // a reader reads what it reads with none, or refuses as it refuses
+    // with none, or in the budget's words: a quick list given up on and
+    // read the general way is charged once, never twice, and a budget
+    // changes no value read.
+    let readers: [fn(&str) -> fennec_core::error::Result<fennec_core::value::Value>; 2] = [
+        json::parse_json,
+        |t| json::parse_params(t).map(fennec_core::value::Value::List),
+    ];
+    for read in readers {
+        let budgeted = {
+            let _b = fennec_core::engine::Values::budget(16);
+            read(&text)
+        };
+        match (budgeted, read(&text)) {
+            (Ok(a), Ok(b)) => assert!(
+                a.cmp_value(&b) == std::cmp::Ordering::Equal,
+                "{text:?} read as {a:?} under a budget, {b:?} without"
+            ),
+            (Err(fennec_core::error::Error::Query(m)), _)
+                if m.starts_with(fennec_core::engine::PAST_VALUES) => {}
+            (Err(a), Err(b)) => assert_eq!(a, b, "{text:?}"),
+            (a, b) => panic!("{text:?} read as {a:?} under a budget, {b:?} without"),
+        }
+    }
     // What is read is written back and read as itself, as `=` compares,
     // every number among it: one past a double's range, which JSON cannot
     // say back, is refused by the reader (`num::past_range`), where it
