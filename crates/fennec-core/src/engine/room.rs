@@ -117,13 +117,13 @@ pub fn read_on() -> Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
 pub fn charge(n: u64) -> Result<()> {
-    LEFT.with(|left| match left.get().checked_sub(n) {
+    BUDGET.with(|b| match b.left.get().checked_sub(n) {
         Some(rest) => {
-            left.set(rest);
+            b.left.set(rest);
             Ok(())
         }
         None => {
-            left.set(0);
+            b.left.set(0);
             Err(past_values())
         }
     })
@@ -135,13 +135,27 @@ pub fn charge(n: u64) -> Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 pub const PAST_VALUES: &str = "the body reads into";
 
+/// A thread's budget of values. One thread-local holds both numbers, so
+/// that a request's install and its restore find it once each: a lookup is
+/// a call on macOS, and with a thread-local a number a small `/query` made
+/// four of its fourteen there (docs/design/http.md#a-bodys-values).
+#[cfg(not(target_arch = "wasm32"))]
+struct Budget {
+    /// The values the thread may still read into: `u64::MAX`, never
+    /// reached, on a thread handed no budget.
+    left: std::cell::Cell<u64>,
+    /// The budget it was handed, for the refusal's words alone.
+    ceiling: std::cell::Cell<u64>,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 std::thread_local! {
-    /// The values this thread may still read into: `u64::MAX`, never
-    /// reached, on a thread handed no budget.
-    static LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
-    /// The budget it was handed, for the refusal's words alone.
-    static CEILING: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+    static BUDGET: Budget = const {
+        Budget {
+            left: std::cell::Cell::new(u64::MAX),
+            ceiling: std::cell::Cell::new(u64::MAX),
+        }
+    };
 }
 
 /// The refusal of a value past the thread's budget, naming it.
@@ -149,7 +163,7 @@ std::thread_local! {
 #[cold]
 #[inline(never)]
 fn past_values() -> Error {
-    let n = CEILING.with(|c| c.get());
+    let n = BUDGET.with(|b| b.ceiling.get());
     Error::Query(format!(
         "{PAST_VALUES} more than {n} values, the ceiling is {n}"
     ))
@@ -163,7 +177,7 @@ fn past_values() -> Error {
 #[cold]
 #[inline(never)]
 pub fn give_back(n: u64) {
-    LEFT.with(|l| l.set(l.get().saturating_add(n)));
+    BUDGET.with(|b| b.left.set(b.left.get().saturating_add(n)));
 }
 
 /// What a quick reading of a list charged ([`read_on`]), given back
@@ -252,18 +266,20 @@ impl Values {
     }
 
     fn set(n: u64) -> Values {
-        Values {
-            left: LEFT.with(|l| l.replace(n)),
-            ceiling: CEILING.with(|c| c.replace(n)),
-        }
+        BUDGET.with(|b| Values {
+            left: b.left.replace(n),
+            ceiling: b.ceiling.replace(n),
+        })
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Values {
     fn drop(&mut self) {
-        LEFT.with(|l| l.set(self.left));
-        CEILING.with(|c| c.set(self.ceiling));
+        BUDGET.with(|b| {
+            b.left.set(self.left);
+            b.ceiling.set(self.ceiling);
+        });
     }
 }
 

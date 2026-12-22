@@ -695,6 +695,36 @@ tenant is asked. A 64 MiB body of
 1.07 GiB and as a <code>json</code> field's more than 3 GiB: the bound holds
 such a request near 200 MiB (<a href="/docs/limits#fixed-limits">Limits</a>).</p>
 
+<h3 id="bulk">Bulk loads over HTTP</h3>
+
+<p>A bulk load is split to fit both ceilings, 64 MiB and 4 194 304 values.
+Which comes first depends on the documents: the values where a value takes
+under 16 bytes of the body, the bytes past it. For documents of four small
+fields:</p>
+
+<table>
+<thead><tr><th>sent as</th><th>values a document</th><th>documents a request, at most</th></tr></thead>
+<tbody>
+<tr><td>the list a <code>POST /&lt;name&gt;</code> takes, or the one parameter of <code>put &lt;name&gt; $1</code></td><td class="n">5: itself and each member</td><td class="n">about 800 000</td></tr>
+<tr><td>a client's <code>insert</code>, which writes a placeholder a field into the text</td><td class="n">26: their tokens, expressions and parameters</td><td class="n">about 160 000</td></tr>
+</tbody>
+</table>
+
+<p>1.2 million such documents of 41 bytes, a body of 49 MB, are
+<code>413</code>, with nothing written. A vector's numbers count one in
+eight, so documents with an embedding of 32 numbers or more reach the
+64 MiB first, however they are sent.</p>
+
+<p>Every official client sends the documents it is handed as one request —
+<code>insert</code>, a <code>batch</code>, LangChain's and LlamaIndex's
+<code>add</code> — and splits none, so a loader sends its list a slice at a
+time. Some thousands of documents a request are enough: past the 2 000
+<code>fennec import</code> puts at a time, a larger batch makes no document
+cheaper and holds more memory. A slice cut off is sent again alone, under an
+<code>Idempotency-Key</code> of its own. <code>fennec import</code> itself
+writes the file, with no request and neither ceiling
+(<a href="/docs/import">Import</a>).</p>
+
 <p>A body's JSON is read as RFC 8259 writes it: a <code>\u</code> escape is a
 UTF-16 unit, and a character past the Basic Multilingual Plane is a pair of
 them, read as the one character — <code>"\ud83d\ude00"</code> is 😀, as Python's

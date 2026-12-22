@@ -234,6 +234,47 @@ fn a_list_of_documents_is_a_value_a_document() {
     assert_eq!(a.0, 201, "{}", a.1);
 }
 
+/// What the docs tell a bulk loader to split by (limits.html, the HTTP
+/// reference's *Bulk loads over HTTP*): a document of four members is five
+/// values in a list, 838 860 of them a request, and twenty-six as a client's
+/// `insert` writes it, a placeholder a member in the text of the `put`, its
+/// tokens, expressions and parameters each a value -- 161 000 a request.
+#[test]
+fn a_bulk_loads_documents_are_the_values_the_docs_say() {
+    let n = start();
+    let docs = |k: usize| {
+        let one = |i| {
+            let id = i + 10;
+            format!(r#"{{"id":{id},"name":"item {i}","n":{i},"data":null}}"#)
+        };
+        format!("[{}]", (0..k).map(one).collect::<Vec<_>>().join(","))
+    };
+    let a = post(n.port, "/t", &docs(MAX / 5), &[]);
+    assert_eq!(a.0, 201, "{}", a.1);
+    past(&post(n.port, "/t", &docs(MAX / 5 + 1), &[]));
+    // The list as one parameter, the statement's few tokens and its first
+    // sixteen expressions charged beside it.
+    let list = |k| query(n.port, "put t $1", &format!("[{}]", docs(k)));
+    assert_eq!(list(MAX / 5 - 10).0, 200);
+    past(&list(MAX / 5 + 1));
+    let insert = |k: usize| {
+        let one = |i: usize| {
+            let at = 4 * i;
+            let (a, b, c, d) = (at + 1, at + 2, at + 3, at + 4);
+            format!("{{id: ${a}, name: ${b}, n: ${c}, data: ${d}}}")
+        };
+        let text = (0..k).map(one).collect::<Vec<_>>().join(", ");
+        let params = (0..k)
+            .map(|i| format!("{},\"item {i}\",{i},null", i + 10))
+            .collect::<Vec<_>>()
+            .join(",");
+        query(n.port, &format!("put t [{text}]"), &format!("[{params}]"))
+    };
+    let a = insert(MAX / 26 - 2);
+    assert_eq!(a.0, 200, "{}", a.1);
+    past(&insert(MAX / 26 + 1));
+}
+
 #[test]
 fn a_parameter_read_again_as_written_counts_once_cold_or_warm() {
     let n = start();

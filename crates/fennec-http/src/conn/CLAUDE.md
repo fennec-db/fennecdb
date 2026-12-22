@@ -21,11 +21,13 @@ values.](../../../../docs/design/http.md#a-bodys-values)** Each run of a
 request reads into one budget on its thread (`Values::budget`, at the top
 of `serve_connection`'s `run`, so a `Fennec-Wait` rerun counts afresh, and
 around a node's `/_admin/` and `/_changes`, answered before it; never over
-a stream), counted down at the `read_on` hooks natively: a JSON value, each
-document of a list too, a token and an expression one each, a vector's
-`f32`s one in eight, a `put` text's numbers kept as written one in two. The
-router's query across tenants reads into one of its own
-(`fanout::read_ask`). Past it the request is 413 naming the bound
+a stream), its count and its ceiling one thread-local (`Budget`), found
+once as it is installed and once as it is given back: a cost of every
+request which CI's `perf` jobs, calling `handle`, do not see. It is counted
+down at the `read_on` hooks natively: a JSON value, each document of a list
+too, a token and an expression one each, a vector's `f32`s one in eight, a
+`put` text's numbers kept as written one in two. The router's query across
+tenants reads into one of its own (`fanout::read_ask`). Past it the request is 413 naming the bound
 (`api::status_of`, by `PAST_VALUES`), nothing run, no fsync waited
 (`api::refusal_read`), no key kept. `/batch`'s lines, an MCP message and
 the `/query` its tool sends share the one budget, never reset inside a

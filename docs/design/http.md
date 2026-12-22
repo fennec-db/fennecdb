@@ -3359,6 +3359,57 @@ build read 5 550), a lone document and `[0,..]` as parameters the same.
 `__TEXT,__text`: fennec-server +1 408 bytes, fennec-shard +1 216, the
 router now linking the budget's guard.
 
+The figures above are the readers' alone. Installing the budget and giving
+the thread its own back is a cost of every request, outside
+`fennec_http::handle`, so CI's `perf` jobs, which call it, do not see it. An
+independent check of the branch did, with a harness of its own that installs
+the budget as `run` does (`get t where id = $1` over 10 000 rows, 16 800
+instructions and 1.0 us a request through `handle`): +110 instructions
+(+0.65%). Single-stepped, one request (macOS arm64; the allocator's share,
+which follows a binary's identity, left out) was 115 instructions over
+main's: 33 the install and the restore, 35 the two readers', 47 inside
+`_tlv_get_addr`, a call a lookup of a thread-local on macOS, where Linux
+reads a register. The values left and the ceiling the refusal names were a
+thread-local each, so four of the six lookups were the install's and the
+restore's. In one (`Budget`) each finds it once: 83 instructions over
+main's, 20 of them the install and the restore, 28 inside the lookups.
+Counted over a run (six re-signed identities a build, 10 sweeps, the mean of
+two builds of each code and its standard error, the second holding one
+function more as a control of the layout):
+
+| a request through `handle`, the budget installed | main | two thread-locals | one |
+|---|---|---|---|
+| `/query` by key, the server's token | 16 821 instructions | +130 ± 27 | +54 ± 29 (+0.3%) |
+| `GET /t?id=eq.N`, the server's token | 21 888 | +86 ± 33 | +40 ± 34 |
+| `/query` by key, a scoped token | 26 819 | +110 ± 29 | +85 ± 25 |
+| `GET /t?id=eq.N`, a scoped token | 27 623 | +81 ± 32 | +53 ± 42 |
+
+In time the two are not told apart: +11.3 ± 2.9 and +13.4 ± 3.2 ns on
+the first row's 999 ns, where the check found a rebuild alone to move a
+build by up to 10 ns. The ceiling is not left to the `Config` instead: the
+refusal is worded under `json.rs`, the lexer and the parser, which are
+handed none.
+
+### What a bulk loader meets
+
+The bound narrows the largest honest request of small documents. A body
+reaches 4 194 304 values before 64 MiB where a value takes under 16 bytes of
+it: a document of four members is five values in a list (`POST /<name>`, or
+the one parameter of `put <name> $1`), 838 860 of them a request -- a 49 MB
+body of 1.2 M documents of 41 bytes, 201 on main in 0.95 s at a 1 252 MB
+peak, is 413 in 0.28 s at 329 MB with nothing written -- and twenty-six as a
+client's builder writes an `insert`, `{id: $1, name: $2, ..}`: eighteen
+tokens, four expressions and four parameters, 161 000 a request. The owner
+accepted a loader that splits, and the HTTP reference's *Bulk loads over
+HTTP* says at what. Every official client sends the list it is handed as
+one request and splits none. LangChain's and LlamaIndex's `add` write an
+embedding a document, whose bytes come first: `add_texts` of 32 floats and
+an empty text was taken under a budget of its body's bytes divided by 16
+(at 8 floats, and at 16 with no text, it was not). `fennec import` and
+`fennec-server --follow` read rows and write the database in their own
+process, on threads handed no budget, 2 000 rows or 16 MiB a `put`
+(`fennec_import::DEFAULT_BATCH`, `BATCH_BYTES`).
+
 What it bounds, the decision's harness again (fennec-server built by the
 repository's Dockerfile, aarch64 musl, under `docker --memory 3g`, a fresh
 process a case, `VmHWM` after the answer): main's figures are origin/main
