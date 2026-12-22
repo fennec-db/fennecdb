@@ -3570,9 +3570,23 @@ of nothing -- went on to read, waiting for the peer to send:
 `fennec-tls`'s `Write` never reads, sends what an earlier write left
 queued first, and leaves a failure sending what it took to the next call
 or `flush`, as rustls has it, the plaintext being taken
-(`a_vectored_write_sends_its_slices_and_never_reads`). A stream -- SSE,
-the replica's, the router relaying a node's -- writes an event a record,
-sent as it is written.
+(`a_vectored_write_sends_its_slices_and_never_reads`). Rejected (an
+outside review's, 20 December 2026): returning that failure from the
+write. An error says nothing was taken, so `write_all` and `write_parts`,
+which write again on `Interrupted`, would send the plaintext twice;
+`write_or_hold`, which holds a non-blocking stream on an `Ok` that left
+records queued (`has_unsent`), would end a node stream on the trailing
+`WouldBlock` whenever its reader fell a socket's buffer behind; and a send
+timeout's `EAGAIN` would fail a write that had taken its bytes. No failure
+is lost: every caller ends a send with a `flush`, `write_or_hold`'s
+blocking one or a read that sends first, where the socket's error comes
+again (`a_write_that_would_block_takes_its_plaintext`). A socket that
+takes no byte of a record is `WriteZero`, never a loop sending nothing for
+good (`a_socket_taking_nothing_is_write_zero_never_a_spin`): rustls
+returns 0 only with nothing queued, and a `writev` of bytes takes one, so
+the compare, one a `writev`, guards only a day neither holds. A stream --
+SSE, the replica's, the router relaying a node's -- writes an event a
+record, sent as it is written.
 
 *`--metrics` speaks TLS too*, with the same certificate. Its listener is
 apart so a scrape need not reach the data, often on a private address,
