@@ -20,6 +20,7 @@ on:
       - 'crates/fennec-abi/**'
       - 'crates/fennec-core/**'
       - 'crates/fennec-ql/**'
+      - 'tools/apt_install.sh'
       - '.github/workflows/site-lighthouse.yml'
   workflow_dispatch:
 

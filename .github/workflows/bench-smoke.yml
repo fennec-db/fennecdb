@@ -41,6 +41,7 @@ on:
       - 'crates/fennec-wasm/size_report.py'
       - 'tools/bench_smoke.py'
       - 'tools/bench_record.py'
+      - 'tools/apt_install.sh'
       - '.github/workflows/bench-smoke.yml'
   schedule:
     - cron: '41 4 * * 2'

@@ -240,10 +240,14 @@ no longer needs it or is gone, or whose workflow is gone or renamed, an
 action in `MAJOR_TAGS` no pin names by its major alone, a script in
 `WRITE_SCRIPTS` no job that writes runs.
 
-A step that installs Ubuntu's packages runs `tools/apt_install.sh`
-(`tools/test_apt_install.py`), which gives up a mirror that is slow, dead or
-without a package for Ubuntu's own, never `apt-get`: a slow mirror ends no
-download of apt's by itself. The perf jobs' steps, and `release.yml`'s and
-`reproducible.yml`'s, which check out a tag that may be from before the
-script, are the ones left
+A step that installs Ubuntu's packages runs `tools/apt_install.sh`, which
+gives up a mirror that is slow, dead or without a package, whoever's it is
+(a runner's is Azure's or EC2's), for Ubuntu's own, never `apt-get`: a slow
+mirror ends no download of apt's by itself. Only what fetches is under its
+clock, never what unpacks. `tools/test_apt_install.py`, in the fmt job,
+holds the script to that and every workflow to the script: the jobs left are
+listed in its `APT_ITSELF` with the reason (the perf jobs, and
+`release.yml`'s and `reproducible.yml`'s, which check out a tag that may be
+from before the script), one listed that needs it no longer a finding, and a
+workflow a pull request runs by its `paths:` names the script there
 ([why](../docs/design/integrations.md#a-runners-packages)).

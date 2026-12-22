@@ -109,6 +109,8 @@ on:
       - 'site/install.sh'
       - 'site/test_install.sh'
       - 'site/install.ps1'
+      # The Linux jobs' packages, thirteen of them, come through it.
+      - 'tools/apt_install.sh'
   push:
     branches: [main]
     paths:
@@ -131,6 +133,8 @@ on:
       - 'site/install.sh'
       - 'site/test_install.sh'
       - 'site/install.ps1'
+      # The Linux jobs' packages, thirteen of them, come through it.
+      - 'tools/apt_install.sh'
   # The backstop for an evicted cache, as ci.yml's: a push to main saves the
   # Cargo and Hutch caches only when a path above changed, and an entry unused
   # for 7 days is evicted, so twice a week (Monday and Thursday, minute 41 to

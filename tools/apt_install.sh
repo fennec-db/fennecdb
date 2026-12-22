@@ -4,18 +4,20 @@
 #
 #   sh tools/apt_install.sh [OPTION OF APT-GET INSTALL ...] PACKAGE ...
 #
-# The packages the image's own lists name are fetched from the mirror the
-# image names, Azure's on an x86-64 runner, which is beside it and fast; where
-# one is gone from there (the image is weeks older than the archive), the
-# lists are fetched again. All of that has APT_PATIENCE seconds, 120: a mirror
-# that does not answer apt gives up on by itself, one that answers with a few
-# KB a second it waits for as long as it takes, and a step ran out of its ten
-# minutes so twice on 2026-12-22 with a third of its packages still to come.
-# Past it, or where a package is still missing, every list of apt's that names
-# Azure's mirror is made to name Ubuntu's own (archive.ubuntu.com,
-# ports.ubuntu.com) and is fetched from there, with the rest of the step's
-# time, three times over: what came already is kept, a package cut in its
-# middle too.
+# The packages the image's own lists name are fetched from the mirror they
+# name, on an x86-64 runner one beside it and fast (azure.archive.ubuntu.com,
+# us-west-2.ec2.archive.ubuntu.com); where a package is gone from there (the
+# image is weeks older than the archive), the lists are fetched again. All of
+# that has APT_PATIENCE seconds, 120: a mirror that does not answer apt gives
+# up on by itself, one that answers with a few KB a second it waits for as
+# long as it takes, and a step ran out of its ten minutes so twice on
+# 2026-12-22 with a third of its packages still to come. Past it, or where a
+# package is still missing, every list of apt's that names such a mirror is
+# made to name Ubuntu's own (archive.ubuntu.com, ports.ubuntu.com) and is
+# fetched from there, with the rest of the step's time, three times over: what
+# came already is kept, a package cut in its middle too. An arm64 runner's
+# lists name Ubuntu's own from the start: there is no other to go to, and no
+# clock.
 #
 # Only what fetches is ended by the clock, never what unpacks: apt ended in
 # the middle of dpkg's work leaves a package half installed.
@@ -29,11 +31,18 @@ etc=${APT_INSTALL_ROOT:-}/etc
 patience=${APT_PATIENCE:-120}
 until=$(($(date +%s) + patience))
 
+# A mirror's name in front of Ubuntu's own, whoever's it is: one not known
+# here would never be left.
+beside='//[^/[:space:]]+\.((archive|ports)\.ubuntu\.com)'
+grep -Eqs "$beside" "$etc"/apt/apt-mirrors.txt "$etc"/apt/sources.list "$etc"/apt/sources.list.d/* || patience=
+
 root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
 
-# apt-get with no clock but the step's, and in what is left of the patience.
+# apt-get with no clock but the step's, and in what is left of the patience
+# where there is one.
 apt() { root env DEBIAN_FRONTEND=noninteractive apt-get -q "$@"; }
 apt_within() {
+    [ -n "$patience" ] || { apt "$@"; return; }
     left=$((until - $(date +%s)))
     [ "$left" -gt 0 ] || return 124
     root env DEBIAN_FRONTEND=noninteractive timeout -k 10 "$left" apt-get -q "$@"
@@ -65,8 +74,8 @@ resolve() {
 
 ubuntus_own() {
     for list in "$etc"/apt/apt-mirrors.txt "$etc"/apt/sources.list "$etc"/apt/sources.list.d/*; do
-        grep -qs '//azure\.[a-z]*\.ubuntu\.com' "$list" || continue
-        now=$(sed 's|//azure\.\([a-z]*\.ubuntu\.com\)|//\1|g' "$list")
+        grep -Eqs "$beside" "$list" || continue
+        now=$(sed -E "s=$beside=//\\1=g" "$list")
         printf '%s\n' "$now" | root tee "$list" >/dev/null
         echo "apt_install: $list names Ubuntu's own mirror now"
     done
@@ -78,7 +87,7 @@ if ! apt_within install -y --download-only "$@"; then
     # Whatever the update says: it fails where another repository of the
     # image's does, and passes where the mirror answered nothing.
     if ! { update apt_within; apt_within install -y --download-only "$@"; }; then
-        echo "apt_install: the image's mirror did not give them all, in $patience s at most"
+        echo "apt_install: the lists' mirror did not give them all${patience:+, in $patience s at most}"
         ubuntus_own
         # No mirror stands behind this one, and a name not answered for or a
         # connection refused for a moment is all apt needs to go without.

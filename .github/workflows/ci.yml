@@ -342,7 +342,8 @@ jobs:
 
       # docs/design/integrations.md#a-runners-packages: the packages a job
       # installs, against stand-ins for apt-get and the resolver: a mirror
-      # slow, gone or without a package given up for Ubuntu's own.
+      # slow, gone or without a package given up for Ubuntu's own. Then the
+      # workflows: none calls apt-get past it but the jobs listed there.
       - name: tools/apt_install.sh gives a slow mirror up for Ubuntu's own
         run: python3 tools/test_apt_install.py
 
