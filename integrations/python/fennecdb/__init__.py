@@ -141,7 +141,9 @@ class FennecError(Exception):
     that stopped also says which statement stopped it, from 0 (`at`: the
     write whose `require` was not met, 412, or whose id was taken, 409),
     and how many statements stayed applied (`completed`: 0, since a batch
-    lands whole, but for one holding a `compact`); both None otherwise.
+    lands whole, but for one holding a `compact`, and every statement where
+    a read's rows passed the server's answer ceiling once its writes
+    landed, 413); both None otherwise.
 
     A `require n else '<reason>'` that refused says its reason (`reason`,
     the builders' `reason=`): the statement's own words, by which a caller

@@ -285,6 +285,74 @@ struct Note: Codable, Equatable, FennecValue {
         }
     }
 
+    /// A close waits for the calls under way: one begun before it -- held
+    /// here as a statement's call is held -- keeps the file until it ends,
+    /// a call made once the close has begun is refused, and the file is let
+    /// go once the last one ends. Checked apart from the count, a call that
+    /// passed the check as the close began reached the library after
+    /// `fennec_close`, refused as no database's.
+    @Test func aCloseWaitsForTheCallsUnderWay() async throws {
+        let path = try scratch("close-waits")
+        let db = try await Fennec.open(path: path)
+        try await db.execute("create collection t (n int)")
+        try db.enter()
+        let closing = Task { try await db.close() }
+        for _ in 0..<1000 where !db.draining { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(db.draining)
+        await #expect(throws: FennecError(code: .misuse, message: "the database was closed")) {
+            try await db.execute("put t {n: 1}")
+        }
+        await #expect(throws: FennecError(code: .misuse, message: "the database was closed")) {
+            try await db.sync()
+        }
+        do {
+            _ = try await Fennec.open(path: path)
+            Issue.record("the file opened again while its close waited")
+        } catch let e as FennecError {
+            #expect(e.code == .locked)
+        }
+        db.leave()
+        try await closing.value
+        let again = try await Fennec.open(path: path)
+        #expect(try await again.from("t").count() == 0)
+        try await again.close()
+    }
+
+    /// Calls racing a close: each answered, or refused as a closed
+    /// database's, and the close lets the file go.
+    @Test func aCallRacingACloseIsAnsweredOrRefusedAsClosed() async throws {
+        let path = try scratch("close-race")
+        for _ in 0..<20 {
+            let db = try await Fennec.open(path: path, options: [.noSync])
+            try await db.execute("create collection if not exists t (n int)")
+            try await withThrowingTaskGroup(of: String.self) { group in
+                for i in 0..<16 {
+                    group.addTask {
+                        do {
+                            if i % 2 == 0 {
+                                _ = try await db.query("get t limit 1")
+                            } else {
+                                try await db.execute("put t {n: $1}", i)
+                            }
+                            return "answered"
+                        } catch let e as FennecError {
+                            return e.message
+                        }
+                    }
+                }
+                group.addTask {
+                    try await db.close()
+                    return "answered"
+                }
+                for try await r in group {
+                    #expect(r == "answered" || r == "the database was closed")
+                }
+            }
+            let again = try await Fennec.open(path: path, options: [.noSync])
+            try await again.close()
+        }
+    }
+
     @Test func manyTasksShareOneDatabase() async throws {
         let db = try await Fennec.open(path: try scratch("tasks"))
         try await db.execute("create collection t (w int, e vector<2> @hnsw(l2))")

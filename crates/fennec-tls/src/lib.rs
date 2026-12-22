@@ -996,19 +996,27 @@ impl TlsStream {
     /// Everything rustls holds to send, sent.
     fn flush_tls(&mut self) -> io::Result<()> {
         match &mut self.conn {
-            Conn::Client(c) => {
-                while c.wants_write() {
-                    c.write_tls(&mut &*self.sock)?;
-                }
-            }
-            Conn::Server(c) => {
-                while c.wants_write() {
-                    c.write_tls(&mut &*self.sock)?;
-                }
-            }
+            Conn::Client(c) => send_queued(c, &mut &*self.sock),
+            Conn::Server(c) => send_queued(c, &mut &*self.sock),
         }
-        Ok(())
     }
+}
+
+/// Every record `conn` holds to send, written to `to`. A write that took
+/// none of them is `WriteZero`, never asked again: `write_tls` returns 0
+/// only with nothing queued, which `wants_write` rules out, and a socket's
+/// `writev` of bytes takes one at least -- but the loop that read 0 as
+/// progress would spin for good the day either did not, where rustls's own
+/// `complete_io` reads it as the end. One compare a `writev`, the error a
+/// bare kind: one carrying a message is an allocation's code, which had
+/// LLVM stop inlining this loop into every write.
+fn send_queued<D>(conn: &mut rustls::ConnectionCommon<D>, to: &mut dyn Write) -> io::Result<()> {
+    while conn.wants_write() {
+        if conn.write_tls(to)? == 0 {
+            return Err(ErrorKind::WriteZero.into());
+        }
+    }
+    Ok(())
 }
 
 impl Read for TlsStream {
@@ -1132,7 +1140,14 @@ impl Write for TlsStream {
     /// one that took nothing there waited for the peer to send. What an
     /// earlier write left queued goes first; a failure sending what this
     /// one took is the next call's, the plaintext being taken (rustls's
-    /// rule too), and [`Write::flush`] tells it.
+    /// rule too), and [`Write::flush`] tells it. Returning that failure
+    /// here was weighed and refused: an error says nothing was taken, so
+    /// `write_all` and fennec-http's `write_parts`, which write again on
+    /// `Interrupted`, would send the plaintext twice, and fennec-http's
+    /// `write_or_hold`, which holds a non-blocking stream on an `Ok` that
+    /// left records queued ([`Self::has_unsent`]), would end a node stream
+    /// on the trailing `WouldBlock` whenever its reader fell a socket's
+    /// buffer behind (`a_write_that_would_block_takes_its_plaintext`).
     fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
         self.flush_tls()?;
         let n = match &mut self.conn {
@@ -1897,6 +1912,179 @@ mod tests {
         let mut got = [0u8; 23];
         c.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"HTTP/1.1 200 OK\r\n\r\nbody");
+    }
+
+    /// A session on a socket of its own: the server's end, then the
+    /// client's.
+    fn pair() -> (TlsStream, TlsStream) {
+        let ca = ca("fennec test CA");
+        let server = server_for(&ca, &["localhost"]);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dialed = {
+            let client = trusting(&ca);
+            thread::spawn(move || dial(&client, port, "localhost").unwrap())
+        };
+        let (sock, _) = listener.accept().unwrap();
+        let s = server.accept(sock).unwrap();
+        (s, dialed.join().unwrap())
+    }
+
+    /// A write on a socket that would block takes its plaintext all the
+    /// same: `Ok` of what it took, the records the socket had no room for
+    /// queued ([`TlsStream::has_unsent`]), and a blocking `flush` sends
+    /// them -- the reader gets every byte taken, once and in order, as
+    /// fennec-http's `write_or_hold` has it of a node stream whose reader
+    /// fell behind. A write that errs took nothing. A send that fails once
+    /// the plaintext is taken is the next call's too: the write is `Ok`,
+    /// its record kept, and `flush` tells the failure.
+    #[test]
+    fn a_write_that_would_block_takes_its_plaintext() {
+        // Byte `i` of what the client sends is `i % 251`: a byte sent
+        // twice, or lost, shows.
+        let pattern: Vec<u8> = (0..(1u32 << 20) + 251).map(|i| (i % 251) as u8).collect();
+        let from = |at: usize| &pattern[at % 251..][..1 << 20];
+        let (s, mut c) = pair();
+        c.get_ref().set_nonblocking(true).unwrap();
+        // The server reads nothing yet: the sockets' buffers fill, a write
+        // taking 64 KiB at most (rustls's queue).
+        let mut at = 0;
+        while !c.has_unsent() {
+            assert!(
+                at < 1 << 30,
+                "{at} bytes taken, and the socket never filled"
+            );
+            let n = c.write(from(at)).unwrap();
+            assert!(n > 0);
+            at += n;
+        }
+        // What is queued goes first: a write that cannot send it takes
+        // nothing, and says so by its error.
+        match c.write(from(at)) {
+            Ok(n) => at += n,
+            Err(e) => assert_eq!(e.kind(), ErrorKind::WouldBlock, "{e}"),
+        }
+        let reader = thread::spawn(move || {
+            let mut s = s;
+            s.get_ref()
+                .set_read_timeout(Some(Duration::from_secs(60)))
+                .unwrap();
+            let mut got = Vec::new();
+            // The client's end comes with no `close_notify`.
+            let end = s.read_to_end(&mut got).unwrap_err();
+            (got, end)
+        });
+        c.get_ref().set_nonblocking(false).unwrap();
+        c.flush().unwrap();
+        assert!(!c.has_unsent());
+        // A record's send that fails: the socket's write side is shut.
+        c.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(c.write(b"x").unwrap(), 1, "the plaintext is taken");
+        assert!(c.has_unsent(), "its record kept");
+        c.flush().unwrap_err();
+        c.write(b"y").unwrap_err();
+        let (got, end) = reader.join().unwrap();
+        assert_eq!(end.kind(), ErrorKind::UnexpectedEof, "{end}");
+        assert_eq!(got.len(), at);
+        assert!(
+            got.iter().enumerate().all(|(i, &b)| b == (i % 251) as u8),
+            "every byte taken is sent once, in order"
+        );
+    }
+
+    /// A socket that takes no byte of a record is `WriteZero`, asked once,
+    /// the record kept: the loop that read 0 as progress asked again for
+    /// good.
+    #[test]
+    fn a_socket_taking_nothing_is_write_zero_never_a_spin() {
+        /// Takes nothing, then fails whatever it is asked.
+        struct Full(usize);
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Ok(0),
+                    _ => Err(io::Error::other("asked again")),
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let client = trusting(&ca("fennec test CA"));
+        let name = ServerName::try_from("localhost").unwrap();
+        // A client's hello, queued and not sent.
+        let mut conn = ClientConnection::new(Arc::clone(&client.config), name).unwrap();
+        assert!(conn.wants_write());
+        let mut full = Full(0);
+        let e = send_queued(&mut conn, &mut full).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::WriteZero, "{e}");
+        assert_eq!(full.0, 1);
+        assert!(conn.wants_write(), "the record kept");
+    }
+
+    /// `plain` sealed into records by `s`'s session and handed back, not
+    /// sent: the bytes its socket would have taken.
+    fn sealed(s: &mut TlsStream, plain: &[u8]) -> Vec<u8> {
+        assert!(!s.has_unsent());
+        let mut wire = Vec::new();
+        match &mut s.conn {
+            Conn::Client(c) => {
+                c.writer().write_all(plain).unwrap();
+                send_queued(c, &mut wire).unwrap();
+            }
+            Conn::Server(c) => {
+                c.writer().write_all(plain).unwrap();
+                send_queued(c, &mut wire).unwrap();
+            }
+        }
+        wire
+    }
+
+    /// A server gone in the middle of an answer -- its TCP ended with no
+    /// `close_notify`, after a whole record or inside one -- is
+    /// `UnexpectedEof` to its client once what came whole is read, never
+    /// `InvalidData`: fennec-bucket's `get` asks for the rest of a read cut
+    /// off on the first and refuses the answer on the second, so a cut
+    /// read as `InvalidData` would fail every read an HTTPS store's
+    /// connection cut short. A record changed in flight is `InvalidData`,
+    /// the line between the two. rustls's `Reader` says so today; this
+    /// holds it across its versions.
+    #[test]
+    fn a_cut_with_no_close_notify_is_unexpected_eof_never_invalid_data() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nETag: \"e\"\r\n\r\n";
+        for cut in ["after a record", "inside a record", "a record changed"] {
+            let (mut s, mut c) = pair();
+            c.get_ref()
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            // The head and 400 bytes of the body, whole records; the
+            // rest, a record of its own, sent as the cut has it.
+            s.write_all(head).unwrap();
+            s.write_all(&[7; 400]).unwrap();
+            s.flush().unwrap();
+            let mut rest = sealed(&mut s, &[7; 600]);
+            match cut {
+                "after a record" => rest.clear(),
+                "inside a record" => rest.truncate(rest.len() / 2),
+                _ => *rest.last_mut().unwrap() ^= 1,
+            }
+            let mut sock = s.get_ref();
+            sock.write_all(&rest).unwrap();
+            sock.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut got = Vec::new();
+            let e = c.read_to_end(&mut got).unwrap_err();
+            if cut == "a record changed" {
+                assert_eq!(e.kind(), ErrorKind::InvalidData, "{cut}: {e}");
+            } else {
+                assert_eq!(e.kind(), ErrorKind::UnexpectedEof, "{cut}: {e}");
+                assert_eq!(
+                    got.len(),
+                    head.len() + 400,
+                    "{cut}: what came whole is read"
+                );
+            }
+        }
     }
 
     /// The certificates the HTTPS listeners' tests serve and trust, in

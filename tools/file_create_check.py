@@ -93,7 +93,11 @@ ALLOWED = {
         ),
     },
     "crates/fennec-core/src/fs/windows.rs": {
-        "fs::rename(": (1, "Windows' swap, where a file renamed keeps the access list it was made with"),
+        "fs::rename(": (
+            2,
+            "Windows' swap, where a file renamed keeps the access list it was made with, and "
+            "`rename_tried_again`, fennec-archive's `renamed` on Windows: a record its callers made",
+        ),
     },
     "crates/fennec-core/src/fs/swapped.rs": {
         "fs::rename(": (
@@ -113,9 +117,10 @@ ALLOWED = {
     },
     "crates/fennec-archive/src/archive.rs": {
         "fs::rename(": (
-            2,
-            "`renamed`, a Unix's and Windows': a record its callers made, by create_like where one is replaced "
-            "(`put`), by create_private where none is (`keep_began`, only where `began` is not)",
+            1,
+            "`renamed`, a Unix's (Windows' is fennec_core::fs::rename_tried_again's): a record its callers made, "
+            "by create_like where one is replaced (`put`), by create_private where none is (`keep_began`, only "
+            "where `began` is not)",
         ),
     },
     "crates/fennec-archive/src/bucket_line/read.rs": {

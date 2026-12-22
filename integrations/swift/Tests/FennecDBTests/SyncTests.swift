@@ -47,6 +47,48 @@
             try await db.close()
         }
 
+        /// The schemas' answer and a stream's refusal each go on past the
+        /// figure: given up there, the connection let go, as no answer
+        /// naming it, and asked again -- read whole, a body that never
+        /// ended grew until the app ran out of memory. A stub on loopback,
+        /// the figure shortened.
+        @Test func anAnswerPastTheFigureIsGivenUpAndAskedAgain() async throws {
+            let collections = #"[{"name":"tasks","fields":[{"name":"key","type":"text","index":"unique","required":false},{"name":"title","type":"text","index":null,"required":false},{"name":"status","type":"text","index":"hash","required":false},{"name":"priority","type":"int","index":null,"required":false}]}]"#
+            let s = try Stub(.flood(200), .answer(200, collections), .flood(503), .hold)
+            defer { s.close() }
+            let most = Replica.answerMost
+            Replica.answerMost = 64 * 1024
+            defer { Replica.answerMost = most }
+            let db = try await Fennec.sync(url: s.url, shapes: [open], path: try scratch("sync-flood"))
+            let said = Said()
+            let watching = Task {
+                for await st in db.replica!.statuses() { if let m = st.error?.message { said.add(m) } }
+            }
+            try await eventually("each asked again") { s.seen.count >= 4 }
+            let lines = s.seen.map { $0.head[""] ?? "" }
+            #expect(lines[0].hasPrefix("GET /collections ") && lines[1].hasPrefix("GET /collections "))
+            #expect(lines[2].hasPrefix("GET /tasks/changes?") && lines[3].hasPrefix("GET /tasks/changes?"))
+            try await eventually("the figure named twice") { said.all.filter { $0.contains("an answer past 128 MiB") }.count >= 2 }
+            watching.cancel()
+            try await db.close()
+        }
+
+        /// What a status said, kept across tasks.
+        final class Said: @unchecked Sendable {
+            private let lock = NSLock()
+            private var said: [String] = []
+            func add(_ m: String) {
+                lock.lock()
+                said.append(m)
+                lock.unlock()
+            }
+            var all: [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return said
+            }
+        }
+
         /// What a provider whose issuer is out of reach throws.
         struct Unreachable: LocalizedError {
             var errorDescription: String? { "the issuer is out of reach" }
@@ -120,6 +162,50 @@
             #expect(asked.get() == [TokenRefusal(hadToken: false, attempt: 1)])
             #expect(try await titles(db) == ["one", "two"])
             try await db.close()
+        }
+
+        /// A provider still at work -- waiting on a sign-in that never comes
+        /// -- has its task cancelled by the close, where it went on after
+        /// it, holding the replica.
+        @Test func aTokenProviderAtWorkIsCancelledByTheClose() async throws {
+            let s = try await Server("token-close", token: "right")
+            defer { s.stop() }
+            let asked = Box(false)
+            let cancelled = Box(false)
+            let db = try await Fennec.sync(
+                url: s.url, shapes: [open], path: try scratch("sync-token-close"),
+                tokenProvider: { _ in
+                    asked.set { _ in true }
+                    while !Task.isCancelled { try? await Task.sleep(nanoseconds: 10_000_000) }
+                    cancelled.set { _ in true }
+                    throw CancellationError()
+                })
+            try await eventually("the ask") { asked.get() }
+            try await db.close()
+            try await eventually("the provider cancelled") { cancelled.get() }
+        }
+
+        /// A wait begun after the close ends at once: `pushed()` with a
+        /// write still pending asked for its watcher once the stop had
+        /// finished every one there was, and waited for good. The time
+        /// limit stands for the hang the test is about.
+        @available(macOS 13, *)
+        @Test(.timeLimit(.minutes(1))) func aWaitBegunAfterTheCloseEnds() async throws {
+            let s = try await Server("wait-close")
+            defer { s.stop() }
+            let db = try await Fennec.sync(url: s.url, shapes: [open], path: try scratch("sync-wait-close"))
+            await db.replica!.ready()
+            try await offline(db)
+            try await db.from("tasks").insert(["title": "kept", "status": "open"] as Value)
+            let replica = db.replica!
+            #expect(await replica.refresh().pending == 1)
+            try await db.close()
+            await replica.pushed()
+            await replica.ready()
+            var seen: [Int] = []
+            for await st in replica.statuses() { seen.append(st.pending) }
+            #expect(seen == [1])
+            for await r in replica.refusals() { Issue.record("a refusal after the close: \(r)") }
         }
 
         @Test func aLiveQueryRunsAgainOnAServerWrite() async throws {

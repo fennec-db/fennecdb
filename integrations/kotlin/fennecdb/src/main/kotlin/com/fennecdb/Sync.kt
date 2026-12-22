@@ -1,14 +1,20 @@
 package com.fennecdb
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -17,7 +23,6 @@ import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 
 /**
  * The rows of one collection a replica keeps: a filter the server applies,
@@ -239,7 +244,8 @@ data class Refusal @JvmOverloads constructor(
  * time. Nothing bounds its time, since it may wait on a sign-in, so it must
  * return: time out its own requests to the issuer and throw. One that never
  * returns holds the sync, `token` ASKED, until the app hands a token over
- * itself (`setToken`). [path] is one account's: a replica is never opened
+ * itself (`setToken`); `close()` cancels its coroutine, and what it hands
+ * over after goes nowhere. [path] is one account's: a replica is never opened
  * for another, and keeps the account of the first token it is handed -- a
  * JWT's `iss` and `sub`, any other token the server's own -- so a start with
  * another account's token throws, the file kept as it stands with its unsent
@@ -301,8 +307,18 @@ class Replica internal constructor(
 
     @Volatile private var stopped = false
 
+    /** Set once the replica has stopped and its queue runs nothing more ([untilStopped]). */
+    private val ended = MutableStateFlow(false)
+
     /** The provider is at work, on the queue's word: one call is out at a time. */
     private var providing = false
+
+    /**
+     * Where the provider is asked: cancelled as the replica stops, where a
+     * provider waiting on a sign-in went on after the close on a thread of
+     * its own, holding the replica and its closed database.
+     */
+    private val asking = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** The status now and at every change; `status.value` never waits. */
     val status: StateFlow<SyncStatus> = current.asStateFlow()
@@ -310,25 +326,49 @@ class Replica internal constructor(
     /** The writes the server refused, each put back on the replica. */
     val refusals: SharedFlow<Refusal> = refused.asSharedFlow()
 
-    /** Returns once every shape has had its seed: at once for a replica opened again. */
+    /**
+     * Returns once every shape has had its seed: at once for a replica opened again. The replica
+     * stopped first (`close()`), it is refused, MISUSE "the database was closed".
+     */
     suspend fun ready() {
         refresh()
-        current.first { it.seeded }
+        untilStopped(current.map { s -> s.takeIf { it.seeded } })
     }
 
-    /** Returns once the server has answered every write made so far. */
+    /**
+     * Returns once the server has answered every write made so far. The replica stopped first
+     * (`close()`), it is refused, MISUSE "the database was closed".
+     */
     suspend fun pushed() {
         refresh()
-        current.first { it.pending == 0 }
+        untilStopped(current.map { s -> s.takeIf { it.pending == 0 } })
     }
 
-    /** The status once everything told the sync before this call is in it -- a write just made among its pending ones. */
-    suspend fun refresh(): SyncStatus = suspendCancellableCoroutine { cont ->
-        queue.execute {
-            reload()
-            cont.resume(current.value)
+    /**
+     * The status once everything told the sync before this call is in it -- a write just made among
+     * its pending ones. The replica stopped first, it is refused as [pushed] is.
+     */
+    suspend fun refresh(): SyncStatus {
+        val asked = MutableStateFlow<SyncStatus?>(null)
+        if (!stopped) {
+            runCatching {
+                queue.execute {
+                    reload()
+                    asked.value = current.value
+                }
+            }
         }
+        return untilStopped(asked)
     }
+
+    /**
+     * The first of [value] not null, or the closed database's misuse once the replica has stopped:
+     * a wait at the close or after it -- on a status nothing changes again, on a refresh the stopped
+     * queue refused or dropped (`shutdownNow`) -- waited for good.
+     */
+    private suspend fun <T : Any> untilStopped(value: Flow<T?>): T =
+        value.combine(ended) { v, end -> v to end }.first { (v, end) -> v != null || end }.first
+            ?: throw FennecException(FennecException.Code.MISUSE, "the database was closed")
 
     /**
      * A fresh token of the replica's account, for the requests and streams from here on: what a `401`
@@ -373,14 +413,18 @@ class Replica internal constructor(
     internal fun stop() {
         if (stopped) return
         runCatching {
-            queue.submit {
+            val stopping = queue.submit {
                 feed(KIND_SIGNAL, 0, bytes = """{"stop":true}""".encodeToByteArray())
                 stopped = true
                 connections.values.forEach { it.disconnect() }
                 connections.clear()
-            }.get()
+            }
+            // Interrupted, the close went on while the queue was still in the library.
+            uninterruptibly { stopping.get() }
         }
         queue.shutdownNow()
+        ended.value = true
+        asking.cancel()
     }
 
     private fun signal(fields: Map<String, Any?>) {
@@ -419,12 +463,15 @@ class Replica internal constructor(
                 "token" -> provider?.takeIf { !providing }?.let { p ->
                     providing = true
                     val refusal = TokenRefusal(r.string("code"), r.bool("had_token") ?: true, r.int("attempt") ?: 1)
-                    Thread {
-                        val got = runCatching { kotlinx.coroutines.runBlocking { p(refusal) } }
+                    asking.launch {
+                        // A provider's own timeout (`withTimeout`) is a
+                        // cancellation too, so it is answered as any failure:
+                        // after the close nothing takes the answer anyway.
+                        val got = runCatching { p(refusal) }
                         val token = got.getOrNull()?.takeIf { it.isNotEmpty() }
                         val why = got.exceptionOrNull()?.let { it.message ?: it.toString() } ?: "it handed over no token"
                         provided(token, why)
-                    }.apply { isDaemon = true }.start()
+                    }
                 }
                 "changed" -> db.lives.touch()
                 "refused" -> refused.tryEmit(
@@ -482,7 +529,7 @@ class Replica internal constructor(
                 }
                 status = c.responseCode
                 seq = c.getHeaderField("Fennec-Seq")?.toLongOrNull() ?: 0
-                (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readBytes() } ?: ByteArray(0)
+                held(c, if (status >= 400) c.errorStream else c.inputStream)
             } catch (e: IOException) {
                 status = 0
                 (e.message ?: e.toString()).encodeToByteArray()
@@ -505,7 +552,7 @@ class Replica internal constructor(
             try {
                 val status = c.responseCode
                 if (status != 200) {
-                    val body = c.errorStream?.use { it.readBytes() } ?: ByteArray(0)
+                    val body = held(c, c.errorStream)
                     later { feed(KIND_OPENED, id, status, bytes = body) }
                     return@Thread
                 }
@@ -539,3 +586,34 @@ class Replica internal constructor(
 
 /** A replica's sync, when the database is one ([Fennec.Companion.sync]). */
 val Fennec.replica: Replica? get() = syncing
+
+/**
+ * The most a replica takes of one answer -- a request's body, a refused
+ * stream's -- 128 MiB, the native core's `ANSWER_MOST`, which holds a
+ * stream's events to it: past it an answer is none, status 0, and a stream
+ * refused so is opened again. The server's largest is under it; read
+ * whole, a broken or hostile server or a proxy's page grew one until the
+ * app ran out of memory. A variable for the tests alone, which shorten it
+ * to meet it in kilobytes, the refusal still naming 128 MiB.
+ */
+@Volatile
+internal var answerMost = 128 shl 20
+
+/**
+ * [input] whole, [answerMost] bytes at most: past them an [IOException]
+ * naming the figure, [c] let go.
+ */
+private fun held(c: HttpURLConnection, input: java.io.InputStream?): ByteArray = input?.use {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    while (true) {
+        val n = it.read(buf)
+        if (n < 0) break
+        if (n > answerMost - out.size()) {
+            c.disconnect()
+            throw IOException("an answer past 128 MiB")
+        }
+        out.write(buf, 0, n)
+    }
+    out.toByteArray()
+} ?: ByteArray(0)

@@ -845,14 +845,54 @@ pub(crate) fn rows_of(resp: &api::Response2) -> usize {
     }
 }
 
-/// [`past`] of an answer not written yet.
+/// [`past`] of an answer not written yet, written by the counted writer
+/// to its bound of bytes and no further ([`api::render_any`]'s `most`): an
+/// answer of 10 times the bound was written whole to be measured.
 pub(crate) fn past_answer(resp: &api::Response2) -> Option<String> {
-    if !holding() {
-        return None;
+    let bound = BOUND.with(Cell::get)?;
+    let rows = rows_of(resp);
+    if rows > bound.rows {
+        return past(rows, &[]);
     }
-    past(
-        rows_of(resp),
-        &api::render_any(resp, fennec_core::VERSION).body,
+    let written = api::render_any(resp, fennec_core::VERSION, bound.bytes);
+    match written.status {
+        413 => Some(past_bytes(bound.bytes)),
+        _ => past(rows, &written.body),
+    }
+}
+
+/// The bytes an answer may hold on this thread as it is written: `ceiling`,
+/// `--http-max-answer-bytes`, or the call tool's `--mcp-max-bytes` where
+/// one runs and that is less -- an answer past it is refused, so nothing
+/// of it is written past it ([`past_writer`]).
+pub(crate) fn answer_most(ceiling: usize) -> usize {
+    match BOUND.with(Cell::get) {
+        Some(bound) => bound.bytes.min(ceiling),
+        None => ceiling,
+    }
+}
+
+/// The call tool's refusal of an answer the counted writer stopped at its
+/// bound ([`answer_most`]), in [`past`]'s words; `None` where no call tool
+/// runs, or the server's own ceiling stopped it, which says so itself.
+pub(crate) fn past_writer(e: &Error, ceiling: usize) -> Option<String> {
+    let bound = BOUND.with(Cell::get)?;
+    match e {
+        Error::Query(m) if m.starts_with(json::PAST_ANSWER) && bound.bytes < ceiling => {
+            Some(past_bytes(bound.bytes))
+        }
+        _ => None,
+    }
+}
+
+/// [`past`]'s words of an answer stopped past `most` bytes as it was
+/// written: its size is not known, nothing having written it whole.
+#[cold]
+#[inline(never)]
+fn past_bytes(most: usize) -> String {
+    format!(
+        "the statement's answer is more than {most} bytes, past this server's bound of {most} \
+         (--mcp-max-bytes): refused rather than cut, and nothing it wrote kept"
     )
 }
 

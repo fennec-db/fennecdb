@@ -182,7 +182,9 @@ stream's. <code>sseEvents(res)</code>, the reader under it, takes any
 <code>fetch</code> answer of server-sent events, read as the HTML standard
 reads them (a nameless event is a <code>message</code>, its
 <code>data:</code> lines joined by <code>\n</code>): <code>EventSource</code>
-cannot send <code>Authorization</code>.</p>
+cannot send <code>Authorization</code>. An event past 128 MiB, which
+fennec-server never sends, ends the stream with a <code>FennecError</code>
+naming the figure (<a href="http-reference.html#event-size">Subscriptions</a>).</p>
 
 <h3 id="batch">Batches, retries and polling</h3>
 

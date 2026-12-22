@@ -425,7 +425,9 @@ leader whatever they persist under.
 It rejects where the tab stores nothing
 (<code>status()</code>'s <code>unkept</code>), where its persist failed --
 a failed one is tried again first -- and where the replica closes before
-it is answered. A <code>local</code> kept in a file (<code>openFile</code>)
+it is answered; <code>pushed()</code> with writes unanswered and
+<code>ready()</code> before the seed reject so too, asked at the close or
+after it. A <code>local</code> kept in a file (<code>openFile</code>)
 holds each write once it returns, and <code>stored()</code> resolves at
 once there, as it does without <code>persist</code>. Without either, a
 closed page takes its unsent writes with it. The write's own promise
@@ -451,6 +453,20 @@ body (30 s more for each 64 KiB of a body past 64 KiB, which a page cannot
 watch go), and a stream with no head or piece for 90 s, past four
 keepalives, are given up: the write goes again under its key, the stream
 opens again from its cursor.</p>
+
+<p id="answers"><b>An answer past 128 MiB.</b> A replica, in the page and on
+a device alike, reads 128 MiB of one answer and of one event of its stream
+at most, and the server never sends more
+(<a href="http-reference.html#event-size">Subscriptions</a>): a large
+change comes as a seed in parts, and a row whose JSON alone passes the
+figure ends the stream with an error naming it, the replica opening it
+again after the 300 seconds the server says. A request's answer or a refused stream's
+body past it -- a broken server's, a proxy's page -- is no answer: the write
+goes again under its key, the stream opens again, and the status names the
+figure (<code>an answer past 128 MiB</code>). An event past it ends its
+stream there, the events before it applied, and the stream opens again from
+its cursor after the backoff (<code>an event past 128 MiB</code>). Read
+whole, such an answer grew until the app ran out of memory.</p>
 
 <p><b>A tenant's quota.</b> A tenant node holds each tenant to its quotas
 (<a href="sharding-reference.html#quota-bounds">Quotas</a>), and names the one that refused

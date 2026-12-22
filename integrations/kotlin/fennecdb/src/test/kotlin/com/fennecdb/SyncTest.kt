@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -210,6 +211,55 @@ class SyncTest {
         assertEquals(listOf(TokenRefusal(hadToken = false, attempt = 1)), asked.toList())
         assertEquals(listOf("one", "two"), titles(db))
         db.close()
+    }
+
+    /**
+     * A provider still at work -- waiting on a sign-in that never comes -- has its coroutine cancelled
+     * by the close, where it went on after it on a thread of its own, holding the replica and its
+     * closed database.
+     */
+    @Test
+    fun aTokenProviderAtWorkIsCancelledByTheClose() = runBlocking {
+        val s = Server("token-close", token = "right").also { servers.add(it) }
+        val asked = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val db = Fennec.sync(url = s.url, shapes = listOf(open), path = path("token-close"), tokenProvider = {
+            asked.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        })
+        withTimeout(10_000) { asked.await() }
+        db.close()
+        withTimeout(10_000) { cancelled.await() }
+    }
+
+    /**
+     * A wait at the close or after it -- `pushed()` with a write still pending -- is refused as the
+     * closed database's misuse, where one at it waited on a status nothing changed again and one
+     * after it met the stopped queue's own refusal.
+     */
+    @Test
+    fun aWaitAtOrAfterTheCloseIsRefusedAsClosed() = runBlocking {
+        val s = server("wait-close")
+        val db = Fennec.sync(url = s.url, shapes = listOf(open), path = path("wait-close"))
+        val replica = db.replica!!
+        replica.ready()
+        offline(db)
+        db.from("tasks").insert(mapOf("title" to "kept", "status" to "open"))
+        // Undispatched, its refresh is on the queue before this one, so answered before the close:
+        // `at` goes on to wait on the status, not on a queue the close stopped.
+        val at = async(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) { runCatching { replica.pushed() }.exceptionOrNull() }
+        assertEquals(1, replica.refresh().pending)
+        db.close()
+        val after = runCatching { replica.pushed() }.exceptionOrNull()
+        for (e in listOf(withTimeout(10_000) { at.await() }, after, runCatching { replica.ready() }.exceptionOrNull())) {
+            val refused = e as? FennecException
+            assertEquals(FennecException.Code.MISUSE to "the database was closed", refused?.code to refused?.message, "$e")
+        }
+        assertEquals(1, replica.status.value.pending)
     }
 
     @Test
@@ -568,6 +618,55 @@ class SyncTest {
         assertEquals(mapOf("kind" to listOf(FacetCount("lang", 2))), a.facets)
         assertEquals(3, db.from("tasks").rows().size)
         assertEquals(emptyMap(), db.from("tasks").answer().facets)
+    }
+
+    /**
+     * The schemas' answer and a stream's refusal each go on past the
+     * figure: given up there, the connection let go, as no answer naming it,
+     * and asked again -- read whole, a body that never ended grew until the
+     * app ran out of memory. A stub on loopback, port 0, writes each until
+     * the replica lets it go; the figure is shortened.
+     */
+    @Test
+    fun anAnswerPastTheFigureIsGivenUpAndAskedAgain() = runBlocking {
+        val asked = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val collections = """[{"name":"tasks","fields":[{"name":"key","type":"text","index":"unique","required":false},""" +
+            """{"name":"title","type":"text","index":null,"required":false},{"name":"status","type":"text","index":"hash","required":false},""" +
+            """{"name":"priority","type":"int","index":null,"required":false}]}]"""
+        val stub = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        stub.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        stub.createContext("/") { x ->
+            val path = x.requestURI.path
+            val n = asked.computeIfAbsent(path) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+            if (path == "/collections" && n > 1) {
+                val body = collections.encodeToByteArray()
+                x.sendResponseHeaders(200, body.size.toLong())
+                x.responseBody.use { it.write(body) }
+                return@createContext
+            }
+            // A body of no length: written until the client lets go, or past 4 MiB.
+            x.sendResponseHeaders(if (path == "/collections") 200 else 503, 0)
+            val piece = ByteArray(16 * 1024) { 'x'.code.toByte() }
+            runCatching { x.responseBody.use { out -> repeat(256) { out.write(piece); out.flush() } } }
+            x.close()
+        }
+        stub.start()
+        val most = answerMost
+        answerMost = 64 * 1024
+        try {
+            val db = Fennec.sync(url = "http://127.0.0.1:${stub.address.port}", shapes = listOf(open), path = path("flood"))
+            val said = Collections.synchronizedList(mutableListOf<String>())
+            val watching = launch(Dispatchers.IO) { db.replica!!.status.collect { s -> s.error?.let { said.add(it.message) } } }
+            eventually("each asked again") {
+                (asked["/collections"]?.get() ?: 0) >= 2 && (asked["/tasks/changes"]?.get() ?: 0) >= 2
+            }
+            eventually("the figure named") { said.any { "an answer past 128 MiB" in it } }
+            watching.cancelAndJoin()
+            db.close()
+        } finally {
+            answerMost = most
+            stub.stop(0)
+        }
     }
 
     @Test

@@ -44,6 +44,14 @@
 //! parts aside and lands the seed once the last came, so nothing reads a
 //! shape half seeded.
 //!
+//! Every client reads an event to 128 MiB (fennec-abi's `ANSWER_MOST`) and
+//! ends the stream past it, so no event is sent past it: changes whose
+//! event would pass it go as a seed in parts of the change they reach
+//! ([`Stream::change`]), which a client lands as one block, as it lands a
+//! change. A seed's part is [`SEED_PART`] and a row; a row whose JSON alone
+//! passes the figure is not sent, the stream ended at it with an `error`
+//! naming the row and a wait ([`row_past`]).
+//!
 //! The last part of a seed names the history its `seq` is of after its
 //! rows, `"history":"<term>-<id>"` as `Fennec-History` writes it, where that
 //! is not the root's: `{"seq":42,"rows":[...],"history":"2-..."}`. The head
@@ -1086,10 +1094,121 @@ impl Opened {
     }
 }
 
+/// What became of the changes a stream was to be told ([`Stream::change`]).
+enum Told {
+    /// Sent, or none to send: the cursor is at them.
+    Sent,
+    /// The client is gone.
+    Ended,
+    /// Their event would pass [`EVENT_MOST`]: not sent, the cursor where it
+    /// was.
+    Past,
+}
+
+/// The most an event of a stream holds, its text whole: every client a
+/// stream has reads an event to fennec-abi's `ANSWER_MOST`, 128 MiB, and
+/// ends the stream past it, so a change past it goes as a seed in parts
+/// rather than as one event. A seed's part is [`SEED_PART`] and a row. In a
+/// test two mebibytes, for a change past it to be written in one.
+#[cfg(not(test))]
+const EVENT_MOST: usize = fennec_abi::ANSWER_MOST;
+#[cfg(test)]
+const EVENT_MOST: usize = 2 << 20;
+
+/// The most a seed's part's end adds to its text: `],"more":true}` or
+/// `],"history":"<term>-<id>"}`, 54 bytes at most, and the blank line.
+const PART_END: usize = 64;
+
+/// How long a client whose seed met a row past [`EVENT_MOST`] waits before
+/// it opens the stream again ([`row_past`]), in seconds. The row reaches no
+/// replica until a write shortens or deletes it, a person's work of
+/// minutes, and every open reads and sends the seed again up to it: at the
+/// backoff's 15 s a shape of 1 GB before the row was 67 MB a second a
+/// replica, five minutes a twentieth of it.
+const ROW_PAST_RETRY: u64 = 300;
+
+/// The `error` event of a seed whose row `id`, as JSON, took its part past
+/// [`EVENT_MOST`], which every client reads of an event and ends the stream
+/// past -- a row of 23 MB of control bytes is 138 MB written `\u0001`, six
+/// bytes for one, and `set`s grow a row past any body: sent, every client
+/// read the figure of it and opened the stream again at its backoff, for
+/// good, and was told only the figure. The stream ends at it, the row named
+/// and [`ROW_PAST_RETRY`] the wait.
+#[cold]
+fn row_past(out: &mut impl Out, id: DocId) -> std::io::Result<()> {
+    let mut text = String::from("event: error\ndata: {\"error\":");
+    fennec_core::json::escape_into(
+        &mut text,
+        &format!(
+            "row {id}'s JSON passes the {} MiB a client reads of an event: \
+             the shape reaches no replica while the row is that long",
+            EVENT_MOST >> 20
+        ),
+    );
+    text.push_str(",\"retry_after\":");
+    crate::http::push_number(&mut text, ROW_PAST_RETRY);
+    text.push_str("}\n\n");
+    out.send(text.as_bytes())?;
+    Err(std::io::Error::other(
+        "a row past what a client reads of an event",
+    ))
+}
+
 impl Stream {
     /// How long the token has before its `exp`, where it has one.
     fn left(&self, clocks: &impl Clocks) -> Option<Duration> {
         (self.expires).map(|at| Duration::from_millis(at.saturating_sub(clocks.at_ms())))
+    }
+
+    /// Tells the stream's client `b`, the changes since its cursor, and
+    /// moves the cursor to them -- unless their event would pass
+    /// [`EVENT_MOST`], which its client would not read: then nothing is
+    /// sent, and the turn seeds the stream again in parts, its client
+    /// landing them as one block as it lands a change ([`Told::Past`]).
+    /// Changes in parts of their own would grow the sync protocol, and a
+    /// client from before them applied each part alone, a block seen half.
+    #[inline(always)]
+    fn change(
+        &mut self,
+        b: &mut ChangeBatch,
+        members: Option<ResultSet>,
+        out: &mut impl Out,
+    ) -> Told {
+        // A write to the collection may have moved its next moment.
+        if !(b.puts.rows.is_empty() && b.dels.is_empty()) {
+            if let Some(x) = &mut self.expiry {
+                x.stale = true;
+            }
+        }
+        if let (Some(now), Some(seen)) = (members, &self.seen) {
+            enter_and_leave(b, now, seen);
+        }
+        if let Some(seen) = &mut self.seen {
+            b.dels.retain(|id| seen.left(*id));
+            b.puts.rows.retain(|r| seen.sent(r));
+        }
+        // The cursor advances every round, even when the batch is empty.
+        // The counter and the ring are shared across all collections: if a
+        // subscriber of a quiet collection never moved its cursor, it would
+        // be reseeded as soon as other people's writes overflowed the ring.
+        // An empty batch is not sent, but the cursor is current.
+        let empty = b.puts.rows.is_empty() && b.dels.is_empty() && !b.schema_changed;
+        if self.quiet {
+            b.puts.rows.clear();
+            b.dels.clear();
+        }
+        if !empty {
+            let text = change_event(b);
+            if text.len() > EVENT_MOST {
+                return Told::Past;
+            }
+            if out.send(text.as_bytes()).is_err() {
+                return Told::Ended;
+            }
+            self.sent = true;
+        }
+        self.cursor = b.seq;
+        Told::Sent
     }
 
     /// The stream's next turn: what it is to be told since the last one,
@@ -1171,66 +1290,39 @@ impl Stream {
             // every turn, which the thread's loop before the split had
             // matched where it lay.
             self.held = l.hold;
-            match l.step {
-                Changes::Reseed => {
-                    let began = clocks.at_ms() as i64;
-                    match seed(
-                        out,
-                        db,
-                        (
-                            &mut self.sub,
-                            &mut self.reach,
-                            &mut self.view,
-                            &mut self.lists,
-                        ),
-                        &mut self.seen,
-                        (self.quiet, Asked::Look(self.adopted)),
-                        clocks,
-                    ) {
-                        Ok((seq, hold, images)) => {
-                            (self.cursor, self.held, self.adopted) = (seq, Some(hold), images)
-                        }
-                        Err(_) => return Turn::End,
-                    }
-                    self.sent = true;
-                    if let Some(x) = &mut self.expiry {
-                        x.told = Some(began);
-                        x.stale = true;
-                    }
+            let mut step = l.step;
+            if let Changes::Batch(b) = &mut step {
+                match self.change(b, l.members, out) {
+                    Told::Sent => {}
+                    Told::Ended => return Turn::End,
+                    // Past the figure: a seed in parts instead, below.
+                    Told::Past => step = Changes::Reseed,
                 }
-                Changes::Batch(mut b) => {
-                    // A write to the collection may have moved its next
-                    // moment.
-                    if !(b.puts.rows.is_empty() && b.dels.is_empty()) {
-                        if let Some(x) = &mut self.expiry {
-                            x.stale = true;
-                        }
+            }
+            if let Changes::Reseed = step {
+                let began = clocks.at_ms() as i64;
+                match seed(
+                    out,
+                    db,
+                    (
+                        &mut self.sub,
+                        &mut self.reach,
+                        &mut self.view,
+                        &mut self.lists,
+                    ),
+                    &mut self.seen,
+                    (self.quiet, Asked::Look(self.adopted)),
+                    clocks,
+                ) {
+                    Ok((seq, hold, images)) => {
+                        (self.cursor, self.held, self.adopted) = (seq, Some(hold), images)
                     }
-                    if let (Some(now), Some(seen)) = (l.members, &self.seen) {
-                        enter_and_leave(&mut b, now, seen);
-                    }
-                    if let Some(seen) = &mut self.seen {
-                        b.dels.retain(|id| seen.left(*id));
-                        b.puts.rows.retain(|r| seen.sent(r));
-                    }
-                    // The cursor advances every round, even when the batch
-                    // is empty. The counter and the ring are shared across
-                    // all collections: if a subscriber of a quiet collection
-                    // never moved its cursor, it would be reseeded as soon as
-                    // other people's writes overflowed the ring. An empty
-                    // batch is not sent, but the cursor is current.
-                    let empty = b.puts.rows.is_empty() && b.dels.is_empty() && !b.schema_changed;
-                    if self.quiet {
-                        b.puts.rows.clear();
-                        b.dels.clear();
-                    }
-                    if !empty {
-                        if out.send(change_event(&b).as_bytes()).is_err() {
-                            return Turn::End;
-                        }
-                        self.sent = true;
-                    }
-                    self.cursor = b.seq;
+                    Err(_) => return Turn::End,
+                }
+                self.sent = true;
+                if let Some(x) = &mut self.expiry {
+                    x.told = Some(began);
+                    x.stale = true;
                 }
             }
 
@@ -2329,7 +2421,8 @@ pub(crate) enum Seeded {
     Resume = 1,
     /// The change ring no longer reaching back to the stream's cursor --
     /// the writes outran its client, or its seed -- or to a seed's pin as
-    /// its read ended, the seed read again.
+    /// its read ended, the seed read again; or changes past what a client
+    /// reads of an event ([`EVENT_MOST`]).
     Overrun = 2,
     /// An image a replica adopted under the stream, or while its seed was
     /// read (`Database::adoptions`).
@@ -2751,15 +2844,19 @@ impl Part {
     /// 10 KB), held as its text and its gzip at once.
     ///
     /// `last` where no row of the seed follows these.
+    ///
+    /// A part a row took past what a client reads of an event
+    /// ([`EVENT_MOST`]) is not sent: the stream ends at it, its client told
+    /// the row ([`row_past`]). Asked once a part, as it fills, not a row.
     fn push(
         &mut self,
         out: &mut impl Out,
         columns: &[String],
-        rows: &[Row],
+        page: &[Row],
         last: bool,
     ) -> std::io::Result<()> {
         use fennec_core::json::row_object_into;
-        let mut rows = rows.iter();
+        let mut rows = page.iter();
         let Some(first) = rows.next() else {
             return Ok(());
         };
@@ -2784,6 +2881,11 @@ impl Part {
                 self.text.push(',');
                 self.rows += 1;
                 row_object_into(&mut self.text, columns, row, None, &mut [], 0);
+            }
+            // Full: a part holds a row only while it was not, so only the
+            // row last written can have taken it past the figure.
+            if self.text.len() > EVENT_MOST - PART_END {
+                return row_past(out, page[page.len() - rows.len() - 1].id);
             }
             let Some(row) = rows.next() else {
                 return Ok(());
@@ -3566,6 +3668,128 @@ mod tests {
             "{text}"
         );
         assert!(crate::metrics::seeds(Seeded::Image) > images);
+    }
+
+    /// Changes whose event would pass the figure every client reads an
+    /// event to go as a seed in parts, which a client lands as one block;
+    /// under it, as the change they are. [`EVENT_MOST`] is two mebibytes
+    /// in a test.
+    #[test]
+    fn changes_past_the_figure_go_as_a_seed_in_parts() {
+        let mut db = Database::new();
+        db.execute(&fennec_ql::parse_one("create collection t (title text)").unwrap())
+            .unwrap();
+        let db = Arc::new(RwLock::new(db));
+        let put = |n: usize, width: usize| {
+            let doc = format!(r#"{{title: "{}"}}"#, "x".repeat(width));
+            let q = format!("put t [{}]", vec![doc; n].join(","));
+            db.write()
+                .unwrap()
+                .execute(&fennec_ql::parse_one(&q).unwrap())
+                .unwrap();
+        };
+        let req = Request {
+            method: crate::http::Method::Get,
+            target: "/t/changes".into(),
+            path: "/t/changes".into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            keep_alive: true,
+        };
+        let opened = Opened::open(&db, &req, &Who::Full).ok().expect("it opens");
+        let mut out = Vec::new();
+        let mut s = opened
+            .start(&db, &mut out, &ServerClocks)
+            .expect("it starts");
+        let (cfg, hub) = (Config::default(), Hub::new());
+        let mut turn = |out: &mut Vec<u8>| {
+            out.clear();
+            let t = s.turn(&db, &cfg, &hub, out, &ServerClocks, || false);
+            assert!(matches!(t, Turn::Wait { .. }));
+            String::from_utf8(std::mem::take(out)).unwrap()
+        };
+        put(10, 1_000);
+        let text = turn(&mut out);
+        assert!(text.starts_with("event: change\n"), "{}", &text[..64]);
+        assert_eq!(text.matches(r#""title":"x"#).count(), 10);
+        // 600 rows of 4 KiB: past the figure as one event.
+        let overruns = crate::metrics::seeds(Seeded::Overrun);
+        put(600, 4_096);
+        let text = turn(&mut out);
+        let events: Vec<&str> = text.split_terminator("\n\n").collect();
+        for e in &events {
+            assert!(e.starts_with("event: seed\n"), "{}", &e[..64]);
+            assert!(e.len() <= EVENT_MOST, "{}", e.len());
+        }
+        assert!(events.len() > 1, "{} parts", events.len());
+        assert_eq!(text.matches(r#""title":"x"#).count(), 610);
+        assert!(crate::metrics::seeds(Seeded::Overrun) > overruns);
+        // The stream goes on from the seed's change.
+        put(1, 10);
+        assert!(turn(&mut out).starts_with("event: change\n"));
+    }
+
+    /// A row whose JSON alone passes the figure is never sent: its seed
+    /// ends there with an `error` naming the row and a wait, every event
+    /// before it within the figure. 400 000 control bytes, one put far
+    /// under any body's bound, are 2.4 MB of JSON, six bytes for one;
+    /// sent, every client read two mebibytes (in a test) of it, ended the
+    /// stream and opened it again at its backoff, for good. A change
+    /// carrying it goes as a seed, which ends so too.
+    #[test]
+    fn a_row_past_the_figure_ends_its_seed_named() {
+        let mut db = Database::new();
+        db.execute(&fennec_ql::parse_one("create collection t (title text)").unwrap())
+            .unwrap();
+        let db = Arc::new(RwLock::new(db));
+        let put = |title: &str| {
+            let q = format!(r#"put t {{title: "{title}"}}"#);
+            db.write()
+                .unwrap()
+                .execute(&fennec_ql::parse_one(&q).unwrap())
+                .unwrap();
+        };
+        let long = "\u{1}".repeat(400_000);
+        let req = Request {
+            method: crate::http::Method::Get,
+            target: "/t/changes".into(),
+            path: "/t/changes".into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            keep_alive: true,
+        };
+        let ended = |text: &str| {
+            let events: Vec<&str> = text.split_terminator("\n\n").collect();
+            for e in &events {
+                assert!(e.len() <= EVENT_MOST, "{}", e.len());
+            }
+            let last = events.last().expect("an event");
+            assert!(last.starts_with("event: error\n"), "{}", &last[..64]);
+            assert!(last.contains("row 2's JSON passes the 2 MiB"), "{last}");
+            assert!(last.ends_with(&format!(r#""retry_after":{ROW_PAST_RETRY}}}"#)));
+        };
+        // A change carrying it: a seed instead, which ends at it.
+        let opened = Opened::open(&db, &req, &Who::Full).ok().expect("it opens");
+        let mut out = Vec::new();
+        put("short");
+        let mut s = opened
+            .start(&db, &mut out, &ServerClocks)
+            .expect("it starts");
+        out.clear();
+        put(&long);
+        let (cfg, hub) = (Config::default(), Hub::new());
+        let turn = s.turn(&db, &cfg, &hub, &mut out, &ServerClocks, || false);
+        assert!(matches!(turn, Turn::End));
+        ended(&String::from_utf8(std::mem::take(&mut out)).unwrap());
+        // A stream opened over it: its seed ends at it, the row before it
+        // sent in no part.
+        let opened = Opened::open(&db, &req, &Who::Full).ok().expect("it opens");
+        assert!(opened.start(&db, &mut out, &ServerClocks).is_none());
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("event: seed"), "{}", &text[..64]);
+        ended(&text);
     }
 
     /// A seed's next page is sized by its widest rows: every row read so

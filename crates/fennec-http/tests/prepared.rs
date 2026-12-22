@@ -147,7 +147,7 @@ fn under_the_lock(db: &mut Database, req: &Request) -> Answer {
     };
     match db.execute_with(&routed.statement, &[]) {
         Ok(r) => {
-            let resp = api::render(&r, &routed.shape, fennec_core::VERSION);
+            let resp = api::render(&r, &routed.shape, fennec_core::VERSION, usize::MAX);
             (resp.status, resp.body)
         }
         Err(e) => (api::status_of(&e), Vec::new()),

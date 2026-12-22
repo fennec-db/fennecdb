@@ -146,7 +146,15 @@ answer is the refusal's status, told as a scoped caller is
 **[A statement is parsed once, and an answer goes out in one
 write.](../../docs/design/http.md#parse-cache)** A JWT's scope is ANDed into a
 copy, never the cached parse; an answer is one `writev`
-(`http::write_parts`), over TLS one plaintext whose records go in one.
+(`http::write_parts`), over TLS one plaintext whose records go in one. A
+read's answer is written by the counted writer (`json::rows_array_within`,
+`Database::query_json_within`), refused 413 past `--http-max-answer-bytes`
+as it passes it, never cut ([its ceiling](../../docs/design/http.md#an-answers-ceiling));
+a write's is answered whole, a batch's read lines held beside its writes
+once its block landed and the lock was let go, past it the stop saying its
+writes landed (`reads_line`, `landed_past`): no writer waits on a batch's
+answer but a keyed one's, kept with its key, and a held one's, put back.
+A new way to answer a read's rows writes through it.
 
 **[A text's lists are read as written at once from its second
 request.](../../docs/design/vector-search.md#numbers-in)** Its parse-cache
@@ -167,7 +175,13 @@ the lock's answer names (`Database::pin_rows`) -- so no stream holds a
 seed whole, but past the pins' budget a seed is read whole under the lock
 (`Source::Whole`), its parts cut from that answer; one read again after parts of it went out is sent from its
 start, its first part without `part`, which a client takes as the seed
-begun anew.
+begun anew. No event passes fennec-abi's `ANSWER_MOST` (128 MiB), what
+every client reads of one: changes whose event would are sent as a seed
+in parts instead (`Stream::change`, `Told::Past`), never as change parts,
+which would grow the sync protocol; a row whose JSON alone passes it --
+one put's control bytes, six bytes each, or a row `set`s grew -- ends its
+seed with an `error` naming the row and a `retry_after` (`row_past`),
+never sent for every client to read the figure of and open again.
 
 **[A plain `get` is written as JSON from the stored
 documents.](../../docs/design/http.md#json-from-stored-rows)**

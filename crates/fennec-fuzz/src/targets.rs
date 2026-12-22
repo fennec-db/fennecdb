@@ -198,6 +198,15 @@ pub static TARGETS: &[Target] = &[
         dictionary: SEALED_TOKENS,
         run: sealed,
     },
+    Target {
+        name: "sync_stream",
+        about: "fennec_abi::sync: a replica's stream from the server it syncs with -- sse::Frames, then each event's JSON read (members, skip) and applied as a seed, its parts, a change or an error -- fed whole or a few bytes at a time to a sync started over a database in memory, its schemas answered and its stream opened; or, past a first byte of 0xFB, the schemas' answer or a refused stream's body (Sync::response, Sync::opened, said)",
+        max_len: 64 << 10,
+        smoke: SYNC_STREAM_SMOKE,
+        seeds: sync_stream_seeds,
+        dictionary: SYNC_STREAM_TOKENS,
+        run: sync_stream,
+    },
 ];
 
 /// The repository, where the fixtures the seeds are read from are.
@@ -3961,9 +3970,211 @@ fn sealed(data: &[u8]) {
     }
 }
 
+// ----------------------------------------------------------- sync_stream
+
+/// A run starts a sync over a fresh database, its own collections and the
+/// server's made: some 300 a second under ASan on a Mac, where `tz` runs
+/// 9 000. 6 000 took 27.1 s of the Mac's CPU, reaching 7 229 edges, where
+/// `tz`'s 200 000 took 21.4 beside the same builds; 60 000 took 199 s and
+/// reached 7 649.
+const SYNC_STREAM_SMOKE: u64 = 6_000;
+
+/// The replica's config and the server's collections, as the scenario
+/// file's (integrations/sync-scenarios.json): one shape over `tasks`, keyed
+/// by `key`.
+const SYNC_CONFIG: &str = r#"{"url":"http://server","token":"t0","seed":"0123456789abcdef0123456789abcdef","shapes":[{"collection":"tasks","where":{"status":"open"},"key":"key"}]}"#;
+const SYNC_COLLECTIONS: &str = r#"[{"name":"tasks","fields":[{"name":"key","type":"text","index":"unique","required":false},{"name":"title","type":"text","index":null,"required":false},{"name":"status","type":"text","index":"hash","required":false},{"name":"priority","type":"int","index":null,"required":false}]}]"#;
+
+const SYNC_STREAM_TOKENS: &[&[u8]] = &[
+    b"event: ",
+    b"data: ",
+    b"seed",
+    b"change",
+    b"error",
+    b"\n\n",
+    b"\r\n",
+    b": keepalive\n\n",
+    b"{\"seq\":",
+    b"\"rows\":[",
+    b"\"puts\":[",
+    b"\"dels\":[",
+    b"\"part\":",
+    b"\"more\":true",
+    b"\"schema\":true",
+    b"\"history\":\"2-",
+    b"\"status\":401",
+    b"\"code\":\"token_expired\"",
+    b"\"retry_after\":",
+    b"{\"id\":",
+    b"\"key\":",
+    b"\"title\":",
+    b"\"status\":\"open\"",
+    b"\"priority\":",
+    b"\\u0000",
+    b"null",
+];
+
+/// Streams as the server writes them, each after the byte saying how it
+/// is cut: a seed and its changes, a seed in parts over CRLF, a schema's
+/// change and an error naming its wait, a part out of turn and a token's
+/// `exp`.
+fn sync_stream_seeds() -> Vec<Vec<u8>> {
+    let event = |name: &str, data: &str| format!("event: {name}\ndata: {data}\n\n");
+    let rows = r#"[{"id":1,"key":"a","priority":1,"status":"open","title":"one"},{"id":2,"key":"b","priority":5,"status":"open","title":"two"}]"#;
+    let streams = [
+        [
+            event("seed", &format!(r#"{{"seq":3,"rows":{rows}}}"#)),
+            event(
+                "change",
+                r#"{"seq":4,"puts":[{"id":4,"key":"d","priority":9,"status":"open","title":"four"}],"dels":[1],"schema":false}"#,
+            ),
+            ": keepalive\n\n".into(),
+            event("change", r#"{"seq":4,"puts":[],"dels":[1],"schema":false}"#),
+        ]
+        .concat(),
+        [
+            event("seed", &format!(r#"{{"seq":5,"rows":{rows},"more":true}}"#)),
+            event(
+                "seed",
+                r#"{"seq":5,"part":1,"rows":[{"id":3,"key":"c","priority":2,"status":"open","title":"three"}],"history":"2-0123456789abcdef"}"#,
+            ),
+        ]
+        .concat()
+        .replace('\n', "\r\n"),
+        [
+            event("seed", r#"{"seq":1,"rows":[]}"#),
+            event("change", r#"{"seq":2,"puts":[],"dels":[],"schema":true}"#),
+            event(
+                "error",
+                r#"{"error":"the tenant was closed on this node","retry_after":2}"#,
+            ),
+        ]
+        .concat(),
+        [
+            event("seed", r#"{"seq":1,"part":2,"rows":[]}"#),
+            event(
+                "error",
+                r#"{"error":"the token expired","status":401,"code":"token_expired"}"#,
+            ),
+        ]
+        .concat(),
+    ];
+    let streams: Vec<Vec<u8>> = streams.iter().map(|s| s.as_bytes().to_vec()).collect();
+    let mut seeds = each_way(&streams, 3);
+    // Answers rather than the stream (`synced`): the schemas', and a
+    // stream's refusals, a quota's naming its wait.
+    for (how, body) in [
+        (0xFC, SYNC_COLLECTIONS),
+        (
+            0xFD,
+            r#"{"error":"the token has expired","code":"token_expired"}"#,
+        ),
+        (
+            0xFE,
+            r#"{"error":"too many streams","quota":"streams","retry_after":3}"#,
+        ),
+        (
+            0xFF,
+            r#"{"error":"this server's lease on its home lapsed","retry_after_ms":1500}"#,
+        ),
+    ] {
+        seeds.push([&[how][..], body.as_bytes()].concat());
+    }
+    seeds
+}
+
+/// The ids of the actions `text` holds whose `do` is `what`.
+fn sync_ids(text: &str, what: &str) -> Vec<u64> {
+    use fennec_abi::sync::shape::member;
+    let Ok(Value::List(all)) = fennec_core::json::parse_json(text) else {
+        return Vec::new();
+    };
+    all.iter()
+        .filter(|a| matches!(member(a, "do"), Some(Value::Text(d)) if d == what))
+        .filter_map(|a| match member(a, "id") {
+            Some(Value::Int(id)) => u64::try_from(*id).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sync_stream(data: &[u8]) {
+    if let Some(db) = synced(data) {
+        read_all(&db);
+    }
+}
+
+/// A sync started over a database in memory, its schemas answered as the
+/// server answers them and its stream opened 200: the input is what the
+/// stream sends, fed whole or a few bytes at a time as a binding feeds what
+/// its platform's client hands it, the actions read after each piece. The
+/// replica, where the sync got as far as its stream.
+///
+/// From 0xFC the first byte makes the rest an answer instead, which the
+/// core reads too (`Sync::response`, `Sync::opened`, `said`): the schemas'
+/// (0xFC), or a stream refused 401, 429 or 503 (0xFD to 0xFF).
+fn synced(data: &[u8]) -> Option<Database> {
+    let (&how, bytes) = data.split_first()?;
+    let mut db = Database::new();
+    let mut sync = fennec_abi::sync::Sync::start(&mut db, SYNC_CONFIG).ok()?;
+    let answer = String::from_utf8_lossy(bytes);
+    let schemas = if how == 0xFC {
+        &*answer
+    } else {
+        SYNC_COLLECTIONS
+    };
+    for id in sync_ids(&sync.actions(), "request") {
+        sync.response(&mut db, id, 200, 0, schemas);
+    }
+    let stream = *sync_ids(&sync.actions(), "stream").first()?;
+    if how >= 0xFC {
+        let status = [200, 401, 429, 503][usize::from(how - 0xFC)];
+        sync.opened(
+            &mut db,
+            stream,
+            status,
+            if status == 200 { "" } else { &answer },
+        );
+        let _ = (sync.actions(), sync.status());
+        return Some(db);
+    }
+    sync.opened(&mut db, stream, 200, "");
+    let step = match how % 3 {
+        0 => bytes.len().max(1),
+        n => 1 + (how as usize / 3) % 7 * n as usize,
+    };
+    for piece in bytes.chunks(step) {
+        sync.bytes(&mut db, stream, piece);
+        let _ = sync.actions();
+    }
+    let _ = sync.status();
+    Some(db)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `sync_stream` target reaches its stream and lands what it sends,
+    /// however the bytes are cut: a seed's rows, then a change's put and
+    /// del. A target whose sync stopped short of its stream would fuzz
+    /// nothing past the start.
+    #[test]
+    fn the_sync_stream_targets_seed_and_change_land() {
+        for seed in &sync_stream_seeds()[..3] {
+            let db = synced(seed).expect("the sync reached its stream");
+            let c = db.collection("tasks").expect("the schemas made it");
+            let ids: Vec<_> = c.store.iter_ids().collect();
+            assert_eq!(ids.len(), 2, "rows 2 and 4, cut by {}", seed[0]);
+        }
+        // An answer's seeds: the schemas made from the fuzzed answer, and
+        // a refused stream asked to open again, no row landed.
+        for seed in sync_stream_seeds().iter().filter(|s| s[0] >= 0xFC) {
+            let db = synced(seed).expect("the sync reached its stream");
+            let c = db.collection("tasks").expect("the schemas made it");
+            assert_eq!(c.store.iter_ids().count(), 0, "answer {:#x}", seed[0]);
+        }
+    }
 
     /// Writes the sealed objects `bucket_records` starts from into
     /// `crates/fennec-fuzz/seeds/bucket_records/`: a seal's nonces are the

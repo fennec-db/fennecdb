@@ -129,7 +129,7 @@ that VM's memory, so those two kinds were measured to 5 000 tenants.</p>
 
 <p>How large each build is. The binaries are what a release ships for
 x86-64 Linux, static with musl, as CI measures them on every change. For the
-module and the client together, what the browser pays is <b>378 KB
+module and the client together, what the browser pays is <b>382 KB
 brotli</b>; for an app whose queries run on a server, the client alone in
 its bundle.</p>
 
@@ -137,15 +137,15 @@ its bundle.</p>
 <table>
 <thead><tr><th>Build</th><th class="n">On disk</th><th class="n">Brotli</th><th class="n">gzip</th></tr></thead>
 <tbody>
-<tr><td><code>fennec</code>, as a release ships it: <code>--profile cli</code>, default features</td><td class="n">5559 KB</td><td class="n">—</td><td class="n">—</td></tr>
+<tr><td><code>fennec</code>, as a release ships it: <code>--profile cli</code>, default features</td><td class="n">5563 KB</td><td class="n">—</td><td class="n">—</td></tr>
 <tr><td><code>fennec</code> with no default feature, no import, backup or MCP: <code>make small</code></td><td class="n"><b>3059 KB</b></td><td class="n">—</td><td class="n">—</td></tr>
-<tr><td><code>fennec-server</code>, as a release ships it: <code>--release</code>, default features</td><td class="n">9053 KB</td><td class="n">—</td><td class="n">—</td></tr>
+<tr><td><code>fennec-server</code>, as a release ships it: <code>--release</code>, default features</td><td class="n">9065 KB</td><td class="n">—</td><td class="n">—</td></tr>
 <tr><td>wasm32, browser</td><td class="n"><b>866 KB</b></td><td class="n"><b>300 KB</b></td><td class="n">360 KB</td></tr>
 <tr><td>wasm32, no index or schema check, <code>make wasm FEATURES=language SCHEMA=0</code></td><td class="n">632 KB</td><td class="n">223 KB</td><td class="n">265 KB</td></tr>
 <tr><td>wasm32, no feature at all, <code>make wasm FEATURES=none SCHEMA=0</code></td><td class="n">574 KB</td><td class="n">199 KB</td><td class="n">237 KB</td></tr>
 <tr><td><code>web/fennec.js</code> and its modules, the client</td><td class="n">310 KB</td><td class="n">81 KB</td><td class="n">97 KB</td></tr>
 <tr><td><code>@fennecdb/web/client</code> in an app's bundle, <code>connect</code> and a query's rows, esbuild, minified</td><td class="n">36 KB</td><td class="n">12 KB</td><td class="n">13 KB</td></tr>
-<tr><td>container image, scratch + musl, amd64: its one file, <code>fennec-server</code></td><td class="n">9.27 MB</td><td class="n">—</td><td class="n">—</td></tr>
+<tr><td>container image, scratch + musl, amd64: its one file, <code>fennec-server</code></td><td class="n">9.28 MB</td><td class="n">—</td><td class="n">—</td></tr>
 </tbody>
 </table>
 </div>
@@ -153,7 +153,7 @@ its bundle.</p>
 <details class="deep"><summary>Method, and where the module's bytes go</summary>
 <p>The compressed columns are filled in only where they mean something: the
 wasm module and the client are fetched over HTTP, so what the browser pays is
-<b>378 KB brotli</b> for both together. A binary you execute and an image
+<b>382 KB brotli</b> for both together. A binary you execute and an image
 whose layers are already compressed are not served that way, hence the
 dashes.</p>
 

@@ -2577,6 +2577,45 @@ The widening seed's 31.8 MB left is the first page of wide rows, decoded:
 sized by the narrow ones, it is read whole, and the parts it is sent in
 are a mebibyte and a row each.
 
+**No event passes the figure every client reads.** A replica, `sseEvents`
+and Go's and .NET's subscriptions read 128 MiB of one event (fennec-abi's
+`ANSWER_MOST`, [native-and-sync.md](native-and-sync.md#answers-held-to-a-figure))
+and end the stream past it, so the server sends none past it. A seed's
+part is `SEED_PART` and a row, and a row is as long as its JSON: a body
+of 64 MiB bounds no row -- control bytes go out `\u0001`, six bytes for
+one, so a put of 23 MB of them was a row of 138 MB of JSON, and `set`s
+grow a row past any body. A part a row took past the figure is not sent:
+the part's rows are checked against it once it is full (`Part::push`,
+once a part, not a row), and the stream ends at it with an `error`
+naming the row and a `retry_after` of 300 s (`row_past`), which every
+replica waits as it waits a lease's
+([native-and-sync.md](native-and-sync.md#answers-held-to-a-figure)).
+Sent, every client read 128 MiB of it, ended the stream and opened it
+again at its backoff, for good, told only the figure (the review of the
+pull request that set the figure). The check costs a comparison a part:
+30 rounds of 100 000 rows of about 50 bytes pushed into parts counted
+2 698 945 890 instructions retired with it and 2 698 942 046 without
+(`time -l`, medians of eight runs each alternated, an M-series Mac), the
+same build's middle six runs 49 000 apart. Changes are the rows written past the
+stream's cursor, as many as the ring holds, of any width: where their
+event would pass the figure they go as a seed in parts of the change
+they reach (`Stream::change`, `Told::Past`), counted as an overrun, which
+a client lands as one block, as it lands a change -- a block is still
+seen whole or not at all. A put of 4 096 rows of 768-dimension vectors is
+one change event of 32.8 MB, a quarter of the figure. Rejected: changes in
+parts of their own, `more` as a seed's has it, which grow the sync
+protocol, and a client from before them would apply each part alone; and
+the change's rows read a page at a time into the one event across sends
+(the ninth outside review's 81), which bounds the server's memory, not
+the event a client holds. The server still writes a change's text before
+it knows its length, as it did; past the figure that text is dropped for
+the seed. A turn telling a one-row change costs what it did: in process
+(`Stream::turn` into a `Vec`, a put before each, 20 000 a round, nine
+rounds a run, the first dropped), main's build and this one in twelve
+pairs alternated at a 1-minute load of 3 to 4 on an M-series Mac, a median
+of 707 ns before and 686 after, the pairs' ratio 0.96, where main's own
+runs split in two gave 659 and 738.
+
 ### Seeds counted
 
 **Every seed is counted, by why** (`fennec_stream_seeds_total{reason}`,
@@ -3337,6 +3376,179 @@ spread too far that evening to read (main 20 763-50 857, medians 41 733
 and 47 045). `fennec-server`'s `__text` is 6 016 bytes over main's with
 them, where 4 800 was before.
 
+## An answer's ceiling
+
+**A read's answer past `--http-max-answer-bytes` (256 MiB by default) is
+refused 413 as it is written, never cut.** An answer is built whole in
+memory before it goes -- one `writev`, its length in its head ([parse
+cache](#parse-cache)) -- and a `get` with no `limit` over a large
+collection built all of it, each request in flight its own: a scoped token
+allowed to read a big collection drove the process's memory to
+`--max-connections` times the collection's JSON with parallel requests
+(review 6 #51), and `--max-memory` bounds what the data grows to, not an
+answer. A default page size was rejected: it cuts a `get` that asked for
+everything, a wrong answer believed, against the root's *Limits error, they
+do not truncate*. So the ceiling refuses, with the bound, the flag and how
+to page in its words -- `limit` and `offset`, or by id (`where id > <the
+last id> order id limit <n>`) -- the status the MCP tools' bytes and the
+router's fan-out already answer an answer past their bytes with
+(`api::status_of` reads the words' start, `json::PAST_ANSWER`). `0` is no
+ceiling.
+
+**The counted writer.** Its count is the answer's own length, which every
+write into it keeps anyway: `json::rows_array_within` and
+`Database::query_json_within` look at `out.len()` after each row and stop
+at the first row past the ceiling, so a refused answer holds the ceiling
+and one row of memory -- a row's `lookup` children with it -- not the
+collection, and the row it stopped at, a document of up to 4 GiB, is the
+step past it. A finished answer is held to the byte (`rows_body`,
+`render_batch`, the last `]`): an answer of exactly the ceiling's bytes
+goes whole, one a byte longer is refused
+(`tests/answer_ceiling.rs`, on every way a read is answered, for the
+server's token and a scoped one). A count kept beside the writes was
+rejected: it is a second sum of what the length already says. The
+values a statement answers as rows (`query`'s `ResultSet`) are read before
+the writer runs and stay in memory until it refuses; only a byte budget in
+the engine's read would bound those, and none is proposed: a plain `get`,
+the shape a client asks for everything with, never decodes its rows into
+values ([JSON from stored rows](#json-from-stored-rows)), so its refusal
+holds the ceiling alone.
+
+**Every read's answer passes it**: a `get` written from the stored
+documents (`/query`, `GET /<name>`, a call's last statement), rows answered
+as values (`api::render`, `render_any`), `GET /<name>/<id>` (held to its
+object, the `[` and `]` it is written in left out), a named statement's call
+(`/_call`, `call` at `/query`, whose refusal `access::told_call` passes on:
+it names the caller's own answer's size and nothing of its rows) and a
+batch's reads, held together, refused as a stop at the line that passed the
+ceiling (`completed`, `at`). A write's answer -- `returning`'s rows, a
+`POST /<name>?returning=` -- is answered whole (`answer_most`): it is what
+the write landed, and a refusal after the block landed would tell a write
+that happened as one that did not. Holding one before it lands means
+rendering under the write lock, in a block of its own, as an MCP call tool's
+write is (`mcp::land`); not done. A stream's event (`sse::change_event`)
+is not held -- what one write put, or where a live list moves the rows that
+enter and leave it with that write (`enter_and_leave`), every row it gains
+-- nor is a seed, which goes in parts ([seeds in parts](#seeds-in-parts)),
+nor `/_changes`, a page of at most its `limit` of writes, which a cursor
+continues.
+
+**A batch that writes holds its read lines** -- a read, or a call whose
+statement reads (`reads_line`, a call's asked under the lock) -- to the
+ceiling, its writes' rows left out of the count (`render_batch`'s `held`).
+Its answer is written as a batch's always was: once its block landed and
+the lock was let go, a keyed one's under the lock to be kept with its key.
+A read line past the ceiling ends it in the stop form every batch cut short
+takes (`landed_past`): 413, `completed` every statement of the batch, `at`
+that line, the ceiling named, and words saying the writes landed and only
+that line's rows went unsent -- a client reads a refusal of those rows,
+never a batch to send again; a keyed batch's replay is that stop, its
+writes made once. Written after the block landed with no ceiling, as the
+first cut wrote it, a write that wrote nothing (`del t where id = -1`)
+beside `get t` read any collection whole, a scoped token allowed one write
+right among its reads reading past the ceiling in parallel. A second cut
+wrote the answer under the write lock before the block landed, to put the
+block back past the ceiling and answer nothing made: an independent check
+timed a lone `set` sent on a second connection behind a `/batch` of a
+`set` and a 1 000-row `get` (four re-signed copies a build, 1 500 pairs
+each) at 182.0 µs against main's 105.8 sent 30 µs behind, 154.6 against
+69.9 sent 60 µs behind -- every writer held 76 to 85 µs longer while a
+read's rows were written, the hold growing with the read. Rejected for
+that: its client learned nothing landed where this one learns its writes
+did and its read was refused, and no writer waits on a read's answer.
+Timed again with the check's harness, main, the second cut and this one
+side by side (four re-signed copies each, three passes of 1 500 pairs,
+shuffled, started under a load of 2.5): the `set` sent 30 µs behind waited
+519.8 µs behind main's batch, 782.9 behind the second cut's and 503.6
+behind this one's -- main's; in another run main's two sets of copies gave
+454.8 and 464.6 and this one 460.7. That night's times ran four times the
+check's, the second cut's added hold with them. Instructions a request in
+the same three-way run (eight copies a group, seven rounds), the second
+cut and this one against main: a `/batch` of one `set` -38 (SE 163) and
++200 (SE 179), of a `set` and a read by id +376 (SE 208) and +340 (SE
+277), of two reads +214 (SE 236) and +364 (SE 256), of a `set` and a
+1 000-row `get` +899 (SE 267) and +1 075 (SE 346, +0.04%) -- each pair
+within its errors: the cost accepted for the limit, unmoved. The PR grew
+`fennec-server`'s `__text` 5 824 bytes and its stripped file 32
+(aarch64-apple-darwin, release), 128 bytes less than the second cut.
+A held batch (`Fennec-Wait`) whose writes wrote nothing is put back and its
+answer written under the lock, as main writes it there: past the ceiling it
+is refused at once, not held, nothing of it made (`batch_past`). A batch
+whose lines land one by one -- one holding a `compact`, the server's
+token's alone -- is answered as a block is, every line made. `render_batch`
+takes its predicate through a pointer: generic, each caller's copy grew
+`fennec-server` by some 700 bytes.
+
+**MCP's tools share the writer.** `tools::rows` -- the `search`, `query`,
+`get` and `recall` tools' answers -- writes through it to
+`--mcp-max-bytes`, and `mcp::past_answer`, a call tool's answer judged
+before its block lands, writes to that bound and no further where it wrote
+the whole answer with `render_any` to measure it (review 7 #52): an answer
+ten times the bound stops at the bound and a row, `more than N bytes`. A
+call tool's plain `get` is written to the lesser of the two bounds
+(`mcp::answer_most`), its stop told in the tool's words (`past_writer`).
+
+**The default, measured** (`get <c> limit <n>` written as the server
+writes it, release build, December 2026): 10 000 YCSB records of ten
+100-byte fields are 10.8 MiB, 100 000 of them -- what `--call-max-rows`
+lets a call examine -- 108.0 MiB; 100 000 rows of an int and 40 bytes 6.7
+MiB; 10 000 rows -- `near`'s ranking cap -- with a 384-dimension vector
+each 45.0 MiB, 768 dimensions 90.8 MiB, 1 536 dimensions 182.6 MiB, and
+0.4 MiB each with the vector left out. 256 MiB refuses none of these: a
+ranking at its cap with the vectors today's embedding models give, and
+100 000 records, are answers a client asks for in one piece, and a ceiling
+that refused them would refuse what v0.2.0 answered for no gain in safety.
+64 MiB, the first cut's -- the request body's ceiling (`--max-body`) and the
+router's fan-out's (`--fanout-max-bytes`) -- refused the 768-dimension
+ranking at its cap and 100 000 records, and was rejected for that. Past
+256 MiB is an export, which pages; at the default 100 connections, reads in
+flight hold 25.6 GiB of answers at the most where nothing bounded them, and
+an operator whose clients take more sets it higher (`0`: none), one with
+less memory lower. Chosen before 1.0, since a ceiling on by default added
+after it would refuse what a 1.x release answered.
+
+**The router holds a node's answer whole up to the same ceiling**
+([router.md](router.md#an-answer-held-whole)): it reads one under its own
+`--http-max-answer-bytes` whole to forward it, a second copy beside the
+node's, and copies one past it as it comes, never refusing it: a write's
+answer the router refused told a write that landed as one that did not.
+
+**Cost.** A comparison of the length the writes keep, a row: what a
+request pays, counted with `proc_pid_rusage` through a served connection
+(an example of `fennec-http`, `answers`, client and server one process),
+main built once and run as two builds, base and a same-code control, each
+under six re-signed identities, five rounds, a run started under a load of
+4 (`tools/instr/compare.py --bin`; Apple M-series, macOS 26). A read by id
+(`get t where id = $1`, of 1 000): main 119 180 instructions, the control
++1 114 (+0.93%), this +806 (+0.68%) -- inside the control's own draw. A
+1 000-row `get` written from the stored documents: control -188 (-0.01%),
+this +3 345 (+0.20%, SE 478), about three instructions a row: the one cost
+measured, the check itself. 1 000 rows answered as values (`get t select
+s, n`): control -4 058 (-0.14%), this -3 382 (-0.12%). A subscription's
+change event, a `PUT` and its event read: control -597 (-0.31%), this
+-2 309 (-1.19%), inside two standard errors of the control's. `fennec-server`'s `__text`
+grew 1 408 bytes and `fennec-shard`'s 3 392 (aarch64-apple-darwin, the
+release profile; `answer_out`'s check is inlined where it is), the stripped
+files 16 and 0; the browser module, whose writer keeps no ceiling, 16 bytes
+raw and 4 fewer under gzip -9.
+
+**An independent check**, its own harness (a std-only client process
+counting the server process's instructions with `proc_pid_rusage`; main's
+and the second cut's release builds, eight re-signed copies of main as
+base and control and eight of the head, three to seven rounds, December
+2026): a read by id, a row by its id over REST, a page of 20, 1 000 rows
+as values or over REST, a stream's change event and a lone `set` moved by
+nothing the control does not; a 1 000-row plain `get` (1.48 M
+instructions) +3 500 (SE 157, +0.24%), the control -72 -- about 3.5
+instructions a row, the check itself; a write `/batch` of one `set` (96 k)
++287 (SE 142, +0.30%) and of a `set` and a read by id (118 k) +421 (SE 203,
++0.36%), the controls -126 and +48. Both are accepted as the limit's cost.
+The router's instructions a forward did not move, and forwarding a
+24.7 MB answer it held 25.2 MiB whole and 1.8 MiB copied. A `get` of
+100 000 1 KB rows (103 MB) peaked at 105.0 MiB on main and 71.2 MiB refused
+under the first cut's 64 MiB: the ceiling, a row and the allocator's
+slack. The lock hold it measured is in the batch paragraph above.
+
 ## TLS
 
 **`--tls-cert` and `--tls-key` make a listener HTTPS alone, each handshake
@@ -3570,9 +3782,23 @@ of nothing -- went on to read, waiting for the peer to send:
 `fennec-tls`'s `Write` never reads, sends what an earlier write left
 queued first, and leaves a failure sending what it took to the next call
 or `flush`, as rustls has it, the plaintext being taken
-(`a_vectored_write_sends_its_slices_and_never_reads`). A stream -- SSE,
-the replica's, the router relaying a node's -- writes an event a record,
-sent as it is written.
+(`a_vectored_write_sends_its_slices_and_never_reads`). Rejected (an
+outside review's, 20 December 2026): returning that failure from the
+write. An error says nothing was taken, so `write_all` and `write_parts`,
+which write again on `Interrupted`, would send the plaintext twice;
+`write_or_hold`, which holds a non-blocking stream on an `Ok` that left
+records queued (`has_unsent`), would end a node stream on the trailing
+`WouldBlock` whenever its reader fell a socket's buffer behind; and a send
+timeout's `EAGAIN` would fail a write that had taken its bytes. No failure
+is lost: every caller ends a send with a `flush`, `write_or_hold`'s
+blocking one or a read that sends first, where the socket's error comes
+again (`a_write_that_would_block_takes_its_plaintext`). A socket that
+takes no byte of a record is `WriteZero`, never a loop sending nothing for
+good (`a_socket_taking_nothing_is_write_zero_never_a_spin`): rustls
+returns 0 only with nothing queued, and a `writev` of bytes takes one, so
+the compare, one a `writev`, guards only a day neither holds. A stream --
+SSE, the replica's, the router relaying a node's -- writes an event a
+record, sent as it is written.
 
 *`--metrics` speaks TLS too*, with the same certificate. Its listener is
 apart so a scrape need not reach the data, often on a private address,

@@ -188,7 +188,7 @@ these boundaries in one table, each with the code that enforces it, the
 test that proves it -- or "no test", where none does yet -- and what it
 does not defend.
 
-Nineteen parsers are fuzzed, the targets of `crates/fennec-fuzz`: an HTTP request
+Twenty parsers are fuzzed, the targets of `crates/fennec-fuzz`: an HTTP request
 (`http`), JSON (`json`), FennecQL (`fennecql`), the file format's codec
 (`codec`), a `.fennec` file's open, mapped as a server opens it, with a
 replica's apply (`image`), a SQLite file (`sqlite`), the walk of the
@@ -205,7 +205,9 @@ and the answer of a container's credentials endpoint (`bucket_credentials`),
 which `fennec-server` links, a bearer token's check -- its header, its
 HS256, RS256 or ES256 signature, its claims and the policy they bind --
 and a JWKS file's keys (`jwt`), and a sealed file's framing as an archive,
-a restore and `fennec restore` open it, versions 1 to 3 (`sealed`), under
+a restore and `fennec restore` open it, versions 1 to 3 (`sealed`), and a
+replica's stream from the server it syncs with, its events read and applied
+(`sync_stream`), under
 AddressSanitizer on every pull request and for longer each week (`make fuzz`
 lists them). **Not fuzzed today:** the PostgreSQL wire and `pgoutput`
 reader, and a webhook's headers; a report there is as welcome, and a fuzz
@@ -489,7 +491,12 @@ These are deliberate. The [server](https://fennecdb.com/docs/server),
   client can ask for work that costs memory; `--max-memory` is the bound on
   what the data grows to, and `make memory` is how you calibrate it. It does
   not bound an answer: a read builds its answer whole in memory, as many at
-  once as there are requests in flight, and a client pages with `limit`.
+  once as there are requests in flight. `--http-max-answer-bytes` (256 MiB
+  by default) does, counted as the answer is written and refused (413) past
+  it, never cut, so reads in flight hold `--max-connections` times it at
+  the most, beside the rows a statement answers as values; a client pages
+  with `limit`. A router holds a forwarded answer whole once more, up to its
+  own `--http-max-answer-bytes`, and copies one past it as it comes.
 - **A peer holding many connections, each within its bounds, is not cut.**
   `fennec-server` and `fennec-shard` cap connections in all
   (`--max-connections`), not by address: a peer holding many, each read and

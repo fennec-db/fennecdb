@@ -41,7 +41,7 @@ import {
   statementOf,
   whole,
 } from './builder.js';
-import { FennecHttp, PROVED_MS, bounded, connect, heard, sseEvents, textOf } from './http.js';
+import { ANSWER_MOST, ANSWER_PAST, FennecHttp, PROVED_MS, bounded, connect, heard, sseEvents, textOf } from './http.js';
 
 export {
   FennecError, Query, Call, Param, from, call, or, and, not, raw, inc, expr, bucket, countDistinct, distance, first, last, param,
@@ -2378,6 +2378,8 @@ const BOUNDS = Symbol.for('fennecdb.sync.bounds');
  * The native core's `TOKEN_EXPIRED`.
  */
 const TOKEN_EXPIRED = 'token_expired';
+/** `pushed()`'s refusal once the replica closed with writes unanswered. */
+const UNPUSHED = 'closed before its writes were answered';
 
 /**
  * What an answer says beyond its words -- the tenant's quota and its wait,
@@ -2530,6 +2532,7 @@ export class FennecSync {
   #abort = new AbortController();
   #ready;
   #resolveReady;
+  #unready;
   #persistKey;
   #cryptoKey;
   #persisting = null;
@@ -2628,9 +2631,12 @@ export class FennecSync {
     }
     if (this.#shapes.size === 0) throw new FennecError('at least one shape is required');
 
-    this.#ready = new Promise((res) => {
+    this.#ready = new Promise((res, rej) => {
       this.#resolveReady = res;
+      this.#unready = rej;
     });
+    // Refused at a close before the seed (`close()`), awaited by none.
+    this.#ready.catch(() => {});
   }
 
   /**
@@ -2646,14 +2652,17 @@ export class FennecSync {
     return this.#remote;
   }
 
-  /** Resolves once the first seed of every shape has landed. */
+  /** Resolves once the first seed of every shape has landed; rejects once closed before it. */
   ready() {
     return this.#ready;
   }
 
-  /** Resolves once the server has answered every write made so far. */
+  /** Resolves once the server has answered every write made so far; rejects once closed before it. */
   pushed() {
-    return this.#queue.length ? new Promise((r) => this.#pushed.push(r)) : Promise.resolve();
+    if (!this.#queue.length) return Promise.resolve();
+    // Closed, no answer comes: one asked for after the close waited for good.
+    if (this.#closed) return Promise.reject(new FennecError(UNPUSHED));
+    return new Promise((...w) => this.#pushed.push(w));
   }
 
   /** Resolves once every write made so far is in IndexedDB, what a reload keeps (js-client.md#what-a-reload-keeps). */
@@ -2885,6 +2894,8 @@ export class FennecSync {
     this.#waits.clear();
     this.#chan?.close();
     this.#kept('closed before its writes were stored');
+    for (const [, rej] of this.#pushed.splice(0)) rej(new FennecError(UNPUSHED));
+    this.#unready(new FennecError('closed before every shape was seeded'));
     this.#release?.();
     this.#letGo();
     this.#lives.clear();
@@ -3513,7 +3524,7 @@ export class FennecSync {
 
   /**
    * A request's `[status, Fennec-Seq, body]`; status 0 when none came, nor
-   * its answer within `SYNC_BOUNDS`.
+   * its answer within `SYNC_BOUNDS` and `ANSWER_MOST`.
    */
   async #call(method, path, body, headers) {
     if (this.#token) headers.authorization = `Bearer ${this.#token}`;
@@ -3524,7 +3535,7 @@ export class FennecSync {
     const c = bounded(this.#abort.signal, n > BODY_PIECE ? ms * (1 + Math.ceil(n / BODY_PIECE)) : ms);
     try {
       const res = await this.#fetch(`${this.#url}${path}`, { method, headers, body, signal: c.signal });
-      return [res.status, Number(res.headers?.get?.('fennec-seq')) || 0, await textOf(res, c, ms)];
+      return [res.status, Number(res.headers?.get?.('fennec-seq')) || 0, await textOf(res, c, ms, ANSWER_MOST)];
     } catch (e) {
       return [0, 0, String((c.late ?? e)?.message ?? e)];
     } finally {
@@ -3577,7 +3588,7 @@ export class FennecSync {
   #settled(op, ans) {
     if (!this.#queue.length) {
       this.#flushing = false;
-      for (const r of this.#pushed.splice(0)) r();
+      for (const [r] of this.#pushed.splice(0)) r();
     }
     this.#touch();
     this.#persistSoon();
@@ -4397,15 +4408,23 @@ export class FennecSync {
       if (res.status === 401) {
         // Read for its code -- a token past its `exp` is refused at the open
         // too -- before the stream is cancelled: the abort throws the body
-        // away, and a fetch read after it is told nothing.
-        const text = await res.text().catch(() => '');
+        // away, and a fetch read after it is told nothing. Past the figure
+        // it is no answer, as the native core's: no token asked for it.
+        const text = await textOf(res, c, ms, ANSWER_MOST).catch((e) => {
+          if (e?.message === ANSWER_PAST) throw e;
+          return '';
+        });
         if (s.stream !== ctl) return;
         this.#cancel(s);
         // Opened with a token since replaced, it opens again with that one.
         return this.#tokenRefused(said(text).code, carried) || this.#kick();
       }
       if (!res.ok || !res.body) {
-        const text = await res.text().catch(() => '');
+        // Past the figure, ended naming it as the native core's.
+        const text = await textOf(res, c, ms, ANSWER_MOST).catch((e) => {
+          if (e?.message === ANSWER_PAST) throw e;
+          return '';
+        });
         refusal = { status: res.status, ...said(text) };
         const e = new FennecError(`could not open the subscription to \`${s.collection}\`: ${why(res.status, text)}`);
         throw Object.assign(e, { status: refusal.status }, refusal.quota && { quota: refusal.quota });

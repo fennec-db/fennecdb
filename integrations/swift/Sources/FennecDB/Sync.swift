@@ -219,7 +219,8 @@ extension Fennec {
     /// Nothing bounds its time, since it may wait on a sign-in, so it must
     /// return: time out its own requests to the issuer and throw. One that
     /// never returns holds the sync, `token` `.asked`, until the app hands
-    /// a token over itself (`setToken`). `path` is one account's: a replica
+    /// a token over itself (`setToken`); `close()` cancels its task, and
+    /// what it hands over after goes nowhere. `path` is one account's: a replica
     /// is never opened for another, and keeps the account of the first
     /// token it is handed -- a JWT's `iss` and `sub`, any other token the
     /// server's own -- so a start with another account's token throws, the
@@ -274,12 +275,18 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private var current = SyncStatus.starting
     private var tasks: [UInt64: URLSessionTask] = [:]
     private var streams: [Int: (id: UInt64, status: Int, body: Data)] = [:]
+    /// The requests out, by task: the answer's status, its `Fennec-Seq` and
+    /// its body so far, read to `Replica.answerMost`.
+    private var requests: [Int: (id: UInt64, status: Int, seq: UInt64, body: Data)] = [:]
     private var watchers: [UUID: AsyncStream<SyncStatus>.Continuation] = [:]
     private var refusalWatchers: [UUID: AsyncStream<Refusal>.Continuation] = [:]
     private var stopped = false
     /// The provider is at work, on the queue's word: one call is out at a
     /// time.
     private var providing = false
+    /// The provider's call, on the queue's word: cancelled as the replica
+    /// stops, where one waiting on a sign-in went on after the close.
+    private var asking: Task<Void, Never>?
 
     init(db: Fennec, url: String, token: String?, provider: (@Sendable (TokenRefusal) async throws -> String)?) {
         self.db = db
@@ -309,15 +316,19 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         return current
     }
 
-    /// The status now and at every change.
+    /// The status now and at every change, ending as the replica stops
+    /// (`close()`): at once, the status now its one, for one asked for after.
     public func statuses() -> AsyncStream<SyncStatus> {
         AsyncStream { cont in
             let id = UUID()
             lock.lock()
-            watchers[id] = cont
+            // Stopped, nothing finishes a watcher left: `pushed()` after the close waited for good.
+            let over = stopped
+            if !over { watchers[id] = cont }
             let now = current
             lock.unlock()
             cont.yield(now)
+            if over { return cont.finish() }
             cont.onTermination = { [weak self] _ in
                 guard let self else { return }
                 self.lock.lock()
@@ -327,13 +338,16 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         }
     }
 
-    /// The writes the server refused, each put back on the replica.
+    /// The writes the server refused, each put back on the replica, ending
+    /// as the replica stops: at once for one asked for after.
     public func refusals() -> AsyncStream<Refusal> {
         AsyncStream { cont in
             let id = UUID()
             lock.lock()
-            refusalWatchers[id] = cont
+            let over = stopped
+            if !over { refusalWatchers[id] = cont }
             lock.unlock()
+            if over { return cont.finish() }
             cont.onTermination = { [weak self] _ in
                 guard let self else { return }
                 self.lock.lock()
@@ -344,13 +358,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
 
     /// Returns once every shape has had its seed: at once for a replica
-    /// opened again, which resumes where it stopped.
+    /// opened again, which resumes where it stopped. Stopped, it returns.
     public func ready() async {
         _ = await refresh()
         for await s in statuses() where s.seeded && !s.shapes.isEmpty { return }
     }
 
-    /// Returns once the server has answered every write made so far.
+    /// Returns once the server has answered every write made so far, or
+    /// the replica stopped (`close()`), what it had not then still pending.
     public func pushed() async {
         _ = await refresh()
         for await s in statuses() where s.pending == 0 { return }
@@ -442,11 +457,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private func stopHere() {
         guard !stopped else { return }
         feed(UInt32(FENNEC_SYNC_SIGNAL), 0, bytes: Array(#"{"stop":true}"#.utf8))
-        stopped = true
+        asking?.cancel()
+        asking = nil
         for t in tasks.values { t.cancel() }
         tasks.removeAll()
         session.invalidateAndCancel()
         lock.lock()
+        // Under the lock: a watcher asked for off the queue finds it set or is finished here.
+        stopped = true
         watchers.values.forEach { $0.finish() }
         refusalWatchers.values.forEach { $0.finish() }
         watchers.removeAll()
@@ -494,7 +512,7 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
                     let refusal = TokenRefusal(
                         errorCode: a["code"]?.string, hadToken: a["had_token"]?.bool ?? true,
                         attempt: a["attempt"]?.int ?? 1)
-                    Task {
+                    asking = Task {
                         do {
                             let t = try await provider(refusal)
                             self.provided(t.isEmpty ? nil : t, why: "it handed over no token")
@@ -536,12 +554,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         let bytes = Array(Value.object(fields).json.utf8)
         queue.async {
             self.providing = false
+            self.asking = nil
             self.feed(UInt32(FENNEC_SYNC_SIGNAL), 0, bytes: bytes)
         }
     }
 
     private func reload() {
-        guard let out = try? Fennec.call({ out, len in fennec_sync_status(handle, out, len) }),
+        // Stopped, the database may be closed: `refresh()` after it reached the handle.
+        guard !stopped, let out = try? Fennec.call({ out, len in fennec_sync_status(handle, out, len) }),
             let v = try? Value.parse(bytes: out)
         else { return }
         let s = SyncStatus(v)
@@ -563,20 +583,26 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         return req
     }
 
+    /// The most a replica takes of one answer -- a request's body, a
+    /// refused stream's -- 128 MiB, the native core's `ANSWER_MOST`, which
+    /// holds a stream's events to it: past it an answer is none, status 0,
+    /// and a stream refused so is opened again. The server's largest is
+    /// under it; read whole, a broken or hostile server or a proxy's page
+    /// grew one until the app ran out of memory. A variable for the tests
+    /// alone, which shorten it to meet it in kilobytes, the refusal still
+    /// naming 128 MiB.
+    static var answerMost = 128 << 20
+    static let answerPast = "an answer past 128 MiB"
+
     private func request(_ id: UInt64, _ a: Value) {
         guard let req = urlRequest(a) else {
             return feed(UInt32(FENNEC_SYNC_RESPONSE), id, bytes: Array("a request the platform cannot make".utf8))
         }
-        let task = session.dataTask(with: req) { [weak self] data, response, error in
-            guard let self else { return }
-            self.tasks[id] = nil
-            let http = response as? HTTPURLResponse
-            let status = error == nil ? (http?.statusCode ?? 0) : 0
-            let seq = UInt64(http?.value(forHTTPHeaderField: "Fennec-Seq") ?? "") ?? 0
-            let body = error.map { Array($0.localizedDescription.utf8) } ?? Array(data ?? Data())
-            self.feed(UInt32(FENNEC_SYNC_RESPONSE), id, status: status, seq: seq, bytes: body)
-        }
+        // On the delegate's path, as a stream: a completion handler is
+        // handed the body whole, however long it grew.
+        let task = session.dataTask(with: req)
         tasks[id] = task
+        requests[task.taskIdentifier] = (id, 0, 0, Data())
         task.resume()
     }
 
@@ -596,8 +622,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
+        let http = response as? HTTPURLResponse
+        if var r = requests[dataTask.taskIdentifier] {
+            r.status = http?.statusCode ?? 0
+            r.seq = UInt64(http?.value(forHTTPHeaderField: "Fennec-Seq") ?? "") ?? 0
+            requests[dataTask.taskIdentifier] = r
+        }
         if var s = streams[dataTask.taskIdentifier] {
-            s.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            s.status = http?.statusCode ?? 0
             streams[dataTask.taskIdentifier] = s
             if s.status == 200 { feed(UInt32(FENNEC_SYNC_OPENED), s.id, status: 200) }
         }
@@ -605,9 +637,27 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
 
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let past = Array(Replica.answerPast.utf8)
+        if var r = requests[dataTask.taskIdentifier] {
+            // Past the figure the answer is none, its task cancelled.
+            guard data.count <= Replica.answerMost - r.body.count else {
+                requests[dataTask.taskIdentifier] = nil
+                tasks[r.id] = nil
+                dataTask.cancel()
+                return feed(UInt32(FENNEC_SYNC_RESPONSE), r.id, bytes: past)
+            }
+            r.body.append(data)
+            requests[dataTask.taskIdentifier] = r
+            return
+        }
         guard var s = streams[dataTask.taskIdentifier] else { return }
         if s.status == 200 {
             feed(UInt32(FENNEC_SYNC_BYTES), s.id, bytes: Array(data))
+        } else if data.count > Replica.answerMost - s.body.count {
+            streams[dataTask.taskIdentifier] = nil
+            tasks[s.id] = nil
+            dataTask.cancel()
+            feed(UInt32(FENNEC_SYNC_CLOSED), s.id, bytes: past)
         } else {
             s.body.append(data)
             streams[dataTask.taskIdentifier] = s
@@ -615,6 +665,12 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let r = requests.removeValue(forKey: task.taskIdentifier) {
+            tasks[r.id] = nil
+            let body = error.map { Array($0.localizedDescription.utf8) } ?? Array(r.body)
+            return feed(
+                UInt32(FENNEC_SYNC_RESPONSE), r.id, status: error == nil ? r.status : 0, seq: r.seq, bytes: body)
+        }
         guard let s = streams.removeValue(forKey: task.taskIdentifier) else { return }
         tasks[s.id] = nil
         if s.status != 0 && s.status != 200 {

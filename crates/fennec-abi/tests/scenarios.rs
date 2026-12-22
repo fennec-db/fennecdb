@@ -12,7 +12,7 @@
 //! browser's list.
 
 use fennec_abi::sync::shape::member;
-use fennec_abi::sync::Sync;
+use fennec_abi::sync::{Sync, ANSWER_MOST};
 use fennec_core::json;
 use fennec_core::prelude::*;
 use std::collections::{HashMap, VecDeque};
@@ -491,15 +491,21 @@ impl Run {
 
     /// An event on the stream of the shape over `collection`.
     fn event(&mut self, collection: &str, name: &str, data: &Value) {
+        let bytes = format!("event: {name}\ndata: {}\n\n", json::to_string(data)).into_bytes();
+        // Cut as a network cuts it.
+        self.send(collection, &bytes, 7);
+    }
+
+    /// `bytes` on the stream of the shape over `collection`, in pieces of
+    /// `cut`.
+    fn send(&mut self, collection: &str, bytes: &[u8], cut: usize) {
         let id = self
             .streams
             .iter()
             .find(|s| s.1 == collection)
             .unwrap_or_else(|| panic!("no stream open for `{collection}`"))
             .0;
-        let bytes = format!("event: {name}\ndata: {}\n\n", json::to_string(data)).into_bytes();
-        // Cut as a network cuts it.
-        for piece in bytes.chunks(7) {
+        for piece in bytes.chunks(cut) {
             self.sync.as_mut().unwrap().bytes(&mut self.db, id, piece);
         }
     }
@@ -554,6 +560,14 @@ impl Run {
                 let name = text(member(step, "do"));
                 self.event(&c, &name, &obj(data));
             }
+            // A `change` whose `data:` line goes on past the figure, a
+            // mebibyte a piece, never ended.
+            "endless" => {
+                let c = shape_collection(self);
+                let mut bytes = b"event: change\ndata: ".to_vec();
+                bytes.resize(bytes.len() + ANSWER_MOST + 1, b'x');
+                self.send(&c, &bytes, 1 << 20);
+            }
             "error" => {
                 let c = shape_collection(self);
                 let mut data = Vec::new();
@@ -586,6 +600,7 @@ impl Run {
                 let status = int(member(step, "status")) as u16;
                 let seq = int(member(step, "seq")) as u64;
                 let body = match member(step, "body") {
+                    _ if past(step) => "x".repeat(ANSWER_MOST + 1),
                     Some(b) => json::to_string(b),
                     None if status == 0 => "connection reset".into(),
                     None => "{}".into(),
@@ -613,6 +628,7 @@ impl Run {
             "net" => self.up = matches!(member(step, "up"), Some(Value::Bool(true))),
             "stream_status" | "schema_status" => {
                 let body = match member(step, "body") {
+                    _ if past(step) => "x".repeat(ANSWER_MOST + 1),
                     Some(b) => json::to_string(b),
                     None => "{\"error\":\"refused\"}".into(),
                 };
@@ -912,11 +928,21 @@ fn run(file: &Value, sc: &Value) -> Check {
     Ok(())
 }
 
+/// Whether a step's answer is a body one byte past the figure (`past`).
+fn past(step: &Value) -> bool {
+    matches!(member(step, "past"), Some(Value::Bool(true)))
+}
+
 #[test]
 fn every_scenario_holds_for_the_core() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let src = std::fs::read_to_string(format!("{root}/integrations/sync-scenarios.json")).unwrap();
     let file = json::parse_json(&src).unwrap();
+    assert_eq!(
+        int(member(&file, "answer_most")),
+        ANSWER_MOST as i64,
+        "the scenario file's figure is the core's"
+    );
     let Some(Value::List(all)) = member(&file, "scenarios") else {
         panic!("no scenarios")
     };

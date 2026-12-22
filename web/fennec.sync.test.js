@@ -167,6 +167,41 @@ test('the seed fills the local replica with the shape', opts, async () => {
   }
 });
 
+// A wait at the close or after it -- `pushed()` with a write unanswered,
+// `ready()` before the seed -- is refused, where it waited for good. The
+// runner's timeout stands for the hang the test is about.
+test('a wait at the close or after it is refused', { ...opts, timeout: 60_000 }, async () => {
+  const s = await server();
+  const db = await open(s.url);
+  // Port 0, where nothing listens: its seed never comes.
+  const unseeded = await open('http://127.0.0.1:0');
+  const closed = (p) => p.then(() => 'answered', (e) => e.message);
+  try {
+    await db.ready();
+    db.setOnline(false);
+    db.from('tasks').insert({ key: 'p', title: 'pending', status: 'open', priority: 9 }).catch(() => {});
+    assert.equal(db.status()[0].pending, 1);
+    const at = closed(db.pushed());
+    const seed = closed(unseeded.ready());
+    db.close();
+    unseeded.close();
+    assert.deepEqual(
+      [await at, await closed(db.pushed()), await seed, await closed(unseeded.ready())],
+      [
+        'closed before its writes were answered',
+        'closed before its writes were answered',
+        'closed before every shape was seeded',
+        'closed before every shape was seeded',
+      ],
+    );
+    assert.equal(db.status()[0].pending, 1);
+  } finally {
+    db.close();
+    unseeded.close();
+    s.close();
+  }
+});
+
 // A seed past a mebibyte comes in parts, each held aside until the last
 // lands them in one block: a live query over the shape is handed none of
 // the rows or all of them, never a part, and `subscribe` hands each part on

@@ -42,7 +42,7 @@ suspend fun Fennec.schema(fennecql: String, migrations: List<String> = emptyList
 /** [schema], on the calling thread. */
 fun Fennec.schemaBlocking(fennecql: String, migrations: List<String> = emptyList(), apply: Boolean = true): SchemaPlan {
     val request = Json.write(mapOf("format" to 1L, "fennecql" to fennecql, "migrations" to migrations))
-    val out = FennecNative.answer(FennecNative.schema(handle, request.encodeToByteArray(), if (apply) 1 else 0))
+    val out = calling { FennecNative.answer(FennecNative.schema(handle, request.encodeToByteArray(), if (apply) 1 else 0)) }
     lives.touch()
     val v = Json.parse(out) as Row
     val refusals = v.list("refusals").orEmpty().map {

@@ -3899,7 +3899,12 @@ thread_local! {
 /// On a Unix `tmp` is first held to `f` (`fennec_core::fs::still_named`):
 /// the rename goes by the name, and another file put there since -- by a
 /// writer of the archive's directory -- is renamed into no record's place,
-/// the write failing as a failed rename fails it.
+/// the write failing as a failed rename fails it. On Windows a rename
+/// another handle refuses -- a scanner's or an indexer's on the side file
+/// just written, opened without `FILE_SHARE_DELETE` -- is tried again
+/// within the engine's bound (`fennec_core::fs::rename_tried_again`, as its
+/// swap's is): refused once, std's rename alone failed the image, which
+/// [`IMAGE_RETRY`] then put off a minute.
 #[cfg(not(windows))]
 fn renamed(f: &File, tmp: &Path, to: &Path) -> io::Result<()> {
     fennec_core::fs::still_named(f, tmp)?;
@@ -3908,7 +3913,7 @@ fn renamed(f: &File, tmp: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn renamed(f: &File, tmp: &Path, to: &Path) -> io::Result<()> {
-    fs::rename(tmp, to)?;
+    fennec_core::fs::rename_tried_again(tmp, to)?;
     f.sync_all()
 }
 
@@ -4094,6 +4099,49 @@ mod tests {
         f.write_all(b"the new record").unwrap();
         renamed(&f, &tmp, &to).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"the new record");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On Windows a record's side file another handle holds without
+    /// `FILE_SHARE_DELETE` -- a scanner's on the image just written -- is
+    /// renamed in once the handle goes: the rename is tried again for
+    /// fennec-core's `REFUSED_FOR` (a second) before it is refused, the
+    /// record there as it was. Mutation: std's rename alone refuses at
+    /// once. That it is taken when the handle goes in the middle is
+    /// fennec-core's `a_side_files_rename_refused_once_is_taken`.
+    #[cfg(windows)]
+    #[test]
+    fn a_record_held_by_another_handle_is_tried_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("fennec-held-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (tmp, to) = (dir.join("image-7.tmp"), dir.join("image-7.fennec"));
+        fs::write(&to, b"the record").unwrap();
+        let mut f = fennec_core::fs::create_like(&tmp, &to).unwrap();
+        f.write_all(b"the new record").unwrap();
+        f.sync_all().unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE: no delete, so no rename.
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x3)
+            .open(&tmp)
+            .unwrap();
+        let start = Instant::now();
+        let e = renamed(&f, &tmp, &to).unwrap_err();
+        assert!(
+            start.elapsed() >= Duration::from_secs(1),
+            "{e}: {:?}",
+            start.elapsed()
+        );
+        // ERROR_SHARING_VIOLATION or ERROR_ACCESS_DENIED: a refusal.
+        assert!(matches!(e.raw_os_error(), Some(32 | 5)), "{e}");
+        assert_eq!(fs::read(&to).unwrap(), b"the record");
+        drop(holder);
+        renamed(&f, &tmp, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"the new record");
+        assert!(!tmp.exists());
+        drop(f);
         let _ = fs::remove_dir_all(&dir);
     }
 

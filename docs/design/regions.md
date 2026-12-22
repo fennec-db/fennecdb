@@ -227,7 +227,15 @@ directory cannot note, each finished by a repair; and a global router killed at 
 `flipped`) and started again over its directory, which finishes the move --
 back before the region it goes to holds the tenant, forward from there --
 each asserting which directory places the tenant, that it takes writes and
-which nodes keep its files. A router relays a change it does not keep once (`regional_admin`),
+which nodes keep its files. Each waits for the finish to end -- its note
+gone, then its claim let go (`Router::claimed`): the flip drops the note,
+and the lease, the copies and the replica follow under the claim, a move
+asked meanwhile refused 409 -- and, moved out of us, for eu1's lease to
+name the tenant: a router stopped past its flip leaves no note to finish,
+the grant is the started router's first round's, and a write before it is
+answered 503 with `retry_after`. Waited for by the note alone, the write
+came 1.7 ms after the start on CI's arm64 runner, and 4 runs in 60 failed
+so beside eight busy loops on an M1, none in 60 once it waited. A router relays a change it does not keep once (`regional_admin`),
 a region's to the global router, the global router's to the region's under
 `Fennec-Global`, which is carried out and never relayed on; a deployment
 whose regions keep none returns before reading a body (`route_global`), as

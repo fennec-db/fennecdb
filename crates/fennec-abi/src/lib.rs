@@ -94,6 +94,23 @@ pub fn prepare(sql: &str, params_src: &str, vectors: &[u8]) -> Result<Prepared> 
 /// before lists were read as written, rather than two or as digits.
 pub const EXACT: u32 = 1 << 31;
 
+/// The most a replica takes of one answer -- a request's body, a refused
+/// stream's, one event of a stream -- and the most fennec-server writes in
+/// one event of a stream: 128 MiB, one figure. Past it an answer is none
+/// (`sync::ANSWER_PAST`) and an event ends its stream (`sync::EVENT_PAST`),
+/// so the server's largest is under it: a seed's part is a mebibyte and a
+/// row; a change past it goes as a seed in parts; a row whose JSON passes
+/// it -- one put's control bytes are written six bytes each, and `set`s
+/// grow a row past any body -- is not sent, the stream ended at it with an
+/// `error` naming the row; a replica's own requests are a write and the
+/// schema, answered in kilobytes. Read whole, a broken or
+/// hostile server or a proxy's page grew one answer until the app ran out
+/// of memory. Every transport holds it -- each binding reads an answer to
+/// it before it feeds the sync, `FennecSync` and `sseEvents` too, Go's and
+/// .NET's subscriptions an event
+/// (docs/design/native-and-sync.md#answers-held-to-a-figure).
+pub const ANSWER_MOST: usize = 128 << 20;
+
 /// The parameters with each vector handed over as `f32`s put in its place:
 /// for each, its place among the parameters -- [`EXACT`] set where it is
 /// marked -- and its length as two little-endian `u32`s, then its values,

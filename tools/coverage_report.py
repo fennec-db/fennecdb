@@ -52,6 +52,11 @@ BOUNDARIES = [
      "reads": "an S3-compatible store's answer fields (ETag, ranges, dates) as the bucket client reads them"},
     {"path": "crates/fennec-bucket/src/xml.rs",
      "reads": "an S3-compatible store's XML: listings, errors, upload ids"},
+    {"path": "crates/fennec-abi/src/sync/sse.rs",
+     "reads": "a replica's change stream off the server it syncs with, an event read to 128 MiB"},
+    {"path": "crates/fennec-abi/src/sync/mod.rs",
+     "reads": "the answers and events of the server a replica syncs with, as its sync applies them",
+     "functions": ["response", "opened", "bytes", "seed", "change", "members", "skip"]},
     # The engine's load path is a file row and, within it, the functions that
     # read a file's or an image's bytes at open: a file-level figure alone
     # would be mostly the engine's write path.

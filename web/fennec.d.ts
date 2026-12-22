@@ -1546,7 +1546,10 @@ export interface SseEvent {
  * reads them: a line ends at `\r\n`, `\n` or a lone `\r`; a field's value
  * loses one leading space; `data:` lines are joined by `\n`; an event
  * named by no `event:` is a `message`, and one with no `data:` line, as a
- * comment, is none.
+ * comment, is none. An event held past 128 MiB of UTF-16 units -- never more
+ * than its UTF-8 bytes -- ends the stream: a `FennecError`, `an event past
+ * 128 MiB`, thrown once the events before it were yielded, the body
+ * cancelled. fennec-server sends none past it.
  */
 export function sseEvents(res: Response): AsyncGenerator<SseEvent, void, unknown>;
 
@@ -2115,9 +2118,9 @@ export declare class FennecSync<S extends AnySchema<S> = Schema, Rel extends Rel
   /** The remote endpoint; for queries outside the shapes. */
   readonly remote: FennecHttp<S, Rel>;
 
-  /** Resolves once the first seed of every shape has landed. */
+  /** Resolves once the first seed of every shape has landed; rejects once closed before it. */
   ready(): Promise<void>;
-  /** Resolves once the server has answered every write made so far. */
+  /** Resolves once the server has answered every write made so far; rejects once closed before it. */
   pushed(): Promise<void>;
   /**
    * Resolves once every write made so far is in IndexedDB, where `persist`

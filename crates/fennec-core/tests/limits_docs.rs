@@ -100,6 +100,8 @@ const MAINTENANCE: &str = "crates/fennec-core/src/engine/maintenance.rs";
 const HTTP: &str = "crates/fennec-http/src/lib.rs";
 const MCP_SRC: &str = "crates/fennec-http/src/mcp/mod.rs";
 const BRIDGE: &str = "crates/fennec-http/src/mcp/bridge.rs";
+const ANSWERS: &str = "crates/fennec-http/tests/answer_ceiling.rs";
+const FORWARDED: &str = "crates/fennec-shard/tests/answer_ceiling.rs";
 
 /// Every row's entry, in the page's order.
 fn rows(problems: &mut Vec<String>) -> Vec<Row> {
@@ -751,6 +753,22 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
         )
         .words("none unless set"),
         row(
+            "bytes a read's answer holds",
+            vec![src(HTTP, "", "pub const MAX_ANSWER_BYTES: usize = ")],
+            "fennec_http::MAX_ANSWER_BYTES",
+            Held::Driven(&[
+                (ANSWERS, "a_read_past_the_ceiling_is_refused_whole_at_it_answered"),
+                (
+                    ANSWERS,
+                    "a_batch_that_writes_holds_its_reads_to_the_ceiling_once_it_landed",
+                ),
+                (
+                    FORWARDED,
+                    "a_forwarded_answer_past_the_routers_ceiling_is_copied_whole",
+                ),
+            ]),
+        ),
+        row(
             "rows an MCP tool answers",
             vec![src(MCP_SRC, "fn default() -> Options", "max_rows: ")],
             "mcp::Options::default",
@@ -775,6 +793,30 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
                     "a_callers_rate_is_its_own_in_each_database_and_a_full_map_forgives_no_one",
                 ),
                 (MCP, "a_caller_past_its_rate_is_told_when_to_call_again"),
+            ]),
+        ),
+        row(
+            "one answer a replica reads, and one event of a stream",
+            vec![src(
+                "crates/fennec-abi/src/lib.rs",
+                "",
+                "pub const ANSWER_MOST: usize = ",
+            )],
+            "fennec_abi::ANSWER_MOST",
+            Held::Driven(&[
+                ("crates/fennec-abi/src/sync/sse.rs", "an_event_is_held_to_the_figure"),
+                (
+                    "crates/fennec-abi/tests/scenarios.rs",
+                    "every_scenario_holds_for_the_core",
+                ),
+                (
+                    "crates/fennec-http/src/sse.rs",
+                    "changes_past_the_figure_go_as_a_seed_in_parts",
+                ),
+                (
+                    "crates/fennec-http/src/sse.rs",
+                    "a_row_past_the_figure_ends_its_seed_named",
+                ),
             ]),
         ),
         row(
@@ -956,8 +998,11 @@ const BUILDS: [(&str, &str); 3] = [
 ];
 
 /// fennec-core's default features: every one but `statements`, which a
-/// crate depending on it asks for. Any other is taken as off.
+/// crate depending on it asks for; and fennec-abi's `sync`, its default,
+/// which no other crate names a feature of its own. Any other is taken as
+/// off.
 const FEATURES: &[&str] = &[
+    "sync",
     "std-fs",
     "full",
     "indexes",

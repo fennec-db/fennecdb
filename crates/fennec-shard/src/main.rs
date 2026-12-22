@@ -85,6 +85,10 @@ usage: fennec-shard [options]
                             a minute, 5 s at most; 0 turns it off. default: 100
       --max-connections <n> ceiling on concurrent connections  default: 1000
       --max-body <MiB>      request body ceiling  default: 64
+      --http-max-answer-bytes <size>  the most bytes of a node's answer it
+                            reads whole to forward; past it the answer is
+                            copied as it comes (0 = no ceiling)  default:
+                            256M, a node's
       --header-timeout <s>  a client's request's time from its first byte,
                             and a second more for each KiB of it that came,
                             head and body alike: slower than 1 KiB a second,
@@ -344,6 +348,18 @@ fn main() {
             }
             "--max-body" => {
                 cfg.max_body = (number(next(&mut i, "--max-body"), "--max-body") as usize) << 20
+            }
+            "--http-max-answer-bytes" => {
+                let v = next(&mut i, "--http-max-answer-bytes");
+                let Some(n) = fennec_http::quota::size(&v) else {
+                    fail(&format!(
+                        "--http-max-answer-bytes expects a size, got `{v}`"
+                    ));
+                };
+                cfg.max_answer_bytes = match n {
+                    0 => usize::MAX,
+                    n => usize::try_from(n).unwrap_or(usize::MAX),
+                };
             }
             flag @ ("--header-timeout" | "--write-timeout") => {
                 let secs = number(next(&mut i, flag), flag);

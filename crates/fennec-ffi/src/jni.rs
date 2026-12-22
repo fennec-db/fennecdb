@@ -118,7 +118,10 @@ unsafe fn guarded(env: Env, work: impl FnOnce() -> JArray) -> JArray {
 }
 
 /// A new `byte[]`: the code, then `payload`; or, where no `byte[]` holds
-/// that, the query error saying so (`array_len`).
+/// that, the query error saying so (`array_len`). Each is copied into the
+/// array where it lies: laid end to end in a `Vec` first, an answer's
+/// bytes were copied once more and held twice beside the C text, a
+/// 100 MB answer 200 MB of the process's memory as it went over.
 ///
 /// # Safety
 /// `env` is the call's `JNIEnv`.
@@ -137,18 +140,22 @@ unsafe fn answer(env: Env, code: i32, payload: &[u8]) -> JArray {
     // `SetByteArrayRegion`, of this signature in `jni.h`.
     let set: unsafe extern "system" fn(Env, JArray, i32, i32, *const i8) =
         unsafe { std::mem::transmute(function(env, SET_BYTE_ARRAY_REGION)) };
-    let mut bytes = Vec::with_capacity(1 + payload.len());
-    bytes.push(code as u8);
-    bytes.extend_from_slice(payload);
     // SAFETY: `NewByteArray` takes the call's `env` and a length from 0;
     // a null is its refusal, looked at below.
     let array = unsafe { new(env, len) };
     // An allocation the VM refused leaves an OutOfMemoryError pending,
     // which Kotlin throws as the call returns.
     if !array.is_null() {
-        // SAFETY: `array` is the new `byte[]` of `len` bytes, the region
-        // from 0 all of it, copied from `bytes`, which holds that many.
-        unsafe { set(env, array, 0, len, bytes.as_ptr() as *const i8) };
+        let code = code as i8;
+        // SAFETY: `array` is the new `byte[]` of `len` bytes, at least 1:
+        // the region of 1 from 0 is its first byte, copied from `code`.
+        unsafe { set(env, array, 0, 1, &code) };
+        if !payload.is_empty() {
+            // SAFETY: the region from 1 of `len - 1` bytes is the rest of
+            // `array`, copied from `payload`, which holds that many
+            // (`array_len`: `len` is its length and 1).
+            unsafe { set(env, array, 1, len - 1, payload.as_ptr() as *const i8) };
+        }
     }
     array
 }
@@ -526,6 +533,10 @@ mod tests {
         // SAFETY: the stand-in `JNIEnv` holds what `answer` calls.
         let bytes = answered(|env| unsafe { answer(env, crate::FENNEC_QUERY, b"{}") });
         assert_eq!(bytes, [crate::FENNEC_QUERY as u8, b'{', b'}']);
+        // None after the code: the code alone.
+        // SAFETY: as above.
+        let bytes = answered(|env| unsafe { answer(env, crate::FENNEC_OK, b"") });
+        assert_eq!(bytes, [crate::FENNEC_OK as u8]);
     }
 
     // An answer of 2 GiB or more had its length cast to the `int` JNI

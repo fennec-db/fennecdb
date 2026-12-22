@@ -156,7 +156,8 @@ answers a closed replica with how its last ended (`#unstored`); a
 follower's asks the leader on the channel its writes went by, after them
 (`stored`, answered `kept` by its last ask's id), again of each new
 leader and of itself once it leads (`#lead`), and is refused at its
-close. Where the tab stores nothing (`#unkept`) it rejects, a follower's
+close, as `pushed()` with writes unanswered and `ready()` before the seed
+are at the close and after it (`UNPUSHED`). Where the tab stores nothing (`#unkept`) it rejects, a follower's
 too where its leader stores nothing under its key (`k`). A write never
 waits for its store: the optimistic apply stays synchronous and the
 write's promise means the server's answer. `web/fennec.sync.test.js`
@@ -213,7 +214,12 @@ every 20 s, aborting the request past either: `FennecSync`'s `#call` and
 `#stream` (`SYNC_BOUNDS`; a body past 64 KiB 30 s more each 64 KiB of its
 UTF-8, which `fetch` hides; no clock while the replica takes a piece,
 `paced`; the scenarios' runner sets none, as the native core has none),
-Kotlin's `Sync.kt`, Dart's `sync.dart`, Swift's `Sync.swift` (90 s both).
+Kotlin's `Sync.kt`, Dart's `sync.dart`, Swift's `Sync.swift` (90 s both);
+and in bytes: an answer and a refused stream's body past 128 MiB, the
+native core's `ANSWER_MOST`, are no answer, the read cancelled (`textOf`'s
+figure, Kotlin's `held`, Dart's `_body`, Swift's delegate, its requests on
+it), and `sseEvents`, the native core and Go's and .NET's subscriptions
+end a stream at an event past it, naming it.
 A stream's count of attempts starts again only once it stayed open 20 s
 (`PROVED_MS`), never at its head or seed: `live()`, `subscribe()`,
 `FennecSync` and the native core, the last two held by the scenario file.

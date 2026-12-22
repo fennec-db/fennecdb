@@ -244,6 +244,10 @@ class Replica {
   /// connection closed: a write goes again under its key, a stream opens
   /// again from its cursor.
   final Duration _requestBound, _streamBound;
+
+  /// The most of one answer taken, a request's or a refused stream's:
+  /// [_answerMost], the tests' shorter.
+  final int _most;
   final _requests = <int, HttpClientRequest>{};
   final _streams = <int, StreamSubscription<List<int>>>{};
 
@@ -260,7 +264,8 @@ class Replica {
   /// time.
   var _providing = false;
 
-  Replica._(this._db, String url, this._token, this._provider, this._requestBound, this._streamBound)
+  Replica._(this._db, String url, this._token, this._provider, this._requestBound, this._streamBound,
+      [this._most = _answerMost])
       : _url = url.endsWith('/') ? url.substring(0, url.length - 1) : url;
 
   /// The status the sync last gave, which never waits.
@@ -505,12 +510,16 @@ class Replica {
       });
 
   /// [res]'s body, each piece within [bound] of the one before -- a gap, not
-  /// the whole, as `FennecRemote` and Kotlin's `readTimeout` bound it. Past
-  /// it the read is cancelled, which closes the connection.
-  static Future<List<int>> _body(HttpClientResponse res, Duration bound) => res
-      .timeout(bound,
-          onTimeout: (sink) => sink.addError(TimeoutException('no piece of the answer within $bound', bound)))
-      .fold<List<int>>(<int>[], (all, piece) => all..addAll(piece));
+  /// the whole, as `FennecRemote` and Kotlin's `readTimeout` bound it -- and
+  /// [most] bytes at most ([_answerMost]). Past either the read is
+  /// cancelled, which closes the connection.
+  static Future<List<int>> _body(HttpClientResponse res, Duration bound, int most) => res
+          .timeout(bound,
+              onTimeout: (sink) => sink.addError(TimeoutException('no piece of the answer within $bound', bound)))
+          .fold<BytesBuilder>(BytesBuilder(copy: false), (all, piece) {
+        if (all.length + piece.length > most) throw const HttpException(_answerPast);
+        return all..add(piece);
+      }).then((all) => all.takeBytes());
 
   /// A request, its answer handed on in turn: one with no head, or a body
   /// stalled, past [_requestBound] is status 0, which the core sends again
@@ -531,7 +540,7 @@ class Replica {
         final res = await _send(req, sent, _requestBound);
         status = res.statusCode;
         seq = int.tryParse(res.headers.value('fennec-seq') ?? '') ?? 0;
-        body = await _body(res, _requestBound);
+        body = await _body(res, _requestBound, _most);
       } catch (e) {
         status = 0;
         body = utf8.encode('$e');
@@ -570,7 +579,7 @@ class Replica {
         final res = await _send(req, sent, _streamBound);
         _requests.remove(id);
         if (res.statusCode != 200) {
-          final body = await _body(res, _streamBound);
+          final body = await _body(res, _streamBound, _most);
           _serial(() => _feed(_kOpened, id, status: res.statusCode, bytes: body));
           return;
         }
@@ -597,6 +606,15 @@ class Replica {
   }
 }
 
+/// The most a replica takes of one answer -- a request's body, a refused
+/// stream's -- 128 MiB, the native core's `ANSWER_MOST`, which holds a
+/// stream's events to it: past it an answer is none, status 0, and a stream
+/// refused so is opened again. The server's largest is under it; unbounded,
+/// a broken or hostile server or a proxy's page grew one until the app ran
+/// out of memory.
+const _answerMost = 128 << 20;
+const _answerPast = 'an answer past 128 MiB';
+
 /// Opens [path] as a replica of [shapes], kept in step with the server at
 /// [url] -- see [Fennec.openSynced].
 Future<Fennec> _openSynced({
@@ -608,6 +626,7 @@ Future<Fennec> _openSynced({
   Future<String> Function(TokenRefusal refusal)? tokenProvider,
   Duration request = const Duration(seconds: 30),
   Duration stream = const Duration(seconds: 90),
+  int answer = _answerMost,
 }) async {
   final db = await Fennec.open(path, flags: flags);
   try {
@@ -620,7 +639,7 @@ Future<Fennec> _openSynced({
       'shapes': [for (final s in shapes) s._json()],
     });
     final first = Fennec._answer(await db._worker.call('syncStart', [db._handle, config]));
-    final replica = Replica._(db, url, token, tokenProvider, request, stream);
+    final replica = Replica._(db, url, token, tokenProvider, request, stream, answer);
     db._replica = replica;
     replica._serial(() => replica._perform(first));
     return db;
@@ -631,13 +650,15 @@ Future<Fennec> _openSynced({
 }
 
 /// [Fennec.openSynced] with the transport's bounds given: [request] a
-/// request's, [stream] a stream's. Not exported: the tests shorten them to
-/// meet them in milliseconds.
+/// request's, [stream] a stream's, [answer] the bytes of an answer (its
+/// refusal still naming 128 MiB). Not exported: the tests shorten them to
+/// meet them in milliseconds and kilobytes.
 Future<Fennec> openSyncedBounded({
   required String url,
   required List<Shape> shapes,
   required String path,
   required Duration request,
   required Duration stream,
+  int answer = _answerMost,
 }) =>
-    _openSynced(url: url, shapes: shapes, path: path, request: request, stream: stream);
+    _openSynced(url: url, shapes: shapes, path: path, request: request, stream: stream, answer: answer);

@@ -846,7 +846,7 @@ SDK's error carries the rest; the outcome and its position are the Go,
 <tr><td class="n">409</td><td>an id or a <code>@unique</code> value taken, a collection that exists; a <code>/batch</code> holding a <code>compact</code> that <code>--call-rate</code> stopped after statements of it landed — never a 429 or 503 then, which say nothing ran</td><td>a lost race for a value; for the batch, send the statements from <code>at</code> on, alone</td></tr>
 <tr><td class="n">410</td><td>a <code>/_changes</code> cursor the server no longer reaches</td><td>start again from the <code>since</code> it names</td></tr>
 <tr><td class="n">412</td><td>a <code>require</code> not met, its batch put back; <code>reason</code> where its <code>else '…'</code> gave one. A row's <code>If-Match</code> or <code>If-None-Match</code> that did not hold, nothing written (<a href="#conditional">Writing over the row you read</a>)</td><td>read again, decide again; tell refusals apart by <code>reason</code>, not <code>at</code></td></tr>
-<tr><td class="n">413</td><td>a body past the ceiling, 64 MB, by its length or its chunks</td><td>send less at once</td></tr>
+<tr><td class="n">413</td><td>a body past the ceiling, 64 MB, by its length or its chunks; a read's answer past <code>--http-max-answer-bytes</code>, 256 MiB unless set, refused as it is written and never cut, its <code>error</code> naming the ceiling — a <code>/batch</code>'s at the line that passed it (<code>at</code>), a batch that writes once its writes landed, <code>completed</code> every statement (<a href="/docs/limits#memory-and-scale">Limits</a>)</td><td>send less at once; ask for the rows in pages — <code>limit</code> and <code>offset</code>, or by id: <code>where id &gt; &lt;the last id&gt; order id limit &lt;n&gt;</code> — or for fewer fields; a batch whose <code>completed</code> counts every statement landed its writes: ask for that line's rows alone, never send the batch again</td></tr>
 <tr><td class="n">422</td><td>an <code>Idempotency-Key</code> sent with another request</td><td>a new key for a new request</td></tr>
 <tr><td class="n">429</td><td>a tenant's quota of <code>streams</code>, <code>held</code>, <code>requests</code>, <code>writes</code> or <code>write_bytes</code>; a scoped caller past <code>--request-rate</code> on any route or <code>--call-rate</code>, nothing of the request run (<a href="/docs/http-access#request-rate">Requests a second</a>)</td><td>come back after <code>retry_after_ms</code></td></tr>
 <tr><td class="n">431</td><td>a request head, its line and headers, past 64 KiB (<a href="#heads">Request heads</a>)</td><td>send fewer or shorter headers</td></tr>
@@ -896,7 +896,7 @@ reference</a>, how it is set under
 are these under <a href="sharding-design.html#quota-design">Sharding:
 design</a>. 507 is the storage
 the request needs and the tenant has not got — the request is fine, and a
-smaller one may fit, so not 413, which is about the body; 429 is a rate or
+smaller one may fit, so not 413, which is about the body or the answer; 429 is a rate or
 a share the tenant comes back within.</p>
 
 
@@ -923,6 +923,23 @@ native library's sync join them without a separator.</p>
 the last says <code>"more":true</code>. A part holds 1 MiB of rows and one
 row more at most, however wide the rows. A seed under 1 MiB is one event,
 with neither field.</p>
+
+<p id="event-size">No event passes 128 MiB, what every fennec client reads
+of one before it ends the stream naming it: changes whose event would pass
+it -- the rows written since a stream's cursor, a bulk write's among them --
+come as a seed in parts of the change they reach, which a client lands as
+the change it stands for. A seed's part is 1 MiB and a row. A row whose
+JSON alone passes 128 MiB is not sent: a body of 64 MiB bounds no row's
+JSON -- a control byte is written <code>\u0001</code>, six bytes for one,
+so one put of 23 MB of them makes such a row, and later writes grow one past
+any body. The stream ends at it with an <code>error</code> event naming the
+row and a <code>retry_after</code> of 300 seconds, which a replica waits
+before it opens the stream again; the shape reaches no replica,
+<code>subscribe()</code> or <code>live()</code> until a write shortens or
+deletes the row:</p>
+
+<pre><code>event: error
+data: {"error":"row 42's JSON passes the 128 MiB a client reads of an event: the shape reaches no replica while the row is that long","retry_after":300}</code></pre>
 
 <pre data-lang="bash"># event: seed
 # data: {"seq":42,"rows":[...],"more":true}

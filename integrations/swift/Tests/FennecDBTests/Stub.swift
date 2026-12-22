@@ -9,8 +9,9 @@
 
     /// A server on loopback answering from a script, one act a request it
     /// reads: an answer over the kept connection; a reset, the connection
-    /// closed with a RST once the request is read whole; or a hold, no
-    /// answer until the client lets the connection go. Past the script's
+    /// closed with a RST once the request is read whole; a hold, no answer
+    /// until the client lets the connection go; or a flood, an answer of
+    /// that status whose body never ends. Past the script's
     /// end it answers `[]`. Each request read is noted with the time it
     /// came and its head (`seen`). Made with `listening: false` it refuses
     /// every connection until `listen()`.
@@ -19,6 +20,7 @@
             case answer(Int, String, [String: String] = [:])
             case reset
             case hold
+            case flood(Int)
         }
 
         /// A request read: when (`systemUptime`), and its head, names in
@@ -204,6 +206,15 @@
                 case .hold:
                     var chunk = [UInt8](repeating: 0, count: 4096)
                     while recv(c, &chunk, chunk.count, 0) > 0 {}
+                    return
+                case .flood(let status):
+                    // No length: written until the client lets the
+                    // connection go, or past 4 MiB.
+                    let head = "HTTP/1.1 \(status) X\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n"
+                    let piece = [UInt8](repeating: 0x78, count: 16 * 1024)
+                    var sent = 0
+                    guard Stub.write(c, Array(head.utf8)) else { return }
+                    while sent < 4 << 20, Stub.write(c, piece) { sent += piece.count }
                     return
                 }
             }

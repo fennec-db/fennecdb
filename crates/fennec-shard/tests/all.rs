@@ -6,6 +6,7 @@
 //! 2 048 threads a process.
 
 mod admin_lines;
+mod answer_ceiling;
 // fennec-server's: the three binaries' dumps are made and held one way.
 #[path = "../../fennec-server/tests/api_dump.rs"]
 mod api_dump;
