@@ -3349,6 +3349,16 @@ and +5.4; the length's low bits, +0.74 and +3.7. Charging a list once at
 its end alone cost +0.3 -- what the loop's test costs is most of the rest
 -- but bounds nothing while one list grows, so it was not kept.
 
+The review's fixes cost one test of a list's length a document of a list
+(`owed`), counted in instructions retired (macOS `/usr/bin/time -l`), which
+another agent's load beside the count does not move: 100 000 empty
+documents 262.27 -> 265.30 instructions a document (+1.2%), 10 000
+documents of four members 5 535 -> 5 537 (a re-signed copy of the same
+build read 5 550), a lone document and `[0,..]` as parameters the same.
+`api::read_again` runs only where a parameter is read again. Size,
+`__TEXT,__text`: fennec-server +1 408 bytes, fennec-shard +1 216, the
+router now linking the budget's guard.
+
 What it bounds, the decision's harness again (fennec-server built by the
 repository's Dockerfile, aarch64 musl, under `docker --memory 3g`, a fresh
 process a case, `VmHWM` after the answer): main's figures are origin/main
