@@ -403,7 +403,9 @@ impl Replaced {
 
     /// [`Self::check`] at the look `at` names to a test's seam, which runs
     /// just before it: an image the test adopts there is met by this look,
-    /// and a look taken out lets it run on to the next.
+    /// and a look taken out lets it run on to the next. Every look is a
+    /// compact's beside the database.
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     #[inline]
     fn look(&self, at: &str) -> Result<()> {
         #[cfg(test)]
