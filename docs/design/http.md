@@ -3186,7 +3186,12 @@ server's memory.
 ### The count
 
 Each run of a request reads into one budget on its thread, installed at
-the top of `serve_connection`'s `run` (`values`): 4 194 304 (`4 << 20`) by
+the top of `serve_connection`'s `run` (`values`), and around the routes
+answered before it that read a body: a node's `/_admin/` routes
+(`route_tenant`, a tenant's `/_admin/tenants/<t>/query` among them) and
+`/_changes` (a consumer's `since`). It is never held over a stream, whose
+thread reads on for as long as the stream lasts and would spend it. The
+budget is 4 194 304 (`4 << 20`, `fennec_http::MAX_VALUES`) by
 default, one value for every 16 bytes of `max_body`'s 64 MiB, 128 MiB of
 32-byte values. It is counted down at the hooks the browser module already
 asks its memory reserve at (`engine/room.rs`): natively `read_on` is a
@@ -3197,7 +3202,10 @@ values, the ceiling is 4194304`).
 - JSON: the value at the top of a text (`parse`, `parse_json`, a
   parameter read again, `exact_params`), each element of a list and each
   member of a document (`parse_array_at`, `array_at_places`,
-  `parse_members`: `[[],[],..]` is a value an element), each number of a
+  `parse_members`: `[[],[],..]` is a value an element), each document of a
+  list of them a REST write sends (`parse_documents_json`: `[{},{},..]`
+  was 22 M empty rows from 64 MiB, read in 607 MB with nothing charged,
+  until a review found it), each number of a
   list `exact_numbers` reads as written, and a vector's `f32`s one for
   every eight (`numbers`), an `f32` an eighth of a `Value`.
 - FennecQL: every token the lexer pushes (`room`), every expression the
@@ -3223,10 +3231,25 @@ then at most that past the budget.
 
 One budget covers what the run reads, never reset inside it, since both
 trees are held at once where a thing is read twice: `/batch`'s every line
-(`parse_batch` holds them all), a `/query` body's parameters read again as
-written (`exactly`), an MCP message and the `/query` its tool sends with
-the arguments written back out (`write_served`, `query`, `write_local`) --
-so a tool's arguments count twice. A held write's every run (`Fennec-Wait`,
+(`parse_batch` holds them all), an MCP message and the `/query` its tool
+sends with the arguments written back out (`write_served`, `query`,
+`write_local`) -- so a tool's arguments count twice.
+
+A `/query` parameter read again as written, a `json` field's list, gives
+back what its first, quick reading charged before it is read again
+(`api::read_again`, by `json::charged` of the value it replaces): counted
+once, as the one reading as written a warm request makes of it at once.
+Charged twice, a text's first request -- no hint left yet in the parse
+cache (`exactly_in`) -- was refused from about half the budget where the
+same body was taken once a smaller request had left the hint: the count
+was the cache's, not the request's, and a client does not send a 413
+again. Both readings are held for the moment the second is made, the first
+a vector at an eighth of a value a number. `json::charged` is what a
+reading charged at most -- a vector the general reading made of a list had
+each number charged -- so a give-back never passes what was charged. A
+statement's text the parse cache holds is charged when it is parsed, not
+when the cache hands it over: what a request reads into is what it makes,
+and a hit makes nothing. A held write's every run (`Fennec-Wait`,
 `rate::again(&run)`) reads its body again into a budget of its own: one
 budget a request refused the second run of a write that fit.
 
@@ -3236,7 +3259,16 @@ own definition (`fennec_ql::stored_definition`, under `Values::unbounded`),
 so no read refuses what a write took, and no stored statement is refused
 inside a larger request. A thread a request does not run on -- a replica's
 apply, an archive, a schedule, the shell, the native library -- is handed
-no budget and refused nothing. The browser module's `read_on` is the
+no budget and refused nothing.
+
+The router's query across tenants (`POST /_shard/query`) reads its body
+into a budget of its own (`fanout::Limits::max_values`, the same
+`MAX_VALUES`): its `params` are read whole there to know they read, before
+they go to every node as they came, and past it the query is 413 before a
+tenant is asked. The router's other bodies are an admin's small requests
+and its nodes' answers, read whole.
+
+The browser module's `read_on` is the
 reserve's, as it was: the countdown is `cfg`'d out of it, and the module
 grows nothing.
 
@@ -3253,19 +3285,28 @@ other parse error is worded `query error: ...` again; a `/batch` line's
 refusal ends `(batch line N)` rather than beginning with it. An MCP message
 past it is a 413 whose body is a JSON-RPC error, `-32600` beside the other
 refusals of a message; a tool whose `/query` passes it is the tool's 413
-(`Outcome::Refused`), as rows past `--mcp-max-rows` are.
+(`Outcome::Refused`), as rows past `--mcp-max-rows` are. A webhook's event
+past it is 413 too (`hooks.rs`, `tenant_hooks::object`), where any other
+body that is no JSON object is 400.
 
 Held by fennec-http's `tests/values.rs` (`/query` read to the value and
 refused at the next, `/batch` across lines naming the line, a REST `json`
 document, a `put` text and a statement's literal list refused with no
 write and no key kept, a held write woken and run again within a budget
 that one budget a request would have refused, a named statement whose
-stored text read again in a budget would have broken),
+stored text read again in a budget would have broken, a list of empty
+documents, a `json` field's parameter its text's first request reads twice
+taken as a warm one is, a consumer's body and a node's
+`/_admin/tenants/<t>/query`), fennec-shard's
+`a_request_says_each_thing_once_and_nothing_else`,
 `mcp::a_message_past_the_budget_of_values_is_413`, `api::tests`'
 `values_past_the_budget_are_413_and_read_nothing_of_the_database`,
-fennec-core's `json::tests::a_budget_*`, fennec-ql's `tests/values.rs`,
-and the `json` fuzz target, which reads every input under a budget of 16
-too and holds it to what it reads with none, or to the budget's refusal.
+fennec-core's `json::tests::a_budget_*`, `documents_are_a_value_each` and
+`charged_is_what_the_reading_charged`, fennec-ql's `tests/values.rs`, and
+the `json` fuzz target, which reads every input under a budget of 16 too
+and holds it to what it reads with none, or to the budget's refusal, and
+what it read within the budget to the values it holds (`json::charged`):
+a reader making values it never charged, as the documents were, fails it.
 
 ### MCP's copies
 
