@@ -1540,6 +1540,18 @@ impl Router {
             .is_some()
     }
 
+    /// Whether an operation holds `tenant`'s claim ([`Self::claim`]): how a
+    /// test knows a move this router finishes at its start has ended, which
+    /// goes on past the flip that drops its note -- the lease, the copies,
+    /// the replica -- and holds the claim a move after it asks for.
+    #[doc(hidden)]
+    pub fn claimed(&self, tenant: &str) -> bool {
+        self.busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(tenant)
+    }
+
     /// Lease grants waiting for their node's turn behind another: how a
     /// test knows a create's grant is queued behind a round's it holds.
     #[doc(hidden)]

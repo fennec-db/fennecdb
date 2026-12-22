@@ -480,6 +480,15 @@ impl World {
         self.global_router = router;
     }
 
+    /// Whether the global router has finished `tenant`'s move: no note of
+    /// it left, then nothing holding its claim. The finish drops the note
+    /// in the flip and goes on with the lease, the copies and the replica
+    /// under the claim: waited for by the note alone, a move after it was
+    /// refused 409, the claim still held.
+    fn move_finished(&self, tenant: &str) -> bool {
+        !self.globally(tenant).1 && !self.global_router.claimed(tenant)
+    }
+
     /// Where the global directory has `tenant` -- its node, or `@<region>`
     /// -- and whether a move of it is noted and not finished.
     fn globally(&self, tenant: &str) -> (Option<String>, bool) {
@@ -503,6 +512,17 @@ impl World {
             held(0),
             held(1),
         ]
+    }
+
+    /// Whether eu1's lease names `tenant` alone (`GET /_admin/lease`'s
+    /// epoch): the list the global router grants eu1 once it places the
+    /// tenant there, before which eu1 answers a write to it 503.
+    fn eu1_leases(&self, tenant: &str) -> bool {
+        let token = format!("adm-{}-eu1", self.tag);
+        let (status, lease) = call(self.eu1.port, "GET", "/_admin/lease", "", Some(&token));
+        assert_eq!(status, 200, "{lease}");
+        let epoch = fennec_shard::lease::epoch_of(&[tenant.to_string()]);
+        lease.contains(&format!("\"epoch\":\"{epoch}\""))
     }
 
     /// A gauge of the router at `port`'s scrape.
@@ -1521,7 +1541,7 @@ fn a_global_router_killed_at_each_step_of_a_move_into_a_region_finishes_it_start
         assert!(body.contains(&format!("after `{step}`")), "{step}: {body}");
         w.restart_global();
         until("the router started finishes the move", || {
-            !w.globally("acme").1
+            w.move_finished("acme")
         });
         let forward = matches!(step, "landed" | "flipped");
         match forward {
@@ -1575,7 +1595,7 @@ fn a_global_router_killed_at_each_step_of_a_move_out_of_a_region_finishes_it_sta
         assert!(body.contains(&format!("after `{step}`")), "{step}: {body}");
         w.restart_global();
         until("the router started finishes the move", || {
-            !w.globally("acme").1
+            w.move_finished("acme")
         });
         let forward = !matches!(step, "noted" | "exported");
         match forward {
@@ -1588,6 +1608,12 @@ fn a_global_router_killed_at_each_step_of_a_move_out_of_a_region_finishes_it_sta
                 assert_eq!(w.globally("acme").0.as_deref(), Some("eu1"), "{step}");
                 assert_eq!(w.in_us("acme"), None, "{step}");
                 assert_eq!(w.files_of("acme"), [true, false, false], "{step}");
+                // Granted it by the finish, or -- the router before stopped
+                // past its flip, no note left to finish -- by the first
+                // round of the one started. A write before that is answered
+                // 503 with `retry_after`, eu1's lease naming it elsewhere:
+                // CI's arm64 runner had it 1.7 ms after the router started.
+                until("eu1's lease names acme", || w.eu1_leases("acme"));
             }
         }
         notes += 1;
