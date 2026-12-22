@@ -2868,7 +2868,12 @@ mod tests {
     /// A request's budget of values natively (`engine/room.rs`): `n`
     /// values read, the `n + 1`th refused naming the bound, a vector's
     /// `f32`s one in eight, a quick list given back where the general
-    /// reading takes it, and a thread handed none refused nothing.
+    /// reading takes it, and a thread handed none refused nothing. Small
+    /// ceilings, each past what is charged at a time -- 64 elements, sixteen
+    /// values of a quick list -- by a rest: Miri runs this one, at about 8
+    /// ms an element of CI's runner
+    /// (`a_long_list_reads_its_budget_and_is_refused_at_the_next` is the
+    /// test job's).
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_budget_of_values_reads_its_count_and_refuses_the_next() {
@@ -2877,39 +2882,39 @@ mod tests {
         // A parameter list of n strings is n values; its list is no value
         // of its own (`parse_array_at` at the top).
         {
-            let _b = Values::budget(1000);
-            assert_eq!(parse_params(&list(1000)).unwrap().len(), 1000);
+            let _b = Values::budget(130);
+            assert_eq!(parse_params(&list(130)).unwrap().len(), 130);
         }
         {
-            let _b = Values::budget(1000);
-            let Err(Error::Query(m)) = parse_params(&list(1001)) else {
-                panic!("1001 values read under a budget of 1000")
+            let _b = Values::budget(130);
+            let Err(Error::Query(m)) = parse_params(&list(131)) else {
+                panic!("131 values read under a budget of 130")
             };
             assert!(m.starts_with(PAST_VALUES), "{m}");
-            assert!(m.contains("1000"), "{m}");
+            assert!(m.contains("130"), "{m}");
         }
         // A vector: the value, and one for each eighth `f32` begun.
         let floats = |n: usize| format!("[[{}]]", vec!["0.5"; n].join(","));
         {
-            let _b = Values::budget(1 + 1000 / 8);
-            assert!(parse_params(&floats(1000)).is_ok());
+            let _b = Values::budget(1 + 136 / 8);
+            assert!(parse_params(&floats(136)).is_ok());
         }
         {
-            let _b = Values::budget(1000 / 8);
-            assert!(parse_params(&floats(1000)).is_err());
+            let _b = Values::budget(136 / 8);
+            assert!(parse_params(&floats(136)).is_err());
         }
         // Numbers read as written, a value each, the list one.
         {
-            let _b = Values::budget(101);
-            assert!(parse_params_exact(&format!("[[{}]]", vec!["7"; 100].join(","))).is_ok());
+            let _b = Values::budget(21);
+            assert!(parse_params_exact(&format!("[[{}]]", vec!["7"; 20].join(","))).is_ok());
         }
         // A list the quick reading gives up on, a string at its end: what it
         // charged given back, each element charged once by the general one.
         {
-            let mixed = format!("[[{},\"x\"]]", vec!["1"; 99].join(","));
-            let _b = Values::budget(101);
+            let mixed = format!("[[{},\"x\"]]", vec!["1"; 136].join(","));
+            let _b = Values::budget(138);
             assert!(parse_params(&mixed).is_ok());
-            let _c = Values::budget(100);
+            let _c = Values::budget(137);
             assert!(parse_params(&mixed).is_err());
         }
         // Empty lists read as written are values too.
@@ -2918,7 +2923,30 @@ mod tests {
             assert!(parse_json(&format!("[{}]", ["[]"; 10].join(","))).is_err());
         }
         // No budget on this thread: nothing refused.
-        assert_eq!(parse_params(&list(100_000)).unwrap().len(), 100_000);
+        assert_eq!(parse_params(&list(131)).unwrap().len(), 131);
+    }
+
+    /// The same of a list a hundred thousand long: read to its budget, the
+    /// next refused, and read whole on a thread handed none.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a hundred thousand strings a reading, minutes interpreted: tools/miri.sh"
+    )]
+    fn a_long_list_reads_its_budget_and_is_refused_at_the_next() {
+        use crate::engine::Values;
+        const N: usize = 100_000;
+        let list = |n: usize| format!("[{}]", vec!["\"a\""; n].join(","));
+        {
+            let _b = Values::budget(N);
+            assert_eq!(parse_params(&list(N)).unwrap().len(), N);
+        }
+        {
+            let _b = Values::budget(N);
+            assert!(parse_params(&list(N + 1)).is_err());
+        }
+        assert_eq!(parse_params(&list(N + 1)).unwrap().len(), N + 1);
     }
 
     /// A list of documents is a value a document, as a list's element is:
@@ -2946,7 +2974,7 @@ mod tests {
     #[test]
     fn charged_is_what_the_reading_charged() {
         use crate::engine::Values;
-        let floats = format!("[{}]", vec!["0.5"; 300].join(","));
+        let floats = format!("[{}]", vec!["0.5"; 140].join(","));
         let texts = [
             "\"x\"".to_string(),
             "[]".into(),
@@ -2983,7 +3011,7 @@ mod tests {
         assert!(parse_params(three).is_ok());
         {
             let _own = Values::unbounded();
-            assert!(parse_params(&format!("[{}]", vec!["1"; 1000].join(","))).is_ok());
+            assert!(parse_params(&format!("[{}]", vec!["1"; 100].join(","))).is_ok());
         }
         // Two left of five.
         assert!(parse_params(three).is_err());
@@ -2993,6 +3021,6 @@ mod tests {
             panic!("inside a budget")
         });
         assert!(caught.is_err());
-        assert!(parse_params(&format!("[{}]", vec!["1"; 1000].join(","))).is_ok());
+        assert!(parse_params(&format!("[{}]", vec!["1"; 100].join(","))).is_ok());
     }
 }

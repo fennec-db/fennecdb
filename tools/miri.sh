@@ -119,6 +119,11 @@ json::tests::f32s_read_back_through_an_f64                       # >100
 # 7 minutes became 21 to past its bound of 30). Its readers are safe code,
 # whose sums it holds; the other `json::` tests read the same code.
 json::tests::a_text_cut_anywhere_is_read_or_refused_by_every_reader
+# A list of 100 000 strings, about 8 ms a string of CI's runner: read once
+# in a quick test it took 818 s, and the job passed its bound of 30. Safe
+# code; `a_budget_of_values_reads_its_count_and_refuses_the_next` reads the
+# same at a budget of 130.
+json::tests::a_long_list_reads_its_budget_and_is_refused_at_the_next
 END
 }
 SLOW=$(slow)

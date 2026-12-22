@@ -2615,10 +2615,12 @@ code -- the `unsafe` is the call, which `the_published_values` makes), the
 f32, f16, int8 and four-at-a-time kernels at every length to 70 over 10 to
 30 rounds (past 240 s each), `held` and `held_copy` at every place of 79
 lengths (past 600 s), five of the codec's and the JSON reader's (past
-100 s each), and the JSON reader's texts cut at every character through
+100 s each), the JSON reader's texts cut at every character through
 every reader (about 900 s of CI's runner: the `json::` filter picked it
 up when it was written, and the job's 7 minutes became 21, then ran past
-its bound of 30). The test job runs those
+its bound of 30), and a list of 100 000 strings read into a request's
+budget of values (818 s there, about 8 ms an element, picked up by the
+same filter). The test job runs those
 compiled; for Miri a quick test of the same code stands in -- the sweeps'
 own bodies handed a strip and its tail once
 (`f32_and_f16_kernels_match_at_a_strip_and_its_tail`,
