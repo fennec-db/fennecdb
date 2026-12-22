@@ -663,7 +663,10 @@ the query's lists a list at a time into a slot a document, a window of 65 536
 ids at a time (`sparse::summed`), where they are dense in the ids they span,
 and walks them with MaxScore where they are not -- rank-safe, the bounds
 compared once rounded to `f32` after a 1e-9 slack, so a tie-break never
-depends on the pruning; the browser always sums, and has no walk. A SPLADE
+depends on the pruning; the browser always sums, and has no walk. Under a
+budget either is charged what it reads: the lists whole where they are
+summed, and what the walk reads where they are walked
+([quotas](quotas.md#a-match-is-charged-what-it-reads)). A SPLADE
 query's dozens of lists reach most of a collection, and the walk, choosing a
 document at a time among their heads, took 2.54 ms p50 on FiQA against 0.68
 summed, 0.60 against 0.10 on SciFact; bounds per block of a list's postings

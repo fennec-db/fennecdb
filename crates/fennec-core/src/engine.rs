@@ -15363,11 +15363,11 @@ impl Database {
                 .is_none_or(|l| l.binary_search(&id).is_ok())
         };
         if let Some(ix) = ix.filter(|_| !near.exact) {
-            // Charged the postings its dimensions' lists hold before it
-            // walks them, as `match` is charged its terms': a dimension
-            // every document has reads every row for its page.
-            self.examine(ix.postings_of(&q))?;
-            let hits = ix.search(&q, want, &accept);
+            // Charged the documents it reads off its dimensions' lists, as
+            // `match` is its words': a dimension every document has reads
+            // every row for its page.
+            let charge = |n| self.examine(n);
+            let hits = ix.search_charged(&q, want, &accept, self.budgeted(&charge))?;
             plan(|| {
                 format!(
                     "near: the inverted index on {field}, {} dimensions, {} ranked",

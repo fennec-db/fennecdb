@@ -7,7 +7,9 @@
 //! [`TextIndex::scored`](super::TextIndex::scored), where a `match` is a
 //! filter -- but not a ranking: MaxScore leaves most of a common word's
 //! list unread beside a rarer one's, and charged whole a ranking that takes
-//! 0.4 ms over a million rows was refused a call.
+//! 0.4 ms over a million rows was refused a call. A sparse `near`'s walk
+//! prunes as a ranking does and is told of here too
+//! ([`crate::sparse::SparseIndex`]).
 //!
 //! A build without named statements holds no budget, the browser module
 //! first: there a [`Charge`] is of no size and nothing is counted, so that
@@ -19,51 +21,75 @@ pub use counted::*;
 #[cfg(not(feature = "statements"))]
 pub use free::*;
 
-#[cfg(feature = "text")]
-use {super::Cursor, crate::value::DocId};
+#[cfg(any(feature = "text", feature = "sparse"))]
+use crate::value::DocId;
+
+/// A cursor over a list of documents, ascending: a word's, or a sparse
+/// vector's dimension's ([`crate::sparse`]).
+#[cfg(any(feature = "text", feature = "sparse"))]
+// Asked by a budget alone.
+#[cfg_attr(not(feature = "statements"), allow(dead_code))]
+pub(crate) trait Place {
+    /// How far the list was read.
+    fn at(&self) -> usize;
+    fn docs(&self) -> &[DocId];
+}
 
 /// What a ranking's walk is told of the documents it reads. The loop says
 /// nothing at a document a driving list hands it: those are told by where
 /// the cursors stand, once a turn. The cursors go with the first that
 /// drives, unsliced: a slice's bound is code where nothing is counted.
-#[cfg(feature = "text")]
-pub(super) trait Tally {
+#[cfg(any(feature = "text", feature = "sparse"))]
+pub(crate) trait Tally {
     type Refusal;
+    /// Whether the driving lists after the first to hold a document are
+    /// asked in a loop of their own. Of two lists the second's answer is
+    /// the first's turned round, for a processor that tells the jump of a
+    /// list holding the document from that of one that does not: Apple's
+    /// M1 knows a jump by where it goes and bits 2 to 5 of where it
+    /// stands, and in a budget's copy of the walk the two went to one place
+    /// from 64 bytes apart. It guessed wrong twice as often there, 10% more
+    /// cycles for two words than in the other copy, which the compiler laid
+    /// out an instruction longer. After a hit the question is now another
+    /// jump's, wherever the code lies.
+    const APART: bool;
     /// The document [`Self::turn`] is asked at, before it is looked at.
     fn until(&self) -> DocId;
     /// `cursors[at]` drives the walk no longer: it moves by being looked
     /// up in.
-    fn passed(&mut self, cursors: &[Cursor], at: usize);
+    fn passed(&mut self, cursors: &[impl Place], at: usize);
     /// A document looked up in a list that no longer drives.
     fn looked(&mut self);
     /// Where the lists still driving stand, `cursors[pivot..]`: whether to
     /// go on.
-    fn turn(&mut self, cursors: &[Cursor], pivot: usize) -> Result<(), Self::Refusal>;
+    fn turn(&mut self, cursors: &[impl Place], pivot: usize) -> Result<(), Self::Refusal>;
 }
 
 /// A walk no budget holds: every question folds away, and the loop is the
 /// one it was.
-#[cfg(feature = "text")]
+#[cfg(any(feature = "text", feature = "sparse"))]
 impl Tally for () {
     type Refusal = std::convert::Infallible;
+    /// Its loop is left the one it was, and the browser module's bytes.
+    const APART: bool = false;
     #[inline(always)]
     fn until(&self) -> DocId {
         DocId::MAX
     }
     #[inline(always)]
-    fn passed(&mut self, _: &[Cursor], _: usize) {}
+    fn passed(&mut self, _: &[impl Place], _: usize) {}
     #[inline(always)]
     fn looked(&mut self) {}
     #[inline(always)]
-    fn turn(&mut self, _: &[Cursor], _: usize) -> Result<(), Self::Refusal> {
+    fn turn(&mut self, _: &[impl Place], _: usize) -> Result<(), Self::Refusal> {
         Ok(())
     }
 }
 
 #[cfg(feature = "statements")]
 mod counted {
-    #[cfg(feature = "text")]
-    use super::{Cursor, DocId, Tally};
+    #[cfg(any(feature = "text", feature = "sparse"))]
+    use super::{DocId, Place, Tally};
     use crate::error::Result;
 
     /// Where a query a budget holds says the documents it reads, as it
@@ -76,19 +102,19 @@ mod counted {
 
     /// The most documents a ranking a budget holds looks at between two
     /// charges ([`Read`]), so the furthest past the bound it is refused.
-    #[cfg(feature = "text")]
-    pub(in crate::text) const TURN: usize = 1024;
+    #[cfg(any(feature = "text", feature = "sparse"))]
+    pub(crate) const TURN: usize = 1024;
 
     /// What a query is charged: each document it reads off a list, and
     /// never more in all than its lists hold.
-    #[cfg(feature = "text")]
-    pub(in crate::text) struct Meter<'a> {
+    #[cfg(any(feature = "text", feature = "sparse"))]
+    pub(crate) struct Meter<'a> {
         charge: Charge<'a>,
         /// The documents its lists hold that it has not been charged.
         left: usize,
     }
 
-    #[cfg(feature = "text")]
+    #[cfg(any(feature = "text", feature = "sparse"))]
     impl<'a> Meter<'a> {
         #[inline]
         pub fn new(charge: Charge<'a>) -> Self {
@@ -153,8 +179,8 @@ mod counted {
     /// places on, shared among the driving lists, so at most `TURN`
     /// documents (one a list, over more lists) are looked at before it is
     /// asked again.
-    #[cfg(feature = "text")]
-    pub(in crate::text) struct Read<'a> {
+    #[cfg(any(feature = "text", feature = "sparse"))]
+    pub(crate) struct Read<'a> {
         meter: Meter<'a>,
         /// Read off the lists that no longer drive: as far as each drove,
         /// and what was looked up in it since.
@@ -164,7 +190,7 @@ mod counted {
         until: DocId,
     }
 
-    #[cfg(feature = "text")]
+    #[cfg(any(feature = "text", feature = "sparse"))]
     impl<'a> Read<'a> {
         /// Asked at the first document, which sets the first turn.
         pub fn new(meter: Meter<'a>) -> Self {
@@ -177,30 +203,31 @@ mod counted {
         }
     }
 
-    #[cfg(feature = "text")]
+    #[cfg(any(feature = "text", feature = "sparse"))]
     impl Tally for Read<'_> {
         type Refusal = crate::error::Error;
+        const APART: bool = true;
         #[inline(always)]
         fn until(&self) -> DocId {
             self.until
         }
         #[inline]
-        fn passed(&mut self, cursors: &[Cursor], at: usize) {
-            self.read += cursors[at].at;
+        fn passed(&mut self, cursors: &[impl Place], at: usize) {
+            self.read += cursors[at].at();
         }
         #[inline(always)]
         fn looked(&mut self) {
             self.read += 1;
         }
         #[inline(never)]
-        fn turn(&mut self, cursors: &[Cursor], pivot: usize) -> Result<()> {
+        fn turn(&mut self, cursors: &[impl Place], pivot: usize) -> Result<()> {
             let driving = &cursors[pivot..];
             let step = (TURN / driving.len().max(1)).max(1);
             let mut read = self.read;
             self.until = DocId::MAX;
             for c in driving {
-                read += c.at;
-                if let Some(&d) = c.list.docs.get(c.at + step) {
+                read += c.at();
+                if let Some(&d) = c.docs().get(c.at() + step) {
                     self.until = self.until.min(d);
                 }
             }
@@ -215,16 +242,16 @@ mod counted {
 /// counts nothing.
 #[cfg(not(feature = "statements"))]
 mod free {
-    #[cfg(feature = "text")]
+    #[cfg(any(feature = "text", feature = "sparse"))]
     use crate::{error::Result, value::DocId};
 
     pub type Charge<'a> = std::marker::PhantomData<&'a ()>;
     pub const FREE: Charge<'static> = std::marker::PhantomData;
 
-    #[cfg(feature = "text")]
-    pub(in crate::text) struct Meter;
+    #[cfg(any(feature = "text", feature = "sparse"))]
+    pub(crate) struct Meter;
 
-    #[cfg(feature = "text")]
+    #[cfg(any(feature = "text", feature = "sparse"))]
     impl Meter {
         #[inline(always)]
         pub fn new(_: Charge) -> Self {

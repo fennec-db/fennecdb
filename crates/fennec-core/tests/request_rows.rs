@@ -609,6 +609,54 @@ fn a_call_ranking_a_common_word_beside_a_rare_one_is_answered() {
     ));
 }
 
+/// A `near` over a sparse field is charged the same way: a dimension every
+/// vector has beside a rarer one, over ids far apart, is walked, and read
+/// no further than the tenth vector holding both; over ids counted from 1
+/// its lists are summed, read whole and charged whole.
+#[test]
+fn a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered() {
+    let mut db = database(
+        "create collection far (n int, e sparse<600> @inverted);
+         create collection near_ (n int, e sparse<600> @inverted);
+         create statement far_() public as begin
+           get far select n near e '{1:0.25,118:2}/600' limit 10 end;
+         create statement summed() public as begin
+           get near_ select n near e '{1:0.25,118:2}/600' limit 10 end",
+    );
+    // Past `named::CALL_MAX_ROWS`, by a fifth.
+    let rows = fennec_core::named::CALL_MAX_ROWS * 6 / 5;
+    for (into, apart) in [("far", 1000), ("near_", 1)] {
+        let put = fennec_ql::parse_one(&format!("put {into} $1")).unwrap();
+        for from in (0..rows).step_by(10_000) {
+            let docs = (from..from + 10_000)
+                .map(|i| {
+                    let e = vec![(0, 1.0), (100 + (i % 500) as u32, 1.0)];
+                    Value::object(vec![
+                        ("id".into(), Value::Int((i as i64 + 1) * apart)),
+                        ("n".into(), Value::Int(i as i64)),
+                        ("e".into(), Value::Sparse(600, e)),
+                    ])
+                    .unwrap()
+                })
+                .collect();
+            db.execute_with(&put, &[Value::List(docs)]).unwrap();
+        }
+    }
+    let Response::Rows(r) = run(&mut db, "call far_()").unwrap() else {
+        panic!("far_");
+    };
+    let ns: Vec<Value> = r.rows.iter().map(|r| r.values[0].clone()).collect();
+    let first: Vec<Value> = (0..10).map(|i| Value::Int(i * 500 + 17)).collect();
+    assert_eq!(ns, first);
+    // As a `match` reads its two words' lists, and the ten rows.
+    let q = "get far select n near e '{1:0.25,118:2}/600' limit 10";
+    let read = 4_518 + 10 + 2 * 230 + 10;
+    refused(within(&mut db, read - 1, q));
+    assert!(within(&mut db, read, q).is_ok());
+    let e = run(&mut db, "call summed()").unwrap_err().to_string();
+    assert!(e.contains("--call-max-rows"), "{e}");
+}
+
 #[test]
 fn a_write_the_budget_refuses_is_put_back() {
     let mut db = thousand();
