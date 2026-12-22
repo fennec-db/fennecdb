@@ -289,7 +289,7 @@ usage: fennec-server [options]
       --http-max-answer-bytes <size>  the most bytes a read's answer holds,
                             counted as it is written; past it refused (413),
                             never cut: page it with limit and offset
-                            (0 = no ceiling)  default: 64M
+                            (0 = no ceiling)  default: 256M
       --http-max-streams <n>  ceiling on a database's concurrent subscriptions,
                             on a --dir node each tenant's (0 = unlimited)
                             default: 64. Subscriptions (`GET /<name>/changes`)

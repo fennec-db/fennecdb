@@ -3339,7 +3339,7 @@ them, where 4 800 was before.
 
 ## An answer's ceiling
 
-**A read's answer past `--http-max-answer-bytes` (64 MiB by default) is
+**A read's answer past `--http-max-answer-bytes` (256 MiB by default) is
 refused 413 as it is written, never cut.** An answer is built whole in
 memory before it goes -- one `writev`, its length in its head ([parse
 cache](#parse-cache)) -- and a `get` with no `limit` over a large
@@ -3395,32 +3395,50 @@ nor `/_changes`, a page of at most its `limit` of writes, which a cursor
 continues.
 
 **A batch that writes holds its read lines** -- a read, or a call whose
-statement reads (`reads_line`) -- to the ceiling, its writes' rows left out
-of the count (`render_batch`'s `held`). Its answer is written under the
-write lock before the block lands, as a keyed batch's always was, wherever
-a read line is in it: past the ceiling the block is put back and the batch
-answered 413 at that line, nothing of it landed and no key kept. Written
-after the block landed with no ceiling, as the first cut wrote it, a write
-that wrote nothing (`del t where id = -1`) beside `get t` read any
-collection whole, a scoped token allowed one write right among its reads
-reading past the ceiling in parallel. A batch of writes alone is written
-after the lock as before. A batch whose lines land one by one -- one
-holding a `compact`, the server's token's alone -- holds each read line as
-it runs to what the ceiling has left (`api::line_within`, a line written
-twice there) and stops at the one past it, the lines before it made, as at
-an error: measured once the last had run, a refusal would tell the lines
-made as not. Its cost, against the first cut and itself again as the
-control (`compare.py --bin`, an `examples/batches` harness, six identities,
-five rounds): a `set` and a `get` by id, 173 911 instructions a request,
-+61 (+0.03%, SE 127), the control -82; two reads -303 (SE 123), the
-control -200; one `set` -63, the control +112 -- each the allocator's
-draw. `trace.py` counts the program's own code of one such batch at +309,
-`handle_batch` +148 of it: a first draft that moved each line's result
-through two closures and the block's answer through an `Option` and a
-tuple counted +563, its stops now out of line (`lines_made`,
-`block_past`). `render_batch` takes its predicate through a pointer: generic,
-each caller's copy grew `fennec-server` by some 700 bytes. The fixes grew
-its `__text` 4 544 bytes and its stripped file 16.
+statement reads (`reads_line`, a call's asked under the lock) -- to the
+ceiling, its writes' rows left out of the count (`render_batch`'s `held`).
+Its answer is written as a batch's always was: once its block landed and
+the lock was let go, a keyed one's under the lock to be kept with its key.
+A read line past the ceiling ends it in the stop form every batch cut short
+takes (`landed_past`): 413, `completed` every statement of the batch, `at`
+that line, the ceiling named, and words saying the writes landed and only
+that line's rows went unsent -- a client reads a refusal of those rows,
+never a batch to send again; a keyed batch's replay is that stop, its
+writes made once. Written after the block landed with no ceiling, as the
+first cut wrote it, a write that wrote nothing (`del t where id = -1`)
+beside `get t` read any collection whole, a scoped token allowed one write
+right among its reads reading past the ceiling in parallel. A second cut
+wrote the answer under the write lock before the block landed, to put the
+block back past the ceiling and answer nothing made: an independent check
+timed a lone `set` sent on a second connection behind a `/batch` of a
+`set` and a 1 000-row `get` (four re-signed copies a build, 1 500 pairs
+each) at 182.0 µs against main's 105.8 sent 30 µs behind, 154.6 against
+69.9 sent 60 µs behind -- every writer held 76 to 85 µs longer while a
+read's rows were written, the hold growing with the read. Rejected for
+that: its client learned nothing landed where this one learns its writes
+did and its read was refused, and no writer waits on a read's answer.
+Timed again with the check's harness, main, the second cut and this one
+side by side (four re-signed copies each, three passes of 1 500 pairs,
+shuffled, started under a load of 2.5): the `set` sent 30 µs behind waited
+519.8 µs behind main's batch, 782.9 behind the second cut's and 503.6
+behind this one's -- main's; in another run main's two sets of copies gave
+454.8 and 464.6 and this one 460.7. That night's times ran four times the
+check's, the second cut's added hold with them. Instructions a request in
+the same three-way run (eight copies a group, seven rounds), the second
+cut and this one against main: a `/batch` of one `set` -38 (SE 163) and
++200 (SE 179), of a `set` and a read by id +376 (SE 208) and +340 (SE
+277), of two reads +214 (SE 236) and +364 (SE 256), of a `set` and a
+1 000-row `get` +899 (SE 267) and +1 075 (SE 346, +0.04%) -- each pair
+within its errors: the cost accepted for the limit, unmoved. The PR grew
+`fennec-server`'s `__text` 5 824 bytes and its stripped file 32
+(aarch64-apple-darwin, release), 128 bytes less than the second cut.
+A held batch (`Fennec-Wait`) whose writes wrote nothing is put back and its
+answer written under the lock, as main writes it there: past the ceiling it
+is refused at once, not held, nothing of it made (`batch_past`). A batch
+whose lines land one by one -- one holding a `compact`, the server's
+token's alone -- is answered as a block is, every line made. `render_batch`
+takes its predicate through a pointer: generic, each caller's copy grew
+`fennec-server` by some 700 bytes.
 
 **MCP's tools share the writer.** `tools::rows` -- the `search`, `query`,
 `get` and `recall` tools' answers -- writes through it to
@@ -3437,17 +3455,18 @@ writes it, release build, December 2026): 10 000 YCSB records of ten
 lets a call examine -- 108.0 MiB; 100 000 rows of an int and 40 bytes 6.7
 MiB; 10 000 rows -- `near`'s ranking cap -- with a 384-dimension vector
 each 45.0 MiB, 768 dimensions 90.8 MiB, 1 536 dimensions 182.6 MiB, and
-0.4 MiB each with the vector left out. 64 MiB holds every ranking without
-its vectors, 10 000 records six times over and 384-dimension vectors at the
-cap; what it refuses -- 100 000 records, 10 000 768-dimension vectors with
-them -- is an export, which pages (5 000 768-dimension rows are 45 MiB). It
-is the request body's ceiling (`--max-body`) and the router's fan-out's
-(`--fanout-max-bytes`), one size for what a request sends, a router gathers
-and an answer holds; at the default 100 connections, reads in flight hold
-6.4 GiB of answers at the most where nothing bounded them, and an operator
-whose clients take more sets it higher (`0`: none), one with less memory
-lower. Chosen before 1.0, since a ceiling on by default added after it
-would refuse what a 1.x release answered.
+0.4 MiB each with the vector left out. 256 MiB refuses none of these: a
+ranking at its cap with the vectors today's embedding models give, and
+100 000 records, are answers a client asks for in one piece, and a ceiling
+that refused them would refuse what v0.2.0 answered for no gain in safety.
+64 MiB, the first cut's -- the request body's ceiling (`--max-body`) and the
+router's fan-out's (`--fanout-max-bytes`) -- refused the 768-dimension
+ranking at its cap and 100 000 records, and was rejected for that. Past
+256 MiB is an export, which pages; at the default 100 connections, reads in
+flight hold 25.6 GiB of answers at the most where nothing bounded them, and
+an operator whose clients take more sets it higher (`0`: none), one with
+less memory lower. Chosen before 1.0, since a ceiling on by default added
+after it would refuse what a 1.x release answered.
 
 **The router holds a node's answer whole up to the same ceiling**
 ([router.md](router.md#an-answer-held-whole)): it reads one under its own
@@ -3474,16 +3493,22 @@ release profile; `answer_out`'s check is inlined where it is), the stripped
 files 16 and 0; the browser module, whose writer keeps no ceiling, 16 bytes
 raw and 4 fewer under gzip -9.
 
-**What an independent check should measure**: per-request instructions,
-its own harness, of a read by id, a page of 20 and of 1 000 rows by a plain
-`get` (`query_json_within`'s loop, the one place the check is a measurable
-share), the same 1 000 rows through `query` (`render_any`), a `/batch` of
-two reads, an MCP `get` tool call, and a stream's change event -- each
-against main and a same-code control; then a refused `get` of 100 000 1 KB
-rows under the default, its peak RSS against main's answering it (the
-refusal holds the ceiling and a row, main 108 MiB and its copy into the
-socket); and a router forwarding a 1 000-row answer, the comparison in
-`answer_out` beside the length it reads.
+**An independent check**, its own harness (a std-only client process
+counting the server process's instructions with `proc_pid_rusage`; main's
+and the second cut's release builds, eight re-signed copies of main as
+base and control and eight of the head, three to seven rounds, December
+2026): a read by id, a row by its id over REST, a page of 20, 1 000 rows
+as values or over REST, a stream's change event and a lone `set` moved by
+nothing the control does not; a 1 000-row plain `get` (1.48 M
+instructions) +3 500 (SE 157, +0.24%), the control -72 -- about 3.5
+instructions a row, the check itself; a write `/batch` of one `set` (96 k)
++287 (SE 142, +0.30%) and of a `set` and a read by id (118 k) +421 (SE 203,
++0.36%), the controls -126 and +48. Both are accepted as the limit's cost.
+The router's instructions a forward did not move, and forwarding a
+24.7 MB answer it held 25.2 MiB whole and 1.8 MiB copied. A `get` of
+100 000 1 KB rows (103 MB) peaked at 105.0 MiB on main and 71.2 MiB refused
+under the first cut's 64 MiB: the ceiling, a row and the allocator's
+slack. The lock hold it measured is in the batch paragraph above.
 
 ## TLS
 

@@ -489,7 +489,7 @@ These are deliberate. The [server](https://fennecdb.com/docs/server),
   client can ask for work that costs memory; `--max-memory` is the bound on
   what the data grows to, and `make memory` is how you calibrate it. It does
   not bound an answer: a read builds its answer whole in memory, as many at
-  once as there are requests in flight. `--http-max-answer-bytes` (64 MiB
+  once as there are requests in flight. `--http-max-answer-bytes` (256 MiB
   by default) does, counted as the answer is written and refused (413) past
   it, never cut, so reads in flight hold `--max-connections` times it at
   the most, beside the rows a statement answers as values; a client pages

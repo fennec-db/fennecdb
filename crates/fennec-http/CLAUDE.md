@@ -151,8 +151,10 @@ read's answer is written by the counted writer (`json::rows_array_within`,
 `Database::query_json_within`), refused 413 past `--http-max-answer-bytes`
 as it passes it, never cut ([its ceiling](../../docs/design/http.md#an-answers-ceiling));
 a write's is answered whole, a batch's read lines held beside its writes
-before its block lands (`reads_line`). A new way to answer a read's rows
-writes through it.
+once its block landed and the lock was let go, past it the stop saying its
+writes landed (`reads_line`, `landed_past`): no writer waits on a batch's
+answer but a keyed one's, kept with its key, and a held one's, put back.
+A new way to answer a read's rows writes through it.
 
 **[A text's lists are read as written at once from its second
 request.](../../docs/design/vector-search.md#numbers-in)** Its parse-cache

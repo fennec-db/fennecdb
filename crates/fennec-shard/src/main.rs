@@ -88,7 +88,7 @@ usage: fennec-shard [options]
       --http-max-answer-bytes <size>  the most bytes of a node's answer it
                             reads whole to forward; past it the answer is
                             copied as it comes (0 = no ceiling)  default:
-                            64M, a node's
+                            256M, a node's
       --header-timeout <s>  a client's request's time from its first byte,
                             and a second more for each KiB of it that came,
                             head and body alike: slower than 1 KiB a second,

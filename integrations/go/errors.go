@@ -70,7 +70,9 @@ type Error struct {
 	ErrorCode string
 	// Completed is how many statements of a failed Batch were applied: 0,
 	// since a batch lands whole or not at all, but for one holding a
-	// compact, which runs each statement on its own and keeps what ran.
+	// compact, which runs each statement on its own and keeps what ran, and
+	// every statement where a read's rows passed the server's answer
+	// ceiling once its writes landed (413, At that read).
 	Completed int
 	// At is the statement of a failed Batch that stopped it, from 0: the
 	// write whose Require was not met, the put whose id was taken. -1 for

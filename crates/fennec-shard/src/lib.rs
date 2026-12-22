@@ -68,8 +68,9 @@ pub struct Config {
     pub max_body: usize,
     /// `--http-max-answer-bytes`: the most bytes of a node's answer the
     /// router reads whole to forward, a node's ceiling of a read's answer
-    /// ([`fennec_http::MAX_ANSWER_BYTES`]); past it the answer is refused
-    /// 502 from its head, never read nor cut. `usize::MAX` for none.
+    /// ([`fennec_http::MAX_ANSWER_BYTES`]); past it the answer is copied to
+    /// the client as it comes, its head first with the node's length, never
+    /// held whole nor refused (`copy_out`). `usize::MAX` for none.
     pub max_answer_bytes: usize,
     pub idle_timeout: Option<Duration>,
     /// `--header-timeout`: a client's request read in time as a node reads

@@ -1987,8 +1987,10 @@ pub fn render_batch(
     held: &dyn Fn(usize) -> bool,
 ) -> std::result::Result<Response, usize> {
     let mut out = format!("{{\"ok\":{},\"results\":[", results.len());
-    // The bytes of the lines not held, which the count leaves out.
+    // The bytes of the lines not held, which the count leaves out, and the
+    // last line held, which a frame past `most` is told at.
     let mut free = 0usize;
+    let mut last = 0;
     for (i, r) in results.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -2003,33 +2005,13 @@ pub fn render_batch(
         if !result_json(&mut out, r, room) || out.len() > room {
             return Err(i);
         }
+        last = i;
     }
     out.push_str("]}");
     if out.len() - free > most {
-        return Err(results.len().saturating_sub(1));
+        return Err(last);
     }
     Ok(Response::json(200, out).versioned(version))
-}
-
-/// [`render_batch`] of a batch none of whose lines is held: a batch's
-/// answer once it landed, every line of it whole.
-pub fn render_batch_whole(results: &[Response2], version: &'static str) -> Response {
-    match render_batch(results, version, usize::MAX, &|_| false) {
-        Ok(r) => r,
-        Err(_) => unreachable!("an answer held to no bound passed it"),
-    }
-}
-
-/// A batch line's answer -- a line of a batch whose lines land one by one
-/// -- held to the `room` the ceiling has left, which it takes from:
-/// `false`, nothing taken, where it passes it.
-pub fn line_within(resp: &Response2, room: &mut usize) -> bool {
-    let mut out = String::new();
-    if !result_json(&mut out, resp, *room) || out.len() > *room {
-        return false;
-    }
-    *room -= out.len();
-    true
 }
 
 /// A read's answer past `most` bytes, `--http-max-answer-bytes`: 413,

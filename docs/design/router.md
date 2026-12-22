@@ -455,7 +455,7 @@ one slot in front of a node.
 ## An answer held whole
 
 **A node's answer is held whole by the router up to its
-`--http-max-answer-bytes` (64 MiB by default, a node's ceiling of a read's
+`--http-max-answer-bytes` (256 MiB by default, a node's ceiling of a read's
 answer); one past it is copied to the client as it comes, never held whole
 and never refused.** `answer_out` reads every answer that has a length
 whole (`read_body`, through `zeroed`) to write it with its head in one
@@ -481,7 +481,7 @@ its rows landed, and sent again under its `Idempotency-Key` got the same
 on its own stopped its consumer at that cursor for good. The router parses
 no FennecQL, so it cannot tell a read from a write to refuse only reads,
 and a mark from the node on every write's answer would cost the write path
-a header for a case past 64 MiB. Copying needs neither, and bounds the
+a header for a case past 256 MiB. Copying needs neither, and bounds the
 router's copy all the same: what it holds of an answer is the ceiling or a
 buffer, whatever the answer. A node holding the same ceiling refuses a read
 past it itself (413), which the router forwards.
