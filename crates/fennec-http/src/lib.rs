@@ -129,6 +129,10 @@ const CONNECTION_STACK: usize = 8 << 20;
 /// asks for in one piece; past it is an export, which pages.
 pub const MAX_ANSWER_BYTES: usize = 256 << 20;
 
+/// The values a request reads into ([`Config::max_values`]), and a query
+/// across tenants at the router (`fennec_shard`'s fan-out).
+pub const MAX_VALUES: usize = 4 << 20;
+
 #[derive(Clone)]
 pub struct Config {
     pub addr: String,
@@ -163,6 +167,15 @@ pub struct Config {
     /// Request body ceiling. Bulk `put` bodies can be large, but leaving it
     /// uncapped hands memory to the client.
     pub max_body: usize,
+    /// The values a request reads into -- each JSON value, token and
+    /// expression of its statements one, a vector's `f32`s one in eight --
+    /// before it is refused 413, nothing run
+    /// ([`fennec_core::engine::Values`]): 4 Mi, one a 16 bytes of
+    /// `max_body`'s 64 MiB, 128 MiB of 32-byte values, where a body of
+    /// `[0,0,..]` was 1.07 GiB as parameters and past 3 GiB as a `json`
+    /// field's (docs/design/http.md#a-bodys-values). No flag: a test sets
+    /// it. 0 bounds nothing.
+    pub max_values: usize,
     /// `--http-max-answer-bytes`: the most bytes a read's answer holds,
     /// counted as it is written and refused 413 past it, never cut
     /// ([`MAX_ANSWER_BYTES`]); `usize::MAX` for no ceiling.
@@ -297,6 +310,7 @@ impl Default for Config {
             insecure: false,
             max_connections: 100,
             max_body: 64 << 20,
+            max_values: MAX_VALUES,
             max_answer_bytes: MAX_ANSWER_BYTES,
             idle_timeout: Some(Duration::from_secs(60)),
             header_timeout: Some(conn::HEADER_TIMEOUT),
@@ -1658,6 +1672,9 @@ fn serve_connection(
             let consumer = matches!(req.method, Method::Post | Method::Patch | Method::Delete)
                 && matches!(req.segments().as_slice(), ["_changes", "consumers", _]);
             let at_home = refused_at_home(cfg);
+            // A consumer's body read into the request's budget of values,
+            // as `run`'s are: answered here, before it ([`values`]).
+            let values = values(cfg);
             let resp = match (authenticate(cfg, &req, None), repl.and_then(|r| r.feed())) {
                 (Err(deny), _) => deny,
                 (Ok(Who::Scoped(_)), _) => {
@@ -1704,6 +1721,7 @@ fn serve_connection(
                     }
                 }
             };
+            drop(values);
             // A page asked again as it goes out: one that waited for a
             // write (`wait`, up to `cdc::LONGEST`) may end past a bucket
             // home's lease, and read a file the line has moved past. A
@@ -1833,10 +1851,15 @@ fn serve_connection(
         }
         timing::lap(timing::Phase::Route);
         let started = std::time::Instant::now();
-        let run = || match (&tenant, &cfg.home) {
-            (None, None) => handle(db, cfg, &req),
-            (None, Some(home)) => handle_home(&**home, db, cfg, &req),
-            (Some(t), _) => handle_tenant(t, cfg, &req, hooked.as_ref()),
+        let run = || {
+            // Each run reads its request into a budget of its own: a held
+            // write run again reads its body again.
+            let _values = values(cfg);
+            match (&tenant, &cfg.home) {
+                (None, None) => handle(db, cfg, &req),
+                (None, Some(home)) => handle_home(&**home, db, cfg, &req),
+                (Some(t), _) => handle_tenant(t, cfg, &req, hooked.as_ref()),
+            }
         };
         // A client gone while its request was held: a peek finds the
         // connection closed and nothing more of it read.
@@ -1946,6 +1969,19 @@ fn bound_noted(tenant: Option<&str>, took: std::time::Duration) {
         statements::hooked(tenant, t);
         trace::hooked(t);
     }
+}
+
+/// The budget of values a run of a request reads into, on its thread
+/// (`Config::max_values`): its body's JSON, `/batch`'s every line, an MCP
+/// message and the `/query` its tool sends, and the statements they hold;
+/// a node's `/_admin/` routes and a consumer's `/_changes` too, answered
+/// before `run`. Not reset inside: what each reads is held at once. Never
+/// held over a stream, whose thread reads on for as long as it lasts. A named statement's
+/// stored text is the database's own, and charged to none
+/// (`fennec_ql::stored_definition`).
+#[inline(always)]
+fn values(cfg: &Config) -> Option<fennec_core::engine::Values> {
+    (cfg.max_values > 0).then(|| fennec_core::engine::Values::budget(cfg.max_values))
 }
 
 /// A request's answer, run again while `Fennec-Wait` holds it ([`waits`]):
@@ -2385,6 +2421,9 @@ fn route_tenant(
         // segments: never the target's text, which `//_admin/` and
         // `/%5Fadmin/` spell otherwise (`audit::admin_route`).
         audit::admin_route();
+        // Its body -- a tenant's query among them -- read into the
+        // request's budget of values, as `run`'s are ([`values`]).
+        let _values = values(cfg);
         return Err(admin::handle(tenants, cfg, req));
     }
     // The node's own answer, before a tenant is chosen: which tenants the

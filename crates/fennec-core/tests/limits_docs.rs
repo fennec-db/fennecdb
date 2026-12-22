@@ -101,6 +101,7 @@ const HTTP: &str = "crates/fennec-http/src/lib.rs";
 const MCP_SRC: &str = "crates/fennec-http/src/mcp/mod.rs";
 const BRIDGE: &str = "crates/fennec-http/src/mcp/bridge.rs";
 const ANSWERS: &str = "crates/fennec-http/tests/answer_ceiling.rs";
+const VALUES: &str = "crates/fennec-http/tests/values.rs";
 const FORWARDED: &str = "crates/fennec-shard/tests/answer_ceiling.rs";
 
 /// Every row's entry, in the page's order.
@@ -114,6 +115,7 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
         false => vec![n(engine::MAX_NEAR_ROWS), n(engine::MAX_MATCH_ROWS)],
     };
     let share = src(QUOTA, "", "pub const SHARE: usize = ");
+    let max_values = src(HTTP, "", "pub const MAX_VALUES: usize = ");
     // `1.5e308` as the page writes it, `1.5×10^308`.
     let sci = |e: String| {
         let (m, e) = e.split_once('e').unwrap();
@@ -819,6 +821,40 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
                 ),
             ]),
         ),
+        row(
+            "values a request reads into",
+            vec![max_values],
+            "fennec_http::MAX_VALUES, Config::max_values' default",
+            Held::Driven(&[
+                (
+                    VALUES,
+                    "a_query_reads_its_budget_to_the_value_and_is_refused_past_it",
+                ),
+                (VALUES, "a_batch_is_one_budget_and_says_its_line"),
+                (
+                    VALUES,
+                    "a_document_past_the_budget_writes_nothing_and_keeps_no_key",
+                ),
+                (VALUES, "a_list_of_documents_is_a_value_a_document"),
+                (
+                    VALUES,
+                    "routes_answered_before_a_run_read_into_the_budget_too",
+                ),
+                (MCP, "a_message_past_the_budget_of_values_is_413"),
+                (
+                    "crates/fennec-core/src/json.rs",
+                    "a_budget_of_values_reads_its_count_and_refuses_the_next",
+                ),
+                (
+                    "crates/fennec-ql/tests/values.rs",
+                    "a_literal_list_is_read_into_the_budget",
+                ),
+            ]),
+        )
+        .note(format!(
+            "the body reads into more than {n} values, the ceiling is {n}",
+            n = max_values as u64
+        )),
         row(
             "an MCP message over stdio, and the answer fennec mcp --url reads",
             vec![src(MCP_SRC, "", "pub(crate) const LINE_MOST: usize = ")],

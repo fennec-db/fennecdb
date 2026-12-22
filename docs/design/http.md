@@ -3160,6 +3160,315 @@ the method can tell from its noise; the bound it can see is about 2 SE,
 ±363 to ±608 instructions a request, the same order as the 500 the
 method's rule names.
 
+## A body's values
+
+**A body reads into at most `max_values` values** (`Config::max_values`,
+`fennec_core::engine::Values`, `read_on`, `api::past_values`; decision
+197.4). [A body's ceiling](#a-bodys-ceiling) bounds the bytes a request
+sends, not what reading them makes: a JSON value is a 32-byte `Value` and
+`0,` is two bytes of text, so a body within 64 MiB read into sixteen times
+its length, and more where a tree was copied. On origin/main e203d87e4,
+fennec-server in Docker under a 3 GiB cap, a fresh process a case, its
+`VmHWM` read after the answer, a 64 MiB body of `[0,0,..]` (33.5 M values)
+peaked at:
+
+| route | peak |
+|---|---|
+| `/query`, the zeros as parameters | 1 116 740 kB, answered 200 |
+| `/query`, one list parameter `[[0,..]]` | 2 163 800 kB |
+| `/batch`, 64 lines of them | 1 132 620 kB, answered 200 |
+| REST `POST /t`, a `json` field holding them | OOM-killed at 3 GiB |
+| MCP `query`, `write`, `write` of a list parameter | OOM-killed at 3 GiB |
+
+A hundred such requests at once, which `--max-connections` lets in, is no
+server's memory.
+
+### The count
+
+Each run of a request reads into one budget on its thread, installed at
+the top of `serve_connection`'s `run` (`values`), and around the routes
+answered before it that read a body: a node's `/_admin/` routes
+(`route_tenant`, a tenant's `/_admin/tenants/<t>/query` among them) and
+`/_changes` (a consumer's `since`). It is never held over a stream, whose
+thread reads on for as long as the stream lasts and would spend it. The
+budget is 4 194 304 (`4 << 20`, `fennec_http::MAX_VALUES`) by
+default, one value for every 16 bytes of `max_body`'s 64 MiB, 128 MiB of
+32-byte values. It is counted down at the hooks the browser module already
+asks its memory reserve at (`engine/room.rs`): natively `read_on` is a
+thread-local countdown, `u64::MAX` on a thread handed none, and refuses at
+0 in words beginning `PAST_VALUES` (`the body reads into more than 4194304
+values, the ceiling is 4194304`).
+
+- JSON: the value at the top of a text (`parse`, `parse_json`, a
+  parameter read again, `exact_params`), each element of a list and each
+  member of a document (`parse_array_at`, `array_at_places`,
+  `parse_members`: `[[],[],..]` is a value an element), each document of a
+  list of them a REST write sends (`parse_documents_json`: `[{},{},..]`
+  was 22 M empty rows from 64 MiB, read in 607 MB with nothing charged,
+  until a review found it), each number of a
+  list `exact_numbers` reads as written, and a vector's `f32`s one for
+  every eight (`numbers`), an `f32` an eighth of a `Value`.
+- FennecQL: every token the lexer pushes (`room`), every expression the
+  parser reads (`Parser::expr`), a vector literal's `f32`s one for every
+  eight (`numbers_at`) -- one for every two where a long `put`'s text keeps
+  each number as written too (`Kept`, eight bytes more, which a `json`
+  field then takes as a `Value` each, `read_listed`) -- and a list read as
+  written a value a number (`values_at`).
+- A quick reading of a list that gives it up -- a string among the
+  numbers, a rounding a whole `f32` would hide -- gives back what it charged
+  (`Charged`, on every way out by its drop), and the general reading
+  charges each element once: without it a mixed list was charged twice.
+
+The countdown is asked seldom, where its cost was the measure
+(below): a list's elements and a document's members sixty-four at a time,
+by the low bits of the length the `Vec` keeps anyway, the rest at its end
+(`owed`, `owed_rest`); a text's tokens and expressions sixteen ahead, so a
+text is charged up to fifteen of each more than it holds; a quick list's
+numbers sixteen values at a time (`Charged::every`, `rest`). The count is
+exact for JSON -- `n` values read, the `n + 1`th refused -- and a refusal
+comes at most sixty-three elements of a list late, a list's own memory
+then at most that past the budget.
+
+One budget covers what the run reads, never reset inside it, since both
+trees are held at once where a thing is read twice: `/batch`'s every line
+(`parse_batch` holds them all), an MCP message and the `/query` its tool
+sends with the arguments written back out (`write_served`, `query`,
+`write_local`) -- so a tool's arguments count twice.
+
+A `/query` parameter read again as written, a `json` field's list, gives
+back what its first, quick reading charged before it is read again
+(`api::read_again`, by `json::charged` of the value it replaces): counted
+once, as the one reading as written a warm request makes of it at once.
+Charged twice, a text's first request -- no hint left yet in the parse
+cache (`exactly_in`) -- was refused from about half the budget where the
+same body was taken once a smaller request had left the hint: the count
+was the cache's, not the request's, and a client does not send a 413
+again. Both readings are held for the moment the second is made, the first
+a vector at an eighth of a value a number. `json::charged` is what a
+reading charged at most -- a vector the general reading made of a list had
+each number charged -- so a give-back never passes what was charged. A
+statement's text the parse cache holds is charged when it is parsed, not
+when the cache hands it over: what a request reads into is what it makes,
+and a hit makes nothing. A held write's every run (`Fennec-Wait`,
+`rate::again(&run)`) reads its body again into a budget of its own: one
+budget a request refused the second run of a write that fit.
+
+What the engine reads of its own reads into none: a named statement's
+stored text, read again at an open, an adoption, a replica's apply and its
+own definition (`fennec_ql::stored_definition`, under `Values::unbounded`),
+so no read refuses what a write took, and no stored statement is refused
+inside a larger request. A thread a request does not run on -- a replica's
+apply, an archive, a schedule, the shell, the native library -- is handed
+no budget and refused nothing.
+
+The router's query across tenants (`POST /_shard/query`) reads its body
+into a budget of its own (`fanout::Limits::max_values`, the same
+`MAX_VALUES`): its `params` are read whole there to know they read, before
+they go to every node as they came, and past it the query is 413 before a
+tenant is asked. The router's other bodies are an admin's small requests
+and its nodes' answers, read whole.
+
+The browser module's `read_on` is the
+reserve's, as it was: the countdown is `cfg`'d out of it, and the module
+grows nothing.
+
+### The refusal
+
+413, as a body past `max_body` is (`api::status_of`, by the words'
+beginning, beside `RUNS_WAIT`'s 429): nothing has run, so nothing is
+written and no `Idempotency-Key` keeps the answer -- sent again with what
+fits under the same key, the write is made. A refusal by the request's own
+size waits for no fsync of another's write (`api::refusal_read` answers
+false before it would read the body again, into no budget at all). The
+parse's words are passed through as they are (`api::unparsed`), where every
+other parse error is worded `query error: ...` again; a `/batch` line's
+refusal ends `(batch line N)` rather than beginning with it. An MCP message
+past it is a 413 whose body is a JSON-RPC error, `-32600` beside the other
+refusals of a message; a tool whose `/query` passes it is the tool's 413
+(`Outcome::Refused`), as rows past `--mcp-max-rows` are. A webhook's event
+past it is 413 too (`hooks.rs`, `tenant_hooks::object`), where any other
+body that is no JSON object is 400.
+
+Held by fennec-http's `tests/values.rs` (`/query` read to the value and
+refused at the next, `/batch` across lines naming the line, a REST `json`
+document, a `put` text and a statement's literal list refused with no
+write and no key kept, a held write woken and run again within a budget
+that one budget a request would have refused, a named statement whose
+stored text read again in a budget would have broken, a list of empty
+documents, a `json` field's parameter its text's first request reads twice
+taken as a warm one is, a consumer's body and a node's
+`/_admin/tenants/<t>/query`), fennec-shard's
+`a_request_says_each_thing_once_and_nothing_else`,
+`mcp::a_message_past_the_budget_of_values_is_413`, `api::tests`'
+`values_past_the_budget_are_413_and_read_nothing_of_the_database`,
+fennec-core's `json::tests::a_budget_*`, `documents_are_a_value_each` and
+`charged_is_what_the_reading_charged`, fennec-ql's `tests/values.rs`, and
+the `json` fuzz target, which reads every input under a budget of 16 too
+and holds it to what it reads with none, or to the budget's refusal, and
+what it read within the budget to the values it holds (`json::charged`):
+a reader making values it never charged, as the documents were, fails it.
+
+### MCP's copies
+
+A tool's `params` are borrowed from its arguments (`tools::params`), and
+`query_body` and `query` write them from the slice (`params_into`), where
+each made a `Value::List` copy to write. At 16 MB of `[0,..]` (8.0 M
+values), measured with the decision: `write` 787 -> 538 MB, `write` of a
+list parameter 1 286 -> 1 038 MB; `query` stays at 787 MB. Its pin copies
+nothing (`Database::pin` takes `&[Value]`): what `query` holds is the
+message's tree and the tree its `/query` reads, which the budget charges
+twice.
+
+### What it costs
+
+Parsing alone, `vbench` (a crate in the author's scratch, not the
+repository's) over the readers as a server calls them, built twice with the
+workspace's release profile against origin/main e842749f6 and this branch,
+four re-signed identities of each binary (macOS 26's allocator moves with a
+binary's identity), interleaved, two rounds, the minimum of 11 runs each,
+the mean over identities ± its standard error; macOS arm64, rustc 1.100.0,
+a 1-minute load of 1.7 on an otherwise idle machine:
+
+| what is read | main | this branch | difference |
+|---|---|---|---|
+| `[0,0,..]` as parameters, 100 000 values | 12.48 ns/value | 13.21 | +0.74 (+5.9%) |
+| the same as a `/query` body (`api::parse_query`) | 12.48 ns/value | 13.22 | +0.74 (+5.9%) |
+| 1 000 documents of a 1 536-float vector, one parameter | 33.26 ns/value | 33.90 | +0.64 (+1.9%) |
+| 10 000 documents of 1 KiB, one parameter | 536.9 ns/document | 537.7 | +0.8 (+0.2%) |
+| a small `/query` body, `get t where id = $1`, `[42]` | 241.4 ns/body | 245.1 | +3.7 (+1.5%) |
+| a `put` text of 1 000 rows, 4 fields each (`parse_one`) | 688.3 ns/row | 705.9 | +17.6 (+2.6%) |
+| a `put` text's vector literal of 100 000 zeros | 4.56 ns/value | 4.93 | +0.36 (+8.0%) |
+
+Every standard error is under 1% of its difference; a copy of main's binary
+re-signed as a control read within 0.02 ns a value of it. The decision
+accepted about +0.8 ns a value and +7 ns a small body, measured with a
+countdown in `parse_value_at`. Asked once a value, the thread-local -- a
+call on macOS -- cost +1.24 ns a value on `[0,0,..]` (+10%) and +7.4 ns a
+small body here; a counter of its own, charging sixteen at a time, +1.0
+and +5.4; the length's low bits, +0.74 and +3.7. Charging a list once at
+its end alone cost +0.3 -- what the loop's test costs is most of the rest
+-- but bounds nothing while one list grows, so it was not kept.
+
+The review's fixes cost one test of a list's length a document of a list
+(`owed`), counted in instructions retired (macOS `/usr/bin/time -l`), which
+another agent's load beside the count does not move: 100 000 empty
+documents 262.27 -> 265.30 instructions a document (+1.2%), 10 000
+documents of four members 5 535 -> 5 537 (a re-signed copy of the same
+build read 5 550), a lone document and `[0,..]` as parameters the same.
+`api::read_again` runs only where a parameter is read again. Size,
+`__TEXT,__text`: fennec-server +1 408 bytes, fennec-shard +1 216, the
+router now linking the budget's guard.
+
+The figures above are the readers' alone. Installing the budget and giving
+the thread its own back is a cost of every request, outside
+`fennec_http::handle`, so CI's `perf` jobs, which call it, do not see it. An
+independent check of the branch did, with a harness of its own that installs
+the budget as `run` does (`get t where id = $1` over 10 000 rows, 16 800
+instructions and 1.0 us a request through `handle`): +110 instructions
+(+0.65%). Single-stepped, one request (macOS arm64; the allocator's share,
+which follows a binary's identity, left out) was 115 instructions over
+main's: 33 the install and the restore, 35 the two readers', 47 inside
+`_tlv_get_addr`, a call a lookup of a thread-local on macOS, where Linux
+reads a register. The values left and the ceiling the refusal names were a
+thread-local each, so four of the six lookups were the install's and the
+restore's. In one (`Budget`) each finds it once: 83 instructions over
+main's, 20 of them the install and the restore, 28 inside the lookups.
+Counted over a run (six re-signed identities a build, 10 sweeps, the mean of
+two builds of each code and its standard error, the second holding one
+function more as a control of the layout):
+
+| a request through `handle`, the budget installed | main | two thread-locals | one |
+|---|---|---|---|
+| `/query` by key, the server's token | 16 821 instructions | +130 ± 27 | +54 ± 29 (+0.3%) |
+| `GET /t?id=eq.N`, the server's token | 21 888 | +86 ± 33 | +40 ± 34 |
+| `/query` by key, a scoped token | 26 819 | +110 ± 29 | +85 ± 25 |
+| `GET /t?id=eq.N`, a scoped token | 27 623 | +81 ± 32 | +53 ± 42 |
+
+In time the two are not told apart: +11.3 ± 2.9 and +13.4 ± 3.2 ns on
+the first row's 999 ns, where the check found a rebuild alone to move a
+build by up to 10 ns. The ceiling is not left to the `Config` instead: the
+refusal is worded under `json.rs`, the lexer and the parser, which are
+handed none.
+
+### What a bulk loader meets
+
+The bound narrows the largest honest request of small documents. A body
+reaches 4 194 304 values before 64 MiB where a value takes under 16 bytes of
+it: a document of four members is five values in a list (`POST /<name>`, or
+the one parameter of `put <name> $1`), 838 860 of them a request -- a 49 MB
+body of 1.2 M documents of 41 bytes, 201 on main in 0.95 s at a 1 252 MB
+peak, is 413 in 0.28 s at 329 MB with nothing written -- and twenty-six as a
+client's builder writes an `insert`, `{id: $1, name: $2, ..}`: eighteen
+tokens, four expressions and four parameters, 161 000 a request. The owner
+accepted a loader that splits, and the HTTP reference's *Bulk loads over
+HTTP* says at what. Every official client sends the list it is handed as
+one request and splits none. LangChain's and LlamaIndex's `add` write an
+embedding a document, whose bytes come first: `add_texts` of 32 floats and
+an empty text was taken under a budget of its body's bytes divided by 16
+(at 8 floats, and at 16 with no text, it was not). `fennec import` and
+`fennec-server --follow` read rows and write the database in their own
+process, on threads handed no budget, 2 000 rows or 16 MiB a `put`
+(`fennec_import::DEFAULT_BATCH`, `BATCH_BYTES`).
+
+What it bounds, the decision's harness again (fennec-server built by the
+repository's Dockerfile, aarch64 musl, under `docker --memory 3g`, a fresh
+process a case, `VmHWM` after the answer): main's figures are origin/main
+e203d87e4's, this branch's built at its head.
+
+| a 64 MiB body | main | this branch |
+|---|---|---|
+| `/query`, `[0,..]` as parameters | 1 116 740 kB, 200 | 198 264 kB, 413 |
+| `/query`, `["a",..]` | 893 944 kB | 273 808 kB, 413 |
+| `/query`, `[{},..]` | 768 208 kB | 198 804 kB, 413 |
+| `/query`, one list parameter `[[[0,..]]]` | 2 163 800 kB | 198 444 kB, 413 |
+| `/query`, one vector parameter `[[0,..]]`, 33.5 M `f32`s | 330 296 kB, 200 | 330 272 kB, 200 |
+| `/batch`, 64 lines of `[0,..]` | 1 132 620 kB, 200 | 198 716 kB, 413 at line 9 |
+| REST `POST /t`, a field no schema holds, `[0,..]` | 198 868 kB, 400 | 197 848 kB, 413 |
+| REST `POST /t`, a `json` field's `[0,..]` | OOM-killed at 3 GiB | 198 592 kB, 413 |
+| MCP `query`, `write`, `write` of a list parameter | OOM-killed at 3 GiB | 198 276 to 198 480 kB, 413 (`-32600`) |
+| a `put` text's `json` literal `[0,..]` | 784 224 kB at 16 MB | 296 748 kB, 413 |
+| a `get` text comparing a `json` field to `[0,..]` | 534 344 kB at 16 MB | 331 956 kB, 413 |
+
+A vector at the ceiling still fits: its 33.5 M `f32`s are 4.19 M values,
+and it reads as it did. The bodies of real data read as before: 10 000
+documents of 1 KiB, 71 476 -> 71 880 kB as `POST /t` and 72 652 -> 71 728
+as `/query`'s `put t $1`; 1 000 documents of a 1 536-float vector, 53 404 ->
+53 436 kB and 102 748 -> 103 712.
+
+Size: fennec-server, `make size-report BIN=fennec-server` against
+origin/main e842749f6, +1 619 bytes (`__TEXT,__text` +1 472), fennec_core
++1 696 and fennec_http +584 bytes, fennec_ql -1 260. The browser module,
+`make wasm` on both trees, is 893 458 bytes either way, its code the same:
+the two differ only in the line numbers its panics name.
+
+### Rejected
+
+- A budget of the body's bytes times a factor: it refuses small dense
+  bodies that cost nothing, and at the ceiling still lets a body read into
+  sixteen times itself unless the factor is tiny. The default is stated
+  against the ceiling instead, `max_body / 16`.
+- Cutting MCP's copies alone: `/query` with no MCP is 1.07 GiB at 64 MiB,
+  a REST `json` put past 3 GiB. Kept as a complement.
+- A default of 8 388 608, a value for every 8 bytes: no float vector at the
+  ceiling refused, but a REST `json` put about 790 MiB a request, near the
+  1 GiB container the Dockerfile suggests. A `Config` value away.
+- A lower body ceiling, 16 MiB: it shrinks honest bulk vector puts, 194 MB
+  at 64 MiB, for nothing.
+- A `Value` of 16 bytes natively: engine-wide, and it halves the cost
+  alone.
+- Counting at each `Vec`'s growth, its capacity in values: fewer
+  thread-local reads and the memory held to the byte, but every push site
+  touched. The fallback were the per-value countdown too slow.
+- The budget passed through the readers (a reader struct): no thread-local,
+  but every json.rs and fennec-ql signature rewritten.
+- A budget of MCP's own: charging the message and its `/query` matches the
+  two trees held at once.
+- A gate on memory in flight across requests: it bounds concurrency too,
+  but needs accounting across threads; a 1.x follow-up, with
+  `--tenant-max-requests` an operator's bound today.
+- A flag: fennec-server takes none for the body ceiling either; one added
+  later only grows the surface.
+
 ## Chunked bodies
 
 **A chunked body grows as it comes, held to the ceiling; a

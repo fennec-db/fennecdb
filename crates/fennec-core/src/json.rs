@@ -670,6 +670,9 @@ pub fn error_to_string(e: &Error) -> String {
 
 pub fn parse(src: &str) -> Result<Value> {
     let mut i = 0;
+    // The one value at the top; what it holds its lists and members count.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::engine::charge(1)?;
     let v = parse_value(src, &mut i)?;
     skip_ws(src, &mut i);
     if i != src.len() {
@@ -684,6 +687,8 @@ pub fn parse(src: &str) -> Result<Value> {
 /// document's member for a json field (`parse_documents_json`).
 pub fn parse_json(src: &str) -> Result<Value> {
     let mut i = 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::engine::charge(1)?;
     let v = parse_exact_at(src, &mut i, 0)?;
     skip_ws(src, &mut i);
     if i != src.len() {
@@ -723,6 +728,10 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
     #[allow(clippy::arithmetic_side_effects)]
     let mut j = *i + 1;
     let mut out = Vec::new();
+    // Each number a value of the request's budget, sixteen at a time, given
+    // back where the general path reads the list instead -- and charges it
+    // again, or refuses it past the budget (`engine/room.rs`).
+    let mut charged = crate::engine::Charged(0);
     let space = |j: &mut usize| {
         if b.get(*j).is_some_and(|&c| c <= b' ' || c >= 0x80) {
             skip_ws(s, j);
@@ -752,6 +761,7 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
                 }
             }
         });
+        charged.every(out.len(), 0).ok()?;
         space(&mut j);
         match b.get(j) {
             // Past the byte `get` found.
@@ -760,6 +770,7 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
             // Past the byte `get` found.
             #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => {
+                charged.rest(out.len(), 0).ok()?;
                 *i = j + 1;
                 return Some(out);
             }
@@ -808,7 +819,9 @@ fn parse_value(s: &str, i: &mut usize) -> Result<Value> {
 /// would otherwise take the stack down with a deep enough text.
 fn parse_value_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
     // The browser module stops reading where the call gave its reserve up:
-    // a value at a time, made a few bytes each (`engine/room.rs`).
+    // a value at a time, made a few bytes each (`engine/room.rs`). Natively
+    // a request's budget of values is charged by the list or the document
+    // holding the value, sixteen at a time, and at the top by the reading.
     #[cfg(target_arch = "wasm32")]
     crate::engine::read_on()?;
     skip_ws(s, i);
@@ -968,6 +981,11 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
     // whole `f32`s holding one may have rounded it to a whole one, and is
     // read a value at a time, as written where it did (`quick_vector`).
     let mut floats = false;
+    // An `f32` is an eighth of a `Value`: a request's budget is charged one
+    // for each eight begun, sixteen at a time, given back where the general
+    // path reads the list instead -- and charges it again, or refuses it
+    // past the budget.
+    let mut charged = crate::engine::Charged(0);
     // A space is looked for only where a byte could start one: a call a
     // side was an eighth of a vector's reading.
     let space = |j: &mut usize| {
@@ -992,6 +1010,7 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
             }
         };
         out.push(x as f32);
+        charged.every(out.len(), 3).ok()?;
         space(&mut j);
         match b.get(j) {
             // Past the byte `get` found.
@@ -1008,6 +1027,7 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
                 {
                     return None;
                 }
+                charged.rest(out.len(), 3).ok()?;
                 *i = end;
                 return Some(out);
             }
@@ -1135,6 +1155,8 @@ pub fn exact_params(src: &str, list: Option<&str>, at: &[usize]) -> Result<Vec<(
     if b.get(i) != Some(&b'[') {
         // A single value is the one parameter.
         if at.first() == Some(&0) && list.is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::engine::charge(1)?;
             out.push((0, parse_exact_at(s, &mut i, 0)?));
         }
         return Ok(out);
@@ -1151,7 +1173,12 @@ pub fn exact_params(src: &str, list: Option<&str>, at: &[usize]) -> Result<Vec<(
             break;
         }
         match at.binary_search(&place).is_ok() {
-            true => out.push((place, parse_exact_at(s, &mut i, 0)?)),
+            true => {
+                // A parameter read again, held beside the one read first.
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::engine::charge(1)?;
+                out.push((place, parse_exact_at(s, &mut i, 0)?))
+            }
             false => skip_value(s, &mut i)?,
         }
         skip_ws(s, &mut i);
@@ -1193,6 +1220,8 @@ fn parse_array_at(s: &str, i: &mut usize, depth: usize, exact: bool) -> Result<V
             true => parse_exact_at(s, i, depth)?,
             false => parse_value_at(s, i, depth)?,
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        owed(items.len())?;
         skip_ws(s, i);
         match b.get(*i) {
             // Past the byte `get` found.
@@ -1207,7 +1236,58 @@ fn parse_array_at(s: &str, i: &mut usize, depth: usize, exact: bool) -> Result<V
             _ => return Err(Error::Query("expected `,` or `]` in JSON array".into())),
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    owed_rest(items.len())?;
     Ok(items)
+}
+
+/// What a list or a document read natively owes a request's budget of
+/// values, asked with its length after each element or member it took:
+/// sixty-four at a time, by the length's low bits, and the rest at its end
+/// ([`owed_rest`], `engine::charge`). Asked a value at a time, the
+/// thread-local -- a call on macOS -- cost a `[0,0,..]` parameter 1.24 ns
+/// a value more to read; with a counter of its own, sixteen at a time, 1.0;
+/// by the length's bits, 0.73 (docs/design/http.md#a-bodys-values).
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn owed(len: usize) -> Result<()> {
+    match len & 63 {
+        0 => crate::engine::charge(64),
+        _ => Ok(()),
+    }
+}
+
+/// [`owed`] at the list's or the document's end: what it left.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn owed_rest(len: usize) -> Result<()> {
+    match len & 63 {
+        0 => Ok(()),
+        n => crate::engine::charge(n as u64),
+    }
+}
+
+/// What reading `v` charged a request's budget of values natively, past
+/// the one the list, the document or the reading holding it charged: a
+/// list's elements and an object's members one each and what each holds, a
+/// vector's `f32`s one in eight ([`owed`], `numbers`) -- at most, a vector
+/// the general reading made of a list having charged its every number.
+/// What a parameter read again as written gives back first
+/// (`fennec_http`'s `exactly_in`), so it counts once, as the one reading a
+/// warm request makes of it does; and what the `json` fuzz target holds
+/// every reading under a budget to.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn charged(v: &Value) -> u64 {
+    match v {
+        Value::List(xs) => xs
+            .iter()
+            .fold(0u64, |n, x| n.saturating_add(1).saturating_add(charged(x))),
+        Value::Object(ms) => ms.iter().fold(0u64, |n, (_, x)| {
+            n.saturating_add(1).saturating_add(charged(x))
+        }),
+        Value::Vector(f) => (f.len() as u64).div_ceil(8),
+        _ => 0,
+    }
 }
 
 /// [`parse_array_at`] of a query's parameters, those at the places `at`
@@ -1240,6 +1320,8 @@ fn array_at_places(s: &str, i: &mut usize, at: &[usize]) -> Result<Vec<Value>> {
             Some(_) => parse_exact_at(s, i, 0)?,
             None => parse_value_at(s, i, 0)?,
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        owed(items.len())?;
         skip_ws(s, i);
         match b.get(*i) {
             // Past the byte `get` found.
@@ -1254,6 +1336,8 @@ fn array_at_places(s: &str, i: &mut usize, at: &[usize]) -> Result<Vec<Value>> {
             _ => return Err(Error::Query("expected `,` or `]` in JSON array".into())),
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    owed_rest(items.len())?;
     Ok(items)
 }
 
@@ -1602,6 +1686,10 @@ pub fn parse_documents_json(src: &str, json: &[&str]) -> Result<Vec<Vec<(String,
                     break;
                 }
                 docs.push(document(s, &mut i, "", json, Places::default())?);
+                // Each document a value, as a list's element is: `[{},{},..]`
+                // was 22 M empty rows read into no budget from 64 MiB.
+                #[cfg(not(target_arch = "wasm32"))]
+                owed(docs.len())?;
                 skip_ws(s, &mut i);
                 match b.get(i) {
                     // Past the byte `get` found.
@@ -1616,8 +1704,12 @@ pub fn parse_documents_json(src: &str, json: &[&str]) -> Result<Vec<Vec<(String,
                     _ => return Err(Error::Query("expected `,` or `]` in JSON array".into())),
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            owed_rest(docs.len())?;
             docs
         }
+        // A lone document is no value of its own, as a parameter list is
+        // none: its members are, and the body is one.
         Some(b'{') => vec![document(s, &mut i, "", json, Places::default())?],
         _ => {
             return Err(Error::Query(
@@ -1720,6 +1812,8 @@ fn parse_members(
             parse_value_at(s, i, depth)?
         };
         out.push((key, value));
+        #[cfg(not(target_arch = "wasm32"))]
+        owed(out.len())?;
         skip_ws(s, i);
         match b.get(*i) {
             // Past the byte `get` found.
@@ -1738,6 +1832,8 @@ fn parse_members(
             }
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    owed_rest(out.len())?;
     Ok(out)
 }
 
@@ -2767,5 +2863,164 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// A request's budget of values natively (`engine/room.rs`): `n`
+    /// values read, the `n + 1`th refused naming the bound, a vector's
+    /// `f32`s one in eight, a quick list given back where the general
+    /// reading takes it, and a thread handed none refused nothing. Small
+    /// ceilings, each past what is charged at a time -- 64 elements, sixteen
+    /// values of a quick list -- by a rest: Miri runs this one, at about 8
+    /// ms an element of CI's runner
+    /// (`a_long_list_reads_its_budget_and_is_refused_at_the_next` is the
+    /// test job's).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_budget_of_values_reads_its_count_and_refuses_the_next() {
+        use crate::engine::{Values, PAST_VALUES};
+        let list = |n: usize| format!("[{}]", vec!["\"a\""; n].join(","));
+        // A parameter list of n strings is n values; its list is no value
+        // of its own (`parse_array_at` at the top).
+        {
+            let _b = Values::budget(130);
+            assert_eq!(parse_params(&list(130)).unwrap().len(), 130);
+        }
+        {
+            let _b = Values::budget(130);
+            let Err(Error::Query(m)) = parse_params(&list(131)) else {
+                panic!("131 values read under a budget of 130")
+            };
+            assert!(m.starts_with(PAST_VALUES), "{m}");
+            assert!(m.contains("130"), "{m}");
+        }
+        // A vector: the value, and one for each eighth `f32` begun.
+        let floats = |n: usize| format!("[[{}]]", vec!["0.5"; n].join(","));
+        {
+            let _b = Values::budget(1 + 136 / 8);
+            assert!(parse_params(&floats(136)).is_ok());
+        }
+        {
+            let _b = Values::budget(136 / 8);
+            assert!(parse_params(&floats(136)).is_err());
+        }
+        // Numbers read as written, a value each, the list one.
+        {
+            let _b = Values::budget(21);
+            assert!(parse_params_exact(&format!("[[{}]]", vec!["7"; 20].join(","))).is_ok());
+        }
+        // A list the quick reading gives up on, a string at its end: what it
+        // charged given back, each element charged once by the general one.
+        {
+            let mixed = format!("[[{},\"x\"]]", vec!["1"; 136].join(","));
+            let _b = Values::budget(138);
+            assert!(parse_params(&mixed).is_ok());
+            let _c = Values::budget(137);
+            assert!(parse_params(&mixed).is_err());
+        }
+        // Empty lists read as written are values too.
+        {
+            let _b = Values::budget(10);
+            assert!(parse_json(&format!("[{}]", ["[]"; 10].join(","))).is_err());
+        }
+        // No budget on this thread: nothing refused.
+        assert_eq!(parse_params(&list(131)).unwrap().len(), 131);
+    }
+
+    /// The same of a list a hundred thousand long: read to its budget, the
+    /// next refused, and read whole on a thread handed none.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a hundred thousand strings a reading, minutes interpreted: tools/miri.sh"
+    )]
+    fn a_long_list_reads_its_budget_and_is_refused_at_the_next() {
+        use crate::engine::Values;
+        const N: usize = 100_000;
+        let list = |n: usize| format!("[{}]", vec!["\"a\""; n].join(","));
+        {
+            let _b = Values::budget(N);
+            assert_eq!(parse_params(&list(N)).unwrap().len(), N);
+        }
+        {
+            let _b = Values::budget(N);
+            assert!(parse_params(&list(N + 1)).is_err());
+        }
+        assert_eq!(parse_params(&list(N + 1)).unwrap().len(), N + 1);
+    }
+
+    /// A list of documents is a value a document, as a list's element is:
+    /// `[{},{},..]` read into no budget made 22 M rows of 64 MiB.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn documents_are_a_value_each() {
+        use crate::engine::{Values, PAST_VALUES};
+        let docs = |n: usize| format!("[{}]", vec!["{}"; n].join(","));
+        {
+            let _b = Values::budget(100);
+            assert_eq!(parse_documents(&docs(100)).unwrap().len(), 100);
+        }
+        let _b = Values::budget(100);
+        let Err(Error::Query(m)) = parse_documents(&docs(101)) else {
+            panic!("101 documents read under a budget of 100")
+        };
+        assert!(m.starts_with(PAST_VALUES), "{m}");
+    }
+
+    /// [`charged`] is what a reading charged, past its one at the top: the
+    /// quick one and the one as written, lists, objects and vectors -- what a
+    /// parameter read again gives back, so it counts once.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn charged_is_what_the_reading_charged() {
+        use crate::engine::Values;
+        let floats = format!("[{}]", vec!["0.5"; 140].join(","));
+        let texts = [
+            "\"x\"".to_string(),
+            "[]".into(),
+            "[1,2,3]".into(),
+            "[1,\"x\",[2,3],{}]".into(),
+            r#"{"a":[0.5,1.5],"b":{"c":[1,2,3,4,5,6,7,8,9]},"d":null}"#.into(),
+            floats.clone(),
+            format!("[{floats},{floats},\"y\"]"),
+        ];
+        type Reader = fn(&str) -> Result<Value>;
+        let readers: [(&str, Reader); 2] = [("quick", parse), ("as written", parse_json)];
+        for t in &texts {
+            for (how, read) in readers {
+                let n = 1 + charged(&read(t).unwrap());
+                {
+                    let _b = Values::budget(n as usize);
+                    assert!(read(t).is_ok(), "{how} {t}: {n}");
+                }
+                let _b = Values::budget(n as usize - 1);
+                assert!(read(t).is_err(), "{how} {t}: {n} - 1");
+            }
+        }
+    }
+
+    /// The count a budget found is given back as it ends, a panic's
+    /// unwinding too, and an unbounded stretch inside one leaves what was
+    /// spent before it spent.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_budget_is_given_back_as_it_ends_a_panic_too() {
+        use crate::engine::Values;
+        let three = "[1,2,3]";
+        let outer = Values::budget(5);
+        assert!(parse_params(three).is_ok());
+        {
+            let _own = Values::unbounded();
+            assert!(parse_params(&format!("[{}]", vec!["1"; 100].join(","))).is_ok());
+        }
+        // Two left of five.
+        assert!(parse_params(three).is_err());
+        drop(outer);
+        let caught = std::panic::catch_unwind(|| {
+            let _b = Values::budget(0);
+            panic!("inside a budget")
+        });
+        assert!(caught.is_err());
+        assert!(parse_params(&format!("[{}]", vec!["1"; 100].join(","))).is_ok());
     }
 }

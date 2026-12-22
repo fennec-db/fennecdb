@@ -675,8 +675,55 @@ its length would have given, an <code>Idempotency-Key</code> digesting the
 same bytes either way, and <code>fennec-shard</code> sends it on to the
 tenant's node with its length. A connection kept alive reads its next
 request right after the last chunk. Both ways are held to the same ceiling,
-64 MiB (<code>--max-body</code>), a chunk's size refused the moment it
-would pass it.</p>
+64 MiB (<code>fennec-shard</code>'s <code>--max-body</code>; fixed on
+<code>fennec-server</code>), a chunk's size refused the moment it would pass
+it.</p>
+
+<p>What a body reads into is held to a ceiling of its own: 4 194 304 values,
+each value of its JSON, each token and expression of the statements it holds
+one, a vector's numbers one in eight. Past it the request is
+<code>413</code>, its <code>error</code> naming the bound — <code>the body
+reads into more than 4194304 values, the ceiling is 4194304</code> — before
+anything runs: no write, no <code>Idempotency-Key</code> kept, no wait for
+another write's fsync. A <code>/batch</code>'s lines share the one count,
+its refusal naming the line (<code>(batch line 3)</code>); a request held by
+<code>Fennec-Wait</code> counts afresh at each run. Every route that reads a
+body is held to it — a node's admin routes, a change feed's consumers, a
+webhook's event — and so is a router's query across tenants, before a
+tenant is asked. A 64 MiB body of
+<code>[0,0,…]</code> is 33.5 million values, which read as parameters took
+1.07 GiB and as a <code>json</code> field's more than 3 GiB: the bound holds
+such a request near 200 MiB (<a href="/docs/limits#fixed-limits">Limits</a>).</p>
+
+<h3 id="bulk">Bulk loads over HTTP</h3>
+
+<p>A bulk load is split to fit both ceilings, 64 MiB and 4 194 304 values.
+Which comes first depends on the documents: the values where a value takes
+under 16 bytes of the body, the bytes past it. For documents of four small
+fields:</p>
+
+<table>
+<thead><tr><th>sent as</th><th>values a document</th><th>documents a request, at most</th></tr></thead>
+<tbody>
+<tr><td>the list a <code>POST /&lt;name&gt;</code> takes, or the one parameter of <code>put &lt;name&gt; $1</code></td><td class="n">5: itself and each member</td><td class="n">about 800 000</td></tr>
+<tr><td>a client's <code>insert</code>, which writes a placeholder a field into the text</td><td class="n">26: their tokens, expressions and parameters</td><td class="n">about 160 000</td></tr>
+</tbody>
+</table>
+
+<p>1.2 million such documents of 41 bytes, a body of 49 MB, are
+<code>413</code>, with nothing written. A vector's numbers count one in
+eight, so documents with an embedding of 32 numbers or more reach the
+64 MiB first, however they are sent.</p>
+
+<p>Every official client sends the documents it is handed as one request —
+<code>insert</code>, a <code>batch</code>, LangChain's and LlamaIndex's
+<code>add</code> — and splits none, so a loader sends its list a slice at a
+time. Some thousands of documents a request are enough: past the 2 000
+<code>fennec import</code> puts at a time, a larger batch makes no document
+cheaper and holds more memory. A slice cut off is sent again alone, under an
+<code>Idempotency-Key</code> of its own. <code>fennec import</code> itself
+writes the file, with no request and neither ceiling
+(<a href="/docs/import">Import</a>).</p>
 
 <p>A body's JSON is read as RFC 8259 writes it: a <code>\u</code> escape is a
 UTF-16 unit, and a character past the Basic Multilingual Plane is a pair of
@@ -846,7 +893,7 @@ SDK's error carries the rest; the outcome and its position are the Go,
 <tr><td class="n">409</td><td>an id or a <code>@unique</code> value taken, a collection that exists; a <code>/batch</code> holding a <code>compact</code> that <code>--call-rate</code> stopped after statements of it landed — never a 429 or 503 then, which say nothing ran</td><td>a lost race for a value; for the batch, send the statements from <code>at</code> on, alone</td></tr>
 <tr><td class="n">410</td><td>a <code>/_changes</code> cursor the server no longer reaches</td><td>start again from the <code>since</code> it names</td></tr>
 <tr><td class="n">412</td><td>a <code>require</code> not met, its batch put back; <code>reason</code> where its <code>else '…'</code> gave one. A row's <code>If-Match</code> or <code>If-None-Match</code> that did not hold, nothing written (<a href="#conditional">Writing over the row you read</a>)</td><td>read again, decide again; tell refusals apart by <code>reason</code>, not <code>at</code></td></tr>
-<tr><td class="n">413</td><td>a body past the ceiling, 64 MB, by its length or its chunks; a read's answer past <code>--http-max-answer-bytes</code>, 256 MiB unless set, refused as it is written and never cut, its <code>error</code> naming the ceiling — a <code>/batch</code>'s at the line that passed it (<code>at</code>), a batch that writes once its writes landed, <code>completed</code> every statement (<a href="/docs/limits#memory-and-scale">Limits</a>)</td><td>send less at once; ask for the rows in pages — <code>limit</code> and <code>offset</code>, or by id: <code>where id &gt; &lt;the last id&gt; order id limit &lt;n&gt;</code> — or for fewer fields; a batch whose <code>completed</code> counts every statement landed its writes: ask for that line's rows alone, never send the batch again</td></tr>
+<tr><td class="n">413</td><td>a body past the ceiling, 64 MB, by its length or its chunks; a body that reads into more than 4 194 304 values (<code>the body reads into more than …</code>), nothing run; a read's answer past <code>--http-max-answer-bytes</code>, 256 MiB unless set, refused as it is written and never cut, its <code>error</code> naming the ceiling — a <code>/batch</code>'s at the line that passed it (<code>at</code>), a batch that writes once its writes landed, <code>completed</code> every statement (<a href="/docs/limits#memory-and-scale">Limits</a>)</td><td>send less at once; ask for the rows in pages — <code>limit</code> and <code>offset</code>, or by id: <code>where id &gt; &lt;the last id&gt; order id limit &lt;n&gt;</code> — or for fewer fields; a batch whose <code>completed</code> counts every statement landed its writes: ask for that line's rows alone, never send the batch again</td></tr>
 <tr><td class="n">422</td><td>an <code>Idempotency-Key</code> sent with another request</td><td>a new key for a new request</td></tr>
 <tr><td class="n">429</td><td>a tenant's quota of <code>streams</code>, <code>held</code>, <code>requests</code>, <code>writes</code> or <code>write_bytes</code>; a scoped caller past <code>--request-rate</code> on any route or <code>--call-rate</code>, nothing of the request run (<a href="/docs/http-access#request-rate">Requests a second</a>)</td><td>come back after <code>retry_after_ms</code></td></tr>
 <tr><td class="n">431</td><td>a request head, its line and headers, past 64 KiB (<a href="#heads">Request heads</a>)</td><td>send fewer or shorter headers</td></tr>

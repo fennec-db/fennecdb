@@ -302,7 +302,12 @@ fn member<'a>(members: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
 
 fn read(text: &str) -> std::result::Result<Message, Reply> {
     let v = json::parse_json(text.trim()).map_err(|e| {
+        // Past the request's budget of values the message is too large,
+        // as a body past `max_body` is: 413, no tool run.
         let why = match e {
+            Error::Query(m) if crate::api::past_values_in(&m) => {
+                return Reply::error(413, None, INVALID_REQUEST, &m)
+            }
             Error::Query(m) => m,
             e => e.to_string(),
         };
