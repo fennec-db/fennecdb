@@ -232,6 +232,9 @@ struct Bid {
 
 struct Group {
     id: u64,
+    /// The `--request-max-rows` its requests ran under, 0 for none: each
+    /// of its looks is held to it ([`Plan`]).
+    rows: usize,
     /// What its requests would pick: each `set` and `del` as the `get` of
     /// one row it amounts to.
     tests: Arc<Vec<Select>>,
@@ -349,6 +352,9 @@ pub struct Plan {
     collections: Vec<String>,
     at: Option<i64>,
     seq: u64,
+    /// The `--request-max-rows` its run was held to, 0 for none
+    /// ([`fennec_core::engine::request_bound`]): each look made for it is.
+    rows: usize,
 }
 
 thread_local! {
@@ -588,6 +594,7 @@ pub fn plan(db: &Database, stmts: &[(&Statement, &[Value])], before: i64) -> boo
         collections,
         at,
         seq: db.change_seq(),
+        rows: fennec_core::engine::request_bound(),
     };
     PLANNED.with(|slot| *slot.borrow_mut() = Some(p));
     true
@@ -895,7 +902,13 @@ impl<'h> Ticket<'h> {
         });
         let mut st = lock(&waits.state);
         waits.held.fetch_add(1, Ordering::AcqRel);
-        let group = match st.groups.iter_mut().find(|g| *g.tests == plan.tests) {
+        // A group's looks are held to one bound: a scoped caller's request
+        // and the server's token's of one shape wait apart.
+        let group = match st
+            .groups
+            .iter_mut()
+            .find(|g| *g.tests == plan.tests && g.rows == plan.rows)
+        {
             Some(g) => {
                 g.queue.push_back(Arc::clone(&turn));
                 // Its run may have seen a moment the group's last look had
@@ -920,6 +933,7 @@ impl<'h> Ticket<'h> {
                 st.ranked += usize::from(ranked);
                 st.groups.push(Group {
                     id,
+                    rows: plan.rows,
                     tests: Arc::new(plan.tests),
                     collections: Arc::new(plan.collections),
                     queue: VecDeque::from([Arc::clone(&turn)]),
@@ -1392,6 +1406,8 @@ fn group(st: &mut State, id: u64) -> &mut Group {
 /// what it knows of its rows.
 struct Job {
     id: u64,
+    /// Its group's `--request-max-rows`, 0 for none.
+    rows: usize,
     since: u64,
     tests: Arc<Vec<Select>>,
     collections: Arc<Vec<String>>,
@@ -1433,6 +1449,7 @@ fn jobs(st: &mut State) -> Vec<Job> {
         g.seen = writes;
         jobs.push(Job {
             id: g.id,
+            rows: g.rows,
             since: g.since,
             tests: Arc::clone(&g.tests),
             collections: Arc::clone(&g.collections),
@@ -1634,6 +1651,14 @@ impl<'d> Looks<'d> {
                 known: job.known.take(),
             };
         }
+        // Held to its requests' `--request-max-rows` as their runs are, a
+        // look of its own (`examined_across`, on a thread whose held run
+        // carries its own budget): uncharged, a scoped `set` over an
+        // unindexed field was a scan of its collection for free at every
+        // write that woke it. Past the bound the look is an error, which
+        // the run meets and is refused for.
+        let _apart = (job.rows != 0).then(fennec_core::engine::examined_across);
+        let _rows = fennec_core::engine::examined_at_most(job.rows);
         if let Some(look) = self.among(&job) {
             return look;
         }
@@ -1957,6 +1982,7 @@ mod tests {
                     collections: vec!["orders".to_string()],
                     at: None,
                     seq: db.read().unwrap().change_seq(),
+                    rows: 0,
                 };
                 let _answering = Answering::begin();
                 let ticket = Ticket::join(&hub, plan);
@@ -2339,6 +2365,7 @@ kinds   read                                                                 for
                     for (i, (tests, collections, known)) in groups.iter_mut().enumerate() {
                         let job = |known| Job {
                             id: i as u64,
+                            rows: 0,
                             since: 0,
                             tests: Arc::clone(tests),
                             collections: Arc::clone(collections),

@@ -646,7 +646,7 @@ pub fn serve(
     // A scoped token's subscription is held to `--request-max-rows` from
     // its rules' reads to its seed's end, as a request is
     // (`crate::examined`); a seed past it is told in its `error` event.
-    // Its turns after test the rows written since, a request of none.
+    // Each turn after is held to it again ([`Stream::turn`]).
     let rows = crate::examined(cfg, who);
     let opened = match Opened::open(db, req, who) {
         Ok(o) => o,
@@ -804,7 +804,7 @@ pub struct Opened {
     seen: Option<Seen>,
     /// When the token's `exp` passes, ms.
     expires: Option<u64>,
-    /// A scoped token's: each seed held to `--request-max-rows`.
+    /// A scoped token's: each turn held to `--request-max-rows`.
     scoped: bool,
     at: crate::At,
     /// The images the database had adopted as `since` was judged, under
@@ -1274,6 +1274,17 @@ impl Stream {
                 );
                 return Turn::End;
             }
+            // A scoped token's turn is held to `--request-max-rows` as a
+            // request is, its look and any seed again together: a filter
+            // reading another collection answers its inner `get` again and
+            // binds the token's rules again at the turns that need it,
+            // each a scan where no index narrows it, and uncharged, a write
+            // to that collection by anyone was one for free. Past it the
+            // look's error ends the stream, told why.
+            let _rows = fennec_core::engine::examined_at_most(match self.scoped {
+                true => cfg.request_max_rows,
+                false => 0,
+            });
             let looked = look(
                 db,
                 (self.cursor, self.adopted),
@@ -1314,11 +1325,6 @@ impl Stream {
             }
             if let Changes::Reseed = step {
                 let began = clocks.at_ms() as i64;
-                // Seeded again, as its first seed was held.
-                let _rows = fennec_core::engine::examined_at_most(match self.scoped {
-                    true => cfg.request_max_rows,
-                    false => 0,
-                });
                 match seed(
                     out,
                     db,

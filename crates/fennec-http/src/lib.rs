@@ -1986,6 +1986,11 @@ fn respond(
     // A plan left by a caller of `handle` that holds nothing is not this
     // request's.
     drop(waits::planned());
+    // Its runs are one request's, held to one `--request-max-rows` between
+    // them: each run's guard (`examined`) starts from what the run before
+    // it left. A budget a run, a write held 30 s scanned the bound again at
+    // every wake.
+    let _across = fennec_core::engine::examined_across();
     let mut resp = run();
     let Some(plan) = waits::planned() else {
         return (resp, Duration::ZERO, None);
