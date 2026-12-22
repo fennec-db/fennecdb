@@ -15175,7 +15175,9 @@ impl Database {
         let budget = (c.store.len() / 8).max(want);
         let (mut out, mut met) = (Vec::new(), 0usize);
         // Each row the walk meets is tested against the filter, charged as
-        // a scan's tested rows are: stopped past the rows left, refused.
+        // a scan's tested rows are: stopped past the rows left, refused. A
+        // build with no named statements has no rows left to ask.
+        #[cfg(feature = "statements")]
         let room = self.call_room();
         ix.nearest(
             from,
@@ -15183,6 +15185,7 @@ impl Database {
             &mut |id| c.store.read_point(id, pos),
             &mut |id, d| {
                 met += 1;
+                #[cfg(feature = "statements")]
                 if met > room {
                     return self.examine(met).map(|()| false);
                 }
