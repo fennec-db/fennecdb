@@ -77,6 +77,63 @@ fn a_scan_past_the_request_s_rows_is_refused_naming_the_bound() {
     refused(run(&mut db, all));
 }
 
+/// A scan asks its budget once, by its length, never a row: one that tests
+/// every row it names past the rows left is refused before it reads one,
+/// over the whole collection and over an index's candidates alike, and one
+/// a `limit` or an id floor may stop sooner is let run to the bound.
+#[test]
+fn a_scan_is_charged_by_its_length_and_a_page_stops_at_the_bound() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let mut db = database("create collection h (n int, k int @hash)");
+    let rows: Vec<String> = (0..2000)
+        .map(|i| format!("{{n: {i}, k: {}}}", i % 2))
+        .collect();
+    run(&mut db, &format!("put h [{}]", rows.join(", "))).unwrap();
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&calls);
+    let seen = move |a: &[Value]| -> Result<Value> {
+        counted.fetch_add(1, SeqCst);
+        Ok(a[0].clone())
+    };
+    db.registry_mut()
+        .register_fn("seen", std::sync::Arc::new(seen))
+        .unwrap();
+    // `Some(rows read)` where it is answered, `None` where refused; the
+    // rows tested beside it.
+    let mut read = |rows: usize, q: &str| {
+        calls.store(0, SeqCst);
+        let r = within(&mut db, rows, q);
+        let tested = calls.load(SeqCst);
+        match r {
+            Ok(Response::Rows(r)) => (Some(r.rows.len()), tested),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => {
+                refused(Err(e));
+                (None, tested)
+            }
+        }
+    };
+    let (all, some) = (
+        "get h where seen(n) >= 1990",
+        "get h where k = 0 and seen(n) >= 1990",
+    );
+    assert_eq!(read(2000, all), (Some(10), 2000));
+    assert_eq!(read(1999, all), (None, 0), "refused before a row is read");
+    assert_eq!(read(1000, some), (Some(5), 1000));
+    assert_eq!(read(999, some), (None, 0), "refused before a row is read");
+    // A page whose rows come within the bound is answered, whatever the
+    // collection holds past it; one that reaches it is refused there.
+    for (q, last) in [
+        ("get h where seen(n) >= 500 limit 1", 501),
+        ("get h where k = 0 and seen(n) >= 500 limit 1", 251),
+        ("get h where id > 1500 and seen(n) >= 1600 limit 1", 101),
+        ("get h where id > 1500 and seen(n) >= 1990", 500),
+    ] {
+        assert!(matches!(read(last, q), (Some(_), n) if n == last), "{q}");
+        assert_eq!(read(last - 1, q), (None, last), "{q}");
+    }
+}
+
 #[test]
 fn no_budget_and_a_budget_of_none_hold_nothing() {
     let mut db = thousand();
@@ -193,16 +250,137 @@ fn an_exact_near_is_charged_the_vectors_it_measured() {
     assert!(within(&mut db, 1, "get v near e [1, 1] limit 1").is_ok());
 }
 
+/// `q` is charged `rows` rows, no more and no less: under a budget of three
+/// more, a read of three rows after it is taken and one row more is not.
+/// `one` is a collection of rows to read.
+#[track_caller]
+fn charged(db: &mut Database, rows: usize, q: &str) {
+    let _rows = examined_at_most(rows + 3);
+    run(db, q).unwrap();
+    run(db, "get one limit 3").unwrap();
+    refused(run(db, "get one limit 1"));
+}
+
+/// How `facet <f>` counted, as `explain` says it.
+fn way(db: &mut Database, q: &str) -> String {
+    let Response::Rows(r) = run(db, &format!("explain {q}")).unwrap() else {
+        panic!("{q}");
+    };
+    let steps: Vec<String> = r.rows.iter().map(|r| format!("{:?}", r.values)).collect();
+    steps
+        .into_iter()
+        .find(|s| s.contains("facet "))
+        .unwrap_or_else(|| panic!("{q}"))
+}
+
+/// A facet over a set through an index -- a hash index's buckets, an
+/// ordered one's ranges -- does the less work of the two, and is charged
+/// it: the set's own rows read, or every entry tested against the set.
+/// Where the entries do not fit the rows left the rows are read, so that no
+/// facet is refused whose set fits them. Either way one answer.
 #[test]
-fn a_facet_over_a_hash_index_and_a_set_is_charged_its_entries() {
-    let mut db = database("create collection h (k text @hash)");
-    let rows: Vec<String> = (0..1000).map(|i| format!("{{k: 'v{}'}}", i % 7)).collect();
+fn a_facet_over_a_set_is_charged_the_cheaper_of_its_rows_and_the_entries() {
+    let mut db = database(
+        "create collection h (k text @hash, c text @hash nocase, n int @hash, b bool @hash, \
+         at timestamp @hash, p int @sorted, one int @hash, most int @hash);
+         create collection one (n int)",
+    );
+    let rows: Vec<String> = (0..2560)
+        .map(|i| {
+            let or_null = |v: String, k: usize| if i % k == 0 { "null".into() } else { v };
+            format!(
+                "{{k: {}, c: '{}{}', n: {}, b: {}, at: {}, p: {}, one: {}, most: {}}}",
+                or_null(format!("'v{}'", i % 7), 11),
+                ["a", "A", "Bb", "bB"][i % 4],
+                i % 3,
+                or_null((i % 5).to_string(), 13),
+                or_null((i % 2 == 0).to_string(), 17),
+                or_null((i % 6 * 1000).to_string(), 19),
+                or_null((i * 7 % 2560).to_string(), 23),
+                i / 10,
+                (i % 10 != 0) as u8,
+            )
+        })
+        .collect();
     run(&mut db, &format!("put h [{}]", rows.join(", "))).unwrap();
-    // The filter's bucket names 143 rows; the facet then tests every id of
-    // every bucket against them, a thousand entries for seven values.
-    let q = "get h select k where k = 'v1' facet k limit 1";
-    refused(within(&mut db, 1_000, q));
-    assert!(within(&mut db, 1_200, q).is_ok());
+    run(&mut db, &format!("put one [{}]", ["{n: 1}"; 3].join(", "))).unwrap();
+
+    // Ten rows, one entry in 256: read, and charged as ten, whatever the
+    // collection holds.
+    let small = "get h select id where one = 17 facet k limit 1";
+    assert!(way(&mut db, small).contains("read"));
+    charged(&mut db, 10 + 10, small);
+    // Most of the rows: every entry tested, and charged.
+    let (set, most) = (2304, "get h select id where most = 1 facet k limit 1");
+    assert_eq!(count(&mut db, "get h select id where most = 1"), set);
+    assert!(way(&mut db, most).contains("hash index"));
+    charged(&mut db, set + 2560, most);
+    // The entries past the rows left: the set read and charged its rows,
+    // and refused only where those do not fit either.
+    charged(&mut db, set + set, most);
+    refused(within(&mut db, set + set - 1, most));
+
+    // The ranges of an ordered index: over every row each is two searches,
+    // charged as a hash index's value is; over a set its entries or rows.
+    let every = "get h select id facet p ranges [0, 1000, 2560] limit 1";
+    assert!(way(&mut db, every).contains("ordered index"));
+    charged(&mut db, 1 + 2, every);
+    let some = "get h select id where most = 1 facet p ranges [0, 1000, 2560] limit 1";
+    let held = count(&mut db, "get h select id where p >= 0");
+    assert!(held > set && way(&mut db, some).contains("ordered index"));
+    charged(&mut db, set + held, some);
+    let few = "get h select id where one = 17 facet p ranges [0, 1000, 2560] limit 1";
+    assert!(way(&mut db, few).contains("read"));
+    charged(&mut db, 10 + 10, few);
+
+    // One answer, whichever way: the entries fit in the first run and not
+    // in the second.
+    for f in ["k", "c", "n", "b", "at", "p ranges [0, 1000, 2560]"] {
+        let q = format!("get h select id where most = 1 facet {f} limit 1");
+        let facets = |db: &mut Database, rows: usize| match within(db, rows, &q).unwrap() {
+            Response::Rows(r) => format!("{:?}", r.facets),
+            other => panic!("{other:?}"),
+        };
+        let walked = facets(&mut db, 0);
+        assert!(way(&mut db, &q).contains("index"), "{q}");
+        assert!(walked.len() > 80, "{q}: {walked}");
+        assert_eq!(walked, facets(&mut db, set + set), "{q}");
+    }
+}
+
+/// A named statement at the bound a call has unless told, over a collection
+/// past it: a page of one owner's rows with a facet beside it, which reads
+/// those rows alone, is answered whoever calls. Charged every entry of the
+/// facet's index, it was refused every token; charged its values, ten
+/// thousand of it in one `/batch` tested ten thousand times the collection.
+#[test]
+fn a_call_faceting_a_small_set_of_a_large_collection_is_answered() {
+    let mut db = database(
+        "create collection h (org int @hash, status text @hash);
+         create statement page($o int) public as begin
+           get h select id where org = $o facet status limit 10 end",
+    );
+    // Past `named::CALL_MAX_ROWS`, by half.
+    let rows = fennec_core::named::CALL_MAX_ROWS * 3 / 2;
+    let put = fennec_ql::parse_one("put h $1").unwrap();
+    for from in (0..rows).step_by(10_000) {
+        let docs = (from..from + 10_000)
+            .map(|i| {
+                Value::object(vec![
+                    ("org".into(), Value::Int((i % 150) as i64)),
+                    ("status".into(), Value::Text(format!("s{}", i / 150 % 5))),
+                ])
+                .unwrap()
+            })
+            .collect();
+        db.execute_with(&put, &[Value::List(docs)]).unwrap();
+    }
+    let Response::Rows(r) = run(&mut db, "call page(17)").unwrap() else {
+        panic!("no rows");
+    };
+    assert_eq!(r.rows.len(), 10);
+    let counts: Vec<u64> = r.facets[0].values.iter().map(|v| v.1).collect();
+    assert_eq!(counts, [200; 5]);
 }
 
 #[test]

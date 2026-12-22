@@ -336,13 +336,11 @@ statement, which take one of their own.
 *What it counts that a call's bound did not.* Each facet pass, before it
 runs: the rows of its set where it reads a field (a scan's facet, a
 `ranges` facet, a path's); a hash index's values where it counts every
-row off its buckets, and its entries where it tests each bucket's ids
-against a set -- a bit test an entry, about 1.5 ns, but one an entry
-whatever the set: charged its keys, a `/batch` of ten thousand facets on
-a seven-valued field of a million rows was 90 000 rows for some fifteen
-seconds of a core. Ten unindexed facets over a million rows are charged
-10 000 001 with their page. An unfiltered exact `near` its vectors,
-before it measures them (the full build's `ix.len()`, a build's without
+row off its buckets, an ordered index's ranges where it counts every row
+off two searches each, and over a set the less work of two
+([below](#a-facet-over-a-set)). Ten unindexed facets over a million rows
+are charged 10 000 001 with their page. An unfiltered exact `near` its
+vectors, before it measures them (the full build's `ix.len()`, a build's without
 the graph, a point's `near` and a sparse field's every row), its hits
 after as any `near`'s; a sparse field's `near` through `@inverted` the
 postings its dimensions' lists hold, before it walks them
@@ -368,15 +366,52 @@ Supabase's statement timeouts for its `anon` and `authenticated` roles (3
 s and 8 s), with an answer that is the same on every run, on a replica
 and in a test.
 
+*A scan is charged by its length.* A pass asks the rows left once
+(`matching_ids_to`): one whose rows -- the collection's, or the
+candidates an index named -- fit them runs the loop every statement
+outside a budget runs; one that would test every row it names past them
+is refused before it reads one; and only a scan a `limit` or an `id >`
+may stop sooner, over more rows than are left, counts in its loop
+(`test_each`'s `HELD`), stopping one row past the bound. A call's scan had
+paid a `take(room + 1)` a row, and a scoped token's then did: 5
+instructions a tested row, +0.69% of a scan of a million rows as an
+independent harness counted it on the server and +0.46% on the engine
+alone (its rows' filter read a field further in), which wall time hid in
+the layout's 3%. The `limit` is asked where a row matched rather than of
+every row, 3 instructions a row less for every scan, so that the loop
+that counts takes one less than the uncounted one had. By that harness (a
+million rows, eight identities a build, four rounds) a scan is 0.41% fewer
+instructions than main's and one of 200 000 candidates 0.27%, a scoped
+token's the server's token's to 0.00%; its cycles read 1.3 to 1.9% more,
+0.9 to 1.2 with main's loop left as it was: where the code lies. Rejected:
+asking every 1 024 rows, as whether they have passed is a question a row
+too, and it refuses later.
+
+<a id="a-facet-over-a-set"></a>*A facet over a set does the less work of
+two, and is charged it* (`Database::entries_pay`). A hash index tests
+every id of every bucket against the set, one entry a row of the
+collection, `null` filed too; an ordered one the entries its ranges hold;
+and the set's own rows can be read instead. Over a million rows of twelve
+fields in memory a row's read and count took 96 ns, an entry's test 0.85
+and a value read back off its key 52 to 97, so the entries are tested only
+where there are fewer than 128 of them a row of the set past the values.
+Before, the entries were tested whatever the set: 0.86 ms a facet beside
+an owner's 1 000 rows of the million, 0.06 now, and 52 ms against 0.25
+over a field of a million values. Charged its values, a `/batch` of ten
+thousand such facets on a seven-valued field was 90 000 rows for some
+fifteen seconds of a core; charged every entry, a named statement asking
+one beside an owner's page was refused every token at the bound a call has
+unless told, over any collection past 100 000 rows. Where the entries are
+the less work and do not fit the rows left, the set's rows are read and
+charged: slower -- 100 000 rows of the million 74 million instructions for
+19 -- and answered, as it was before there was a bound on them. The
+browser module, which holds no budget, tests the entries as it did.
+
 *What it costs.* The server's token's statements pay nothing new in a
 process that never took a budget: `call_room()` is `usize::MAX` and
 `examine` one relaxed load; once one was taken, a full token's statement
 takes one thread-local read a pass, never a row. A scoped token's statements
-pay what a call paid: one `examine` a pass, and the scan's `take(room +
-1)` a tested row -- +1.0 ms on a 40.4 ms unindexed scan of a million rows
-(+2.5% on the minimum, +2.2% on the median at a load of 1.8; +1.1% at
-3.2), the other shapes within noise (a count -1.0%, an unindexed `order`
-+0.1%, a `required` lookup +0.5%); a request two thread-local swaps,
+pay the same and one `examine` a pass; a request two thread-local swaps,
 and one more pair for `examined_across`. The first form counted the
 budgets alive in one atomic (`call::BOUNDED`), bumped up and down by
 every scoped request and read by every statement: one cache line moving
@@ -399,11 +434,11 @@ EXAMPLE=rows MODES=scoped,token,get`, eight identities a build, seven
 rounds, at a load of 3.3-3.4): a scoped get by id +109 (+0.36%), the
 server's token's +68 (+0.27%), an open server's +13 (+0.06%), each inside
 two standard errors; main against itself read -90, +63 and +9. The
-browser module, which has no named statements and so no budget, +56
-bytes (+66 brotli, noise): its text index sums no list
+browser module, which has no named statements and so no budget, +48
+bytes (-131 brotli, noise): its text index sums no list
 (`cfg!(feature = "statements")`), where summed the lists were 0.8 KB of
-it. fennec-server's code +2.5 KB, its stripped file the 7 606.6 KB it
-was.
+it. fennec-server's code +4.2 KB of 5 558, its stripped macOS file a page
+of 16 KB more.
 
 *Rejected.* Off by default, documented as advised: 1.x only grows a
 frozen surface, so a refusal turned on after 1.0 narrows `/query`, a

@@ -13781,11 +13781,13 @@ impl Database {
         };
         let want = cap.unwrap_or(usize::MAX);
 
-        // What a call's statements may still examine (`--call-max-rows`),
-        // `usize::MAX` for every other statement, whose loops are the ones
-        // they were: a call's take one row past its room, and is refused
-        // for it below. A comparison a row in every statement's loop cost
-        // the scan 0.3-1.7% in turns against main.
+        // What this thread's budget has left (`--call-max-rows`,
+        // `--request-max-rows`), `usize::MAX` outside one: asked once a
+        // pass, by the pass's length, never a row. A pass no longer than
+        // the room runs the loop every other statement's runs, and one past
+        // it that would test every row it names is refused before it reads
+        // one. A `take(room + 1)` around every scoped scan was 5
+        // instructions a row, 0.69% of a scan of a million.
         let room = self.call_room();
         let Some(f) = filter else {
             plan(|| "filter: none, rows in id order".into());
@@ -13840,12 +13842,16 @@ impl Database {
                 self.examine(b.len())?;
                 return Ok(b);
             }
-            Some((b, false)) => {
-                let b = b.into_iter();
-                tested = match room {
-                    usize::MAX => test_each(b, want, &test, &ctx, &mut out)?,
-                    _ => test_each(b.take(room + 1), want, &test, &ctx, &mut out)?,
-                };
+            Some((mut b, false)) => {
+                if b.len() > room {
+                    if want == usize::MAX {
+                        self.examine(b.len())?;
+                    }
+                    // A cap may stop it within the room: one row past it is
+                    // refused below.
+                    b.truncate(room + 1);
+                }
+                tested = test_each::<false>(b.into_iter(), want, 0, &test, &ctx, &mut out)?;
                 false
             }
             // No index: the full scan, read lazily so a cap stops it early,
@@ -13854,14 +13860,20 @@ impl Database {
                 // The browser leaves it out: 0.4 KB brotli of its module,
                 // for collections it holds in memory.
                 #[cfg(not(target_arch = "wasm32"))]
-                let ids = c
-                    .store
-                    .iter_ids_from(f.conjunct_id_floor(params).unwrap_or(0));
+                let from = f.conjunct_id_floor(params).unwrap_or(0);
+                #[cfg(not(target_arch = "wasm32"))]
+                let ids = c.store.iter_ids_from(from);
                 #[cfg(target_arch = "wasm32")]
-                let ids = c.store.iter_ids();
-                tested = match room {
-                    usize::MAX => test_each(ids, want, &test, &ctx, &mut out)?,
-                    _ => test_each(ids.take(room + 1), want, &test, &ctx, &mut out)?,
+                let (from, ids) = (0, c.store.iter_ids());
+                let rows = c.store.len();
+                if rows > room && from == 0 && want == usize::MAX {
+                    self.examine(rows)?;
+                }
+                // How far a cap or an id floor lets a pass past the room go
+                // is not known: its loop alone asks, as it counts.
+                tested = match rows > room {
+                    true => test_each::<true>(ids, want, room, &test, &ctx, &mut out)?,
+                    false => test_each::<false>(ids, want, 0, &test, &ctx, &mut out)?,
                 };
                 true
             }
@@ -16735,7 +16747,7 @@ impl Database {
                 if !exact {
                     let test = Filter::new(c, f, ctx);
                     let mut out = Vec::with_capacity(ids.len());
-                    test_each(ids.into_iter(), usize::MAX, &test, ctx, &mut out)?;
+                    test_each::<false>(ids.into_iter(), usize::MAX, 0, &test, ctx, &mut out)?;
                     ids = out;
                 }
             }
@@ -16766,7 +16778,8 @@ impl Database {
     /// A field with a hash index over a type whose bucket is exactly its
     /// value -- text, int, bool, timestamp -- is counted from the buckets:
     /// each bucket's length over every row, or how many of its documents
-    /// the set holds. Anything else, a path or a list among them, reads the
+    /// the set holds, where that is less work than reading the set's rows
+    /// (`Database::entries_pay`). Anything else, a path or a list among them, reads the
     /// field of every row, a list counting once a row for each value it
     /// holds. `null` is a value: a row whose field is null is counted
     /// under it, so a scalar field's counts add up to the rows.
@@ -16854,13 +16867,9 @@ impl Database {
             // row a page charged, and a thousand over json paths took 7.5 s
             // of 100 000 rows. A pass reading the field of each row of its
             // set is charged those rows; one over a hash index's buckets,
-            // its values where it counts every row, its entries where it
-            // tests each against a set: a bit test, about 1.5 ns, but one
-            // an entry -- charged its keys, a `/batch` of ten thousand such
-            // facets over a million rows was 90 000 rows for some fifteen
-            // seconds of a core.
+            // its values where it counts every row, its entries -- a row
+            // each, `null` filed too -- where it tests each against a set.
             if let Some(bounds) = &f.ranges {
-                self.examine(rows as usize)?;
                 return self.facet_ranges(c, f, (pos, keys), bounds, ids, all, member);
             }
             let bucketed = keys.is_none()
@@ -16873,16 +16882,13 @@ impl Database {
             // first row holding it -- in id order, as the rows come --
             // wrote it.
             let fold = keys.is_none().then(|| field.case_fold()).flatten();
+            let entries = c.store.len();
             let ix = bucketed.then(|| c.hash(&f.field)).transpose()?.flatten();
-            // Over every row, a bucket's count is its length: its values.
-            // Over a set, every id of every bucket is tested against it:
-            // its entries, which grow with the rows.
+            let ix = ix.filter(|ix| all || self.entries_pay(rows, entries, ix.len()));
             self.examine(match ix {
                 None => rows as usize,
-                // A build with no named statements charges nothing: no walk
-                // of the buckets for it.
-                Some(ix) if all || !cfg!(feature = "statements") => ix.len(),
-                Some(ix) => ix.iter().map(|(_, d)| d.len()).sum(),
+                Some(ix) if all => ix.len(),
+                Some(_) => entries,
             })?;
             if let Some(ix) = ix {
                 if !all && member.is_none() {
@@ -17037,7 +17043,8 @@ impl Database {
     /// range, the ranges in order. Through the field's ordered index when
     /// every bound is a key it holds exactly -- each range two searches and
     /// the chunks between over every row, its entries walked against the
-    /// set otherwise -- and by reading the field of every row else, a list
+    /// set otherwise, where that is less work than reading the set's rows
+    /// -- and by reading the field of every row else, a list
     /// counting once a row in each range a value of it falls in.
     #[allow(clippy::too_many_arguments)]
     fn facet_ranges(
@@ -17050,6 +17057,7 @@ impl Database {
         all: bool,
         member: &mut Option<Vec<u64>>,
     ) -> Result<FacetValues> {
+        let rows = if all { c.store.len() } else { ids.len() } as u64;
         let field = &c.schema.fields[pos];
         let numeric = |t: &DataType| {
             matches!(
@@ -17067,7 +17075,7 @@ impl Database {
                 f.field, f.field
             )));
         }
-        let mut counts = None;
+        let (mut counts, mut entries) = (None, 0);
         if let (None, Some(ix)) = (keys, c.sorted_index(&f.field)?) {
             let mut at = Vec::with_capacity(bounds.len());
             for b in bounds {
@@ -17076,14 +17084,29 @@ impl Database {
                     None => break,
                 }
             }
+            // Over a set, the entries its ranges hold are each tested
+            // against it, or its own rows read, whichever is less work.
             if at.len() == bounds.len() {
-                if !all && member.is_none() {
-                    *member = Some(member_bits(ids));
+                if !all && cfg!(feature = "statements") {
+                    let held = ix.range_counts(&at, None);
+                    entries = held.map_or(0, |n| n.iter().sum::<u64>() as usize);
                 }
-                counts = ix.range_counts(&at, if all { None } else { member.as_deref() });
+                if all || self.entries_pay(rows, entries, 0) {
+                    if !all && member.is_none() {
+                        *member = Some(member_bits(ids));
+                    }
+                    counts = ix.range_counts(&at, if all { None } else { member.as_deref() });
+                }
             }
         }
         let indexed = counts.is_some();
+        // Two searches a range over every row, charged as a hash index's
+        // value is. The entries fit the rows left, as `entries_pay` asked.
+        self.examine(match indexed {
+            true if all => bounds.len() - 1,
+            true => entries,
+            false => rows as usize,
+        })?;
         let counts = match counts {
             Some(n) => n,
             None => {
@@ -18174,7 +18197,11 @@ fn build_path_index(c: &mut Collection, path: &str) -> Result<()> {
 
 /// Tests `ids` against `test` until `want` of them match, pushing those
 /// onto `out`: how many it tested. A filter's candidates and the scan, the
-/// one loop each always was; a call bounds it by a `take` around `ids`.
+/// one loop each always was; `HELD`, a scan that may pass the rows its
+/// budget has left, `room`, stops one past them. `want` is asked where a
+/// row matched rather than of every row, 3 instructions a row less, so that
+/// a scan `HELD` takes one less than an unbounded one took before; the
+/// browser module asks it of every row, as it did, 81 bytes less of it.
 ///
 /// Natively a function of its own. Inlined, the loop took its registers
 /// from the function around it, and any change to the binding ahead of it
@@ -18185,21 +18212,32 @@ fn build_path_index(c: &mut Collection, path: &str) -> Result<()> {
 /// instructions a scan. The browser module keeps it inlined, as it was.
 #[cfg_attr(target_arch = "wasm32", inline(always))]
 #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
-fn test_each(
+fn test_each<const HELD: bool>(
     ids: impl Iterator<Item = DocId>,
     want: usize,
+    room: usize,
     test: &Filter,
     ctx: &EvalCtx,
     out: &mut Vec<DocId>,
 ) -> Result<usize> {
+    let every = cfg!(target_arch = "wasm32");
     let mut tested = 0usize;
+    if !every && want == 0 {
+        return Ok(0);
+    }
     for id in ids {
-        if out.len() >= want {
+        if every && out.len() >= want {
             break;
         }
         tested += 1;
         if test.matches(id, ctx)? {
             out.push(id);
+            if !every && out.len() >= want {
+                break;
+            }
+        }
+        if HELD && tested > room {
+            break;
         }
     }
     Ok(tested)
@@ -18217,6 +18255,12 @@ impl Database {
     #[inline(always)]
     fn examine(&self, _: usize) -> Result<()> {
         Ok(())
+    }
+
+    /// The browser module's facet counts by the index it has, as it did.
+    #[inline(always)]
+    fn entries_pay(&self, _: u64, _: usize, _: usize) -> bool {
+        true
     }
 }
 

@@ -475,7 +475,25 @@ impl Database {
         }
         Ok(())
     }
+
+    /// Whether a facet over a set of `rows` tests an index's `entries`, of
+    /// `values` distinct values, against it, rather than read the set's own
+    /// rows: only where that is the less work, and fits the rows left -- it
+    /// is charged each entry, and the set its rows. Over a million rows of
+    /// ten fields, a row's read took 96 ns, an entry's test 0.85 and a
+    /// value read back off its key 52 to 97: a set of 1 000 rows walked
+    /// every entry, 0.86 ms, for what its rows tell in 0.1, and charged
+    /// them a call at its default bound was refused it.
+    pub(super) fn entries_pay(&self, rows: u64, entries: usize, values: usize) -> bool {
+        entries <= self.call_room()
+            && rows.saturating_sub(values as u64) >= entries as u64 / ENTRIES_A_ROW
+    }
 }
+
+/// The entries of an index tested against a set in the time one of its rows
+/// is read ([`Database::entries_pay`]): 113 as measured, and past it, so
+/// that reading the rows is never the slower way.
+const ENTRIES_A_ROW: u64 = 128;
 
 /// Whether this thread runs a call's body (or a write-bound statement's
 /// runs), whose budget the runs it wakes share: anywhere else -- a request
