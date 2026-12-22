@@ -354,6 +354,9 @@ impl SparseIndex {
     pub fn postings_count(&self) -> usize {
         match self.never {}
     }
+    pub fn postings_of(&self, query: &[(u32, f32)]) -> usize {
+        match self.never {}
+    }
     pub fn memory_bytes(&self) -> usize {
         match self.never {}
     }

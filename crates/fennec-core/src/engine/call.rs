@@ -22,7 +22,7 @@
 //! text with the claims it is handed.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
 use super::{Database, NoRow};
@@ -305,8 +305,8 @@ impl Database {
     }
 
     /// `f` -- a call's body run under the write lock -- with this thread's
-    /// rows bounded by `--call-max-rows` and the call counted among the
-    /// process's budgets ([`BOUNDED`]), both given back as it returns and as
+    /// rows bounded by `--call-max-rows` ([`ARMED`] set), given back as it
+    /// returns and as
     /// a panic unwinds out of it alike -- a request's budget among them,
     /// its rows left as they were before the call: given back only on a return, a hook's panic left the
     /// bound set, and every later statement of the database, a plain `get`
@@ -314,7 +314,7 @@ impl Database {
     /// again -- a connection's panic must unwind alone. [`Bound`]'s work,
     /// for a body that takes the database whole.
     pub(super) fn bounded<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let before = hold(self.call_max_rows, Of::Call);
+        let before = hold(self.call_max_rows, self.call_max_rows, Of::Call);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         give_back(before);
         r.unwrap_or_else(|p| std::panic::resume_unwind(p))
@@ -452,9 +452,9 @@ impl Database {
     /// both.
     #[inline]
     pub(super) fn call_room(&self) -> usize {
-        match BOUNDED.load(Relaxed) {
-            0 => usize::MAX,
-            _ => LEFT.get(),
+        match ARMED.load(Relaxed) {
+            false => usize::MAX,
+            true => LEFT.get(),
         }
     }
 
@@ -463,7 +463,7 @@ impl Database {
     /// request's (`--request-max-rows`).
     #[inline]
     pub(super) fn examine(&self, n: usize) -> Result<()> {
-        if BOUNDED.load(Relaxed) == 0 {
+        if !ARMED.load(Relaxed) {
             return Ok(());
         }
         let left = LEFT.get();
@@ -481,7 +481,7 @@ impl Database {
 /// runs), whose budget the runs it wakes share: anywhere else -- a request
 /// of a scoped token among them -- they take one of their own.
 pub(super) fn in_call() -> bool {
-    BOUNDED.load(Relaxed) != 0 && CAP.get().1 == Of::Call
+    ARMED.load(Relaxed) && CAP.get().1 == Of::Call
 }
 
 /// A statement past its thread's budget: a query error naming the bound
@@ -529,15 +529,25 @@ thread_local! {
     /// The bound [`LEFT`] counts down from, and whose it is: what a refusal
     /// names. Read only by one, and by [`in_call`].
     static CAP: Cell<(usize, Of)> = const { Cell::new((usize::MAX, Of::Nothing)) };
+    /// Inside [`examined_across`], the rows the request's last run left,
+    /// `usize::MAX` before its first; `None` outside.
+    static CARRIED: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-/// The budgets alive in the process, a call's and a request's alike: while
-/// none is, a statement asks nothing more of them -- one relaxed load a
-/// pass -- and while one is, the rows left are its thread's ([`LEFT`]).
-/// The process's, not a database's: a request's budget is taken before its
+/// Whether a budget, a call's or a request's, was ever taken in the
+/// process: until one is, a statement asks nothing more of them -- one
+/// relaxed load a pass -- and from then on its own thread's rows left
+/// ([`LEFT`], `usize::MAX` outside a budget). Set once and never cleared,
+/// so after the first it is only read and its line stays in every core's
+/// cache: a count of the budgets alive, bumped up and down by every scoped
+/// request, made the line move between the connection threads at each of
+/// them, and every statement's load of it miss -- +73 to +127 ns a request
+/// of 2.5 to 5 us on eight threads in a stand-alone measurement, where a
+/// flag read and never written cost nothing (`docs/design/quotas.md`). The
+/// process's, not a database's: a request's budget is taken before its
 /// database is known to the engine, and a tenant node's requests reach
 /// many databases.
-static BOUNDED: AtomicUsize = AtomicUsize::new(0);
+static ARMED: AtomicBool = AtomicBool::new(false);
 
 /// This thread's budget before [`hold`] replaced it, given back by
 /// [`give_back`].
@@ -547,32 +557,34 @@ struct Held {
     cap: (usize, Of),
 }
 
-/// This thread's budget set to `cap` rows of `of`'s, counted among the
-/// process's; the one it replaces handed back.
-fn hold(cap: usize, of: Of) -> Held {
-    BOUNDED.fetch_add(1, Relaxed);
+/// This thread's budget set to `left` of `cap` rows of `of`'s, [`ARMED`]
+/// set if it was not; the one it replaces handed back.
+fn hold(left: usize, cap: usize, of: Of) -> Held {
+    // Read before it is written: written by every budget, the line moved
+    // as a count's did.
+    if !ARMED.load(Relaxed) {
+        ARMED.store(true, Relaxed);
+    }
     Held {
-        left: LEFT.replace(cap),
+        left: LEFT.replace(left),
         cap: CAP.replace((cap, of)),
     }
 }
 
-/// What [`hold`] replaced put back, and the budget it held counted out.
+/// What [`hold`] replaced put back.
 fn give_back(h: Held) {
     LEFT.set(h.left);
     CAP.set(h.cap);
-    BOUNDED.fetch_sub(1, Relaxed);
 }
 
 /// A call's body reading over a database, its rows bounded on this thread
-/// by `--call-max-rows` and the call counted among the process's budgets,
-/// both given back as it is dropped -- on a return and on a panic unwinding
+/// by `--call-max-rows`, given back as it is dropped -- on a return and on a panic unwinding
 /// out of the body alike.
 struct Bound(Held);
 
 impl Bound {
     fn new(db: &Database) -> Self {
-        Bound(hold(db.call_max_rows, Of::Call))
+        Bound(hold(db.call_max_rows, db.call_max_rows, Of::Call))
     }
 }
 
@@ -590,9 +602,15 @@ impl Drop for Bound {
 /// `--call-max-rows` alone, and gives the request back the rows it had.
 /// `0` holds nothing: no budget is taken, and the request's statements ask
 /// nothing more than they did.
+/// Inside [`examined_across`], it starts from the rows the request's run
+/// before it left.
 #[must_use = "the budget is given back as the guard is dropped"]
 pub fn examined_at_most(rows: usize) -> Examined {
-    Examined((rows != 0).then(|| hold(rows, Of::Request)))
+    if rows == 0 {
+        return Examined(None);
+    }
+    let left = CARRIED.get().map_or(rows, |left| left.min(rows));
+    Examined(Some(hold(left, rows, Of::Request)))
 }
 
 /// A request's budget, held on this thread until it is dropped
@@ -602,8 +620,43 @@ pub struct Examined(Option<Held>);
 impl Drop for Examined {
     fn drop(&mut self) {
         if let Some(h) = self.0 {
+            // Inside `examined_across`: what this run left, the next's.
+            if CARRIED.get().is_some() {
+                CARRIED.set(Some(LEFT.get()));
+            }
             give_back(h);
         }
+    }
+}
+
+/// The runs of one request -- a `Fennec-Wait` write's, run again as the
+/// rows it waits for may have come -- held to one `--request-max-rows`
+/// between them, until the guard is dropped: each [`examined_at_most`]
+/// taken on this thread inside it starts from the rows the one before it
+/// left. Given a budget each, a write held 30 s ran a scan of the bound at
+/// every wake, its rows charged to no one.
+#[must_use = "the runs share a budget until the guard is dropped"]
+pub fn examined_across() -> Across {
+    Across(CARRIED.replace(Some(usize::MAX)))
+}
+
+/// The runs of one request held to one budget ([`examined_across`]).
+pub struct Across(Option<usize>);
+
+impl Drop for Across {
+    fn drop(&mut self) {
+        CARRIED.set(self.0);
+    }
+}
+
+/// The bound of the request's budget this thread holds, 0 outside one --
+/// a call's, which a request's runs never take, among them: what a look
+/// made for it elsewhere ([`examined_at_most`] on another thread) is held
+/// to.
+pub fn request_bound() -> usize {
+    match CAP.get() {
+        (n, Of::Request) => n,
+        _ => 0,
     }
 }
 

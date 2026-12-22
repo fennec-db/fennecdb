@@ -6,7 +6,7 @@
 //! passes a call's bound did not count -- each facet, an exact `near`'s
 //! vectors, a `match`'s postings -- counted for both.
 
-use fennec_core::engine::examined_at_most;
+use fennec_core::engine::{examined_across, examined_at_most, request_bound};
 use fennec_core::prelude::*;
 
 fn database(schema: &str) -> Database {
@@ -16,10 +16,11 @@ fn database(schema: &str) -> Database {
     db
 }
 
-/// Each statement of `text` on its own, a block each.
+/// Each statement of `text` on its own, a block each, a point's numbers
+/// read as written.
 fn run(db: &mut Database, text: &str) -> Result<Response> {
     let mut last = Response::Affected(0);
-    for s in fennec_ql::parse(text).expect("parse") {
+    for s in fennec_ql::parse_for(db, text).expect("parse") {
         last = db.execute(&s)?;
     }
     Ok(last)
@@ -112,6 +113,33 @@ fn a_call_inside_it_is_held_to_its_own_rows_and_gives_the_rest_back() {
     assert!(e.contains("--call-max-rows"), "{e}");
 }
 
+/// A held write's runs (`Fennec-Wait`) are one request's: each starts
+/// from the rows the one before left, and the bound its looks are held to
+/// is the request's.
+#[test]
+fn the_runs_of_one_request_share_its_budget() {
+    let mut db = thousand();
+    let all = "get t select n where n = 999";
+    assert_eq!(request_bound(), 0);
+    let across = examined_across();
+    {
+        let _rows = examined_at_most(1500);
+        assert_eq!(request_bound(), 1500);
+        run(&mut db, all).unwrap();
+    }
+    {
+        let _rows = examined_at_most(1500);
+        refused(run(&mut db, all));
+    }
+    drop(across);
+    assert_eq!(request_bound(), 0);
+    // Outside it, each request its own.
+    for _ in 0..2 {
+        let _rows = examined_at_most(1500);
+        run(&mut db, all).unwrap();
+    }
+}
+
 #[test]
 fn a_panic_gives_the_budget_back() {
     let mut db = thousand();
@@ -163,6 +191,83 @@ fn an_exact_near_is_charged_the_vectors_it_measured() {
     assert!(within(&mut db, 301, exact).is_ok());
     // The graph's walk is charged its rows alone.
     assert!(within(&mut db, 1, "get v near e [1, 1] limit 1").is_ok());
+}
+
+#[test]
+fn a_facet_over_a_hash_index_and_a_set_is_charged_its_entries() {
+    let mut db = database("create collection h (k text @hash)");
+    let rows: Vec<String> = (0..1000).map(|i| format!("{{k: 'v{}'}}", i % 7)).collect();
+    run(&mut db, &format!("put h [{}]", rows.join(", "))).unwrap();
+    // The filter's bucket names 143 rows; the facet then tests every id of
+    // every bucket against them, a thousand entries for seven values.
+    let q = "get h select k where k = 'v1' facet k limit 1";
+    refused(within(&mut db, 1_000, q));
+    assert!(within(&mut db, 1_200, q).is_ok());
+}
+
+#[test]
+fn a_sparse_near_is_charged_its_vectors_or_its_postings() {
+    let mut db = database("create collection s (n int, e sparse<8> @inverted)");
+    let rows: Vec<String> = (0..300)
+        .map(|i| format!("{{n: {i}, e: '{{1:{}}}/8'}}", i + 1))
+        .collect();
+    run(&mut db, &format!("put s [{}]", rows.join(", "))).unwrap();
+    // Every vector scored for its ten rows, then the ten.
+    let exact = "get s near e '{1:1}/8' exact limit 10";
+    refused(within(&mut db, 309, exact));
+    assert!(within(&mut db, 310, exact).is_ok());
+    // Through the index, the list of a dimension every vector holds.
+    let walked = "get s near e '{1:1}/8' limit 10";
+    refused(within(&mut db, 309, walked));
+    assert!(within(&mut db, 310, walked).is_ok());
+    // A dimension no vector holds reads nothing.
+    assert!(within(&mut db, 1, "get s near e '{2:1}/8' limit 10").is_ok());
+}
+
+#[test]
+fn a_point_index_s_walk_is_charged_the_rows_its_filter_tested() {
+    let mut db = database("create collection g (n int, loc geo @geo)");
+    // Farther from the point as `n` grows: a filter on `n >= 200` passes
+    // none of the walk's first two hundred rows.
+    let rows: Vec<String> = (0..2000)
+        .map(|i| format!("{{n: {i}, loc: [{}, 0.5]}}", 0.5 + i as f64 * 0.001))
+        .collect();
+    run(&mut db, &format!("put g [{}]", rows.join(", "))).unwrap();
+    let q = "get g select n where n >= 200 near loc [0.5, 0.5] limit 1";
+    refused(within(&mut db, 200, q));
+    assert!(within(&mut db, 201, q).is_ok());
+}
+
+/// A call's body is charged the passes a call's bound did not count before
+/// `--request-max-rows` came: v0.2.0 answered both calls below over these
+/// rows at any `--call-max-rows` (`docs/design/compatibility.md`).
+#[test]
+fn a_call_is_charged_its_facets_and_postings() {
+    let mut db = database("create collection d (body text @text)");
+    let rows: Vec<String> = (0..500)
+        .map(|i| match i % 5 {
+            0 => format!("{{body: 'apple pie {i}'}}"),
+            _ => format!("{{body: 'pear tart {i}'}}"),
+        })
+        .collect();
+    run(&mut db, &format!("put d [{}]", rows.join(", "))).unwrap();
+    run(
+        &mut db,
+        "create statement m() public as begin get d select body match body 'pear' limit 1 end",
+    )
+    .unwrap();
+    run(
+        &mut db,
+        "create statement f() public as begin get d select body facet body limit 1 end",
+    )
+    .unwrap();
+    for (call, read) in [("call m", 400), ("call f", 500)] {
+        db.set_call_max_rows(read - 1);
+        let e = run(&mut db, call).unwrap_err().to_string();
+        assert!(e.contains("--call-max-rows"), "{call}: {e}");
+        db.set_call_max_rows(read + 1);
+        assert!(run(&mut db, call).is_ok(), "{call}");
+    }
 }
 
 #[test]

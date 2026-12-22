@@ -368,6 +368,21 @@ impl SparseIndex {
         self.lists.iter().map(|l| l.docs.len()).sum()
     }
 
+    /// The postings the lists of `query`'s dimensions hold, summed: what a
+    /// `near` reading them is charged before it walks one
+    /// (`--call-max-rows`, `--request-max-rows`). A build with no named
+    /// statements holds no budget, and sums nothing.
+    pub fn postings_of(&self, query: &[(u32, f32)]) -> usize {
+        if !cfg!(feature = "statements") {
+            return 0;
+        }
+        query
+            .iter()
+            .filter_map(|&(i, _)| self.list(i))
+            .map(|l| l.docs.len())
+            .sum()
+    }
+
     /// The lists and the map to them as they sit in memory. Not RSS -- the
     /// same caveat as `Database::memory_bytes`.
     pub fn memory_bytes(&self) -> usize {

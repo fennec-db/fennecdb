@@ -47,7 +47,10 @@ pub use bound::{HookRuns, Ran, Runs, RUNS_KEPT};
 #[cfg(feature = "statements")]
 mod call;
 #[cfg(feature = "statements")]
-pub use call::{claims_carried, examined_at_most, CallRead, Callee, Examined};
+pub use call::{
+    claims_carried, examined_across, examined_at_most, request_bound, Across, CallRead, Callee,
+    Examined,
+};
 #[cfg(feature = "statements")]
 mod due;
 #[cfg(feature = "statements")]
@@ -15171,12 +15174,18 @@ impl Database {
         }
         let budget = (c.store.len() / 8).max(want);
         let (mut out, mut met) = (Vec::new(), 0usize);
+        // Each row the walk meets is tested against the filter, charged as
+        // a scan's tested rows are: stopped past the rows left, refused.
+        let room = self.call_room();
         ix.nearest(
             from,
             max,
             &mut |id| c.store.read_point(id, pos),
             &mut |id, d| {
                 met += 1;
+                if met > room {
+                    return self.examine(met).map(|()| false);
+                }
                 if test.is_some() && met > budget {
                     return Ok(false);
                 }
@@ -15187,6 +15196,9 @@ impl Database {
             },
         )?;
         let gave_up = met > budget;
+        // The rows it keeps are charged as `near`'s hits are; those it
+        // tested and passed by, here.
+        self.examine(if gave_up { met } else { met - out.len() })?;
         plan(|| {
             let then = if gave_up { ", gave up" } else { "" };
             format!(
@@ -15334,6 +15346,10 @@ impl Database {
                 .is_none_or(|l| l.binary_search(&id).is_ok())
         };
         if let Some(ix) = ix.filter(|_| !near.exact) {
+            // Charged the postings its dimensions' lists hold before it
+            // walks them, as `match` is charged its terms': a dimension
+            // every document has reads every row for its page.
+            self.examine(ix.postings_of(&q))?;
             let hits = ix.search(&q, want, &accept);
             plan(|| {
                 format!(
@@ -15354,6 +15370,11 @@ impl Database {
             .schema
             .field_pos(field)
             .expect("an indexed field is in the schema");
+        // Every vector measured, charged before it is, as a dense exact
+        // scan is; a filter's rows were charged by `matching_ids`.
+        if allowed.is_none() {
+            self.examine(c.store.len())?;
+        }
         let mut hits = Vec::new();
         for id in c.store.iter_ids() {
             if !accept(id) {
@@ -16830,8 +16851,11 @@ impl Database {
             // row a page charged, and a thousand over json paths took 7.5 s
             // of 100 000 rows. A pass reading the field of each row of its
             // set is charged those rows; one over a hash index's buckets,
-            // its values, each bucket's walk a bit test an entry as an
-            // index's walks go uncharged.
+            // its values where it counts every row, its entries where it
+            // tests each against a set: a bit test, about 1.5 ns, but one
+            // an entry -- charged its keys, a `/batch` of ten thousand such
+            // facets over a million rows was 90 000 rows for some fifteen
+            // seconds of a core.
             if let Some(bounds) = &f.ranges {
                 self.examine(rows as usize)?;
                 return self.facet_ranges(c, f, (pos, keys), bounds, ids, all, member);
@@ -16847,7 +16871,14 @@ impl Database {
             // wrote it.
             let fold = keys.is_none().then(|| field.case_fold()).flatten();
             let ix = bucketed.then(|| c.hash(&f.field)).transpose()?.flatten();
-            self.examine(ix.map_or(rows as usize, HashIndex::len))?;
+            // Over every row, a bucket's count is its length: its values.
+            // Over a set, every id of every bucket is tested against it:
+            // its entries, which grow with the rows.
+            self.examine(match ix {
+                None => rows as usize,
+                Some(ix) if all => ix.len(),
+                Some(ix) => ix.iter().map(|(_, d)| d.len()).sum(),
+            })?;
             if let Some(ix) = ix {
                 if !all && member.is_none() {
                     *member = Some(member_bits(ids));
