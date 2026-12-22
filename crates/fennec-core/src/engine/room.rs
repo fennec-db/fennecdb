@@ -40,7 +40,16 @@
 //!
 //! Native builds have no reserve and are never short: a server is held to
 //! `--max-memory` before a write (`fennec_http`'s `over_ceiling`) and to a
-//! tenant's quota as it lands.
+//! tenant's quota as it lands. There [`read_on`] counts down instead: a
+//! request's thread is handed a number of values to read into
+//! ([`Values::budget`], fennec-http's `Config::max_values`), each JSON value,
+//! token and expression one and a vector's `f32`s one in eight, and what
+//! reads past it is refused before anything runs ([`PAST_VALUES`]). A 64
+//! MiB body of `[0,0,..]` was 33.5 M values, 1.07 GiB a parameter list and
+//! more than 3 GiB as a `json` field's or an MCP tool's, against 64 MiB
+//! read (docs/design/http.md#a-bodys-values). A thread handed none -- a
+//! replica's apply, an open, a schedule, the shell -- counts from
+//! `u64::MAX` and is refused nothing.
 
 use super::*;
 use std::sync::atomic::AtomicBool;
@@ -73,11 +82,148 @@ pub fn asked_back() {
 /// the statement with it, before it runs -- once the module gave its reserve
 /// up since the call asked it back, where reading on would make the rest
 /// of what it reads from memory the module has no more of.
+#[cfg(target_arch = "wasm32")]
 #[inline(always)]
 pub fn read_on() -> Result<()> {
     match SPENT.load(Relaxed) {
         true => Err(refused()),
         false => Ok(()),
+    }
+}
+
+/// What reads a statement or its parameters, asked once a value it makes:
+/// refused -- the request with it, before anything runs -- once the
+/// thread's budget ([`Values`]) is spent. One thread-local countdown: a
+/// value cost 0.7-0.9 ns more to read on macOS, where a thread-local is a
+/// call, and nothing measurable on a document of 1 KiB.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+pub fn read_on() -> Result<()> {
+    LEFT.with(|left| match left.get() {
+        0 => Err(past_values()),
+        // Above 0: the arm before takes 0.
+        #[allow(clippy::arithmetic_side_effects)]
+        n => {
+            left.set(n - 1);
+            Ok(())
+        }
+    })
+}
+
+/// How a refusal for values past a request's budget begins: what a server
+/// tells a 413 by (`fennec_http::api::status_of`), and refuses before any
+/// fsync wait (`api::refusal_read`).
+#[cfg(not(target_arch = "wasm32"))]
+pub const PAST_VALUES: &str = "the body reads into";
+
+#[cfg(not(target_arch = "wasm32"))]
+std::thread_local! {
+    /// The values this thread may still read into: `u64::MAX`, never
+    /// reached, on a thread handed no budget.
+    static LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+    /// The budget it was handed, for the refusal's words alone.
+    static CEILING: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// The refusal of a value past the thread's budget, naming it.
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+fn past_values() -> Error {
+    let n = CEILING.with(|c| c.get());
+    Error::Query(format!(
+        "{PAST_VALUES} more than {n} values, the ceiling is {n}"
+    ))
+}
+
+/// Gives `n` values back to the thread's budget: what a quick reading of a
+/// list charged before it found the list was not its own -- a string among
+/// the numbers, a rounding hidden -- for the general reading to charge
+/// again, one each.
+#[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
+pub fn give_back(n: u64) {
+    LEFT.with(|l| l.set(l.get().saturating_add(n)));
+}
+
+/// What a quick reading of a list charged ([`read_on`]), given back
+/// ([`give_back`]) as it drops unless the list was read: on every way out
+/// of the reading, where a count kept by hand missed one.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Charged(pub u64);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Charged {
+    /// One more charged, or the refusal past the budget.
+    #[inline(always)]
+    pub fn one(&mut self) -> Result<()> {
+        read_on()?;
+        // As many as `read_on` let through: under `u64::MAX`.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.0 += 1;
+        }
+        Ok(())
+    }
+
+    /// The list was read: what it charged stays charged.
+    #[inline(always)]
+    pub fn kept(&mut self) {
+        self.0 = 0;
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Charged {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            give_back(self.0);
+        }
+    }
+}
+
+/// The values the thread's readers may make ([`read_on`]) while this
+/// lives, and the count it found given back as it drops -- a panic's
+/// unwinding too: a server's request reads into [`Values::budget`] of its
+/// `max_values`, and what the engine reads of its own inside one --
+/// a named statement's stored text, read again at an open or a
+/// definition -- into [`Values::unbounded`], so that no read of what a
+/// write took is refused, nor a stored statement inside a larger request.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use = "the budget holds while it lives"]
+pub struct Values {
+    left: u64,
+    ceiling: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Values {
+    /// `n` values to read into, the request's whole: the `n + 1`th is
+    /// refused.
+    pub fn budget(n: usize) -> Values {
+        Values::set(n as u64)
+    }
+
+    /// No count while it lives: what was spent before stays spent after.
+    pub fn unbounded() -> Values {
+        Values::set(u64::MAX)
+    }
+
+    fn set(n: u64) -> Values {
+        Values {
+            left: LEFT.with(|l| l.replace(n)),
+            ceiling: CEILING.with(|c| c.replace(n)),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Values {
+    fn drop(&mut self) {
+        LEFT.with(|l| l.set(self.left));
+        CEILING.with(|c| c.set(self.ceiling));
     }
 }
 

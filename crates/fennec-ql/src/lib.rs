@@ -79,6 +79,11 @@ pub fn stored_definition(text: &str) -> Result<(u64, fennec_core::named::Definit
         }
     }
     let _reading = Reading(STORED.with(|s| s.replace(true)));
+    // The database's own text, read again at an open, an adoption or a
+    // definition: never charged to a request it is read inside of, so no
+    // read refuses what a write took (`fennec_core::engine::Values`).
+    #[cfg(not(target_arch = "wasm32"))]
+    let _own = fennec_core::engine::Values::unbounded();
     let quick = definition(text)?;
     let digest = quick.digest()?;
     if !text.contains('[') {

@@ -5909,8 +5909,8 @@ impl Parser {
 
     fn expr(&mut self) -> Result<Expr> {
         // The browser module stops reading where the call gave its reserve
-        // up: each value a document's (`engine/room.rs`).
-        #[cfg(target_arch = "wasm32")]
+        // up: each value a document's; natively a request stops at its
+        // budget of values (`engine/room.rs`).
         fennec_core::engine::read_on()?;
         self.deepen()?;
         let outer = self.scope();

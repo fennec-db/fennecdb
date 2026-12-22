@@ -770,6 +770,20 @@ fn numbers_at(
     // A number written with a fraction or an exponent: only a list holding
     // one can hide a rounding in a whole `f32`.
     let mut floats = false;
+    // Natively a request's budget of values is charged one at every eighth
+    // `f32`, an eighth of a `Value`; at every second where each number is
+    // kept as written too, eight bytes more, which a json field then takes
+    // as a `Value` each (`read_listed`): a vector field's text is not
+    // charged as a json field's would be, nor the other way. Given back
+    // where the tokens read the list instead, a value each
+    // (`engine/room.rs`).
+    #[cfg(not(target_arch = "wasm32"))]
+    let every = match kept.is_some() {
+        true => 1,
+        false => 7,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut charged = fennec_core::engine::Charged(0);
     let closed = |v: Vec<f32>, end: usize, floats: bool| {
         let hides = floats
             && fennec_core::value::whole_f32s(&v)
@@ -799,6 +813,9 @@ fn numbers_at(
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(x) = fennec_core::num::clinger(b, &mut i, &mut float) {
             floats |= float;
+            if v.len() & every == 0 {
+                charged.one().ok()?;
+            }
             v.push(x as f32);
             if let Some(k) = kept.as_deref_mut() {
                 match float {
@@ -822,7 +839,13 @@ fn numbers_at(
                 }
                 // Past the byte `get` found.
                 #[allow(clippy::arithmetic_side_effects)]
-                Some(b']') => return closed(v, i + 1, floats),
+                Some(b']') => {
+                    let read = closed(v, i + 1, floats);
+                    if read.is_some() {
+                        charged.kept();
+                    }
+                    return read;
+                }
                 _ => return None,
             }
         }
@@ -884,6 +907,10 @@ fn numbers_at(
         let text = src.get(s..i)?;
         floats |= float;
         #[cfg(not(target_arch = "wasm32"))]
+        if v.len() & every == 0 {
+            charged.one().ok()?;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let bits;
         v.push(match float {
             true => {
@@ -920,7 +947,14 @@ fn numbers_at(
             Some(b',') => i += 1,
             // Past the byte `get` found.
             #[allow(clippy::arithmetic_side_effects)]
-            Some(b']') => return closed(v, i + 1, floats),
+            Some(b']') => {
+                let read = closed(v, i + 1, floats);
+                #[cfg(not(target_arch = "wasm32"))]
+                if read.is_some() {
+                    charged.kept();
+                }
+                return read;
+            }
             _ => return None,
         }
     }
@@ -939,6 +973,9 @@ fn values_at(src: &str, b: &[u8], mut i: usize) -> Option<(Vec<fennec_core::valu
     let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
     let space = |i: usize| matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r'));
     let mut v = Vec::new();
+    // A value of the request's budget each, given back where the tokens
+    // read the list instead (`engine/room.rs`).
+    let mut charged = fennec_core::engine::Charged(0);
     // Past the `[` the lexer found at `i`.
     #[allow(clippy::arithmetic_side_effects)]
     {
@@ -1021,6 +1058,7 @@ fn values_at(src: &str, b: &[u8], mut i: usize) -> Option<(Vec<fennec_core::valu
                 }
             }
         };
+        charged.one().ok()?;
         v.push(x);
         while space(i) {
             // Past the space `space` found.
@@ -1035,7 +1073,10 @@ fn values_at(src: &str, b: &[u8], mut i: usize) -> Option<(Vec<fennec_core::valu
             Some(b',') => i += 1,
             // Past the byte `get` found.
             #[allow(clippy::arithmetic_side_effects)]
-            Some(b']') => return Some((v, i + 1)),
+            Some(b']') => {
+                charged.kept();
+                return Some((v, i + 1));
+            }
             _ => return None,
         }
     }
@@ -1659,7 +1700,6 @@ fn lex_with(
                 )));
             }
         };
-        #[cfg(target_arch = "wasm32")]
         room(&mut out)?;
         out.push(Token { tok, pos: start });
     }
@@ -1668,7 +1708,6 @@ fn lex_with(
     {
         chars += b[counted..].iter().filter(|&&x| x & 0xC0 != 0x80).count();
     }
-    #[cfg(target_arch = "wasm32")]
     room(&mut out)?;
     out.push(Token {
         tok: Tok::Eof,
@@ -1690,6 +1729,15 @@ fn room(out: &mut Vec<Token>) -> Result<()> {
     if out.len() == out.capacity() && out.try_reserve(1).is_err() {
         fennec_core::engine::set_short(true);
     }
+    fennec_core::engine::read_on()
+}
+
+/// A token of the request's budget of values (`fennec_core`'s
+/// `engine/room.rs`): natively the list grows as a `Vec` does, and a
+/// request stops reading where its budget is spent.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn room(_: &mut Vec<Token>) -> Result<()> {
     fennec_core::engine::read_on()
 }
 

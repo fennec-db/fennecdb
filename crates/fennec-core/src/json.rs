@@ -699,6 +699,9 @@ fn parse_exact_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
         // A level under the limit its guard holds `depth` to.
         #[allow(clippy::arithmetic_side_effects)]
         Some(b'[') if depth < crate::value::MAX_JSON_DEPTH => {
+            // The list itself is a value: `[[],[],..]` makes one each.
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::engine::read_on()?;
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(v) = exact_numbers(s, i) {
                 return Ok(Value::List(v));
@@ -723,6 +726,10 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
     #[allow(clippy::arithmetic_side_effects)]
     let mut j = *i + 1;
     let mut out = Vec::new();
+    // Each number a value of the request's budget, given back where the
+    // general path reads the list instead -- and charges it again, or
+    // refuses it past the budget (`engine/room.rs`).
+    let mut charged = crate::engine::Charged(0);
     let space = |j: &mut usize| {
         if b.get(*j).is_some_and(|&c| c <= b' ' || c >= 0x80) {
             skip_ws(s, j);
@@ -733,6 +740,7 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
         if !matches!(b.get(j), Some(b'-' | b'0'..=b'9')) {
             return None;
         }
+        charged.one().ok()?;
         let mut float = false;
         out.push(match crate::num::clinger(b, &mut j, &mut float) {
             // Clinger's path takes an integer of no more than 2^53.
@@ -761,6 +769,7 @@ fn exact_numbers(s: &str, i: &mut usize) -> Option<Vec<Value>> {
             #[allow(clippy::arithmetic_side_effects)]
             Some(b']') => {
                 *i = j + 1;
+                charged.kept();
                 return Some(out);
             }
             _ => return None,
@@ -808,8 +817,8 @@ fn parse_value(s: &str, i: &mut usize) -> Result<Value> {
 /// would otherwise take the stack down with a deep enough text.
 fn parse_value_at(s: &str, i: &mut usize, depth: usize) -> Result<Value> {
     // The browser module stops reading where the call gave its reserve up:
-    // a value at a time, made a few bytes each (`engine/room.rs`).
-    #[cfg(target_arch = "wasm32")]
+    // a value at a time, made a few bytes each; natively a request stops at
+    // its budget of values (`engine/room.rs`).
     crate::engine::read_on()?;
     skip_ws(s, i);
     let b = s.as_bytes();
@@ -968,6 +977,10 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
     // whole `f32`s holding one may have rounded it to a whole one, and is
     // read a value at a time, as written where it did (`quick_vector`).
     let mut floats = false;
+    // An `f32` is an eighth of a `Value`: a request's budget is charged one
+    // at each eighth, given back where the general path reads the list
+    // instead -- and charges it again, or refuses it past the budget.
+    let mut charged = crate::engine::Charged(0);
     // A space is looked for only where a byte could start one: a call a
     // side was an eighth of a vector's reading.
     let space = |j: &mut usize| {
@@ -991,6 +1004,9 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
                 }
             }
         };
+        if out.len() & 7 == 0 {
+            charged.one().ok()?;
+        }
         out.push(x as f32);
         space(&mut j);
         match b.get(j) {
@@ -1009,6 +1025,7 @@ fn numbers(s: &str, i: &mut usize) -> Option<Vec<f32>> {
                     return None;
                 }
                 *i = end;
+                charged.kept();
                 return Some(out);
             }
             _ => return None,
@@ -2767,5 +2784,86 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// A request's budget of values natively (`engine/room.rs`): `n`
+    /// values read, the `n + 1`th refused naming the bound, a vector's
+    /// `f32`s one in eight, a quick list given back where the general
+    /// reading takes it, and a thread handed none refused nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_budget_of_values_reads_its_count_and_refuses_the_next() {
+        use crate::engine::{Values, PAST_VALUES};
+        let list = |n: usize| format!("[{}]", vec!["\"a\""; n].join(","));
+        // A parameter list of n strings is n values; its list is no value
+        // of its own (`parse_array_at` at the top).
+        {
+            let _b = Values::budget(1000);
+            assert_eq!(parse_params(&list(1000)).unwrap().len(), 1000);
+        }
+        {
+            let _b = Values::budget(1000);
+            let Err(Error::Query(m)) = parse_params(&list(1001)) else {
+                panic!("1001 values read under a budget of 1000")
+            };
+            assert!(m.starts_with(PAST_VALUES), "{m}");
+            assert!(m.contains("1000"), "{m}");
+        }
+        // A vector: the value, and one for each eighth `f32` begun.
+        let floats = |n: usize| format!("[[{}]]", vec!["0.5"; n].join(","));
+        {
+            let _b = Values::budget(1 + 1000 / 8);
+            assert!(parse_params(&floats(1000)).is_ok());
+        }
+        {
+            let _b = Values::budget(1000 / 8);
+            assert!(parse_params(&floats(1000)).is_err());
+        }
+        // Numbers read as written, a value each, the list one.
+        {
+            let _b = Values::budget(101);
+            assert!(parse_params_exact(&format!("[[{}]]", vec!["7"; 100].join(","))).is_ok());
+        }
+        // A list the quick reading gives up on, a string at its end: what it
+        // charged given back, each element charged once by the general one.
+        {
+            let mixed = format!("[[{},\"x\"]]", vec!["1"; 99].join(","));
+            let _b = Values::budget(101);
+            assert!(parse_params(&mixed).is_ok());
+            let _c = Values::budget(100);
+            assert!(parse_params(&mixed).is_err());
+        }
+        // Empty lists read as written are values too.
+        {
+            let _b = Values::budget(10);
+            assert!(parse_json(&format!("[{}]", vec!["[]"; 10].join(","))).is_err());
+        }
+        // No budget on this thread: nothing refused.
+        assert_eq!(parse_params(&list(100_000)).unwrap().len(), 100_000);
+    }
+
+    /// The count a budget found is given back as it ends, a panic's
+    /// unwinding too, and an unbounded stretch inside one leaves what was
+    /// spent before it spent.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_budget_is_given_back_as_it_ends_a_panic_too() {
+        use crate::engine::Values;
+        let three = "[1,2,3]";
+        let outer = Values::budget(5);
+        assert!(parse_params(three).is_ok());
+        {
+            let _own = Values::unbounded();
+            assert!(parse_params(&format!("[{}]", vec!["1"; 1000].join(","))).is_ok());
+        }
+        // Two left of five.
+        assert!(parse_params(three).is_err());
+        drop(outer);
+        let caught = std::panic::catch_unwind(|| {
+            let _b = Values::budget(0);
+            panic!("inside a budget")
+        });
+        assert!(caught.is_err());
+        assert!(parse_params(&format!("[{}]", vec!["1"; 1000].join(","))).is_ok());
     }
 }
