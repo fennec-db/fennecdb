@@ -465,57 +465,59 @@ asking the budget at every document, a question a row, as a scan's was; and
 the driving lists' postings alone: a hundred common words beside one in 90
 000 rows would be nine million lookups for 90 000 rows.
 
-<a id="asked-apart"></a>*Of two loops the same, one guessed wrong twice as
-often.* Under a budget a ranking took fewer instructions than without one
-and more cycles: over a million documents 10.0% more for two words of
-middling frequency and 4.9% for five, nothing for one word, in 24 copies of
-the walk placed 2 KB apart (in process on an M1, performance cores, each
-query's least of its rounds, four processes; the unbudgeted walk against
-itself within 0.1%). Apple's own counters put it all in slots discarded
-after a branch guessed wrong, 24.0% against 18.4%, and their samples in one
-branch, 77% of them: whether a driving list holds the document. Where two
-lists are merged that is a coin's toss for the first and the first's answer
-turned round for the second, which a processor learns from the branches it
-just took -- if a hit's looks unlike a miss's. The M1 keeps of a branch
-where it goes and bits 2 to 5 of where it stands. In the unbudgeted loop the
-jump of a miss and that of a hit stood 68 bytes apart, in the budget's 64,
-to one place: the same to it, so the second was guessed anew. One `nop`
-between the two took it from +8.0% to -0.5%. The budget's walk asks the
-lists after the first hit in a loop of their own (`Tally::APART`), a branch
-apart wherever the code lies: two words are +0.4% of the unbudgeted walk's
-cycles then, five -0.8%, one -0.1% (four processes of 24 copies; it was
-+10.0%, +4.9%, +0.2%), for up to 3.2% more instructions than the budget's
-walk took, at twenty words. The unbudgeted loop is left the instructions it was,
-and takes the same luck at each compiler. Rejected: the `nop`, right for one
-compiler; the counting moved, which was not the cost; the list whose head is
-the next document kept as the heads are read and taken from there, 7% fewer
-cycles for five words and 20% for twenty without a budget too, a change to a
-loop no budget holds and so one of its own. In about one placement in fifty,
-main's loop, this one and that one alike, a process runs a copy 5% to 35%
-slower whole; the one sampled guessed no branch worse: found, not explained,
-and not this.
+<a id="asked-apart"></a>*Of two loops the same, one guessed wrong twice as often.* Under a budget a
+ranking took fewer instructions than without one and more cycles: over a
+million documents 10.0% more for two words of middling frequency and 4.9% for
+five, nothing for one word, in 24 copies of the walk placed 2 KB apart (in
+process on an M1, performance cores, each query's least of its rounds, four
+processes; the unbudgeted walk against itself within 0.1%). Apple's own
+counters put it all in slots discarded after a branch guessed wrong, 24.0%
+against 18.4%, and their samples in one branch, 77% of them: whether a driving
+list holds the document. Where two lists are merged that is a coin's toss for
+the first and the first's answer turned round for the second, which a
+processor learns from the branches it just took -- if a hit's looks unlike a
+miss's. The M1 keeps of a branch where it goes and bits 2 to 5 of where it
+stands. In the unbudgeted loop the jump of a miss and that of a hit stood 68
+bytes apart, in the budget's 64, to one place: the same to it, so the second
+was guessed anew. One `nop` between the two took it from +8.0% to -0.5%. The
+budget's walk asks the lists after the first hit in a loop of their own
+(`Tally::APART`), a branch apart wherever the code lies: two words are +0.4%
+of the unbudgeted walk's cycles then, five -0.8%, one -0.1% (four processes of
+24 copies; it was +10.0%, +4.9%, +0.2%), for up to 3.2% more instructions than
+the budget's walk took, at twenty words. Over HTTP (a release server, a
+million rows, two layouts of two identities a build, five rounds) a scoped
+token's two words took 7.8% fewer cycles than before and 11.6% less time (246
+us), five 4.7% and 6.8%, and the server's token's the same instructions to
+0.01%. The unbudgeted loop is left the instructions it was, and takes the same
+luck at each compiler. Rejected: the `nop`, right for one compiler; the
+counting moved, which was not the cost; the list whose head is the next
+document kept as the heads are read and taken from there, 7% fewer cycles for
+five words and 20% for twenty without a budget too, a change to a loop no
+budget holds and so one of its own. In about one placement in fifty, main's
+loop, this one and that one alike, a process runs a copy 5% to 35% slower
+whole; the one sampled guessed no branch worse: found, not explained, and not
+this.
 
-<a id="a-sparse-near-is-charged-what-it-reads"></a>*A sparse `near` is
-charged what it reads.* Through `@inverted` it sums its dimensions' lists
-where their postings are dense in the ids they span, one in 256 or more,
-and walks them with MaxScore where they are not. Ids counted from 1 are
-always dense beside a common dimension: over a million vectors, one
-dimension all of them have beside one a thousand have, the summing reads
-all 1 001 000 postings, 3.0 ms, and is charged them. Ids an application
-brings, far apart (each a thousand past the last), are walked, and there the
-charge of the lists whole, before the walk, refused a call at the default
-bound what main answered in 0.17 to 0.23 ms. The walk is told what it reads
-by the text ranking's `Tally`, which asks of a cursor its place and its
-list (`charge::Place`): 10 744 of those 1 001 000, 4 242 for two dimensions
-of middling frequency, 75 779 for thirty, and refused within a turn of the
-bound as a ranking is
-(`a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered`). Its
-lists are not [asked apart](#asked-apart): apart the budget's walk took 1.5%
-to 3.5% more cycles, not fewer. `SparseIndex::search_charged` is the one
-place the summing is called from, and the walk no budget holds: with a
-second, the summing was no longer made in line, asked the filter through a
-pointer a document and took 16% to 23% more cycles a request of 0.14 to 0.18
-ms, which only a server's own measurement showed.
+<a id="a-sparse-near-is-charged-what-it-reads"></a>*A sparse `near` is charged what it reads.* Through `@inverted` it sums its
+dimensions' lists where their postings are dense in the ids they span, one in
+256 or more, and walks them with MaxScore where they are not. Ids counted from
+1 are always dense beside a common dimension: over a million vectors, one
+dimension all of them have beside one a thousand have, the summing reads all 1
+001 000 postings, 3.0 ms, and is charged them. Ids an application brings, far
+apart (each a thousand past the last), are walked, and there the charge of the
+lists whole, before the walk, refused a call at the default bound what main
+answered in 0.17 to 0.23 ms. The walk is told what it reads by the text
+ranking's `Tally`, which asks of a cursor its place and its list
+(`charge::Place`): 10 744 of those 1 001 000, 4 242 for two dimensions of
+middling frequency, 75 779 for thirty, and refused within a turn of the bound
+as a ranking is
+(`a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered`). Its lists
+are not [asked apart](#asked-apart): apart the budget's walk took 1.5% to 3.5%
+more cycles, not fewer. `SparseIndex::search_charged` is the one place the
+summing is called from, and the walk no budget holds: with a second, the
+summing was no longer made in line, asked the filter through a pointer a
+document and took 16% to 23% more cycles a request of 0.14 to 0.18 ms, which
+only a server's own measurement showed.
 
 *What it costs.* The server's token's statements pay nothing new in a
 process that never took a budget: `call_room()` is `usize::MAX` and
