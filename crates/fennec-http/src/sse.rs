@@ -1224,6 +1224,15 @@ impl Stream {
         Told::Sent
     }
 
+    /// A scoped token's `--request-max-rows` for one look or seed of its
+    /// stream ([`crate::examined`]); nothing for the server's token.
+    fn examined(&self, cfg: &Config) -> fennec_core::engine::Examined {
+        fennec_core::engine::examined_at_most(match self.scoped {
+            true => cfg.request_max_rows,
+            false => 0,
+        })
+    }
+
     /// The stream's next turn: what it is to be told since the last one,
     /// sent into `out`, and how long to wait for a change before the next
     /// -- or its end, told why where it has words. Every turn asks first
@@ -1274,28 +1283,29 @@ impl Stream {
                 );
                 return Turn::End;
             }
-            // A scoped token's turn is held to `--request-max-rows` as a
-            // request is, its look and any seed again together: a filter
-            // reading another collection answers its inner `get` again and
-            // binds the token's rules again at the turns that need it,
-            // each a scan where no index narrows it, and uncharged, a write
-            // to that collection by anyone was one for free. Past it the
-            // look's error ends the stream, told why.
-            let _rows = fennec_core::engine::examined_at_most(match self.scoped {
-                true => cfg.request_max_rows,
-                false => 0,
-            });
-            let looked = look(
-                db,
-                (self.cursor, self.adopted),
-                (
-                    &mut self.sub,
-                    &mut self.reach,
-                    &mut self.view,
-                    &mut self.lists,
-                ),
-                clocks,
-            );
+            // A scoped token's look is held to `--request-max-rows` as a
+            // request is, and so is a seed again below: a filter reading
+            // another collection answers its inner `get` again and binds
+            // the token's rules again at the turns that need it, each a
+            // scan where no index narrows it, and uncharged, a write to
+            // that collection by anyone was one for free. Past it the
+            // look's error ends the stream, told why. Each guard held over
+            // its one call: held over the turn, its drop was written at
+            // every way out of it, 2 KB of the server.
+            let looked = {
+                let _rows = self.examined(cfg);
+                look(
+                    db,
+                    (self.cursor, self.adopted),
+                    (
+                        &mut self.sub,
+                        &mut self.reach,
+                        &mut self.view,
+                        &mut self.lists,
+                    ),
+                    clocks,
+                )
+            };
             let l = match looked {
                 Ok(l) => l,
                 Err(e) => {
@@ -1325,7 +1335,8 @@ impl Stream {
             }
             if let Changes::Reseed = step {
                 let began = clocks.at_ms() as i64;
-                match seed(
+                let rows = self.examined(cfg);
+                let seeded = seed(
                     out,
                     db,
                     (
@@ -1337,7 +1348,9 @@ impl Stream {
                     &mut self.seen,
                     (self.quiet, Asked::Look(self.adopted)),
                     clocks,
-                ) {
+                );
+                drop(rows);
+                match seeded {
                     Ok((seq, hold, images)) => {
                         (self.cursor, self.held, self.adopted) = (seq, Some(hold), images)
                     }
