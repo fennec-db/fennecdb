@@ -91,11 +91,17 @@ pub fn read_on() -> Result<()> {
     }
 }
 
-/// [`charge`] of one value.
+/// The reserve's refusal as the browser module's [`read_on`] makes it --
+/// which fennec-wasm's tests of its allocator drive natively -- then
+/// [`charge`] of one value. Off the readers' paths natively: they charge
+/// their lists, documents and tokens a number at a time.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
 pub fn read_on() -> Result<()> {
-    charge(1)
+    match SPENT.load(Relaxed) {
+        true => Err(refused()),
+        false => charge(1),
+    }
 }
 
 /// `n` values more of the thread's budget ([`Values`]), or the refusal --
