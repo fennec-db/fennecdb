@@ -1267,6 +1267,29 @@ fn owed_rest(len: usize) -> Result<()> {
     }
 }
 
+/// What reading `v` charged a request's budget of values natively, past
+/// the one the list, the document or the reading holding it charged: a
+/// list's elements and an object's members one each and what each holds, a
+/// vector's `f32`s one in eight ([`owed`], `numbers`) -- at most, a vector
+/// the general reading made of a list having charged its every number.
+/// What a parameter read again as written gives back first
+/// (`fennec_http`'s `exactly_in`), so it counts once, as the one reading a
+/// warm request makes of it does; and what the `json` fuzz target holds
+/// every reading under a budget to.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn charged(v: &Value) -> u64 {
+    match v {
+        Value::List(xs) => xs
+            .iter()
+            .fold(0u64, |n, x| n.saturating_add(1).saturating_add(charged(x))),
+        Value::Object(ms) => ms.iter().fold(0u64, |n, (_, x)| {
+            n.saturating_add(1).saturating_add(charged(x))
+        }),
+        Value::Vector(f) => (f.len() as u64).div_ceil(8),
+        _ => 0,
+    }
+}
+
 /// [`parse_array_at`] of a query's parameters, those at the places `at`
 /// names, ascending, read as [`parse_json`] reads a value and the rest as
 /// [`parse_value_at`] does: what [`exact_params`] would read again, read so
@@ -1663,6 +1686,10 @@ pub fn parse_documents_json(src: &str, json: &[&str]) -> Result<Vec<Vec<(String,
                     break;
                 }
                 docs.push(document(s, &mut i, "", json, Places::default())?);
+                // Each document a value, as a list's element is: `[{},{},..]`
+                // was 22 M empty rows read into no budget from 64 MiB.
+                #[cfg(not(target_arch = "wasm32"))]
+                owed(docs.len())?;
                 skip_ws(s, &mut i);
                 match b.get(i) {
                     // Past the byte `get` found.
@@ -1677,8 +1704,12 @@ pub fn parse_documents_json(src: &str, json: &[&str]) -> Result<Vec<Vec<(String,
                     _ => return Err(Error::Query("expected `,` or `]` in JSON array".into())),
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            owed_rest(docs.len())?;
             docs
         }
+        // A lone document is no value of its own, as a parameter list is
+        // none: its members are, and the body is one.
         Some(b'{') => vec![document(s, &mut i, "", json, Places::default())?],
         _ => {
             return Err(Error::Query(
@@ -2888,6 +2919,56 @@ mod tests {
         }
         // No budget on this thread: nothing refused.
         assert_eq!(parse_params(&list(100_000)).unwrap().len(), 100_000);
+    }
+
+    /// A list of documents is a value a document, as a list's element is:
+    /// `[{},{},..]` read into no budget made 22 M rows of 64 MiB.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn documents_are_a_value_each() {
+        use crate::engine::{Values, PAST_VALUES};
+        let docs = |n: usize| format!("[{}]", vec!["{}"; n].join(","));
+        {
+            let _b = Values::budget(100);
+            assert_eq!(parse_documents(&docs(100)).unwrap().len(), 100);
+        }
+        let _b = Values::budget(100);
+        let Err(Error::Query(m)) = parse_documents(&docs(101)) else {
+            panic!("101 documents read under a budget of 100")
+        };
+        assert!(m.starts_with(PAST_VALUES), "{m}");
+    }
+
+    /// [`charged`] is what a reading charged, past its one at the top: the
+    /// quick one and the one as written, lists, objects and vectors -- what a
+    /// parameter read again gives back, so it counts once.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn charged_is_what_the_reading_charged() {
+        use crate::engine::Values;
+        let floats = format!("[{}]", vec!["0.5"; 300].join(","));
+        let texts = [
+            "\"x\"".to_string(),
+            "[]".into(),
+            "[1,2,3]".into(),
+            "[1,\"x\",[2,3],{}]".into(),
+            r#"{"a":[0.5,1.5],"b":{"c":[1,2,3,4,5,6,7,8,9]},"d":null}"#.into(),
+            floats.clone(),
+            format!("[{floats},{floats},\"y\"]"),
+        ];
+        type Reader = fn(&str) -> Result<Value>;
+        let readers: [(&str, Reader); 2] = [("quick", parse), ("as written", parse_json)];
+        for t in &texts {
+            for (how, read) in readers {
+                let n = 1 + charged(&read(t).unwrap());
+                {
+                    let _b = Values::budget(n as usize);
+                    assert!(read(t).is_ok(), "{how} {t}: {n}");
+                }
+                let _b = Values::budget(n as usize - 1);
+                assert!(read(t).is_err(), "{how} {t}: {n} - 1");
+            }
+        }
     }
 
     /// The count a budget found is given back as it ends, a panic's
