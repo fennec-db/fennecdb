@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -210,6 +211,55 @@ class SyncTest {
         assertEquals(listOf(TokenRefusal(hadToken = false, attempt = 1)), asked.toList())
         assertEquals(listOf("one", "two"), titles(db))
         db.close()
+    }
+
+    /**
+     * A provider still at work -- waiting on a sign-in that never comes -- has its coroutine cancelled
+     * by the close, where it went on after it on a thread of its own, holding the replica and its
+     * closed database.
+     */
+    @Test
+    fun aTokenProviderAtWorkIsCancelledByTheClose() = runBlocking {
+        val s = Server("token-close", token = "right").also { servers.add(it) }
+        val asked = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val db = Fennec.sync(url = s.url, shapes = listOf(open), path = path("token-close"), tokenProvider = {
+            asked.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        })
+        withTimeout(10_000) { asked.await() }
+        db.close()
+        withTimeout(10_000) { cancelled.await() }
+    }
+
+    /**
+     * A wait at the close or after it -- `pushed()` with a write still pending -- is refused as the
+     * closed database's misuse, where one at it waited on a status nothing changed again and one
+     * after it met the stopped queue's own refusal.
+     */
+    @Test
+    fun aWaitAtOrAfterTheCloseIsRefusedAsClosed() = runBlocking {
+        val s = server("wait-close")
+        val db = Fennec.sync(url = s.url, shapes = listOf(open), path = path("wait-close"))
+        val replica = db.replica!!
+        replica.ready()
+        offline(db)
+        db.from("tasks").insert(mapOf("title" to "kept", "status" to "open"))
+        // Undispatched, its refresh is on the queue before this one, so answered before the close:
+        // `at` goes on to wait on the status, not on a queue the close stopped.
+        val at = async(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) { runCatching { replica.pushed() }.exceptionOrNull() }
+        assertEquals(1, replica.refresh().pending)
+        db.close()
+        val after = runCatching { replica.pushed() }.exceptionOrNull()
+        for (e in listOf(withTimeout(10_000) { at.await() }, after, runCatching { replica.ready() }.exceptionOrNull())) {
+            val refused = e as? FennecException
+            assertEquals(FennecException.Code.MISUSE to "the database was closed", refused?.code to refused?.message, "$e")
+        }
+        assertEquals(1, replica.status.value.pending)
     }
 
     @Test

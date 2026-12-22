@@ -18,9 +18,9 @@
  * path, a text, its params, its vectors, a description, the indexes, a
  * config, an event's bytes), read where they lie during the call and never
  * kept after it. Each pointer is valid to read for its length, or NULL with
- * a length of 0 for none; a NULL with a length is refused where text goes
- * (FENNEC_MISUSE) and read as none for vectors and an event's bytes. Text
- * is UTF-8, and needs no NUL. `handle` is NULL (refused) or valid to write
+ * a length of 0 for none; a NULL with a length is refused (FENNEC_MISUSE),
+ * text, vectors and an event's bytes alike. Text is UTF-8, and needs no
+ * NUL. `handle` is NULL (refused) or valid to write
  * a uint64_t; `out` and `out_len` are NULL or valid to write their one
  * value. Text a call wrote is freed once, by fennec_free_string alone.
  */

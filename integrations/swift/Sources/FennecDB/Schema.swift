@@ -44,7 +44,8 @@ extension Fennec {
     /// apply would do.
     @discardableResult
     public func schema(_ fennecql: String, migrations: [String] = [], apply: Bool = true) async throws -> SchemaPlan {
-        if isClosed { throw FennecError(code: .misuse, message: "the database was closed") }
+        try enter()
+        defer { leave() }
         let request = Value.object([
             "format": .int(1), "fennecql": .string(fennecql), "migrations": .array(migrations.map { .string($0) }),
         ]).json

@@ -721,6 +721,16 @@ where the leader stores nothing under its key or failed with no message --
 eleven mutations of the code, each failing a test. The offline-reload test that
 waited 50 ms for IndexedDB awaits `stored()` now.
 
+`pushed()` and `ready()` are refused at the close as a follower's
+`stored()` is: before, the close let go of their resolvers, so one waiting
+at it, `pushed()` asked for after it with writes unanswered and `ready()`
+before the seed each waited for good. `pushed()` rejects with
+`UNPUSHED`, "closed before its writes were answered", and `ready()` with
+"closed before every shape was seeded", its promise handled once where it
+is made so a replica closed before its seed, `ready()` never asked for,
+raises no unhandled rejection (`a wait at the close or after it is
+refused`).
+
 The client grows by 1 840 bytes, 562 gzipped and 452 under brotli -- 75
 KB where the docs quote it, 74 before -- of which a third is comments.
 

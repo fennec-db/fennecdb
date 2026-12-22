@@ -2378,6 +2378,8 @@ const BOUNDS = Symbol.for('fennecdb.sync.bounds');
  * The native core's `TOKEN_EXPIRED`.
  */
 const TOKEN_EXPIRED = 'token_expired';
+/** `pushed()`'s refusal once the replica closed with writes unanswered. */
+const UNPUSHED = 'closed before its writes were answered';
 
 /**
  * What an answer says beyond its words -- the tenant's quota and its wait,
@@ -2530,6 +2532,7 @@ export class FennecSync {
   #abort = new AbortController();
   #ready;
   #resolveReady;
+  #unready;
   #persistKey;
   #cryptoKey;
   #persisting = null;
@@ -2628,9 +2631,12 @@ export class FennecSync {
     }
     if (this.#shapes.size === 0) throw new FennecError('at least one shape is required');
 
-    this.#ready = new Promise((res) => {
+    this.#ready = new Promise((res, rej) => {
       this.#resolveReady = res;
+      this.#unready = rej;
     });
+    // Refused at a close before the seed (`close()`), awaited by none.
+    this.#ready.catch(() => {});
   }
 
   /**
@@ -2646,14 +2652,17 @@ export class FennecSync {
     return this.#remote;
   }
 
-  /** Resolves once the first seed of every shape has landed. */
+  /** Resolves once the first seed of every shape has landed; rejects once closed before it. */
   ready() {
     return this.#ready;
   }
 
-  /** Resolves once the server has answered every write made so far. */
+  /** Resolves once the server has answered every write made so far; rejects once closed before it. */
   pushed() {
-    return this.#queue.length ? new Promise((r) => this.#pushed.push(r)) : Promise.resolve();
+    if (!this.#queue.length) return Promise.resolve();
+    // Closed, no answer comes: one asked for after the close waited for good.
+    if (this.#closed) return Promise.reject(new FennecError(UNPUSHED));
+    return new Promise((...w) => this.#pushed.push(w));
   }
 
   /** Resolves once every write made so far is in IndexedDB, what a reload keeps (js-client.md#what-a-reload-keeps). */
@@ -2885,6 +2894,8 @@ export class FennecSync {
     this.#waits.clear();
     this.#chan?.close();
     this.#kept('closed before its writes were stored');
+    for (const [, rej] of this.#pushed.splice(0)) rej(new FennecError(UNPUSHED));
+    this.#unready(new FennecError('closed before every shape was seeded'));
     this.#release?.();
     this.#letGo();
     this.#lives.clear();
@@ -3577,7 +3588,7 @@ export class FennecSync {
   #settled(op, ans) {
     if (!this.#queue.length) {
       this.#flushing = false;
-      for (const r of this.#pushed.splice(0)) r();
+      for (const [r] of this.#pushed.splice(0)) r();
     }
     this.#touch();
     this.#persistSoon();

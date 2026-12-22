@@ -122,6 +122,50 @@
             try await db.close()
         }
 
+        /// A provider still at work -- waiting on a sign-in that never comes
+        /// -- has its task cancelled by the close, where it went on after
+        /// it, holding the replica.
+        @Test func aTokenProviderAtWorkIsCancelledByTheClose() async throws {
+            let s = try await Server("token-close", token: "right")
+            defer { s.stop() }
+            let asked = Box(false)
+            let cancelled = Box(false)
+            let db = try await Fennec.sync(
+                url: s.url, shapes: [open], path: try scratch("sync-token-close"),
+                tokenProvider: { _ in
+                    asked.set { _ in true }
+                    while !Task.isCancelled { try? await Task.sleep(nanoseconds: 10_000_000) }
+                    cancelled.set { _ in true }
+                    throw CancellationError()
+                })
+            try await eventually("the ask") { asked.get() }
+            try await db.close()
+            try await eventually("the provider cancelled") { cancelled.get() }
+        }
+
+        /// A wait begun after the close ends at once: `pushed()` with a
+        /// write still pending asked for its watcher once the stop had
+        /// finished every one there was, and waited for good. The time
+        /// limit stands for the hang the test is about.
+        @available(macOS 13, *)
+        @Test(.timeLimit(.minutes(1))) func aWaitBegunAfterTheCloseEnds() async throws {
+            let s = try await Server("wait-close")
+            defer { s.stop() }
+            let db = try await Fennec.sync(url: s.url, shapes: [open], path: try scratch("sync-wait-close"))
+            await db.replica!.ready()
+            try await offline(db)
+            try await db.from("tasks").insert(["title": "kept", "status": "open"] as Value)
+            let replica = db.replica!
+            #expect(await replica.refresh().pending == 1)
+            try await db.close()
+            await replica.pushed()
+            await replica.ready()
+            var seen: [Int] = []
+            for await st in replica.statuses() { seen.append(st.pending) }
+            #expect(seen == [1])
+            for await r in replica.refusals() { Issue.record("a refusal after the close: \(r)") }
+        }
+
         @Test func aLiveQueryRunsAgainOnAServerWrite() async throws {
             let s = try await Server("live")
             defer { s.stop() }

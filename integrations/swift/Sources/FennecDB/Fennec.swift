@@ -215,6 +215,15 @@ public final class Fennec: @unchecked Sendable {
     private var closeTask: Task<Void, Error>?
     /// Writes under way, which a live query's run waits out.
     private var inflight = 0
+    /// The library's calls under way, each counted in under `state` with
+    /// the `closed` check (`enter`), so none begins once a close has, and
+    /// the close lets the file go once they are none (`drained`). Checked
+    /// apart from the count, a call let in as the close began reached the
+    /// library after `fennec_close` and was refused as no database's, where
+    /// the close says it waits for the calls under way.
+    private var calls = 0
+    /// The close waiting for `calls` to be none.
+    private var drained: CheckedContinuation<Void, Never>?
     let lives: Lives
     /// The replica's sync, set once by `Fennec.sync`.
     private var replicaSync: Replica?
@@ -313,9 +322,11 @@ public final class Fennec: @unchecked Sendable {
     }
 
     func run(_ text: String, params: [Value], quiet: Bool) async throws -> Answer {
-        if isClosed { throw FennecError(code: .misuse, message: "the database was closed") }
-        if !quiet { begin() }
-        defer { if !quiet { end() } }
+        try enter(writing: !quiet)
+        defer {
+            leave(writing: !quiet)
+            if !quiet { wrote() }
+        }
         let handle = self.handle
         // Looked up only where a list of numbers is among the parameters,
         // so a call with none pays nothing.
@@ -356,8 +367,8 @@ public final class Fennec: @unchecked Sendable {
     /// the tests.
     func askedPlaces(_ text: String) -> Set<Int> { places(text) }
 
-    /// A call under way, until `end`: internal for the tests, which hold one
-    /// across a burst of writes.
+    /// A write under way, until `end`: internal for the tests, which hold
+    /// one across a burst of writes.
     func begin() {
         state.lock()
         inflight += 1
@@ -368,11 +379,61 @@ public final class Fennec: @unchecked Sendable {
         state.lock()
         inflight -= 1
         state.unlock()
-        // After an error too: a text that failed may follow statements that
-        // wrote, and the change ring says what landed.
+        wrote()
+    }
+
+    /// A call into the library begun -- a write, which a live query's run
+    /// waits out, where `writing` -- or refused once `close()` has begun:
+    /// the check and the count under one lock. Internal for the tests too,
+    /// which hold a call under way across a close.
+    func enter(writing: Bool = false) throws {
+        state.lock()
+        defer { state.unlock() }
+        if closed { throw FennecError(code: .misuse, message: "the database was closed") }
+        calls += 1
+        if writing { inflight += 1 }
+    }
+
+    /// The call `enter` began, ended: a close waiting for the last one goes
+    /// on.
+    func leave(writing: Bool = false) {
+        state.lock()
+        calls -= 1
+        if writing { inflight -= 1 }
+        let close = calls == 0 ? drained : nil
+        if close != nil { drained = nil }
+        state.unlock()
+        close?.resume()
+    }
+
+    /// After a write's call, an error's too: a text that failed may follow
+    /// statements that wrote, and the change ring says what landed.
+    private func wrote() {
         lives.touch(self)
         // A write to a synced collection left a request for the server due.
         syncing?.poll()
+    }
+
+    /// Returns once no call is under way, none beginning after `closed`:
+    /// awaited, never a thread of Swift's pool blocked on it.
+    private func drain() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            state.lock()
+            if calls == 0 {
+                state.unlock()
+                cont.resume()
+            } else {
+                drained = cont
+                state.unlock()
+            }
+        }
+    }
+
+    /// Whether a close waits for calls under way: internal for the tests.
+    var draining: Bool {
+        state.lock()
+        defer { state.unlock() }
+        return drained != nil
     }
 
     var syncing: Replica? {
@@ -387,12 +448,6 @@ public final class Fennec: @unchecked Sendable {
         state.unlock()
     }
 
-    var isClosed: Bool {
-        state.lock()
-        defer { state.unlock() }
-        return closed
-    }
-
     var writing: Bool {
         state.lock()
         defer { state.unlock() }
@@ -404,6 +459,8 @@ public final class Fennec: @unchecked Sendable {
     /// What changed since `since`: the counter now, and the collections
     /// written -- `nil` when it cannot be told which, everything stale.
     public func changes(since: UInt64) async throws -> Changes {
+        try enter()
+        defer { leave() }
         let handle = self.handle
         return try await Fennec.background { try Fennec.changes(handle: handle, since: since) }
     }
@@ -442,6 +499,8 @@ public final class Fennec: @unchecked Sendable {
     /// built; call it after the open, as the app starts.
     @discardableResult
     public func warm(_ only: [String] = []) async throws -> Int {
+        try enter()
+        defer { leave() }
         let handle = self.handle
         let names = only.joined(separator: ",")
         return try await Fennec.background {
@@ -453,8 +512,11 @@ public final class Fennec: @unchecked Sendable {
         }
     }
 
-    /// Saves the graphs, syncs and lets the file go; the live queries stop.
-    /// Waits for the calls under way.
+    /// Saves the graphs, syncs and lets the file go; the live queries stop,
+    /// and a replica's sync, its token provider's task cancelled.
+    /// Waits for the calls under way, each answered as it would have been;
+    /// a call made once the close has begun is refused, `misuse` "the
+    /// database was closed".
     /// A close called while another runs waits for it: returning at once,
     /// it let its caller open the file again before the first had let it go.
     public func close() async throws {
@@ -470,6 +532,7 @@ public final class Fennec: @unchecked Sendable {
         let t = Task {
             await self.syncing?.stop()
             await self.lives.clear()
+            await self.drain()
             try await self.byHandle(.close)
         }
         closeTask = t
@@ -479,6 +542,9 @@ public final class Fennec: @unchecked Sendable {
     private enum Op { case sync, flush, checkpoint, close }
 
     private func byHandle(_ op: Op) async throws {
+        // The close is the call the others are waited out for.
+        if op != .close { try enter() }
+        defer { if op != .close { leave() } }
         let handle = self.handle
         try await Fennec.background {
             try Fennec.call { out, len in

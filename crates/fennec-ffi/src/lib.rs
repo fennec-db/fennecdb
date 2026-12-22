@@ -398,15 +398,19 @@ unsafe fn text<'a>(ptr: *const u8, len: usize, what: &str) -> Result<&'a str, Fa
         .map_err(|_| misuse(&format!("{what} is not UTF-8")))
 }
 
-/// Bytes the caller handed over: the vectors.
+/// Bytes the caller handed over: the vectors, an event's bytes. A NULL
+/// with a length is refused as [`text`] refuses one: read as none through
+/// v0.2.0, a stream's piece lost an event a later change's `seq` passed
+/// over, and a vector parameter stayed null for a `put` to store.
 ///
 /// # Safety
 /// As [`text`].
-unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
-    match ptr.is_null() || len == 0 {
-        true => &[],
+unsafe fn bytes<'a>(ptr: *const u8, len: usize, what: &str) -> Result<&'a [u8], Failed> {
+    match (ptr.is_null(), len) {
+        (_, 0) => Ok(&[]),
+        (true, _) => Err(misuse(&format!("{what} are null"))),
         // SAFETY: as in [`text`].
-        false => unsafe { std::slice::from_raw_parts(ptr, len) },
+        (false, _) => Ok(unsafe { std::slice::from_raw_parts(ptr, len) }),
     }
 }
 
@@ -645,7 +649,7 @@ pub unsafe extern "C" fn fennec_query(
         let params = unsafe { text(params_ptr, params_len, "the parameters") }?;
         // SAFETY: `vectors_ptr` is null with `vectors_len` 0 or valid for `vectors_len` bytes,
         // as this function's contract says.
-        let vectors = unsafe { bytes(vectors_ptr, vectors_len) };
+        let vectors = unsafe { bytes(vectors_ptr, vectors_len, "the vectors") }?;
         match query(&n, sql, params, vectors) {
             (FENNEC_OK, answer) => Ok(Some(answer)),
             failed => Err(failed),
@@ -1144,7 +1148,7 @@ pub unsafe extern "C" fn fennec_sync_feed(
         let n = native(handle)?;
         // SAFETY: `bytes_ptr` is null with `len` 0 or valid for `len` bytes,
         // as this function's contract says.
-        let body = unsafe { bytes(bytes_ptr, len) };
+        let body = unsafe { bytes(bytes_ptr, len, "the bytes") }?;
         let mut slot = n.sync_lock();
         let Some(sync) = slot.as_mut() else {
             return Err(misuse(

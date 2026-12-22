@@ -219,7 +219,8 @@ extension Fennec {
     /// Nothing bounds its time, since it may wait on a sign-in, so it must
     /// return: time out its own requests to the issuer and throw. One that
     /// never returns holds the sync, `token` `.asked`, until the app hands
-    /// a token over itself (`setToken`). `path` is one account's: a replica
+    /// a token over itself (`setToken`); `close()` cancels its task, and
+    /// what it hands over after goes nowhere. `path` is one account's: a replica
     /// is never opened for another, and keeps the account of the first
     /// token it is handed -- a JWT's `iss` and `sub`, any other token the
     /// server's own -- so a start with another account's token throws, the
@@ -280,6 +281,9 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     /// The provider is at work, on the queue's word: one call is out at a
     /// time.
     private var providing = false
+    /// The provider's call, on the queue's word: cancelled as the replica
+    /// stops, where one waiting on a sign-in went on after the close.
+    private var asking: Task<Void, Never>?
 
     init(db: Fennec, url: String, token: String?, provider: (@Sendable (TokenRefusal) async throws -> String)?) {
         self.db = db
@@ -309,15 +313,19 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         return current
     }
 
-    /// The status now and at every change.
+    /// The status now and at every change, ending as the replica stops
+    /// (`close()`): at once, the status now its one, for one asked for after.
     public func statuses() -> AsyncStream<SyncStatus> {
         AsyncStream { cont in
             let id = UUID()
             lock.lock()
-            watchers[id] = cont
+            // Stopped, nothing finishes a watcher left: `pushed()` after the close waited for good.
+            let over = stopped
+            if !over { watchers[id] = cont }
             let now = current
             lock.unlock()
             cont.yield(now)
+            if over { return cont.finish() }
             cont.onTermination = { [weak self] _ in
                 guard let self else { return }
                 self.lock.lock()
@@ -327,13 +335,16 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         }
     }
 
-    /// The writes the server refused, each put back on the replica.
+    /// The writes the server refused, each put back on the replica, ending
+    /// as the replica stops: at once for one asked for after.
     public func refusals() -> AsyncStream<Refusal> {
         AsyncStream { cont in
             let id = UUID()
             lock.lock()
-            refusalWatchers[id] = cont
+            let over = stopped
+            if !over { refusalWatchers[id] = cont }
             lock.unlock()
+            if over { return cont.finish() }
             cont.onTermination = { [weak self] _ in
                 guard let self else { return }
                 self.lock.lock()
@@ -344,13 +355,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
 
     /// Returns once every shape has had its seed: at once for a replica
-    /// opened again, which resumes where it stopped.
+    /// opened again, which resumes where it stopped. Stopped, it returns.
     public func ready() async {
         _ = await refresh()
         for await s in statuses() where s.seeded && !s.shapes.isEmpty { return }
     }
 
-    /// Returns once the server has answered every write made so far.
+    /// Returns once the server has answered every write made so far, or
+    /// the replica stopped (`close()`), what it had not then still pending.
     public func pushed() async {
         _ = await refresh()
         for await s in statuses() where s.pending == 0 { return }
@@ -442,11 +454,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private func stopHere() {
         guard !stopped else { return }
         feed(UInt32(FENNEC_SYNC_SIGNAL), 0, bytes: Array(#"{"stop":true}"#.utf8))
-        stopped = true
+        asking?.cancel()
+        asking = nil
         for t in tasks.values { t.cancel() }
         tasks.removeAll()
         session.invalidateAndCancel()
         lock.lock()
+        // Under the lock: a watcher asked for off the queue finds it set or is finished here.
+        stopped = true
         watchers.values.forEach { $0.finish() }
         refusalWatchers.values.forEach { $0.finish() }
         watchers.removeAll()
@@ -494,7 +509,7 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
                     let refusal = TokenRefusal(
                         errorCode: a["code"]?.string, hadToken: a["had_token"]?.bool ?? true,
                         attempt: a["attempt"]?.int ?? 1)
-                    Task {
+                    asking = Task {
                         do {
                             let t = try await provider(refusal)
                             self.provided(t.isEmpty ? nil : t, why: "it handed over no token")
@@ -536,12 +551,14 @@ public final class Replica: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         let bytes = Array(Value.object(fields).json.utf8)
         queue.async {
             self.providing = false
+            self.asking = nil
             self.feed(UInt32(FENNEC_SYNC_SIGNAL), 0, bytes: bytes)
         }
     }
 
     private func reload() {
-        guard let out = try? Fennec.call({ out, len in fennec_sync_status(handle, out, len) }),
+        // Stopped, the database may be closed: `refresh()` after it reached the handle.
+        guard !stopped, let out = try? Fennec.call({ out, len in fennec_sync_status(handle, out, len) }),
             let v = try? Value.parse(bytes: out)
         else { return }
         let s = SyncStatus(v)
