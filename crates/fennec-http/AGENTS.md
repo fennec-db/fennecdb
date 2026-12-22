@@ -28,8 +28,9 @@ together ([rows](../../docs/design/quotas.md#a-requests-rows)): the
 guard `examined` takes in `handle_for`, at an MCP tool call, around a
 subscription's seed and at each of its turns, charged where a call's rows
 are (`examine`), a statement the work it does: a scan by its length, never
-a row; each facet pass, over a set its rows at most, its index's entries
-tested or not (`entries_pay`); an exact or sparse `near`'s vectors or
+a row; each facet pass, over a set its rows, or its index's entries at 128
+a row where testing them is the less work (`entries_cost`); an exact or
+sparse `near`'s vectors or
 postings; a `match`'s ranking the postings its walk reads, told once a turn
 (fennec-core's `text/charge.rs`), its words' whole lists where it is a
 filter; a point walk's tests. 400 past it, a write put back, never cut. A

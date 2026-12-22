@@ -390,7 +390,7 @@ asking every 1 024 rows, as whether they have passed is a question a row
 too, and it refuses later.
 
 <a id="a-facet-over-a-set"></a>*A facet over a set does the less work of
-two, and is charged the set's rows at most* (`Database::entries_pay`). A
+two, and is charged that work* (`Database::entries_pay`, `entries_cost`). A
 hash index tests every id of every bucket against the set, one entry a row
 of the collection, `null` filed too; an ordered one the entries its ranges
 hold; and the set's own rows can be read instead. Over a million rows of
@@ -404,9 +404,13 @@ thousand such facets on a seven-valued field was 90 000 rows for some
 fifteen seconds of a core; charged every entry, a named statement asking one
 beside an owner's page was refused every token at the bound a call has
 unless told, over any collection past 100 000 rows. Tested, the entries are
-charged as the set's rows where they are more: tested only where that costs
-less than reading the set, they are never charged less than they cost, and
-the way taken is the cheaper one whatever is left. Charged each entry, and
+charged a row for each 128, which take as long as reading one, and a row for
+each value (a `ranges` facet's bounds), never more than the set's rows; the
+way taken is the cheaper one whatever is left. Charged the set's rows, which
+an earlier form was, statements of several facets were refused a call at the
+default bound for what main answered in under a millisecond: eight over
+20 000 of 100 000 rows (0.8 ms), four over 30 000, two over 49 000 (a second
+independent recheck's finding). Charged each entry, and
 the rows read where the entries did not fit the rows left, a statement of
 several facets was held to the collection's size: four over 10 000 rows, 0.3
 to 1 ms, were refused a call at the default bound over 40 000, 70 000, 80
@@ -437,8 +441,11 @@ beside a row's read, 96.
 
 Nothing is counted a posting: a cursor's place is how far its list was read,
 so the walk is told of them once a turn, `TURN` (1 024) documents shared
-among the driving lists, and asks the budget there; it is refused at most a
-turn past the bound (`a_ranking_past_its_budget_stops_within_a_turn`). A
+among the driving lists, and asks the budget there. It is refused at most a
+turn past the bound, and a turn's documents are each looked up in every list
+that drives no longer, so by as many more for each of those: at the worst
+seen 977 rows for one word, 2 036 with a word every row holds beside it,
+100 846 with a hundred (`a_ranking_past_its_budget_stops_within_a_turn`). A
 lookup adds one to a number, beside a search of twenty steps. The loop is
 made twice, over a `Tally` that does this (`TextIndex::held`) and over one
 that does nothing, so a `match` no budget holds -- the server's token's, an

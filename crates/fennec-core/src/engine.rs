@@ -16874,8 +16874,8 @@ impl Database {
             // of 100 000 rows. A pass reading the field of each row of its
             // set is charged those rows; one over a hash index's buckets,
             // its values where it counts every row, and where it tests its
-            // entries -- a row each, `null` filed too -- against a set, no
-            // more than that set's rows (`Database::entries_pay`).
+            // entries -- a row each, `null` filed too -- against a set, the
+            // rows whose reading takes as long (`Database::entries_cost`).
             if let Some(bounds) = &f.ranges {
                 return self.facet_ranges(c, f, (pos, keys), bounds, ids, all, member);
             }
@@ -16895,7 +16895,7 @@ impl Database {
             self.examine(match ix {
                 None => rows as usize,
                 Some(ix) if all => ix.len(),
-                Some(_) => entries.min(rows as usize),
+                Some(ix) => self.entries_cost(rows, entries, ix.len()),
             })?;
             if let Some(ix) = ix {
                 if !all && member.is_none() {
@@ -17111,7 +17111,7 @@ impl Database {
         // value is; over a set as its entries are.
         self.examine(match indexed {
             true if all => bounds.len() - 1,
-            true => entries.min(rows as usize),
+            true => self.entries_cost(rows, entries, bounds.len()),
             false => rows as usize,
         })?;
         let counts = match counts {
@@ -18273,6 +18273,11 @@ impl Database {
     #[inline(always)]
     fn entries_pay(&self, _: u64, _: usize, _: usize) -> bool {
         true
+    }
+
+    #[inline(always)]
+    fn entries_cost(&self, _: u64, _: usize, _: usize) -> usize {
+        0
     }
 }
 

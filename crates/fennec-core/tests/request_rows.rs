@@ -277,9 +277,9 @@ fn way(db: &mut Database, q: &str) -> String {
 
 /// A facet over a set through an index -- a hash index's buckets, an
 /// ordered one's ranges -- does the less work of the two, the set's own rows
-/// read or every entry tested against the set, and is charged the fewer of
-/// the two: never more than the set, which each entry tested costs less than
-/// reading. Either way one answer.
+/// read or every entry tested against the set, and is charged that work: its
+/// rows, or a row for each 128 entries, which take as long, and one for each
+/// value. Either way one answer.
 #[test]
 fn a_facet_over_a_set_is_charged_the_cheaper_of_its_rows_and_the_entries() {
     let mut db = database(
@@ -315,32 +315,32 @@ fn a_facet_over_a_set_is_charged_the_cheaper_of_its_rows_and_the_entries() {
     let small = "get h select id where one = 17 facet k limit 1";
     assert!(way(&mut db, small).contains("read"));
     charged(&mut db, 10 + 10, small);
-    // Most of the rows: every entry tested, more of them than the set has
-    // rows, and charged as those rows -- what a facet no index answers is.
+    // Most of the rows: every entry tested, charged a row for each 128 of
+    // them and one for each of its eight values, `null` one.
     let (set, most) = (2304, "get h select id where most = 1 facet k limit 1");
     assert_eq!(count(&mut db, "get h select id where most = 1"), set);
     assert!(way(&mut db, most).contains("hash index"));
-    charged(&mut db, set + set, most);
-    refused(within(&mut db, set + set - 1, most));
-    // A second facet is left what the set's rows leave it, though the first
-    // tested more entries than that.
+    let tested = |entries: usize, values: usize| entries / 128 + values;
+    charged(&mut db, set + tested(2560, 8), most);
+    refused(within(&mut db, set + tested(2560, 8) - 1, most));
+    // A second facet is charged its own, of six values.
     let two = "get h select id where most = 1 facet k, n limit 1";
-    charged(&mut db, set + 2 * set, two);
+    charged(&mut db, set + tested(2560, 8) + tested(2560, 6), two);
 
     // The ranges of an ordered index: over every row each is two searches,
-    // charged as a hash index's value is; over a set its entries, or the
-    // set's rows where those are fewer.
+    // charged as a hash index's value is; over a set its entries, as a hash
+    // index's are and a row a bound, or the set's rows where it reads them.
     let every = "get h select id facet p ranges [0, 1000, 2560] limit 1";
     assert!(way(&mut db, every).contains("ordered index"));
     charged(&mut db, 1 + 2, every);
     let some = "get h select id where most = 1 facet p ranges [0, 1000, 2560] limit 1";
     let held = count(&mut db, "get h select id where p >= 0");
     assert!(held > set && way(&mut db, some).contains("ordered index"));
-    charged(&mut db, set + set, some);
+    charged(&mut db, set + tested(held, 3), some);
     let part = "get h select id where most = 1 facet p ranges [0, 1000] limit 1";
     let held = count(&mut db, "get h select id where p >= 0 and p < 1000");
     assert!(held < set && way(&mut db, part).contains("ordered index"));
-    charged(&mut db, set + held, part);
+    charged(&mut db, set + tested(held, 2), part);
     let few = "get h select id where one = 17 facet p ranges [0, 1000, 2560] limit 1";
     assert!(way(&mut db, few).contains("read"));
     charged(&mut db, 10 + 10, few);
@@ -396,18 +396,21 @@ fn a_call_faceting_a_small_set_of_a_large_collection_is_answered() {
 }
 
 /// Several facets in one named statement at the bound a call has unless
-/// told, over 10 000 rows of a collection under the bound and past it: each
-/// tests its index's entries, and is charged the set's rows, so whether the
-/// statement is answered is the set's size and never the collection's.
-/// Charged the entries, the first facets spent the call's rows -- refused
-/// at 40 000 rows, answered at 60 000, refused at 90 000, answered at
-/// 100 000 -- on what takes a third of a millisecond.
+/// told, over 10 000 and 30 000 rows of a collection under the bound and
+/// past it: each tests its index's entries, and is charged the rows read in
+/// that time. Charged the entries, the first facets spent the call's rows --
+/// refused at 40 000 rows, answered at 60 000, refused at 90 000, answered
+/// at 100 000 -- on what takes a third of a millisecond; charged the set,
+/// four over 30 000 rows were refused at every size.
 #[test]
 fn a_call_with_several_facets_is_answered_whatever_the_collection_holds() {
     let mut db = database(
-        "create collection h (one int @hash, a int @hash, b int @hash, c int @hash, e int @hash);
+        "create collection h (one int @hash, most int @hash, a int @hash, b int @hash, \
+         c int @hash, e int @hash);
          create statement four() public as begin
-           get h select id where one = 1 facet a, b, c, e limit 10 end",
+           get h select id where one = 1 facet a, b, c, e limit 10 end;
+         create statement wide() public as begin
+           get h select id where most = 1 facet a, b, c, e limit 10 end",
     );
     let put = fennec_ql::parse_one("put h $1").unwrap();
     let mut rows = 0i64;
@@ -417,6 +420,7 @@ fn a_call_with_several_facets_is_answered_whatever_the_collection_holds() {
                 let int = |f: &str, v: i64| (f.into(), Value::Int(v));
                 Value::object(vec![
                     int("one", (i < 10_000) as i64),
+                    int("most", (i < 30_000) as i64),
                     int("a", i % 7),
                     int("b", i % 5),
                     int("c", i % 3),
@@ -430,21 +434,24 @@ fn a_call_with_several_facets_is_answered_whatever_the_collection_holds() {
                 .unwrap();
         }
         rows = size;
-        let Response::Rows(r) = run(&mut db, "call four()").unwrap() else {
-            panic!("no rows");
-        };
-        assert_eq!((r.rows.len(), r.facets.len()), (10, 4), "{size}");
-        for (f, values) in r.facets.iter().zip([7, 5, 3, 11]) {
-            assert_eq!(f.values.len(), values, "{size}");
-            assert_eq!(f.values.iter().map(|v| v.1).sum::<u64>(), 10_000, "{size}");
+        for (call, set) in [("call four()", 10_000), ("call wide()", 30_000)] {
+            let Response::Rows(r) = run(&mut db, call).unwrap() else {
+                panic!("no rows");
+            };
+            assert_eq!((r.rows.len(), r.facets.len()), (10, 4), "{call} {size}");
+            for (f, values) in r.facets.iter().zip([7, 5, 3, 11]) {
+                assert_eq!(f.values.len(), values, "{call} {size}");
+                let n: u64 = f.values.iter().map(|v| v.1).sum();
+                assert_eq!(n, set, "{call} {size}");
+            }
         }
     }
-    // The set and its four passes, 50 000 rows, at every size: one call's
-    // rows short of them, it is refused.
-    db.set_call_max_rows(49_999);
+    // The set and its four passes: a call's rows one short, it is refused.
+    let all = 10_000 + 4 * (200_000 / 128) + 7 + 5 + 3 + 11;
+    db.set_call_max_rows(all - 1);
     let e = run(&mut db, "call four()").unwrap_err().to_string();
     assert!(e.contains("--call-max-rows"), "{e}");
-    db.set_call_max_rows(50_000);
+    db.set_call_max_rows(all);
     run(&mut db, "call four()").unwrap();
 }
 

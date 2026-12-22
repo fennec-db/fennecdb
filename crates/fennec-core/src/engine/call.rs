@@ -492,14 +492,18 @@ impl Database {
     /// twelve fields, a row's read took 96 ns, an entry's test 0.85 and a
     /// value read back off its key 52 to 97: a set of 1 000 rows walked
     /// every entry, 0.86 ms, for what its rows tell in 0.1.
-    ///
-    /// It is charged the fewer of the two either way. Tested, the entries
-    /// cost less than reading the set does, so charged each one they spent
-    /// a call's rows on what took a hundredth of their time: four facets
-    /// over 10 000 rows of 90 000 were refused at the bound a call has
-    /// unless told.
     pub(super) fn entries_pay(&self, rows: u64, entries: usize, values: usize) -> bool {
         rows.saturating_sub(values as u64) >= entries as u64 / ENTRIES_A_ROW
+    }
+
+    /// What testing an index's `entries`, of `values` distinct ones, against
+    /// a set of `rows` is charged: the rows read in the time it takes, a
+    /// value each beside them, and never more than the set. Charged each
+    /// entry, four facets over 10 000 rows of 90 000 were refused at the
+    /// bound a call has unless told; charged the set, eight over 20 000 of
+    /// 100 000 were, for what takes 0.8 ms.
+    pub(super) fn entries_cost(&self, rows: u64, entries: usize, values: usize) -> usize {
+        (entries / ENTRIES_A_ROW as usize + values).min(rows as usize)
     }
 }
 
