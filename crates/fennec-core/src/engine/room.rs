@@ -206,7 +206,6 @@ impl Charged {
         self.0 = 0;
         Ok(())
     }
-
 }
 
 #[cfg(not(target_arch = "wasm32"))]

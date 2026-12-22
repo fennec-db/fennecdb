@@ -1874,9 +1874,7 @@ pub(crate) fn parsed(text: &str) -> Result<Arc<Statement>> {
 
 fn parse_text(text: &str) -> Result<Arc<Statement>> {
     crate::timing::parsed();
-    fennec_ql::parse_one(text)
-        .map(Arc::new)
-        .map_err(unparsed)
+    fennec_ql::parse_one(text).map(Arc::new).map_err(unparsed)
 }
 
 /// [`parsed`], `text` -- of a kept length -- found in no shard: parsed, and

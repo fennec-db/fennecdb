@@ -532,10 +532,10 @@ fn json(data: &[u8]) {
     // with none, or in the budget's words: a quick list given up on and
     // read the general way is charged once, never twice, and a budget
     // changes no value read.
-    let readers: [fn(&str) -> fennec_core::error::Result<fennec_core::value::Value>; 2] = [
-        json::parse_json,
-        |t| json::parse_params(t).map(fennec_core::value::Value::List),
-    ];
+    let readers: [fn(&str) -> fennec_core::error::Result<fennec_core::value::Value>; 2] =
+        [json::parse_json, |t| {
+            json::parse_params(t).map(fennec_core::value::Value::List)
+        }];
     for read in readers {
         let budgeted = {
             let _b = fennec_core::engine::Values::budget(16);
