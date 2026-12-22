@@ -2628,7 +2628,16 @@ own bodies handed a strip and its tail once
 block's ends (`a_block_is_held_through_the_lanes_as_its_components_answer`,
 `a_block_is_copied_through_the_lanes_as_its_components_answer`) -- so a
 new site of `unsafe` code Miri can run owes a test Miri finishes in
-seconds, named in `tools/miri.sh`. A test over a file is split the same
+seconds, named in `tools/miri.sh`. A test whose size is a count sweeps
+fewer of the same cases under `cfg!(miri)`, in the test itself, where the
+full count says nothing more of memory: two the `json::` filter picked up
+as they were written do, `an_escaped_surrogate_pair_is_one_character`
+(10 816 characters compiled, 38 interpreted: a stride, and the ends of each
+half's range), which took 409 to 518 s of CI's runner of 22 December 2026,
+near half the job's 17 to 21 minutes, and
+`a_string_is_read_as_rfc_8259_writes_one` (every ASCII character at every
+place of six lengths compiled, six of them at two lengths interpreted), 76
+to 100 s. A test over a file is split the same
 way where part of it opens none: `fennec_open`'s one test was skipped
 whole at first, and with it the only reads of that function's path and
 writes of its answer, two of its three sites, which a review found. The
