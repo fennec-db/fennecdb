@@ -118,6 +118,17 @@ use tenants::Tenants;
 /// 100 idle connections, ~36 KiB a connection, whatever the stack).
 const CONNECTION_STACK: usize = 8 << 20;
 
+/// `--http-max-answer-bytes`'s default, 256 MiB: a read's answer past it is
+/// refused 413, never cut (docs/design/http.md#an-answers-ceiling). An
+/// answer is built whole before it goes, and a `get` with no `limit` over
+/// a large collection built all of it, each request in flight its own.
+/// Measured: 10 000 records of ten 100-byte fields are 10.8 MiB of JSON,
+/// 100 000 of them 108 MiB; `near`'s 10 000 rows 0.4 MiB without their
+/// vectors, 45 MiB with 384 dimensions, 91 MiB with 768 and 183 MiB with
+/// 1 536. 256 MiB refuses none of these, the largest answers a client
+/// asks for in one piece; past it is an export, which pages.
+pub const MAX_ANSWER_BYTES: usize = 256 << 20;
+
 #[derive(Clone)]
 pub struct Config {
     pub addr: String,
@@ -152,6 +163,10 @@ pub struct Config {
     /// Request body ceiling. Bulk `put` bodies can be large, but leaving it
     /// uncapped hands memory to the client.
     pub max_body: usize,
+    /// `--http-max-answer-bytes`: the most bytes a read's answer holds,
+    /// counted as it is written and refused 413 past it, never cut
+    /// ([`MAX_ANSWER_BYTES`]); `usize::MAX` for no ceiling.
+    pub max_answer_bytes: usize,
     /// Silence ceiling while waiting for the next request on a keep-alive connection.
     pub idle_timeout: Option<Duration>,
     /// `--header-timeout`: a request's time from its first byte, head and
@@ -282,6 +297,7 @@ impl Default for Config {
             insecure: false,
             max_connections: 100,
             max_body: 64 << 20,
+            max_answer_bytes: MAX_ANSWER_BYTES,
             idle_timeout: Some(Duration::from_secs(60)),
             header_timeout: Some(conn::HEADER_TIMEOUT),
             write_timeout: Some(conn::WRITE_TIMEOUT),
@@ -3201,7 +3217,8 @@ fn handle_for(
         if let Some((id, name)) = routed.row.and_then(|id| Some((id, api::row_name(req)?))) {
             let mut body = String::from_utf8(http::spare_body()).unwrap_or_default();
             let running = trace::span("execute");
-            let found = row_into(&guard, &who, &routed.statement, &mut body);
+            let most = cfg.max_answer_bytes;
+            let found = row_into(&guard, &who, &routed.statement, &mut body, most);
             drop(running);
             drop(guard);
             return row_read(req, &who, (name, id), found, body);
@@ -3219,7 +3236,12 @@ fn handle_for(
             Ok(resp) => {
                 let resp = shown(shows, mask.as_ref(), &guard, resp);
                 statements::rows(counted(&resp));
-                api::render(&resp, &routed.shape, fennec_core::VERSION)
+                api::render(
+                    &resp,
+                    &routed.shape,
+                    fennec_core::VERSION,
+                    cfg.max_answer_bytes,
+                )
             }
             Err(e) => error_response(&e),
         }
@@ -3421,12 +3443,15 @@ fn row_run(
 /// held out of it ([`shown`]) -- `query_json` writes byte for byte what
 /// `rows_array_into` writes of rows (`tests/query_json.rs`). The server's
 /// token reads `look` as it is, which `scoped` leaves a read as it was: a
-/// copy of it moved through there was a kilobyte copied three times.
+/// copy of it moved through there was a kilobyte copied three times. Held
+/// to `most` bytes, `--http-max-answer-bytes` for the read and none for a
+/// write's tag ([`fennec_core::json::past_answer`] past them).
 fn row_into(
     db: &Database,
     who: &Who,
     look: &Statement,
     out: &mut String,
+    most: usize,
 ) -> fennec_core::error::Result<bool> {
     let mut mask = None;
     let held;
@@ -3439,8 +3464,17 @@ fn row_into(
         }
     };
     let start = out.len();
+    // Held to the object it answers, written as `[{...}]` past `start`,
+    // and refused naming the ceiling.
+    let held = most.saturating_add(start + 2);
+    let past = |e: Error| match &e {
+        Error::Query(m) if m.starts_with(fennec_core::json::PAST_ANSWER) => {
+            fennec_core::json::past_answer(most)
+        }
+        _ => e,
+    };
     let written = match mask {
-        None => db.query_json(stmt, &[], out)?,
+        None => db.query_json_within(stmt, &[], out, held).map_err(past)?,
         Some(_) => None,
     };
     let n = match written {
@@ -3450,7 +3484,9 @@ fn row_into(
             let shows = bound.as_ref().unwrap_or(who);
             match shown(shows, mask.as_ref(), db, db.query(stmt, &[])?) {
                 api::Response2::Rows(rs) => {
-                    fennec_core::json::rows_array_into(out, &rs);
+                    if !fennec_core::json::rows_array_within(out, &rs, held) {
+                        return Err(fennec_core::json::past_answer(most));
+                    }
                     rs.rows.len()
                 }
                 _ => 0,
@@ -3479,7 +3515,7 @@ fn row_tag(
     id: i64,
 ) -> fennec_core::error::Result<Option<conditional::Tag>> {
     let mut buf = String::from_utf8(http::spare_body()).unwrap_or_default();
-    let found = row_into(db, who, &api::row_select(name, id), &mut buf);
+    let found = row_into(db, who, &api::row_select(name, id), &mut buf, usize::MAX);
     let tag = matches!(found, Ok(true)).then(|| conditional::tag(buf.as_bytes()));
     http::give_back(buf.into_bytes());
     found.map(|_| tag)
@@ -3696,7 +3732,8 @@ fn rest_run<A: Asks>(
     {
         Ok(resp) => {
             statements::rows(counted(resp));
-            api::render(resp, shape, fennec_core::VERSION)
+            // A write's answer is what it landed, answered whole.
+            api::render(resp, shape, fennec_core::VERSION, usize::MAX)
         }
         Err(e) => told_response(e, bound.as_deref()),
     };
@@ -4559,6 +4596,7 @@ fn run_query(
                 false => None,
             };
             let mut body = String::from_utf8(http::spare_body()).unwrap_or_default();
+            let most = cfg.max_answer_bytes;
             let running = trace::span("execute");
             // Rows with a field masked are rows to mask, not the stored
             // bytes: `Ok(None)` is a `get` the JSON path leaves to `query`.
@@ -4568,14 +4606,14 @@ fn run_query(
                     running.attr("fennec.pinned", true);
                     let json = match mask {
                         Some(_) => Some(Ok(None)),
-                        None => p.query_json(stmt, &params, &mut body),
+                        None => p.query_json_within(stmt, &params, &mut body, most),
                     };
                     (json, None)
                 }
                 None => {
                     let json = match mask {
                         Some(_) => Ok(None),
-                        None => guard.query_json(stmt, &params, &mut body),
+                        None => guard.query_json_within(stmt, &params, &mut body, most),
                     };
                     (Some(json), Some(guard))
                 }
@@ -4765,7 +4803,8 @@ fn run_query(
         Ok(resp) => {
             let resp = visible(who, resp);
             statements::rows(counted(&resp));
-            let out = with_seq(api::render_any(&resp, fennec_core::VERSION), seq);
+            let most = answer_most(cfg, &stmt);
+            let out = with_seq(api::render_any(&resp, fennec_core::VERSION, most), seq);
             let out = match &tagged {
                 Some(t) => out.header("ETag", t),
                 None => out,
@@ -4842,6 +4881,17 @@ fn content_tag(body: &[u8]) -> String {
     }
     t.push('"');
     t
+}
+
+/// The bytes `stmt`'s answer may hold: `--http-max-answer-bytes` for a
+/// read, refused past them as they are written, never cut; none for a
+/// write, whose answer -- its `returning` rows -- is what it landed, and
+/// told as a refusal would say it did not.
+fn answer_most(cfg: &Config, stmt: &Statement) -> usize {
+    match stmt.is_read_only() {
+        true => cfg.max_answer_bytes,
+        false => usize::MAX,
+    }
 }
 
 /// A scoped read's answer, tagged by its content where a tag was asked
@@ -4946,7 +4996,7 @@ fn keyed_query(
                 None => shown(who, mask, &guard, r.clone()),
                 Some(_) => visible(who, r.clone()),
             };
-            api::render_any(&r, fennec_core::VERSION)
+            api::render_any(&r, fennec_core::VERSION, answer_most(cfg, stmt))
         }
         // A binding's refusal named to the server's token, kept with the
         // key as it was told.
@@ -5114,11 +5164,13 @@ fn read_call(
             false => None,
         };
         // Its last statement's rows written out from the stored documents
-        // where it is a plain `get`, as `/query`'s are.
+        // where it is a plain `get`, as `/query`'s are, held to the
+        // ceiling, or the call tool's bound where that is less.
         let mut body = String::from_utf8(http::spare_body()).unwrap_or_default();
+        let most = mcp::answer_most(cfg.max_answer_bytes);
         let Some(p) = pinned else {
             break (
-                guard.read_call_json(&callee, &mut body),
+                guard.read_call_json_within(&callee, &mut body, most),
                 At::of(&guard),
                 body,
             );
@@ -5129,7 +5181,7 @@ fn read_call(
         };
         drop(guard);
         running.attr("fennec.pinned", true);
-        match p.read_call_json(&callee, &mut body) {
+        match p.read_call_json_within(&callee, &mut body, most) {
             Some(r) => break (r, at, body),
             // A statement of it reached for an index the pin left out: the
             // call again under the lock, asked and judged there again.
@@ -5147,7 +5199,7 @@ fn read_call(
     let past = match &result {
         Ok(fennec_core::engine::CallRead::Json(n)) => mcp::past(*n, body.as_bytes()),
         Ok(fennec_core::engine::CallRead::Answer(r)) => mcp::past_answer(r),
-        Err(_) => None,
+        Err(e) => mcp::past_writer(e, cfg.max_answer_bytes),
     };
     if let Some(why) = past {
         http::give_back(body.into_bytes());
@@ -5162,7 +5214,8 @@ fn read_call(
         }
         Ok(fennec_core::engine::CallRead::Answer(r)) => {
             statements::rows(counted(&r));
-            with_seq(api::render_any(&r, fennec_core::VERSION), Some(at))
+            let most = cfg.max_answer_bytes;
+            with_seq(api::render_any(&r, fennec_core::VERSION, most), Some(at))
         }
         Err(e) => error_response(&e),
     };
@@ -5187,7 +5240,9 @@ fn counted(resp: &fennec_core::prelude::Response) -> u64 {
 /// before it did, and says so -- `completed` is 0. A batch holding a
 /// `compact` runs each statement on its own instead: it stops at the first
 /// error, and `completed` says
-/// how many were applied.
+/// how many were applied. Either, every statement made, is answered once the
+/// lock is let go, a read line past the ceiling stopping the answer there
+/// with every statement said made ([`landed_past`]).
 ///
 /// Out of line: with its after-statement logging out of line
 /// ([`definitions_changed`]), LLVM inlined it into [`handle`], 3 522
@@ -5258,9 +5313,16 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     // under the read lock it runs under ([`read_batch`]) as a lone call is
     // ([`read_call`]); one holding a call that writes goes on as a write.
     let reading = |s: &Statement| s.is_read_only() || matches!(s, Statement::Call(_));
+    let most = cfg.max_answer_bytes;
     if stmts.iter().all(|(s, _)| reading(s)) && stmts.iter().any(|(s, _)| !s.is_read_only()) {
         let lines = (&stmts[..], &masks[..]);
-        if let Some(r) = read_batch(db, lines, unscoped.as_deref(), who, (true, cfg.come_back)) {
+        if let Some(r) = read_batch(
+            db,
+            lines,
+            unscoped.as_deref(),
+            who,
+            (true, cfg.come_back, most),
+        ) {
             return r;
         }
     }
@@ -5289,7 +5351,7 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     // A batch of reads makes nothing to make once: its key is not asked.
     if !writes {
         let lines = (&stmts[..], &masks[..]);
-        if let Some(r) = read_batch(db, lines, unscoped.as_deref(), who, (true, false)) {
+        if let Some(r) = read_batch(db, lines, unscoped.as_deref(), who, (true, false, most)) {
             return r;
         }
     }
@@ -5397,31 +5459,41 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
                 }
                 return refused_under(db, cfg, guard, read, batch_stop(stop, 0, at));
             }
-            Err((stop, read)) => {
-                let n = results.len();
-                // The stop says `completed` statements were made: answered
-                // once they are durable -- and with them what the refusal
-                // read -- as a write is, a failed fsync the answer in its
-                // place (500), as everywhere: a stop told of statements a
-                // failing disk may have lost. With none applied, the
-                // refusal's own wait where it read what writes left.
-                if !results.is_empty() {
-                    let durability = match flush_for(cfg, &mut guard) {
-                        Ok(d) => d,
-                        Err(e) => return error_response(&e),
-                    };
-                    drop(guard);
-                    return refused_after(db, durability, batch_stop(stop, n, n));
-                }
-                return refused_under(db, cfg, guard, read, batch_stop(stop, n, n));
-            }
+            Err(stopped) => return lines_made(db, cfg, guard, stopped, results.len()),
         }
     }
     drop(running);
+    // The lines whose rows the ceiling holds as the answer is written
+    // ([`reads_line`]), a call's asked under the lock, by the statement it
+    // names there; a batch with no call asks each line itself, and keeps
+    // nothing.
+    let calls = stmts.iter().any(|(s, _)| matches!(s, Statement::Call(_)));
+    let call_reads: Vec<bool> = match calls {
+        true => stmts.iter().map(|(s, _)| reads_line(&guard, s)).collect(),
+        false => Vec::new(),
+    };
+    let held = |i: usize| match calls {
+        true => call_reads[i],
+        false => stmts[i].0.is_read_only(),
+    };
+    // None where no line reads: the frame alone is never refused.
+    let most = match cfg.max_answer_bytes != usize::MAX && (0..stmts.len()).any(&held) {
+        true => cfg.max_answer_bytes,
+        false => usize::MAX,
+    };
+    // The answer of a batch every statement of which was made, written as
+    // a batch's always was: once the block landed and the lock was let go,
+    // a keyed one's under it to be kept with its key. A read line past the
+    // ceiling ends it in the stop form, the writes said made
+    // ([`landed_past`]): written under the lock to put the block back
+    // there, it held every writer behind the batch while it was written.
+    let answer = || match api::render_batch(&results, fennec_core::VERSION, most, &held) {
+        Ok(resp) => resp,
+        Err(at) => landed_past(cfg, stmts.len(), at),
+    };
     // Held, a batch whose writes all wrote nothing is put back, its key
     // kept by none, and waits. One holding a call is asked the block's
     // writes: a call's answer is its last statement's alone.
-    let calls = stmts.iter().any(|(s, _)| matches!(s, Statement::Call(_)));
     if wait
         && match calls {
             true => !mark.moved(&guard),
@@ -5432,9 +5504,16 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
         }
     {
         guard.rollback();
+        // Its read lines' rows held to the ceiling: past it, refused at
+        // once, not held, as any refusal of what it read, nothing of it
+        // made.
+        let resp = match api::render_batch(&results, fennec_core::VERSION, most, &held) {
+            Ok(resp) => resp,
+            Err(at) => return refused_under(db, cfg, guard, true, batch_past(cfg, at)),
+        };
         let held = held_plan(&guard, before);
         let seq = Some(At::of(&guard));
-        let resp = with_seq(api::render_batch(&results, fennec_core::VERSION), seq);
+        let resp = with_seq(resp, seq);
         // Held, kept back for its wait's end; with nothing to look for, not
         // held, and answered once what it read is durable.
         return match held {
@@ -5444,7 +5523,7 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     }
     let kept = match &key {
         Some(k) => {
-            let resp = api::render_batch(&results, fennec_core::VERSION);
+            let resp = answer();
             keyed(&mut guard, k, &resp, true, ttl).map(|_| Some(resp))
         }
         None => guard.commit().map(|_| None),
@@ -5473,10 +5552,79 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     if let Err(e) = await_durable(db, durability) {
         return error_response(&e);
     }
-    with_seq(
-        kept.unwrap_or_else(|| api::render_batch(&results, fennec_core::VERSION)),
-        seq,
-    )
+    with_seq(kept.unwrap_or_else(answer), seq)
+}
+
+/// Whether a write batch's line reads, its rows held to the ceiling: a
+/// read, or a call whose statement reads. A write's rows are what it
+/// landed, answered whole ([`answer_most`]).
+fn reads_line(db: &Database, s: &Statement) -> bool {
+    match s {
+        Statement::Call(c) => db.call_reads(c).unwrap_or(false),
+        s => s.is_read_only(),
+    }
+}
+
+/// The stop of a batch line whose rows passed `--http-max-answer-bytes`.
+#[cold]
+#[inline(never)]
+fn past_stop(most: usize) -> api::Stop {
+    api::stop_of(&fennec_core::json::past_answer(most))
+}
+
+/// A held batch put back at line `at`, whose rows passed the ceiling: 413,
+/// as a lone read past it is, in the form every stop of a batch takes --
+/// none of it made, and where it stopped.
+#[cold]
+#[inline(never)]
+fn batch_past(cfg: &Config, at: usize) -> Response {
+    batch_stop(past_stop(cfg.max_answer_bytes), 0, at)
+}
+
+/// A batch whose `made` statements were all made -- its block landed, or
+/// its lines one by one -- its answer ended at read line `at`, whose rows
+/// passed the ceiling as they were written once the lock was let go: 413
+/// in the stop form every batch cut short takes, `completed` every
+/// statement and `at` that line, the ceiling named, and the words saying
+/// the writes landed: a client reads the stop as a refusal of the rows
+/// alone, never sends the writes again.
+#[cold]
+#[inline(never)]
+fn landed_past(cfg: &Config, made: usize, at: usize) -> Response {
+    let (status, why, reason, binding) = past_stop(cfg.max_answer_bytes);
+    let why = format!(
+        "{why}. The batch's {made} statements were made, its writes landed, before the rows \
+         of its line {at} were written: only those rows were not sent"
+    );
+    batch_stop((status, why, reason, binding), made, at)
+}
+
+/// A batch whose lines land one by one, stopped at line `n` by `stop` --
+/// `read`, whether the refusal may be read from what writes left -- the
+/// `n` before it made. The stop says `completed` statements were made:
+/// answered once they are durable -- and with them what the refusal read
+/// -- as a write is, a failed fsync the answer in its place (500), as
+/// everywhere: a stop told of statements a failing disk may have lost.
+/// With none applied, the refusal's own wait where it read what writes
+/// left.
+#[cold]
+#[inline(never)]
+fn lines_made(
+    db: &RwLock<Database>,
+    cfg: &Config,
+    mut guard: held::Writing<'_>,
+    (stop, read): (api::Stop, bool),
+    n: usize,
+) -> Response {
+    if n > 0 {
+        let durability = match flush_for(cfg, &mut guard) {
+            Ok(d) => d,
+            Err(e) => return error_response(&e),
+        };
+        drop(guard);
+        return refused_after(db, durability, batch_stop(stop, n, n));
+    }
+    refused_under(db, cfg, guard, read, batch_stop(stop, n, n))
 }
 
 /// A stopped `/batch`'s answer: where it stopped and how much of it stayed
@@ -5557,7 +5705,7 @@ fn read_batch(
     (stmts, masks): (&Lines, &[Option<access::Mask>]),
     unscoped: Option<&Lines>,
     sent_as: &Who,
-    (pin, come_back): (bool, bool),
+    (pin, come_back, most): (bool, bool, usize),
 ) -> Option<Response> {
     let guard = held::read(db);
     // A token whose rules read other collections: every statement held to
@@ -5597,7 +5745,7 @@ fn read_batch(
             Statement::Call(_) => batch_call(who, p.database(), s, ps, |c| p.read_call(c)),
             _ => p.query(s, ps),
         };
-        if let Some(resp) = answer_reads(&pairs, shown, at, read) {
+        if let Some(resp) = answer_reads(&pairs, shown, at, most, read) {
             return Some(resp);
         }
         // A statement reached for an index the pin left out: the whole
@@ -5606,15 +5754,15 @@ fn read_batch(
         running.forget();
         if unscoped.is_some() {
             drop(pairs);
-            return read_batch(db, (&[], &[]), unscoped, sent_as, (false, come_back));
+            return read_batch(db, (&[], &[]), unscoped, sent_as, (false, come_back, most));
         }
         let guard = held::read(db);
         if !all_read(&guard, &pairs, come_back) {
             return None;
         }
-        return Some(locked_reads(&guard, &pairs, masks, who));
+        return Some(locked_reads(&guard, &pairs, masks, who, most));
     }
-    Some(locked_reads(&guard, &pairs, masks, who))
+    Some(locked_reads(&guard, &pairs, masks, who, most))
 }
 
 /// Whether every line of a read batch reads over `db`: a call's statement
@@ -5691,17 +5839,19 @@ fn rebind(
     Ok((stmts, masks, Who::Scoped(bound)))
 }
 
-/// A read-only batch under the read lock `guard` is.
+/// A read-only batch under the read lock `guard` is, its answer held to
+/// `most` bytes.
 fn locked_reads(
     guard: &Database,
     pairs: &[(&Statement, &[Value])],
     masks: &[Option<access::Mask>],
     who: &Who,
+    most: usize,
 ) -> Response {
     let running = trace::span("execute");
     running.attr("fennec.statements", pairs.len() as i64);
     let seq = At::of(guard);
-    answer_reads(pairs, (who, masks, guard), seq, |s, ps| match s {
+    answer_reads(pairs, (who, masks, guard), seq, most, |s, ps| match s {
         Statement::Call(_) => batch_call(who, guard, s, ps, |c| Some(guard.read_call(c))),
         _ => Some(guard.query(s, ps)),
     })
@@ -5711,11 +5861,13 @@ fn locked_reads(
 /// A read-only batch's answer, each statement run by `run` -- `None` where
 /// one of them answered `None`, a pin's refusal to reach past what it
 /// holds, before any was counted. Stopped at the first error, as a block.
-/// Each answer is shown `who` as its mask says, out of `db`, what ran it.
+/// Each answer is shown `who` as its mask says, out of `db`, what ran it,
+/// the whole held to `most` bytes (`--http-max-answer-bytes`).
 fn answer_reads(
     pairs: &[(&Statement, &[Value])],
     (who, masks, db): (&Who, &[Option<access::Mask>], &Database),
     seq: At,
+    most: usize,
     run: impl Fn(
         &Statement,
         &[Value],
@@ -5738,10 +5890,14 @@ fn answer_reads(
         }
     }
     count(&results);
-    Some(with_seq(
-        api::render_batch(&results, fennec_core::VERSION),
-        Some(seq),
-    ))
+    // Past the ceiling, a stop at the line whose rows passed it, as at an
+    // error: nothing of a batch of reads was made.
+    Some(
+        match api::render_batch(&results, fennec_core::VERSION, most, &|_| true) {
+            Ok(resp) => with_seq(resp, Some(seq)),
+            Err(at) => batch_stop(past_stop(most), 0, at),
+        },
+    )
 }
 
 /// Whether `stmt` may grow the data, which the ceiling ([`over_ceiling`])

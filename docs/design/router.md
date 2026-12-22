@@ -452,6 +452,68 @@ slow client is the router's to give back, not a node's. fennec-shard's
 `tests/slow_clients.rs` is fennec-http's three tests, through a router of
 one slot in front of a node.
 
+## An answer held whole
+
+**A node's answer is held whole by the router up to its
+`--http-max-answer-bytes` (256 MiB by default, a node's ceiling of a read's
+answer); one past it is copied to the client as it comes, never held whole
+and never refused.** `answer_out` reads every answer that has a length
+whole (`read_body`, through `zeroed`) to write it with its head in one
+`writev`, and only a stream with no length was copied as it came: a node's
+answer is held once more here, in the router every tenant shares, for as
+long as it is written out, and a tenant's own reads in parallel set how much
+(review 20 #209.4). Past the ceiling, `copy_out` writes the head with the
+length the node gave and copies the body a quarter of a MiB at a time
+(`body_reader`), its connection let go of after, never pooled; a read
+replica's answer past it is copied the same way before `read_body_kept`
+would read it whole. A `HEAD` reads no body and goes as before.
+
+**Copied, not refused.** The first cut refused such an answer 502 from its
+head, as the review proposed. A write's answer is what it landed -- a node
+answers it whole, since a refusal after its block landed tells a write that
+happened as one that did not -- and the router told it so all the same:
+`put ... returning *` past a router's ceiling of 2 000 bytes got 502 and
+its rows landed, and sent again under its `Idempotency-Key` got the same
+502 from the node's kept answer, the client never learning the outcome. A
+`/_changes` page, which a node leaves unheld (a page of at most its
+`limit` of writes, which a cursor continues), got a 502 whose words named
+`limit` and `offset`, which the route has not, and a write past the ceiling
+on its own stopped its consumer at that cursor for good. The router parses
+no FennecQL, so it cannot tell a read from a write to refuse only reads,
+and a mark from the node on every write's answer would cost the write path
+a header for a case past 256 MiB. Copying needs neither, and bounds the
+router's copy all the same: what it holds of an answer is the ceiling or a
+buffer, whatever the answer. A node holding the same ceiling refuses a read
+past it itself (413), which the router forwards.
+
+**What a copy gives up.** The head goes before the body is in: a node that
+breaks off mid-body leaves the client's connection ended short of the
+length the head gave (`out.cut()`, no `close_notify` over TLS), an answer
+cut short that the client sees as one, as a stream's is, where an answer
+read whole first would have been a 502. A node lying about its length -- a
+petabyte and three bytes (`tests/upstream.rs`) -- is such an answer: under
+the default ceiling its head goes on and its three bytes, then the end;
+nothing of the length is allocated. Over `--http-max-answer-bytes 0` the
+router reads every answer whole, as before the ceiling.
+
+**Cost.** Under the ceiling nothing changed: the comparison of the length
+`answer_out` reads anyway, on a path it takes for every forward. The copy
+is `#[cold]` and out of line (`copy_out`), and faster than the whole read
+it replaces: an 80 MiB answer from a stand-in node forwarded in 9.2 ms
+held to a 1 MiB ceiling against 24.0 ms read whole, three runs each, the
+process's peak resident 84.9 MiB against 164.6 (the stand-in's 80 MiB
+among both) -- the read and the write overlap, and no 80 MiB is zeroed
+and faulted in (an `examples/copied` harness, December 2026, macOS 26).
+`fennec-shard`'s `__text` grew 2 432 bytes over the first cut's refusal,
+its stripped file none. A length bound on every body the
+router reads -- its own calls to a node, a move's image -- stays rejected
+([pooled connections](#pooled-connections)): those are the router's, and
+an image is up to 1 GiB. `tests/answer_ceiling.rs` holds a read's answer, a
+write's under its key and a `/_changes` page copied whole past the ceiling,
+the head reaching the client before a stand-in node sends the rest of its
+body -- home and from a read replica -- and a body broken off leaving the
+client short of its length.
+
 ## Failover cuts
 
 **A failover ends what the router has out to the node for the tenants it

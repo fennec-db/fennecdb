@@ -36,6 +36,7 @@
    "--http-gzip": "value",
    "--http-gzip-local": "switch",
    "--http-keepalive": "value",
+   "--http-max-answer-bytes": "value",
    "--http-max-streams": "value",
    "--http-read-only": "switch",
    "--http-token": "value",

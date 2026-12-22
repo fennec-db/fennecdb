@@ -168,3 +168,42 @@ fn rows_past_their_time_are_left_out_as_query_leaves_them() {
     same(&db, "get s where id >= 5 limit 10", &[]);
     same(&db, "get s where id = 4", &[]);
 }
+
+/// Held to a bound (`--http-max-answer-bytes`), a plain `get` stops at
+/// the first row past it, holding the bound and that row at the most
+/// however many rows are left -- ten times the bound here: a refused
+/// `get` of a large collection never writes the collection -- and writes
+/// an answer the bound holds as `query_json` writes it, to the byte.
+#[test]
+fn a_get_held_to_a_bound_stops_at_the_row_past_it() {
+    let mut db = Database::new();
+    run(&mut db, "create collection t (n int, s text)");
+    let rows: Vec<String> = (0..2_000)
+        .map(|i| format!("{{n: {i}, s: '{}'}}", "y".repeat(90)))
+        .collect();
+    run(&mut db, &format!("put t [{}]", rows.join(", ")));
+    let stmt = fennec_ql::parse_one("get t").expect("parse");
+    let mut whole = String::new();
+    assert_eq!(db.query_json(&stmt, &[], &mut whole).unwrap(), Some(2_000));
+    // A row's bytes and its comma, with room for its numbers' digits.
+    let row = whole.len() / 2_000 + 8;
+    let most = whole.len() / 10;
+    let mut out = String::new();
+    let refused = db.query_json_within(&stmt, &[], &mut out, most);
+    let why = refused.expect_err("past its bound");
+    let past = matches!(&why, Error::Query(m) if m.starts_with(fennec_core::json::PAST_ANSWER));
+    assert!(past, "{why}");
+    assert!(
+        out.len() > most && out.len() <= most + row,
+        "{} written of a bound of {most}",
+        out.len()
+    );
+    let mut out = String::new();
+    let at = db.query_json_within(&stmt, &[], &mut out, whole.len());
+    assert_eq!(at.unwrap(), Some(2_000));
+    assert_eq!(out, whole);
+    let mut out = String::new();
+    assert!(db
+        .query_json_within(&stmt, &[], &mut out, whole.len() - 1)
+        .is_err());
+}

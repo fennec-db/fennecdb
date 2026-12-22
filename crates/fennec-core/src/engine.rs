@@ -11806,6 +11806,23 @@ impl Database {
         params: &[Value],
         out: &mut String,
     ) -> Result<Option<usize>> {
+        self.query_json_within(stmt, params, out, usize::MAX)
+    }
+
+    /// [`Self::query_json`] held to `most` bytes of `out`, a server's
+    /// ceiling (`--http-max-answer-bytes`): past it, looked at as each row
+    /// is written, the answer is refused ([`crate::json::past_answer`]),
+    /// never cut, `out` holding `most` bytes and the row that passed them
+    /// at the most -- what a `get` with no `limit` over a large collection
+    /// holds of the server's memory while it is refused.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn query_json_within(
+        &self,
+        stmt: &Statement,
+        params: &[Value],
+        out: &mut String,
+        most: usize,
+    ) -> Result<Option<usize>> {
         let Statement::Select(sel) = stmt else {
             return Ok(None);
         };
@@ -11834,7 +11851,9 @@ impl Database {
         if sel.lookup.is_some() {
             let rs = self.select(sel, params)?;
             let n = rs.answered().rows.len();
-            crate::json::rows_array_into(out, &rs);
+            if !crate::json::rows_array_within(out, &rs, most) {
+                return Err(crate::json::past_answer(most));
+            }
             return Ok(Some(n));
         }
         let c = self.collection(&sel.collection)?;
@@ -11957,8 +11976,14 @@ impl Database {
                 }
             }
             out.push('}');
+            if out.len() > most {
+                return Err(crate::json::past_answer(most));
+            }
         }
         out.push(']');
+        if out.len() > most {
+            return Err(crate::json::past_answer(most));
+        }
         Ok(Some(n))
     }
 

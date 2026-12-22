@@ -146,7 +146,15 @@ answer is the refusal's status, told as a scoped caller is
 **[A statement is parsed once, and an answer goes out in one
 write.](../../docs/design/http.md#parse-cache)** A JWT's scope is ANDed into a
 copy, never the cached parse; an answer is one `writev`
-(`http::write_parts`), over TLS one plaintext whose records go in one.
+(`http::write_parts`), over TLS one plaintext whose records go in one. A
+read's answer is written by the counted writer (`json::rows_array_within`,
+`Database::query_json_within`), refused 413 past `--http-max-answer-bytes`
+as it passes it, never cut ([its ceiling](../../docs/design/http.md#an-answers-ceiling));
+a write's is answered whole, a batch's read lines held beside its writes
+once its block landed and the lock was let go, past it the stop saying its
+writes landed (`reads_line`, `landed_past`): no writer waits on a batch's
+answer but a keyed one's, kept with its key, and a held one's, put back.
+A new way to answer a read's rows writes through it.
 
 **[A text's lists are read as written at once from its second
 request.](../../docs/design/vector-search.md#numbers-in)** Its parse-cache
