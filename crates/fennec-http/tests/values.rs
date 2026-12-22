@@ -2,8 +2,11 @@
 //! (docs/design/http.md#a-bodys-values): `/query`'s parameters to the
 //! value, `/batch`'s lines together, a REST document's `json` field and a
 //! statement's literal list each refused 413 naming the bound, nothing
-//! written and no key kept; a held write's every run read into a budget of
-//! its own; and a named statement's stored text charged to no request.
+//! written and no key kept, a list of empty documents a value each; a held
+//! write's every run read into a budget of its own; a parameter read again
+//! as written counted once, its text's first request as a warm one; a
+//! node's admin routes and a consumer's body, answered before a run, held
+//! too; and a named statement's stored text charged to no request.
 
 use fennec_core::prelude::*;
 use fennec_http::{Config, Server};
@@ -44,12 +47,22 @@ fn start() -> Node {
     Node { port, server }
 }
 
-/// One request on a connection of its own: its status and body.
+/// One `POST` on a connection of its own: its status and body.
 fn post(port: u16, path: &str, body: &str, headers: &[(&str, &str)]) -> (u16, String) {
+    send(port, "POST", path, body, headers)
+}
+
+fn send(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: &str,
+    headers: &[(&str, &str)],
+) -> (u16, String) {
     let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let mut w = s.try_clone().unwrap();
-    let mut head = format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -201,4 +214,105 @@ fn a_named_statements_stored_text_is_charged_to_no_request() {
     assert_eq!(a.0, 200, "{}", a.1);
     let a = query(n.port, "call s()", "[]");
     assert_eq!(a.0, 200, "{}", a.1);
+}
+
+#[test]
+fn a_list_of_documents_is_a_value_a_document() {
+    let n = start();
+    let before = count(n.port);
+    // Empty documents hold no member to count: each is a value of its own,
+    // or 64 MiB of them was 22 M rows read into no budget.
+    let empty = format!("[{}]", vec!["{}"; 2 * MAX].join(","));
+    past(&post(n.port, "/t", &empty, &[]));
+    assert_eq!(count(n.port), before);
+    let a = post(
+        n.port,
+        "/t",
+        &format!("[{}]", vec!["{}"; MAX / 2].join(",")),
+        &[],
+    );
+    assert_eq!(a.0, 201, "{}", a.1);
+}
+
+#[test]
+fn a_parameter_read_again_as_written_counts_once_cold_or_warm() {
+    let n = start();
+    // A list handed a json field, read the quick way and then as written:
+    // the first reading's charge given back, so the text's first request
+    // is held to what a warm one is (`api::read_again`). A text of its own:
+    // the parse cache is the process's.
+    let put = "put t {name: \"read-again\", data: $1}";
+    let zeros = |k: usize| format!("[[{}]]", vec!["0"; k].join(","));
+    let a = query(n.port, put, &zeros(950));
+    assert_eq!(a.0, 200, "{}", a.1);
+    let a = query(n.port, put, &zeros(950));
+    assert_eq!(a.0, 200, "{}", a.1);
+    past(&query(n.port, put, &zeros(MAX)));
+}
+
+/// A server keeping a change feed in `dir`, `max_values` its budget.
+fn with_feed(dir: &std::path::Path) -> u16 {
+    let path = dir.join("data.fennec");
+    let (db, feed) = fennec_http::replication::open(path.to_str().unwrap(), 1 << 20).unwrap();
+    let cfg = Config {
+        addr: "127.0.0.1:0".into(),
+        max_values: MAX,
+        ..Config::default()
+    };
+    let server = Server::new(Arc::new(RwLock::new(db)), cfg).with_replication(
+        fennec_http::replication::Replication::new(None, Some(feed), None),
+    );
+    let listener = server.bind().unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _ = server.serve_on(listener);
+    });
+    port
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("fennec-values-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn routes_answered_before_a_run_read_into_the_budget_too() {
+    // A consumer's body, answered by `/_changes` before `run`.
+    let dir = scratch("consumer");
+    let port = with_feed(&dir);
+    let big = format!("{{\"x\":[{}]}}", strings(2 * MAX));
+    past(&post(port, "/_changes/consumers/c", &big, &[]));
+    let a = post(port, "/_changes/consumers/c", "{\"since\":0}", &[]);
+    assert_eq!(a.0, 201, "{}", a.1);
+    // A node's admin routes, a tenant's query among them.
+    let tdir = scratch("node");
+    let tenants = Arc::new(fennec_http::tenants::Tenants::new(&tdir).unwrap());
+    let cfg = Config {
+        addr: "127.0.0.1:0".into(),
+        admin_token: Some("adm".into()),
+        max_values: MAX,
+        ..Config::default()
+    };
+    let server = Server::with_tenants(tenants, cfg);
+    let listener = server.bind().unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let _ = server.serve_on(listener);
+    });
+    let adm = [("Authorization", "Bearer adm")];
+    let a = send(port, "PUT", "/_admin/tenants/acme", "", &adm);
+    assert_eq!(a.0, 201, "{}", a.1);
+    let create = body("create collection t (name text)", "[]");
+    assert_eq!(post(port, "/t/acme/query", &create, &[]).0, 200);
+    let sql = "get t where name in $1";
+    let big = body(sql, &format!("[{}]", strings(2 * MAX)));
+    past(&post(port, "/t/acme/query", &big, &[]));
+    past(&post(port, "/_admin/tenants/acme/query", &big, &adm));
+    let small = body(sql, "[[\"x\"]]");
+    let a = post(port, "/_admin/tenants/acme/query", &small, &adm);
+    assert_eq!(a.0, 200, "{}", a.1);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&tdir);
 }

@@ -1055,6 +1055,13 @@ fn take(
     }
     let body = match std::str::from_utf8(&req.body).map(fennec_core::json::parse_json) {
         Ok(Ok(v @ Value::Object(_))) => v,
+        // Past the request's budget of values: too large, as `/query`'s.
+        Ok(Err(fennec_core::error::Error::Query(m))) if crate::api::past_values_in(&m) => {
+            return refused(
+                Response::error(413, &m),
+                "an event past its budget of values",
+            )
+        }
         _ => {
             return refused(
                 Response::error(400, "an event's body is a JSON object"),

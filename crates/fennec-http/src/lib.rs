@@ -129,6 +129,10 @@ const CONNECTION_STACK: usize = 8 << 20;
 /// asks for in one piece; past it is an export, which pages.
 pub const MAX_ANSWER_BYTES: usize = 256 << 20;
 
+/// The values a request reads into ([`Config::max_values`]), and a query
+/// across tenants at the router (`fennec_shard`'s fan-out).
+pub const MAX_VALUES: usize = 4 << 20;
+
 #[derive(Clone)]
 pub struct Config {
     pub addr: String,
@@ -306,7 +310,7 @@ impl Default for Config {
             insecure: false,
             max_connections: 100,
             max_body: 64 << 20,
-            max_values: 4 << 20,
+            max_values: MAX_VALUES,
             max_answer_bytes: MAX_ANSWER_BYTES,
             idle_timeout: Some(Duration::from_secs(60)),
             header_timeout: Some(conn::HEADER_TIMEOUT),
@@ -1668,6 +1672,9 @@ fn serve_connection(
             let consumer = matches!(req.method, Method::Post | Method::Patch | Method::Delete)
                 && matches!(req.segments().as_slice(), ["_changes", "consumers", _]);
             let at_home = refused_at_home(cfg);
+            // A consumer's body read into the request's budget of values,
+            // as `run`'s are: answered here, before it ([`values`]).
+            let values = values(cfg);
             let resp = match (authenticate(cfg, &req, None), repl.and_then(|r| r.feed())) {
                 (Err(deny), _) => deny,
                 (Ok(Who::Scoped(_)), _) => {
@@ -1714,6 +1721,7 @@ fn serve_connection(
                     }
                 }
             };
+            drop(values);
             // A page asked again as it goes out: one that waited for a
             // write (`wait`, up to `cdc::LONGEST`) may end past a bucket
             // home's lease, and read a file the line has moved past. A
@@ -1965,8 +1973,10 @@ fn bound_noted(tenant: Option<&str>, took: std::time::Duration) {
 
 /// The budget of values a run of a request reads into, on its thread
 /// (`Config::max_values`): its body's JSON, `/batch`'s every line, an MCP
-/// message and the `/query` its tool sends, and the statements they hold.
-/// Not reset inside: what each reads is held at once. A named statement's
+/// message and the `/query` its tool sends, and the statements they hold;
+/// a node's `/_admin/` routes and a consumer's `/_changes` too, answered
+/// before `run`. Not reset inside: what each reads is held at once. Never
+/// held over a stream, whose thread reads on for as long as it lasts. A named statement's
 /// stored text is the database's own, and charged to none
 /// (`fennec_ql::stored_definition`).
 #[inline(always)]
@@ -2411,6 +2421,9 @@ fn route_tenant(
         // segments: never the target's text, which `//_admin/` and
         // `/%5Fadmin/` spell otherwise (`audit::admin_route`).
         audit::admin_route();
+        // Its body -- a tenant's query among them -- read into the
+        // request's budget of values, as `run`'s are ([`values`]).
+        let _values = values(cfg);
         return Err(admin::handle(tenants, cfg, req));
     }
     // The node's own answer, before a tenant is chosen: which tenants the

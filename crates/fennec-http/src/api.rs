@@ -1555,6 +1555,20 @@ pub fn exactly_call(
     }
 }
 
+/// Parameters about to be read again as written, in their places: what
+/// their first reading charged the request's budget of values given back
+/// first -- each one, and what it holds ([`json::charged`]) -- so that each
+/// counts once, as the one reading a warm request makes of it does, and
+/// what a request may read is its own, not the parse cache's hint's. Both
+/// readings are held a moment as the second is made: a quick reading's
+/// vector, an eighth of the values the second makes of it.
+fn read_again<'a>(first: impl IntoIterator<Item = &'a Value>) {
+    let n = (first.into_iter()).fold(0u64, |n, v| {
+        n.saturating_add(1).saturating_add(json::charged(v))
+    });
+    fennec_core::engine::give_back(n);
+}
+
 /// Whether a list of numbers is among a statement's literals or its
 /// parameters: where none is, no json field is handed a vector.
 fn vectored(stmt: &Statement, params: &[Value]) -> bool {
@@ -1584,6 +1598,8 @@ fn exactly_in(
     let held = seen.hint.take();
     let mut hint = held.as_deref();
     if hint.is_some_and(|h| !h.iter().all(|i| need.params.binary_search(i).is_ok())) {
+        // Read again in their place, counted once ([`read_again`]).
+        read_again(&params);
         params = listed_params(&mut json::parse_object_listing(body, "params")?);
         hint = None;
     }
@@ -1611,6 +1627,7 @@ fn exactly_in(
     // Those parameters alone read again as written: the rest of the body
     // is stepped over, an embedding beside them unread.
     if !need.params.is_empty() {
+        read_again(need.params.iter().filter_map(|&i| params.get(i)));
         for (i, v) in json::exact_params(body, Some("params"), &need.params)? {
             if let Some(p) = params.get_mut(i) {
                 *p = v;
