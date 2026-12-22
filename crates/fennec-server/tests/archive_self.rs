@@ -414,12 +414,20 @@ fn relay(mut from: TcpStream, mut to: TcpStream, held: &AtomicBool) {
     let _ = to.shutdown(Shutdown::Write);
 }
 
-fn wait_for(within: Duration, mut done: impl FnMut() -> bool) {
+fn wait_for(within: Duration, done: impl FnMut() -> bool) {
+    assert!(waited(within, done), "not within {within:?}");
+}
+
+/// Whether `done` came within `within`, looked at every 10 ms.
+fn waited(within: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + within;
     while !done() {
-        assert!(Instant::now() < deadline, "not within {within:?}");
+        if Instant::now() >= deadline {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
+    true
 }
 
 /// `Archive::follow_on` on a thread of its own over `streams`, its report's
@@ -466,6 +474,28 @@ impl Following {
 
     fn said(&self, what: &str) -> bool {
         self.lines.lock().unwrap().iter().any(|l| l.contains(what))
+    }
+
+    /// [`wait_for`], whose timeout names `what` was waited for and the
+    /// archive's last error -- an image's or a stream's, each said with
+    /// its error -- and its last line: on Windows CI one wait in
+    /// `an_image_by_bytes_lets_the_writes_go_on` once ran out saying no
+    /// more than its time.
+    fn wait(&self, what: &str, within: Duration, done: impl FnMut() -> bool) {
+        if waited(within, done) {
+            return;
+        }
+        let lines = self.lines.lock().unwrap().clone();
+        let error = (lines.iter().rev()).find(|l| {
+            l.starts_with("no image taken")
+                || l.starts_with("nothing let go")
+                || l.ends_with("; connecting again")
+        });
+        panic!(
+            "{what}: not within {within:?}; the archive's last error: {}; its last line: {}",
+            error.map_or("none", |e| e.as_str()),
+            lines.last().map_or("none", |l| l.as_str()),
+        );
     }
 }
 
@@ -578,30 +608,41 @@ fn an_image_by_bytes_lets_the_writes_go_on() {
         &streams,
         Own::new(Duration::from_secs(3600), None),
     );
-    wait_for(Duration::from_secs(20), || images(&archive).len() == 1);
+    let within = Duration::from_secs(20);
+    f.wait("the first image", within, || images(&archive).len() == 1);
     streams.held.store(true, Ordering::SeqCst);
     // A mebibyte and a fifth of writes: an image is due by their bytes.
     for k in 0..12 {
         live.put(k * 10 + 1, 10, 10_000);
     }
     let due = live.seq();
-    wait_for(Duration::from_secs(20), || f.own.at() == due);
+    f.wait("the writes the image is due by", within, || {
+        f.own.at() == due
+    });
     // The image is being taken, its side file open, and held: the writes
     // after it are archived meanwhile, and no image lands.
-    wait_for(Duration::from_secs(20), || taking(&archive));
+    f.wait("the image's side file", within, || taking(&archive));
     live.put(500, 10, 10);
-    wait_for(Duration::from_secs(5), || f.own.at() == live.seq());
+    f.wait(
+        "a write while the image is held",
+        Duration::from_secs(5),
+        || f.own.at() == live.seq(),
+    );
     assert_eq!(images(&archive).len(), 1, "an image landed while held");
     streams.held.store(false, Ordering::SeqCst);
-    wait_for(Duration::from_secs(20), || images(&archive).len() == 2);
+    // A failed image is tried again a minute on (`IMAGE_RETRY`), past this
+    // wait: its error is in the panic.
+    f.wait("the image by bytes", within, || images(&archive).len() == 2);
     assert!(images(&archive)[1] >= due);
     // Said once the image is there, after its rename: on Windows a flush
     // of the file comes between (`renamed`), which this read raced.
-    wait_for(Duration::from_secs(20), || {
+    f.wait("the image's line", within, || {
         f.said("the writes since the last outweighed it")
     });
     live.put(600, 10, 10);
-    wait_for(Duration::from_secs(20), || f.own.at() == live.seq());
+    f.wait("a write after the image", within, || {
+        f.own.at() == live.seq()
+    });
     f.finish(&streams);
     let want = rows(&live.db.read().unwrap());
     assert_eq!(restored(&archive, None, &d.join("restored.fennec")), want);

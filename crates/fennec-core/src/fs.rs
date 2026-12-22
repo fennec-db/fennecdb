@@ -3282,7 +3282,7 @@ mod windows;
 #[cfg(all(windows, target_pointer_width = "64"))]
 pub use windows::{assume_room, placeholders, touch, Mapping};
 #[cfg(windows)]
-pub use windows::{mappable, sync_dir_alone, volume, Volume};
+pub use windows::{mappable, rename_tried_again, sync_dir_alone, volume, Volume};
 
 /// What wraps a file's sink before the database takes it: a primary's
 /// `Tee` (fennec-http) goes around it here, fsyncing what the file already

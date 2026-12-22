@@ -297,6 +297,16 @@ pub(super) fn swap(from: &Path, to: &Path) -> io::Result<File> {
     Ok(f)
 }
 
+/// std's rename of a file its caller wrote, tried again while another
+/// handle refuses it within one [`REFUSED_FOR`], as [`swap`]'s rename is:
+/// fennec-archive's records, renamed in from the side file just written,
+/// which a scanner or an indexer may hold open without `FILE_SHARE_DELETE`
+/// for a moment after. Refused past the deadline, the error is the
+/// refusal, and nothing was renamed.
+pub fn rename_tried_again(from: &Path, to: &Path) -> io::Result<()> {
+    tried_again(Instant::now() + REFUSED_FOR, || std::fs::rename(from, to))
+}
+
 /// `FILE_BASIC_INFO`: the times (0 leaves one as it is) and the attributes.
 #[repr(C)]
 struct BasicInfo {
@@ -1274,6 +1284,42 @@ pub(super) mod tests {
         drop(holder);
         assert!(std::fs::read(&path).unwrap().ends_with(b"kept"));
         drop(sink);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A side file just written, held by another handle without
+    /// `FILE_SHARE_DELETE` -- a scanner's on fennec-archive's image --
+    /// refuses its rename into place, which `rename_tried_again` tries
+    /// again and takes once the handle goes; held past [`REFUSED_FOR`], it
+    /// is refused and nothing moved. Before it the archive's rename was
+    /// std's alone, and its image failed at the first refusal.
+    #[test]
+    fn a_side_files_rename_refused_once_is_taken() {
+        let dir = scratch("side-file");
+        let (tmp, to) = (dir.join("image-7.tmp"), dir.join("image-7.fennec"));
+        std::fs::write(&tmp, NEW).unwrap();
+        let holder = opened(&tmp, SHARE_NO_DELETE);
+        let before = REFUSALS.load(Ordering::Relaxed);
+        let letting_go = std::thread::spawn(move || {
+            while REFUSALS.load(Ordering::Relaxed) == before {
+                std::thread::yield_now();
+            }
+            drop(holder);
+        });
+        rename_tried_again(&tmp, &to).unwrap();
+        letting_go.join().unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), NEW);
+        assert!(!tmp.exists());
+
+        std::fs::write(&tmp, OLD).unwrap();
+        let holder = opened(&tmp, SHARE_NO_DELETE);
+        let start = Instant::now();
+        let e = rename_tried_again(&tmp, &to).unwrap_err();
+        assert!(start.elapsed() >= REFUSED_FOR, "{:?}", start.elapsed());
+        assert!(refused(&e), "{e}");
+        assert_eq!(std::fs::read(&to).unwrap(), NEW);
+        assert_eq!(std::fs::read(&tmp).unwrap(), OLD);
+        drop(holder);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
