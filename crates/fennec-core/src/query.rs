@@ -196,6 +196,18 @@ impl Expr {
         self.clone()
     }
 
+    /// About the bytes the statement itself gives it: its literals' and its
+    /// parameters', each as often as it is written.
+    pub(crate) fn given(&self, params: &[Value]) -> usize {
+        let mut n = match self {
+            Expr::Lit(v) => v.held_bytes(),
+            Expr::Param(i) => params.get(*i).map_or(0, Value::held_bytes),
+            _ => 0,
+        };
+        self.each_child(&mut |c| n += c.given(params));
+        n
+    }
+
     /// How deep it is ([`MAX_EXPR_DEPTH`]): the nodes on its longest path
     /// down, a field, a value and a parameter none, an inner `get`'s
     /// expressions one under its `in`. Walked no further than one level
@@ -2485,7 +2497,8 @@ impl Facet {
 
 /// The most bytes a statement makes for one row out of values it was given
 /// or the row holds: the text a `+` joins, the text a `highlight()` marks,
-/// what a `set` writes into a row of the row's own values. Their lengths
+/// what a `set` writes into a row of the row's own values -- a value it was
+/// given, `new.body` or `coalesce($1, body)`, is as long as it came. Their lengths
 /// multiply where a request's bytes only add up: `set t {s: s + s}` 23
 /// times over, 600 bytes, made of 80 KB a text of 640 GB, `set t {m.a: m,
 /// m.b: m}` the like of an object, and a tag of 1 MB went around each word
@@ -2504,6 +2517,83 @@ pub(crate) fn past_made(does: &str) -> Error {
         does,
         " more than 16 MiB, the most a statement makes for one row",
     ]))
+}
+
+/// The most bytes a statement makes over all its rows: what its literals
+/// and its parameters put into each, the tags around a text's marks, what
+/// its `set`s make its rows grow by past what it was given. Each row was
+/// within [`MAX_MADE`] and their number multiplied it: 5 000 rows of 4 KB
+/// marked with two tags of 1 KB, 2 KB of a request, `select $1 as x` of a
+/// parameter of 1 MB over 2 000 rows, a text joined with itself 20 times
+/// over 200 -- each the process gone. What rows hold themselves is not
+/// counted, an answer's ceiling being the server's
+/// (`docs/design/http.md#an-answers-ceiling`). Four times a row's, so that a
+/// parameter as long as a body may be still goes into one row.
+pub const MAX_MADE_OVER: usize = 64 << 20;
+
+/// The bytes a statement may put into each row uncounted, about what a row
+/// of an answer takes itself: `slug + '.html'` pays nothing for the count.
+pub(crate) const MADE_FREE: usize = 256;
+
+/// What a statement has made over its rows ([`MAX_MADE_OVER`]).
+#[derive(Default)]
+pub(crate) struct Made(usize);
+
+impl Made {
+    /// `bytes` more, refused past the limit: asked before they are made
+    /// where their length is known.
+    pub fn more(&mut self, bytes: usize) -> Result<()> {
+        self.0 = self.0.saturating_add(bytes);
+        self.within(0)
+    }
+
+    /// Whether what was made is within the limit past `given`.
+    fn within(&self, given: usize) -> Result<()> {
+        const _: () = assert!(MAX_MADE_OVER == 64 << 20, "the words name the limit");
+        if self.0.saturating_sub(given) <= MAX_MADE_OVER {
+            return Ok(());
+        }
+        Err(Error::Query(
+            "a statement makes at most 64 MiB over its rows out of what it was given, its tags \
+             and what its `set` copies: ask for fewer rows, with a `where` or a `limit`"
+                .into(),
+        ))
+    }
+
+    /// `v`, worked out for a row by an expression the statement gave
+    /// `given` bytes: at most those came of it, the rest being the row's.
+    #[inline]
+    pub fn value(&mut self, v: &Value, given: usize) -> Result<()> {
+        match given > 0 && v.is_long() {
+            true => self.more(v.held_bytes().min(given)),
+            false => Ok(()),
+        }
+    }
+
+    /// A row a `set` made `grown` bytes longer, `new` bytes of them an
+    /// upsert's document's; `given` is asked, past the limit, for the bytes
+    /// the statement itself gave, which are its own to write once.
+    #[inline(never)]
+    pub fn grew(&mut self, grown: usize, new: usize, given: impl Fn() -> usize) -> Result<()> {
+        self.0 = self.0.saturating_add(grown.saturating_sub(new));
+        match self.0 > MAX_MADE_OVER {
+            true => self.within(given()),
+            false => Ok(()),
+        }
+    }
+}
+
+/// The bytes the statement gives each of `exprs`, its literals' and its
+/// parameters', or none where all of them are a few ([`MADE_FREE`]).
+pub(crate) fn given_each<'e>(
+    exprs: impl Iterator<Item = &'e Expr>,
+    params: &[Value],
+) -> Vec<usize> {
+    let mut each: Vec<usize> = exprs.map(|e| e.given(params)).collect();
+    if each.iter().sum::<usize>() <= MADE_FREE {
+        each.fill(0);
+    }
+    each
 }
 
 /// The most bytes a tag of `highlight()` or `snippet()` holds, or the

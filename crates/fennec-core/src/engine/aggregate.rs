@@ -640,6 +640,10 @@ pub(super) struct Folding<'q> {
     outs: Vec<Out>,
     having: Option<Expr>,
     list: &'q [Column],
+    /// The bytes the statement gives each group's keys, folds and columns,
+    /// which the group holds at the most: 0 for the few most lists give.
+    given: usize,
+    made: Made,
 }
 
 /// The groups rows were folded into: emptied for each parent of a
@@ -791,6 +795,8 @@ impl<'q> Folding<'q> {
         rd.env.push(Value::Bool(true));
         let counted = rd.env.len() - 1;
         let args: Vec<usize> = items.iter().map(|it| it.arg.unwrap_or(counted)).collect();
+        let columns = list.iter().map(|c| &c.expr);
+        let given = given_each(read.iter().copied().chain(columns), params);
         Ok(Folding {
             rd,
             keys,
@@ -802,7 +808,18 @@ impl<'q> Folding<'q> {
             outs,
             having,
             list,
+            given: given.iter().sum(),
+            made: Made::default(),
         })
+    }
+
+    /// `n` groups more, each holding what the statement gives it.
+    #[inline]
+    fn more(&mut self, n: usize) -> Result<()> {
+        match self.given {
+            0 => Ok(()),
+            given => self.made.more(given.saturating_mul(n)),
+        }
     }
 
     /// The list's column names.
@@ -833,6 +850,9 @@ impl<'q> Folding<'q> {
         clock: Option<i64>,
     ) -> Result<()> {
         let (nk, ni) = (self.keys.len(), self.items.len());
+        if nk == 0 {
+            self.more(1)?;
+        }
         for &id in ids {
             if !self.rd.read(id, reg, clock)? {
                 continue;
@@ -864,6 +884,9 @@ impl<'q> Folding<'q> {
                         let n = match g.index.get(&g.key) {
                             Some(n) => n.first().unwrap_or(0) as usize,
                             None => {
+                                if self.given != 0 {
+                                    self.made.more(self.given)?;
+                                }
                                 g.index.insert(g.key.clone(), Bucket::one(g.n as DocId));
                                 for t in &self.terms {
                                     g.key_values.push(env[*t].clone());
@@ -891,7 +914,12 @@ impl<'q> Folding<'q> {
                 let v = &env[arg];
                 if !fold.add(v)? {
                     let by = self.items[i].by.map(|b| &env[b]);
-                    fold.row_held(v, by, id, (i, at), &mut g.seen, &mut g.dkey)?
+                    let seen = g.seen.len();
+                    fold.row_held(v, by, id, (i, at), &mut g.seen, &mut g.dkey)?;
+                    // A value more in the query's set of them.
+                    if self.given != 0 && g.seen.len() > seen {
+                        self.made.more(self.given.min(g.dkey.0.len()))?;
+                    }
                 }
             }
         }
@@ -913,19 +941,24 @@ impl<'q> Folding<'q> {
         let (nk, ni, n) = (self.keys.len(), self.items.len(), g.n);
         let width = self.list.len();
         let mut values: Vec<Value> = Vec::with_capacity(n * width);
+        // The parameters stay where they are from group to group: copied
+        // for each, one of 1 MB was a gigabyte copied for a thousand.
         let mut env: Vec<Value> = Vec::with_capacity(nk + ni + params.len());
+        env.resize(nk + ni, Value::Null);
+        env.extend_from_slice(params);
         let mut folds = g.folds.drain(..);
         let mut passed: Vec<Value> = Vec::new();
         let sifted = self.having.is_some() || keep.is_some();
         for at in 0..n {
-            env.clear();
-            env.extend_from_slice(&g.key_values[at * nk..at * nk + nk]);
+            env.truncate(nk + ni + params.len());
+            for (i, k) in g.key_values[at * nk..at * nk + nk].iter().enumerate() {
+                env[i] = k.clone();
+            }
             // A loop: `extend` over the folds' `take` was 0.3 KB more of
             // the browser module.
-            for f in folds.by_ref().take(ni) {
-                env.push(f.value());
+            for (i, f) in folds.by_ref().take(ni).enumerate() {
+                env[nk + i] = f.value();
             }
-            env.extend_from_slice(params);
             for out in &self.outs {
                 values.push(match out {
                     Out::Key(j) => env[*j].clone(),
@@ -1359,6 +1392,7 @@ impl Database {
         for i in 0..parents.len() {
             let kin = steps[depth].kin(parents.at(i))?;
             if let Some(j) = memo.get(&kin) {
+                f.more(groups[j as usize].len())?;
                 let (again, n) = (groups[j as usize].clone(), folded[j as usize]);
                 (children, answered) = (children + n, answered + again.len());
                 folded.push(n);

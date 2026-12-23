@@ -1,9 +1,11 @@
 //! What a statement makes for a row out of values it was given or the row
-//! holds is at most 16 MiB (`query::MAX_MADE`), refused before it is made
-//! and its block put back: lengths a request's few bytes multiply.
+//! holds is at most 16 MiB (`query::MAX_MADE`), and what it makes over all
+//! its rows out of what it was given 64 (`query::MAX_MADE_OVER`), refused
+//! before it is made and its block put back: lengths a request's few bytes
+//! multiply, by themselves or by the rows.
 
 use fennec_core::prelude::*;
-use fennec_core::query::{MAX_MADE, MAX_TAG};
+use fennec_core::query::{MAX_MADE, MAX_MADE_OVER, MAX_TAG};
 
 fn run(db: &mut Database, sql: &str, params: &[Value]) -> fennec_core::error::Result<Response> {
     db.execute_with(&fennec_ql::parse_one(sql).expect("parse"), params)
@@ -123,4 +125,183 @@ fn a_tag_is_short_and_a_marked_text_held_to_the_limit() {
     );
     let said = refused(&mut db, whole, &[tag(MAX_TAG), tag(MAX_TAG)]);
     assert!(said.contains(MOST), "{said}");
+}
+
+const OVER: &str = "a statement makes at most 64 MiB over its rows";
+const MIB: usize = 1 << 20;
+
+fn text(n: usize) -> Value {
+    Value::Text("x".repeat(n))
+}
+
+/// A collection of `rows` rows whose `s`, by `index`, is `of`, `n` from 1 on.
+fn rows_of(rows: usize, index: &str, of: &str) -> Database {
+    let mut db = Database::new();
+    let sql = format!("create collection t (n int, s text{index}, u text)");
+    exec(&mut db, &sql, &[]);
+    for n in 1..=rows {
+        exec(
+            &mut db,
+            &format!("put t {{n: {n}, s: $1}}"),
+            &[Value::Text(of.into())],
+        );
+    }
+    db
+}
+
+/// A value the request gives is as long as it came wherever an expression
+/// hands it on: `new.body` in an upsert's `else set`, SQL's `excluded.body`,
+/// a `coalesce` of either or of a parameter. What such an expression makes
+/// of the row's own values is held as before.
+#[test]
+fn a_value_the_request_gives_is_as_long_as_it_came() {
+    let mut db = Database::new();
+    exec(&mut db, "create collection t (body text, more text)", &[]);
+    let long = [text(18 * MIB)];
+    let length = |db: &mut Database| {
+        let r = run(db, "get t select len(body) as n", &[]).expect("len");
+        r.rows().unwrap().rows[0].values[0].clone()
+    };
+    for sql in [
+        "put t {id: 1, body: $1} if absent else set {body: new.body}",
+        "insert into t (id, body) values (1, $1) \
+         on conflict (id) do update set body = excluded.body",
+        "put t {id: 1, body: $1} if absent else set {body: coalesce(new.body, body)}",
+        "set t {body: coalesce($1, body)}",
+        "set t {body: $1}",
+    ] {
+        for turn in ["the first", "the second"] {
+            exec(&mut db, sql, &long);
+            assert_eq!(length(&mut db), Value::Int(18 << 20), "{sql}: {turn}");
+        }
+    }
+    // The row's own beside a given one, 18 MiB.
+    let mut held = |sql: &str| {
+        let said = refused(&mut db, sql, &[text(MIB)]);
+        assert!(said.contains(MOST), "{sql}: {said}");
+    };
+    held("set t {more: body}");
+    held("set t {more: coalesce(body, $1)}");
+    held("put t {id: 1, body: $1} if absent else set {more: body, body: new.body}");
+}
+
+/// The tags around a text's marks add up over an answer's rows, each of
+/// them far under a row's limit: 5 000 rows of 4 KB marked with two tags of
+/// 1 KB, a request of 2 KB, ended a process of 2 GB. So do the lists of
+/// marks where no tag is asked.
+#[test]
+fn marks_add_up_over_the_rows() {
+    let mut db = rows_of(200, " @text", &"fox ".repeat(1_000));
+    let tag = Value::Text("i".repeat(MAX_TAG));
+    let sql = |n: usize| format!("get t match s 'fox' select highlight(s, $1, $2) limit {n}");
+    let tags = [tag.clone(), tag];
+    let most = MAX_MADE_OVER / (2 * MAX_TAG * 1_000);
+    let r = run(&mut db, &sql(most), &tags).expect("at the limit");
+    assert_eq!(r.rows().unwrap().rows.len(), most);
+    let said = refused(&mut db, &sql(most + 1), &tags);
+    assert!(said.contains(OVER), "{said}");
+    // Ordinary tags over every row.
+    let b = [Value::Text("<b>".into()), Value::Text("</b>".into())];
+    exec(&mut db, &sql(10_000), &b);
+    let r = run(&mut db, "get t match s 'fox' select highlight(s)", &[]).expect("marks");
+    assert_eq!(r.rows().unwrap().rows.len(), 200);
+    let mut db = rows_of(3, " @text", &"fox ".repeat(400_000));
+    let said = refused(&mut db, "get t match s 'fox' select highlight(s)", &[]);
+    assert!(said.contains(OVER), "{said}");
+}
+
+/// A parameter put into every row, each copy as long as it came: 1 MiB over
+/// 2 000 rows ended a process of 512 MB. Refused past 64 MiB of copies
+/// wherever a statement keeps one a row or a group -- a column, a key of
+/// `order`, a group's key, its fold, a value `count(distinct ...)` keeps --
+/// and where it keeps none, answered.
+#[test]
+fn a_parameter_is_copied_into_so_many_rows() {
+    let mut db = rows_of(100, " @text", "fox");
+    let one = [text(MIB)];
+    for (sql, most) in [
+        ("get t select $1 as x", 64),
+        ("get t select s + $1 as x", 64),
+        ("get t select coalesce(u, $1) as x", 64),
+        ("get t select $1 as x, $1 as y", 32),
+        ("get t match s 'fox' select n, $1 as x", 64),
+    ] {
+        let r = run(&mut db, &format!("{sql} limit {most}"), &one).expect(sql);
+        assert_eq!(r.rows().unwrap().rows.len(), most, "{sql}");
+        for sql in [sql.to_string(), format!("{sql} limit {}", most + 1)] {
+            let said = refused(&mut db, &sql, &one);
+            assert!(said.contains(OVER), "{sql}: {said}");
+        }
+    }
+    for sql in [
+        "get t order s + $1",
+        "get t select n, max(s + $1) as m group n",
+        "get t select n, $1 as x group n",
+        "get t select $1 + s as k, count() as c group k, n",
+        "get t select count(distinct s + u + $1) as c, count(distinct $1) as d",
+    ] {
+        if sql.contains("distinct") {
+            exec(&mut db, "set t {u: 'a'} where n = 1", &[]);
+            exec(&mut db, sql, &one);
+            for n in 1..=100 {
+                exec(&mut db, &format!("set t {{u: 'n{n}'}} where n = {n}"), &[]);
+            }
+        }
+        let said = refused(&mut db, sql, &one);
+        assert!(said.contains(OVER), "{sql}: {said}");
+    }
+    // One a row that is let go of, or a value no longer than the rows'.
+    for sql in [
+        "get t where s < $1",
+        "get t count where s + $1 != 'fox'",
+        "get t select coalesce(s, $1) as x",
+        "get t select len(s + $1) as x",
+        "get t select n, count() as c group n having n < 5 and $1 != 'x'",
+    ] {
+        exec(&mut db, sql, &one);
+    }
+}
+
+/// A text joined with itself over many rows: each row within its own limit,
+/// 200 of them 3.2 GB. The statement whose rows grow past 64 MiB together
+/// is refused, its rows as they were, and so is a parameter copied into as
+/// many; what a statement is given once is its own to write, an upsert's
+/// documents among it.
+#[test]
+fn what_a_set_makes_adds_up_over_its_rows() {
+    let mut db = rows_of(200, "", "0123456789abcdef");
+    let lengths = |db: &mut Database| {
+        let r = run(db, "get t select min(len(s)) as a, max(len(s)) as b", &[]).expect("len");
+        r.rows().unwrap().rows[0].values.clone()
+    };
+    let mut held = 16;
+    let said = loop {
+        match run(&mut db, "set t {s: s + s}", &[]) {
+            Ok(_) => held *= 2,
+            Err(e) => break e.to_string(),
+        }
+        assert!(held < MAX_MADE as i64, "each row reached its own limit");
+    };
+    assert!(said.contains(OVER), "{said}");
+    assert_eq!(held, 16 << 15, "200 rows of 512 KB, and not of 1 024");
+    assert_eq!(lengths(&mut db), [Value::Int(held), Value::Int(held)]);
+
+    let mut db = rows_of(100, " @text", "fox");
+    let one = [text(MIB)];
+    let said = refused(&mut db, "set t {u: $1}", &one);
+    assert!(said.contains(OVER), "{said}");
+    exec(&mut db, "set t {u: $1} limit 64", &one);
+    // Written over again they grow by nothing.
+    exec(&mut db, "set t {u: $1} where u != null", &one);
+    let docs = |n: usize| {
+        let doc = |i| Value::object(vec![("id".into(), Value::Int(i)), ("u".into(), text(MIB))]);
+        Value::List((1..=n as i64).map(|i| doc(i).expect("doc")).collect())
+    };
+    exec(
+        &mut db,
+        "put t $1 if absent else set {u: new.u}",
+        &[docs(90)],
+    );
+    let r = run(&mut db, "get t count where len(u) = 1048576", &[]).expect("count");
+    assert_eq!(r.rows().unwrap().rows[0].values[0], Value::Int(90));
 }

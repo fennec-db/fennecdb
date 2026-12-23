@@ -1476,6 +1476,11 @@ pub struct Document {
 }
 
 impl Document {
+    /// About the bytes its values are written in ([`Value::held_bytes`]).
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.fields.iter().map(|(_, v)| v.held_bytes()).sum()
+    }
+
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v)
     }

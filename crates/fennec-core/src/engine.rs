@@ -5998,13 +5998,25 @@ impl MarkPlan {
     /// Its column for document `id`: the marks of the field's text -- as
     /// `[start, end]` pairs of UTF-16 offsets, or the text with the tags
     /// around them -- or a snippet's window, and `null` where the field is.
-    fn value(&self, terms: &crate::highlight::Terms, store: &Store, id: DocId) -> Result<Value> {
+    fn value(
+        &self,
+        terms: &crate::highlight::Terms,
+        store: &Store,
+        id: DocId,
+        made: &mut Made,
+    ) -> Result<Value> {
         use crate::highlight::{marked, utf16_len, window};
         let Some(Value::Text(text)) = store.read_field(id, self.pos)? else {
             return Ok(Value::Null);
         };
         let spans = terms.spans(&text);
+        // What each mark adds: its tags, or the list of its two ends.
+        let mark = match &self.tags {
+            Some((pre, post)) => pre.len() + post.len(),
+            None => 2 * std::mem::size_of::<Value>(),
+        };
         let Some(words) = self.snippet else {
+            made.more(spans.len().saturating_mul(mark))?;
             return Ok(match &self.tags {
                 Some((pre, post)) => Value::Text(marked(&text, &spans, pre, post)?),
                 None => Value::List(offsets(&text, &spans, 0)),
@@ -6018,6 +6030,7 @@ impl MarkPlan {
             .filter(|s| s.1 > from && s.0 < to)
             .map(|s| (s.0.max(from) - from, s.1.min(to) - from))
             .collect();
+        made.more((inside.len() * mark).saturating_add(2 * self.ellipsis.len()))?;
         let before = if from > 0 { self.ellipsis.as_str() } else { "" };
         let after = if to < text.len() {
             self.ellipsis.as_str()
@@ -13435,6 +13448,8 @@ impl Database {
         };
 
         let mut n = 0usize;
+        // What the rows an upsert set have grown by.
+        let mut made = Made::default();
         // The documents written, whose vectors wait to be linked as a batch
         // ([`Self::index_written`]). A row whose record lies at or past the
         // first one's is one of theirs ([`Store::wrote_after`]): a write
@@ -13703,7 +13718,7 @@ impl Database {
                 assigns,
                 &ctx,
                 hooks,
-                Some(&doc),
+                (Some(&doc), &mut made),
             )? {
                 if let Some((ids, ops)) = answered.as_deref_mut() {
                     ids.push(id);
@@ -16380,6 +16395,7 @@ impl Database {
         let in_one_pass = one.is_some();
         let places = one.unwrap_or_default();
         let mut read = Vec::with_capacity(places.len());
+        let (given, mut made) = (given_each(exprs.iter().copied(), params), Made::default());
         let mut rows = Vec::new();
         for (id, score) in scored.into_iter().skip(sel.offset.at(params)) {
             if rows.len() >= limit {
@@ -16407,13 +16423,16 @@ impl Database {
                 values.push(match src {
                     Source::Id => Value::Int(id as i64),
                     Source::At(at) => read_source(&c.store, id, *at)?,
-                    Source::Calc(i) if found => calc.env[calcs[*i]].clone(),
+                    Source::Calc(i) if found => {
+                        made.value(&calc.env[calcs[*i]], given[*i])?;
+                        calc.env[calcs[*i]].clone()
+                    }
                     Source::Calc(_) => Value::Null,
                     // Without the text index no `match` ran, and the marking
                     // is left out of the build, as it is without `highlight`.
                     Source::Mark(i) => {
                         match (&terms, cfg!(all(feature = "text", feature = "highlight"))) {
-                            (Some(t), true) => marks[*i].value(t, &c.store, id)?,
+                            (Some(t), true) => marks[*i].value(t, &c.store, id, &mut made)?,
                             _ => Value::Null,
                         }
                     }
@@ -16613,12 +16632,16 @@ impl Database {
             slots.push(rd.bind(e)?);
         }
         let n = keys.len();
+        let (given, mut made) = (given_each(exprs.iter().copied(), params), Made::default());
         let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
         for &id in ids {
             let found = rd.read(id, &self.registry, self.clock)?;
-            for &at in &slots {
+            for (&at, &given) in slots.iter().zip(&given) {
                 flat.push(match found {
-                    true => rd.env[at].clone(),
+                    true => {
+                        made.value(&rd.env[at], given)?;
+                        rd.env[at].clone()
+                    }
                     false => Value::Null,
                 });
             }
@@ -17410,10 +17433,11 @@ impl Database {
             collate::refuse(missing)?;
         }
 
-        let mut n = 0;
+        let (mut n, mut made) = (0, Made::default());
         for &id in ids {
             let row = (id, wake);
-            if self.set_row(collection, &schema, cid, row, &assigns, &ctx, &hooks, None)? {
+            let over = (None, &mut made);
+            if self.set_row(collection, &schema, cid, row, &assigns, &ctx, &hooks, over)? {
                 n += 1;
             }
         }
@@ -17423,7 +17447,7 @@ impl Database {
     /// Row `id` set by `assigns`, each over the row as it was -- and over
     /// `new`, an upsert's document; whether there was such a row. `wake`:
     /// asked its bindings' conditions as it is written
-    /// ([`Self::bind`]).
+    /// ([`Self::bind`]). `made`: what the statement's rows have grown by.
     #[allow(clippy::too_many_arguments)]
     fn set_row(
         &mut self,
@@ -17434,7 +17458,7 @@ impl Database {
         assigns: &[Assign],
         ctx: &EvalCtx,
         hooks: &[Arc<dyn crate::plugin::Hook>],
-        new: Option<&Document>,
+        (new, made): (Option<&Document>, &mut Made),
     ) -> Result<bool> {
         #[cfg(target_arch = "wasm32")]
         room::room_for(collection)?;
@@ -17502,8 +17526,14 @@ impl Database {
             b.remember(cid, id, c, mark);
         }
         c.unindex_doc(&old, Some(&doc));
+        let was = c.store.live_bytes();
         let frame = c.store.append(OP_PUT, id, &payload);
+        let grown = c.store.live_bytes().saturating_sub(was);
         c.index_doc(&doc, Some(&old));
+        if grown > MADE_FREE {
+            let theirs = || assigns.iter().map(|a| a.calc.given(ctx.params, None)).sum();
+            made.grew(grown, new.map_or(0, Document::held_bytes), theirs)?;
+        }
         self.wal(REC_DATA, cid, &frame)?;
         self.note(cid, id);
         for h in hooks {
@@ -19249,6 +19279,19 @@ impl<'q> Calc<'q> {
         Self::bound(schema, e, ctx, false)
     }
 
+    /// About the bytes the statement gives it ([`Expr::given`]), an upsert's
+    /// document among them where it may read that.
+    #[inline(never)]
+    fn given(&self, params: &[Value], new: Option<&Document>) -> usize {
+        match self {
+            Calc::Value(v) => v.held_bytes(),
+            Calc::Field(_) => 0,
+            Calc::New(f) => new.and_then(|d| d.get(f)).map_or(0, Value::held_bytes),
+            Calc::Arith(_, a, b) => a.given(params, new) + b.given(params, new),
+            Calc::Eval(e) => e.given(params) + new.map_or(0, Document::held_bytes),
+        }
+    }
+
     /// [`Calc::bind`] for an upsert's `else set`, where `new.f` is the
     /// document's field.
     fn bind_upsert(schema: &Schema, e: &'q Expr, ctx: &EvalCtx) -> Calc<'q> {
@@ -19367,10 +19410,15 @@ fn updated(
         }
         let v = a.calc.value(schema, old, ctx, new)?;
         // What the row's own values are made into, held to what a statement
-        // makes for a row ([`MAX_MADE`]); a literal or a parameter is no
-        // longer than its request.
-        if v.is_long() && !matches!(a.calc, Calc::Value(_)) {
-            made += v.held_bytes();
+        // makes for a row ([`MAX_MADE`]): a literal, a parameter or a field
+        // of an upsert's document is no longer than its request, nor is what
+        // an expression makes of one.
+        if v.is_long() && !matches!(a.calc, Calc::Value(_) | Calc::New(_)) {
+            let held = v.held_bytes();
+            made += match held > MADE_FREE {
+                true => held.saturating_sub(a.calc.given(ctx.params, new)),
+                false => held,
+            };
             if made > MAX_MADE {
                 return Err(past_made(
                     "a `set` would write into a row out of its own values",
