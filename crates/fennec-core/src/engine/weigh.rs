@@ -16,7 +16,7 @@ use super::{Folded, Slot, Test};
 use crate::query::Expr;
 #[cfg(feature = "statements")]
 use crate::query::Statement;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 use crate::value::DataType;
 use crate::value::Value;
 
@@ -226,7 +226,7 @@ pub(super) fn wide(ix: &VectorIndex, n: usize) -> usize {
 }
 
 /// Whether every value of `t` is held in the 32 bytes of any.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub(super) fn is_short(t: &DataType) -> bool {
     matches!(
         t,
@@ -236,7 +236,7 @@ pub(super) fn is_short(t: &DataType) -> bool {
 
 /// The bytes `v` takes held, a list's value 96: the value, its allocation
 /// and its key in the set an `in` makes of the list.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub(super) fn bytes(v: &Value) -> usize {
     match v {
         Value::Text(t) => t.len(),

@@ -911,13 +911,12 @@ and 110 an aggregate. Over a million such rows it is a tenth of that, whatever t
 bound. A server that cannot spare it for a token's request lowers
 `--request-max-rows`, which holds it in proportion.
 
-*Its size*: the static x86-64 binaries that ship, +20 KB of `fennec-server`'s 9 113,
-+24 of the shell's 5 595 and +20 of the slim one's 3 099: the weighing, what a row's
+*Its size*: the static x86-64 binaries that ship, +44 KB of `fennec-server`'s 9 157,
++44 of the shell's 5 647 and +48 of the slim one's 3 147: the weighing, what a row's
 own values are told by, a page's runs, names looked up, and the charges where rows
 are examined, since a refusal cannot be added in 1.x. The browser module, which holds
-no budget, takes none of it: 72 bytes more of 893 274, and 71 of the build without
-the indexes, for a group's parameters laid out once and a list's names met in one
-place.
+no budget, takes none of it: 29 bytes more of 893 274, and 28 of the build without
+the indexes, for a group's parameters laid out once.
 
 *Many names are looked up.* Each path a filter or a list names was looked for among
 those before it, and each column's name, by the parser and again by the run, before

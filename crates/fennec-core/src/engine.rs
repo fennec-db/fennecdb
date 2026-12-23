@@ -16757,7 +16757,7 @@ impl Database {
             }
             // A field's own text, held beside what is worked out, whose is
             // charged as it is.
-            #[cfg(feature = "statements")]
+            #[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
             if long {
                 let own = slots.iter().filter(|at| **at < rd.base());
                 own.map(|at| &rd.env[*at]).try_for_each(call::kept)?;
@@ -21407,6 +21407,7 @@ impl<'q> Filter<'q> {
                 _ => read / 3,
             },
             Test::InSet(..) => read / 6,
+            #[cfg(not(target_arch = "wasm32"))]
             Test::Listed(..) => read / 3,
             _ => 0,
         };
@@ -21414,6 +21415,7 @@ impl<'q> Filter<'q> {
             call::told(id, units)?;
         }
         Ok(match (t, v) {
+            #[cfg(not(target_arch = "wasm32"))]
             (Test::Long(_, n), Value::Text(h)) => crate::query::like_told(id, h, n)?,
             (Test::Folded(_, f, t), Value::Text(h)) if matches!(**t, Folded::Like(_)) => {
                 let Folded::Like(n) = &**t else {
@@ -21459,7 +21461,9 @@ impl<'q> Filter<'q> {
                 };
                 compare(*op, l, r, &|| order)
             }
-            (Test::Folded(s, ..) | Test::Listed(s, ..), _) => self.apart(*s, t, v),
+            (Test::Folded(s, ..), _) => self.apart(*s, t, v),
+            #[cfg(not(target_arch = "wasm32"))]
+            (Test::Listed(s, ..), _) => self.apart(*s, t, v),
             _ => false,
         })
     }
@@ -21541,6 +21545,7 @@ impl<'q> Filter<'q> {
     /// [`Self::read_paths`] under a budget, told what each path's walk takes.
     #[cfg(feature = "statements")]
     fn read_told(&self, id: DocId, vals: &mut Vec<Value>) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
         if !self.passing.is_empty() && !self.c.store.read_fields_passing(id, &self.passing, vals)? {
             vals.clear();
             vals.resize(self.passing.len(), Value::Null);
@@ -22308,7 +22313,7 @@ fn order_ids_of(c: &Collection, ids: &[DocId], keys: &[OrderKey], k: usize) -> R
     let long = long && store.live_bytes().saturating_mul(keys.len()) > 16 << 20;
     // A budget is told a path's walk, and charged the long values held of
     // every row where the order has no `limit`.
-    #[cfg(feature = "statements")]
+    #[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
     let (walks, keeps) = {
         let walks = keys.iter().any(|k| k.3.is_some());
         let keeps = long && k >= ids.len();

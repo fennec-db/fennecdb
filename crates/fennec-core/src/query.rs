@@ -926,7 +926,7 @@ pub(crate) const LONG: usize = 64;
 /// which takes the two's lengths together at the worst, in a text long
 /// enough to pay for it. The browser module, whose statements are its
 /// page's, leaves it out.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 #[inline(never)]
 pub(crate) fn like_long(hay: &str, needle: &str) -> bool {
     match hay.len() < 16 * LONG {
@@ -973,7 +973,7 @@ pub(crate) fn pattern_told(row: DocId, h: &[u8], p: &[u8], e: &[u8]) -> Result<O
 /// and those too few to be.
 #[cfg(feature = "statements")]
 const STEPS: usize = 1 << 14;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 const FEW: usize = 32;
 
 /// [`like_match`] over row `row`'s text under a budget, told what it takes
@@ -3292,17 +3292,26 @@ impl Select {
         }
         // A computed column answers under its name, and a JSON row holds a
         // name once.
-        let (mut listed, mut twice, mut computed) =
-            (Met::default(), Met::default(), Met::default());
-        if !self.computed.is_empty() {
-            for n in self.project.iter().flatten() {
-                if listed.again(n) {
-                    twice.again(n);
-                }
+        #[cfg(not(target_arch = "wasm32"))]
+        let listed = (self.computed.len() > FEW_NAMES).then(|| {
+            let mut n: crate::maps::Map<&str, usize> = Default::default();
+            for name in self.project.iter().flatten() {
+                *n.entry(name).or_default() += 1;
             }
-        }
-        for c in &self.computed {
-            if computed.again(&c.name) || twice.holds(&c.name) {
+            n
+        });
+        let mut met = Met::default();
+        for (i, c) in self.computed.iter().enumerate() {
+            let named = |n: &&String| **n == c.name;
+            let times = || self.project.iter().flatten().filter(named).count();
+            #[cfg(target_arch = "wasm32")]
+            let times = times();
+            #[cfg(not(target_arch = "wasm32"))]
+            let times = match &listed {
+                Some(n) => n.get(&*c.name).copied().unwrap_or(0),
+                None => times(),
+            };
+            if met.again(&self.computed, i, |d| &d.name) || times > 1 {
                 return Err(Error::Query(format!(
                     "`{}` names two columns of the list",
                     c.name
@@ -3378,14 +3387,13 @@ impl Select {
                 return Err(Error::Query(format!("`{what}` marks {why}")));
             }
             // Each answers under its label, and a JSON row holds a name once.
-            // Natively by its field and which of the two it is, looked up;
-            // the browser module, whose statements are its page's, writes
-            // each label, 0.2 KB less of it.
             #[cfg(not(target_arch = "wasm32"))]
-            let mut met = [Met::default(), Met::default()];
+            let labels: Vec<String> = self.marks.iter().map(|m| m.label()).collect();
+            #[cfg(not(target_arch = "wasm32"))]
+            let mut met = Met::default();
             for (i, m) in self.marks.iter().enumerate() {
                 #[cfg(not(target_arch = "wasm32"))]
-                let twice = met[m.snippet.is_some() as usize].again(&m.field) && i > 0;
+                let twice = met.again(&labels, i, |l| l);
                 #[cfg(target_arch = "wasm32")]
                 let twice = self.marks[..i].iter().any(|n| n.label() == m.label());
                 if twice {
@@ -3412,8 +3420,8 @@ impl Select {
             ));
         }
         let mut met = Met::default();
-        for f in &self.facets {
-            if met.again(&f.field) {
+        for (i, f) in self.facets.iter().enumerate() {
+            if met.again(&self.facets, i, |g| &g.field) {
                 return Err(Error::Query(format!("`facet {}` is asked twice", f.field)));
             }
             // A parameter's is judged where it is checked
@@ -4081,54 +4089,49 @@ fn picks_by_rows(list: &[Column], order: &[Sort]) -> Result<()> {
     }
 }
 
-/// The names of a list as they are met, to refuse one met twice: a JSON row
-/// holds a name once. Looked for among those before it, a list of 100 000
-/// aggregates took 11 s to read and as long again to run, so natively they
-/// are looked up; the browser module, whose statements are its page's,
-/// looks through them.
+/// Whether a list names one thing twice, asked of each in turn: a JSON row
+/// holds a name once. Each looked for among those before it, a list of
+/// 100 000 aggregates took 11 s to read and as long again to run, so past
+/// [`FEW_NAMES`] natively they are looked up; a shorter list is looked
+/// through, holding nothing, and so is every one in the browser module, whose
+/// statements are its page's.
 #[derive(Default)]
 struct Met<'a> {
+    #[cfg(not(target_arch = "wasm32"))]
+    many: Option<crate::maps::Map<&'a str, usize>>,
     #[cfg(target_arch = "wasm32")]
-    names: Vec<&'a str>,
-    #[cfg(not(target_arch = "wasm32"))]
-    few: Vec<&'a str>,
-    /// Each of them, once they are more than a few.
-    #[cfg(not(target_arch = "wasm32"))]
-    many: Option<crate::maps::Map<&'a str, ()>>,
+    many: std::marker::PhantomData<&'a str>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const FEW_NAMES: usize = 32;
+
 impl<'a> Met<'a> {
-    fn holds(&self, name: &str) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        return self.names.iter().any(|n| *n == name);
+    /// Whether the name of `list`'s `i`th is one before it's; each is asked
+    /// in turn.
+    #[inline(always)]
+    fn again<T>(&mut self, list: &'a [T], i: usize, name: impl Fn(&'a T) -> &'a str) -> bool {
+        let this = name(&list[i]);
         #[cfg(not(target_arch = "wasm32"))]
-        return match &self.many {
-            Some(names) => names.contains_key(name),
-            None => self.few.contains(&name),
-        };
+        if i >= FEW_NAMES {
+            return self.known(this, i, &mut list[..i].iter().map(name));
+        }
+        list[..i].iter().any(|d| name(d) == this)
     }
 
-    /// Whether `name` was met before; met from now on.
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn again(&mut self, name: &'a str) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let met = self.holds(name);
-            self.names.push(name);
-            met
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        match &mut self.many {
-            Some(names) => names.insert(name, ()).is_some(),
-            None => {
-                let met = self.few.contains(&name);
-                self.few.push(name);
-                if self.few.len() == 32 {
-                    self.many = Some(self.few.iter().map(|n| (*n, ())).collect());
-                }
-                met
-            }
-        }
+    /// Whether `this` is one of the names looked up, `before` it the first
+    /// time; one of them from now on.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    fn known(
+        &mut self,
+        this: &'a str,
+        i: usize,
+        before: &mut dyn Iterator<Item = &'a str>,
+    ) -> bool {
+        let many =
+            (self.many).get_or_insert_with(|| before.enumerate().map(|(i, n)| (n, i)).collect());
+        many.insert(this, i).is_some()
     }
 }
 
@@ -4155,10 +4158,10 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
             ));
         }
     }
-    let mut names = Met::default();
-    for c in list {
+    let mut met = Met::default();
+    for (i, c) in list.iter().enumerate() {
         grouped(&c.expr, &keys, false)?;
-        if names.again(&c.name) {
+        if met.again(list, i, |d| &d.name) {
             return Err(Error::Query(format!(
                 "`{}` names two columns of the list: name one with `as`",
                 c.name
@@ -4973,12 +4976,17 @@ mod tests {
     /// twice is told wherever it is.
     #[test]
     fn many_names_are_looked_up() {
-        let names: Vec<String> = (0..1000).map(|i| format!("a{i}")).collect();
+        let mut names: Vec<String> = (0..1000).map(|i| format!("a{i}")).collect();
         let mut met = Met::default();
-        assert!(names.iter().all(|n| !met.again(n)));
+        assert!((0..1000).all(|i| !met.again(&names, i, |n| n)));
         assert_eq!(met.many.as_ref().map(|m| m.len()), Some(1000));
-        assert!(names.iter().all(|n| met.holds(n) && met.again(n)));
-        assert!(!met.holds("a1000"));
+        for (at, of) in [(5, 3), (40, 3), (999, 998), (999, 0)] {
+            let was = std::mem::replace(&mut names[at], format!("a{of}"));
+            let mut met = Met::default();
+            let twice: Vec<usize> = (0..1000).filter(|i| met.again(&names, *i, |n| n)).collect();
+            assert_eq!(twice, [at]);
+            names[at] = was;
+        }
     }
 
     fn eq() -> Expr {
