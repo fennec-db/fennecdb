@@ -17593,31 +17593,32 @@ impl Database {
         let frame = c.store.append(OP_PUT, id, &payload);
         let grown = c.store.live_bytes().saturating_sub(was);
         c.index_doc(&doc, Some(&old));
-        if grown > MADE_FREE {
-            let theirs = || assigns.iter().map(|a| a.calc.given(ctx.params, None)).sum();
-            made.grew(grown, new.map_or(0, |d| d.held(1)), theirs)?;
-        }
         self.wal(REC_DATA, cid, &frame)?;
         self.note(cid, id);
         for h in hooks {
             h.after_write(collection, WriteOp::Update, &doc)?;
         }
+        // What the row grew by is counted as the store holds it, a record,
+        // and as values where a binding keeps it to the statement's end.
+        let each = 1;
         #[cfg(feature = "statements")]
-        if wake {
-            let set = stored::SET;
-            // Kept until the statement's end as the values are in memory:
-            // counted for what they grew by there past what was written.
-            if self
+        let (grown, each) = match wake
+            && self
                 .woken
-                .keep(ctx.registry, ctx.clock, set, Some(&old), Some(&doc))?
-            {
-                let most = doc.held(SLOT).saturating_sub(old.held(SLOT));
-                let theirs = || assigns.iter().map(|a| a.calc.given(ctx.params, None)).sum();
-                made.grew(most.saturating_sub(grown), new.map_or(0, |d| d.held(SLOT)), theirs)?;
+                .keep(ctx.registry, ctx.clock, stored::SET, Some(&old), Some(&doc))?
+        {
+            true => {
+                let kept = doc.held(SLOT).saturating_sub(old.held(SLOT));
+                (grown.max(kept), SLOT)
             }
-        }
+            false => (grown, each),
+        };
         #[cfg(not(feature = "statements"))]
         let _ = wake;
+        if grown > MADE_FREE {
+            let theirs = || assigns.iter().map(|a| a.calc.given(ctx.params, None)).sum();
+            made.grew(grown, new.map_or(0, |d| d.held(each)), theirs)?;
+        }
         Ok(true)
     }
 

@@ -2159,7 +2159,7 @@ pub const AGGREGATES: [&str; 10] = [
     "hll_combine",
 ];
 
-/// The functions whose answer is a number, whatever they are given
+/// The functions whose answer is a number or a bool, whatever they are given
 /// ([`Expr::given`]).
 const MEASURES: [&str; 6] = ["cosine", "l2", "dot", "len", "distance", "within"];
 

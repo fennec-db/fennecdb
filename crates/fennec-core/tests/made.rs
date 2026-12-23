@@ -284,7 +284,11 @@ fn a_value_of_no_length_is_counted_in_the_memory_it_takes() {
         ("nulls", Value::List(vec![Value::Null; N]), 32),
         ("numbers", Value::List(vec![Value::Int(1); N]), 32),
         ("lists", Value::List(vec![Value::List(vec![]); N]), 32),
-        ("keys", Value::object((0..N).map(key).collect()).unwrap(), 72),
+        (
+            "keys",
+            Value::object((0..N).map(key).collect()).unwrap(),
+            72,
+        ),
     ] {
         let one = [v];
         // Each row its own 256 bytes, and one row's the statement's own.

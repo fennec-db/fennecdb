@@ -689,9 +689,8 @@ fn rows_kept_for_a_binding_are_counted_in_memory() {
         run(&mut db, &format!("put t {{n: {n}}}")).unwrap();
     }
     let light = [Value::List(vec![text(""); 40_000])];
-    let set = |db: &mut Database, sql: &str| {
-        db.execute_with(&fennec_ql::parse_one(sql).unwrap(), &light)
-    };
+    let set =
+        |db: &mut Database, sql: &str| db.execute_with(&fennec_ql::parse_one(sql).unwrap(), &light);
     set(&mut db, "set t {m: $1}").expect("written, none kept");
     run(&mut db, "set t {m: null}").unwrap();
     run(
