@@ -48,7 +48,7 @@ pub use bound::{HookRuns, Ran, Runs, RUNS_KEPT};
 #[cfg(feature = "statements")]
 mod call;
 #[cfg(feature = "statements")]
-pub(crate) use call::{branches, compared, is_held};
+pub(crate) use call::{branches, compared, copied, is_held, read, told};
 #[cfg(feature = "statements")]
 pub use call::{
     claims_carried, examined_across, examined_at_most, request_bound, Across, CallRead, Callee,
@@ -13404,7 +13404,7 @@ impl Database {
         #[cfg(not(target_arch = "wasm32"))]
         let encoded = !hooks.iter().any(|h| h.rewrites());
         if let Some(set) = else_set {
-            self.weighed(built.len().max(1), || set_units(set, params, &schema))?;
+            self.weighed(built.len().max(1), || set_units(set, params))?;
         }
         // An upsert's pairs, bound once a statement as a `set`'s are, `new.f`
         // reading the document put.
@@ -16108,7 +16108,7 @@ impl Database {
             // the engine sorts in full there.
             kept.sort_unstable();
             self.weighed(kept.len(), || weigh::KEY * keys.len())?;
-            kept = order_ids_of(&child.store, &kept, keys, want)?;
+            kept = order_ids_of(child, &kept, keys, want)?;
         }
         Ok((kept, bucket.len() + self.charged(steps)?))
     }
@@ -16331,9 +16331,22 @@ impl Database {
         // found once a query.
         let mut sources = Vec::with_capacity(columns.len());
         let mut taken = vec![false; sel.marks.len()];
+        let labels: Vec<String> = sel.marks.iter().map(|m| m.label()).collect();
+        // Where each computed column is, once they are many: looked for
+        // among all of them, a list of 100 000 took 13 s for one row.
+        #[cfg(not(target_arch = "wasm32"))]
+        let placed: Option<crate::maps::Map<&str, usize>> = (sel.computed.len() > 32)
+            .then(|| (sel.computed.iter().enumerate().map(|(i, k)| (&*k.name, i))).collect());
         for col in &columns {
-            let mark = (0..sel.marks.len()).find(|&i| !taken[i] && sel.marks[i].label() == *col);
-            let calc = sel.computed.iter().position(|k| k.name == *col);
+            let mark = (0..labels.len()).find(|&i| !taken[i] && labels[i] == *col);
+            let calc = || sel.computed.iter().position(|k| k.name == *col);
+            #[cfg(target_arch = "wasm32")]
+            let calc = calc();
+            #[cfg(not(target_arch = "wasm32"))]
+            let calc = match &placed {
+                Some(at) => at.get(&**col).copied(),
+                None => calc(),
+            };
             sources.push(match (mark, calc, col == "id") {
                 (Some(i), ..) => {
                     taken[i] = true;
@@ -16614,7 +16627,7 @@ impl Database {
                     format!("order: {by}, every key read, {} matches, {kept}", ids.len())
                 });
                 self.weighed(ids.len(), || weigh::KEY * keys.len())?;
-                ids = order_ids_of(&c.store, &ids, &keys, k)?;
+                ids = order_ids_of(c, &ids, &keys, k)?;
             }
             Ok((ids, facet_ids))
         }
@@ -16664,7 +16677,7 @@ impl Database {
             rd.units(k >= ids.len()) + weigh::COLUMN * keys.len()
         })?;
         #[cfg(not(target_arch = "wasm32"))]
-        if ids.len() > run_of(keys.len(), k) {
+        if in_runs(ids.len(), keys.len(), k, true) {
             plan(|| {
                 format!(
                     "order: keys worked out of each row, {} matches, the first {k} kept",
@@ -17460,7 +17473,7 @@ impl Database {
         };
         // Once where it writes no row: what reads no field is worked out as
         // it is bound.
-        self.weighed(ids.len().max(1), || set_units(set, params, &schema))?;
+        self.weighed(ids.len().max(1), || set_units(set, params))?;
         let assigns: Vec<Assign> = set
             .iter()
             .map(|(key, e)| Assign {
@@ -18439,7 +18452,7 @@ fn test_each<const HELD: bool>(
 /// No budget to charge a list's comparisons to.
 #[cfg(not(feature = "statements"))]
 #[inline(always)]
-pub(crate) fn compared(_: usize) -> Result<()> {
+pub(crate) fn compared(_: DocId, _: usize) -> Result<()> {
     Ok(())
 }
 
@@ -19452,10 +19465,10 @@ impl RowAccess for Upserting<'_> {
 }
 
 /// What working `set`'s values out over a row takes, in units ([`weigh`]).
-fn set_units(set: &[(String, Expr)], params: &[Value], schema: &Schema) -> usize {
-    let mut by = weigh::Scale::new(params, Some(schema));
+fn set_units(set: &[(String, Expr)], params: &[Value]) -> usize {
+    let mut by = weigh::Scale::new(params);
     set.iter().fold(0usize, |n, (_, e)| {
-        n.saturating_add(weigh::COLUMN + by.weigh(e).units)
+        n.saturating_add(weigh::COLUMN + by.weigh(e))
     })
 }
 
@@ -20379,14 +20392,14 @@ fn settable(c: &Collection, slot: Slot, values: &[Value]) -> bool {
 /// budget compares them, those it was compared with charged.
 #[cfg(feature = "statements")]
 #[inline(never)]
-fn singly(v: &Value, fold: Option<CaseFold>, values: &[Value]) -> Result<bool> {
+fn singly(id: DocId, v: &Value, fold: Option<CaseFold>, values: &[Value]) -> Result<bool> {
     let at = values.iter().position(|w| match (fold, v, w) {
         (Some(f), Value::Text(x), Value::Text(y)) => {
             crate::case::cmp_to_folded(x, y, f) == Ordering::Equal
         }
         _ => w.cmp_read(v) == Ordering::Equal,
     });
-    call::compared(at.map_or(values.len(), |i| i + 1))?;
+    call::compared(id, at.map_or(values.len(), |i| i + 1))?;
     Ok(at.is_some())
 }
 
@@ -20410,6 +20423,45 @@ fn in_set(c: &Collection, slot: Slot, values: &[Value]) -> Option<HashIndex> {
         set.add(key, 0);
     }
     Some(set)
+}
+
+/// The paths into json fields an expression names -- each its field's
+/// position and the keys past it -- once each, in the order they are met.
+#[derive(Default)]
+struct Paths<'q> {
+    list: Vec<(usize, &'q str)>,
+    /// Where each is, once they are more than a few: looked for among all of
+    /// them, a hundred thousand took 11 s to bind for one row. The browser
+    /// module, whose statements are its page's, looks.
+    #[cfg(not(target_arch = "wasm32"))]
+    placed: crate::maps::Map<(usize, &'q str), usize>,
+}
+
+impl<'q> Paths<'q> {
+    /// Where `p` is, if it is named.
+    fn of(&self, p: (usize, &str)) -> Option<usize> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.placed.is_empty() {
+            return self.placed.get(&p).copied();
+        }
+        self.list.iter().position(|q| *q == p)
+    }
+
+    /// Where `p` is, put last if it is new.
+    fn at(&mut self, p: (usize, &'q str)) -> usize {
+        if let Some(n) = self.of(p) {
+            return n;
+        }
+        self.list.push(p);
+        let n = self.list.len();
+        // Placed from the thirty-second on, and each after it as it comes.
+        #[cfg(not(target_arch = "wasm32"))]
+        if n >= 32 {
+            let new = self.list.iter().enumerate().skip(self.placed.len());
+            self.placed.extend(new.map(|(n, p)| (*p, n)));
+        }
+        n - 1
+    }
 }
 
 /// Where a bound test reads its field: the document's id, a field by its
@@ -20487,6 +20539,15 @@ enum Test<'q> {
     /// ([`weigh::weighed`]).
     #[cfg(feature = "statements")]
     Weighed(usize, Box<Test<'q>>),
+    /// The whole of a filter that reads a field no 32 bytes hold -- a text, a
+    /// list -- under a budget, which is told how long each is, read once a
+    /// row ([`call::copied`]).
+    #[cfg(feature = "statements")]
+    Read(Box<Test<'q>>),
+    /// A test that reads its row's value to the end, under a budget, which
+    /// is told how long that is ([`call::told`]).
+    #[cfg(feature = "statements")]
+    Told(Slot, Box<Test<'q>>),
     Eval(&'q Expr),
 }
 
@@ -20562,7 +20623,7 @@ impl<'q> Chain<'q> {
         e: &'q Expr,
         ctx: &EvalCtx,
         positions: &mut Vec<usize>,
-        paths: &mut Vec<(usize, &'q str)>,
+        paths: &mut Paths<'q>,
     ) {
         if let Expr::And(a, b) = e {
             self.place(c, a, ctx, positions, paths);
@@ -20596,7 +20657,7 @@ impl<'q> Chain<'q> {
         e: &'q Expr,
         ctx: &EvalCtx,
         positions: &mut Vec<usize>,
-        paths: &mut Vec<(usize, &'q str)>,
+        paths: &mut Paths<'q>,
         held: &mut Option<(&str, &Value)>,
     ) {
         if let Expr::And(a, b) = e {
@@ -20689,7 +20750,7 @@ impl<'q> Filter<'q> {
         taking: Option<&mut Taking>,
     ) -> Filter<'q> {
         let mut positions = Vec::new();
-        let mut paths = Vec::new();
+        let mut paths = Paths::default();
         let root = match (taking, f) {
             // A stream's look binds as written: the sets it keeps are
             // paired with its lists in the order they were bound
@@ -20704,7 +20765,7 @@ impl<'q> Filter<'q> {
             }
             (taking, f) => Filter::bind(c, f, ctx, &mut positions, &mut paths, taking),
         };
-        Filter::made(c, root, positions, paths, ctx)
+        Filter::made(c, root, positions, paths.list, ctx)
     }
 
     /// [`Filter::new`] of `f` but for its `and` term `field = value`, which
@@ -20721,7 +20782,7 @@ impl<'q> Filter<'q> {
         if !matches!(f, Expr::And(..)) {
             return Filter::new(c, f, ctx);
         }
-        let (mut positions, mut paths) = (Vec::new(), Vec::new());
+        let (mut positions, mut paths) = (Vec::new(), Paths::default());
         let mut chain = Chain::default();
         chain.place_but(c, f, ctx, &mut positions, &mut paths, &mut Some(held));
         // Bound as written, the term left out is asked again, of rows that
@@ -20730,7 +20791,7 @@ impl<'q> Filter<'q> {
             true => Filter::bind(c, f, ctx, &mut positions, &mut paths, None),
             false => chain.tests(f),
         };
-        Filter::made(c, root, positions, paths, ctx)
+        Filter::made(c, root, positions, paths.list, ctx)
     }
 
     /// The filter of `root`, which reads the fields at `positions` and the
@@ -20742,6 +20803,22 @@ impl<'q> Filter<'q> {
         paths: Vec<(usize, &'q str)>,
         ctx: &EvalCtx,
     ) -> Filter<'q> {
+        // What a budget holds is charged what its rows are asked, and told
+        // how long the fields it reads of each are.
+        #[cfg(feature = "statements")]
+        let root = match call::is_held() {
+            true => {
+                let t = weigh::weighed(root, &mut weigh::Scale::new(ctx.params));
+                let short = |p: &usize| weigh::is_short(&c.schema.fields[*p].ty);
+                match positions.iter().all(short) {
+                    true => t,
+                    false => Test::Read(Box::new(t)),
+                }
+            }
+            false => root,
+        };
+        #[cfg(not(feature = "statements"))]
+        let _ = ctx;
         let mut index_of = vec![usize::MAX; c.schema.fields.len()];
         for (i, p) in positions.iter_mut().enumerate() {
             index_of[*p] = i;
@@ -20749,14 +20826,6 @@ impl<'q> Filter<'q> {
             // query rather than once a row.
             *p = c.schema.place(*p);
         }
-        // What a budget holds is charged what its rows are asked.
-        #[cfg(feature = "statements")]
-        let root = match call::is_held() {
-            true => weigh::weighed(root, &mut weigh::Scale::new(ctx.params, Some(&c.schema))),
-            false => root,
-        };
-        #[cfg(not(feature = "statements"))]
-        let _ = ctx;
         let paths_at = positions.len();
         // Not in the browser module, which holds one copy of the reader.
         let past_dropped = match (c.schema.dropped.first(), positions.iter().max()) {
@@ -20790,7 +20859,7 @@ impl<'q> Filter<'q> {
         e: &'q Expr,
         ctx: &EvalCtx,
         used: &mut Vec<usize>,
-        paths: &mut Vec<(usize, &'q str)>,
+        paths: &mut Paths<'q>,
         mut taking: Option<&mut Taking>,
     ) -> Test<'q> {
         let mut slot = |e: &'q Expr| match e {
@@ -20800,13 +20869,7 @@ impl<'q> Filter<'q> {
             // cannot read is left to `eval`, which says why at the first
             // row.
             Expr::Field(name) if name.contains('.') => match c.schema.path_of(name) {
-                Ok(Some(p)) => Some(Slot::Path(match paths.iter().position(|q| *q == p) {
-                    Some(n) => n,
-                    None => {
-                        paths.push(p);
-                        paths.len() - 1
-                    }
-                })),
+                Ok(Some(p)) => Some(Slot::Path(paths.at(p))),
                 _ => None,
             },
             // Kept ascending as they come, a few at most: sorted after,
@@ -21032,11 +21095,6 @@ impl<'q> Filter<'q> {
             None => s.to_string(),
         };
         let pat = fit(&pat);
-        // Charged the steps it takes, which `eval` says it refused.
-        #[cfg(feature = "statements")]
-        if pat.len() >= crate::query::LONG && call::is_held() {
-            return None;
-        }
         if esc.chars().nth(1).is_some() || fit(&esc) != esc {
             return None;
         }
@@ -21273,6 +21331,53 @@ impl<'q> Filter<'q> {
         }
     }
 
+    /// `t`, under a budget, asked of row `id`'s value `v` and charged how
+    /// long that is; `None` where what it takes is told, and the test itself
+    /// not asked yet.
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    fn told(&self, t: &Test, id: DocId, v: &Value) -> Result<Option<bool>> {
+        let n = match (t, v) {
+            (Test::Has(..), Value::List(items)) => 2 * items.len(),
+            (Test::Pattern(_, p), Value::Text(h)) => {
+                let h = match p.fold {
+                    Some(f) => crate::case::fold(h, f),
+                    None => std::borrow::Cow::Borrowed(h.as_str()),
+                };
+                let (h, pat, esc) = (h.as_bytes(), p.pat.as_bytes(), p.esc.as_bytes());
+                return Ok(Some(
+                    crate::query::pattern_told(id, h, pat, esc)? == Some(true),
+                ));
+            }
+            (Test::Long(_, n), Value::Text(h)) => {
+                return Ok(Some(crate::query::like_told(id, h, n)?));
+            }
+            (Test::Folded(_, f, t), Value::Text(h)) => match &**t {
+                Folded::Like(n) => {
+                    call::told(id, h.len() / 16)?;
+                    let h = crate::case::fold(h, *f);
+                    let found = crate::query::found_told(id, h.as_bytes(), n.as_bytes())?;
+                    return Ok(Some(found));
+                }
+                // Compared as far as the two are the same.
+                Folded::Cmp { value, .. } => h.len().min(value.as_text().map_or(0, str::len)) / 16,
+                Folded::In(_) => 0,
+                Folded::InSet(..) => h.len() / 3,
+            },
+            (Test::Cmp { value, coll, .. }, Value::Text(h)) => {
+                let same = h.len().min(value.as_text().map_or(0, str::len));
+                same / if coll.is_some() { 16 } else { 128 }
+            }
+            // A set's key made of it and hashed.
+            (_, Value::Text(h)) => h.len() / 6,
+            _ => 0,
+        };
+        if n >= 16 {
+            call::told(id, n)?;
+        }
+        Ok(None)
+    }
+
     /// The long lists it bound as sets ([`Test::Listed`]), each by its
     /// ordinal among the long `in`s (`bound`, as [`Taking`] noted them):
     /// what a stream keeps for its next look ([`Lists`]). The tests are
@@ -21292,7 +21397,7 @@ impl<'q> Filter<'q> {
                 }
                 Test::Not(a) => walk(*a, bound, out),
                 #[cfg(feature = "statements")]
-                Test::Weighed(_, a) => walk(*a, bound, out),
+                Test::Weighed(_, a) | Test::Told(_, a) | Test::Read(a) => walk(*a, bound, out),
                 _ => {}
             }
         }
@@ -21399,12 +21504,29 @@ impl<'q> Filter<'q> {
             #[cfg(not(target_arch = "wasm32"))]
             Test::Listed(slot, ..) | Test::Long(slot, _) => self.apart(*slot, t, get(*slot)),
             #[cfg(feature = "statements")]
-            Test::Singly(s, fold, values) => singly(get(*s), *fold, values)?,
+            Test::Singly(s, fold, values) => singly(id, get(*s), *fold, values)?,
             #[cfg(feature = "statements")]
             Test::Weighed(rows, t) => {
                 call::asked(*rows)?;
                 self.test(t, id, vals, idv, ctx)?
             }
+            #[cfg(feature = "statements")]
+            Test::Read(t) => {
+                for v in &vals[..self.paths_at] {
+                    call::copied(id, v)?;
+                }
+                self.test(t, id, vals, idv, ctx)?
+            }
+            #[cfg(feature = "statements")]
+            Test::Told(s, t) => match (&**t, get(*s)) {
+                (Test::Like(_, Value::Text(n)), Value::Text(h)) => {
+                    crate::query::like_told(id, h, n)?
+                }
+                (t, v) => match self.told(t, id, v)? {
+                    Some(m) => m,
+                    None => self.test(t, id, vals, idv, ctx)?,
+                },
+            },
             Test::Eval(e) => {
                 let mut row = StoreRow {
                     store: &self.c.store,
@@ -22062,9 +22184,15 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
 /// own, a generic copy, a call out of line -- moved its registers and took
 /// 1 to 11 instructions a row from every other collection's order.
 #[inline(always)]
-fn order_ids_of(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Result<Vec<DocId>> {
+fn order_ids_of(c: &Collection, ids: &[DocId], keys: &[OrderKey], k: usize) -> Result<Vec<DocId>> {
+    let store = &c.store;
+    // By a few numbers a row holds 48 bytes and less, and keeps its loop.
     #[cfg(not(target_arch = "wasm32"))]
-    if keys.len() > 4 && ids.len() > run_of(keys.len(), k) {
+    let long = keys.iter().any(|(at, _, _, path)| {
+        path.is_some() || at.is_some_and(|p| !weigh::is_short(&c.schema.fields[p].ty))
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    if (long || keys.len() > 4) && in_runs(ids.len(), keys.len(), k, long) {
         return order_first(ids, keys, k, &mut |run, flat| {
             for &id in run {
                 for (pos, _, _, path) in keys {
@@ -22141,13 +22269,29 @@ fn run_of(n: usize, k: usize) -> usize {
         .max(k.saturating_mul(4))
 }
 
+/// Whether a page of `k` of `rows` rows by `n` keys is put in order a run of
+/// them at a time ([`order_first`]): where they are more than one run, and
+/// where what a key holds may be `long` -- a text, an expression's value --
+/// past the first read of them, since a run is then as many as its bytes
+/// say.
+#[cfg(not(target_arch = "wasm32"))]
+fn in_runs(rows: usize, n: usize, k: usize, long: bool) -> bool {
+    k < rows && rows > if long { READ } else { run_of(n, k) }
+}
+
+/// The rows whose keys are read between two looks at how long they are.
+#[cfg(not(target_arch = "wasm32"))]
+const READ: usize = 1024;
+
 /// The first `k` of `ids` in the order of `keys`, whose values `read` puts
 /// after one another, a row's after a row's: what [`order_rows`] picks out
 /// of every row's keys, with those of the page and a run of rows held
 /// ([`run_of`]), where all of them were -- a hundred keys over a million
-/// rows grew a server by more than 3 GB for a page of ten. The rows kept of
-/// a run stay in the order they came, so a tie is broken as it was, by the
-/// place a row came in.
+/// rows grew a server by more than 3 GB for a page of ten. A run ends early
+/// where its texts pass 4 MB, or four times the page's: two texts of 1 KB a
+/// row were 4.2 KB of a server's memory each. The rows kept of a run stay in
+/// the order they came, so a tie is broken as it was, by the place a row
+/// came in.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::type_complexity)]
 #[inline(never)]
@@ -22167,18 +22311,26 @@ fn order_first(
     };
     let by = unfolded.as_deref().unwrap_or(keys);
     let run = run_of(n, k);
-    let mut flat: Vec<Value> = Vec::with_capacity((k + run) * n);
-    let mut kept: Vec<DocId> = Vec::with_capacity(k + run);
-    let mut runs = ids.chunks(run).peekable();
-    while let Some(run) = runs.next() {
-        let at = flat.len();
-        read(run, &mut flat)?;
-        if unfolded.is_some() {
-            fold_keys(&mut flat[at..], keys);
+    let held = |of: &[Value]| of.iter().map(weigh::bytes).sum::<usize>();
+    let mut flat: Vec<Value> = Vec::with_capacity((k + run).min(ids.len()) * n);
+    let mut kept: Vec<DocId> = Vec::with_capacity((k + run).min(ids.len()));
+    let mut most = 4 << 20;
+    let mut rest = ids;
+    loop {
+        let (mut rows, mut long) = (0, 0);
+        while rows < run && long < most && !rest.is_empty() {
+            let (next, after) = rest.split_at(READ.min(run - rows).min(rest.len()));
+            let at = flat.len();
+            read(next, &mut flat)?;
+            if unfolded.is_some() {
+                fold_keys(&mut flat[at..], keys);
+            }
+            long += held(&flat[at..]);
+            kept.extend_from_slice(next);
+            (rows, rest) = (rows + next.len(), after);
         }
-        kept.extend_from_slice(run);
         let mut first = order_rows(&flat, n, kept.len(), by, k);
-        if runs.peek().is_none() {
+        if rest.is_empty() {
             return Ok(first.into_iter().map(|i| kept[i]).collect());
         }
         first.sort_unstable();
@@ -22190,8 +22342,8 @@ fn order_first(
         }
         kept.truncate(first.len());
         flat.truncate(first.len() * n);
+        most = most.max(4 * held(&flat));
     }
-    Ok(Vec::new())
 }
 
 /// The `nocase` keys' texts in `flat`, rows of `keys.len()`, made their
@@ -22424,6 +22576,82 @@ mod tests {
                 read(1)
             );
             assert!(read(2).contains("has a bad length"), "{}", read(2));
+        }
+    }
+
+    /// A page put in order holds its own keys and a run of rows', whatever
+    /// its keys are: a hundred expressions, a text field, a text worked out,
+    /// down as up, where every one of 20 000 rows' was held.
+    #[test]
+    fn a_page_in_order_holds_a_run_of_rows() {
+        use super::*;
+        use crate::schema::Field;
+        let mut db = Database::new();
+        let fields = vec![
+            Field::new("n", DataType::Int),
+            Field::new("s", DataType::Text),
+        ];
+        db.execute(&Statement::CreateCollection {
+            schema: Schema::new("t", fields).unwrap(),
+            if_not_exists: false,
+        })
+        .unwrap();
+        const ROWS: i64 = 20_000;
+        for i in 0..ROWS {
+            let s = format!("{:05}{}", i * 7919 % ROWS, "x".repeat(1019));
+            let put = Statement::Put {
+                collection: "t".into(),
+                docs: vec![vec![
+                    ("n".into(), Expr::Lit(Value::Int(i))),
+                    ("s".into(), Expr::Lit(Value::Text(s))),
+                ]],
+                docs_param: None,
+                insert: false,
+                if_absent: false,
+                else_set: None,
+                require: None,
+                pick: None,
+            };
+            db.execute(&put).unwrap();
+        }
+        let key = |e: Expr, asc: bool| Sort {
+            field: String::new(),
+            asc,
+            collate: None,
+            expr: Some(e),
+        };
+        let field = |f: &str| Expr::Field(f.into());
+        let plus = |i: i64| {
+            let (n, i) = (Box::new(field("n")), Box::new(Expr::Lit(Value::Int(i))));
+            Expr::Arith(crate::query::ArithOp::Add, n, i)
+        };
+        let named = |asc| Sort {
+            field: "s".into(),
+            expr: None,
+            ..key(field("s"), asc)
+        };
+        let upper = |asc| key(Expr::Call("upper".into(), vec![field("s")]), asc);
+        let hundred: Vec<Sort> = (0..100).map(|i| key(plus(i), true)).collect();
+        // 20 MB of texts and 64 of numbers, of which a run is 4 MB and what
+        // is read before its length is looked at.
+        for (order, all) in [
+            (vec![named(true)], 20 << 20),
+            (vec![named(false), named(true)], 40 << 20),
+            (vec![upper(true)], 20 << 20),
+            (vec![upper(false)], 20 << 20),
+            (hundred, 64_000_000),
+        ] {
+            let get = Statement::Select(Select {
+                collection: "t".into(),
+                order,
+                project: Some(vec!["id".into()]),
+                limit: Some(Count::N(10)),
+                ..Select::default()
+            });
+            let held = crate::store::peak(|| {
+                db.query(&get, &[]).unwrap();
+            });
+            assert!(held < all / 2, "{held} of {all}: {get:?}");
         }
     }
 

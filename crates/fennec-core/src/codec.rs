@@ -856,7 +856,42 @@ fn skip<const FIELD: bool>(buf: &[u8], pos: &mut usize, depth: usize) -> Result<
 /// slot held. `null` where the path leads nowhere. A filter over a path
 /// reads it a row at a time, and decoding the object whole, its keys and
 /// texts allocated, was most of what such a scan cost.
-pub fn decode_path_into(buf: &[u8], mut at: usize, keys: &str, slot: &mut Value) -> Result<()> {
+pub fn decode_path_into(buf: &[u8], at: usize, keys: &str, slot: &mut Value) -> Result<()> {
+    decode_path_in::<false>(buf, at, keys, slot, &mut 0)
+}
+
+/// [`decode_path_into`], and in units of [`crate::engine`]'s weight what it
+/// took: each member passed four, 11 ns, a list or an object passed or read
+/// one for every two of its bytes, a text one for 64.
+#[cfg(feature = "statements")]
+pub(crate) fn decode_path_told(
+    buf: &[u8],
+    at: usize,
+    keys: &str,
+    slot: &mut Value,
+    units: &mut usize,
+) -> Result<()> {
+    decode_path_in::<true>(buf, at, keys, slot, units)
+}
+
+/// The units the value between `from` and `to` takes to walk: a list's or
+/// an object's every byte is, and a text's length says where it ends.
+#[inline(always)]
+fn walk(buf: &[u8], from: usize, to: usize) -> usize {
+    match buf.get(from) {
+        Some(&TAG_OBJECT | &TAG_LIST) => to.saturating_sub(from) / 2,
+        _ => 0,
+    }
+}
+
+#[inline(always)]
+fn decode_path_in<const TOLD: bool>(
+    buf: &[u8],
+    mut at: usize,
+    keys: &str,
+    slot: &mut Value,
+    units: &mut usize,
+) -> Result<()> {
     // Each object walked is a level down, held to `MAX_DEPTH` as the whole
     // value's read is, so a path reads no value that one refuses.
     let mut depth = 0;
@@ -880,7 +915,13 @@ pub fn decode_path_into(buf: &[u8], mut at: usize, keys: &str, slot: &mut Value)
             let len = len_at!(buf, &mut at);
             let key = take(buf, &mut at, len)?;
             match key.cmp(k.as_bytes()) {
-                std::cmp::Ordering::Less => skip_at(buf, &mut at, depth)?,
+                std::cmp::Ordering::Less => {
+                    let from = at;
+                    skip_at(buf, &mut at, depth)?;
+                    if TOLD {
+                        *units = units.saturating_add(4).saturating_add(walk(buf, from, at));
+                    }
+                }
                 std::cmp::Ordering::Equal => {
                     found = true;
                     break;
@@ -900,10 +941,19 @@ pub fn decode_path_into(buf: &[u8], mut at: usize, keys: &str, slot: &mut Value)
             {
                 at += 1;
             }
-            decode_text_into(buf, &mut at, s)
+            decode_text_into(buf, &mut at, s)?;
+            if TOLD {
+                *units = units.saturating_add(s.len() / 64);
+            }
+            Ok(())
         }
         (_, slot) => {
+            let from = at;
             *slot = decode_at(buf, &mut at, depth)?;
+            if TOLD {
+                let copied = at.saturating_sub(from) / 64;
+                *units = units.saturating_add(copied.max(walk(buf, from, at)));
+            }
             Ok(())
         }
     }

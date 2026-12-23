@@ -61,6 +61,18 @@ fn query(db: &Database, q: &str, params: &[Value]) -> Result<Response> {
 /// The least budget `q` is answered under: the rows it is charged.
 #[track_caller]
 fn charged_with(db: &Database, q: &str, params: &[Value]) -> usize {
+    charged_within(db, q, params, 0)
+}
+
+/// [`charged_with`] to within a fiftieth, for a statement that takes long.
+#[track_caller]
+fn about(db: &Database, q: &str, params: &[Value]) -> usize {
+    charged_within(db, q, params, 50)
+}
+
+/// The rows `q` is charged, to within one part in `of`, or exactly for none.
+#[track_caller]
+fn charged_within(db: &Database, q: &str, params: &[Value], of: usize) -> usize {
     let answered = |rows: usize| {
         let _rows = examined_at_most(rows);
         match query(db, q, params) {
@@ -75,7 +87,7 @@ fn charged_with(db: &Database, q: &str, params: &[Value]) -> usize {
     while !answered(hi) {
         (lo, hi) = (hi, hi * 4);
     }
-    while hi - lo > 1 {
+    while hi - lo > (hi.checked_div(of).unwrap_or(0)).max(1) {
         match (lo + hi) / 2 {
             m if answered(m) => hi = m,
             m => lo = m,
@@ -189,6 +201,246 @@ fn a_case_is_charged_the_conditions_it_reached() {
     between(not, ROWS * 60, ROWS * 200);
 }
 
+/// The pairs of a `case` past its first are charged together, however light
+/// each eight of them is, and so are many lists each too short to be charged
+/// alone.
+#[test]
+fn what_is_light_alone_is_charged_together() {
+    let db = database();
+    for when in ["false", "null", "$1", "1 is null"] {
+        let pairs = many(1000, " ", |_| format!("when {when} then 1"));
+        let q = format!("get t select count(*) where case {pairs} end = 1");
+        // A comparison by itself is three units, 32 of them a row's read.
+        let rows = about(&db, &q, &[Value::Bool(false)]);
+        between(rows, ROWS * 120, ROWS * 320);
+    }
+    let floats = many(63, ", ", |i| format!("{i}.25"));
+    let q = |n: usize| {
+        let lists = any(n, &|_| format!("f in [{floats}]"));
+        format!("get t select count(*) where {lists}")
+    };
+    assert_eq!(charged(&db, &q(1)), ROWS);
+    // 63 values a list of 300, and what a row's own charge covers left out.
+    between(about(&db, &q(300), &[]), ROWS * 550, ROWS * 650);
+    // Each evaluated, as long as eight compared.
+    let lists = any(300, &|_| {
+        "n + 0 in [-1, -2, -3, -4, -5, -6, -7]".to_string()
+    });
+    let q = format!("get t select count(*) where {lists}");
+    between(about(&db, &q, &[]), ROWS * 550, ROWS * 850);
+}
+
+/// A row's paths are read before any test is asked: each is charged where
+/// they are walked, by the members of the json it passes, whatever an
+/// equality before them says.
+#[test]
+fn a_path_is_charged_its_walk() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    exec(
+        &mut db,
+        "create collection small (n int, j json); create collection wide (n int, j json)",
+    );
+    let object = |keys: usize| many(keys, ", ", |k| format!("k{k:02}: {k}"));
+    for (c, keys) in [("small", 3), ("wide", 60)] {
+        let docs = many(100, ", ", |i| {
+            format!("{{n: {i}, j: {{{}}}}}", object(keys))
+        });
+        exec(&mut db, &format!("put {c} [{docs}]"));
+    }
+    let paths = |n: usize| any(n, &|i| format!("j.k{:02}x{i} = 1", i % 60));
+    let q = |c: &str, n: usize| format!("get {c} select count(*) where n = -1 and {}", paths(n));
+    // An ordinary statement's few pay nothing.
+    assert_eq!(charged(&db, &q("small", 5)), 100);
+    // Six units each, and four for a member passed: thirty of sixty.
+    between(about(&db, &q("small", 600), &[]), 100 * 180, 100 * 400);
+    between(about(&db, &q("wide", 600), &[]), 100 * 2000, 100 * 3000);
+    // As a list reads them, and an aggregate.
+    let sums = many(600, ", ", |i| format!("sum(j.k{:02}x{i}) as a{i}", i % 60));
+    let q = format!("get wide select {sums}");
+    between(about(&db, &q, &[]), 100 * 2000, 100 * 3000);
+    let list = many(600, ", ", |i| format!("j.k{:02}x{i}", i % 60));
+    let q = format!("get wide select {list}");
+    between(about(&db, &q, &[]), 100 * 2000, 100 * 3000);
+}
+
+/// A text worked out is as long as what it was made of, wherever it goes
+/// next: joined, picked by a `case` past its eighth pair, searched, held.
+#[test]
+fn a_text_worked_out_is_charged_its_length() {
+    let db = database();
+    let mb = [Value::Text("a".repeat(1 << 18))];
+    let kb = (1 << 18) / 64;
+    // Two hundred joins, each a copy of 256 KB.
+    let joins = "+ ''".repeat(200);
+    let q = format!("get t select count(*) where id = 1 and len($1 {joins}) < 0");
+    between(about(&db, &q, &mb), 200 * kb / 32, 204 * kb / 32);
+    let nested = |of: &str| format!("{}{of}{}", "lower(".repeat(100), ")".repeat(100));
+    let light = "when false then 1 ".repeat(9);
+    let past = nested(&format!("case {light} when true then $1 end"));
+    let q = |e: &str| format!("get t select count(*) where id = 1 and {e} = 'x'");
+    let straight = about(&db, &q(&nested("$1")), &mb);
+    let picked = about(&db, &q(&past), &mb);
+    between(picked, straight, straight + straight / 20);
+    // Held until every row is in order, a row for 128 bytes.
+    let held = |e: &str| {
+        about(
+            &db,
+            &format!("get t select id where id <= 2 order {e}"),
+            &mb,
+        )
+    };
+    let whole = 2 * (1 << 18) / 128;
+    between(held("upper($1)"), whole, whole + whole / 2);
+    between(held("$1 + s"), whole, whole + whole / 2);
+    // The first of a page holds its own keys alone.
+    let q = "get t select id where id <= 2 order $1 + s limit 1";
+    assert!(about(&db, q, &mb) < whole / 2);
+}
+
+/// A search that goes back over a text is charged the steps it takes,
+/// however short its pattern: the two's lengths multiplied.
+#[test]
+fn a_pattern_met_in_part_is_charged_its_steps() {
+    let db = database();
+    let text = [Value::Text("a".repeat(20_000))];
+    for front in [30, 59, 62] {
+        let (pattern, needle) = (
+            format!("'%{}b%'", "a".repeat(front)),
+            format!("'{}b'", "a".repeat(front)),
+        );
+        let q = |test: &str| format!("get t select count(*) where id = 1 and $1 {test}");
+        let steps = 20_000 * front;
+        let like = about(&db, &q(&format!("like {pattern}")), &text);
+        between(like, steps / 32 / 2, steps / 32 * 3);
+        let ilike = about(&db, &q(&format!("ilike {pattern}")), &text);
+        between(ilike, steps / 32 / 2, steps / 32 * 3);
+        let has = about(&db, &q(&format!("~ {needle}")), &text);
+        between(has, steps / 128 / 2, steps / 128 * 3);
+    }
+    // Past 64 the text is walked once.
+    let q = format!(
+        "get t select count(*) where id = 1 and $1 ~ '{}b'",
+        "a".repeat(64)
+    );
+    assert!(about(&db, &q, &text) < 20_000 / 32);
+}
+
+/// A test that reads a text to its end is charged the text's length at each
+/// time it is asked of a row, past the kilobyte a row's own charge covers.
+#[test]
+fn a_long_text_is_charged_each_time_it_is_searched() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    exec(
+        &mut db,
+        "create collection note (s text, nc text nocase, tags [text])",
+    );
+    let put = fennec_ql::parse_one("put note {s: $1, nc: $1, tags: $2}").unwrap();
+    for len in [900, 4096] {
+        let text = Value::Text("some words of it ".repeat(300)[..len].into());
+        let tags = Value::List(vec![Value::Text("tag".into()); 200]);
+        for _ in 0..50 {
+            db.execute_with(&put, &[text.clone(), tags.clone()])
+                .unwrap();
+        }
+    }
+    let (short, long) = ("id <= 50", "id > 50");
+    let q = |rows: &str, test: &str| format!("get note select count(*) where {rows} and ({test})");
+    // One search of a kilobyte is a scan's, and of four times it is not.
+    for test in [
+        "s ~ 'zq'",
+        "s like '%zq%'",
+        "nc ~ 'zq'",
+        "(s ~ 'zq') = true",
+    ] {
+        // Every row's id asked, and half of them searched.
+        assert_eq!(charged(&db, &q(short, test)), 100, "{test}");
+        between(about(&db, &q(long, test), &[]), 50 * 20, 50 * 130);
+    }
+    // Asked a hundred times, both are charged each: 4 bytes a unit.
+    for test in [
+        "s ~ 'zq'",
+        "s like '%zq%'",
+        "nc ~ 'zq'",
+        "(s ~ 'zq') = true",
+        "case when s ~ 'zq' then true else false end",
+    ] {
+        let many = any(100, &|_| test.to_string());
+        let least = |len: usize| 50 * (100 * len / 4 - 256) / 32;
+        for (rows, len) in [(short, 900), (long, 4096)] {
+            let n = about(&db, &q(rows, &many), &[]);
+            between(n, least(len), least(len) * 6 + 100);
+        }
+    }
+    // As a list works them out, and a list's items looked through.
+    let columns = many(100, ", ", |i| format!("s ~ 'zq{i}' as a{i}"));
+    let q = format!("get note select {columns} where id > 50");
+    between(about(&db, &q, &[]), 50 * 3000, 50 * 4000);
+    let tags = any(100, &|i| format!("tags has 'zq{i}'"));
+    let q = format!("get note select count(*) where {tags}");
+    between(about(&db, &q, &[]), 100 * 1150, 100 * 1350);
+}
+
+/// A statement's parameters are laid out once for all its groups: a list of
+/// ids a statement filters and groups on is charged its rows.
+#[test]
+fn a_groups_parameters_are_laid_out_once() {
+    let db = database();
+    let ids = [Value::List((0..ROWS as i64).map(Value::Int).collect())];
+    let q = "get t select n, count(*) as c, sum(m) as s where n in $1 group by n";
+    assert_eq!(charged_with(&db, q, &ids), ROWS);
+    let Response::Rows(r) = query(&db, q, &ids).unwrap() else {
+        panic!()
+    };
+    assert_eq!(r.rows.len(), ROWS);
+    // Read by each group's `having`, it is charged each time.
+    let q = "get t select n, count(*) as c group by n having $1 has n";
+    between(charged_with(&db, q, &ids), ROWS * 60, ROWS * 130);
+    // And answers as it did, over keys, aggregates, parameters and names.
+    let q = "get t select m, count(*) as c, sum(n) + $2 as s group by m \
+             having c > 10 and m < $1 and s > $2 order m limit 3";
+    let Response::Rows(r) = query(&db, q, &[Value::Int(2), Value::Int(1000)]).unwrap() else {
+        panic!()
+    };
+    let rows: Vec<_> = r.rows.iter().map(|r| r.values.clone()).collect();
+    let sum = |m: i64| (0..ROWS as i64).filter(|n| n % 97 == m).sum::<i64>() + 1000;
+    let want = |m: i64| vec![Value::Int(m), Value::Int(11), Value::Int(sum(m))];
+    assert_eq!(rows, [want(0), want(1)]);
+}
+
+/// Names past the few that are looked through are found and refused as those
+/// few are: a filter's paths, a list's, its computed columns and aggregates.
+#[test]
+fn many_names_are_told_apart() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    exec(&mut db, "create collection w (j json)");
+    let members = many(200, ", ", |i| format!("k{i}: {i}"));
+    exec(&mut db, &format!("put w {{j: {{{members}}}}}"));
+    let all = (0..200).map(|i| format!("j.k{i} = {i}"));
+    let each = all.clone().chain(all).collect::<Vec<_>>().join(" and ");
+    let r = query(&db, &format!("get w select id where {each}"), &[]).unwrap();
+    assert_eq!(ids(r), [1]);
+    for (list, off) in [
+        (many(200, ", ", |i| format!("j.k{i} + 1 as a{i}")), 1),
+        (many(200, ", ", |i| format!("sum(j.k{i}) as a{i}")), 0),
+        (many(200, ", ", |i| format!("j.k{i}")), 0),
+    ] {
+        let Response::Rows(r) = query(&db, &format!("get w select {list}"), &[]).unwrap() else {
+            panic!()
+        };
+        let want: Vec<Value> = (0..200).map(|i| Value::Int(i + off)).collect();
+        assert_eq!(r.rows[0].values, want, "{list}");
+    }
+    for item in ["j.k1 + 1", "sum(j.k1)"] {
+        let list = many(100, ", ", |i| format!("{item} as a{i}"));
+        let twice = fennec_ql::parse(&format!("get w select {list}, {item} as a40"));
+        let e = twice.unwrap_err().to_string();
+        assert!(e.contains("`a40` names two columns of the list"), "{e}");
+    }
+}
+
 /// What is worked out of the rows a filter kept is charged for those rows,
 /// and what is worked out of a group for the groups.
 #[test]
@@ -268,21 +520,20 @@ fn a_long_parameter_is_charged_each_time_it_is_read() {
     assert_eq!(charged_with(&db, read, &kb), ROWS);
     // Copied and read, 64 bytes a unit each.
     between(charged_with(&db, read, &mb), ROWS * 1000, ROWS * 1100);
+    // Compared as far as the two are the same, and copied for no group.
     let compared = "get t select count(*) where s = $1";
-    // Its one copy, laid out for the one group it answers.
-    assert_eq!(charged_with(&db, compared, &mb), ROWS + (1 << 20) / 2048);
+    assert_eq!(charged_with(&db, compared, &kb), ROWS);
     // Searched a byte at a time.
     let searched = "get t select count(*) where m < 0 or $1 ~ 'b'";
-    between(charged_with(&db, searched, &kb), ROWS * 5, ROWS * 15);
+    assert_eq!(charged_with(&db, searched, &kb), ROWS);
+    let longer = charged_with(&db, searched, &text(16 << 10));
+    between(longer, ROWS * 110, ROWS * 140);
     // Five more readings of a megabyte, a row for 128 bytes, by one row.
     let again = format!(
         "get t select count(*) where id = 1 and {}",
         any(6, &|_| "s = $1".into())
     );
-    assert_eq!(
-        charged_with(&db, &again, &mb),
-        5 * (1 << 20) / 128 + 1 + 512
-    );
+    assert_eq!(charged_with(&db, &again, &mb), 5 * (1 << 20) / 128 + 1);
     let list = [Value::List((0..10_000).map(Value::Int).collect())];
     let again = "get t select id where id = 1 and (n in $1 or m in $1)";
     assert_eq!(charged_with(&db, again, &list), 10_000 * 96 / 128 + 1);
@@ -448,8 +699,16 @@ fn a_long_needle_and_a_long_pattern_answer_as_they_did() {
         for q in [
             "get b select id where s ~ $1",
             "get b select id where n ~ $1",
+            "get b select id where (s ~ $1) = true",
+            "get b select id where (n ~ $1) = true",
         ] {
             assert_eq!(ids(query(&db, q, &p).unwrap()), want, "{q} {needle}");
+            let _rows = examined_at_most(1_000_000);
+            assert_eq!(
+                ids(query(&db, q, &p).unwrap()),
+                want,
+                "{q} {needle}, charged"
+            );
         }
         let exact: Vec<DocId> = (texts.iter().enumerate())
             .filter(|(_, t)| t.contains(needle.as_str()))

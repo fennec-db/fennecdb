@@ -25,6 +25,8 @@ use std::sync::Mutex;
 mod doc_floor_tests;
 #[cfg(test)]
 mod id_floor_tests;
+#[cfg(test)]
+pub(crate) use id_floor_tests::peak;
 #[cfg(all(test, feature = "vector"))]
 pub(crate) use id_floor_tests::refused_past;
 #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
@@ -2759,6 +2761,11 @@ impl Store {
         paths: &[(usize, &str)],
         out: &mut [Value],
     ) -> Result<bool> {
+        // A budget is told what the walk of each takes.
+        #[cfg(feature = "statements")]
+        if crate::engine::is_held() {
+            return self.read_paths_told(id, paths, out);
+        }
         let Some(loc) = self.index.get(id) else {
             return Ok(false);
         };
@@ -2777,6 +2784,50 @@ impl Store {
                 true => crate::codec::decode_path_into(buf, pos, keys, slot)?,
                 false => *slot = Value::Null,
             }
+        }
+        Ok(true)
+    }
+
+    /// [`Self::read_paths`] under a budget, told what each path takes
+    /// ([`crate::engine::told`]): 18 ns, the members of its json before it,
+    /// and the fields of the row where two paths' fields are read in turn. A
+    /// filter reads its paths before it asks any test, so a thousand of them
+    /// into an object of fifty keys, behind an equality no row held, were
+    /// half a millisecond for a row charged.
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    fn read_paths_told(
+        &self,
+        id: DocId,
+        paths: &[(usize, &str)],
+        out: &mut [Value],
+    ) -> Result<bool> {
+        let Some(loc) = self.index.get(id) else {
+            return Ok(false);
+        };
+        let buf = self.payload(loc)?;
+        let (mut at, mut pos, mut units) = (0usize, 0usize, 0usize);
+        for (slot, &(field, keys)) in out.iter_mut().zip(paths) {
+            let want = self.place(field);
+            units += 6;
+            if want < at {
+                (at, pos) = (0, 0);
+                units += want;
+            }
+            while at < want {
+                crate::codec::skip_field(buf, &mut pos)?;
+                at += 1;
+            }
+            match pos < buf.len() {
+                true => crate::codec::decode_path_told(buf, pos, keys, slot, &mut units)?,
+                false => *slot = Value::Null,
+            }
+            if units >= 1 << 12 {
+                crate::engine::told(id, std::mem::take(&mut units))?;
+            }
+        }
+        if units >= 16 {
+            crate::engine::told(id, units)?;
         }
         Ok(true)
     }

@@ -30,7 +30,7 @@ use crate::error::{Error, Result};
 use crate::named::{Args, Call, Definition, MAX_CLAIM_VALUES};
 use crate::query::{eval, CmpOp, EvalCtx, Expr, Response, ResultSet, Row, Select, Sort, Statement};
 use crate::schema::{IndexKind, Schema};
-use crate::value::Value;
+use crate::value::{DocId, Value};
 
 /// What a call is judged to run: the definition the table holds, and the
 /// values its body is handed by place -- the arguments in the signature's
@@ -621,28 +621,142 @@ pub(crate) fn is_held() -> bool {
     ARMED.load(Relaxed) && LEFT.get() != usize::MAX
 }
 
+/// The units ([`super::weigh`]) of what a row's own values take that its
+/// charge covers, each pass over the rows for itself: a kilobyte of its
+/// texts read, folded and searched once.
+const OWN: usize = 320;
+
 /// `n` values of a list compared with a row's one at a time, charged past
-/// the row's own charge, which covers the first [`VALUES`]. Refused, the
-/// budget is spent whole: a test whose refusal is taken for a row it does
-/// not pass (`highlight()`'s, asking how a word is spelled) is refused at
-/// the next row charged.
+/// the row's own charge, which covers the first [`VALUES`] of one list, and
+/// what every list of the row leaves so past [`OWN`].
 #[inline]
-pub(crate) fn compared(n: usize) -> Result<()> {
-    match (n / VALUES).saturating_sub(1) {
-        0 => Ok(()),
-        rows => asked(rows),
+pub(crate) fn compared(row: DocId, n: usize) -> Result<()> {
+    let rows = (n / VALUES).saturating_sub(1);
+    if rows > 0 {
+        asked(rows)?;
+    }
+    match n - rows * VALUES {
+        0..8 => Ok(()),
+        n => told(row, n),
     }
 }
 
 /// `n` rows charged by a test as it is asked of one: refused, the budget is
 /// spent whole, for a test whose refusal is taken for a row it does not
-/// pass ([`compared`]).
+/// pass (`highlight()`'s, asking how a word is spelled), which is refused at
+/// the next row charged.
 #[inline]
 pub(super) fn asked(n: usize) -> Result<()> {
     charged(n).inspect_err(|_| {
         LEFT.set(0);
         SPARED.set(Spare { rows: 0, walks: 0 });
     })
+}
+
+/// `units` more of what `row`'s own values take, which only reading them
+/// tells: a text searched, joined, copied into an expression, a path's walk
+/// of its json (`docs/design/quotas.md#a-rows-own-bytes`). The first
+/// [`OWN`] of a row are its own charge's, and past them it is charged the
+/// rows read in the time, before the work where its length says it. Asked
+/// only of values long enough to matter, so that a row of ordinary ones
+/// counts nothing.
+#[inline(never)]
+pub(crate) fn told(row: DocId, units: usize) -> Result<()> {
+    if !is_held() {
+        return Ok(());
+    }
+    let had = match TOLD.get() {
+        (last, had) if last == row => had,
+        _ => 0usize,
+    };
+    let now = had.saturating_add(units);
+    let rows = now.saturating_sub(OWN) / super::weigh::ROW;
+    TOLD.set((row, now - rows * super::weigh::ROW));
+    match rows {
+        0 => Ok(()),
+        n => asked(n),
+    }
+}
+
+/// The row told of last let go of: the next is another, whatever its id.
+#[inline]
+pub(super) fn afresh() {
+    TOLD.set((0, 0));
+}
+
+/// The bytes past which a value copied is told of.
+const LONG: usize = 256;
+
+/// `v`, a value of `row` an expression copied, told where it is long.
+#[inline]
+pub(crate) fn copied(row: DocId, v: &Value) -> Result<()> {
+    let long = match v {
+        Value::Text(t) => t.len() >= LONG,
+        Value::Bytes(b) => b.len() >= LONG,
+        Value::Vector(v) => v.len() >= LONG / 4,
+        Value::Sparse(_, v) => v.len() >= LONG / 4,
+        Value::List(v) => v.len() >= LONG / 32,
+        Value::Object(v) => v.len() >= LONG / 32,
+        _ => false,
+    };
+    match long {
+        true => told_copy(row, v),
+        false => Ok(()),
+    }
+}
+
+/// Out of line, so that a value of any other kind asks its tag alone.
+#[inline(never)]
+fn told_copy(row: DocId, v: &Value) -> Result<()> {
+    match is_held() {
+        true => told(row, super::weigh::copied(v)),
+        false => Ok(()),
+    }
+}
+
+/// `v`, worked out of `row`, told what holding it until the statement is
+/// answered takes, where it is long: a row for 128 bytes.
+#[inline]
+pub(super) fn kept(row: DocId, v: &Value) -> Result<()> {
+    match v {
+        Value::Text(t) if t.len() < 128 => Ok(()),
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => Ok(()),
+        v => told(
+            row,
+            super::weigh::copied(v).saturating_mul(super::weigh::KEPT),
+        ),
+    }
+}
+
+/// The slots of `env` an expression over row `row` names, each as often as
+/// `uses` says, told where what they hold is long: each a copy.
+#[inline(never)]
+pub(super) fn slots(row: DocId, uses: &[(usize, usize)], env: &[Value]) -> Result<()> {
+    for &(at, n) in uses {
+        if let Some(v @ (Value::Text(_) | Value::List(_) | Value::Object(_) | Value::Vector(_))) =
+            env.get(at)
+        {
+            let units = super::weigh::copied(v);
+            if units > 0 {
+                told(row, units.saturating_mul(n))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A function's arguments, each long text of them told once more: read
+/// whole, whatever is made of it.
+#[inline]
+pub(crate) fn read(row: DocId, args: &[Value]) -> Result<()> {
+    for v in args {
+        if let Value::Text(t) = v {
+            if t.len() >= LONG {
+                told(row, t.len() / 64)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `e`, evaluated once a statement and over no row -- the vector `near`
@@ -653,22 +767,21 @@ pub(super) fn once(e: &Expr, ctx: &EvalCtx) -> Result<()> {
     if matches!(e, Expr::Lit(_) | Expr::Param(_)) || !is_held() {
         return Ok(());
     }
-    let w = super::weigh::Scale::new(ctx.params, None).weigh(e);
-    charged(super::weigh::past(w.units))
+    let units = super::weigh::Scale::new(ctx.params).weigh(e);
+    charged(super::weigh::past(units))
 }
 
-/// The next [`crate::query::PAIRS`] pairs of a `case`, `rest` from their
-/// first, charged what they weigh as they are reached: weighed whole before
-/// it ran, a `case` of a hundred whose rows met the first was charged sixty
-/// rows each for one comparison.
+/// The next [`crate::query::PAIRS`] pairs of a `case`, told what they weigh
+/// as they are reached: weighed whole before it ran, a `case` of a hundred
+/// whose rows met the first was charged sixty rows each for one comparison;
+/// and each eight's first rows let go of, ten thousand of `when false` were
+/// one row's for 160 us.
 #[inline]
-pub(crate) fn branches(rest: &[Expr], ctx: &EvalCtx) -> Result<()> {
-    if !is_held() {
-        return Ok(());
-    }
-    let mut by = super::weigh::Scale::new(ctx.params, None);
-    let next = rest.iter().take(2 * crate::query::PAIRS);
-    compared(next.fold(0, |n, e| by.weigh(e).units.saturating_add(n)))
+pub(crate) fn branches(row: DocId, next: &[[Expr; 2]], ctx: &EvalCtx) -> Result<()> {
+    let mut by = super::weigh::Scale::new(ctx.params);
+    // Weighed at each row too, two units a pair.
+    let units = (next.iter().flatten()).fold(2 * next.len(), |n, e| n.saturating_add(by.weigh(e)));
+    told(row, units)
 }
 
 /// `n` rows off this thread's budget, if one holds it.
@@ -741,6 +854,9 @@ thread_local! {
     /// What this thread's budget still leaves uncharged ([`Worked`]): taken,
     /// given back and carried as [`LEFT`] is.
     static SPARED: Cell<Spare> = const { Cell::new(SPARE) };
+    /// The row whose own values were told of last, and their units not yet
+    /// charged ([`told`]).
+    static TOLD: Cell<(DocId, usize)> = const { Cell::new((0, 0)) };
     /// The bound [`LEFT`] counts down from, and whose it is: what a refusal
     /// names. Read only by one, and by [`in_call`].
     static CAP: Cell<(usize, Of)> = const { Cell::new((usize::MAX, Of::Nothing)) };
@@ -783,6 +899,8 @@ fn hold(left: usize, spare: Spare, cap: usize, of: Of) -> Held {
     if !ARMED.load(Relaxed) {
         ARMED.store(true, Relaxed);
     }
+    // What a row was told of is no other budget's.
+    afresh();
     Held {
         left: LEFT.replace(left),
         spare: SPARED.replace(spare),

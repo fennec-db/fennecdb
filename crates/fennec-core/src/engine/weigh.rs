@@ -16,8 +16,9 @@ use super::VectorIndex;
 use crate::query::Expr;
 #[cfg(feature = "statements")]
 use crate::query::Statement;
-use crate::schema::Schema;
-use crate::value::{DataType, Value};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::value::DataType;
+use crate::value::Value;
 
 /// The units evaluated in the time a row is read: 96 ns over a million rows
 /// of twelve fields, at some 3 ns each.
@@ -61,13 +62,13 @@ pub(super) const FEW: usize = 4 * ROW / ALONE;
 /// known, compared.
 pub(super) const KEY: usize = 24;
 
-/// The conditions and values of a `case` weighed with the expression.
-const FIRST: usize = 2 * crate::query::PAIRS;
-
 /// What a value held until its statement is answered takes besides the
-/// time it took to make: 32 bytes of the server's memory, and 128 for each
-/// row charged of what it points at.
+/// time it took to make: 32 bytes of the server's memory.
 pub(super) const HELD: usize = 8;
+
+/// The units of a [`copied`] held so long: a row for 128 bytes.
+#[cfg(feature = "statements")]
+pub(super) const KEPT: usize = 16;
 
 /// A group's key or aggregate, folded into, answered and put in order:
 /// some hundred bytes of memory each.
@@ -103,180 +104,105 @@ fn member(v: &Value) -> usize {
 }
 
 /// Weighs expressions as `eval` evaluates them, a node at a time: what
-/// takes 14 ns a node on average where a bound filter's takes 3.
+/// takes 14 ns a node on average where a bound filter's takes 3. What a
+/// text's length adds is not here: a text searched, joined or read by a
+/// function is told of as it is ([`super::call::told`]), whatever it was
+/// made of.
 pub(super) struct Scale<'a> {
     params: &'a [Value],
-    /// How many parameters come before `params`' first: a group's keys and
-    /// aggregates.
+    /// How many parameters come before `params`' first: the slots a row's
+    /// fields and paths are read into, or a group's keys and aggregates.
     base: usize,
-    /// The collection the expressions read their fields of by name, for a
-    /// vector's length; none where a [`super::aggregate::Reader`] made the
-    /// fields parameters.
-    schema: Option<&'a Schema>,
     /// Each parameter's copy ([`copied`]), worked out once: a list's is a
     /// walk of it, and a statement may name it at every term.
     copies: Vec<Option<usize>>,
-}
-
-/// A weight in units, and the copy of the value it makes ([`copied`]).
-#[derive(Clone, Copy, Default)]
-pub(super) struct Weight {
-    pub units: usize,
-    copy: usize,
-}
-
-impl Weight {
-    /// Its units where the value is held until the statement is answered.
-    pub fn held(self) -> usize {
-        (self.units + HELD).saturating_add(self.copy.saturating_mul(16))
-    }
-
-    fn and(self, o: Weight) -> Weight {
-        Weight {
-            units: self.units.saturating_add(o.units),
-            copy: self.copy.saturating_add(o.copy),
-        }
-    }
+    /// How often each parameter that is not among `params` is named, by its
+    /// place: a slot, whose copies are known once it holds a row's value.
+    uses: Vec<usize>,
 }
 
 impl<'a> Scale<'a> {
-    pub fn new(params: &'a [Value], schema: Option<&'a Schema>) -> Scale<'a> {
-        Scale {
-            params,
-            base: 0,
-            schema: schema.filter(|s| s.fields.iter().any(|f| vector(&f.ty) > 0)),
-            copies: Vec::new(),
-        }
+    pub fn new(params: &'a [Value]) -> Scale<'a> {
+        Scale::after(0, params)
     }
 
-    /// A scale of expressions over a group's `base` keys and aggregates,
-    /// and `params` after them.
+    /// A scale of expressions over `base` slots, and `params` after them.
     pub fn after(base: usize, params: &'a [Value]) -> Scale<'a> {
         Scale {
+            params,
             base,
-            ..Scale::new(params, None)
+            copies: Vec::new(),
+            uses: Vec::new(),
         }
     }
 
-    /// Parameter `i`'s copy taken as `copy`: a slot a row's field is read
-    /// into, which holds nothing yet.
-    pub fn note(&mut self, i: usize, copy: usize) {
-        if self.copies.len() <= i {
-            self.copies.resize(i + 1, None);
-        }
-        self.copies[i] = Some(copy);
+    /// How often slot `at` is named.
+    #[cfg(feature = "statements")]
+    pub fn named(&self, at: usize) -> usize {
+        self.uses.get(at).copied().unwrap_or(0)
+    }
+
+    /// Past the last slot named.
+    #[cfg(feature = "statements")]
+    pub fn slots(&self) -> usize {
+        self.uses.len()
     }
 
     fn param(&mut self, i: usize) -> usize {
-        let given = i.checked_sub(self.base).and_then(|i| self.params.get(i));
-        match (self.copies.get(i), given) {
-            (Some(&Some(c)), _) => c,
-            (_, Some(v @ (Value::List(_) | Value::Object(_)))) => {
-                let c = copied(v);
-                self.note(i, c);
-                c
+        let given = i.checked_sub(self.base).filter(|i| *i < self.params.len());
+        let (of, at) = match given {
+            Some(i) => (self.copies.len(), i),
+            None => (self.uses.len(), i),
+        };
+        if of <= at {
+            match given {
+                Some(_) => self.copies.resize(at + 1, None),
+                None => self.uses.resize(at + 1, 0),
             }
-            (_, Some(v)) => copied(v),
-            (_, None) => 0,
+        }
+        match given {
+            Some(i) => *self.copies[i].get_or_insert_with(|| copied(&self.params[i])),
+            None => {
+                self.uses[i] += 1;
+                0
+            }
         }
     }
 
-    /// `e`, evaluated once.
-    pub fn weigh(&mut self, e: &Expr) -> Weight {
-        let leaf = |copy: usize| Weight {
-            units: 2 + copy,
-            copy,
-        };
-        // What it answers is no copy of what it read.
-        let made = |own: usize, w: Weight| Weight {
-            units: own.saturating_add(w.units),
-            copy: 0,
+    /// The units `e` takes, evaluated once.
+    pub fn weigh(&mut self, e: &Expr) -> usize {
+        let mut all = |own: usize, of: &mut dyn Iterator<Item = &Expr>| {
+            of.fold(own, |n, e| n.saturating_add(self.weigh(e)))
         };
         match e {
-            Expr::Lit(v) => leaf(copied(v)),
-            Expr::Param(i) => leaf(self.param(*i)),
-            Expr::Field(name) => {
-                let copy = match self.schema.and_then(|s| s.field(name)).map(|f| &f.ty) {
-                    Some(t) => vector(t),
-                    None => 0,
-                };
-                Weight {
-                    units: FIELD + copy,
-                    copy,
-                }
-            }
-            Expr::Not(a) | Expr::IsNull(a) => {
-                let a = self.weigh(a);
-                made(2, a)
-            }
-            Expr::And(a, b) | Expr::Or(a, b) => {
-                let w = self.weigh(a).and(self.weigh(b));
-                made(2, w)
-            }
-            Expr::Cmp(_, a, b) | Expr::Arith(_, a, b) | Expr::Has(a, b) => {
-                let w = self.weigh(a).and(self.weigh(b));
-                made(3, w)
-            }
-            // The text searched a byte at a time, 0.8 ns each.
-            Expr::Like(a, b) => {
-                let (hay, needle) = (self.weigh(a), self.weigh(b));
-                let own = 3 + hay.copy.saturating_mul(16);
-                made(own, hay.and(needle))
+            Expr::Lit(v) => 2 + copied(v),
+            Expr::Param(i) => 2 + self.param(*i),
+            Expr::Field(_) => FIELD,
+            Expr::Not(a) | Expr::IsNull(a) => all(2, &mut [&**a].into_iter()),
+            Expr::And(a, b) | Expr::Or(a, b) => all(2, &mut [&**a, &**b].into_iter()),
+            Expr::Cmp(_, a, b) | Expr::Arith(_, a, b) | Expr::Has(a, b) | Expr::Like(a, b) => {
+                all(3, &mut [&**a, &**b].into_iter())
             }
             // Its values are charged as they are compared
             // ([`crate::engine::compared`]); what each is worked out by is
             // not.
             Expr::In(a, items) => {
-                let mut w = self.weigh(a);
-                for i in items {
-                    let i = self.weigh(i);
-                    w.units = w.units.saturating_add(i.units.saturating_sub(2));
-                }
-                made(3, w)
+                let asked = self.weigh(a).saturating_add(3);
+                items.iter().fold(asked, |n, i| {
+                    n.saturating_add(self.weigh(i).saturating_sub(2))
+                })
             }
-            Expr::InParam(a, _) | Expr::InSelect(a, _) => {
-                let a = self.weigh(a);
-                made(3, a)
+            Expr::InParam(a, _) | Expr::InSelect(a, _) => all(3, &mut [&**a].into_iter()),
+            // `case` is no call: its conditions are asked in turn, and
+            // those past its first are told as they are reached
+            // ([`super::call::branches`]).
+            Expr::Call(name, args) if name == "case" => {
+                let (pairs, rest) = args.as_chunks::<2>();
+                let first = pairs.iter().take(crate::query::PAIRS).flatten();
+                all(2, &mut first.chain(rest))
             }
-            Expr::Call(name, args) => {
-                let mut w = Weight::default();
-                // `case` is no call: its conditions are asked in turn, and
-                // those past its first are charged as they are reached
-                // ([`super::call::branches`]).
-                let case = name == "case";
-                let pairs = args.len() / 2 * 2;
-                for (i, a) in args.iter().enumerate() {
-                    if !case || i < FIRST || i >= pairs {
-                        w = w.and(self.weigh(a));
-                    }
-                }
-                if case {
-                    w.units = w.units.saturating_add(2);
-                    return w;
-                }
-                // A pattern is read whole for each text it is asked of.
-                let read = match name.as_str() {
-                    "like" | "ilike" => 20,
-                    _ => 1,
-                };
-                w.units = (w.units + CALL).saturating_add(w.copy.saturating_mul(read));
-                // What answers a number, whatever it read.
-                if let "len" | "norm" | "dot" | "l2" | "cosine" | "distance" | "within" | "like"
-                | "ilike" | "bucket" | "hll_estimate" = name.as_str()
-                {
-                    w.copy = 0;
-                }
-                w
-            }
+            Expr::Call(_, args) => all(CALL, &mut args.iter()),
         }
-    }
-}
-
-/// A field's copy by its type alone: a vector's length is its field's.
-pub(super) fn vector(t: &DataType) -> usize {
-    match t {
-        DataType::Vector(dim, _) => *dim / 4,
-        _ => 0,
     }
 }
 
@@ -302,10 +228,19 @@ pub(super) fn wide(ix: &VectorIndex, n: usize) -> usize {
     n.saturating_mul(ix.dim / 2048)
 }
 
+/// Whether every value of `t` is held in the 32 bytes of any.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn is_short(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::Int | DataType::Float | DataType::Bool | DataType::Timestamp
+    )
+}
+
 /// The bytes `v` takes held, a list's value 96: the value, its allocation
 /// and its key in the set an `in` makes of the list.
-#[cfg(feature = "statements")]
-fn bytes(v: &Value) -> usize {
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn bytes(v: &Value) -> usize {
     match v {
         Value::Text(t) => t.len(),
         Value::Bytes(b) => b.len(),
@@ -406,12 +341,14 @@ fn units(t: &Test, by: &mut Scale) -> usize {
     }
 }
 
-/// One test that is no `and` and no `or`.
+/// One test that is no `and` and no `or`: what a text's length adds is told
+/// as it is read ([`Test::Told`]).
 #[cfg(feature = "statements")]
 fn own(t: &Test, by: &mut Scale) -> usize {
     match t {
         Test::And(..) | Test::Or(..) | Test::Weighed(..) => 1,
         Test::Not(a) => units(a, by).saturating_add(1),
+        Test::Told(_, a) | Test::Read(a) => own(a, by),
         Test::IsNull(_) => 1,
         // An order of a language's works a key out of each text.
         Test::Cmp { coll: Some(_), .. } => ROW / 2,
@@ -424,7 +361,7 @@ fn own(t: &Test, by: &mut Scale) -> usize {
         Test::Long(_, v) => 6 + v.len() / 64,
         // Read whole for each row, for an escape it may end in.
         Test::Pattern(_, p) => 8 + p.pat.len() / 3,
-        Test::Eval(e) => by.weigh(e).units,
+        Test::Eval(e) => by.weigh(e),
         _ => 8,
     }
 }
@@ -435,13 +372,56 @@ fn own(t: &Test, by: &mut Scale) -> usize {
 /// term an `and` stopped short of, or an `or` past its first match, is so
 /// charged nothing, to within a part: charged whole before the scan, a
 /// thousand alternatives behind an equality few rows hold were a hundred
-/// rows each for what one comparison answered.
+/// rows each for what one comparison answered. And each test that reads
+/// a text through, whatever the filter weighs, tells how long the row's is.
 #[cfg(feature = "statements")]
 pub(super) fn weighed<'q>(mut t: Test<'q>, by: &mut Scale) -> Test<'q> {
+    tell(&mut t);
     if units(&t, by) >= FREE {
         part(&mut t, by);
     }
     t
+}
+
+/// Each test of `t` that takes as long as its row's value is, told of it.
+#[cfg(feature = "statements")]
+fn tell(t: &mut Test) {
+    match t {
+        Test::And(a, b) | Test::Or(a, b) => {
+            tell(a);
+            tell(b);
+        }
+        Test::Not(a) => tell(a),
+        t => {
+            if let Some(slot) = through(t) {
+                let read = std::mem::replace(t, Test::IsNull(slot));
+                *t = Test::Told(slot, Box::new(read));
+            }
+        }
+    }
+}
+
+/// The field `t` reads to its value's end, if it may: a text searched,
+/// folded, made the key of a set or a collation, or compared with a long one
+/// it begins as, a list looked through.
+#[cfg(feature = "statements")]
+fn through(t: &Test) -> Option<super::Slot> {
+    match t {
+        Test::Like(s, _) | Test::Has(s, _) | Test::Pattern(s, _) | Test::Folded(s, ..) => Some(*s),
+        Test::InSet(s, values, _) => {
+            let text = matches!(values.first(), Some(Value::Text(_)));
+            text.then_some(*s)
+        }
+        Test::Cmp {
+            slot, value, coll, ..
+        } => {
+            let long = matches!(value, Value::Text(t) if t.len() >= 1024);
+            (long || coll.is_some()).then_some(*slot)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Test::Long(s, _) | Test::Listed(s, ..) => Some(*s),
+        _ => None,
+    }
 }
 
 /// `t` in parts, and what is left of it to its parent's.

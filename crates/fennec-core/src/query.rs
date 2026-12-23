@@ -941,33 +941,94 @@ pub(crate) fn like_long(hay: &str, needle: &str) -> bool {
 /// `%` is gone back to, since an earlier one could only take what the
 /// later one takes.
 pub(crate) fn like_pattern(h: &[u8], p: &[u8], e: &[u8]) -> Option<bool> {
-    like_told(h, p, e, &mut |_| true)
+    like_steps(h, p, e, &mut |_| true)
 }
 
-/// [`like_pattern`] of a long pattern under a budget, charged the steps it
-/// takes as [`crate::engine::compared`] charges a list's: a pattern met in
-/// part at every place of a text takes the two's lengths multiplied.
+/// [`like_pattern`] over row `row`'s text under a budget, told the steps it
+/// takes ([`crate::engine::told`]): a pattern met in part at every place of
+/// a text takes the two's lengths multiplied, 270 ms for 60 letters over a
+/// megabyte of the first.
 #[cfg(feature = "statements")]
 #[inline(never)]
-fn like_charged(h: &[u8], p: &[u8], e: &[u8]) -> Result<Option<bool>> {
-    let (mut steps, mut charged) = (p.len(), Ok(()));
-    let m = like_told(h, p, e, &mut |n| {
+pub(crate) fn pattern_told(row: DocId, h: &[u8], p: &[u8], e: &[u8]) -> Result<Option<bool>> {
+    let (mut steps, mut told) = (0, Ok(()));
+    let m = like_steps(h, p, e, &mut |n| {
         steps += n;
-        if steps >= 1 << 16 {
-            charged = crate::engine::compared(steps);
+        if steps >= STEPS {
+            told = crate::engine::told(row, steps);
             steps = 0;
         }
-        charged.is_ok()
+        told.is_ok()
     });
-    charged?;
-    crate::engine::compared(steps)?;
+    told?;
+    if steps >= FEW {
+        crate::engine::told(row, steps)?;
+    }
     Ok(m)
+}
+
+/// The steps a search takes between two times its budget is told of them,
+/// and those too few to be.
+#[cfg(feature = "statements")]
+const STEPS: usize = 1 << 14;
+#[cfg(feature = "statements")]
+const FEW: usize = 32;
+
+/// [`like_match`] over row `row`'s text under a budget, told what it takes
+/// ([`crate::engine::told`]): a byte passed by, or found the same as the
+/// needle's, a fourth of a unit.
+#[cfg(feature = "statements")]
+pub(crate) fn like_told(row: DocId, hay: &str, needle: &str) -> Result<bool> {
+    if needle.len() >= LONG && hay.len() >= 16 * LONG {
+        crate::engine::told(row, hay.len() / 2)?;
+        return Ok(like_long(hay, needle));
+    }
+    if hay.is_ascii() && needle.is_ascii() {
+        return found_told(row, hay.as_bytes(), needle.as_bytes());
+    }
+    crate::engine::told(row, hay.len() / 2)?;
+    let (h, n) = (crate::case::lower(hay), crate::case::lower(needle));
+    found_told(row, h.as_bytes(), n.as_bytes())
+}
+
+/// Whether `h` holds `n`, letters of ASCII alike whatever their case, told
+/// as [`like_told`] is.
+#[cfg(feature = "statements")]
+#[inline(never)]
+pub(crate) fn found_told(row: DocId, h: &[u8], n: &[u8]) -> Result<bool> {
+    let Some(first) = n.first().map(u8::to_ascii_lowercase) else {
+        return Ok(true);
+    };
+    let (mut steps, mut found) = (0, false);
+    for w in h.windows(n.len()) {
+        steps += 1;
+        if w[0].to_ascii_lowercase() == first {
+            let same = w
+                .iter()
+                .zip(n)
+                .take_while(|(a, b)| a.eq_ignore_ascii_case(b));
+            let same = same.count();
+            steps += same;
+            if same == n.len() {
+                found = true;
+                break;
+            }
+        }
+        if steps >= STEPS {
+            crate::engine::told(row, steps / 4)?;
+            steps = 0;
+        }
+    }
+    if steps >= FEW {
+        crate::engine::told(row, steps / 4)?;
+    }
+    Ok(found)
 }
 
 /// [`like_pattern`], `go` told the bytes and characters it looks at as it
 /// looks, and stopping it.
 #[inline(always)]
-fn like_told(h: &[u8], p: &[u8], e: &[u8], go: &mut impl FnMut(usize) -> bool) -> Option<bool> {
+fn like_steps(h: &[u8], p: &[u8], e: &[u8], go: &mut impl FnMut(usize) -> bool) -> Option<bool> {
     // A character's length in bytes, by its first.
     let len = |b: u8| 1 + (b >= 0xC0) as usize + (b >= 0xE0) as usize + (b >= 0xF0) as usize;
     // Refused whatever the text, as a mistake in the statement: found as
@@ -1027,10 +1088,13 @@ fn like_told(h: &[u8], p: &[u8], e: &[u8], go: &mut impl FnMut(usize) -> bool) -
                 if lit || (c != b'%' && c != b'_') {
                     match h[i..].iter().position(|&b| b == c) {
                         Some(k) => {
-                            go(k);
+                            go(k / 4);
                             i += k
                         }
-                        None => return Some(false),
+                        None => {
+                            go((h.len() - i) / 4);
+                            return Some(false);
+                        }
                     }
                 }
                 j = bj;
@@ -1096,8 +1160,8 @@ fn sql_like(
     }
     let (h, p) = (fit(h), fit(p));
     #[cfg(feature = "statements")]
-    let m = match p.len() >= LONG && crate::engine::is_held() {
-        true => like_charged(h.as_bytes(), p.as_bytes(), e.as_bytes())?,
+    let m = match crate::engine::is_held() {
+        true => pattern_told(row.id(), h.as_bytes(), p.as_bytes(), e.as_bytes())?,
         false => like_pattern(h.as_bytes(), p.as_bytes(), e.as_bytes()),
     };
     #[cfg(not(feature = "statements"))]
@@ -1511,7 +1575,10 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             if name == "id" {
                 Value::Int(row.id() as i64)
             } else {
-                row.field(name)?
+                let v = row.field(name)?;
+                #[cfg(feature = "statements")]
+                crate::engine::copied(row.id(), &v)?;
+                v
             }
         }
         Expr::Not(a) => Value::Bool(!truthy(&eval(a, row, ctx)?)),
@@ -1554,10 +1621,27 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             let l = eval(a, row, ctx)?;
             let r = eval(b, row, ctx)?;
             match (l.as_text(), r.as_text()) {
+                #[cfg(feature = "statements")]
+                (Some(hay), Some(needle)) if crate::engine::is_held() => {
+                    let id = row.id();
+                    Value::Bool(match folded(&*row, a) {
+                        Some(f) => {
+                            let fold = |t| crate::case::fold(t, f);
+                            crate::engine::told(id, hay.len() / 16)?;
+                            like_told(id, &fold(hay), &fold(needle))?
+                        }
+                        None => like_told(id, hay, needle)?,
+                    })
+                }
                 // A `nocase` field's fold holds the needle's: `straße ~ SS`.
                 (Some(hay), Some(needle)) => Value::Bool(match folded(&*row, a) {
                     Some(f) => {
-                        like_match(&crate::case::fold(hay, f), &crate::case::fold(needle, f))
+                        let (h, n) = (crate::case::fold(hay, f), crate::case::fold(needle, f));
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if n.len() >= LONG {
+                            return Ok(Value::Bool(like_long(&h, &n)));
+                        }
+                        like_match(&h, &n)
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     None if needle.len() >= LONG => like_long(hay, needle),
@@ -1576,6 +1660,10 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             let r = eval(b, row, ctx)?;
             match l {
                 Value::List(items) => {
+                    #[cfg(feature = "statements")]
+                    if items.len() >= FEW {
+                        crate::engine::told(row.id(), 2 * items.len())?;
+                    }
                     Value::Bool(items.iter().any(|i| i.cmp_read(&r) == Ordering::Equal))
                 }
                 _ => Value::Bool(false),
@@ -1597,7 +1685,7 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                 }
             }
             // Each a copy of its value, as long as eight comparisons.
-            crate::engine::compared(8 * asked)?;
+            crate::engine::compared(row.id(), 8 * asked)?;
             Value::Bool(found)
         }
         // The parameter's list where no filter put it in place first: a
@@ -1610,7 +1698,7 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                 _ => None,
             };
             let at = list.iter().position(|v| in_same(fold, v, &l));
-            crate::engine::compared(at.unwrap_or(list.len()))?;
+            crate::engine::compared(row.id(), at.unwrap_or(list.len()))?;
             Value::Bool(at.is_some())
         }
         // Answered before the query runs, as the list it becomes: one met
@@ -1637,7 +1725,7 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                 let (pairs, rest) = args.as_chunks::<2>();
                 #[cfg(feature = "statements")]
                 if pairs.len() > PAIRS && crate::engine::is_held() {
-                    return case_charged(args, row, ctx);
+                    return case_told(args, row, ctx);
                 }
                 for [c, v] in pairs {
                     if truthy(&eval(c, row, ctx)?) {
@@ -1656,24 +1744,36 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             for a in args {
                 vals.push(eval(a, row, ctx)?);
             }
+            #[cfg(feature = "statements")]
+            crate::engine::read(row.id(), &vals)?;
             ctx.registry.call(name, &vals)?
         }
-        Expr::Arith(op, a, b) => arith(*op, &eval(a, row, ctx)?, &eval(b, row, ctx)?)?,
+        Expr::Arith(op, a, b) => {
+            let v = arith(*op, &eval(a, row, ctx)?, &eval(b, row, ctx)?)?;
+            // Two texts joined, a copy of both.
+            #[cfg(feature = "statements")]
+            if let Value::Text(_) = &v {
+                crate::engine::copied(row.id(), &v)?;
+            }
+            v
+        }
     })
 }
 
 /// A `case` of more pairs than its expression was weighed with, under a
-/// budget: charged the rest as they are reached, [`PAIRS`] at a time.
+/// budget: told the rest as they are reached, [`PAIRS`] at a time.
 #[cfg(feature = "statements")]
 #[inline(never)]
-fn case_charged(args: &[Expr], row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
+fn case_told(args: &[Expr], row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
     let (pairs, rest) = args.as_chunks::<2>();
-    for (i, [c, v]) in pairs.iter().enumerate() {
-        if i >= PAIRS && i % PAIRS == 0 {
-            crate::engine::branches(&args[2 * i..], ctx)?;
+    for (i, next) in pairs.chunks(PAIRS).enumerate() {
+        if i > 0 {
+            crate::engine::branches(row.id(), next, ctx)?;
         }
-        if truthy(&eval(c, row, ctx)?) {
-            return eval(v, row, ctx);
+        for [c, v] in next {
+            if truthy(&eval(c, row, ctx)?) {
+                return eval(v, row, ctx);
+            }
         }
     }
     match rest {
@@ -3164,11 +3264,17 @@ impl Select {
         }
         // A computed column answers under its name, and a JSON row holds a
         // name once.
-        for (i, c) in self.computed.iter().enumerate() {
-            let named = |n: &&String| **n == c.name;
-            if self.computed[..i].iter().any(|d| d.name == c.name)
-                || self.project.iter().flatten().filter(named).count() > 1
-            {
+        let (mut listed, mut twice, mut computed) =
+            (Met::default(), Met::default(), Met::default());
+        if !self.computed.is_empty() {
+            for n in self.project.iter().flatten() {
+                if listed.again(n) {
+                    twice.again(n);
+                }
+            }
+        }
+        for c in &self.computed {
+            if computed.again(&c.name) || twice.holds(&c.name) {
                 return Err(Error::Query(format!(
                     "`{}` names two columns of the list",
                     c.name
@@ -3244,11 +3350,12 @@ impl Select {
                 return Err(Error::Query(format!("`{what}` marks {why}")));
             }
             // Each answers under its label, and a JSON row holds a name once.
-            for (i, m) in self.marks.iter().enumerate() {
-                if self.marks[..i].iter().any(|n| n.label() == m.label()) {
+            let labels: Vec<String> = self.marks.iter().map(|m| m.label()).collect();
+            let mut met = Met::default();
+            for l in &labels {
+                if met.again(l) {
                     return Err(Error::Query(format!(
-                        "`{}` is asked twice: its columns would answer to one name",
-                        m.label()
+                        "`{l}` is asked twice: its columns would answer to one name"
                     )));
                 }
             }
@@ -3268,8 +3375,9 @@ impl Select {
                 "`facet` cannot be used together with aggregates: `group` counts by value".into(),
             ));
         }
-        for (i, f) in self.facets.iter().enumerate() {
-            if self.facets[..i].iter().any(|g| g.field == f.field) {
+        let mut met = Met::default();
+        for f in &self.facets {
+            if met.again(&f.field) {
                 return Err(Error::Query(format!("`facet {}` is asked twice", f.field)));
             }
             // A parameter's is judged where it is checked
@@ -3937,6 +4045,40 @@ fn picks_by_rows(list: &[Column], order: &[Sort]) -> Result<()> {
     }
 }
 
+/// The names of a list as they are met, to refuse one met twice: a JSON row
+/// holds a name once. Looked for among those before it, a list of 100 000
+/// aggregates took 11 s to read and as long again to run, so natively they
+/// are looked up; the browser module, whose statements are its page's,
+/// looks through them.
+#[derive(Default)]
+struct Met<'a> {
+    #[cfg(target_arch = "wasm32")]
+    names: Vec<&'a str>,
+    #[cfg(not(target_arch = "wasm32"))]
+    names: crate::maps::Map<&'a str, ()>,
+}
+
+impl<'a> Met<'a> {
+    fn holds(&self, name: &str) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.names.iter().any(|n| *n == name);
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.names.contains_key(name);
+    }
+
+    /// Whether `name` was met before; met from now on.
+    fn again(&mut self, name: &'a str) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let met = self.holds(name);
+            self.names.push(name);
+            met
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.names.insert(name, ()).is_some()
+    }
+}
+
 /// What an aggregating list must be, a `get`'s or a `lookup` level's: an
 /// aggregate to answer with where it groups, keys that are the rows'
 /// values, items each a group key or folded ([`grouped`]) and named once,
@@ -3960,9 +4102,10 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
             ));
         }
     }
-    for (i, c) in list.iter().enumerate() {
+    let mut names = Met::default();
+    for c in list {
         grouped(&c.expr, &keys, false)?;
-        if list[..i].iter().any(|d| d.name == c.name) {
+        if names.again(&c.name) {
             return Err(Error::Query(format!(
                 "`{}` names two columns of the list: name one with `as`",
                 c.name

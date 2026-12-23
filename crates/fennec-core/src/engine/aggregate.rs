@@ -33,8 +33,7 @@ pub(super) struct Reader<'q> {
     places: Vec<usize>,
     positions: Vec<usize>,
     /// The paths into json fields, each its field's position and the keys.
-    paths: Vec<(usize, &'q str)>,
-    names: Vec<&'q str>,
+    paths: Paths<'q>,
     /// How many parameters the query was given.
     given: usize,
     /// What is worked out of a row, in turn, and the slot each goes in.
@@ -51,6 +50,13 @@ pub(super) struct Reader<'q> {
     /// browser module, which holds one copy of the reader.
     #[cfg(not(target_arch = "wasm32"))]
     passing: bool,
+    /// Under a budget ([`Self::units`]), the slots what is worked out names
+    /// and how often each, copied every time, and whether what it makes is
+    /// held until the statement is answered.
+    #[cfg(feature = "statements")]
+    uses: Vec<(usize, usize)>,
+    #[cfg(feature = "statements")]
+    keeps: bool,
     /// A row's values: its fields', its paths', the query's parameters --
     /// which an expression's own `$n` is moved past the paths to -- and
     /// what is worked out.
@@ -86,36 +92,24 @@ impl<'q> Reader<'q> {
     // aggregate share one copy.
     #[inline(never)]
     pub(super) fn new(c: &'q Collection, exprs: &[&'q Expr], params: &[Value]) -> Result<Self> {
-        let mut used = Vec::new();
-        for e in exprs {
-            e.referenced_fields(&mut used);
-        }
         let mut rd = Reader {
             c,
             places: Vec::new(),
             positions: Vec::new(),
-            paths: Vec::new(),
-            names: Vec::new(),
+            paths: Paths::default(),
             given: params.len(),
             calc: Vec::new(),
             more: false,
             #[cfg(not(target_arch = "wasm32"))]
             passing: false,
+            #[cfg(feature = "statements")]
+            uses: Vec::new(),
+            #[cfg(feature = "statements")]
+            keeps: false,
             env: Vec::new(),
         };
-        for name in &used {
-            if name == "id" {
-                continue;
-            }
-            if let (p, None) = source_or_err(&c.schema, name, "")? {
-                if let Err(i) = rd.positions.binary_search(&p) {
-                    rd.positions.insert(i, p);
-                }
-            }
-        }
-        // The paths by the names the expressions borrow them under.
         for e in exprs {
-            rd.find_paths(e)?;
+            rd.find(e)?;
         }
         rd.places = rd.positions.iter().map(|&p| c.schema.place(p)).collect();
         #[cfg(not(target_arch = "wasm32"))]
@@ -125,18 +119,23 @@ impl<'q> Reader<'q> {
                 _ => false,
             };
         }
-        rd.more = !rd.paths.is_empty();
+        rd.more = !rd.paths.list.is_empty();
         rd.env.resize(rd.base(), Value::Null);
         rd.env.extend_from_slice(params);
         Ok(rd)
     }
 
-    fn find_paths(&mut self, e: &'q Expr) -> Result<()> {
+    /// Binds each field and path `e` reads, in the order it reads them.
+    fn find(&mut self, e: &'q Expr) -> Result<()> {
         if let Expr::Field(name) = e {
-            if let Some(p) = self.c.schema.path_of(name)? {
-                if !self.names.contains(&name.as_str()) {
-                    self.paths.push(p);
-                    self.names.push(name);
+            if name != "id" {
+                let (p, path) = source_or_err(&self.c.schema, name, "")?;
+                match (path, self.positions.binary_search(&p)) {
+                    (Some(keys), _) => {
+                        self.paths.at((p, keys));
+                    }
+                    (None, Err(i)) => self.positions.insert(i, p),
+                    _ => {}
                 }
             }
             return Ok(());
@@ -144,7 +143,7 @@ impl<'q> Reader<'q> {
         let mut r = Ok(());
         e.each_child(&mut |c| {
             if r.is_ok() {
-                r = self.find_paths(c);
+                r = self.find(c);
             }
         });
         r
@@ -152,9 +151,9 @@ impl<'q> Reader<'q> {
 
     /// The slot `name` is read into.
     pub(super) fn slot(&self, name: &str) -> usize {
-        match self.names.iter().position(|n| *n == name) {
-            Some(i) => self.positions.len() + i,
-            None => {
+        match self.c.schema.path_of(name) {
+            Ok(Some(p)) => self.positions.len() + self.paths.of(p).unwrap_or(0),
+            _ => {
                 let p = self.c.schema.field_pos(name).unwrap_or(usize::MAX);
                 self.positions.iter().position(|q| *q == p).unwrap_or(0)
             }
@@ -163,7 +162,7 @@ impl<'q> Reader<'q> {
 
     /// Where the query's own parameters start in `env`.
     pub(super) fn base(&self) -> usize {
-        self.positions.len() + self.paths.len()
+        self.positions.len() + self.paths.list.len()
     }
 
     /// The field a slot holds as it is, typed: a path's values have none.
@@ -223,15 +222,14 @@ impl<'q> Reader<'q> {
     }
 
     /// What a row takes of it in units ([`super::weigh`]): its fields read
-    /// in their one pass, each path walked, each expression evaluated --
-    /// `held`, its values kept until the statement is answered.
-    pub(super) fn units(&self, held: bool) -> usize {
-        let mut by = Scale::new(&self.env, None);
-        let fields = &self.c.schema.fields;
-        for (i, p) in self.positions.iter().enumerate() {
-            by.note(i, weigh::vector(&fields[*p].ty));
-        }
-        let mut n = self.positions.len() + weigh::ALONE * self.paths.len();
+    /// in their one pass, each expression evaluated --
+    /// `held`, its values kept until the statement is answered. What its
+    /// long values add is told a row from then on, and its paths as they are
+    /// walked (`Store::read_paths`).
+    pub(super) fn units(&mut self, held: bool) -> usize {
+        let base = self.base();
+        let mut by = Scale::after(base, &self.env[base..base + self.given]);
+        let mut n = self.positions.len();
         for (calc, _) in &self.calc {
             n = n.saturating_add(match calc {
                 Calc::Id => 1,
@@ -240,11 +238,22 @@ impl<'q> Reader<'q> {
                     None => weigh::COLUMN,
                     Some(_) => weigh::ROW / 2,
                 },
-                Calc::Expr(e) => match by.weigh(e) {
-                    w if held => w.held(),
-                    w => w.units,
-                },
+                Calc::Expr(e) => by.weigh(e) + weigh::HELD * held as usize,
             });
+        }
+        #[cfg(feature = "statements")]
+        {
+            // What a number is copied is in the weight already.
+            let long = |at: usize| match self.positions.get(at) {
+                Some(&p) => !weigh::is_short(&self.c.schema.fields[p].ty),
+                None => at < base,
+            };
+            // A field's once more than it is named: it is read.
+            let named =
+                (0..base).map(|at| (at, by.named(at) + (at < self.positions.len()) as usize));
+            self.uses = named.filter(|(at, n)| *n > 0 && long(*at)).collect();
+            self.keeps = held;
+            self.more |= !self.uses.is_empty();
         }
         n
     }
@@ -287,17 +296,28 @@ impl<'q> Reader<'q> {
 
     #[inline(never)]
     fn read_more(&mut self, id: DocId, registry: &Registry, clock: Option<i64>) -> Result<()> {
-        if !self.paths.is_empty() {
-            let (n, m) = (self.positions.len(), self.paths.len());
+        if !self.paths.list.is_empty() {
+            let (n, m) = (self.positions.len(), self.paths.list.len());
             if !self
                 .c
                 .store
-                .read_paths(id, &self.paths, &mut self.env[n..n + m])?
+                .read_paths(id, &self.paths.list, &mut self.env[n..n + m])?
             {
                 self.env[n..n + m].fill(Value::Null);
             }
         }
-        self.work_out(id, registry, clock)
+        #[cfg(feature = "statements")]
+        if !self.uses.is_empty() {
+            call::slots(id, &self.uses, &self.env)?;
+        }
+        self.work_out(id, registry, clock)?;
+        #[cfg(feature = "statements")]
+        if self.keeps {
+            for (_, at) in &self.calc {
+                call::kept(id, &self.env[*at])?;
+            }
+        }
+        Ok(())
     }
 
     /// Works out what is worked out of the slots as they stand.
@@ -541,6 +561,10 @@ impl Fold {
                 key.extend_from_slice(&(at.0 as u32).to_le_bytes());
                 key.extend_from_slice(&(at.1 as u32).to_le_bytes());
                 encode_folded(key, v, *fold);
+                #[cfg(feature = "statements")]
+                if key.len() >= 256 {
+                    call::told(id, key.len())?;
+                }
                 if !seen.contains_key(key.as_slice()) {
                     if seen.len() >= MAX_DISTINCT_VALUES {
                         return Err(Error::Query(format!(
@@ -667,6 +691,10 @@ pub(super) struct Folding<'q> {
     args: Vec<usize>,
     outs: Vec<Out>,
     having: Option<Expr>,
+    /// Under a budget, the slots the columns and `having` name and how
+    /// often each, copied every time ([`Self::group_units`]).
+    #[cfg(feature = "statements")]
+    uses: Vec<(usize, usize)>,
     list: &'q [Column],
 }
 
@@ -686,6 +714,11 @@ pub(super) struct Groups {
     key: Vec<u8>,
     last_key: Vec<u8>,
     dkey: (Vec<u8>, usize),
+    /// What a group's columns and `having` are worked out of: its keys and
+    /// aggregates, written over a group, and past them the query's
+    /// parameters, laid out once. Copied for each group, a list of 3 000
+    /// ids a statement filtered on was copied 3 000 times.
+    env: Vec<Value>,
     /// The group the row before went to, and whether it was the one
     /// before that's too: only then is a row's key asked of it first.
     last: usize,
@@ -829,13 +862,15 @@ impl<'q> Folding<'q> {
             args,
             outs,
             having,
+            #[cfg(feature = "statements")]
+            uses: Vec::new(),
             list,
         })
     }
 
     /// What folding a row takes in units ([`super::weigh`]): what is read
     /// and worked out of it, its group found, and each aggregate told it.
-    pub(super) fn units(&self) -> usize {
+    pub(super) fn units(&mut self) -> usize {
         let folds = self.items.iter().map(|it| match it.start {
             // Its value among the query's, a hundred bytes of memory each,
             // of which it holds a million at most.
@@ -849,28 +884,35 @@ impl<'q> Folding<'q> {
             0 => 0,
             n => 12 + 4 * n,
         };
-        (self.rd.units(false)).saturating_add(folds.sum::<usize>() + keys)
+        let folds = folds.sum::<usize>() + keys;
+        self.rd.units(false).saturating_add(folds)
     }
 
-    /// What answering a group takes in units: its keys and aggregates and
-    /// the query's parameters laid out for its expressions, each column
-    /// made and held, `having` asked, and `order` more held of it to put
-    /// the groups in order.
-    pub(super) fn group_units(&self, params: &[Value], order: usize) -> usize {
+    /// What answering a group takes in units: its keys and aggregates laid
+    /// out for its expressions, each column made and held, `having` asked,
+    /// and `order` more held of it to put the groups in order. What its
+    /// long values add is told a group from then on.
+    pub(super) fn group_units(&mut self, params: &[Value], order: usize) -> usize {
         let (nk, ni) = (self.keys.len(), self.items.len());
         let mut by = Scale::after(nk + ni, params);
-        let mut n: usize = params.iter().map(|p| 1 + weigh::copied(p)).sum();
-        n = n.saturating_add(weigh::GROUPED * (nk + ni) + weigh::HELD * order);
+        let mut n = weigh::GROUPED * (nk + ni) + weigh::HELD * order;
         for out in &self.outs {
             n = n.saturating_add(match out {
                 Out::Key(_) | Out::Fold(_) => 1,
-                Out::Expr(e) => by.weigh(e).held(),
+                Out::Expr(e) => by.weigh(e) + weigh::HELD,
             });
         }
-        match &self.having {
-            Some(h) => n.saturating_add(by.weigh(h).units),
-            None => n,
+        if let Some(h) = &self.having {
+            n = n.saturating_add(by.weigh(h));
         }
+        #[cfg(feature = "statements")]
+        {
+            let slots = (0..nk + ni).chain(nk + ni + params.len()..);
+            let named = slots.take_while(|at| *at < by.slots());
+            let named = named.map(|at| (at, by.named(at)));
+            self.uses = named.filter(|(_, n)| *n > 0).collect();
+        }
+        n
     }
 
     /// The list's column names.
@@ -921,6 +963,11 @@ impl<'q> Folding<'q> {
                                 encode_folded(&mut g.key, &env[*t], *f);
                             }
                         }
+                    }
+                    // Hashed, compared, and kept three times for a new one.
+                    #[cfg(feature = "statements")]
+                    if g.key.len() >= 256 {
+                        call::told(id, g.key.len())?;
                     }
                     // Rows in a time series come in the order they were
                     // written, a bucket's together: while they do, the
@@ -981,30 +1028,47 @@ impl<'q> Folding<'q> {
         let (nk, ni, n) = (self.keys.len(), self.items.len(), g.n);
         let width = self.list.len();
         let mut values: Vec<Value> = Vec::with_capacity(n * width);
-        let mut env: Vec<Value> = Vec::with_capacity(nk + ni + params.len());
+        let (slots, given) = (nk + ni, nk + ni + params.len());
+        let env = &mut g.env;
+        if env.len() < given {
+            env.resize(slots, Value::Null);
+            env.extend_from_slice(params);
+        }
+        #[cfg(feature = "statements")]
+        let held = call::is_held();
         let mut folds = g.folds.drain(..);
         let mut passed: Vec<Value> = Vec::new();
         let sifted = self.having.is_some() || keep.is_some();
         for at in 0..n {
-            env.clear();
-            env.extend_from_slice(&g.key_values[at * nk..at * nk + nk]);
-            // A loop: `extend` over the folds' `take` was 0.3 KB more of
-            // the browser module.
-            for f in folds.by_ref().take(ni) {
-                env.push(f.value());
+            env.truncate(given);
+            for (i, v) in g.key_values[at * nk..at * nk + nk].iter().enumerate() {
+                env[i] = v.clone();
             }
-            env.extend_from_slice(params);
+            for (i, f) in folds.by_ref().take(ni).enumerate() {
+                env[nk + i] = f.value();
+            }
+            // Each group's long values told apart from the last's.
+            #[cfg(feature = "statements")]
+            if held {
+                call::afresh();
+                call::slots(0, &self.uses, env)?;
+            }
             for out in &self.outs {
                 values.push(match out {
                     Out::Key(j) => env[*j].clone(),
                     Out::Fold(i) => env[nk + i].clone(),
                     Out::Expr(e) => {
                         let ctx = EvalCtx {
-                            params: &env,
+                            params: env,
                             registry: reg,
                             clock,
                         };
-                        eval(e, &mut IdRow(0), &ctx)?
+                        let v = eval(e, &mut IdRow(0), &ctx)?;
+                        #[cfg(feature = "statements")]
+                        if held {
+                            call::kept(0, &v)?;
+                        }
+                        v
                     }
                 });
             }
@@ -1019,7 +1083,7 @@ impl<'q> Folding<'q> {
             if let Some(h) = &self.having {
                 env.extend_from_slice(&values[row..]);
                 let ctx = EvalCtx {
-                    params: &env,
+                    params: env,
                     registry: reg,
                     clock,
                 };
