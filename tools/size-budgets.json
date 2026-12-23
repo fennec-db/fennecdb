@@ -20,8 +20,8 @@
     },
     "small": {
       "build": "make small TARGET=x86_64-unknown-linux-musl",
-      "measured": 3173064,
-      "budget": 3189000
+      "measured": 3193544,
+      "budget": 3210000
     }
   },
   "browser": {

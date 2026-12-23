@@ -848,6 +848,12 @@ and 110 an aggregate. Over a million such rows it is a tenth of that, whatever t
 bound. A server that cannot spare it for a token's request lowers
 `--request-max-rows`, which holds it in proportion.
 
+*Its size*: the static x86-64 binaries that ship, +20 KB of `fennec-server`'s 9 113,
++24 of the shell's 5 595 and +20 of the slim one's 3 099: the weighing, a page's runs,
+a long pattern counted, and the charges where rows are examined, since a refusal
+cannot be added in 1.x. The browser module, which holds no budget, takes none of it, 3
+bytes fewer.
+
 *Still by the row alone*: the bytes a row itself holds. A row's read is 96 ns where
 it holds what rows mostly do, and a row of 1 MB is charged one as any is: `body ~
 'b'` of it takes 0.9 ms, a hundred `len(body)` 9, and a `like` of sixty letters all
