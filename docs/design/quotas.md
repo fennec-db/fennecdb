@@ -929,8 +929,8 @@ main: a list's columns times its group's keys, each compared with each, 5 ns a p
 *Still by the row alone*: a row's own read, once a pass. It is 96 ns where a row
 holds what rows mostly do; one of a list of fifty texts is 2.5 us, and of a text of
 40 KB 2, charged one as any is, and what is done with the value past that is charged
-as above. A caller who may write a document of megabytes can so have it read, 0.1 ms
-a time, as often as the bound has rows. What a row holds is known only as it is
+as above. A caller who may write a document of a megabyte can so have it read, 0.05
+ms a time, as often as the bound has rows. What a row holds is known only as it is
 read, and a pass that only reads asks its budget nothing a row; the longest document
 of a collection, kept as rows are written and opened, would say which collections
 need asking. It is a change to every write, and one of its own.
