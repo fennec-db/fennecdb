@@ -109,6 +109,8 @@ on:
       - 'site/install.sh'
       - 'site/test_install.sh'
       - 'site/install.ps1'
+      # The Linux jobs' packages, thirteen of them, come through it.
+      - 'tools/apt_install.sh'
   push:
     branches: [main]
     paths:
@@ -131,6 +133,8 @@ on:
       - 'site/install.sh'
       - 'site/test_install.sh'
       - 'site/install.ps1'
+      # The Linux jobs' packages, thirteen of them, come through it.
+      - 'tools/apt_install.sh'
   # The backstop for an evicted cache, as ci.yml's: a push to main saves the
   # Cargo and Hutch caches only when a path above changed, and an entry unused
   # for 7 days is evicted, so twice a week (Monday and Thursday, minute 41 to
@@ -358,23 +362,12 @@ jobs:
       - name: Linux packages
         if: runner.os == 'Linux'
         timeout-minutes: 10
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        # From the image's package lists, as ci.yml installs brotli; lists gone stale are
-        # fetched again. A mirror the runner's resolver does not answer for is asked of
-        # 1.1.1.1 and written into /etc/hosts: on 2026-11-11 Azure's (168.63.129.16) timed
-        # out on every *.ubuntu.com name for hours while it answered for github.com, and
-        # apt waited on each mirror until the step's time ran out.
-        run: |
-          mirrors=$( { sed -n 's|^[a-z]*://\([^/]*\)/.*|\1|p' /etc/apt/apt-mirrors.txt 2>/dev/null; sed -n 's|^URIs: *[a-z]*://\([^/ ]*\).*|\1|p' /etc/apt/sources.list.d/*.sources 2>/dev/null; } | sort -u)
-          for h in $mirrors; do
-            timeout 5 getent hosts "$h" >/dev/null && continue
-            echo "$h: not resolved here, asked of 1.1.1.1"
-            for a in $(dig +short +time=3 +tries=2 @1.1.1.1 "$h" A | grep -E '^[0-9.]+$'); do echo "$a $h"; done | sudo tee -a /etc/hosts
-          done
-          packages="libgtk-3-0t64 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 xvfb dbus-x11 gnome-keyring libsecret-1-0 libsecret-tools xdg-utils shared-mime-info desktop-file-utils libglib2.0-bin"
-          # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
-          sudo -E apt-get install -y -q $packages || { sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo -E apt-get update -q && sudo -E apt-get install -y -q $packages; }
+        # A mirror that is slow is given up two minutes in, which leaves Ubuntu's own the
+        # other eight: Azure's ran two runs of 2026-12-22 out of all ten.
+        run: >-
+          sh ../../tools/apt_install.sh libgtk-3-0t64 libwebkit2gtk-4.1-0 libayatana-appindicator3-1
+          librsvg2-2 xvfb dbus-x11 gnome-keyring libsecret-1-0 libsecret-tools xdg-utils
+          shared-mime-info desktop-file-utils libglib2.0-bin
 
       # Windows 11 (the arm64 runner; Windows Server, x64, does not) asks whether a
       # program that listens on the network may be reached, in a prompt of the
@@ -548,13 +541,10 @@ jobs:
       # checks above had.
       - name: The download, made and held as it ships
         timeout-minutes: 15
-        env:
-          DEBIAN_FRONTEND: noninteractive
         run: |
           sh scripts/dist.sh
           if [ "$RUNNER_OS" = Linux ]; then
-            # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
-            sudo -E apt-get install -y -q xdotool desktop-file-utils || { sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo -E apt-get update -q && sudo -E apt-get install -y -q xdotool desktop-file-utils; }
+            sh ../../tools/apt_install.sh xdotool desktop-file-utils
             dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" node scripts/checks/dist.mjs
           else
             node scripts/checks/dist.mjs

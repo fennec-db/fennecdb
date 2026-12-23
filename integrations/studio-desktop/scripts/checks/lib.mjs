@@ -625,16 +625,42 @@ export const WEBKIT = STORES[0];
 /** Windows: the folder WebView2 keeps the persistent partition `persist:<name>` in (src/bun/stores.ts, Electrobun's own naming for the plain names the app gives). */
 export const partitionDir = (partition) => join(USER_DATA, 'WebView2', 'Partitions', partition.replace(/^persist:/, ''));
 
+/** A script of the checks' own through PowerShell, as Node's spawnSync answers it. */
+const runPowershell = (script) => spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 60000 });
+
+/**
+ * Windows: the lines `script` writes. A script that failed throws, saying
+ * `what` (what was not done), how PowerShell ended and both its streams. It
+ * stops at its first error: left alone, PowerShell writes the error and goes
+ * on, its exit code the last statement's, so a WMI that refused was an empty
+ * answer. `run` is runPowershell, or a unit test's stand-in for it.
+ */
+function askPowershell(what, script, run) {
+  const r = run(`$ErrorActionPreference = 'Stop'; ${script}`);
+  if (r.error || r.status !== 0) {
+    const ended = [`exit code ${r.status}`, r.signal, r.error?.message].filter(Boolean).join(', ');
+    throw new Error(`${what}: PowerShell's ${ended}; stderr: ${r.stderr?.trim() || 'nothing'}; stdout: ${r.stdout?.trim() || 'nothing'}`);
+  }
+  return r.stdout.trim().split(/\r?\n/).filter(Boolean);
+}
+
+/** Windows, in PowerShell: the test variant's WebView2 processes, as WMI has them (the one place a process's command line is). */
+const webviewProcesses = () => `Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${USER_DATA.replace(/'/g, "''")}') }`;
+
 /**
  * Windows: the top-level windows of the app's WebView2 processes (the app's own
  * windows are bun.exe's), which a popup WebView2 opened by itself would be.
+ *
+ * The processes come from WMI and their windows from Get-Process, a moment
+ * later, and one that ended between the two has no window: a studio window's
+ * own browser ends a second or two after the window closed. So Get-Process is
+ * asked for every process, and the app's are kept. Asked for them by id, it
+ * makes an error of one that is gone, and an error silenced still makes
+ * PowerShell's exit code 1, with nothing on either stream.
  */
-export function webviewWindows() {
-  const dir = `'${USER_DATA.replace(/'/g, "''")}'`;
-  const ps = `$ids = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains(${dir}) } | ForEach-Object { $_.ProcessId }); if ($ids.Count) { Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { '{0} {1}' -f $_.Id, $_.MainWindowTitle } }`;
-  const r = spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 60000 });
-  if (r.status !== 0) throw new Error(`the windows were not listed: ${r.stderr || r.error}`);
-  return r.stdout.trim().split(/\r?\n/).filter(Boolean);
+export function webviewWindows(run = runPowershell) {
+  const ps = `$ids = @(${webviewProcesses()} | ForEach-Object { $_.ProcessId }); Get-Process | Where-Object { $ids -contains $_.Id -and $_.MainWindowHandle -ne 0 } | ForEach-Object { '{0} {1}' -f $_.Id, $_.MainWindowTitle }`;
+  return askPowershell("WebView2's windows were not listed", ps, run);
 }
 
 /**
@@ -642,12 +668,9 @@ export function webviewWindows() {
  * (one an environment: a process with no --type=), each as its switches. What
  * the app's arguments reached, where WebView2 was started with them.
  */
-export function webviewBrowserSwitches() {
-  const dir = `'${USER_DATA.replace(/'/g, "''")}'`;
-  const ps = `Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains(${dir}) -and -not $_.CommandLine.Contains(' --type=') } | ForEach-Object { $_.CommandLine }`;
-  const r = spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 60000 });
-  if (r.status !== 0) throw new Error(`WebView2's processes were not listed: ${r.stderr || r.error}`);
-  return r.stdout.trim().split(/\r?\n/).filter(Boolean).map((cl) => cl.match(/--[A-Za-z0-9-]+(=("[^"]*"|\S*))?/g) ?? []);
+export function webviewBrowserSwitches(run = runPowershell) {
+  const ps = `${webviewProcesses()} | Where-Object { -not $_.CommandLine.Contains(' --type=') } | ForEach-Object { $_.CommandLine }`;
+  return askPowershell("WebView2's processes were not listed", ps, run).map((cl) => cl.match(/--[A-Za-z0-9-]+(=("[^"]*"|\S*))?/g) ?? []);
 }
 
 /** The Bun the test variant bundles: what a check runs a script of the app's own with (src/bun/win32.ts), or builds a stand-in program with. */
