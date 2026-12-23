@@ -2558,7 +2558,7 @@ impl Store {
     /// Leaves in `ids` the ones the store holds. Natively whether any id
     /// lies outside the array is asked once, and out of line: in a plan's
     /// own code the loop read the array's place and the list's length off
-    /// the stack for each id, 15 instructions where it takes NN.
+    /// the stack for each id, 15 instructions where it takes 10.
     #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
     pub fn keep_held(&self, ids: &mut Vec<DocId>) {
         let ix = &self.index;
