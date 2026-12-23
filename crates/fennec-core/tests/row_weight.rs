@@ -134,6 +134,13 @@ fn a_statement_of_ordinary_size_weighs_one() {
         "get t select m, count(*) as c, sum(n * 2) as s group by m having count(*) > 3 \
          order c desc limit 5"
             .into(),
+        "get t select n, m, s, name, f, j, at, id, n * 2 as a, m - n as b, f / 2 as c, \
+         lower(s) as d"
+            .into(),
+        format!(
+            "get t select {}, n * m as total",
+            many(18, ", ", |i| ["n", "m", "s", "f"][i % 4].to_string())
+        ),
         "get t select n where m in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] or s like 'word1%'".into(),
     ] {
         assert_eq!(charged(&db, &q), ROWS, "{q}");
@@ -217,7 +224,7 @@ fn what_is_worked_out_is_charged_by_the_rows_it_is_of() {
     // A level's columns over its ten children a parent.
     let columns = many(100, ", ", |i| ["v", "w"][i % 2].to_string());
     let q = format!("get t select id where id <= 10 lookup c on t = id select {columns}");
-    assert_eq!(charged(&db, &q), ROWS + 100 + 100 * 25);
+    assert_eq!(charged(&db, &q), ROWS + 100 + 100 * 18);
     // A `set`'s values over the rows it writes.
     let sum = many(100, " + ", |_| "n".to_string());
     let put = fennec_ql::parse_one(&format!("set t {{m: {sum}}} where n < 10")).unwrap();
@@ -333,7 +340,9 @@ fn ids(r: Response) -> Vec<DocId> {
 
 /// A page put in order by expressions, or by many fields, a run of rows at
 /// a time is the front of the whole order: ties by id, nulls, a `nocase`
-/// field's folds, down and up, pages past a run and past the rows.
+/// field's folds, down and up, pages past a run and past the rows. A run is
+/// 4 MB of keys, so each order is asked with thirty more that tie, whose
+/// runs are of 4 096 rows and fewer.
 #[test]
 fn a_page_is_the_front_of_the_whole_order() {
     fennec_ql::install();
@@ -368,15 +377,21 @@ fn a_page_is_the_front_of_the_whole_order() {
         exec(&mut db, &format!("put o [{}]", docs.join(", ")));
         from += 1000;
     }
-    for order in [
-        "a * 2",
-        "a * 2 desc, b",
-        "b + 1 desc, name",
-        "name desc, a / 7",
-        "coalesce(b, 100), f desc",
-        "a, b, f, name, a desc, b desc",
-        "name, b desc, f, a, name desc",
-    ] {
+    // Each with a key that ties whatever ties before it.
+    let orders = [
+        ("a * 2", "0 * a"),
+        ("a * 2 desc, b", "0 * a"),
+        ("b + 1 desc, name", "0 * a"),
+        ("name desc, a / 7", "0 * a"),
+        ("coalesce(b, 100), f desc", "0 * a"),
+        ("a, b, f, name, a desc, b desc", "a"),
+        ("name, b desc, f, a, name desc", "a"),
+    ];
+    let orders = orders.iter().flat_map(|(o, tie)| {
+        let wide = many(30, "", |_| format!(", {tie}"));
+        [o.to_string(), format!("{o}{wide}")]
+    });
+    for order in orders {
         let all = ids(query(&db, &format!("get o select id order {order}"), &[]).unwrap());
         assert_eq!(all.len(), 20_000);
         for (limit, offset) in [

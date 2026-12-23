@@ -24,7 +24,7 @@ use crate::value::{DataType, Value};
 pub(super) const ROW: usize = 32;
 
 /// The units a row's own charge covers, each pass over the rows for itself:
-/// a filter of 42 comparisons, fourteen computed columns.
+/// a filter of 42 comparisons, seven computed columns.
 #[cfg(feature = "statements")]
 const FREE: usize = 4 * ROW;
 
@@ -44,8 +44,9 @@ const CALL: usize = 20;
 pub(super) const COLUMN: usize = 3;
 
 /// A value read out of its row alone: a `lookup` level's, or one beside a
-/// computed column.
-pub(super) const ALONE: usize = 8;
+/// computed column. Some 90 ns, where this says 18: what it makes is held
+/// to the bytes an answer may be.
+pub(super) const ALONE: usize = 6;
 
 /// The rows of a `lookup` copied, for a parent whose key's children were
 /// found for one before it, in the time one is read.
@@ -343,6 +344,7 @@ pub(super) fn repeated(stmt: &Statement, params: &[Value]) -> usize {
 #[cfg(feature = "statements")]
 #[inline(never)]
 fn read_again(stmt: &Statement, params: &[Value]) -> usize {
+    #[inline(never)]
     fn walk(e: &Expr, read: &mut [usize]) {
         if let Expr::Param(i) | Expr::InParam(_, i) = e {
             if let Some(n) = read.get_mut(*i) {
@@ -355,29 +357,33 @@ fn read_again(stmt: &Statement, params: &[Value]) -> usize {
         e.each_child(&mut |c| walk(c, read));
     }
     let mut read = vec![0usize; params.len()];
-    let f = &mut |e: &Expr| walk(e, &mut read);
-    match stmt {
-        Statement::Select(s) | Statement::Explain(s) => s.each_tree(f),
+    let (set, filter, pick): (&[(String, Expr)], _, _) = match stmt {
+        Statement::Select(s) | Statement::Explain(s) => {
+            s.each_tree(&mut |e| walk(e, &mut read));
+            (&[], &None, &None)
+        }
         Statement::Update {
             set, filter, pick, ..
-        } => {
-            set.iter().for_each(|(_, e)| f(e));
-            filter.iter().for_each(&mut *f);
-            keys(pick.as_deref(), f);
-        }
-        Statement::Delete { filter, pick, .. } => {
-            filter.iter().for_each(&mut *f);
-            keys(pick.as_deref(), f);
-        }
+        } => (set, filter, pick),
+        Statement::Delete { filter, pick, .. } => (&[], filter, pick),
         Statement::Put { docs, else_set, .. } => {
-            let set = else_set.iter().flat_map(|s| s.iter());
-            docs.iter().flatten().chain(set).for_each(|(_, e)| f(e));
+            for (_, e) in docs.iter().flatten() {
+                walk(e, &mut read);
+            }
+            (else_set.as_deref().unwrap_or(&[]), &None, &None)
         }
         _ => return 0,
+    };
+    for (_, e) in set {
+        walk(e, &mut read);
     }
-    fn keys(pick: Option<&crate::query::Pick>, f: &mut dyn FnMut(&Expr)) {
-        let order = pick.iter().flat_map(|p| &p.order);
-        order.filter_map(|s| s.expr.as_ref()).for_each(f);
+    if let Some(e) = filter {
+        walk(e, &mut read);
+    }
+    if let Some(p) = pick {
+        for e in p.order.iter().filter_map(|s| s.expr.as_ref()) {
+            walk(e, &mut read);
+        }
     }
     let again = read.iter().zip(params).filter(|(n, _)| **n > 1);
     let rows: usize = again

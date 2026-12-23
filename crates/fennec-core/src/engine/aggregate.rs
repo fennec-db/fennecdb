@@ -837,8 +837,9 @@ impl<'q> Folding<'q> {
     /// and worked out of it, its group found, and each aggregate told it.
     pub(super) fn units(&self) -> usize {
         let folds = self.items.iter().map(|it| match it.start {
-            // Its value among the query's, a hundred bytes of memory each.
-            Fold::Distinct(..) => weigh::ROW + weigh::HELD,
+            // Its value among the query's, a hundred bytes of memory each,
+            // of which it holds a million at most.
+            Fold::Distinct(..) => weigh::ROW,
             Fold::Pick(..) => 4,
             #[cfg(feature = "analytics")]
             Fold::Hll(..) => 5,

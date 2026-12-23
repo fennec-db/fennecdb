@@ -1281,6 +1281,10 @@ impl Select {
     /// is walked or named `_`. Before, the fields were named one by one,
     /// and a field left out was found only by the fuzzer's comparison of
     /// the two walks, at run time.
+    ///
+    /// Out of line natively, where `f` was inlined at each of its calls into
+    /// a copy a caller: 14 KB of a server for one.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
     pub fn each_tree<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
         if let Some(Near {
             vector,

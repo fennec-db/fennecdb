@@ -901,7 +901,14 @@ messages   read,insert  where room in (get members select room where user = $jwt
     you gave 128 or more apart on average is charged a row more for each 128
     between two. A long <code>in</code> list on a float field or a json path,
     or one that mixes types, is compared an item at a time, and charged a row for
-    each 32 items past the first 32. A
+    each 32 items past the first 32. A row of which a statement asks more
+    than one of ordinary size does, some 42 comparisons, seven computed columns
+    or five keys of an <code>order</code>, is charged the rows that could be
+    read in the time that takes, a wide <code>or</code> by as much of it as the
+    row reached; a long text or list parameter is charged for each row it is
+    read at and each time past the first a statement names it; and
+    <code>near</code> is charged its beam, 200 rows at the default
+    <code>ef</code> and more as <code>ef</code> or <code>limit</code> widens it. A
     <code>/batch</code>'s
     statements share one budget, and so does everything one request runs:
     a collection's REST read or write, <code>/query</code>,

@@ -69,7 +69,8 @@ parent, never read back -- while at 64 nothing is kept there, and a key
 answered again unkept costs at most 64 tests: a statement's tests are
 bounded by its rows and its children, never their product -- a call over
 1 000 parents under one key of 10 children is charged 11 000, the 10 each
-time, and under one of 100, 1 100. Where no two rows can lead to one place
+time, and under one of 100, 1 100, with a row for each four children it then
+copies for a parent ([quotas.md](quotas.md#a-near-by-its-beam)). Where no two rows can lead to one place
 -- the first level's documents keyed by their `id`, a page of foreign keys
 -- a level keeps nothing (`shares`), and nor does `required`'s verdict
 (`Step::holds`): a count of orders, each of whose own lines `required`

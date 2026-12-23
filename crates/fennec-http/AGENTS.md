@@ -34,7 +34,15 @@ a row where testing them is the less work (`entries_cost`); an exact
 walk by id of [ids far apart](../../docs/design/quotas.md#ids-far-apart), a
 row more for 128 empty slots a row (`Database::apart`); a row's value
 compared with [a list no set holds](../../docs/design/quotas.md#a-long-list),
-32 values a row (`call::compared`); a `match`'s ranking and a sparse `near`'s walk the
+32 values a row (`call::compared`); a row by
+[the weight](../../docs/design/quotas.md#a-rows-weight) of what is evaluated of
+it, worked out once a pass, before it runs, and one for a statement of ordinary
+size (fennec-core's `engine/weigh.rs`): a clause that evaluates anything a row,
+a group or a child is weighed there and charged `examine(rows * weight)`
+(`Database::weighed`), a filter as its parts are reached (`Test::Weighed`); a
+parameter named again its bytes (`weigh::repeated`), and a dense `near`
+[its beam](../../docs/design/quotas.md#a-near-by-its-beam), before it is
+walked; a `match`'s ranking and a sparse `near`'s walk the
 postings they read, told once a turn (fennec-core's `text/charge.rs`), whole
 lists where they are read whole (`match` as a filter, a sparse `near` that
 sums, which is walked where they do not fit the rows left), and of

@@ -16664,19 +16664,23 @@ impl Database {
             rd.units(k >= ids.len()) + weigh::COLUMN * keys.len()
         })?;
         #[cfg(not(target_arch = "wasm32"))]
-        if pages(ids.len(), k) {
+        if ids.len() > run_of(keys.len(), k) {
             plan(|| {
                 format!(
                     "order: keys worked out of each row, {} matches, the first {k} kept",
                     ids.len()
                 )
             });
-            return order_first(ids, &keys, k, &mut |id, flat| {
-                let found = rd.read(id, &self.registry, self.clock)?;
-                flat.extend(slots.iter().map(|&at| match found {
-                    true => rd.env[at].clone(),
-                    false => Value::Null,
-                }));
+            return order_first(ids, &keys, k, &mut |run, flat| {
+                for &id in run {
+                    let found = rd.read(id, &self.registry, self.clock)?;
+                    for &at in &slots {
+                        flat.push(match found {
+                            true => rd.env[at].clone(),
+                            false => Value::Null,
+                        });
+                    }
+                }
                 Ok(())
             });
         }
@@ -22065,16 +22069,20 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
 #[inline(always)]
 fn order_ids_of(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Result<Vec<DocId>> {
     #[cfg(not(target_arch = "wasm32"))]
-    if keys.len() > 4 && pages(ids.len(), k) {
-        return order_first(ids, keys, k, &mut |id, flat| {
-            for (pos, _, _, path) in keys {
-                let v = match (pos, path) {
-                    (None, _) => Some(Value::Int(id as i64)),
-                    (Some(p), None) if store.passes(*p) => store.read_field_in::<true>(id, *p)?,
-                    (Some(p), None) => store.read_field(id, *p)?,
-                    (Some(p), Some(k)) => store.read_path(id, *p, k)?,
-                };
-                flat.push(v.unwrap_or(Value::Null));
+    if keys.len() > 4 && ids.len() > run_of(keys.len(), k) {
+        return order_first(ids, keys, k, &mut |run, flat| {
+            for &id in run {
+                for (pos, _, _, path) in keys {
+                    let v = match (pos, path) {
+                        (None, _) => Some(Value::Int(id as i64)),
+                        (Some(p), None) if store.passes(*p) => {
+                            store.read_field_in::<true>(id, *p)?
+                        }
+                        (Some(p), None) => store.read_field(id, *p)?,
+                        (Some(p), Some(k)) => store.read_path(id, *p, k)?,
+                    };
+                    flat.push(v.unwrap_or(Value::Null));
+                }
             }
             Ok(())
         });
@@ -22127,91 +22135,67 @@ fn order_ids_passing(
     Ok(idx.into_iter().map(|i| ids[i]).collect())
 }
 
-/// Whether a page of the first `k` of `rows` rows is put in order a run of
-/// them at a time ([`order_first`]): past its first run a key is let go of
-/// that a page as short cannot hold.
+/// The rows whose `n` keys a page of `k` is put in order by at a time: 4 MB
+/// of them, and for a long page, whose order is worked out again with each
+/// run, up to 32, or four times the page.
 #[cfg(not(target_arch = "wasm32"))]
-fn pages(rows: usize, k: usize) -> bool {
-    rows > run_of(k)
-}
-
-/// The rows a page of `k` is put in order with at a time, beside the `k` it
-/// holds: choosing the first `k` of both is a pass over them, so there are
-/// no fewer than twice the page.
-#[cfg(not(target_arch = "wasm32"))]
-fn run_of(k: usize) -> usize {
-    k.saturating_mul(2).max(4096)
+fn run_of(n: usize, k: usize) -> usize {
+    let held = |mb: usize| (mb << 15) / n.max(1);
+    (held(4).max(1024))
+        .max(k.saturating_mul(64).min(held(32)))
+        .max(k.saturating_mul(4))
 }
 
 /// The first `k` of `ids` in the order of `keys`, whose values `read` puts
-/// after one another for a row: what [`order_rows`] picks out of every
-/// row's keys, with those of the page and a run of rows held, where all of
-/// them were -- a hundred keys over a million rows grew a server by more
-/// than 3 GB for a page of ten. A row that comes after the page's last as it
-/// stands is let go of as it is read, one tied with it too, since it came
-/// later; the rest wait for a run of them, and the first `k` are chosen
-/// again. The rows kept stay in the order they came, so a tie is broken as
-/// it was, by the place a row came in.
+/// after one another, a row's after a row's: what [`order_rows`] picks out
+/// of every row's keys, with those of the page and a run of rows held
+/// ([`run_of`]), where all of them were -- a hundred keys over a million
+/// rows grew a server by more than 3 GB for a page of ten. The rows kept of
+/// a run stay in the order they came, so a tie is broken as it was, by the
+/// place a row came in.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
 fn order_first(
     ids: &[DocId],
     keys: &[OrderKey],
     k: usize,
-    read: &mut dyn FnMut(DocId, &mut Vec<Value>) -> Result<()>,
+    read: &mut dyn FnMut(&[DocId], &mut Vec<Value>) -> Result<()>,
 ) -> Result<Vec<DocId>> {
     if k == 0 {
         return Ok(Vec::new());
     }
     let n = keys.len();
-    let most = k.saturating_add(run_of(k)).min(ids.len());
     let unfolded = match keys.iter().any(|k| k.2.fold.is_some()) {
         true => Some(folded_keys(&mut [], keys)),
         false => None,
     };
     let by = unfolded.as_deref().unwrap_or(keys);
-    let mut flat: Vec<Value> = Vec::with_capacity(most * n);
-    let mut kept: Vec<DocId> = Vec::with_capacity(most);
-    let mut first: Vec<usize> = Vec::new();
-    // The page's last row as it stands, by its place among those kept.
-    let mut last = None;
-    for &id in ids {
+    let run = run_of(n, k);
+    let mut flat: Vec<Value> = Vec::with_capacity((k + run) * n);
+    let mut kept: Vec<DocId> = Vec::with_capacity(k + run);
+    let mut runs = ids.chunks(run).peekable();
+    while let Some(run) = runs.next() {
         let at = flat.len();
-        read(id, &mut flat)?;
+        read(run, &mut flat)?;
         if unfolded.is_some() {
             fold_keys(&mut flat[at..], keys);
         }
-        if let Some(l) = last {
-            let l: usize = l;
-            if rank(by, &flat[at..], &flat[l * n..l * n + n]) != Ordering::Less {
-                flat.truncate(at);
-                continue;
-            }
+        kept.extend_from_slice(run);
+        let mut first = order_rows(&flat, n, kept.len(), by, k);
+        if runs.peek().is_none() {
+            return Ok(first.into_iter().map(|i| kept[i]).collect());
         }
-        kept.push(id);
-        if kept.len() < most {
-            continue;
-        }
-        let row = |i: usize| &flat[i * n..i * n + n];
-        let cmp = |a: &usize, b: &usize| rank(by, row(*a), row(*b)).then(a.cmp(b));
-        first.clear();
-        first.extend(0..kept.len());
-        first.select_nth_unstable_by(k - 1, cmp);
-        first.truncate(k);
-        let end = first[k - 1];
         first.sort_unstable();
-        last = first.binary_search(&end).ok();
         for (to, &from) in first.iter().enumerate().filter(|(to, from)| to != *from) {
             kept[to] = kept[from];
             for j in 0..n {
                 flat.swap(to * n + j, from * n + j);
             }
         }
-        kept.truncate(k);
-        flat.truncate(k * n);
+        kept.truncate(first.len());
+        flat.truncate(first.len() * n);
     }
-    let idx = order_rows(&flat, n, kept.len(), by, k);
-    Ok(idx.into_iter().map(|i| kept[i]).collect())
+    Ok(Vec::new())
 }
 
 /// The `nocase` keys' texts in `flat`, rows of `keys.len()`, made their
