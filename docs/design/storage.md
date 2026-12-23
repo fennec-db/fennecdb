@@ -126,7 +126,14 @@ the sink is handed the spills' bodies (`Sink::land`), and a primary's feed
 sends the block as the one block record it would have been
 (`landed_block`), which a replica applies whole. A spill that cannot be
 made (`Store::would_hand_over` refuses its frames) stops the block's
-spills, which lands holding them as before. With them the peaks were 904 and
+spills, which lands holding them as before. A `set` and an upsert are asked
+after each row they set too (`update_rows`, `put`'s `else set`), the one
+statement that writes far more than it is given: `set t {b: a}` over 25 000
+rows of 10 KB held 2.0 GB by its end, and holds 0.19. Each row is whole by
+then and in its indexes, and an upsert has linked the vectors of the
+documents before the row it sets (`link_written`), so that none it has yet
+to link lies in the file (`Store::wrote_after`). What a statement refused
+later spilled is dead in the file, as a rolled-back block's is. With them the peaks were 904 and
 888 MB (in process, in a `rust:alpine` container), and the one block
 without a graph loaded in 3.8 s against 8.6. A binary from before refuses
 kinds 10 and 11. The browser module writes no spill, and reading them cost

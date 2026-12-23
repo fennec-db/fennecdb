@@ -195,6 +195,61 @@ fn a_block_that_spills_lands_as_one_that_did_not() {
     let _ = std::fs::remove_file(&b_path);
 }
 
+/// A `set`'s rows and an upsert's spill as they are written, in the middle
+/// of the statement: they land, are put back and open again as the twin's,
+/// which held them all -- indexes, vectors that waited for their batch, and
+/// a row the statement wrote and then set among them.
+#[test]
+fn a_statement_s_rows_spill_as_it_writes_them() {
+    let (a_path, mut a, b_path, mut b) = twins("statement");
+    let doc = |id: usize| {
+        let v = [(id % 7) as f32, (id % 3) as f32, 1.0, 2.0];
+        let word = ["alpha", "beta", "gamma"][id % 3];
+        Value::object(vec![
+            ("id".into(), Value::Int(id as i64)),
+            ("title".into(), Value::Text(format!("up {id}"))),
+            ("kind".into(), Value::Text("b".into())),
+            ("n".into(), Value::Int(id as i64)),
+            (
+                "body".into(),
+                Value::Text(format!("{word} {}", "z".repeat(60))),
+            ),
+            ("v".into(), Value::Vector(v.to_vec())),
+        ])
+        .unwrap()
+    };
+    // Every other one held already, and some twice.
+    let docs: Vec<Value> = (500..900).chain(700..760).map(doc).collect();
+    let upsert =
+        "put docs $1 if absent else set {title: new.title, v: new.v, body: body + new.body}";
+    let set = "set docs {body: body + ' gamma ' + body, n: n + 1, v: [4, 1, 2, 3]} where n >= 50";
+    for db in [&mut a, &mut b] {
+        workload(db, 0);
+        run(db, set);
+        exec(db, upsert, &[Value::List(docs.clone())]);
+    }
+    same(&a, &b);
+    for db in [&mut a, &mut b] {
+        for (sql, params) in [
+            (format!("{set} require 1"), vec![]),
+            (
+                format!("{upsert} require 1"),
+                vec![Value::List(docs.clone())],
+            ),
+        ] {
+            let stmt = fennec_ql::parse_one(&sql).expect("parse");
+            db.execute_with(&stmt, &params).expect_err("more than one");
+        }
+    }
+    same(&a, &b);
+    drop((a, b));
+    let (a, b) = (open_mapped(&a_path).unwrap(), open_mapped(&b_path).unwrap());
+    same(&a, &b);
+    assert_eq!(a.change_seq(), b.change_seq());
+    let _ = std::fs::remove_file(&a_path);
+    let _ = std::fs::remove_file(&b_path);
+}
+
 /// What a block holds in memory stays under the bound and a statement,
 /// however much it writes; its twin holds all of it.
 #[test]

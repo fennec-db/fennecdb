@@ -2682,9 +2682,10 @@ impl Store {
 
     /// Whether `id`'s record lies at or past `first`'s, which the running
     /// statement appended: appended since, as the segments are appended
-    /// to in order. A statement's records are all in memory -- a block
-    /// spills, and a store hands over to the file, only between
-    /// statements -- so one in the mapped file is older.
+    /// to in order. The records a statement has yet to link are all in
+    /// memory -- a block spills, and a store hands over to the file, only
+    /// between statements or once a `set` or an upsert has linked what came
+    /// before -- so one in the mapped file is older.
     pub fn wrote_after(&self, first: DocId, id: DocId) -> bool {
         match (self.index.get(first), self.index.get(id)) {
             (Some(f), Some(l)) => {

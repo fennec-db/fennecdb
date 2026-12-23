@@ -809,13 +809,13 @@ tag of `highlight()` or `snippet()`, and an ellipsis, is at most 1 024 bytes
 Held by `made.rs`.
 
 *What a statement makes over all its rows, past what it was given, is at
-most 32 MiB* (`query::MAX_MADE_OVER`, `Made`). Each row within 16 MiB, their
+most 256 MiB* (`query::MAX_MADE_OVER`, `Made`). Each row within 16 MiB, their
 number multiplied it: 5 000 rows of 4 KB marked with two tags of 1 KB, a
 request of 2 KB, ended a server of 2 GB for a token that may only read;
 `select $1 as x` of 1 MB over 2 000 rows one of 512 MB; `set t {s: s + s}`
 20 times over 200 rows of 16 bytes, 0.6 KB, one of 2 GB, each row at 16 MiB
-and none past it. Counted are the tags around a text's marks, or 32 bytes
-for a mark given as offsets; of a column, an `order` key, a group's key and
+and none past it. Counted are the tags around a text's marks, or the 96
+bytes a mark given as its two offsets is in memory; of a column, an `order` key, a group's key and
 folds and a value `count(distinct ...)` keeps, the bytes that can have come
 of the statement's own literals and parameters (`Expr::given`), never more
 than the value has; and what a `set`'s rows grow by, in the store's own
@@ -824,11 +824,42 @@ a body may be goes into one row, and an upsert writes the documents of its
 request over the rows it finds. The rows' own bytes are not counted, nor
 fewer than 256 a row (`MADE_FREE`): `slug + '.html'` counts nothing. Past it
 the statement is refused, saying to ask for fewer rows, and its block put
-back. At 64 MiB the 200 rows took 0.5 GB before they were refused, a `set`
-holding each row in the store and in its block's record beside the one it
-was; at 32 they are refused at 250 MB, and every request above answers 400
-under 512 MB, in 10 to 600 ms. So a `set` filling a new field from the
-others over many rows of long text goes a `limit` of them at a time.
+back.
+
+The bound is the default of `--http-max-answer-bytes`. At 32 MiB, where it
+first stood, `set t {b: a}` and `set t {full: first + ' ' + last}` over a
+table of text were refused from 32 MB on, statements anyone coming from SQL
+writes, in the shell, an app and a migration alike. At 256 what holds the
+memory is not the bound but how it is come to:
+
+- A `set` spills its rows as it writes them, as an upsert does
+  ([storage.md](storage.md#spills)). Held to the statement's end they were
+  in the store, in the block and twice more as the block was written: some
+  8 times what the rows grew by, 1.05 GB for a backfill of 128 MB, a server of
+  1 GB gone, and 2.0 for 250 MB. Now 0.19 GB for either, in 1.5 s for the
+  second against 2.8, and 0.3 to 0.4 for as much in a million rows, whose
+  notes of what to put back stay.
+- A read past an eighth of the bound counts what the rows left would add
+  before it keeps one more (`Made::rest_due`, `count_rest`), once, a row's
+  values at a time: a refused one held 23 to 48 MB where it held the 256
+  MiB, and four of them at once a server's gigabyte. A group or a distinct
+  value not met yet is told from the others by its key's hash there, so the
+  count is never above the rows' own. What is answered past the eighth works
+  the rows left out twice; below it nothing is counted ahead, nor in the
+  browser module.
+
+Every request above is refused with a server of 1 GB alive, and of 512 MB,
+alone and four at once; what 512 MB does not hold is four backfills at once,
+or one of a million rows, 0.27 GB of memory beside as much page cache the
+kernel had yet to write. A `set` is held to the bound whatever its spills
+save, for the block is held whole elsewhere: a primary's feed makes it one
+record and keeps it (`Tee::land`: 1.35 GB for that backfill of 250 MB, 2.1
+before it spilled), and a replica applies it whole (1.5 GB); a database in
+memory and the browser module spill nothing, and a statement bound to the
+write keeps its rows. So a `set` past the bound goes a `limit` of its rows
+at a time. Nor is the bound a server's: four answers of 250 MB at once end
+one of 1 GB, a plain `get`'s as before it, which `--http-max-answer-bytes`
+holds.
 
 What a `select` lists over and over (`s as a, s as b, ...`) and one
 parameter written many times in a `put` grow with the statement's own text,

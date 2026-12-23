@@ -849,10 +849,86 @@ impl<'q> Folding<'q> {
         reg: &Registry,
         clock: Option<i64>,
     ) -> Result<()> {
-        let (nk, ni) = (self.keys.len(), self.items.len());
-        if nk == 0 {
+        if self.keys.is_empty() {
             self.more(1)?;
         }
+        // A list the statement gives much is asked a row at a time whether
+        // the rest is to be counted first; every other's rows are not.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.given != 0 {
+            for (i, id) in ids.iter().enumerate() {
+                self.fold_rows(g, std::slice::from_ref(id), reg, clock)?;
+                if self.made.rest_due() {
+                    self.count_rest(g, &ids[i + 1..], reg, clock)?;
+                }
+            }
+            return Ok(());
+        }
+        self.fold_rows(g, ids, reg, clock)
+    }
+
+    /// What the rows `left` would add to `g`, counted and none of it kept
+    /// ([`Made::rest_due`]): a group or a distinct value `g` does not hold
+    /// is told from the others by its key's hash, so that two of one hash
+    /// are counted as one -- never more than the rows themselves would be.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    fn count_rest(
+        &mut self,
+        g: &Groups,
+        left: &[DocId],
+        reg: &Registry,
+        clock: Option<i64>,
+    ) -> Result<()> {
+        let mut made = self.made.clone();
+        let mut new = std::collections::HashSet::new();
+        let mut key = Vec::new();
+        for &id in left {
+            if !self.rd.read(id, reg, clock)? {
+                continue;
+            }
+            let env = &self.rd.env;
+            key.clear();
+            for (t, f) in self.terms.iter().zip(&self.key_folds) {
+                encode_folded(&mut key, &env[*t], *f);
+            }
+            let held = match self.keys.is_empty() {
+                true => Some(0),
+                false => g.index.get(&key).map(|n| n.first().unwrap_or(0) as u32),
+            };
+            let group = crate::hll::hash(&key);
+            if held.is_none() && new.insert((usize::MAX, group)) {
+                made.more(self.given)?;
+            }
+            for (i, item) in self.items.iter().enumerate() {
+                let (Fold::Distinct(_, fold), v) = (&item.start, &env[self.args[i]]) else {
+                    continue;
+                };
+                if v.is_null() {
+                    continue;
+                }
+                key.clear();
+                key.extend_from_slice(&(i as u32).to_le_bytes());
+                key.extend_from_slice(&held.unwrap_or(u32::MAX).to_le_bytes());
+                encode_folded(&mut key, v, *fold);
+                let value = crate::hll::hash(&key) ^ group;
+                if !g.seen.contains_key(key.as_slice()) && new.insert((i, value)) {
+                    made.more(self.given.min(key.len()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn fold_rows(
+        &mut self,
+        g: &mut Groups,
+        ids: &[DocId],
+        reg: &Registry,
+        clock: Option<i64>,
+    ) -> Result<()> {
+        let (nk, ni) = (self.keys.len(), self.items.len());
         for &id in ids {
             if !self.rd.read(id, reg, clock)? {
                 continue;

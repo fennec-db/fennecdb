@@ -6010,10 +6010,10 @@ impl MarkPlan {
             return Ok(Value::Null);
         };
         let spans = terms.spans(&text);
-        // What each mark adds: its tags, or the list of its two ends.
+        // What each mark adds: its tags, or a list and its two ends.
         let mark = match &self.tags {
             Some((pre, post)) => pre.len() + post.len(),
-            None => std::mem::size_of::<Value>(),
+            None => 3 * std::mem::size_of::<Value>(),
         };
         let Some(words) = self.snippet else {
             made.more(spans.len().saturating_mul(mark))?;
@@ -13726,6 +13726,10 @@ impl Database {
                 }
                 n += 1;
             }
+            // As a `set`'s rows ([`Self::update_rows`]): none written before
+            // this one waits for its graph.
+            #[cfg(not(target_arch = "wasm32"))]
+            self.spill_when_due()?;
         }
         self.index_written(collection, &mut written);
         // What it wrote, for the caller to let go of after the lock.
@@ -16398,7 +16402,10 @@ impl Database {
         let given = given_each(&exprs, params);
         let mut made = Made::past(given.iter().sum());
         let mut rows = Vec::new();
-        for (id, score) in scored.into_iter().skip(sel.offset.at(params)) {
+        let mut picked = scored.into_iter().skip(sel.offset.at(params));
+        // The module counts none of its rows ahead ([`Made::rest_due`]).
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::while_let_on_iterator))]
+        while let Some((id, score)) = picked.next() {
             if rows.len() >= limit {
                 break;
             }
@@ -16440,6 +16447,18 @@ impl Database {
                 });
             }
             rows.push(Row { id, values, score });
+            #[cfg(not(target_arch = "wasm32"))]
+            if made.rest_due() {
+                let left = picked.clone().map(|r| r.0).take(limit - rows.len());
+                self.count_rest(&mut calc, (&calcs, &given), &made, left, |id, made| {
+                    for m in &marks {
+                        if let Some(t) = &terms {
+                            m.value(t, &c.store, id, made)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
         }
         let facets = match (wants_facets, &facet_ids) {
             (false, _) => Vec::new(),
@@ -16647,6 +16666,11 @@ impl Database {
                     false => Value::Null,
                 });
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if made.rest_due() {
+                let left = ids[flat.len() / n..].iter().copied();
+                self.count_rest(&mut rd, (&slots, &given), &made, left, |_, _| Ok(()))?;
+            }
         }
         let unfolded: Vec<OrderKey>;
         let keys = match keys.iter().any(|k| k.2.fold.is_some()) {
@@ -16659,6 +16683,34 @@ impl Database {
         plan(|| format!("order: keys worked out of each row, {} matches", ids.len()));
         let idx = order_rows(&flat, n, ids.len(), keys, k);
         Ok(idx.into_iter().map(|i| ids[i]).collect())
+    }
+
+    /// What the rows `left` would add to what a statement `made`, counted and
+    /// none of it kept: refused as the rows themselves would be, a row's
+    /// values held at a time ([`Made::rest_due`]). `slots`: where `rd` puts
+    /// each expression's value, beside what the statement gave it; `marks`
+    /// counts a row's marked texts.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    fn count_rest(
+        &self,
+        rd: &mut aggregate::Reader,
+        (slots, given): (&[usize], &[usize]),
+        made: &Made,
+        left: impl Iterator<Item = DocId>,
+        marks: impl Fn(DocId, &mut Made) -> Result<()>,
+    ) -> Result<()> {
+        let mut made = made.clone();
+        for id in left {
+            if !slots.is_empty() && rd.read(id, &self.registry, self.clock)? {
+                for (&at, &given) in slots.iter().zip(given) {
+                    made.value(&rd.env[at], given)?;
+                }
+            }
+            marks(id, &mut made)?;
+        }
+        Ok(())
     }
 
     /// What each `highlight()` and `snippet()` of the list needs once a
@@ -17442,6 +17494,12 @@ impl Database {
             if self.set_row(collection, &schema, cid, row, &assigns, &ctx, &hooks, over)? {
                 n += 1;
             }
+            // The rows it wrote, not only the statements before it: each is
+            // whole, and the statement's block lands or is put back with
+            // what it spilled as any other's. Held to the end, a `set {b: a}`
+            // of 250 MB of text took 2.0 GB, and one of 128 MB a server of 1.
+            #[cfg(not(target_arch = "wasm32"))]
+            self.spill_when_due()?;
         }
         Ok(n)
     }

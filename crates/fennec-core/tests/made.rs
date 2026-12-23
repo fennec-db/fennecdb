@@ -1,6 +1,6 @@
 //! What a statement makes for a row out of values it was given or the row
 //! holds is at most 16 MiB (`query::MAX_MADE`), and what it makes over all
-//! its rows out of what it was given 32 (`query::MAX_MADE_OVER`), refused
+//! its rows out of what it was given 256 (`query::MAX_MADE_OVER`), refused
 //! before it is made and its block put back: lengths a request's few bytes
 //! multiply, by themselves or by the rows.
 
@@ -127,7 +127,7 @@ fn a_tag_is_short_and_a_marked_text_held_to_the_limit() {
     assert!(said.contains(MOST), "{said}");
 }
 
-const OVER: &str = "a statement makes at most 32 MiB over its rows";
+const OVER: &str = "a statement makes at most 256 MiB over its rows";
 const MIB: usize = 1 << 20;
 
 fn text(n: usize) -> Value {
@@ -191,11 +191,11 @@ fn a_value_the_request_gives_is_as_long_as_it_came() {
 /// marks where no tag is asked.
 #[test]
 fn marks_add_up_over_the_rows() {
-    let mut db = rows_of(200, " @text", &"fox ".repeat(1_000));
+    let mut db = rows_of(200, " @text", &"fox ".repeat(7_500));
     let tag = Value::Text("i".repeat(MAX_TAG));
     let sql = |n: usize| format!("get t match s 'fox' select highlight(s, $1, $2) limit {n}");
     let tags = [tag.clone(), tag];
-    let most = MAX_MADE_OVER / (2 * MAX_TAG * 1_000);
+    let most = MAX_MADE_OVER / (2 * MAX_TAG * 7_500);
     let r = run(&mut db, &sql(most), &tags).expect("at the limit");
     assert_eq!(r.rows().unwrap().rows.len(), most);
     let said = refused(&mut db, &sql(most + 1), &tags);
@@ -203,22 +203,25 @@ fn marks_add_up_over_the_rows() {
     // Ordinary tags over every row.
     let b = [Value::Text("<b>".into()), Value::Text("</b>".into())];
     exec(&mut db, &sql(10_000), &b);
-    let r = run(&mut db, "get t match s 'fox' select highlight(s)", &[]).expect("marks");
-    assert_eq!(r.rows().unwrap().rows.len(), 200);
-    let mut db = rows_of(3, " @text", &"fox ".repeat(400_000));
-    let said = refused(&mut db, "get t match s 'fox' select highlight(s)", &[]);
+    let bare = |n: usize| format!("get t match s 'fox' select highlight(s) limit {n}");
+    let r = run(&mut db, &bare(50), &[]).expect("marks");
+    assert_eq!(r.rows().unwrap().rows.len(), 50);
+    // A mark given as its two offsets is a list of two in memory.
+    let most = MAX_MADE_OVER / (3 * std::mem::size_of::<Value>() * 400_000);
+    let mut db = rows_of(most + 1, " @text", &"fox ".repeat(400_000));
+    let said = refused(&mut db, &bare(most + 1), &[]);
     assert!(said.contains(OVER), "{said}");
 }
 
 /// A parameter put into every row, each copy as long as it came: 1 MiB over
-/// 2 000 rows ended a process of 512 MB. Refused past 32 MiB of copies
+/// 2 000 rows ended a process of 512 MB. Refused past 256 MiB of copies
 /// wherever a statement keeps one a row or a group -- a column, a key of
 /// `order`, a group's key, its fold, a value `count(distinct ...)` keeps --
 /// and where it keeps none, answered.
 #[test]
 fn a_parameter_is_copied_into_so_many_rows() {
     let mut db = rows_of(100, " @text", "fox");
-    let one = [text(MIB)];
+    let one = [text(8 * MIB)];
     for (sql, most) in [
         ("get t select $1 as x", 33),
         ("get t select s + $1 as x", 33),
@@ -262,46 +265,39 @@ fn a_parameter_is_copied_into_so_many_rows() {
     }
 }
 
-/// A text joined with itself over many rows: each row within its own limit,
-/// 200 of them 3.2 GB. The statement whose rows grow past 32 MiB together
-/// is refused, its rows as they were, and so is a parameter copied into as
-/// many; what a statement is given once is its own to write, an upsert's
-/// documents among it.
+/// What a `set` makes its rows grow by over all of them, each within its own
+/// limit: the statement whose rows grow past 256 MiB together is refused, its
+/// rows as they were, whether it had spilled them into the file or not. A
+/// text joined with itself in every row of 200 made 3.2 GB of 0.6 KB.
+/// (`query::made_tests` holds what counts as growth.)
 #[test]
 fn what_a_set_makes_adds_up_over_its_rows() {
-    let mut db = rows_of(200, "", "0123456789abcdef");
-    let lengths = |db: &mut Database| {
-        let r = run(db, "get t select min(len(s)) as a, max(len(s)) as b", &[]).expect("len");
-        r.rows().unwrap().rows[0].values.clone()
+    let path = std::env::temp_dir().join(format!("fennecdb-made-{}.fennec", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut db = fennec_core::fs::open(&path).expect("open");
+    exec(&mut db, "create collection t (n int, s text, u text)", &[]);
+    for n in 1..=20 {
+        exec(&mut db, &format!("put t {{n: {n}, s: 'x'}}"), &[]);
+    }
+    let one = [text(8 * MIB)];
+    exec(&mut db, "set t {u: $1}", &one);
+    // Written over again it grows by nothing.
+    exec(&mut db, "set t {u: $1} where n = 1", &one);
+    let rows = |db: &mut Database, filter: &str| {
+        let r = run(db, &format!("get t count where {filter}"), &[]).expect("count");
+        r.rows().unwrap().rows[0].values[0].clone()
     };
-    let mut held = 16;
-    let said = loop {
-        match run(&mut db, "set t {s: s + s}", &[]) {
-            Ok(_) => held *= 2,
-            Err(e) => break e.to_string(),
-        }
-        assert!(held < MAX_MADE as i64, "each row reached its own limit");
-    };
+    let grown = "len(u) = 8388608 and s = 'x'";
+    assert_eq!(rows(&mut db, grown), Value::Int(20));
+    let said = refused(&mut db, "set t {s: u + u}", &[]);
     assert!(said.contains(OVER), "{said}");
-    assert_eq!(held, 16 << 14, "200 rows of 256 KB, and not of 512");
-    assert_eq!(lengths(&mut db), [Value::Int(held), Value::Int(held)]);
-
-    let mut db = rows_of(100, " @text", "fox");
-    let one = [text(MIB)];
-    let said = refused(&mut db, "set t {u: $1}", &one);
-    assert!(said.contains(OVER), "{said}");
-    exec(&mut db, "set t {u: $1} limit 32", &one);
-    // Written over again they grow by nothing.
-    exec(&mut db, "set t {u: $1} where u != null", &one);
-    let docs = |n: usize| {
-        let doc = |i| Value::object(vec![("id".into(), Value::Int(i)), ("u".into(), text(MIB))]);
-        Value::List((1..=n as i64).map(|i| doc(i).expect("doc")).collect())
-    };
-    exec(
-        &mut db,
-        "put t $1 if absent else set {u: new.u}",
-        &[docs(90)],
-    );
-    let r = run(&mut db, "get t count where len(u) = 1048576", &[]).expect("count");
-    assert_eq!(r.rows().unwrap().rows[0].values[0], Value::Int(90));
+    assert_eq!(rows(&mut db, grown), Value::Int(20));
+    exec(&mut db, "set t {s: u + u} limit 2", &[]);
+    assert_eq!(rows(&mut db, grown), Value::Int(18));
+    drop(db);
+    let mut db = fennec_core::fs::open(&path).expect("open again");
+    assert_eq!(rows(&mut db, grown), Value::Int(18));
+    assert_eq!(rows(&mut db, "len(s) = 16777216"), Value::Int(2));
+    drop(db);
+    let _ = std::fs::remove_file(&path);
 }

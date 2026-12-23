@@ -2528,11 +2528,15 @@ pub(crate) fn past_made(does: &str) -> Error {
 /// over 200 -- each the process gone. What rows hold themselves is not
 /// counted, an answer's ceiling being the server's
 /// (`docs/design/http.md#an-answers-ceiling`); nor is what the statement was
-/// given, once: a parameter goes into one row however long it came. Twice a
-/// row's: a `set` holds what it writes in the store and in its block's
-/// record beside the rows as they were, and at 64 MiB the 200 rows were
-/// 0.5 GB when they were refused, a server of 512 MB gone.
-pub const MAX_MADE_OVER: usize = 32 << 20;
+/// given, once: a parameter goes into one row however long it came. As much
+/// as an answer holds by default (`--http-max-answer-bytes`): at 32 MiB
+/// `set t {b: a}`, a new field filled from another over a table of text,
+/// was refused from 32 MB on, which v0.2.0 answered up to some 100 MB a
+/// gigabyte of memory. A read past an eighth of it counts the rows left
+/// before it keeps one more ([`Made::rest_due`]), and a `set` spills its
+/// rows into the file as it goes (`Database::spill_when_due`), so that
+/// neither holds the whole of it on its way to being refused.
+pub const MAX_MADE_OVER: usize = 256 << 20;
 
 /// The bytes a statement may put into each row uncounted, about what a row
 /// of an answer takes itself: `slug + '.html'` pays nothing for the count.
@@ -2540,15 +2544,37 @@ pub(crate) const MADE_FREE: usize = 256;
 
 /// What a statement has made over its rows, past what it was given
 /// ([`MAX_MADE_OVER`]).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Made {
     bytes: usize,
     given: usize,
+    /// Whether the rows left were counted ([`Self::rest_due`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    counted: bool,
 }
 
 impl Made {
     pub fn past(given: usize) -> Made {
-        Made { bytes: 0, given }
+        Made {
+            given,
+            ..Made::default()
+        }
+    }
+
+    /// Whether what the rows left add is to be counted now, none of it kept:
+    /// once a statement, past an eighth of the limit. What it is refused
+    /// for it then is before it holds more, and four such requests at once
+    /// are 0.1 GB and not the gigabyte a server has; what is answered works
+    /// those rows out twice, and below the eighth nothing is counted ahead.
+    /// Not in the browser module, whose page asks one at a time.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(always)]
+    pub fn rest_due(&mut self) -> bool {
+        if self.bytes.saturating_sub(self.given) <= MAX_MADE_OVER / 8 || self.counted {
+            return false;
+        }
+        self.counted = true;
+        true
     }
 
     /// `bytes` more, refused past the limit: asked before they are made
@@ -2556,12 +2582,12 @@ impl Made {
     #[inline(never)]
     pub fn more(&mut self, bytes: usize) -> Result<()> {
         self.bytes = self.bytes.saturating_add(bytes);
-        const _: () = assert!(MAX_MADE_OVER == 32 << 20, "the words name the limit");
+        const _: () = assert!(MAX_MADE_OVER == 256 << 20, "the words name the limit");
         if self.bytes.saturating_sub(self.given) <= MAX_MADE_OVER {
             return Ok(());
         }
         Err(Error::Query(
-            "a statement makes at most 32 MiB over its rows out of what it was given, its tags \
+            "a statement makes at most 256 MiB over its rows out of what it was given, its tags \
              and what its `set` copies: ask for fewer rows, with a `where` or a `limit`"
                 .into(),
         ))
@@ -5338,5 +5364,44 @@ mod tests {
         }
         let most = Interval::of(&Value::Text("9223372036854775807ms".into()));
         assert_eq!(most.unwrap(), Interval::Ms(i64::MAX, 0));
+    }
+}
+
+#[cfg(test)]
+mod made_tests {
+    use super::*;
+
+    /// A `set`'s rows are counted past what the statement gave, asked for it
+    /// once they pass the limit without, and an upsert's documents are its
+    /// own to write however long.
+    #[test]
+    fn a_row_grows_past_what_the_statement_gave() {
+        let row = MAX_MADE_OVER / 4;
+        let mut own = Made::default();
+        for _ in 0..4 {
+            own.grew(row, 0, || 0).expect("within the limit");
+        }
+        assert!(own.grew(1, 0, || 0).is_err());
+        let mut given = Made::default();
+        for _ in 0..5 {
+            given.grew(row, 0, || row).expect("one of them given");
+        }
+        assert!(given.grew(1, 0, || row).is_err());
+        let mut upsert = Made::default();
+        for _ in 0..100 {
+            upsert.grew(row, row, || 0).expect("the document's own");
+        }
+    }
+
+    /// The rows left are counted once, past an eighth of the limit and what
+    /// the statement gave.
+    #[test]
+    fn the_rest_is_due_once_past_an_eighth() {
+        let mut made = Made::past(100);
+        made.more(MAX_MADE_OVER / 8 + 100).expect("an eighth");
+        assert!(!made.rest_due());
+        made.more(1).expect("past it");
+        assert!(made.rest_due());
+        assert!(!made.rest_due());
     }
 }
