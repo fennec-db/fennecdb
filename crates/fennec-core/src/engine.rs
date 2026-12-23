@@ -22510,7 +22510,7 @@ fn is_number(schema: &Schema, e: &Expr) -> bool {
 const READ: usize = 1024;
 
 /// The bytes `of`'s values hold beside themselves.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 #[inline]
 fn outside(of: &[Value]) -> usize {
     let short = |v: &Value| {

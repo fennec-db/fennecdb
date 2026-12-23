@@ -836,14 +836,14 @@ impl<'q> Folding<'q> {
         params: &[Value],
     ) -> Result<Folding<'q>> {
         let keys = group_keys(list, group);
-        let known = keyed(&keys);
+        let known = &keyed(&keys);
         let mut calls: Vec<&Expr> = Vec::new();
         for col in list {
-            collect(&col.expr, &known, &mut calls);
+            collect(&col.expr, known, &mut calls);
         }
         // `having`'s own aggregates are folded after the list's, numbered on.
         if let Some(h) = having {
-            collect(h, &known, &mut calls);
+            collect(h, known, &mut calls);
         }
         let mut read: Vec<&Expr> = keys.clone();
         read.extend(calls.iter().copied());
@@ -883,7 +883,7 @@ impl<'q> Folding<'q> {
         let mut turn = 0;
         for col in list {
             let e = &col.expr;
-            outs.push(if let Some(j) = key_of(&known, e) {
+            outs.push(if let Some(j) = key_of(known, e) {
                 Out::Key(j)
             } else if e.aggregate_name().is_some() {
                 turn += 1;
@@ -892,7 +892,7 @@ impl<'q> Folding<'q> {
                 let given = params.len();
                 let mut e = e.clone();
                 e.rewrite(&mut |x| {
-                    *x = if let Some(j) = key_of(&known, x) {
+                    *x = if let Some(j) = key_of(known, x) {
                         Expr::Param(j)
                     } else if x.aggregate_name().is_some() {
                         turn += 1;
@@ -919,7 +919,7 @@ impl<'q> Folding<'q> {
                 // Looked up whatever `having` names: it is one expression.
                 let columns = Named::new(list, list.len());
                 h.rewrite(&mut |x| {
-                    *x = if let Some(j) = key_of(&known, x) {
+                    *x = if let Some(j) = key_of(known, x) {
                         Expr::Param(j)
                     } else if x.aggregate_name().is_some() {
                         turn += 1;
@@ -1278,7 +1278,7 @@ impl<'q> Folding<'q> {
         }
         let k = limit.map_or(n, |l| l.saturating_add(offset)).min(n);
         // What putting them in order takes by their keys' length.
-        #[cfg(feature = "statements")]
+        #[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
         if call::is_held() {
             call::Ordered::new(n, k).compared(&flat, &keys, (n, outside(&flat)), true)?;
         }

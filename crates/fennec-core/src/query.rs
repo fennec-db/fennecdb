@@ -4309,10 +4309,10 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
             ));
         }
     }
-    let keys = keyed(&known);
+    let keys = &keyed(&known);
     let mut met = Met::default();
     for (i, c) in list.iter().enumerate() {
-        grouped(&c.expr, &keys, false)?;
+        grouped(&c.expr, keys, false)?;
         if met.again(list, i, |d| &d.name) {
             return Err(Error::Query(format!(
                 "`{}` names two columns of the list: name one with `as`",
@@ -4324,7 +4324,8 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
     if let Some(h) = having {
         let names: Vec<Expr> = list.iter().map(|c| Expr::Field(c.name.clone())).collect();
         known.extend(&names);
-        grouped(h, &keyed(&known), false)?;
+        let keys = &keyed(&known);
+        grouped(h, keys, false)?;
     }
     Ok(())
 }
