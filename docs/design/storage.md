@@ -1605,8 +1605,30 @@ each. The rest is quicker than it was, the slots between no longer
 walked nor held in the cache: a facet 3.3 ms for 9.2, a `group` by the scan
 5.7 for 15.9, a computed column over every row 15.7 for 26. 200 000 such
 rows, two hashed fields and a sorted one, take 128 MB for 911. At ids next
-to one another, up to 64 apart, nothing moved: an insert is 1 instruction
-more, 7 with a gap.
+to one another, up to 64 apart, nothing moved in the index: an insert is 1
+instruction more, 7 with a gap.
+
+Over rows 100 ids apart, 300 000 of them, a check with a harness of its own
+(an M1, the wall time of a request over HTTP) found slower than main:
+
+| read | against main |
+|---|---|
+| `facet n ranges [..]` under a `@hash` filter | 2.3 times, 0.40 to 0.92 ms |
+| the same under `match` | 2 times |
+| `count` under a filter no index answers, by the scan | +21% |
+| `count` of half the rows by a `@sorted` range, of a tenth | +18%, +11% |
+| `count` by a `@hash` field | +14% |
+| a page under a `@hash` filter, a facet by `@hash`, `match` under a filter | about +10% |
+| `near` under a filter | +2 to +6% |
+
+and quicker a bare `count` by 39%, an `order` by the scan 14, a `group` 6, a
+`compact` 30, in 499 MB for 634. The facet by ranges asks its set of every
+entry of the sorted index, and a filter's rows are few over many ids: a set
+of blocks, a probe each, where main's was a bit each. So it is with ids 10
+apart too, the one read there that moved: `match` with `facet n ranges` over
+a million rows 1.75 ms for 1.17. At 1 000 apart, 100 000 rows, that facet
+takes 21% longer, reads through an index up to 7, and the scans 70% less, in
+219 MB for 2 349.
 
 *A rebuild of the id index* -- an open's, a checkpoint's, a compact's --
 took every id below the floor back into the array, from the lowest: a queue

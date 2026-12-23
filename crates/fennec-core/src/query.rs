@@ -2532,8 +2532,8 @@ pub(crate) fn past_made(does: &str) -> Error {
 /// The most memory a statement makes over all its rows: what its literals
 /// and its parameters put into each, the tags around a text's marks, what
 /// its `set`s make its rows grow by in the store, past what it was given and
-/// [`MADE_FREE`] a row. Each row was
-/// within [`MAX_MADE`] and their number multiplied it: 5 000 rows of 4 KB
+/// [`MADE_FREE`] a row of an answer. Each row was within [`MAX_MADE`] and
+/// their number multiplied it: 5 000 rows of 4 KB
 /// marked with two tags of 1 KB, 2 KB of a request, `select $1 as x` of a
 /// parameter of 1 MB over 2 000 rows, a text joined with itself 20 times
 /// over 200 -- each the process gone. What rows hold themselves is not
@@ -2544,14 +2544,14 @@ pub(crate) fn past_made(does: &str) -> Error {
 /// `set t {b: a}`, a new field filled from another over a table of text,
 /// was refused from 32 MB on, which v0.2.0 answered up to some 100 MB a
 /// gigabyte of memory. A read past an eighth of it counts the rows left
-/// before it keeps one more ([`Made::row`]), and a `set` spills its
-/// rows into the file as it goes (`Database::spill_when_due`), so that
+/// before it keeps one more ([`Made::rest_due`]), and a `set` spills
+/// its rows into the file as it goes (`Database::spill_when_due`), so that
 /// neither holds the whole of it on its way to being refused.
 pub const MAX_MADE_OVER: usize = 256 << 20;
 
 /// The bytes a statement may put into each row uncounted, about what a row
 /// of an answer takes itself: `slug + '.html'` pays nothing for the count,
-/// and a million rows are refused past 512 MB of what it made, not 256.
+/// and a million rows are refused past half a gigabyte of what it made.
 pub(crate) const MADE_FREE: usize = 256;
 
 /// What a statement has made over its rows, past what it was given

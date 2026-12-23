@@ -788,8 +788,9 @@ and `1e-400` as 0 (`num::read_f64`,
 refused*). Full table in `site/content/docs/limits.html`.
 
 *What a statement makes for one row out of values it was given or the row
-holds is at most 16 MiB* (`query::MAX_MADE`): the text a `+` joins, a text
-with its marks, what a `set` writes into a row of the row's own values. A
+holds is at most 16 MiB of memory* (`query::MAX_MADE`): the text a `+`
+joins, a text with its marks, what a `set` writes into a row of the row's
+own values. A
 request's bytes add up; these multiply. `set t {s: s + s}` in a `/batch` 30
 times over, 900 bytes, doubled 80 KB of text past the memory of any server,
 `set t {m.a: m, m.b: m}` an object the same way, and a tag of 0.5 MB went
@@ -808,23 +809,49 @@ tag of `highlight()` or `snippet()`, and an ellipsis, is at most 1 024 bytes
 (`MAX_TAG`): under the 16 MiB alone, a page of 1 000 rows made 16 GB.
 Held by `made.rs`.
 
+*Memory, not the bytes a value is written in* (`Value::held`, the one count
+of both bounds). A value takes 32 bytes where it stands, whatever it holds,
+an object's member its key's own 32 and the key's text besides; by their
+lengths an empty text, list or object was 0 and a `null` 1. So `select $1
+as x` with 20 000 empty texts, 78 KB of a request, over 2 000 rows was
+1.3 GB counted as none and ended a server of 1 GB for a token that may only
+read, and `set t {m.a: m, m.b: m}` 24 times over a row's `{}` the same.
+16 MiB are half a million values of no length, or a quarter of a million
+members of an object; the browser module, whose values take 16 bytes,
+counts a server's 32, or it would take what a server refuses. A copy has no
+room to spare, so its lengths are what it takes; an allocation's own 16
+bytes or so are left out.
+
 *What a statement makes over all its rows, past what it was given, is at
 most 256 MiB* (`query::MAX_MADE_OVER`, `Made`). Each row within 16 MiB, their
 number multiplied it: 5 000 rows of 4 KB marked with two tags of 1 KB, a
 request of 2 KB, ended a server of 2 GB for a token that may only read;
 `select $1 as x` of 1 MB over 2 000 rows one of 512 MB; `set t {s: s + s}`
 20 times over 200 rows of 16 bytes, 0.6 KB, one of 2 GB, each row at 16 MiB
-and none past it. Counted are the tags around a text's marks, or the 96
-bytes a mark given as its two offsets is in memory; of a column, an `order` key, a group's key and
-folds and a value `count(distinct ...)` keeps, the bytes that can have come
-of the statement's own literals and parameters (`Expr::given`), never more
-than the value has; and what a `set`'s rows grow by, in the store's own
-bytes. What the statement was given is its own once: a parameter as long as
-a body may be goes into one row, and an upsert writes the documents of its
-request over the rows it finds. The rows' own bytes are not counted, nor
-fewer than 256 a row (`MADE_FREE`): `slug + '.html'` counts nothing. Past it
-the statement is refused, saying to ask for fewer rows, and its block put
-back.
+and none past it. Counted is what stays in memory, as it stands there:
+
+- the tags around a text's marks, or the 96 bytes of a mark given as its two
+  offsets;
+- of a column, an `order` key, a group's key and folds, the memory that can
+  have come of the statement's own literals and parameters (`Expr::given`),
+  never more than the value takes. What answers a number or a bool holds
+  none of what it was given: counted as the parameter it was worked out of,
+  `min(cosine(embed, $1)) group doc` over 768 dimensions was refused from
+  some 44 000 documents on, where 50 000 take 41 MB to answer;
+- of a value `count(distinct ...)` keeps, its encoding, which is what it is
+  kept in;
+- what a `set`'s rows grow by, in the store's own bytes: a row stays there
+  as the record it is written in, and as values only while it is written.
+  Where a statement is bound to the write its rows are kept as values to the
+  end, and what they grew by is counted so (`Woken::keep`).
+
+What the statement was given is its own once: a parameter as long as a body
+may be goes into one row, and an upsert writes the documents of its request
+over the rows it finds. The rows' own values are not counted, nor 256 bytes
+of each row, about what a row of an answer takes itself (`MADE_FREE`):
+`slug + '.html'` counts nothing, and a list gives its rows nothing to count
+while its literals and parameters are 256 bytes together. Past the bound the
+statement is refused, saying to ask for fewer rows, and its block put back.
 
 The bound is the default of `--http-max-answer-bytes`. At 32 MiB, where it
 first stood, `set t {b: a}` and `set t {full: first + ' ' + last}` over a

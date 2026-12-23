@@ -65,8 +65,11 @@ for one row -- a `+`'s text, a marked text, a `set`'s copies of the row's
 own values -- [is at most 16 MiB](../../docs/design/crates.md#limits)
 (`query::MAX_MADE`), a tag 1 024 bytes, and over all its rows 256 MiB past
 what it was given (`query::Made`: what its parameters and tags put into
-each, what a `set`'s rows grow by), refused before it is made; a value the
-request gives, `new.f` among them, is as long as it came. A function or an
+each, what a `set`'s rows grow by), refused before it is made; both are
+memory (`Value::held`, 32 bytes a value and its text), never the bytes a
+value is written in, and a value the request gives, `new.f` among them, is
+as long as it came. A function that answers a number of a long value joins
+`query::MEASURES`. A function or an
 operator that comes to make a text or a list from others asks the first,
 whatever comes to keep a computed value a row or a group the second, and
 counts the rows left before it keeps more once told to (`Made::rest_due`).
