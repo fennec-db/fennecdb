@@ -21552,9 +21552,8 @@ impl<'q> Filter<'q> {
 
     #[inline(never)]
     fn read_paths(&self, id: DocId, vals: &mut Vec<Value>) -> Result<()> {
-        // One path alone is a row's own read (`Reader::units`).
         #[cfg(feature = "statements")]
-        if self.told && self.paths.len() > 1 {
+        if self.told {
             return self.read_told(id, vals);
         }
         #[cfg(not(target_arch = "wasm32"))]

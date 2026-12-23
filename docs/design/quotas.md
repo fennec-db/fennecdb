@@ -802,7 +802,7 @@ folded and searched once. Each pass is left that of each row anew.
 | SQL's `like` | 1 a step, and for 4 bytes passed looking for a letter |
 | a text made the key of a set, or folded for one | 1 for 6 bytes, for 3 |
 | a list looked through | 5 a value |
-| a path into a json field | 6, 4 for each member before it, and 1 for 2 bytes of a list or an object among them |
+| a path into a json field, but one alone in a list, a group or an aggregate | 6, 4 for each member before it, and 1 for 2 bytes of a list or an object among them |
 | a text copied into an expression, joined, or read by a function | 1 for 64 bytes each time |
 | a text marked by `snippet()` or `highlight()` | 2 a byte |
 | two rows' keys compared by an `order` | [as far as they are the same](#what-an-order-compares) |
@@ -817,20 +817,29 @@ value held until the statement is answered is charged as memory, a row for 128
 bytes from half a kilobyte on and nothing of a row's own left out: a computed
 column, a group's `max` (`call::kept`).
 
-*What the telling costs a row*, 2% of a scan's cycles at the most, is one question
+*What the telling costs a row*, 2% of a scan's cycles or thereabouts, is one question
 where the value is ordinary: whether it is long. A text is told of from the length
 on at which the filter's searches of it come to a kilobyte
 (`weigh::telling`): 1 024 bytes for one `~`, less by as many as there are and by how
-often each goes back. A filter's paths are told together, from half of a row's own on
-(`call::FEW`); a field an expression reads, from a kilobyte; the steps of a `like` as
-it goes back over the text, not a character at a time. Telling of every text searched
-and every path read, `like` over names of 16 bytes took 7% more instructions and
-6.5% more cycles, one path 8 and 2. Now, over twenty thousand to a million rows, a
-scan by `~`, `like`, a list of texts or a path takes 0.0 to 1.5% more cycles than one
-no budget holds, a computed column up to 2.3, a page in order up to 1. What no budget
-holds asks nothing: a filter binds to the tests it did, and an expression reads its
-row by an access of its own (`StoreRow`'s `TOLD`); asked of each field read whoever
-called, `case` took 2% more. (`a_long_text_is_charged_each_time_it_is_searched`,
+often each goes back. A field an expression reads is told from a kilobyte; the steps
+of a `like` as it goes back over the text, not a character at a time; a pass's paths
+together, from half of a row's own on (`call::FEW`), and one alone in a list, a group
+or an aggregate never: told of, a group by one took 2.7% more cycles, and it takes
+less than the value it is in read whole, which is a row's own read
+([charged too little](#charged-too-little)). Telling of every text searched and every
+path read, `like` over names of 16 bytes took 7% more instructions and 6.5% more
+cycles, one path 8 and 2. Now, over twenty thousand to a million rows, against main: a
+scan by `~`, `like`, a list of texts, one path or five takes 0.7% fewer cycles to 2.1%
+more, an aggregate or a group 2.0% fewer to 1.8% more, a page in order from 36% fewer
+to 2.8% more -- 4.8% by texts of 4 KB, of which 3.0 with no budget and not an
+instruction more -- a computed column 1.2 to 2.4% more, the most by `len` of texts of
+300 bytes. Of three alignments of the code each moved these by up to one.
+
+What no budget holds asks nothing: a filter binds to the tests it did, and an
+expression reads its row by an access of its own (`StoreRow`'s `TOLD`); asked of each
+field read whoever called, `case` took 2% more. Over the same rows it takes from 4.6%
+fewer cycles to 2.4% more where nothing it runs is new, for 0.5% fewer instructions to
+1.7% more. (`a_long_text_is_charged_each_time_it_is_searched`,
 `a_path_is_charged_its_walk`, `a_text_worked_out_is_charged_its_length`,
 `marking_a_text_is_charged_its_length`, `a_set_of_many_paths_is_charged_what_it_moves`).
 
@@ -955,8 +964,9 @@ token's request lowers `--request-max-rows`, which holds it in proportion.
 +44 of the shell's 5 647 and +48 of the slim one's 3 147: the weighing, what a row's
 own values are told by, a page's runs, names looked up, and the charges where rows
 are examined, since a refusal cannot be added in 1.x. The browser module, which holds
-no budget, takes none of it: 29 bytes more of 893 274, and 28 of the build without
-the indexes, for a group's parameters laid out once.
+no budget, takes none of it: 50 bytes more of 893 274, and 33 of the build without
+the indexes, for a group's parameters laid out once and the names a list, a group, a
+`having` and an `order` share looked for by one loop of each.
 
 *Many names are looked up.* Each path a filter or a list names was looked for among
 those before it, and each column's name, by the parser and again by the run, before
@@ -1112,7 +1122,7 @@ request, each answered 200:
 |---|---|---|
 | a filter, an `order` and a computed column, each just within the weight a clause is left (`FREE`) | 4.1 us | 37 s, ten statements over a million rows in a `/batch` |
 | one clause just within it: a kilobyte searched once by `ilike` | 1.6 us | 16 s |
-| a row's own read, charged one whatever the row holds: a list of fifty texts; a text of 40 KB; one of a megabyte | 2.8 us; 2 us; 0.05 ms | 28 s; 20 s; 500 s |
+| a row's own read, charged one whatever the row holds: a list of fifty texts; a text of 40 KB; one of a megabyte; one path a list, a group or an aggregate reads, by the members before it, 11 ns each | 2.8 us; 2 us; 0.05 ms; 5 us of five hundred | 28 s; 20 s; 500 s; 50 s |
 | `group` by a field no two rows share, with five aggregates; `order` by five short texts, seven computed columns, no `limit` | 850 B; 266, 291 B | 8.5 GB; 2.7, 2.9 GB, of ten million rows |
 
 *A row's own read*, once a pass, is 96 ns where a row holds what rows mostly do. A

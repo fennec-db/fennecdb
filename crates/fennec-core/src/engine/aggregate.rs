@@ -255,7 +255,8 @@ impl<'q> Reader<'q> {
             let kept = |c: &Calc| matches!(c, Calc::Expr(e) if weigh::is_long(e));
             self.keeps = held && self.calc.iter().any(|(c, _)| kept(c));
             // One path alone takes less than the value it is in read whole,
-            // which a row's own charge covers whatever it holds.
+            // which a row's own charge covers whatever it holds: told of, a
+            // group by one was 2.7% more cycles.
             self.told = !self.uses.is_empty() || self.keeps || self.paths.list.len() > 1;
         }
         n
