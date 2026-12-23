@@ -338,6 +338,25 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             ]),
         ),
         row(
+            "what a statement makes over all its rows",
+            vec![n(query::MAX_MADE_OVER)],
+            "query::MAX_MADE_OVER",
+            Held::Driven(&[
+                (
+                    "crates/fennec-core/tests/made.rs",
+                    "marks_add_up_over_the_rows",
+                ),
+                (
+                    "crates/fennec-core/tests/made.rs",
+                    "a_parameter_is_copied_into_so_many_rows",
+                ),
+                (
+                    "crates/fennec-core/tests/made.rs",
+                    "what_a_set_makes_adds_up_over_its_rows",
+                ),
+            ]),
+        ),
+        row(
             "a tag of highlight() or snippet(), its ellipsis",
             vec![n(query::MAX_TAG)],
             "query::MAX_TAG",

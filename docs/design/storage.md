@@ -1150,7 +1150,9 @@ Now the array is a suffix of that array -- main's, below -- ending where
 it ends and starting at a floor, at first 1, `dense[id - floor]`: a
 lookup is still a subtraction and a compare (`IdIndex::slot`), and the
 sparse map holds the ids main's holds, under main's floor of its own
-(`sparse_floor`). The floor rises only by a cut, once the array's first half holds
+(`sparse_floor`). So for the 2^18 slots an array spans whatever it holds;
+past them it ends within main's, the ids it leaves out in the map
+([Ids far apart](#ids-far-apart)). The floor rises only by a cut, once the array's first half holds
 no location: the empty run it starts with is half of it or more
 (`IdIndex::cut_due`). The cut drops that run up to the first held slot,
 so each slot is cut once and no more are moved than are cut, and never
@@ -1173,7 +1175,9 @@ in the map.
 **Main's room.** The index's allocations are never more than main's for
 the same writes, in any order: its array's capacity, 12 bytes a slot,
 and each map's buckets for its capacity, a `(DocId, Loc)` and a control
-byte each and a group of control bytes (`map_bytes`). At a floor of 1 the
+byte each and a group of control bytes (`map_bytes`). One thing is over:
+the sparse ids in order, 8 bytes each and 16 at the most, which a walk
+leaves behind it where main's made them anew at each. At a floor of 1 the
 array is main's, its allocation too. Above it the index keeps main's
 array's allocation, `room`, as `Vec` grows it from the same writes --
 twice the room or the length asked, 4 slots at least -- and grows its own
@@ -1212,9 +1216,10 @@ plus 1 -- is kept in a map of its own (`under`) until an open, a
 checkpoint or a compact takes it back in. Every walk gives those ids
 first (`IdIndex::walk`, and `in_turn::places`, which lays them before the
 dense slots): every walk gives the ids ascending, as main's does. A
-checkpoint's and a compact's relocation never meets one: each lays the
-index out first, so the branch `relocate` kept for them is an assertion.
-A walk gives them from its sparse part, out of line, and then hands the
+checkpoint's and a compact's relocation lays the index out first, and so
+meets one only where that left it apart, the array out of proportion to
+its rows with it in ([Ids far apart](#ids-far-apart)): `relocate` moves
+those first, in the ids' order. A walk gives them from its sparse part, out of line, and then hands the
 dense slots to its own loop (`Walk::next`): given a slot at a time by the
 sparse part, a walk of a million ids took 17% longer while any id was
 below the floor; it takes 2.05 ms with five there as with none.
@@ -1415,9 +1420,12 @@ the file, compacts in memory, opens and relocations, and ids below a
 raised floor written and deleted in no order with walks between, their
 map grown with tombstones in it and their list holding ids deleted since
 it was sorted. After every write, and after the walks that sort the
-list, the index's bytes are at or under main's, its end main's, its room
+list, the index's bytes are at or under main's, and the sparse ids'
+order beside them within 17 an id; its end main's, its room
 main's at a floor of 1 and main's room past the floor above it, its
-sparse map main's to its room and its floor; after each phase every live
+sparse map main's to its room and its floor -- where main's array spans
+more than 2^18 slots its end within main's, and the bytes under main's
+still; after each phase every live
 id reads back, in order from any id, and at each block's first write the
 empty run the array starts with is under half of it. Its 40 seeds of 60
 phases pass by default, in 30 s of a debug build, and 1 000 with
@@ -1536,14 +1544,59 @@ The rows a collection gains pay for a stretch that was out of proportion,
 so the map's doubling looks whether the array may take it back in
 (`IdIndex::take_over`, `DocMap::take_over`): without it, 100 000 rows a
 hundred ids apart, an import of the rows left of ten million, put every row
-after them into the map for good, sorted by every walk. The browser
-module's documents' maps are left to theirs, a lookup slower. 200 000 rows
-300 ids apart, two hashed fields and a sorted one: 911 MB to 128, a `put`
-of 100 000 in 30 ms for 80, a scan 25 for 48 -- and a `count` of half of
-them by the sorted field, which looks each row's id up, 2.6 for 1.6: a
-map's probe for an array's slot, the one thing the array gave. At ids next
-to one another, up to 64 apart or past the gap nothing moved: an insert is
-1 instruction more, 7 with a gap.
+after them into the map for good. It takes back what lies within the gap
+of its end, or within `reach`, the last id main's array would have gone on
+to: with the gap asked alone, 18 of 3 000 rows 1 000 ids apart deleted just
+past the end left a hole no later look got over, and the 200 000 rows that
+came after, next to one another, stayed in the map. Never past main's end,
+so the array is no larger than it was: rows from ten million on beside a
+thousand from 1 are in the map as they were, whatever their number. And
+only as the map doubles: a write that would grow the array over an id
+waiting in the map goes there too. Taking those in at each such write
+looked through the whole map for it, 0.5 us a row of a load in no order.
+The browser module's documents' maps are left to theirs, a lookup slower.
+
+*The map's ids in order.* A walk collected the map's ids and sorted them
+before it gave the first. Few collections had any there; with rows 65 to
+4 096 ids apart in it, `get t limit 20` over a million rows took 5 to 9 ms
+for 0.011, a queue's `set ... limit 1` 8.5 for 0.002, and a request's row
+budget, charged for slots, saw neither. So the first walk that reaches them
+leaves them in order (`IdIndex::order`, a `Bucket` of runs, what a `@hash`
+value's ids are kept in: [indexes.md](indexes.md#hash-buckets)), and each
+walk after starts at its place, found by halving. A new row's id is
+appended. One written or deleted among the others is put in its run,
+0.07 us among 100 000, for as long as walks read the list: once a sixteenth of it has
+changed with no walk between it is let go of, what those cost by then being
+about what sorting it again does, so a load in no order after a scan pays
+one sort at most. The browser module keeps one list, all of which a change
+in the middle moves, and lets it go after 16. The ids alone, each looked up
+in the map as the walk gives it: with the locations beside them, as the
+list of the ids below the floor has them, every `set` would have had its
+place to find. An app's snowflake ids, in the map always, gain most: a page
+of 20 of 100 000, 1 600 us before, 2.5; put one and claim one 1 246, 2.8.
+The first walk after an open still sorts them, 0.4 ms at 100 000 and 6 at a
+million, once.
+
+*The map's hash.* A map's probe is what an array's slot gave: `match` reads
+a document's length for each posting, a filtered `near` its node, an
+index's rows their locations. SipHash was most of it. The three maps of ids
+hash an id by one multiply now (`maps::IdKeys`), the halves of the product
+xored, with a number drawn at random for each map so that no writer
+chooses ids that fall together; the browser module and a simulation have no
+randomness to draw. So rows in the map before and after this gained: at
+snowflake ids `match` 1 115 -> 665 us, a filtered one 808 -> 408, a
+filtered `near` 30 -> 19, a `count` by a `@sorted` range 429 -> 144 to 208.
+
+What is left of the cost, over rows 300 ids apart (60 000 of them, `match`
+and `near` of ten): `match` of a word 690 us for 690, of three 1 545 for
+1 425; `match` under a `@hash` filter 415 for 318, `near` under it 18 for
+15; a `count` of half the rows by the sorted field 205 for 89, a location
+each. The rest is quicker than it was, the slots between no longer
+walked nor held in the cache: a facet 3.3 ms for 9.2, a `group` by the scan
+5.7 for 15.9, a computed column over every row 15.7 for 26. 200 000 such
+rows, two hashed fields and a sorted one, take 128 MB for 911. At ids next
+to one another, up to 64 apart, nothing moved: an insert is 1 instruction
+more, 7 with a gap.
 
 *A rebuild of the id index* -- an open's, a checkpoint's, a compact's --
 took every id below the floor back into the array, from the lowest: a queue
@@ -1602,7 +1655,8 @@ and so did a graph's where nothing rebuilt it: a native database with no
 compactor, a page that never compacts.
 
 Now each map's array has a floor, the id floor's design where it fits.
-The array is a suffix of main's, ending where it ends: `dense[id -
+The array is a suffix of main's, ending where it ends -- past 2^18 slots
+within it, [Ids far apart](#ids-far-apart) --: `dense[id -
 floor]`, a lookup a subtraction and a compare (`DocMap::get`), the
 sparse map main's -- the ids it holds, the same inserts and deletes, a
 sparse number the array grows over left in it until its id is written
@@ -1729,7 +1783,8 @@ written over, blocks put back, room reserved and given back, maps
 cleared. After every write the map's bytes are at or under main's as
 `id_floor_tests`' counting allocator reads them, its end main's, its room
 main's at a floor of 1 and main's room past the floor above it, its sparse
-map main's to its room and its count main's; after each phase every id
+map main's to its room and its count main's -- past 2^18 slots its end
+within main's, the bytes under main's still; after each phase every id
 reads back from both and the map's entries are the model's. Its 40 seeds
 make 3 474 cuts, write 37 096 ids below a floor and drop 10 floors, in 40
 s of a debug build; `FENNEC_DOC_FLOOR_SEEDS` runs more,

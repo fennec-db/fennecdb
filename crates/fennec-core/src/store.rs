@@ -557,11 +557,11 @@ struct Sorted {
 /// The ids of the sparse map ascending ([`IdIndex::order`]): made by the
 /// first walk that reaches them, and kept through the writes after it. A
 /// walk sorted them all before it gave the first, so a page of 20 of a
-/// million rows a hundred ids apart took 9 ms, a queue's `set ... limit 1`
-/// as long, and each scan of an app's snowflake ids: now 5 us, the first
-/// one apart. Ids come mostly in order, which an append takes; one written
-/// or deleted among the others costs its place found and a run moved,
-/// 0.1 to 0.2 us, so the list is let go of once a sixteenth of it has
+/// million rows a hundred ids apart took 5 to 9 ms, a queue's `set ...
+/// limit 1` as long, and each scan of an app's snowflake ids: now 3 to 11
+/// us, the first one apart. Ids come mostly in order, which an append
+/// takes; one written or deleted among the others costs its place found and
+/// a run moved, 0.07 us among 100 000, so the list is let go of once a sixteenth of it has
 /// changed since a walk last read it: what a load in no order paid by then
 /// is what sorting it again costs. The ids alone, a walk looking each one's
 /// location up: kept beside them, every write over one had them to find.
@@ -1580,7 +1580,9 @@ impl Iterator for Walk<'_> {
 /// Its array has a floor, as the id index's has
 /// (docs/design/storage.md#the-documents-maps): a suffix of main's -- the
 /// array from id 1 that 0.2.0 kept, a slot for every id a collection whose
-/// ids climb ever gave -- ending where it ends, from a floor a cut raises
+/// ids climb ever gave -- ending where it ends, or past [`DENSE_FREE`]
+/// slots within it, the ids out of proportion in the sparse map
+/// (docs/design/storage.md#ids-far-apart), from a floor a cut raises
 /// once its first half holds no number ([`Self::cut_before`]), never past
 /// the next new id, and never inside a block: the engine asks at a block's
 /// first write to the collection, and a replica's first frame for it since
@@ -1589,9 +1591,10 @@ impl Iterator for Walk<'_> {
 /// outside, or a graph's node linked after the cut -- waits in `under`
 /// until that map costs more than the floor's slots, and then the floor
 /// drops to 1 in one step, main's array in main's room ([`Self::dropped`]).
-/// The sparse map is main's, the ids it holds and its room: every insert
-/// and delete reaches it as main's did. So its bytes are at or under
-/// main's for every order of writes (`store::doc_floor_tests`).
+/// The sparse map is main's within those slots, the ids it holds and its
+/// room: every insert and delete reaches it as main's did. Its bytes are at
+/// or under main's for every order of writes `store::doc_floor_tests`
+/// draws, past them too.
 ///
 /// Simpler than the id index's floor where its owners let it be: nothing
 /// walks it, so the ids below the floor need no sorted list; and nothing
@@ -3957,16 +3960,23 @@ impl Store {
 
     /// What [`Self::pinned`] copies, the id index, and the list of the ids
     /// below the floor where the index has not sorted it: the copy's first
-    /// walk sorts it there, an id and a location each. Left out, a pin of
-    /// an index whose adds had let its list go held 20 bytes an id more
-    /// than its budget was charged.
+    /// walk sorts it there, an id and a location each, and the sparse ids
+    /// where no walk left them in order. Left out, a pin of an index whose
+    /// adds had let its list go held 20 bytes an id more than its budget
+    /// was charged.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn pinned_bytes(&self) -> usize {
         use std::mem::size_of;
         let unsorted = (self.index.under.as_deref())
             .filter(|u| u.sorted.get().is_none())
             .map_or(0, |u| u.map.len());
-        self.index.bytes() + unsorted * (size_of::<DocId>() + size_of::<Loc>())
+        let unordered = match self.index.order.get() {
+            Some(_) => 0,
+            None => self.index.sparse.len(),
+        };
+        self.index.bytes()
+            + unsorted * (size_of::<DocId>() + size_of::<Loc>())
+            + unordered * size_of::<DocId>()
     }
 
     /// A store the rewrite wrote no data record for: nothing live, and no

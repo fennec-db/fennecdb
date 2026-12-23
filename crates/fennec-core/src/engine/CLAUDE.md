@@ -231,55 +231,58 @@ between](../../../../docs/design/storage.md#ids-far-apart): an id is any
 number to 2^63 - 1 its writer gives. The id index's and a `DocMap`'s array
 leaves slots empty only in proportion to what it holds (`in_proportion`:
 2^18 slots, or 64 an id), the rest in the map until the rows since pay for
-the stretch (`take_over`, asked as the map doubles); a rebuild leaves the
-ids below the floor apart past the same proportion; a facet's set is bits
-of 128 bytes a row at most, else a table of blocks whose hash no writer
-knows (`Members`). Never size a list or a loop by an id, a difference of
-ids or a number a statement gives without asking it against the rows or a
-bound first. `Store::allocate_id` hands out none past 2^63 - 1.
-`tests/far_ids.rs` holds them.
+the stretch (`take_over`, asked as the map doubles, and no further than
+main's array reached); a rebuild leaves the ids below the floor apart past
+the same proportion. The map's ids are sorted by the first walk alone and
+kept in order through the writes after it (`Order`): never by each. A
+facet's set is bits of 128 bytes a row at most, else a table of blocks
+whose hash no writer knows (`Members`). Never size a list or a loop by an
+id, a difference of ids or a number a statement gives without asking it
+against the rows or a bound first. `Store::allocate_id` hands out none past
+2^63 - 1. `tests/far_ids.rs` holds them.
 
-A collection's id index sheds its dead ids alike, in memory: its array
-is a suffix of main's -- the array from id 1 that 0.2.0 kept -- ending
-where it ends, from a [floor](../../../../docs/design/storage.md#the-id-floor)
-a cut raises once its first half holds no id (`IdIndex::cut_due`, a count
-taken on to the first held slot when asked, never a walk), never past the
-next new id, and its sparse map main's, floor and all. The cut runs at a
+A collection's id index sheds its dead ids alike, in memory: its array is a
+suffix of main's -- the array from id 1 that 0.2.0 kept -- ending where it
+ends, or past 2^18 slots within it (above), from a
+[floor](../../../../docs/design/storage.md#the-id-floor) a cut raises once
+its first half holds no id (`IdIndex::cut_due`, a count taken on to the
+first held slot when asked, never a walk), never past the next new id, and
+within those slots its sparse map main's, floor and all. The cut runs at a
 block's first write to the collection (`Block::remember`) or a replica's
 first frame for it since its records landed (`remember_frame`), never
-inside a block: a put-back would point an id below it. No write lowers it
-a step: an id written below it waits in `under` until a rebuild, or until
+inside a block: a put-back would point an id below it. No write lowers it a
+step: an id written below it waits in `under` until a rebuild, or until
 that map's buckets and its walks' sorted list (`Under::sorted`, counted at
 its most) pass the floor's slots in bytes, asked at every write below it,
 and it drops to 1 in main's room (`IdIndex::over_floor`,
-`IdIndex::dropped`), a copy paid for by the writes since the cut before
-it, one at most a cut. An open, a checkpoint and a compact lay the index
-out as main's would and cut it by the same rule (`Store::rebuild_ids`),
-never as a layout of their own: one past main's reach moved every id into
-the map under the write lock, 1.2 s at 10 million rows. The array's
-allocation stays within main's room past the floor (`IdIndex::room`,
-`grow`, `cut`), so the index's bytes are at or under main's for every
-order of writes. A lookup stays a subtraction and a compare, and a walk
-costs the array and the ids below the floor, read from a list sorted
-once after each add, which a pin's copy takes as it stands
-(`Clone for Under`, charged sorted or not by `Store::pinned_bytes`):
+`IdIndex::dropped`), a copy paid for by the writes since the cut before it,
+one at most a cut. An open, a checkpoint and a compact lay the index out as
+main's would, but for the proportion, and cut it by the same rule
+(`Store::rebuild_ids`), never as a layout of their own: one past main's
+reach moved every id into the map under the write lock, 1.2 s at 10 million
+rows. The array's allocation stays within main's room past the floor
+(`IdIndex::room`, `grow`, `cut`), so the index's bytes are at or under
+main's for every order of writes, but for the 8 bytes a sparse id of a
+walk's order. A lookup in the array stays a subtraction and a compare, and
+a walk costs the array and the ids outside it, those below the floor read
+from a list sorted once after each add, which a pin's copy takes as it
+stands (`Clone for Under`, charged sorted or not by `Store::pinned_bytes`):
 adds and walks taking turns sort them all at every walk, where main sorts
-nothing, the drop bounding them at F/8 to F/4 ids below a floor F, 4.6 ms
-a walk at 114 688, the most below 600 001.
-`store::id_floor_tests` drives main's own index beside it and holds every
-id read back, the layout main's and the bytes, as a counting allocator
-reads them, at or under main's after every write. The text index's
-lengths and a graph's nodes (`DocMap`) take [the same
-floor](../../../../docs/design/storage.md#the-documents-maps), cut where
-the id index is (`Collection::cut_doc_maps`) by the same rule, their
-array within main's room and their sparse map main's. An index that
-comes to keep a `DocMap` joins `cut_doc_maps`, or its map keeps a slot
-for every id again, and asks its cut nowhere else. An id written below
-the floor waits in a map apart until that outweighs the floor's slots and
-the floor drops to 1. Nothing walks them and their indexes are built
-anew, so no sorted list and no rebuild of their own;
-`store::doc_floor_tests` holds them to main's map as `id_floor_tests`
-holds the index, `engine::doc_floor` the cuts to a block's first write.
+nothing, the drop bounding them at F/8 to F/4 ids below a floor F, 4.6 ms a
+walk at 114 688, the most below 600 001. `store::id_floor_tests` drives
+main's own index beside it and holds every id read back, the layout main's
+and the bytes, as a counting allocator reads them, at or under main's after
+every write. The text index's lengths and a graph's nodes (`DocMap`) take
+[the same floor](../../../../docs/design/storage.md#the-documents-maps),
+cut where the id index is (`Collection::cut_doc_maps`) by the same rule,
+their array within main's room and their sparse map main's. An index that
+comes to keep a `DocMap` joins `cut_doc_maps`, or its map keeps a slot for
+every id again, and asks its cut nowhere else. An id written below the
+floor waits in a map apart until that outweighs the floor's slots and the
+floor drops to 1. Nothing walks them and their indexes are built anew, so
+no sorted list and no rebuild of their own; `store::doc_floor_tests` holds
+them to main's map as `id_floor_tests` holds the index, `engine::doc_floor`
+the cuts to a block's first write.
 
 **[A file is compacted before it outgrows the page cache](../../../../docs/design/storage.md#compaction-and-the-page-cache)**
 (`CompactPolicy::memory`) so its live records fit the cache's room

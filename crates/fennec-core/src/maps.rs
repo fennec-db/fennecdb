@@ -532,8 +532,8 @@ impl Hasher for Fx {
 pub type ById<V> = HashMap<DocId, V, IdKeys>;
 
 /// What builds a [`ById`]'s hashers. An id is one word, which one multiply
-/// spreads over every bit: SipHash took 10 of the 15 ns a lookup among
-/// 100 000 took, and a `match` looks one up a posting. An id is whatever
+/// spreads over every bit: SipHash took 10 of the 17 ns a row's location
+/// took among 60 000, and a `match` looks an id up a posting. An id is whatever
 /// its writer gives, so natively both what it is xored with and what it is
 /// multiplied by come of a number drawn at random for the map, as a facet's
 /// table's is (`members.rs`): chosen without it, ids to collide are chosen

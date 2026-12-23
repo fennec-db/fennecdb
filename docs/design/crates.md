@@ -796,16 +796,46 @@ times over, 900 bytes, doubled 80 KB of text past the memory of any server,
 around each of 20 000 words -- each the process gone, for a token that may
 write, or read, one row. Each is refused before it is made, in a write with
 its block put back. A value a `put` or a `set` is given is as long as it
-came, up to a document's 4 GiB: only what is computed from a row is held.
+came, up to a document's 4 GiB, whatever hands it on: a parameter, a
+literal, an upsert's `new.body` and SQL's `excluded.body`, `coalesce($1,
+body)` -- what an expression makes is held past the bytes it was given
+(`Calc::given`), or a sync of 17 MiB documents went in once and was refused
+at its second run. Only what is computed from a row is held.
 The bound is MongoDB's whole document rather than the 64 MiB a body may be,
 since a row being written is held several times over -- the row as it was,
 the value, the document, its record -- 0.4 GB at 64 MiB and 0.11 at 16. A
 tag of `highlight()` or `snippet()`, and an ellipsis, is at most 1 024 bytes
 (`MAX_TAG`): under the 16 MiB alone, a page of 1 000 rows made 16 GB.
-What a `select` lists over and over (`s as a, s as b, ...`), and a
-parameter written many times, grow with the statement's own text and are
-not held here: the answer's ceiling refuses them once made
-([http.md](http.md#an-answers-ceiling)). Held by `made.rs`.
+Held by `made.rs`.
+
+*What a statement makes over all its rows, past what it was given, is at
+most 32 MiB* (`query::MAX_MADE_OVER`, `Made`). Each row within 16 MiB, their
+number multiplied it: 5 000 rows of 4 KB marked with two tags of 1 KB, a
+request of 2 KB, ended a server of 2 GB for a token that may only read;
+`select $1 as x` of 1 MB over 2 000 rows one of 512 MB; `set t {s: s + s}`
+20 times over 200 rows of 16 bytes, 0.6 KB, one of 2 GB, each row at 16 MiB
+and none past it. Counted are the tags around a text's marks, or 32 bytes
+for a mark given as offsets; of a column, an `order` key, a group's key and
+folds and a value `count(distinct ...)` keeps, the bytes that can have come
+of the statement's own literals and parameters (`Expr::given`), never more
+than the value has; and what a `set`'s rows grow by, in the store's own
+bytes. What the statement was given is its own once: a parameter as long as
+a body may be goes into one row, and an upsert writes the documents of its
+request over the rows it finds. The rows' own bytes are not counted, nor
+fewer than 256 a row (`MADE_FREE`): `slug + '.html'` counts nothing. Past it
+the statement is refused, saying to ask for fewer rows, and its block put
+back. At 64 MiB the 200 rows took 0.5 GB before they were refused, a `set`
+holding each row in the store and in its block's record beside the one it
+was; at 32 they are refused at 250 MB, and every request above answers 400
+under 512 MB, in 10 to 600 ms. So a `set` filling a new field from the
+others over many rows of long text goes a `limit` of them at a time.
+
+What a `select` lists over and over (`s as a, s as b, ...`) and one
+parameter written many times in a `put` grow with the statement's own text,
+a row's bytes or the parameter's for each time it names them, and are not
+held: the answer's ceiling refuses the first once made
+([http.md](http.md#an-answers-ceiling)). So do a `lookup`'s children beside
+each parent that leads to them, by the rows.
 
 *An expression tree is at most 512 levels deep, however it was made*
 (`query::MAX_EXPR_DEPTH`, `Expr::depth`): the nodes on its longest path
