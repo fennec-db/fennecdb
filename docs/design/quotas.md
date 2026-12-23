@@ -713,9 +713,16 @@ repeated value makes them, each is read once: a thousand times one that 20 000
 rows hold, 247 ms before, is 4
 (`a_value_repeated_in_a_list_reads_its_bucket_once`, by the room the ids took).
 
-*Still by the row alone*: the rest of what a statement writes and a row is asked.
-An `or` of a thousand equalities, written as a tree 10 deep, takes 9 us a row, and
-a thousand aggregates 25, charged one.
+*Still by the row alone*: the rest of what a statement writes and a row is asked,
+which leaves minutes inside the default bound (the independent recheck's
+figures, the same on main). An `or` of a thousand equalities, written as a tree 10
+deep, takes 9 us a row, charged one: ten of them over a million rows in one
+`/batch` were answered after 94 s. A thousand aggregates take 22 to 25 us; a
+condition reading a long text parameter takes its length at every term, 69 s for
+one row of a hundred thousand terms over 10 MB; and a dense `near` is charged the
+rows it returns whatever its `ef`, 65 ms for one row at `ef 1000000`. A refusal
+cannot be added in 1.x, so these are to be charged before 1.0, in a change of
+their own.
 
 *What pays nothing new.* A `match` or a `near` of under 32 lists, within what its
 budget leaves uncharged. That is 25 words of an index of words, or 25 dimensions;
