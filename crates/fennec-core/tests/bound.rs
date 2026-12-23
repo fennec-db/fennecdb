@@ -681,6 +681,7 @@ fn a_set_over_many_rows_keeps_the_few_that_pass() {
 /// given 40 000 empty texts each are 40 KB a row written, and 1.3 MB kept.
 #[test]
 fn rows_kept_for_a_binding_are_counted_in_memory() {
+    fennec_ql::install();
     let mut db = Database::new();
     run(&mut db, "create collection t (n int, m json)").unwrap();
     run(&mut db, "create collection log (n int)").unwrap();

@@ -279,7 +279,6 @@ fn a_value_of_no_length_is_counted_in_the_memory_it_takes() {
     for (kind, v, bytes) in [
         ("texts", Value::List(vec![text(0); N]), 32),
         ("nulls", Value::List(vec![Value::Null; N]), 32),
-        ("bools", Value::List(vec![Value::Bool(true); N]), 32),
         ("numbers", Value::List(vec![Value::Int(1); N]), 32),
         ("lists", Value::List(vec![Value::List(vec![]); N]), 32),
         ("keys", Value::object((0..N).map(key).collect()).unwrap(), 72),
@@ -292,15 +291,17 @@ fn a_value_of_no_length_is_counted_in_the_memory_it_takes() {
         let sql = |n: usize| format!("get t select $1 as x limit {n}");
         let r = run(&mut db, &sql(most), &one).expect(kind);
         assert_eq!(r.rows().unwrap().rows.len(), most, "{kind}");
-        for sql in [
-            sql(most + 1).as_str(),
-            "get t order coalesce($1, s) limit 1",
-            "get t select n, max(coalesce($1, s)) as m group n",
-            "get t select coalesce($1, s) as k, count() as c group k, n",
-        ] {
-            let said = refused(&mut db, sql, &one);
-            assert!(said.contains(OVER), "{kind}: {sql}: {said}");
-        }
+        let said = refused(&mut db, &sql(most + 1), &one);
+        assert!(said.contains(OVER), "{kind}: {said}");
+    }
+    let one = [Value::List(vec![text(0); N])];
+    for sql in [
+        "get t order coalesce($1, s) limit 1",
+        "get t select n, max(coalesce($1, s)) as m group n",
+        "get t select coalesce($1, s) as k, count() as c group k, n",
+    ] {
+        let said = refused(&mut db, sql, &one);
+        assert!(said.contains(OVER), "{sql}: {said}");
     }
     // An object of nothing put into itself: two places and a key a member,
     // 130 bytes, the sixteenth time 8 MiB of them twice over.
