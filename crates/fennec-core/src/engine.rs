@@ -48,7 +48,7 @@ pub use bound::{HookRuns, Ran, Runs, RUNS_KEPT};
 #[cfg(feature = "statements")]
 mod call;
 #[cfg(feature = "statements")]
-pub(crate) use call::{branches, compared, copied, is_held, read, told};
+pub(crate) use call::{branches, compared, is_held, made, told};
 #[cfg(feature = "statements")]
 pub use call::{
     claims_carried, examined_across, examined_at_most, request_bound, Across, CallRead, Callee,
@@ -6078,9 +6078,26 @@ fn first_seen(seen: &mut HashIndex, key: &mut Vec<u8>, v: &Value) -> bool {
 fn read_source(store: &Store, id: DocId, (pos, keys): (usize, Option<&str>)) -> Result<Value> {
     Ok(match keys {
         None => store.read_field(id, pos)?,
+        #[cfg(feature = "statements")]
+        Some(keys) => Some(read_path(store, id, pos, keys)?),
+        #[cfg(not(feature = "statements"))]
         Some(keys) => store.read_path(id, pos, keys)?,
     }
     .unwrap_or(Value::Null))
+}
+
+/// The value at `keys` in row `id`'s json field at `pos`, told what its walk
+/// takes under a budget.
+#[cfg(feature = "statements")]
+#[inline(never)]
+fn read_path(store: &Store, id: DocId, pos: usize, keys: &str) -> Result<Value> {
+    if !is_held() {
+        return Ok(store.read_path(id, pos, keys)?.unwrap_or(Value::Null));
+    }
+    let mut v = [Value::Null];
+    store.read_paths_told(id, &[(pos, keys)], &mut v)?;
+    let [v] = v;
+    Ok(v)
 }
 
 /// The feature `kind` needs when this build was made without it
@@ -7027,13 +7044,31 @@ impl<'a> RowAccess for StoreRow<'a> {
     }
     fn field(&mut self, name: &str) -> Result<Value> {
         let at = source_or_err(self.schema, name, "")?;
-        read_source(self.store, self.id, at)
+        told_of(self.id, read_source(self.store, self.id, at))
     }
     fn text_order(&self, name: &str) -> TextOrder {
         self.schema
             .field(name)
             .map_or(TextOrder::BYTES, |f| f.text_order())
     }
+}
+
+/// `v`, read out of row `id` by its name for an expression, a budget told
+/// how long it is.
+#[cfg(feature = "statements")]
+#[inline(always)]
+fn told_of(id: DocId, v: Result<Value>) -> Result<Value> {
+    if let Ok(v) = &v {
+        call::copied(id, v)?;
+    }
+    v
+}
+
+/// No budget to tell.
+#[cfg(not(feature = "statements"))]
+#[inline(always)]
+fn told_of(_: DocId, v: Result<Value>) -> Result<Value> {
+    v
 }
 
 /// Access that uses the document as its source (on the put/update path).
@@ -7044,7 +7079,8 @@ impl<'a> RowAccess for DocRow<'a> {
     }
     fn field(&mut self, name: &str) -> Result<Value> {
         self.1.path_of(name)?;
-        Ok(self.0.at(name).cloned().unwrap_or(Value::Null))
+        let v = self.0.at(name).cloned().unwrap_or(Value::Null);
+        told_of(self.0.id, Ok(v))
     }
     fn text_order(&self, name: &str) -> TextOrder {
         self.1
@@ -16331,14 +16367,19 @@ impl Database {
         // found once a query.
         let mut sources = Vec::with_capacity(columns.len());
         let mut taken = vec![false; sel.marks.len()];
+        #[cfg(not(target_arch = "wasm32"))]
         let labels: Vec<String> = sel.marks.iter().map(|m| m.label()).collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        let is = |i: usize, col: &String| labels[i] == *col;
+        #[cfg(target_arch = "wasm32")]
+        let is = |i: usize, col: &String| sel.marks[i].label() == *col;
         // Where each computed column is, once they are many: looked for
         // among all of them, a list of 100 000 took 13 s for one row.
         #[cfg(not(target_arch = "wasm32"))]
         let placed: Option<crate::maps::Map<&str, usize>> = (sel.computed.len() > 32)
             .then(|| (sel.computed.iter().enumerate().map(|(i, k)| (&*k.name, i))).collect());
         for col in &columns {
-            let mark = (0..labels.len()).find(|&i| !taken[i] && labels[i] == *col);
+            let mark = (0..sel.marks.len()).find(|&i| !taken[i] && is(i, col));
             let calc = || sel.computed.iter().position(|k| k.name == *col);
             #[cfg(target_arch = "wasm32")]
             let calc = calc();
@@ -16360,7 +16401,12 @@ impl Database {
         // The computed columns, bound once a query: each row's fields they
         // read decoded in one pass, apart from the columns' own.
         let exprs: Vec<&Expr> = sel.computed.iter().map(|k| &k.expr).collect();
-        let mut calc = aggregate::Reader::new(c, &exprs, params)?;
+        // None of them asks for the parameters, which it would copy.
+        let given: &[Value] = match !cfg!(target_arch = "wasm32") && exprs.is_empty() {
+            true => &[],
+            false => params,
+        };
+        let mut calc = aggregate::Reader::new(c, &exprs, given)?;
         let mut calcs = Vec::with_capacity(exprs.len());
         for e in &exprs {
             calcs.push(calc.bind(e)?);
@@ -16677,7 +16723,9 @@ impl Database {
             rd.units(k >= ids.len()) + weigh::COLUMN * keys.len()
         })?;
         #[cfg(not(target_arch = "wasm32"))]
-        if in_runs(ids.len(), keys.len(), k, true) {
+        let long = !exprs.iter().all(|e| is_number(&c.schema, e));
+        #[cfg(not(target_arch = "wasm32"))]
+        if in_runs(ids.len(), keys.len(), k, long) {
             plan(|| {
                 format!(
                     "order: keys worked out of each row, {} matches, the first {k} kept",
@@ -18447,13 +18495,6 @@ fn test_each<const HELD: bool>(
         }
     }
     Ok(tested)
-}
-
-/// No budget to charge a list's comparisons to.
-#[cfg(not(feature = "statements"))]
-#[inline(always)]
-pub(crate) fn compared(_: DocId, _: usize) -> Result<()> {
-    Ok(())
 }
 
 /// No budget to charge what is evaluated once to.
@@ -20296,8 +20337,15 @@ struct Filter<'q> {
     passing: Vec<usize>,
     /// Where the paths' values begin in `vals`: past the fields'.
     paths_at: usize,
-    /// Whether a row is read out of line too: paths, or `passing`.
+    /// Whether a row is read out of line too: paths, `passing`, or what a
+    /// budget is told of it.
     out_of_line: bool,
+    /// Whether a budget holds it, and what it reads through of every row, but in
+    /// a part ([`weigh::weighed`]).
+    #[cfg(feature = "statements")]
+    told: bool,
+    #[cfg(feature = "statements")]
+    reads: Vec<weigh::Through>,
     /// The paths into json fields the filter reads, each its field's
     /// position and the keys past it: read a row after the fields, each
     /// its value off the bytes, into `vals` past theirs.
@@ -20434,15 +20482,15 @@ struct Paths<'q> {
     /// them, a hundred thousand took 11 s to bind for one row. The browser
     /// module, whose statements are its page's, looks.
     #[cfg(not(target_arch = "wasm32"))]
-    placed: crate::maps::Map<(usize, &'q str), usize>,
+    placed: Option<crate::maps::Map<(usize, &'q str), usize>>,
 }
 
 impl<'q> Paths<'q> {
     /// Where `p` is, if it is named.
     fn of(&self, p: (usize, &str)) -> Option<usize> {
         #[cfg(not(target_arch = "wasm32"))]
-        if !self.placed.is_empty() {
-            return self.placed.get(&p).copied();
+        if let Some(at) = &self.placed {
+            return at.get(&p).copied();
         }
         self.list.iter().position(|q| *q == p)
     }
@@ -20457,8 +20505,9 @@ impl<'q> Paths<'q> {
         // Placed from the thirty-second on, and each after it as it comes.
         #[cfg(not(target_arch = "wasm32"))]
         if n >= 32 {
-            let new = self.list.iter().enumerate().skip(self.placed.len());
-            self.placed.extend(new.map(|(n, p)| (*p, n)));
+            let placed = self.placed.get_or_insert_default();
+            let new = self.list.iter().enumerate().skip(placed.len());
+            placed.extend(new.map(|(n, p)| (*p, n)));
         }
         n - 1
     }
@@ -20535,17 +20584,12 @@ enum Test<'q> {
     #[cfg(feature = "statements")]
     Singly(Slot, Option<CaseFold>, Vec<Value>),
     /// A part of a filter that takes as long as reading this many rows,
-    /// under a budget, which is charged them each time it is asked
-    /// ([`weigh::weighed`]).
+    /// under a budget, which is charged them each time it is asked, and told
+    /// how long what it reads through is ([`weigh::weighed`]).
     #[cfg(feature = "statements")]
-    Weighed(usize, Box<Test<'q>>),
-    /// The whole of a filter that reads a field no 32 bytes hold -- a text, a
-    /// list -- under a budget, which is told how long each is, read once a
-    /// row ([`call::copied`]).
-    #[cfg(feature = "statements")]
-    Read(Box<Test<'q>>),
-    /// A test that reads its row's value to the end, under a budget, which
-    /// is told how long that is ([`call::told`]).
+    Weighed(usize, Vec<weigh::Through>, Box<Test<'q>>),
+    /// A search of a row's text, under a budget, which is told the steps it
+    /// takes ([`Filter::searched`]).
     #[cfg(feature = "statements")]
     Told(Slot, Box<Test<'q>>),
     Eval(&'q Expr),
@@ -20804,18 +20848,11 @@ impl<'q> Filter<'q> {
         ctx: &EvalCtx,
     ) -> Filter<'q> {
         // What a budget holds is charged what its rows are asked, and told
-        // how long the fields it reads of each are.
+        // how long what it reads through of each is.
         #[cfg(feature = "statements")]
-        let root = match call::is_held() {
-            true => {
-                let t = weigh::weighed(root, &mut weigh::Scale::new(ctx.params));
-                let short = |p: &usize| weigh::is_short(&c.schema.fields[*p].ty);
-                match positions.iter().all(short) {
-                    true => t,
-                    false => Test::Read(Box::new(t)),
-                }
-            }
-            false => root,
+        let (root, reads) = match call::is_held() {
+            true => weigh::weighed(root, &mut weigh::Scale::new(ctx.params)),
+            false => (root, Vec::new()),
         };
         #[cfg(not(feature = "statements"))]
         let _ = ctx;
@@ -20841,7 +20878,14 @@ impl<'q> Filter<'q> {
             root,
             positions,
             index_of,
+            #[cfg(feature = "statements")]
+            out_of_line: !paths.is_empty() || !passing.is_empty() || !reads.is_empty(),
+            #[cfg(not(feature = "statements"))]
             out_of_line: !paths.is_empty() || !passing.is_empty(),
+            #[cfg(feature = "statements")]
+            told: call::is_held(),
+            #[cfg(feature = "statements")]
+            reads,
             passing,
             paths_at,
             paths,
@@ -21331,51 +21375,39 @@ impl<'q> Filter<'q> {
         }
     }
 
-    /// `t`, under a budget, asked of row `id`'s value `v` and charged how
-    /// long that is; `None` where what it takes is told, and the test itself
-    /// not asked yet.
+    /// `t`, a search under a budget, asked of row `id`'s value `v`, and told
+    /// the steps it takes where they are more than a few.
     #[cfg(feature = "statements")]
     #[inline(never)]
-    fn told(&self, t: &Test, id: DocId, v: &Value) -> Result<Option<bool>> {
-        let n = match (t, v) {
-            (Test::Has(..), Value::List(items)) => 2 * items.len(),
-            (Test::Pattern(_, p), Value::Text(h)) => {
+    fn searched(&self, t: &Test, id: DocId, v: &Value) -> Result<bool> {
+        let Value::Text(h) = v else {
+            return Ok(false);
+        };
+        match t {
+            Test::Like(_, Value::Text(n)) => crate::query::like_told(id, h, n),
+            Test::Long(_, n) => crate::query::like_told(id, h, n),
+            Test::Folded(_, f, t) => {
+                let Folded::Like(n) = &**t else {
+                    return Ok(false);
+                };
+                let mut s = self.scratch.borrow_mut();
+                s.clear();
+                crate::case::fold_into(h, *f, &mut s);
+                if h.len() >= 256 {
+                    call::told(id, h.len() / 16)?;
+                }
+                crate::query::found_told(id, s.as_bytes(), n.as_bytes())
+            }
+            Test::Pattern(_, p) => {
                 let h = match p.fold {
                     Some(f) => crate::case::fold(h, f),
                     None => std::borrow::Cow::Borrowed(h.as_str()),
                 };
                 let (h, pat, esc) = (h.as_bytes(), p.pat.as_bytes(), p.esc.as_bytes());
-                return Ok(Some(
-                    crate::query::pattern_told(id, h, pat, esc)? == Some(true),
-                ));
+                Ok(crate::query::pattern_told(id, h, pat, esc)? == Some(true))
             }
-            (Test::Long(_, n), Value::Text(h)) => {
-                return Ok(Some(crate::query::like_told(id, h, n)?));
-            }
-            (Test::Folded(_, f, t), Value::Text(h)) => match &**t {
-                Folded::Like(n) => {
-                    call::told(id, h.len() / 16)?;
-                    let h = crate::case::fold(h, *f);
-                    let found = crate::query::found_told(id, h.as_bytes(), n.as_bytes())?;
-                    return Ok(Some(found));
-                }
-                // Compared as far as the two are the same.
-                Folded::Cmp { value, .. } => h.len().min(value.as_text().map_or(0, str::len)) / 16,
-                Folded::In(_) => 0,
-                Folded::InSet(..) => h.len() / 3,
-            },
-            (Test::Cmp { value, coll, .. }, Value::Text(h)) => {
-                let same = h.len().min(value.as_text().map_or(0, str::len));
-                same / if coll.is_some() { 16 } else { 128 }
-            }
-            // A set's key made of it and hashed.
-            (_, Value::Text(h)) => h.len() / 6,
-            _ => 0,
-        };
-        if n >= 16 {
-            call::told(id, n)?;
+            _ => Ok(false),
         }
-        Ok(None)
     }
 
     /// The long lists it bound as sets ([`Test::Listed`]), each by its
@@ -21397,7 +21429,7 @@ impl<'q> Filter<'q> {
                 }
                 Test::Not(a) => walk(*a, bound, out),
                 #[cfg(feature = "statements")]
-                Test::Weighed(_, a) | Test::Told(_, a) | Test::Read(a) => walk(*a, bound, out),
+                Test::Weighed(.., a) | Test::Told(_, a) => walk(*a, bound, out),
                 _ => {}
             }
         }
@@ -21412,6 +21444,10 @@ impl<'q> Filter<'q> {
 
     #[inline(never)]
     fn read_paths(&self, id: DocId, vals: &mut Vec<Value>) -> Result<()> {
+        #[cfg(feature = "statements")]
+        if self.told {
+            return self.read_told(id, vals);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if !self.passing.is_empty() && !self.c.store.read_fields_passing(id, &self.passing, vals)? {
             vals.clear();
@@ -21426,6 +21462,43 @@ impl<'q> Filter<'q> {
             vals[n..].fill(Value::Null);
         }
         Ok(())
+    }
+
+    /// [`Self::read_paths`] under a budget, told what each path's walk takes
+    /// and how long what the filter reads of the row is.
+    #[cfg(feature = "statements")]
+    fn read_told(&self, id: DocId, vals: &mut Vec<Value>) -> Result<()> {
+        if !self.passing.is_empty() && !self.c.store.read_fields_passing(id, &self.passing, vals)? {
+            vals.clear();
+            vals.resize(self.passing.len(), Value::Null);
+        }
+        let n = self.paths_at;
+        if !self.paths.is_empty() {
+            vals.resize(n + self.paths.len(), Value::Null);
+            if !(self.c.store).read_paths_told(id, &self.paths, &mut vals[n..])? {
+                vals[n..].fill(Value::Null);
+            }
+        }
+        match self.reads.is_empty() {
+            true => Ok(()),
+            false => self.through(&self.reads, id, vals),
+        }
+    }
+
+    /// `reads`, told how long each is in row `id`.
+    #[cfg(feature = "statements")]
+    fn through(&self, reads: &[weigh::Through], id: DocId, vals: &[Value]) -> Result<()> {
+        let units = reads.iter().fold(0usize, |n, r| {
+            n.saturating_add(match r.slot() {
+                Slot::Id => 0,
+                Slot::At(p) => r.of(&vals[self.index_of[p]]),
+                Slot::Path(p) => r.of(&vals[self.paths_at + p]),
+            })
+        });
+        match units {
+            0..16 => Ok(()),
+            n => call::told(id, n),
+        }
     }
 
     fn test(
@@ -21506,27 +21579,15 @@ impl<'q> Filter<'q> {
             #[cfg(feature = "statements")]
             Test::Singly(s, fold, values) => singly(id, get(*s), *fold, values)?,
             #[cfg(feature = "statements")]
-            Test::Weighed(rows, t) => {
+            Test::Weighed(rows, reads, t) => {
                 call::asked(*rows)?;
-                self.test(t, id, vals, idv, ctx)?
-            }
-            #[cfg(feature = "statements")]
-            Test::Read(t) => {
-                for v in &vals[..self.paths_at] {
-                    call::copied(id, v)?;
+                if !reads.is_empty() {
+                    self.through(reads, id, vals)?;
                 }
                 self.test(t, id, vals, idv, ctx)?
             }
             #[cfg(feature = "statements")]
-            Test::Told(s, t) => match (&**t, get(*s)) {
-                (Test::Like(_, Value::Text(n)), Value::Text(h)) => {
-                    crate::query::like_told(id, h, n)?
-                }
-                (t, v) => match self.told(t, id, v)? {
-                    Some(m) => m,
-                    None => self.test(t, id, vals, idv, ctx)?,
-                },
-            },
+            Test::Told(s, t) => self.searched(t, id, get(*s))?,
             Test::Eval(e) => {
                 let mut row = StoreRow {
                     store: &self.c.store,
@@ -22191,20 +22252,28 @@ fn order_ids_of(c: &Collection, ids: &[DocId], keys: &[OrderKey], k: usize) -> R
     let long = keys.iter().any(|(at, _, _, path)| {
         path.is_some() || at.is_some_and(|p| !weigh::is_short(&c.schema.fields[p].ty))
     });
+    // All of the rows' values are under 16 MB: held at once, as they were.
     #[cfg(not(target_arch = "wasm32"))]
-    if (long || keys.len() > 4) && in_runs(ids.len(), keys.len(), k, long) {
+    let long = long && store.live_bytes().saturating_mul(keys.len()) > 16 << 20;
+    // A path's walk is told a budget.
+    #[cfg(feature = "statements")]
+    let walks = keys.iter().any(|k| k.3.is_some()) && is_held();
+    #[cfg(all(not(feature = "statements"), not(target_arch = "wasm32")))]
+    let walks = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    if walks || ((long || keys.len() > 4) && in_runs(ids.len(), keys.len(), k, long)) {
+        let passes = keys.iter().any(|k| k.0.is_some_and(|p| store.passes(p)));
         return order_first(ids, keys, k, &mut |run, flat| {
             for &id in run {
                 for (pos, _, _, path) in keys {
-                    let v = match (pos, path) {
-                        (None, _) => Some(Value::Int(id as i64)),
-                        (Some(p), None) if store.passes(*p) => {
-                            store.read_field_in::<true>(id, *p)?
+                    flat.push(match (pos, path) {
+                        (None, _) => Value::Int(id as i64),
+                        (Some(p), None) if passes => {
+                            store.read_field_in::<true>(id, *p)?.unwrap_or(Value::Null)
                         }
-                        (Some(p), None) => store.read_field(id, *p)?,
-                        (Some(p), Some(k)) => store.read_path(id, *p, k)?,
-                    };
-                    flat.push(v.unwrap_or(Value::Null));
+                        (Some(p), None) => store.read_field(id, *p)?.unwrap_or(Value::Null),
+                        (Some(p), Some(k)) => read_source(store, id, (*p, Some(k)))?,
+                    });
                 }
             }
             Ok(())
@@ -22279,6 +22348,23 @@ fn in_runs(rows: usize, n: usize, k: usize, long: bool) -> bool {
     k < rows && rows > if long { READ } else { run_of(n, k) }
 }
 
+/// Whether whatever `e` makes is a number or a truth, held in the 32 bytes
+/// of any value: a sum with a number in it is one or refused.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_number(schema: &Schema, e: &Expr) -> bool {
+    use crate::query::ArithOp;
+    match e {
+        Expr::Lit(v) => matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_)),
+        Expr::Field(f) => match schema.field(f) {
+            Some(f) => weigh::is_short(&f.ty),
+            None => f == "id",
+        },
+        Expr::Arith(ArithOp::Add, a, b) => is_number(schema, a) || is_number(schema, b),
+        Expr::Param(_) | Expr::Call(..) => false,
+        _ => true,
+    }
+}
+
 /// The rows whose keys are read between two looks at how long they are.
 #[cfg(not(target_arch = "wasm32"))]
 const READ: usize = 1024;
@@ -22311,7 +22397,14 @@ fn order_first(
     };
     let by = unfolded.as_deref().unwrap_or(keys);
     let run = run_of(n, k);
-    let held = |of: &[Value]| of.iter().map(weigh::bytes).sum::<usize>();
+    let held = |of: &[Value]| {
+        let long = |v: &Value| match v {
+            Value::Text(t) => t.len(),
+            Value::Int(_) | Value::Float(_) | Value::Null => 0,
+            v => weigh::bytes(v),
+        };
+        of.iter().map(long).sum::<usize>()
+    };
     let mut flat: Vec<Value> = Vec::with_capacity((k + run).min(ids.len()) * n);
     let mut kept: Vec<DocId> = Vec::with_capacity((k + run).min(ids.len()));
     let mut most = 4 << 20;
@@ -22577,6 +22670,23 @@ mod tests {
             );
             assert!(read(2).contains("has a bad length"), "{}", read(2));
         }
+    }
+
+    /// The paths an expression names are looked up once they are many, each
+    /// found where it was put.
+    #[test]
+    fn many_paths_are_placed() {
+        let names: Vec<String> = (0..1000).map(|i| format!("k{i}")).collect();
+        let mut paths = super::Paths::default();
+        for _ in 0..2 {
+            for (i, n) in names.iter().enumerate() {
+                assert_eq!(paths.at((3, n)), i);
+            }
+        }
+        assert_eq!(paths.at((4, "k0")), 1000);
+        assert_eq!(paths.list.len(), 1001);
+        assert_eq!(paths.placed.as_ref().map(|p| p.len()), Some(1001));
+        assert_eq!((paths.of((3, "k7")), paths.of((4, "k7"))), (Some(7), None));
     }
 
     /// A page put in order holds its own keys and a run of rows', whatever

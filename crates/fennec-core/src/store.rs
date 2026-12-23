@@ -2761,11 +2761,6 @@ impl Store {
         paths: &[(usize, &str)],
         out: &mut [Value],
     ) -> Result<bool> {
-        // A budget is told what the walk of each takes.
-        #[cfg(feature = "statements")]
-        if crate::engine::is_held() {
-            return self.read_paths_told(id, paths, out);
-        }
         let Some(loc) = self.index.get(id) else {
             return Ok(false);
         };
@@ -2796,7 +2791,7 @@ impl Store {
     /// half a millisecond for a row charged.
     #[cfg(feature = "statements")]
     #[inline(never)]
-    fn read_paths_told(
+    pub fn read_paths_told(
         &self,
         id: DocId,
         paths: &[(usize, &str)],

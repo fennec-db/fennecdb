@@ -57,6 +57,8 @@ pub(super) struct Reader<'q> {
     uses: Vec<(usize, usize)>,
     #[cfg(feature = "statements")]
     keeps: bool,
+    #[cfg(feature = "statements")]
+    told: bool,
     /// A row's values: its fields', its paths', the query's parameters --
     /// which an expression's own `$n` is moved past the paths to -- and
     /// what is worked out.
@@ -106,6 +108,8 @@ impl<'q> Reader<'q> {
             uses: Vec::new(),
             #[cfg(feature = "statements")]
             keeps: false,
+            #[cfg(feature = "statements")]
+            told: false,
             env: Vec::new(),
         };
         for e in exprs {
@@ -130,12 +134,10 @@ impl<'q> Reader<'q> {
         if let Expr::Field(name) = e {
             if name != "id" {
                 let (p, path) = source_or_err(&self.c.schema, name, "")?;
-                match (path, self.positions.binary_search(&p)) {
-                    (Some(keys), _) => {
-                        self.paths.at((p, keys));
-                    }
-                    (None, Err(i)) => self.positions.insert(i, p),
-                    _ => {}
+                if let Some(keys) = path {
+                    self.paths.at((p, keys));
+                } else if let Err(i) = self.positions.binary_search(&p) {
+                    self.positions.insert(i, p);
                 }
             }
             return Ok(());
@@ -248,12 +250,10 @@ impl<'q> Reader<'q> {
                 Some(&p) => !weigh::is_short(&self.c.schema.fields[p].ty),
                 None => at < base,
             };
-            // A field's once more than it is named: it is read.
-            let named =
-                (0..base).map(|at| (at, by.named(at) + (at < self.positions.len()) as usize));
+            let named = (0..base.min(by.slots())).map(|at| (at, by.named(at)));
             self.uses = named.filter(|(at, n)| *n > 0 && long(*at)).collect();
             self.keeps = held;
-            self.more |= !self.uses.is_empty();
+            self.told = true;
         }
         n
     }
@@ -289,6 +289,11 @@ impl<'q> Reader<'q> {
         // The paths and what is worked out, out of line: a list of fields
         // alone -- every aggregate of before -- asks one flag.
         if self.more {
+            #[cfg(feature = "statements")]
+            if self.told {
+                self.read_told(id, registry, clock)?;
+                return Ok(true);
+            }
             self.read_more(id, registry, clock)?;
         }
         Ok(true)
@@ -306,12 +311,23 @@ impl<'q> Reader<'q> {
                 self.env[n..n + m].fill(Value::Null);
             }
         }
-        #[cfg(feature = "statements")]
-        if !self.uses.is_empty() {
-            call::slots(id, &self.uses, &self.env)?;
+        self.work_out(id, registry, clock)
+    }
+
+    /// [`Self::read_more`] under a budget, told what each path's walk takes
+    /// and how long what is read, copied and kept of the row is.
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    fn read_told(&mut self, id: DocId, registry: &Registry, clock: Option<i64>) -> Result<()> {
+        let (n, m) = (self.positions.len(), self.paths.list.len());
+        if m > 0 {
+            let out = &mut self.env[n..n + m];
+            if !(self.c.store).read_paths_told(id, &self.paths.list, out)? {
+                out.fill(Value::Null);
+            }
         }
+        call::slots(id, &self.uses, &self.env)?;
         self.work_out(id, registry, clock)?;
-        #[cfg(feature = "statements")]
         if self.keeps {
             for (_, at) in &self.calc {
                 call::kept(id, &self.env[*at])?;
@@ -321,6 +337,7 @@ impl<'q> Reader<'q> {
     }
 
     /// Works out what is worked out of the slots as they stand.
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     pub(super) fn work_out(
         &mut self,
         id: DocId,
@@ -562,7 +579,7 @@ impl Fold {
                 key.extend_from_slice(&(at.1 as u32).to_le_bytes());
                 encode_folded(key, v, *fold);
                 #[cfg(feature = "statements")]
-                if key.len() >= 256 {
+                if key.len() >= 512 {
                     call::told(id, key.len())?;
                 }
                 if !seen.contains_key(key.as_slice()) {
@@ -966,7 +983,7 @@ impl<'q> Folding<'q> {
                     }
                     // Hashed, compared, and kept three times for a new one.
                     #[cfg(feature = "statements")]
-                    if g.key.len() >= 256 {
+                    if g.key.len() >= 512 {
                         call::told(id, g.key.len())?;
                     }
                     // Rows in a time series come in the order they were
@@ -1030,7 +1047,7 @@ impl<'q> Folding<'q> {
         let mut values: Vec<Value> = Vec::with_capacity(n * width);
         let (slots, given) = (nk + ni, nk + ni + params.len());
         let env = &mut g.env;
-        if env.len() < given {
+        if env.is_empty() {
             env.resize(slots, Value::Null);
             env.extend_from_slice(params);
         }
@@ -1041,11 +1058,16 @@ impl<'q> Folding<'q> {
         let sifted = self.having.is_some() || keep.is_some();
         for at in 0..n {
             env.truncate(given);
-            for (i, v) in g.key_values[at * nk..at * nk + nk].iter().enumerate() {
-                env[i] = v.clone();
+            for i in 0..nk {
+                env[i] = g.key_values[at * nk + i].clone();
             }
-            for (i, f) in folds.by_ref().take(ni).enumerate() {
-                env[nk + i] = f.value();
+            // By their places: by the slots, or by the folds' `take`, it was
+            // more of the browser module.
+            #[allow(clippy::needless_range_loop)]
+            for i in nk..slots {
+                if let Some(f) = folds.next() {
+                    env[i] = f.value();
+                }
             }
             // Each group's long values told apart from the last's.
             #[cfg(feature = "statements")]

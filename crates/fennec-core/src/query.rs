@@ -841,6 +841,8 @@ pub fn arith(op: ArithOp, l: &Value, r: &Value) -> Result<Value> {
         // texts: `"n" + 1` stays a type error, as a number made text
         // silently would hide the mistake a typed field exists to catch.
         (Value::Text(a), Value::Text(b)) if op == ArithOp::Add => {
+            #[cfg(feature = "statements")]
+            crate::engine::made(a.len() + b.len())?;
             let mut s = String::with_capacity(a.len() + b.len());
             s.push_str(a);
             s.push_str(b);
@@ -971,7 +973,7 @@ pub(crate) fn pattern_told(row: DocId, h: &[u8], p: &[u8], e: &[u8]) -> Result<O
 /// and those too few to be.
 #[cfg(feature = "statements")]
 const STEPS: usize = 1 << 14;
-#[cfg(feature = "statements")]
+#[cfg(not(target_arch = "wasm32"))]
 const FEW: usize = 32;
 
 /// [`like_match`] over row `row`'s text under a budget, told what it takes
@@ -983,12 +985,67 @@ pub(crate) fn like_told(row: DocId, hay: &str, needle: &str) -> Result<bool> {
         crate::engine::told(row, hay.len() / 2)?;
         return Ok(like_long(hay, needle));
     }
+    // The two's lengths multiplied are a few hundred bytes at the most.
+    if hay.len() < FEW {
+        return Ok(like_match(hay, needle));
+    }
     if hay.is_ascii() && needle.is_ascii() {
         return found_told(row, hay.as_bytes(), needle.as_bytes());
     }
     crate::engine::told(row, hay.len() / 2)?;
     let (h, n) = (crate::case::lower(hay), crate::case::lower(needle));
     found_told(row, h.as_bytes(), n.as_bytes())
+}
+
+/// `a ~ needle` over a row, `hay` what `a` was: by the two's folds where it is
+/// a `nocase` field, `straße ~ SS`, and told what it takes under a budget. Out
+/// of line, as what `eval` asks a budget at all is: held in its frame, a
+/// `case` over a row took 2.7% more instructions, which runs none of it.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn holds(row: &dyn RowAccess, a: &Expr, hay: &str, needle: &str) -> Result<bool> {
+    let fold = folded(row, a).map(|f| (crate::case::fold(hay, f), crate::case::fold(needle, f)));
+    let (h, n) = match &fold {
+        Some((h, n)) => (&**h, &**n),
+        None => (hay, needle),
+    };
+    // The two's lengths multiplied are a few hundred bytes at the most.
+    if h.len() < FEW {
+        return Ok(like_match(h, n));
+    }
+    #[cfg(feature = "statements")]
+    if crate::engine::is_held() {
+        if fold.is_some() {
+            crate::engine::told(row.id(), hay.len() / 16)?;
+        }
+        return like_told(row.id(), h, n);
+    }
+    Ok(match n.len() >= LONG {
+        true => like_long(h, n),
+        false => like_match(h, n),
+    })
+}
+
+/// `units` of what `row`'s own value takes ([`crate::engine::told`]).
+#[cfg(feature = "statements")]
+#[inline(never)]
+fn told(row: &dyn RowAccess, units: usize) -> Result<()> {
+    crate::engine::told(row.id(), units)
+}
+
+/// `n` values of a list compared with one of `row`'s
+/// ([`crate::engine::compared`]).
+#[cfg(feature = "statements")]
+#[inline(never)]
+fn compared(row: &dyn RowAccess, n: usize) -> Result<()> {
+    crate::engine::compared(row.id(), n)
+}
+
+/// No budget to charge a list's comparisons to.
+#[cfg(not(feature = "statements"))]
+#[inline(always)]
+fn compared(_: &dyn RowAccess, _: usize) -> Result<()> {
+    Ok(())
 }
 
 /// Whether `h` holds `n`, letters of ASCII alike whatever their case, told
@@ -1575,10 +1632,7 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             if name == "id" {
                 Value::Int(row.id() as i64)
             } else {
-                let v = row.field(name)?;
-                #[cfg(feature = "statements")]
-                crate::engine::copied(row.id(), &v)?;
-                v
+                row.field(name)?
             }
         }
         Expr::Not(a) => Value::Bool(!truthy(&eval(a, row, ctx)?)),
@@ -1621,30 +1675,14 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             let l = eval(a, row, ctx)?;
             let r = eval(b, row, ctx)?;
             match (l.as_text(), r.as_text()) {
-                #[cfg(feature = "statements")]
-                (Some(hay), Some(needle)) if crate::engine::is_held() => {
-                    let id = row.id();
-                    Value::Bool(match folded(&*row, a) {
-                        Some(f) => {
-                            let fold = |t| crate::case::fold(t, f);
-                            crate::engine::told(id, hay.len() / 16)?;
-                            like_told(id, &fold(hay), &fold(needle))?
-                        }
-                        None => like_told(id, hay, needle)?,
-                    })
-                }
+                #[cfg(not(target_arch = "wasm32"))]
+                (Some(hay), Some(needle)) => Value::Bool(holds(&*row, a, hay, needle)?),
                 // A `nocase` field's fold holds the needle's: `straße ~ SS`.
+                #[cfg(target_arch = "wasm32")]
                 (Some(hay), Some(needle)) => Value::Bool(match folded(&*row, a) {
                     Some(f) => {
-                        let (h, n) = (crate::case::fold(hay, f), crate::case::fold(needle, f));
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if n.len() >= LONG {
-                            return Ok(Value::Bool(like_long(&h, &n)));
-                        }
-                        like_match(&h, &n)
+                        like_match(&crate::case::fold(hay, f), &crate::case::fold(needle, f))
                     }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    None if needle.len() >= LONG => like_long(hay, needle),
                     None => like_match(hay, needle),
                 }),
                 _ => Value::Bool(false),
@@ -1662,7 +1700,7 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                 Value::List(items) => {
                     #[cfg(feature = "statements")]
                     if items.len() >= FEW {
-                        crate::engine::told(row.id(), 2 * items.len())?;
+                        told(&*row, 2 * items.len())?;
                     }
                     Value::Bool(items.iter().any(|i| i.cmp_read(&r) == Ordering::Equal))
                 }
@@ -1685,7 +1723,7 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                 }
             }
             // Each a copy of its value, as long as eight comparisons.
-            crate::engine::compared(row.id(), 8 * asked)?;
+            compared(&*row, 8 * asked)?;
             Value::Bool(found)
         }
         // The parameter's list where no filter put it in place first: a
@@ -1698,7 +1736,7 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                 _ => None,
             };
             let at = list.iter().position(|v| in_same(fold, v, &l));
-            crate::engine::compared(row.id(), at.unwrap_or(list.len()))?;
+            compared(&*row, at.unwrap_or(list.len()))?;
             Value::Bool(at.is_some())
         }
         // Answered before the query runs, as the list it becomes: one met
@@ -1744,19 +1782,9 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             for a in args {
                 vals.push(eval(a, row, ctx)?);
             }
-            #[cfg(feature = "statements")]
-            crate::engine::read(row.id(), &vals)?;
             ctx.registry.call(name, &vals)?
         }
-        Expr::Arith(op, a, b) => {
-            let v = arith(*op, &eval(a, row, ctx)?, &eval(b, row, ctx)?)?;
-            // Two texts joined, a copy of both.
-            #[cfg(feature = "statements")]
-            if let Value::Text(_) = &v {
-                crate::engine::copied(row.id(), &v)?;
-            }
-            v
-        }
+        Expr::Arith(op, a, b) => arith(*op, &eval(a, row, ctx)?, &eval(b, row, ctx)?)?,
     })
 }
 
@@ -3350,12 +3378,20 @@ impl Select {
                 return Err(Error::Query(format!("`{what}` marks {why}")));
             }
             // Each answers under its label, and a JSON row holds a name once.
-            let labels: Vec<String> = self.marks.iter().map(|m| m.label()).collect();
-            let mut met = Met::default();
-            for l in &labels {
-                if met.again(l) {
+            // Natively by its field and which of the two it is, looked up;
+            // the browser module, whose statements are its page's, writes
+            // each label, 0.2 KB less of it.
+            #[cfg(not(target_arch = "wasm32"))]
+            let mut met = [Met::default(), Met::default()];
+            for (i, m) in self.marks.iter().enumerate() {
+                #[cfg(not(target_arch = "wasm32"))]
+                let twice = met[m.snippet.is_some() as usize].again(&m.field) && i > 0;
+                #[cfg(target_arch = "wasm32")]
+                let twice = self.marks[..i].iter().any(|n| n.label() == m.label());
+                if twice {
                     return Err(Error::Query(format!(
-                        "`{l}` is asked twice: its columns would answer to one name"
+                        "`{}` is asked twice: its columns would answer to one name",
+                        m.label()
                     )));
                 }
             }
@@ -4055,7 +4091,10 @@ struct Met<'a> {
     #[cfg(target_arch = "wasm32")]
     names: Vec<&'a str>,
     #[cfg(not(target_arch = "wasm32"))]
-    names: crate::maps::Map<&'a str, ()>,
+    few: Vec<&'a str>,
+    /// Each of them, once they are more than a few.
+    #[cfg(not(target_arch = "wasm32"))]
+    many: Option<crate::maps::Map<&'a str, ()>>,
 }
 
 impl<'a> Met<'a> {
@@ -4063,10 +4102,14 @@ impl<'a> Met<'a> {
         #[cfg(target_arch = "wasm32")]
         return self.names.iter().any(|n| *n == name);
         #[cfg(not(target_arch = "wasm32"))]
-        return self.names.contains_key(name);
+        return match &self.many {
+            Some(names) => names.contains_key(name),
+            None => self.few.contains(&name),
+        };
     }
 
     /// Whether `name` was met before; met from now on.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn again(&mut self, name: &'a str) -> bool {
         #[cfg(target_arch = "wasm32")]
         {
@@ -4075,7 +4118,17 @@ impl<'a> Met<'a> {
             met
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.names.insert(name, ()).is_some()
+        match &mut self.many {
+            Some(names) => names.insert(name, ()).is_some(),
+            None => {
+                let met = self.few.contains(&name);
+                self.few.push(name);
+                if self.few.len() == 32 {
+                    self.many = Some(self.few.iter().map(|n| (*n, ())).collect());
+                }
+                met
+            }
+        }
     }
 }
 
@@ -4915,6 +4968,18 @@ pub fn projection_columns(schema: &Schema, project: &Option<Vec<String>>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names of a list are looked up once they are many, and one met
+    /// twice is told wherever it is.
+    #[test]
+    fn many_names_are_looked_up() {
+        let names: Vec<String> = (0..1000).map(|i| format!("a{i}")).collect();
+        let mut met = Met::default();
+        assert!(names.iter().all(|n| !met.again(n)));
+        assert_eq!(met.many.as_ref().map(|m| m.len()), Some(1000));
+        assert!(names.iter().all(|n| met.holds(n) && met.again(n)));
+        assert!(!met.holds("a1000"));
+    }
 
     fn eq() -> Expr {
         Expr::Cmp(

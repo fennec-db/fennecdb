@@ -288,6 +288,11 @@ impl Registry {
                 args.len()
             )));
         }
+        // Each long text of them read whole, whatever is made of it.
+        #[cfg(feature = "statements")]
+        for t in args.iter().filter_map(|v| v.as_text()) {
+            crate::engine::made(t.len())?;
+        }
         f.call(args)
     }
 }

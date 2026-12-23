@@ -720,6 +720,13 @@ fn a_long_needle_and_a_long_pattern_answer_as_they_did() {
         let _rows = examined_at_most(1_000_000);
         assert_eq!(ids(query(&db, q, &p).unwrap()), exact, "{needle}, charged");
     }
+    // Walked once past 64, by a field's folds too, in an expression as in a
+    // filter's test.
+    let p = [Value::Text(format!("{}b", "a".repeat(100)))];
+    for test in ["n ~ $1", "(n ~ $1) = true", "s ~ $1", "(s ~ $1) = true"] {
+        let q = format!("get b select id where id = 1 and {test}");
+        assert!(charged_with(&db, &q, &p) < 200, "{test}");
+    }
     // A hundred steps at each of three thousand places.
     let p = [Value::Text(format!("%{}b%", "a".repeat(100)))];
     let rows = charged_with(&db, "get b select id where id = 1 and s like $1", &p);

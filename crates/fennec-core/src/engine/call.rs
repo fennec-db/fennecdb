@@ -730,33 +730,34 @@ pub(super) fn kept(row: DocId, v: &Value) -> Result<()> {
 
 /// The slots of `env` an expression over row `row` names, each as often as
 /// `uses` says, told where what they hold is long: each a copy.
-#[inline(never)]
+#[inline(always)]
 pub(super) fn slots(row: DocId, uses: &[(usize, usize)], env: &[Value]) -> Result<()> {
     for &(at, n) in uses {
-        if let Some(v @ (Value::Text(_) | Value::List(_) | Value::Object(_) | Value::Vector(_))) =
-            env.get(at)
-        {
-            let units = super::weigh::copied(v);
-            if units > 0 {
-                told(row, units.saturating_mul(n))?;
+        let units = match env.get(at) {
+            Some(Value::Text(t)) => t.len() / 64,
+            Some(v @ (Value::List(_) | Value::Object(_) | Value::Vector(_))) => {
+                super::weigh::copied(v)
             }
+            _ => 0,
+        };
+        if units >= 4 {
+            told(row, units.saturating_mul(n))?;
         }
     }
     Ok(())
 }
 
-/// A function's arguments, each long text of them told once more: read
-/// whole, whatever is made of it.
+/// A text of `len` bytes read by a function, or made of two joined, told as
+/// the row's told of last: what is long is so by a value of its row, which
+/// was told itself as it was read, or by a parameter's, which every row is
+/// charged. Neither knows the row it is asked of, and handing it down was 2%
+/// of every row an expression is worked out of.
 #[inline]
-pub(crate) fn read(row: DocId, args: &[Value]) -> Result<()> {
-    for v in args {
-        if let Value::Text(t) = v {
-            if t.len() >= LONG {
-                told(row, t.len() / 64)?;
-            }
-        }
+pub(crate) fn made(len: usize) -> Result<()> {
+    match len > 8 * LONG {
+        true => told(TOLD.get().0, len / 64),
+        false => Ok(()),
     }
-    Ok(())
 }
 
 /// `e`, evaluated once a statement and over no row -- the vector `near`
