@@ -597,7 +597,7 @@ walks a budget leaves, and a call refuses them at the bound it has unless told;
 it takes about ninety words of nine letters, or 360 to 600 of five to eight, over
 such a dictionary. The walk (`fuzzy.rs`, `Walk::node`) holds no count of its
 nodes: an addition a node is every `fuzzy`'s, a budget or none, and a second copy
-of the walk that counts is its code again. Left as it is, since it can be
+of the walk that counts is its code again, 3.8 KB of it `node`'s. Left as it is, since it can be
 loosened in 1.x; `--call-max-rows` answers them meanwhile.
 
 <a id="a-word-repeated"></a>*A word a query repeats is found by its hash.* Read
@@ -733,7 +733,15 @@ process) 25 words took +0.00% of the instructions and +0.4% of the cycles with a
 scoped token, +0.01% and -3.2% with the server's; two words -0.03% and +0.5%,
 +0.45% and +0.4%; five by `fuzzy`, which a budget now counts the walks of, +0.2%
 and +0.3%; five sparse dimensions +0.1% and +0.3%, and +0.07% and +0.2%; main
-against itself 0.1% of the instructions and up to 2.8% of the cycles.
+against itself 0.1% of the instructions and up to 2.8% of the cycles. Measured
+again once a repeated word was looked up (200 000 rows, three layouts of two
+identities a build, three to seven rounds, the mean of their medians, instructions
+and cycles): 25 words +0.00% and -0.1% scoped, -0.01% and -0.6% the server's; two
+by `fuzzy` +0.5% and +0.1%, +0.00% and +0.5%, five +0.2% and -0.0%, -0.1% and
++0.0%; `in` lists of 2, 20 and 900 texts over a `@hash` field -0.7% to -1.2% and
+-2.8% to -6.7% either way; a scan by an expression -0.1% and -1%; a scan by a list
+of 20 floats, compared one at a time, +0.6% and +1.2% scoped, nothing the
+server's.
 
 *Two builds on the way read slower by where things lay*, no instruction more.
 One laid `held` elsewhere, 7.8% more cycles at 25 words, and nine `nop`s before it
@@ -748,12 +756,13 @@ main and each build that did not. `Spare` is two `u32`s, and the guard eight byt
 smaller, for that alone. Found, not explained: a change to any frame above can
 bring it back, and an order of the walk that does not care is work of its own.
 
-fennec-server's code is +16.3 KB of 5 705, the two wide walks 5.6 of it and what
-reads a query 4.5, and the static x86-64 binaries that ship +24 KB of 9 085, the
-shell +20 of 5 575 and the slim one +24 of 3 075: a refusal cannot be added in
-1.x, and one walk that counted would have cost every narrow one. The browser
-module, which holds no budget and no scoped token, takes none of it: 268 bytes
-fewer, the asking of a token's rows, which it held and never ran, left out.
+fennec-server's code is +19.4 KB of 5 705 (1 000 bytes each), the two wide walks
+5.6 of it and what reads a query 4.5, and the static x86-64 binaries that ship +28
+KB of 9 085, the shell +24 of 5 575 and the slim one +24 of 3 075: a refusal
+cannot be added in 1.x, and one walk that counted would have cost every narrow
+one. The browser module, which holds no budget and no scoped token, takes none of
+it: 271 bytes fewer, the asking of a token's rows, which it held and never ran,
+left out.
 
 *Left out.* A heap of the heads in place of the scan: the work taken out rather
 than charged. In a stand-alone model of the two loops, a thousand lists no
