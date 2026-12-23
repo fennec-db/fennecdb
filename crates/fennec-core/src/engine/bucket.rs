@@ -20,7 +20,9 @@ use crate::value::DocId;
 #[cfg(not(target_arch = "wasm32"))]
 const CHUNK: usize = 512;
 
-/// The ids under one value of a `@hash` index, ascending and each once.
+/// The ids under one value of a `@hash` index, ascending and each once --
+/// and those of an id index's map, in order (`store::Order`).
+#[derive(Clone)]
 pub enum Bucket {
     /// Up to [`CHUNK`] ids.
     Flat(Vec<DocId>),
@@ -32,6 +34,7 @@ pub enum Bucket {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
 pub struct Runs {
     len: usize,
     runs: Vec<Vec<DocId>>,
@@ -50,6 +53,11 @@ impl Default for Bucket {
 pub struct Ids<'a> {
     runs: &'a [Vec<DocId>],
     at: usize,
+}
+
+impl Ids<'_> {
+    /// None.
+    pub const NONE: Ids<'static> = Ids { runs: &[], at: 0 };
 }
 
 impl Iterator for Ids<'_> {
@@ -77,6 +85,24 @@ impl Bucket {
         Bucket::Flat(vec![n])
     }
 
+    /// `ids`, ascending and each once: one list in the browser module, with
+    /// the room it came with.
+    pub fn of(ids: Vec<DocId>) -> Bucket {
+        #[cfg(not(target_arch = "wasm32"))]
+        if ids.len() > CHUNK {
+            return Bucket::Runs(Box::new(Runs {
+                len: ids.len(),
+                runs: ids.chunks(CHUNK).map(run_of).collect(),
+            }));
+        }
+        Bucket::Flat(ids)
+    }
+
+    /// The greatest id held.
+    pub fn last(&self) -> Option<DocId> {
+        self.runs().last().and_then(|r| r.last().copied())
+    }
+
     /// The least id held.
     pub fn first(&self) -> Option<DocId> {
         self.runs().first().and_then(|r| r.first().copied())
@@ -89,6 +115,13 @@ impl Bucket {
             #[cfg(not(target_arch = "wasm32"))]
             Bucket::Runs(r) => r.len,
         }
+    }
+
+    /// Whether one more id grows its list.
+    #[cfg(target_arch = "wasm32")]
+    pub fn full(&self) -> bool {
+        let Bucket::Flat(v) = self;
+        v.len() == v.capacity()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -110,6 +143,17 @@ impl Bucket {
             runs: self.runs(),
             at: 0,
         }
+    }
+
+    /// The ids from `from` on, ascending, its place found by halving.
+    pub fn iter_from(&self, from: DocId) -> Ids<'_> {
+        let runs = self.runs();
+        let i = runs.partition_point(|r| r.last().is_some_and(|&l| l < from));
+        let (_, runs) = runs.split_at(i);
+        let at = runs
+            .first()
+            .map_or(0, |r| r.partition_point(|&id| id < from));
+        Ids { runs, at }
     }
 
     /// The ids, ascending, in a list of their own.
@@ -321,6 +365,14 @@ mod tests {
                 }
                 if step % 97 == 0 {
                     assert_eq!(b.len(), set.len());
+                    assert_eq!(b.last(), set.last().copied());
+                    let from = next() % (span + 2);
+                    assert!(
+                        b.iter_from(from).eq(set.range(from..).copied()),
+                        "round {round} step {step} from {from}"
+                    );
+                    let made = Bucket::of(b.to_vec());
+                    assert!(made.iter().eq(b.iter()) && made.len() == b.len());
                     assert!(
                         b.iter().eq(set.iter().copied()),
                         "round {round} step {step}"

@@ -147,8 +147,8 @@ thread_local! {
 /// clone of every map after every write made the property test seven times
 /// slower. A map put where another lay -- a store reopened in the run's
 /// place -- is forgotten first ([`forget_maps`]).
-pub(super) fn map_real<V: Clone>(map: &HashMap<DocId, V>) -> usize {
-    let at = map as *const HashMap<DocId, V> as usize;
+pub(super) fn map_real<V: Clone>(map: &ById<V>) -> usize {
+    let at = map as *const ById<V> as usize;
     let seen = [at, map.capacity(), map.len()];
     let known = READ.with(|r| r.borrow().iter().find(|e| e[..3] == seen).map(|e| e[3]));
     if let Some(bytes) = known {
@@ -196,15 +196,15 @@ impl Rng {
 /// as the store's are counted.
 struct MainIds {
     dense: Vec<Loc>,
-    sparse: HashMap<DocId, Loc>,
+    sparse: ById<Loc>,
     sparse_floor: DocId,
 }
 
 impl MainIds {
-    fn new(keys: &std::hash::RandomState) -> MainIds {
+    fn new(keys: &crate::maps::IdKeys) -> MainIds {
         MainIds {
             dense: Vec::new(),
-            sparse: HashMap::with_hasher(keys.clone()),
+            sparse: ById::with_hasher(*keys),
             sparse_floor: 0,
         }
     }
@@ -281,7 +281,7 @@ impl MainIds {
     }
 
     /// Main's replay of a file write by write over its live rows.
-    fn inserted(keys: &std::hash::RandomState, ids: &[(DocId, Loc)]) -> MainIds {
+    fn inserted(keys: &crate::maps::IdKeys, ids: &[(DocId, Loc)]) -> MainIds {
         let mut m = MainIds::new(keys);
         for &(id, l) in ids {
             m.insert(id, l);
@@ -291,7 +291,7 @@ impl MainIds {
 
     /// Main's compact in memory (`Store::compacted`): room for the rows
     /// reserved, each inserted in id order.
-    fn compacted(keys: &std::hash::RandomState, ids: &[(DocId, Loc)]) -> MainIds {
+    fn compacted(keys: &crate::maps::IdKeys, ids: &[(DocId, Loc)]) -> MainIds {
         let mut m = MainIds::new(keys);
         m.dense.reserve(ids.len());
         for &(id, l) in ids {
@@ -306,7 +306,7 @@ impl MainIds {
     /// an image's index says where its shares end, one share's too; else
     /// in turn, room for the documents reserved and each pushed in id
     /// order.
-    fn opened(keys: &std::hash::RandomState, ids: &[(DocId, Loc)], len: u64) -> MainIds {
+    fn opened(keys: &crate::maps::IdKeys, ids: &[(DocId, Loc)], len: u64) -> MainIds {
         let mut m = MainIds::new(keys);
         let (count, mut was) = (ids.len() as u64, 0);
         let near = ids
@@ -375,15 +375,23 @@ fn held(ix: &IdIndex, main: &MainIds, what: &str) {
         )
     };
     let end = ix.floor - 1 + ix.dense.len() as u64;
+    assert!(bytes(ix) <= main.bytes(), "{what}: {}", shown());
+    // The sparse ids in order, left by a walk, are none of main's, which
+    // made them at each: 8 bytes an id in runs half full at the least.
+    let order = asked(|| ix.order.get().cloned());
+    assert!(
+        order <= 17 * ix.sparse.len() + 9_000,
+        "{what}: {order} bytes of order, {}",
+        shown()
+    );
     // Past the slots an array spans whatever it holds, main's went on over
     // gaps out of proportion to its ids, whose ids lie in the map here
-    // ([`in_proportion`]): the layouts are no longer one, and
-    // `ids_a_gap_apart_take_room_in_proportion_to_them` holds the bytes.
+    // ([`in_proportion`]): the layouts are no longer one, and the array
+    // ends within main's.
     if main.dense.len() as u64 > DENSE_FREE {
         assert!(end <= main.dense.len() as u64, "{what}: {}", shown());
         return;
     }
-    assert!(bytes(ix) <= main.bytes(), "{what}: {}", shown());
     assert_eq!(end, main.dense.len() as u64, "{what}: the end, {}", shown());
     match ix.floor {
         1 => assert_eq!(
@@ -1427,9 +1435,9 @@ fn a_rebuild_leaves_no_small_floor() {
 
 /// A write over an id below the floor grows its map as a new id does --
 /// hashbrown makes room before it looks -- and is held to the floor's
-/// slots alike: 448 ids filling 512 buckets under a floor of 2 001, 21 864
+/// slots alike: 448 ids filling 512 buckets under a floor of 2 001, 21 856
 /// bytes with their box and the walks' list's room, one written again took
-/// the map to 1 024 buckets, 43 624 bytes where the floor saved 24 000,
+/// the map to 1 024 buckets, 43 616 bytes where the floor saved 24 000,
 /// with no drop asked.
 #[test]
 fn a_write_over_an_id_below_the_floor_is_held_to_its_slots() {
@@ -1441,7 +1449,7 @@ fn a_write_over_an_id_below_the_floor_is_held_to_its_slots() {
     let ix = &r.st.index;
     assert_eq!(
         std::mem::size_of::<Under>(),
-        88,
+        80,
         "the box the figures count"
     );
     assert_eq!((ix.floor, ix.below()), (2_001, (448, 448)));
@@ -1591,7 +1599,7 @@ fn the_oracle_reads_a_maps_own_bytes() {
         off: 0,
         len: 1,
     };
-    let mut map: HashMap<DocId, Loc> = HashMap::default();
+    let mut map: ById<Loc> = ById::default();
     // The readings' own list allocated before the count starts.
     map_real(&map);
     let before = HELD.with(Cell::get);

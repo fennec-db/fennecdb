@@ -27,7 +27,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 mod aggregate;
-mod bucket;
+pub(crate) mod bucket;
 pub use bucket::Bucket;
 #[cfg(not(target_arch = "wasm32"))]
 mod digest;

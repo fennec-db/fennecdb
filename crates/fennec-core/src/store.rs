@@ -14,10 +14,12 @@
 //! The result: no eviction policy, no dirty pages, no checkpoint.
 
 use crate::codec::*;
+use crate::engine::bucket::{Bucket, Ids};
 use crate::error::{Error, Result};
+use crate::maps::ById;
 use crate::schema::Schema;
 use crate::value::{DocId, Document, Value};
-use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
 
@@ -452,7 +454,18 @@ struct IdIndex {
     /// A `HashMap` rather than an ordered map: a `BTreeMap` here made the
     /// browser module 4.4 KB larger and its HNSW build 15% slower, the whole
     /// id index no longer inlining into the hot paths at `opt-level = "z"`.
-    sparse: HashMap<DocId, Loc>,
+    sparse: ById<Loc>,
+    /// The sparse ids in order, from the first walk that reached them on
+    /// ([`Order`]). Boxed: in line, a collection was larger.
+    order: std::sync::OnceLock<Box<Order>>,
+    /// The highest id main's array would reach, past which no id that a
+    /// proportion kept out of this one lies ([`in_proportion`]): 0 until
+    /// one is. The array takes back in what lies within it
+    /// ([`Self::take_over`]), whatever rows deleted since leave between, as
+    /// main's slots, there already, held it: with the gap asked alone, 18
+    /// rows deleted just past the end left every row that came after in the
+    /// map for good.
+    reach: DocId,
     /// No sparse id is below this, so the dense array only has to look for
     /// ones to take over once it reaches it. A lower bound, not the minimum:
     /// a removal leaves it where it was, which costs at most one scan that
@@ -482,8 +495,8 @@ struct IdIndex {
 
 impl Default for IdIndex {
     /// Out of line, and the two maps of one hasher (`under` takes the
-    /// sparse one's): a `RandomState` drawn for each, in each place an index
-    /// is made, was 200 bytes there.
+    /// sparse one's): one drawn for each, in each place an index is made,
+    /// was 200 bytes there.
     #[inline(never)]
     fn default() -> Self {
         IdIndex {
@@ -491,7 +504,9 @@ impl Default for IdIndex {
             floor: 1,
             front: 0,
             front_end: 0,
-            sparse: HashMap::with_hasher(std::hash::RandomState::new()),
+            sparse: ById::default(),
+            order: std::sync::OnceLock::new(),
+            reach: 0,
             sparse_floor: 0,
             under: None,
             count: 0,
@@ -514,7 +529,7 @@ impl Default for IdIndex {
 /// browser module 4.4 KB larger), and a lookup of one of them a walk down
 /// the tree.
 struct Under {
-    map: HashMap<DocId, Loc>,
+    map: ById<Loc>,
     /// The list, from the map, let go by an add alone. Its bytes stay
     /// within what the drop weighed against the floor's slots: it holds the
     /// ids the map held when it was sorted, never more than the map's
@@ -537,6 +552,32 @@ struct Under {
 struct Sorted {
     ids: Box<[DocId]>,
     locs: Box<[Loc]>,
+}
+
+/// The ids of the sparse map ascending ([`IdIndex::order`]): made by the
+/// first walk that reaches them, and kept through the writes after it. A
+/// walk sorted them all before it gave the first, so a page of 20 of a
+/// million rows a hundred ids apart took 9 ms, a queue's `set ... limit 1`
+/// as long, and each scan of an app's snowflake ids: now 5 us, the first
+/// one apart. Ids come mostly in order, which an append takes; one written
+/// or deleted among the others costs its place found and a run moved,
+/// 0.1 to 0.2 us, so the list is let go of once a sixteenth of it has
+/// changed since a walk last read it: what a load in no order paid by then
+/// is what sorting it again costs. The ids alone, a walk looking each one's
+/// location up: kept beside them, every write over one had them to find.
+struct Order {
+    ids: Bucket,
+    /// The ids written or deleted among the others since a walk.
+    idle: AtomicUsize,
+}
+
+impl Clone for Order {
+    fn clone(&self) -> Self {
+        Order {
+            ids: self.ids.clone(),
+            idle: AtomicUsize::new(0),
+        }
+    }
 }
 
 impl Under {
@@ -590,6 +631,7 @@ impl Clone for IdIndex {
         IdIndex {
             dense: self.dense.clone(),
             sparse: self.sparse.clone(),
+            order: self.order.clone(),
             under: self.under.clone(),
             room: self.floor - 1 + self.dense.len() as u64,
             ..*self
@@ -655,9 +697,11 @@ impl IdIndex {
         let (under, sorted) = self.under.as_ref().map_or((0, 0), |u| {
             (u.map.capacity(), u.sorted.get().map_or(0, |s| s.ids.len()))
         });
+        let order = self.order.get().map_or(0, |o| o.ids.len());
         self.dense.capacity() * size_of::<Loc>()
             + (self.sparse.capacity() + under) * (size_of::<DocId>() + size_of::<Loc>() + 1)
             + sorted * (size_of::<DocId>() + size_of::<Loc>())
+            + order * size_of::<DocId>()
     }
 
     /// The slot of `id`, where the array holds one: one subtraction and a
@@ -786,7 +830,7 @@ impl IdIndex {
             let keys = &self.sparse;
             let under = self.under.get_or_insert_with(|| {
                 Box::new(Under {
-                    map: HashMap::with_hasher(keys.hasher().clone()),
+                    map: ById::with_hasher(*keys.hasher()),
                     sorted: std::sync::OnceLock::new(),
                 })
             });
@@ -809,18 +853,32 @@ impl IdIndex {
         }
         let full = self.sparse.len() == self.sparse.capacity();
         let old = self.sparse.insert(id, loc);
-        self.count += old.is_none() as usize;
+        if old.is_some() {
+            return old;
+        }
+        self.count += 1;
+        self.ordered(id, true);
+        let end = self.floor + self.dense.len() as u64 - 1;
+        // Main's array would go on to it.
+        let reach = self.reach.max(end);
+        if id > reach && id - reach <= MAX_DENSE_GAP {
+            self.reach = id;
+        }
         // The rows since may have put a stretch of ids that was out of
         // proportion back in it: looked at as the map doubles, whose ids
-        // pay for the look, and only where one lies within the gap that the
-        // proportion may have kept out. Else the rows a collection gained
-        // after such a stretch stayed in the map for good, every walk
-        // sorting them.
-        let (end, first) = (self.dense.len() as u64, self.sparse_floor - self.floor);
-        if full && old.is_none() && first >= DENSE_FREE && first - end < MAX_DENSE_GAP {
-            self.take_over(self.floor + end - 1);
+        // pay for the look, and only where one lies within main's reach, or
+        // the gap, that the proportion may have kept out. Else the rows a
+        // collection gained after such a stretch stayed in the map for
+        // good.
+        let first = self.sparse_floor;
+        if full
+            && first - self.floor >= DENSE_FREE
+            && (first <= self.reach || first - end <= MAX_DENSE_GAP)
+            && in_proportion(first - self.floor, self.count)
+        {
+            self.take_over(end);
         }
-        old
+        None
     }
 
     /// [`Self::insert`] past the end within the gap where a sparse id may
@@ -828,9 +886,9 @@ impl IdIndex {
     /// it now covers moved in -- and with them every one it can reach
     /// under the same gap rule, growing further to do so; `id` itself
     /// among them where this writes over it. Moving them does not change
-    /// the count. The keys are sorted once, so a run of sparse ids is taken
-    /// in one pass: taking only those at or below `id` meant one scan of
-    /// the whole map per insert while the array grew through the run.
+    /// the count. Every id in reach is taken in one pass, from the ids in
+    /// order: taking only those at or below `id` meant one scan of the
+    /// whole map per insert while the array grew through the run.
     #[inline(never)]
     fn grow_over(&mut self, id: DocId, loc: Loc) -> Option<Loc> {
         if !self.take_over(id) {
@@ -840,21 +898,22 @@ impl IdIndex {
     }
 
     /// The array grown to `id`, or left as it is where `id` is its last,
-    /// and on over the sparse ids it can reach under the gap and in
-    /// proportion ([`in_proportion`]), each it covers moved in. `false`
+    /// and on over the sparse ids it can reach under the gap, or within
+    /// main's reach, and in proportion ([`in_proportion`]), each it covers
+    /// moved in: never past main's array. `false`
     /// where the browser module's memory has no room for it.
     fn take_over(&mut self, id: DocId) -> bool {
         let floor = self.floor;
-        let mut keys: Vec<DocId> = self.sparse.keys().copied().collect();
-        keys.sort_unstable();
-        let mut end = id;
-        let mut taken = 0;
-        for &k in &keys {
-            if k > end && (k - end > MAX_DENSE_GAP || !in_proportion(k - floor, self.count)) {
+        let (mut end, mut left) = (id, DocId::MAX);
+        let mut taken = Vec::new();
+        for k in self.order().ids.iter() {
+            let near = k - end.min(k) <= MAX_DENSE_GAP || k <= self.reach;
+            if k > end && !(near && in_proportion(k - floor, self.count)) {
+                left = k;
                 break;
             }
             end = end.max(k);
-            taken += 1;
+            taken.push(k);
         }
         // To `id`, then to the last id taken over: main's two steps, so
         // that the room grows as main's does. Where the browser module's
@@ -872,12 +931,13 @@ impl IdIndex {
             }
         }
         // Each past the end the array had, so past those `front` counts.
-        for &k in &keys[..taken] {
+        for k in taken {
             if let Some(l) = self.sparse.remove(&k) {
                 self.dense[(k - floor) as usize] = l;
+                self.ordered(k, false);
             }
         }
-        self.sparse_floor = keys.get(taken).copied().unwrap_or(DocId::MAX);
+        self.sparse_floor = left;
         true
     }
 
@@ -964,10 +1024,65 @@ impl IdIndex {
                 }
                 old
             }
-            false => self.sparse.remove(&id),
+            false => {
+                let old = self.sparse.remove(&id);
+                if old.is_some() {
+                    self.ordered(id, false);
+                }
+                old
+            }
         };
         self.count -= old.is_some() as usize;
         old
+    }
+
+    /// The sparse ids in order, put in it now where no walk left them so.
+    #[inline(never)]
+    fn order(&self) -> &Order {
+        let o = self.order.get_or_init(|| {
+            // In the browser module, room for the ids that come after:
+            // [`Self::ordered`] never grows the list there.
+            let more = match cfg!(target_arch = "wasm32") {
+                true => self.sparse.len() / 16 + 16,
+                false => 0,
+            };
+            let mut ids = Vec::with_capacity(self.sparse.len() + more);
+            ids.extend(self.sparse.keys().copied());
+            ids.sort_unstable();
+            Box::new(Order {
+                ids: Bucket::of(ids),
+                idle: AtomicUsize::new(0),
+            })
+        });
+        // Asked before it is written: walks on every core read it.
+        if o.idle.load(Relaxed) != 0 {
+            o.idle.store(0, Relaxed);
+        }
+        o
+    }
+
+    /// `id` put among the sparse ids in order, or taken out, where a walk
+    /// left them so ([`Order`]).
+    #[inline(never)]
+    fn ordered(&mut self, id: DocId, added: bool) {
+        let Some(o) = self.order.get_mut() else {
+            return;
+        };
+        let last = added && o.ids.last().is_none_or(|l| l < id);
+        let idle = o.idle.get_mut();
+        *idle += !last as usize;
+        // The browser module's is one list, all of it after `id` moved: a
+        // few moves are its sort. And past its room, grown by doubling, the
+        // module would trap where it has none.
+        #[cfg(target_arch = "wasm32")]
+        let keep = *idle <= (o.ids.len() / 16).min(16) && !(added && o.ids.full());
+        #[cfg(not(target_arch = "wasm32"))]
+        let keep = *idle <= o.ids.len() / 16;
+        match (keep, added) {
+            (false, _) => drop(self.order.take()),
+            (true, true) => drop(o.ids.add(id)),
+            (true, false) => drop(o.ids.remove(id)),
+        }
     }
 
     /// Whether the array's first half holds nothing -- the empty run it
@@ -1276,9 +1391,9 @@ impl IdIndex {
     /// below the floor, the dense part from `from`'s slot, sorted by
     /// position, then the sparse ids past it (see the invariant). The ids
     /// below the floor come from their list, sorted once after each add
-    /// ([`Under::sorted`]), from `from`'s place in it, found by halving; the
-    /// sparse ids, usually none, are collected and sorted up front, as
-    /// main's were. One constructor out of line, and one `next` for every
+    /// ([`Under::sorted`]), from `from`'s place in it, found by halving, and
+    /// so do the sparse ids, usually none ([`Self::order`]). One
+    /// constructor out of line, and one `next` for every
     /// walk: where ids are below the floor, the walk's own loop is handed
     /// the dense slots once it has given them ([`Walk::next`]). Given by
     /// the sparse part after them, out of line a slot at a time, a walk of
@@ -1290,9 +1405,10 @@ impl IdIndex {
             let ids = &under.sorted().ids;
             (at, below) = (ids.partition_point(|&k| k < from), ids.len());
         }
-        let mut ids = Vec::new();
-        keys_from(&self.sparse, from, &mut ids);
-        ids.sort_unstable();
+        let ids = match self.sparse.is_empty() {
+            true => Ids::NONE,
+            false => self.order().ids.iter_from(from),
+        };
         let skip = from.saturating_sub(self.floor).min(self.dense.len() as u64) as usize;
         let (dense, id) = (self.dense[skip..].iter(), self.floor + skip as u64);
         let (dense, id, after, after_id) = match below - at {
@@ -1334,7 +1450,7 @@ impl IdIndex {
 }
 
 /// [`IdIndex::relocate`] of the ids a map holds, ascending.
-fn relocate_apart(map: &mut HashMap<DocId, Loc>, f: &mut dyn FnMut(DocId, Loc) -> Loc) {
+fn relocate_apart(map: &mut ById<Loc>, f: &mut dyn FnMut(DocId, Loc) -> Loc) {
     let mut ids: Vec<DocId> = map.keys().copied().collect();
     ids.sort_unstable();
     for id in ids {
@@ -1342,11 +1458,6 @@ fn relocate_apart(map: &mut HashMap<DocId, Loc>, f: &mut dyn FnMut(DocId, Loc) -
             *l = f(id, *l);
         }
     }
-}
-
-/// The ids of `map` from `from` on onto `ids`.
-fn keys_from(map: &HashMap<DocId, Loc>, from: DocId, ids: &mut Vec<DocId>) {
-    ids.extend(map.keys().copied().filter(|&k| k >= from));
 }
 
 /// [`IdIndex::walk`]: the dense slots that hold a location, then the
@@ -1373,11 +1484,11 @@ struct Apart<'a> {
     /// so that the walk is the size it was before `under`, which a
     /// reference more made a walk of the ids an instruction an id dearer.
     index: &'a IdIndex,
-    /// The ids of the sparse map the walk lists, ascending.
-    ids: Vec<DocId>,
+    /// The ids of the sparse map the walk has not given yet, ascending.
+    ids: Ids<'a>,
     /// The next to give: its place in the list of the ids below the floor
     /// (`under`'s [`Sorted`]) while under `below`, then `below` more than
-    /// its place in `ids`.
+    /// the sparse ids given.
     at: usize,
     /// The list's length: the ids below the floor, given before `dense`.
     below: usize,
@@ -1419,7 +1530,7 @@ impl<'a> Apart<'a> {
                 return Some((id, l));
             }
         }
-        let id = *self.ids.get(self.at - self.below)?;
+        let id = self.ids.next()?;
         self.at += 1;
         Some((id, self.index.sparse.get(&id)?))
     }
@@ -1495,7 +1606,11 @@ pub(crate) struct DocMap {
     front: usize,
     /// The end of the slots `front` counts, at most `half(len)`.
     front_end: usize,
-    sparse: HashMap<DocId, u32>,
+    sparse: ById<u32>,
+    /// The highest id main's array would reach, as [`IdIndex`]'s: what the
+    /// array takes back in lies within it ([`Self::take_over`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    reach: DocId,
     /// The ids written below the floor, in a map apart from the sparse one
     /// so that its room is theirs: in the sparse map they would grow it
     /// past main's doubling. `None` while it holds none, so that a lookup
@@ -1503,7 +1618,7 @@ pub(crate) struct DocMap {
     /// id index's is: a `DocMap` lies in its index, never in an array a
     /// search steps through, and the box's bytes would count against the
     /// floor's slots.
-    under: Option<HashMap<DocId, u32>>,
+    under: Option<ById<u32>>,
     count: usize,
     /// While the floor is above 1, the slots main's array has room for: its
     /// allocation, which grows as `Vec`'s does from the same writes
@@ -1522,7 +1637,9 @@ impl Default for DocMap {
             floor: 1,
             front: 0,
             front_end: 0,
-            sparse: HashMap::default(),
+            sparse: ById::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            reach: 0,
             under: None,
             count: 0,
             room: 0,
@@ -1571,7 +1688,7 @@ impl DocMap {
     /// `under`, where `id` lies below the floor: 0 is none's, as main's
     /// array never held it.
     #[inline]
-    fn below(&self, id: DocId) -> Option<&HashMap<DocId, u32>> {
+    fn below(&self, id: DocId) -> Option<&ById<u32>> {
         match id != 0 && id < self.floor {
             true => self.under.as_ref(),
             false => None,
@@ -1629,15 +1746,21 @@ impl DocMap {
             let full = self.sparse.len() == self.sparse.capacity();
             let old = self.sparse.insert(id, n).unwrap_or(0);
             #[cfg(not(target_arch = "wasm32"))]
-            if full && old == 0 {
-                self.take_over();
+            if old == 0 {
+                let reach = self.reach.max(self.last());
+                if id > reach && id - reach <= MAX_DENSE_GAP {
+                    self.reach = id;
+                }
+                if full {
+                    self.take_over();
+                }
             }
             return old;
         }
         let keys = &self.sparse;
         let under = self
             .under
-            .get_or_insert_with(|| HashMap::with_hasher(keys.hasher().clone()));
+            .get_or_insert_with(|| ById::with_hasher(*keys.hasher()));
         let old = match under.insert(id, n) {
             Some(old) => old,
             None => self.take_sparse(id),
@@ -1656,27 +1779,40 @@ impl DocMap {
     #[cfg(not(target_arch = "wasm32"))]
     #[inline(never)]
     fn take_over(&mut self) {
-        let last = self.floor + self.dense.len() as u64 - 1;
+        let last = self.last();
+        let near = |k: DocId, end: DocId| {
+            (k - end <= MAX_DENSE_GAP || k <= self.reach)
+                && in_proportion(k - self.floor, self.count + 1)
+        };
         let past = || self.sparse.keys().copied().filter(|&k| k > last);
-        let near = |k: DocId| k - last <= MAX_DENSE_GAP && k - self.floor >= DENSE_FREE;
-        if !past().min().is_some_and(near) {
+        let kept_out = |k: DocId| k - self.floor >= DENSE_FREE && near(k, last);
+        if !past().min().is_some_and(kept_out) {
             return;
         }
         let mut keys: Vec<DocId> = past().collect();
         keys.sort_unstable();
         let mut end = last;
-        for k in keys {
-            if k - end > MAX_DENSE_GAP || !in_proportion(k - self.floor, self.count) {
+        for &k in &keys {
+            if !near(k, end) {
                 break;
             }
             end = k;
-            let to = (k + 1 - self.floor) as usize;
-            if to > self.dense.capacity() && !self.grow(to) {
-                break;
-            }
-            self.dense.resize(to, 0);
-            self.dense[to - 1] = self.take_sparse(k);
         }
+        let to = (end + 1 - self.floor) as usize;
+        if to > self.dense.capacity() && !self.grow(to) {
+            return;
+        }
+        self.dense.resize(to, 0);
+        for k in keys.into_iter().take_while(|&k| k <= end) {
+            self.dense[(k - self.floor) as usize] = self.take_sparse(k);
+        }
+    }
+
+    /// The id of the array's last slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn last(&self) -> DocId {
+        self.floor + self.dense.len() as u64 - 1
     }
 
     pub fn remove(&mut self, id: DocId) -> Option<u32> {
@@ -4470,6 +4606,120 @@ mod tests {
                 assert_eq!(m.get(id), id as u32, "{step}: {id}");
             }
         }
+    }
+
+    /// The rows that wait past the array's end for their proportion, and
+    /// some of them deleted there: the hole the deletes leave is wider than
+    /// the gap, and lies within the array main had, so the rows that come
+    /// after still have the stretch taken in and lie in the array
+    /// themselves. An id main's array never reached leaves its rows apart.
+    #[test]
+    fn a_hole_past_the_end_leaves_no_later_row_apart() {
+        let at = |id: DocId| Loc {
+            seg: 0,
+            off: id as u32,
+            len: 1,
+        };
+        const STEP: u64 = 1_000;
+        for holes in [0..0, 263..280, 263..2_999] {
+            let (mut ix, mut m) = (IdIndex::default(), DocMap::default());
+            for id in (1..=3_000).map(|i| i * STEP) {
+                ix.insert(id, at(id));
+                m.insert(id, 1);
+            }
+            assert!(ix.dense.len() as u64 <= DENSE_FREE && !ix.sparse.is_empty());
+            for id in holes.clone().map(|i| i * STEP) {
+                assert!(ix.slot(id).is_none(), "{id} waits in the map");
+                assert_eq!(ix.remove(id), Some(at(id)));
+                assert_eq!(m.remove(id), Some(1));
+            }
+            let last = 3_000 * STEP;
+            for id in last + 1..=last + 100_000 {
+                ix.insert(id, at(id));
+                m.insert(id, 1);
+            }
+            let (end, held) = (last + 100_000, ix.len() as u64);
+            assert_eq!(held, 103_000 - holes.clone().count() as u64);
+            assert_eq!((ix.dense.len() as u64, ix.sparse.len()), (end, 0));
+            assert_eq!((m.dense.len() as u64, m.sparse.len()), (end, 0));
+            assert_eq!(m.len() as u64, held);
+            let ids = (1..=3_000)
+                .filter(|i| !holes.contains(i))
+                .map(|i| i * STEP)
+                .chain(last + 1..=end);
+            assert!(ix.walk(0).eq(ids.map(|id| (id, at(id)))));
+        }
+        // Rows from ten million on: main's map, and so this one's.
+        let (mut ix, mut m) = (IdIndex::default(), DocMap::default());
+        for id in (1..=1_000).chain(10_000_000..10_300_000) {
+            ix.insert(id, at(id));
+            m.insert(id, 1);
+        }
+        assert_eq!((ix.dense.len(), ix.sparse.len()), (1_000, 300_000));
+        assert_eq!((m.dense.len(), m.sparse.len()), (1_000, 300_000));
+    }
+
+    /// The ids of the sparse map are put in order by the first walk that
+    /// reaches them and kept so: neither rows after the last, nor a few
+    /// written and deleted among them between two walks have them sorted
+    /// again, whatever share of the ids a walk reads, and every walk gives
+    /// what a sorted map holds. A sixteenth of them changed with no walk
+    /// between lets the list go, and a load in no order pays for it no more.
+    #[test]
+    fn the_ids_of_the_map_are_sorted_once() {
+        let at = |id: DocId| Loc {
+            seg: 0,
+            off: id as u32,
+            len: 1,
+        };
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut below = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        const STEP: u64 = 300;
+        const ROWS: u64 = 20_000;
+        let mut ix = IdIndex::default();
+        let mut held = std::collections::BTreeMap::new();
+        for id in (1..=ROWS).map(|i| i * STEP) {
+            ix.insert(id, at(id));
+            held.insert(id, at(id));
+        }
+        assert!(ix.sparse.len() > ROWS as usize / 2 && ix.order.get().is_none());
+        let list = |ix: &IdIndex| ix.order.get().map(|o| &**o as *const Order);
+        let first = |ix: &IdIndex, from: DocId| ix.walk(from).take(3).collect::<Vec<_>>();
+        assert_eq!(first(&ix, 0)[0].0, STEP);
+        let sorted = list(&ix);
+        assert!(sorted.is_some());
+        // A clone's own list, as it stands.
+        assert!(list(&ix.clone()).is_some());
+        for i in 0..5_000 {
+            let last = *held.keys().last().unwrap();
+            // A row after the last, one among them, one gone, one over.
+            let any = 1 + below(last);
+            for id in [last + 1 + below(STEP), any] {
+                assert_eq!(ix.insert(id, at(id)), held.insert(id, at(id)));
+            }
+            let gone = *held.range(below(last)..).next().unwrap().0;
+            assert_eq!(ix.remove(gone), held.remove(&gone));
+            let over = *held.range(below(last)..).next().unwrap().0;
+            assert_eq!(ix.insert(over, at(i)), held.insert(over, at(i)));
+            let from = below(last + 2);
+            let next: Vec<_> = held.range(from..).take(3).map(|(&k, &l)| (k, l)).collect();
+            assert_eq!(first(&ix, from), next, "{i}");
+            assert_eq!(list(&ix), sorted, "{i}: sorted again");
+        }
+        assert!(ix.walk(0).eq(held.iter().map(|(&k, &l)| (k, l))));
+        // No walk between, nor an id at the array's end, which looks for
+        // those to take in: let go of, and in order at the next.
+        for _ in 0..held.len() / 8 {
+            let id = (ROWS / 2 + below(ROWS / 2)) * STEP + 1 + below(STEP - 1);
+            assert_eq!(ix.insert(id, at(id)), held.insert(id, at(id)));
+        }
+        assert!(list(&ix).is_none(), "kept through a load in no order");
+        assert!(ix.walk(0).eq(held.iter().map(|(&k, &l)| (k, l))));
     }
 
     /// A queue whose ids climbed, an old row written again far below the
