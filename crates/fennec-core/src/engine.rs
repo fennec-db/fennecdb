@@ -15400,6 +15400,14 @@ impl Database {
         if allowed.is_none() {
             self.examine(c.store.len())?;
         }
+        // Beside a query of many dimensions a row takes as long as they do.
+        #[cfg(feature = "statements")]
+        {
+            let rows = allowed.as_ref().map_or(c.store.len(), Vec::len);
+            let charged = usize::from(allowed.is_none());
+            let each = (q.len() / crate::sparse::DIMS_A_ROW).saturating_sub(charged);
+            self.examine(rows.saturating_mul(each))?;
+        }
         let mut hits = Vec::new();
         for id in c.store.iter_ids() {
             if !accept(id) {
@@ -15519,7 +15527,7 @@ impl Database {
         let charge = self.budgeted(&charge);
 
         let Some(rr) = &sel.rerank else {
-            let hits = search(ix, m, &query, want, accept, within, charge)?;
+            let hits = ranked(ix, m, &query, want, accept, within, charge)?;
             plan(|| {
                 format!(
                     "match: the text index on {}{}, {} ranked",
@@ -15566,7 +15574,7 @@ impl Database {
                 qv.len()
             )));
         }
-        let hits = search(ix, m, &query, candidates, accept, within, charge)?;
+        let hits = ranked(ix, m, &query, candidates, accept, within, charge)?;
         // Every candidate's vector is read from the store.
         self.examine(hits.len())?;
         plan(|| {
@@ -16631,8 +16639,19 @@ impl Database {
             true => sel.filter.as_ref().map(|f| Filter::new(c, f, ctx)),
             false => None,
         };
+        // The query is read again, and charged as its ranking's reading was.
+        #[cfg(feature = "statements")]
+        let charge = |n| self.examine(n);
+        #[cfg(feature = "statements")]
+        let charge = self.budgeted(&charge);
+        #[cfg(feature = "statements")]
+        let mut asked = crate::text::charge::Asked::new(&query, charge, 1);
         #[cfg(not(target_arch = "wasm32"))]
         let seen = |d: DocId| {
+            #[cfg(feature = "statements")]
+            if asked.past() {
+                return true;
+            }
             test.as_ref()
                 .is_some_and(|t| t.matches(d, ctx).unwrap_or(false))
         };
@@ -16640,6 +16659,10 @@ impl Database {
         let reads = test.as_ref().map(|_| &seen as &dyn Fn(DocId) -> bool);
         #[cfg(target_arch = "wasm32")]
         let reads: crate::text::Reads = None;
+        #[cfg(feature = "statements")]
+        if let Some(ix) = ix {
+            ix.reading(&query, m.loose(), charge)?;
+        }
         let read = ix
             .map(|ix| ix.read_terms(&query, reads))
             .unwrap_or_default();
@@ -16651,6 +16674,8 @@ impl Database {
                 }
             }
         }
+        #[cfg(feature = "statements")]
+        asked.told()?;
         let text = |e: &Expr, what: &str| -> Result<String> {
             match eval(e, &mut NoRow, ctx)? {
                 Value::Text(t) => Ok(t),
@@ -19435,6 +19460,30 @@ where
         true => ix.search_charged(query, k, accept, within, charge),
         false => ix.search_loose(query, k, accept, within, m.loose(), charge),
     }
+}
+
+/// [`search`], or for a query longer than some 25 words under a budget its
+/// own copy, which charges what reading it takes
+/// ([`TextIndex::search_long`]): asked here, so that `search`, the walk of a
+/// loose `match` in it, is the machine code it was.
+#[inline(always)]
+fn ranked<F>(
+    ix: &TextIndex,
+    m: &Match,
+    query: &str,
+    k: usize,
+    accept: F,
+    within: Option<&[DocId]>,
+    charge: crate::text::Charge,
+) -> Result<Vec<(DocId, f32)>>
+where
+    F: Fn(DocId) -> bool,
+{
+    #[cfg(feature = "statements")]
+    if charge.is_some() && query.len() > crate::text::charge::SHORT {
+        return ix.search_long(query, k, accept, within, m.loose(), charge);
+    }
+    search(ix, m, query, k, accept, within, charge)
 }
 
 /// How `explain` says a `match` reads its words, as the clause wrote it.

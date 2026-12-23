@@ -38,7 +38,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 #[cfg(feature = "text")]
 use {
-    charge::{Meter, Tally},
+    charge::{Meter, Sorts, Tally},
     terms::{List, Postings, Terms},
 };
 
@@ -845,8 +845,18 @@ impl TextIndex {
         charge: Charge,
     ) -> Result<Vec<DocId>> {
         let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
-        let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
+        #[cfg(feature = "statements")]
+        let mut asked = charge::Asked::new(query, charge, 4);
+        let test = |d: DocId| {
+            #[cfg(feature = "statements")]
+            if asked.past() {
+                return true;
+            }
+            within.is_some_and(|w| w.binary_search(&d).is_ok())
+        };
         let reads = within.map(|_| &test as &dyn Fn(DocId) -> bool);
+        #[cfg(feature = "statements")]
+        self.reading(query, loose, charge)?;
         let read = match loose.is_plain() {
             true => None,
             false => Some(self.loose_read(query, loose, reads)?),
@@ -856,6 +866,8 @@ impl TextIndex {
             return Ok(Vec::new());
         }
         let qtf = self.query_terms(query, reads);
+        #[cfg(feature = "statements")]
+        asked.told()?;
         let (n, avgdl) = self.counted(within);
         // A plain query's cursors are its terms' alone, as `search_within`
         // makes them; `loose_cursors` makes those first.
@@ -867,8 +879,20 @@ impl TextIndex {
         self.reached(&qtf, &reach, within, &mut meter)?;
         meter.rest()?;
         let unions = unions(&reach);
-        let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
-        Ok(ids_of(&cursors, most))
+        #[allow(unused_mut)]
+        let mut cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
+        // Many lists a budget holds are put together from the rarest: as
+        // few sorts as they take, and as many in every process, where the
+        // query's map hands its words over in an order of its own.
+        #[cfg(feature = "statements")]
+        if !meter.is_free() && cursors.len() >= charge::WIDE {
+            cursors = by_ceiling(&cursors);
+            cursors.reverse();
+        }
+        let mut sorts = Sorts::new(charge);
+        let ids = ids_of(&cursors, most, &mut sorts);
+        sorts.told()?;
+        Ok(ids)
     }
 
     /// Top `k` documents for `query`, best first.
@@ -1111,6 +1135,99 @@ impl TextIndex {
         self.walk(cursors, k, accept, avgdl, meter)
     }
 
+    /// What reading `query` takes before a list of its words is walked,
+    /// charged before it is read where a budget holds it and it is longer
+    /// than some 25 words ([`charge::SHORT`]): its text, each word looked
+    /// up; and read loosely, each word looked for among those read before
+    /// it ([`Self::loose_read`]) and the dictionary walked for it. A walk is
+    /// told by the words the index holds, whatever it reaches: 8 of the
+    /// fourth root of their number for one edit and 4 of the square root
+    /// for two came within 1.6 times of what 1 000 to 1 000 000 words took,
+    /// random ones, English's and numbers.
+    #[cfg(feature = "statements")]
+    pub fn reading(&self, query: &str, loose: Loose, charge: Charge) -> Result<()> {
+        match (charge, query.len().checked_sub(charge::SHORT)) {
+            (Some(charge), Some(past)) => self.read_long(query, past, loose, charge),
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    fn read_long(
+        &self,
+        query: &str,
+        past: usize,
+        loose: Loose,
+        charge: &dyn Fn(usize) -> Result<()>,
+    ) -> Result<()> {
+        // A word no list holds is 115 to 200 ns, its prefixes and its
+        // spelling each a word more: a row for four bytes.
+        let spec = &self.spec;
+        let terms = 1 + usize::from(spec.accents) + spec.prefixes().map_or(0, |p| p.count());
+        charge((past / 4).saturating_mul(terms))?;
+        if loose.is_plain() {
+            return Ok(());
+        }
+        let (mut words, mut walks) = (0usize, [0usize; 3]);
+        for w in self.query_terms(query, None).keys() {
+            if !w.starts_with('^') {
+                words += 1;
+                walks[typos(w.chars().count()).min(loose.fuzzy) as usize] += 1;
+            }
+        }
+        // 0.85 ns times their square.
+        charge(words.saturating_mul(words) / 128)?;
+        // The first are left out of the dearer walks.
+        let two = walks[2].saturating_sub(charge::WIDE);
+        let one = (walks[1] + walks[2]).saturating_sub(charge::WIDE) - two;
+        let root = self.postings.len().isqrt();
+        charge(two.saturating_mul(4 * root) + one.saturating_mul(8 * root.isqrt()))
+    }
+
+    /// [`Self::search_loose`] where a budget holds a query longer than some
+    /// 25 words ([`charge::SHORT`]), its reading charged before its lists
+    /// ([`Self::reading`]). Apart, so that every other `match` runs the
+    /// machine code it ran.
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    pub fn search_long<F>(
+        &self,
+        query: &str,
+        k: usize,
+        accept: F,
+        within: Option<&[DocId]>,
+        loose: Loose,
+        charge: Charge,
+    ) -> Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
+        self.reading(query, loose, charge)?;
+        let mut asked = charge::Asked::new(query, charge, 4);
+        let test = |d: DocId| asked.past() || within.is_some_and(|w| w.binary_search(&d).is_ok());
+        let reads = within.map(|_| &test as &dyn Fn(DocId) -> bool);
+        let read = match loose.is_plain() {
+            true => None,
+            false => Some(self.loose_read(query, loose, reads)?),
+        };
+        if k == 0 || self.lengths.len() == 0 {
+            return Ok(Vec::new());
+        }
+        let qtf = self.query_terms(query, reads);
+        asked.told()?;
+        let reach = match &read {
+            None => Vec::new(),
+            Some(read) => self.reach(read, loose, &qtf)?,
+        };
+        let mut meter = Meter::new(charge);
+        self.reached(&qtf, &reach, within, &mut meter)?;
+        let (n, avgdl) = self.counted(within);
+        let unions = unions(&reach);
+        let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
+        self.held(cursors, k, accept, avgdl, meter)
+    }
+
     /// The words of `query` a loose reading reads: each word's fold, what
     /// it reads and how often -- its variants are its fold's, scaled below
     /// what it reads -- and the last of them, which `prefix` reads as
@@ -1334,8 +1451,8 @@ impl TextIndex {
         Ok(hits)
     }
 
-    /// The walk a budget holds ([`charge::Read`]): one copy, called, that
-    /// neither caller's own walk makes room for.
+    /// The walk a budget holds, of [`charge::WIDE`] lists or more
+    /// ([`charge::Wide`]) or of fewer.
     #[cfg(feature = "statements")]
     #[inline(never)]
     fn held<F>(
@@ -1349,7 +1466,45 @@ impl TextIndex {
     where
         F: Fn(DocId) -> bool,
     {
+        match cursors.len() < charge::WIDE {
+            true => self.narrow(cursors, k, accept, avgdl, meter),
+            false => self.wide(cursors, k, accept, avgdl, meter),
+        }
+    }
+
+    /// The walk a budget holds ([`charge::Read`]): one copy, called, that
+    /// neither caller's own walk makes room for.
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    fn narrow<F>(
+        &self,
+        cursors: Vec<Cursor>,
+        k: usize,
+        accept: F,
+        avgdl: f32,
+        meter: Meter,
+    ) -> Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
         self.ranked(cursors, k, accept, avgdl, charge::Read::new(meter))
+    }
+
+    /// [`Self::narrow`] over many lists.
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    fn wide<F>(
+        &self,
+        cursors: Vec<Cursor>,
+        k: usize,
+        accept: F,
+        avgdl: f32,
+        meter: Meter,
+    ) -> Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
+        self.ranked(cursors, k, accept, avgdl, charge::Wide::new(meter))
     }
 
     /// The first `k` documents `cursors` reach, best first. Natively in
@@ -1432,6 +1587,7 @@ impl TextIndex {
                 tally.turn(&cursors, pivot)?;
                 continue;
             }
+            tally.seen(cursors.len() - pivot);
             let dl = self.lengths.get(doc).max(1) as f32;
             let denom_len = k1 * (1.0 - b + b * dl / avgdl);
             let mut score = 0.0f64;
@@ -1538,7 +1694,7 @@ impl<'a> Reach<'a> {
 /// sorts of 200 000 ids and more, 5% behind the one sort main made of
 /// every list; marked, `count` over them retires a twelfth of what it did.
 #[cfg(feature = "text")]
-fn ids_of(cursors: &[Cursor], most: usize) -> Vec<DocId> {
+fn ids_of(cursors: &[Cursor], most: usize, sorts: &mut Sorts) -> Vec<DocId> {
     let (mut count, mut held, mut lo, mut hi) = (0, 0, DocId::MAX, 0);
     let mut one: &[DocId] = &[];
     for c in cursors {
@@ -1577,6 +1733,9 @@ fn ids_of(cursors: &[Cursor], most: usize) -> Vec<DocId> {
         out.extend_from_slice(c.list.docs);
         laid += 1;
         if laid > 1 && out.len() > most {
+            if sorts.past(out.len()) {
+                return out;
+            }
             out.sort_unstable();
             out.dedup();
             laid = 1;
@@ -2478,7 +2637,10 @@ mod tests {
                 false => Ok(()),
             }
         };
-        let hits = ix.search_loose(query, k, accept, within, loose, Some(&charge));
+        let hits = match query.len() > charge::SHORT {
+            true => ix.search_long(query, k, accept, within, loose, Some(&charge)),
+            false => ix.search_loose(query, k, accept, within, loose, Some(&charge)),
+        };
         (charged.get(), hits.ok())
     }
 
@@ -2578,6 +2740,250 @@ mod tests {
             (read, looked.get(), hits.unwrap().len()),
             (20_000, 20_000, 10)
         );
+    }
+
+    /// 1 600 words, each in ten documents no other of them is in.
+    #[cfg(feature = "statements")]
+    fn apart() -> TextIndex {
+        let mut ix = TextIndex::new(spec());
+        for id in 0..16_000u64 {
+            ix.insert(id + 1, &format!("w{}", id % 1_600));
+        }
+        ix
+    }
+
+    /// `n` words of [`apart`], and what reading them is charged.
+    #[cfg(feature = "statements")]
+    fn asking(ix: &TextIndex, n: usize) -> (String, usize) {
+        let words: Vec<String> = (0..n).map(|i| format!("w{i}")).collect();
+        let q = words.join(" ");
+        let read = std::cell::Cell::new(0);
+        let charge = |n: usize| {
+            read.set(read.get() + n);
+            Ok(())
+        };
+        ix.reading(&q, Loose::default(), Some(&charge)).unwrap();
+        (q, read.get())
+    }
+
+    /// A query of many words is charged the heads its walk looks at where
+    /// they are more than the postings it reads: every document here is
+    /// looked for at the head of every list, and one holds it. Under
+    /// [`charge::WIDE`] lists nothing past the postings, and the answer is
+    /// the unbudgeted one however many there are.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_wide_ranking_is_charged_the_heads_it_looks_at() {
+        let ix = apart();
+        for lists in [1, 25, 31, 32, 33, 64, 400, 1_600] {
+            let (q, reading) = asking(&ix, lists);
+            let ask = (q.as_str(), 10, Loose::default());
+            let (read, hits) = held(&ix, ask, |_| true, None, usize::MAX);
+            assert_eq!(hits.unwrap(), ix.search(&q, 10, |_| true), "{lists}");
+            assert_eq!(reading > 0, lists > 128, "{lists}: {reading}");
+            let docs = 10 * lists;
+            let heads = docs * lists / charge::HEADS;
+            let read = read - reading;
+            match lists <= charge::WIDE {
+                true => assert_eq!(read, docs, "{lists}"),
+                // Each turn's own share is a whole number of rows.
+                false => assert!(
+                    read <= heads && read + 1 + heads / 1_000 >= heads,
+                    "{lists}: {read} of {heads}"
+                ),
+            }
+        }
+    }
+
+    /// Past its budget a wide walk stops within a turn: `TURN` rows' worth
+    /// of heads, or sixteen documents where those are more.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_wide_ranking_past_its_budget_stops_within_a_turn() {
+        let ix = apart();
+        let looked = std::cell::Cell::new(0);
+        let accept = |_: DocId| {
+            looked.set(looked.get() + 1);
+            true
+        };
+        for lists in [32, 100, 1_600] {
+            let (q, reading) = asking(&ix, lists);
+            let ask = (q.as_str(), 10, Loose::default());
+            for rows in [0, 100, 10 * lists - 1] {
+                looked.set(0);
+                let (read, hits) = held(&ix, ask, accept, None, reading + rows);
+                assert!(hits.is_none(), "{lists}, {rows}");
+                let turn = charge::TURN + lists;
+                assert!(read <= reading + rows + turn, "{lists}, {rows}: {read}");
+                let heads = looked.get() * lists;
+                assert!(
+                    heads <= charge::HEADS * (rows + 2 * turn),
+                    "{lists}, {rows}: {heads}"
+                );
+            }
+        }
+    }
+
+    /// Wide queries of words that share documents, over a page that fills
+    /// and prunes, read plainly and loosely, a scoped token's or not: held
+    /// to a budget they are what they are without one, to the bit.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_budget_changes_no_wide_answer() {
+        let mut rng = Rng(0x0BAD_5EED_0BAD_5EED);
+        let vocab = near_words(&mut rng, 400);
+        let mut ix = TextIndex::new(spec());
+        for id in 1..=4_000u64 {
+            let words: Vec<&str> = (0..2 + rng.upto(9))
+                .map(|_| match rng.upto(10) < 3 {
+                    true => vocab[rng.upto(3)].as_str(),
+                    false => vocab[rng.upto(vocab.len())].as_str(),
+                })
+                .collect();
+            ix.insert(id * 1_000, &words.join(" "));
+        }
+        let mine: Vec<DocId> = (1..=4_000)
+            .filter(|d| d % 3 == 0)
+            .map(|d| d * 1_000)
+            .collect();
+        let bits = |h: &[(DocId, f32)]| h.iter().map(|h| (h.0, h.1.to_bits())).collect::<Vec<_>>();
+        for i in 0..60 {
+            let words: Vec<&str> = (0..30 + rng.upto(170))
+                .map(|_| vocab[rng.upto(vocab.len())].as_str())
+                .collect();
+            let query = words.join(" ");
+            let loose = Loose {
+                fuzzy: [0, 0, 1, 2][i % 4],
+                prefix: i % 8 > 5,
+            };
+            let q = (query.as_str(), [1, 10, 50][i % 3], loose);
+            let within = (i % 5 == 0).then_some(mine.as_slice());
+            let accept = |d: DocId| within.is_none_or(|w| w.binary_search(&d).is_ok());
+            let free = ix.search_loose(q.0, q.1, accept, within, loose, FREE);
+            let free = bits(&free.unwrap());
+            let (read, hits) = held(&ix, q, accept, within, usize::MAX);
+            assert_eq!(free, bits(&hits.unwrap()), "{q:?}");
+            // Two words as rare as each other stand in the order the query's
+            // map hands them over, so the lookups differ a little by run.
+            let (_, hits) = held(&ix, q, accept, within, read + read / 4);
+            assert_eq!(free, bits(&hits.unwrap()), "{q:?}");
+            assert!(held(&ix, q, accept, within, read / 2).1.is_none(), "{q:?}");
+            let all = ix.scored(q.0, loose, within, FREE).unwrap();
+            let charge = |_: usize| Ok(());
+            let some = ix.scored(q.0, loose, within, Some(&charge)).unwrap();
+            assert_eq!(all, some, "{q:?}");
+        }
+    }
+
+    /// What reading a query takes before its lists are walked is charged
+    /// before it is read: its text past some 25 words, a prefix index's
+    /// terms and a second spelling with it, and read loosely, its words
+    /// looked for among each other and the walks of the dictionary past the
+    /// first [`charge::WIDE`].
+    #[test]
+    #[cfg(feature = "statements")]
+    fn reading_a_long_query_is_charged() {
+        let told = |ix: &TextIndex, q: &str, loose: Loose| {
+            let read = std::cell::Cell::new(0);
+            let charge = |n: usize| {
+                read.set(read.get() + n);
+                Ok(())
+            };
+            ix.reading(q, loose, Some(&charge)).unwrap();
+            read.get()
+        };
+        let words = |n: usize| {
+            let w: Vec<String> = (0..n).map(|i| format!("absent{i:04}")).collect();
+            w.join(" ")
+        };
+        let mut ix = apart();
+        let plain = Loose::default();
+        assert_eq!(told(&ix, &words(25), fuzzy()), 0);
+        assert_eq!(told(&ix, &"a".repeat(512), fuzzy()), 0);
+        let q = words(1_000);
+        let text = (q.len() - 512) / 4;
+        assert_eq!(told(&ix, &q, plain), text);
+        // Walks of two edits: 4 of the root of 1 600 words each.
+        let walks = (1_000 - charge::WIDE) * 4 * 40;
+        let among = 1_000 * 1_000 / 128;
+        assert_eq!(told(&ix, &q, fuzzy()), text + among + walks);
+        // Of one: 8 of the fourth root.
+        let one = Loose { fuzzy: 1, ..plain };
+        let walks = (1_000 - charge::WIDE) * 8 * 6;
+        assert_eq!(told(&ix, &q, one), text + among + walks);
+        // Prefixes of 2 to 4 characters, and a spelling of its own.
+        ix.spec.prefix_min = 2;
+        ix.spec.prefix_max = 4;
+        assert_eq!(told(&ix, &q, plain), text * 4);
+        ix.spec.accents = true;
+        assert_eq!(told(&ix, &q, plain), text * 5);
+        // The search says it first, whatever the index holds.
+        let (read, hits) = held(&apart(), (&q, 10, plain), |_| true, None, text - 1);
+        assert!(hits.is_none() && read == text, "{read}");
+    }
+
+    /// A word typed with accents is asked of the rows a scoped token reads,
+    /// down its whole list where none of them holds it so: charged of a
+    /// long query, and past the budget its lists are asked no further.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_spelling_no_row_read_holds_is_charged_its_asking() {
+        let mut ix = TextIndex::new(TextIndexSpec {
+            accents: true,
+            ..spec()
+        });
+        for id in 1..=3_000u64 {
+            ix.insert(id, "s\u{fc}tla\u{e7}");
+        }
+        ix.insert(3_001, "sutlac");
+        let mine = [3_001];
+        let ask = |times: usize, rows: usize| {
+            let q = "s\u{fc}tla\u{e7} ".repeat(times);
+            let plain = Loose::default();
+            held(&ix, (&q, 10, plain), |d| d == 3_001, Some(&mine), rows)
+        };
+        // 20 of them pay the list of the fold they read.
+        let (read, hits) = ask(20, usize::MAX);
+        assert_eq!((read, hits.unwrap().len()), (3_001, 1));
+        let (read, hits) = ask(200, usize::MAX);
+        let text = (200 * 9 - 512) / 4 * 2;
+        let asked = 200 * 3_000 / 1_024 * 1_024 / 4;
+        assert_eq!((read, hits.unwrap().len()), (text + asked + 3_001, 1));
+        let (read, hits) = ask(200, 10_000);
+        assert!(hits.is_none() && read <= 10_000 + 256, "{read}");
+    }
+
+    /// A filter's lists over ids far apart are laid end to end and sorted
+    /// whenever they pass the documents the index holds, a sort a list once
+    /// the first of them are every document: those past the first
+    /// [`charge::WIDE`] are charged.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_wide_filter_is_charged_its_sorts() {
+        let mut ix = TextIndex::new(spec());
+        for id in 0..2_000u64 {
+            let (a, b) = (id % 200, id / 10);
+            ix.insert((id + 1) * 1_000, &format!("b{b} b{b} a{a}"));
+        }
+        let told = |n: usize| {
+            let all: Vec<String> = (0..200).map(|i| format!("b{i}")).collect();
+            let some: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+            let q = format!("{} {}", all.join(" "), some.join(" "));
+            let read = std::cell::Cell::new(0);
+            let charge = |n: usize| {
+                read.set(read.get() + n);
+                Ok(())
+            };
+            ix.reading(&q, Loose::default(), Some(&charge)).unwrap();
+            let reading = read.replace(0);
+            let ids = ix.scored(&q, Loose::default(), None, Some(&charge));
+            assert_eq!(ids.unwrap().len(), 2_000);
+            read.get() - reading
+        };
+        // The rarest, `b`'s for the more of it a document holds, come first
+        // and are every document; then each `a` is ten ids more.
+        assert_eq!(told(32), 2_320);
+        assert_eq!(told(200), 4_000 + (200 - 32) * (2_010 / 12));
     }
 
     #[test]

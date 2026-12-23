@@ -474,6 +474,59 @@ fn a_sparse_near_is_charged_its_vectors_or_its_postings() {
     assert!(within(&mut db, 1, "get s near e '{2:1}/8' limit 10").is_ok());
 }
 
+/// Beside a query of many dimensions an exact `near` passes each of them a
+/// vector: its rows are charged as many more, a filter's too, which its
+/// filter was charged once.
+#[test]
+fn an_exact_near_of_many_dimensions_is_charged_them() {
+    let mut db = database("create collection s (n int, e sparse<9999> @inverted)");
+    let rows: Vec<String> = (0..300)
+        .map(|i| format!("{{n: {i}, e: '{{1:{}}}/9999'}}", i + 1))
+        .collect();
+    run(&mut db, &format!("put s [{}]", rows.join(", "))).unwrap();
+    let near = |dims: usize| {
+        let e: Vec<String> = (1..=dims).map(|i| format!("{i}:1")).collect();
+        format!("near e '{{{}}}/9999' exact limit 10", e.join(","))
+    };
+    for (dims, all, some) in [(1, 300, 300), (127, 300, 300), (1_280, 3_000, 1_300)] {
+        let q = format!("get s {}", near(dims));
+        refused(within(&mut db, all + 9, &q));
+        assert!(within(&mut db, all + 10, &q).is_ok(), "{dims}");
+        let q = format!("get s where n < 100 {}", near(dims));
+        refused(within(&mut db, some + 9, &q));
+        assert!(within(&mut db, some + 10, &q).is_ok(), "{dims}");
+    }
+}
+
+/// A query of more words than a sentence holds is charged what they take
+/// besides the documents their lists hold: reading them, and `highlight()`
+/// reading them again. A sentence is charged neither.
+#[test]
+fn a_match_of_many_words_is_charged_reading_them() {
+    let mut db = database("create collection d (body text @text)");
+    run(&mut db, "put d {body: 'a shelf of oak'}").unwrap();
+    let words = |n: usize| {
+        let w: Vec<String> = (0..n).map(|i| format!("absent{i:04}")).collect();
+        w.join(" ")
+    };
+    let q = format!("get d match body '{}' limit 1", words(40));
+    assert!(within(&mut db, 1, &q).is_ok());
+    // 11 bytes a word, the first 512 free, four a row.
+    let read = (10_000 * 11 - 1 - 512) / 4;
+    let q = format!("get d match body '{}' limit 1", words(10_000));
+    refused(within(&mut db, read - 1, &q));
+    assert!(within(&mut db, read, &q).is_ok());
+    let q = format!(
+        "get d select highlight(body) match body '{}' limit 1",
+        words(10_000)
+    );
+    refused(within(&mut db, 2 * read - 1, &q));
+    assert!(within(&mut db, 2 * read, &q).is_ok());
+    let q = format!("get d match body '{}' count", words(10_000));
+    refused(within(&mut db, read - 1, &q));
+    assert!(within(&mut db, read, &q).is_ok());
+}
+
 #[test]
 fn a_point_index_s_walk_is_charged_the_rows_its_filter_tested() {
     let mut db = database("create collection g (n int, loc geo @geo)");
@@ -661,6 +714,16 @@ fn a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered() {
     }
     let e = run(&mut db, "call common()").unwrap_err().to_string();
     assert!(e.contains("--call-max-rows"), "{e}");
+    // Beside a hundred rare ones the same, whatever their number: the lists
+    // hold 144 240, the walk reads 48 000 of them, and looking at a hundred
+    // lists' heads a document is what it is charged.
+    let rare: Vec<String> = (201..=300).map(|i| format!("{i}:2")).collect();
+    let q = format!(
+        "get counted select n near e '{{1:0.25,118:2,{}}}/600' limit 10",
+        rare.join(",")
+    );
+    assert!(within(&mut db, 100_000, &q).is_ok());
+    refused(within(&mut db, 60_000, &q));
 }
 
 #[test]

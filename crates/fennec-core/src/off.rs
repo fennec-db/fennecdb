@@ -308,6 +308,21 @@ impl TextIndex {
     {
         match self.never {}
     }
+    #[cfg(feature = "statements")]
+    pub fn search_long<F>(
+        &self,
+        query: &str,
+        k: usize,
+        accept: F,
+        within: Option<&[DocId]>,
+        loose: crate::text::Loose,
+        charge: crate::text::Charge,
+    ) -> crate::error::Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
+        match self.never {}
+    }
     pub fn scored(
         &self,
         query: &str,
@@ -315,6 +330,15 @@ impl TextIndex {
         within: Option<&[DocId]>,
         charge: crate::text::Charge,
     ) -> crate::error::Result<Vec<DocId>> {
+        match self.never {}
+    }
+    #[cfg(feature = "statements")]
+    pub fn reading(
+        &self,
+        query: &str,
+        loose: crate::text::Loose,
+        charge: crate::text::Charge,
+    ) -> crate::error::Result<()> {
         match self.never {}
     }
     pub fn loose_words(
