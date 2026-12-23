@@ -609,7 +609,7 @@ square alone (the independent check's finding). Past 32 distinct words (`THROUGH
 natively each is looked up in a map, so reading is a pass over the words: 56 ns
 one, whether 2 000 are distinct or 32, 111 ns a row charged of one-letter words
 and 210 of 200 000 distinct ones, and the square is charged no more, as nothing
-takes it. A query of fewer runs the walk it ran, 25 words by `fuzzy` within 2% of
+takes it: that body is answered in 0.9 s over HTTP, the same rows. A query of fewer runs the walk it ran, 25 words by `fuzzy` within 2% of
 what they took. The browser module keeps the walk alone
 (`a_repeated_word_is_looked_for_among_few`, by the words compared). Of the rest a
 query's text goes through, its plain reading and `highlight()`'s words were in
@@ -666,13 +666,14 @@ charge was first set at 128: the loop moved one list or the other a step, and th
 compiler had made the step a choice of values, each waiting on the entry the last
 one read, or a jump, by what it stood in. The query's list is now passed in a
 loop of its own, which no compiler can make that choice of: 1 270 dimensions over
-a vector of a dozen 0.6 us a row where they took 4.75. What a dimension takes is
+200 000 vectors of ten 0.12 s over HTTP where they took 1.03. What a dimension takes is
 then by the vector: 0.3 ns where it holds a dozen, and 6 where it holds as many as
 the query, a jump guessed wrong at each turn between the two (192 beside vectors
 of 150, 1.1 us more than one dimension's). So 32, a row's 96 ns at half of that,
 which charges a query far wider than its vectors ten times what it takes: it can
 loosen in 1.x. A filter's rows are read from its list, where every row of the
-collection was asked whether the list held it.
+collection was asked whether the list held it: 200 of 200 000 1.05 -> 0.15 ms, and
+70 -> 0.14 of ids a thousand apart.
 
 <a id="ids-far-apart"></a>*Ids far apart.* The id index is an array with a slot
 for every id, up to 4 096 empty ones between two rows (storage.md,
@@ -706,7 +707,8 @@ over a `@hash` field reads a bucket a value, and one that repeated a value laid
 its bucket down again each time before the ids were made one: `in ('a', 'a',
 ...)`, 7 KB of a value half a million rows hold, was 4 GB of ids, whoever asked.
 Natively, once the buckets hold more ids than there are rows, which only a
-repeated value makes them, each is read once
+repeated value makes them, each is read once: a thousand times one that 20 000
+rows hold, 247 ms before, is 4
 (`a_value_repeated_in_a_list_reads_its_bucket_once`, by the room the ids took).
 
 *Still by the row alone*: the rest of what a statement writes and a row is asked.

@@ -15432,34 +15432,16 @@ impl Database {
             };
             self.examine(rows.saturating_mul(each))?;
         }
-        // The rows by a list of them, a filter's its own: not every row of
-        // the collection asked whether the filter's list holds it. In the
-        // browser module every row walked, as a list of them all may be
-        // past its memory (`build_ids`).
+        // A filter's rows by its list of them, not every row of the
+        // collection by whether the list holds it.
+        let store = &c.store;
         #[cfg(not(target_arch = "wasm32"))]
-        let every;
-        #[cfg(not(target_arch = "wasm32"))]
-        let ids = match &allowed {
-            Some(l) => l.iter().copied(),
-            None => {
-                every = c.store.ids();
-                every.iter().copied()
-            }
+        let mut hits = match &allowed {
+            Some(l) => measured(store, pos, &q, l.iter().copied(), |_| true)?,
+            None => measured(store, pos, &q, store.iter_ids(), |_| true)?,
         };
         #[cfg(target_arch = "wasm32")]
-        let ids = c.store.iter_ids();
-        let mut hits = Vec::new();
-        for id in ids {
-            #[cfg(target_arch = "wasm32")]
-            if !accept(id) {
-                continue;
-            }
-            if let Some(Value::Sparse(_, e)) = c.store.read_field(id, pos)? {
-                if let Some(score) = crate::sparse::dot(&e, &q) {
-                    hits.push((id, score as f32));
-                }
-            }
-        }
+        let mut hits = measured(store, pos, &q, store.iter_ids(), accept)?;
         hits.sort_by(best_first);
         hits.truncate(want);
         Ok(hits)
@@ -18278,6 +18260,33 @@ fn build_path_index(c: &mut Collection, path: &str) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// The rows of `ids` that `accept` lets through and that share a dimension
+/// with `q`, each with its dot product: an exact sparse `near`'s. Natively
+/// a function of its own, as [`test_each`] is: in line, the walk to a row
+/// past the empty slots before it took a fifth longer a slot.
+#[cfg_attr(target_arch = "wasm32", inline(always))]
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+fn measured(
+    store: &Store,
+    pos: usize,
+    q: &[(u32, f32)],
+    ids: impl Iterator<Item = DocId>,
+    accept: impl Fn(DocId) -> bool,
+) -> Result<Vec<(DocId, f32)>> {
+    let mut hits = Vec::new();
+    for id in ids {
+        if !accept(id) {
+            continue;
+        }
+        if let Some(Value::Sparse(_, e)) = store.read_field(id, pos)? {
+            if let Some(score) = crate::sparse::dot(&e, q) {
+                hits.push((id, score as f32));
+            }
+        }
+    }
+    Ok(hits)
 }
 
 impl Database {
