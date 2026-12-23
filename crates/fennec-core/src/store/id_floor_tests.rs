@@ -1448,9 +1448,9 @@ fn a_write_over_an_id_below_the_floor_is_held_to_its_slots() {
     r.block(false, |r| (1..=448).for_each(|id| r.put(id)));
     let ix = &r.st.index;
     assert_eq!(
-        std::mem::size_of::<Under>(),
-        80,
-        "the box the figures count"
+        std::mem::size_of::<Under>() - std::mem::size_of::<crate::maps::IdKeys>(),
+        72,
+        "the box the figures count, less its map's number, 8 bytes on a server"
     );
     assert_eq!((ix.floor, ix.below()), (2_001, (448, 448)));
     r.block(false, |r| r.put(5));
