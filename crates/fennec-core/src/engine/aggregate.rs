@@ -1444,6 +1444,14 @@ impl Database {
         let mut f = Folding::new(child, &l.aggregate, &l.group, l.having.as_ref(), params)?;
         let mut g = Groups::default();
         let grouped = !l.group.is_empty();
+        // Ungrouped, each parent holds one row of the list, so what they come
+        // to is known here: refused at the last of them, a request held the
+        // 256 MiB, and four at once a server's gigabyte.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !grouped {
+            let all = f.given.saturating_mul(parents.len());
+            f.made.clone().more(all)?;
+        }
         let (limit, offset) = (l.limit.map(|n| n.at(params)), l.offset.at(params));
         // Ungrouped, the children are picked as the level's rows would be;
         // grouped, every child is folded and the groups paged.

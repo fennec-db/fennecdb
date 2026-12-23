@@ -338,6 +338,27 @@ fn a_fold_is_held_once() {
     assert!(said.contains(OVER), "{said}");
 }
 
+/// A `lookup`'s fold is held once a parent, whatever rows it has: as many
+/// parents as the bound takes are answered, and one more is refused.
+#[test]
+fn a_fold_under_each_parent_adds_up() {
+    let mut db = rows_of(40, "", "fox");
+    exec(&mut db, "create collection c (t int @hash, s text)", &[]);
+    exec(&mut db, "put c {t: 1, s: 'a'}", &[]);
+    let one = [text(8 * MIB)];
+    for group in ["max(s + $1) as m", "s, max(s + $1) as m group s"] {
+        let sql = |n: usize| format!("get t select n where n <= {n} lookup c on t select {group}");
+        run(&mut db, &sql(33), &one).unwrap_or_else(|e| panic!("{group}: {e}"));
+        for t in 2..=40 {
+            exec(&mut db, &format!("put c {{t: {t}, s: 'a'}}"), &[]);
+        }
+        run(&mut db, &sql(33), &one).unwrap_or_else(|e| panic!("{group}: {e}"));
+        let said = refused(&mut db, &sql(34), &one);
+        assert!(said.contains(OVER), "{group}: {said}");
+        exec(&mut db, "del c where t > 1", &[]);
+    }
+}
+
 /// What an expression answers of what it is given is no longer than its
 /// answer: a number of a long parameter is a number, a row or a group.
 /// Counted as the parameter, the least distance of each of 22 000
