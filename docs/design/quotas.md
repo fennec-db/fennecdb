@@ -981,8 +981,9 @@ place now, 0.2 s (`a_member_is_put_in_place_as_the_whole_was`).
 
 *A value `count(distinct ...)` meets is hashed once.* Looked for, put in and moved as
 the map grew, a title met once was hashed three times. It goes in a hash index's own
-map, which keeps the hash beside the key: 17 to 50% fewer instructions, 16 to 54% fewer
-cycles, for every caller (`a_new_key_is_hashed_once`). This change had read 30% more
+map, which keeps the hash beside the key: 17 to 50% fewer instructions, 17 to 54% fewer
+cycles, for every caller, where the values are many, and 1% more of the first where a
+million rows hold a few (`a_new_key_is_hashed_once`). This change had read 30% more
 cycles there for the same instructions on an M1, in three layouts of the code; it was
 where the frame of the loop lay on the stack: the one build, that frame moved 16 bytes
 at a time, took 138 to 228 million cycles.
