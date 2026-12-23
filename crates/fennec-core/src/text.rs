@@ -114,6 +114,12 @@ pub const MAX_EXPANSIONS: usize = 10_000;
 /// of every tenant on the node.
 pub const MAX_LOOSE_CHARS: usize = 255;
 
+/// The distinct words of a query read loosely that each word of it is
+/// looked for among by a walk of them, a few nanoseconds; past them by its
+/// hash ([`TextIndex::loose_read`]).
+#[cfg(all(feature = "text", not(target_arch = "wasm32")))]
+const THROUGH: usize = 32;
+
 /// What a word found near a query's word counts for, by its distance: one
 /// it begins (`prefix`), one edit away, two. Of the weight the word's
 /// variants of that distance carry together, as one term (`Reach`).
@@ -871,7 +877,7 @@ impl TextIndex {
         };
         let reads = those_of(within, &test);
         #[cfg(feature = "statements")]
-        self.reading(query, loose, work)?;
+        self.reading(query, work)?;
         let read = match loose.is_plain() {
             true => None,
             false => Some(self.loose_read(query, loose, reads)?),
@@ -1158,10 +1164,9 @@ impl TextIndex {
 
     /// What reading `query` takes before a list of its words is walked, told
     /// before it is read where a budget holds it: its text, each word looked
-    /// up; and of a long one read loosely, each word looked for among those
-    /// read before it ([`Self::loose_read`]).
+    /// up.
     #[cfg(feature = "statements")]
-    pub fn reading(&self, query: &str, loose: Loose, work: Work) -> Result<()> {
+    pub fn reading(&self, query: &str, work: Work) -> Result<()> {
         let Some(work) = work else {
             return Ok(());
         };
@@ -1169,14 +1174,7 @@ impl TextIndex {
         // spelling each a word more: a row for four bytes.
         let spec = &self.spec;
         let terms = 1 + usize::from(spec.accents) + spec.prefixes().map_or(0, |p| p.count());
-        work.work((query.len() / 4).saturating_mul(terms))?;
-        if loose.is_plain() || query.len() <= charge::SHORT {
-            return Ok(());
-        }
-        let words = self.query_terms(query, None);
-        let words = words.keys().filter(|w| !w.starts_with('^')).count();
-        // 0.85 ns times their square.
-        work.work(words.saturating_mul(words) / 128)
+        work.work((query.len() / 4).saturating_mul(terms))
     }
 
     /// The walks of the dictionary `fuzzy` makes for the words `read`, told
@@ -1204,9 +1202,7 @@ impl TextIndex {
     #[cfg(feature = "statements")]
     pub fn is_told(&self, query: &str, loose: Loose, within: Option<&[DocId]>) -> bool {
         // A word is asked of a scoped token's rows where it holds accents.
-        !loose.is_plain()
-            || query.len() > charge::SHORT
-            || (self.spec.accents && within.is_some() && !query.is_ascii())
+        !loose.is_plain() || (self.spec.accents && within.is_some() && !query.is_ascii())
     }
 
     /// [`Self::search_loose`] where a budget holds a query it is told more
@@ -1229,7 +1225,7 @@ impl TextIndex {
     where
         F: Fn(DocId) -> bool,
     {
-        self.reading(query, loose, work)?;
+        self.reading(query, work)?;
         let mut asked = charge::Asked::among(work, within);
         let mine = |d| within.is_some_and(|w| w.binary_search(&d).is_ok());
         let test = |docs: &[DocId]| asked.any(docs, mine);
@@ -1273,17 +1269,46 @@ impl TextIndex {
     fn loose_read(&self, query: &str, loose: Loose, reads: Reads) -> Result<LooseRead> {
         // A prefix of an index of them is no word.
         let mut words: Vec<(String, String, u32)> = Vec::new();
+        // Where each stands in `words`, once those are too many to look
+        // through at each word the query holds.
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut at: Map<String, u32> = Map::default();
         let mut last = 0;
         self.read_words(query, reads, &mut |t, fold| {
             if t.starts_with('^') {
                 return;
             }
-            last = match words.iter().position(|w| w.1 == t) {
+            let through = |words: &[(String, String, u32)]| {
+                words.iter().position(|w| {
+                    #[cfg(test)]
+                    tests::COMPARED.with(|c| c.set(c.get() + 1));
+                    w.1 == t
+                })
+            };
+            #[cfg(target_arch = "wasm32")]
+            let found = through(&words);
+            #[cfg(not(target_arch = "wasm32"))]
+            let found = match words.len() > THROUGH {
+                false => through(&words),
+                true => {
+                    if at.is_empty() {
+                        for (i, w) in words.iter().enumerate() {
+                            at.insert(w.1.clone(), i as u32);
+                        }
+                    }
+                    at.get(t).map(|&i| i as usize)
+                }
+            };
+            last = match found {
                 Some(i) => {
                     words[i].2 += 1;
                     i
                 }
                 None => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if !at.is_empty() {
+                        at.insert(t.to_string(), words.len() as u32);
+                    }
                     words.push((fold.to_string(), t.to_string(), 1));
                     words.len() - 1
                 }
@@ -2838,23 +2863,17 @@ mod tests {
 
     /// What reading `query` is charged.
     #[cfg(feature = "statements")]
-    fn reading(ix: &TextIndex, query: &str, loose: Loose) -> usize {
+    fn reading(ix: &TextIndex, query: &str) -> usize {
         let budget = Rows::of(usize::MAX);
-        ix.reading(query, loose, Some(&budget)).unwrap();
+        ix.reading(query, Some(&budget)).unwrap();
         budget.told.get()
     }
 
-    /// `n` words of [`apart`], and what [`held`] is told of reading them.
+    /// `n` words of [`apart`].
     #[cfg(feature = "statements")]
-    fn asking(ix: &TextIndex, n: usize) -> (String, usize) {
+    fn asking(n: usize) -> String {
         let words: Vec<String> = (0..n).map(|i| format!("w{i}")).collect();
-        let q = words.join(" ");
-        let plain = Loose::default();
-        let read = match ix.is_told(&q, plain, None) {
-            true => reading(ix, &q, plain),
-            false => 0,
-        };
-        (q, read)
+        words.join(" ")
     }
 
     /// A query of many words is charged the heads its walk looks at where
@@ -2867,14 +2886,12 @@ mod tests {
     fn a_wide_ranking_is_charged_the_heads_it_looks_at() {
         let ix = apart();
         for lists in [1, 25, 31, 32, 33, 64, 400, 1_600] {
-            let (q, reading) = asking(&ix, lists);
+            let q = asking(lists);
             let ask = (q.as_str(), 10, Loose::default());
             let (read, hits) = held(&ix, ask, |_| true, None, usize::MAX);
             assert_eq!(hits.unwrap(), ix.search(&q, 10, |_| true), "{lists}");
-            assert_eq!(reading > 0, lists > 128, "{lists}: {reading}");
             let docs = 10 * lists;
             let heads = docs * lists / charge::HEADS;
-            let read = read - reading;
             match lists <= charge::WIDE {
                 true => assert_eq!(read, docs, "{lists}"),
                 // Each turn's own share is a whole number of rows.
@@ -2898,14 +2915,14 @@ mod tests {
             true
         };
         for lists in [32, 100, 1_600] {
-            let (q, reading) = asking(&ix, lists);
+            let q = asking(lists);
             let ask = (q.as_str(), 10, Loose::default());
             for rows in [0, 100, 10 * lists - 1] {
                 looked.set(0);
-                let (read, hits) = held(&ix, ask, accept, None, reading + rows);
+                let (read, hits) = held(&ix, ask, accept, None, rows);
                 assert!(hits.is_none(), "{lists}, {rows}");
                 let turn = charge::TURN + lists;
-                assert!(read <= reading + rows + turn, "{lists}, {rows}: {read}");
+                assert!(read <= rows + turn, "{lists}, {rows}: {read}");
                 let heads = looked.get() * lists;
                 assert!(
                     heads <= charge::HEADS * (rows + 2 * turn),
@@ -2966,9 +2983,8 @@ mod tests {
 
     /// What reading a query takes before its lists are walked is told before
     /// it is read, of a short one as of a long: its text, a prefix index's
-    /// terms and a second spelling with it, and read loosely, the words of
-    /// a long one looked for among each other and each word's walk of the
-    /// dictionary.
+    /// terms and a second spelling with it, and read loosely each word's
+    /// walk of the dictionary.
     #[test]
     #[cfg(feature = "statements")]
     fn what_reading_a_query_takes_is_told() {
@@ -2979,15 +2995,14 @@ mod tests {
         let mut ix = apart();
         let plain = Loose::default();
         let one = Loose { fuzzy: 1, ..plain };
-        for (n, among) in [(1, 0), (25, 0), (1_000, 1_000 * 1_000 / 128)] {
+        for n in [1, 25, 1_000] {
             let q = words(n);
             let text = q.len() / 4;
-            assert_eq!(reading(&ix, &q, plain), text);
-            assert_eq!(reading(&ix, &q, fuzzy()), text + among);
+            assert_eq!(reading(&ix, &q), text);
             // Of two edits a walk is 4 of the root of 1 600 words, of one 8
             // of the fourth root.
             for (loose, walk) in [(fuzzy(), 4 * 40), (one, 8 * 6)] {
-                let all = text + among + n * walk;
+                let all = text + n * walk;
                 let (read, hits) = held(&ix, (&q, 10, loose), |_| true, None, usize::MAX);
                 assert_eq!((read, hits), (all, Some(Vec::new())), "{n}");
                 let (read, _) = filtered(&ix, &q, loose, None);
@@ -3001,12 +3016,67 @@ mod tests {
         let (q, text) = (words(1_000), (1_000 * 11 - 1) / 4);
         ix.spec.prefix_min = 2;
         ix.spec.prefix_max = 4;
-        assert_eq!(reading(&ix, &q, plain), text * 4);
+        assert_eq!(reading(&ix, &q), text * 4);
         ix.spec.accents = true;
-        assert_eq!(reading(&ix, &q, plain), text * 5);
+        assert_eq!(reading(&ix, &q), text * 5);
         // The search says it first, whatever the index holds.
-        let (read, hits) = held(&apart(), (&q, 10, plain), |_| true, None, text - 1);
+        let (read, hits) = held(&apart(), (&q, 10, fuzzy()), |_| true, None, text - 1);
         assert!(hits.is_none() && read == text, "{read}");
+    }
+
+    thread_local! {
+        /// The words of queries read loosely that others were looked for
+        /// among one at a time ([`TextIndex::loose_read`]).
+        pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Reading a query loosely takes its words and no more, however many of
+    /// them are distinct and however often one is repeated: past
+    /// [`THROUGH`] distinct ones a word is found by its hash, never by a
+    /// walk of them -- twenty thousand words, then one letter thirteen
+    /// million times, were 150 s -- and it reads what it read.
+    #[test]
+    fn a_repeated_word_is_looked_for_among_few() {
+        let ix = TextIndex::new(spec());
+        let (prefix, plain) = (true, Loose::default());
+        for (distinct, repeats) in [
+            (5, 0),
+            (5, 1_000),
+            (32, 1_000),
+            (33, 1_000),
+            (5_000, 50_000),
+        ] {
+            let mut q: Vec<String> = (0..distinct).map(|i| format!("word{i}")).collect();
+            q.extend((0..repeats).map(|i| format!("word{}", i % 3)));
+            q.push("a".into());
+            q.extend((0..repeats).map(|_| "a".into()));
+            let q = q.join(" ");
+            for loose in [fuzzy(), Loose { prefix, ..plain }] {
+                COMPARED.set(0);
+                let read = ix.loose_read(&q, loose, None).unwrap();
+                let (tokens, compared) = (distinct + 2 * repeats + 1, COMPARED.get());
+                assert!(
+                    compared <= tokens * THROUGH,
+                    "{distinct}, {repeats}: {compared}"
+                );
+                // Past them no word is looked for so again.
+                assert!(distinct <= THROUGH || compared <= THROUGH * THROUGH);
+                // Each word once, in the order met, with how often it is held.
+                assert_eq!((read.words.len(), read.last), (distinct + 1, distinct));
+                for (i, (fold, word, count)) in read.words.iter().enumerate() {
+                    let (w, n) = match i {
+                        _ if i == distinct => ("a".to_string(), 1 + repeats),
+                        0..3 => (format!("word{i}"), 1 + (repeats + 2 - i) / 3),
+                        _ => (format!("word{i}"), 1),
+                    };
+                    assert_eq!(
+                        (fold, word, *count),
+                        (&w, &w, n as u32),
+                        "{distinct}, {repeats}"
+                    );
+                }
+            }
+        }
     }
 
     /// A word typed with accents is asked of the rows a scoped token reads,
@@ -3072,7 +3142,7 @@ mod tests {
             let plain = Loose::default();
             let (read, ids) = filtered(&ix, &q, plain, None);
             assert_eq!(ids.len(), 2_000);
-            read - reading(&ix, &q, plain)
+            read - reading(&ix, &q)
         };
         // The rarest, `b`'s for the more of it a document holds, come first
         // and are every document; then each `a` is ten ids more.

@@ -340,12 +340,7 @@ impl TextIndex {
         match self.never {}
     }
     #[cfg(feature = "statements")]
-    pub fn reading(
-        &self,
-        query: &str,
-        loose: crate::text::Loose,
-        work: crate::text::Work,
-    ) -> crate::error::Result<()> {
+    pub fn reading(&self, query: &str, work: crate::text::Work) -> crate::error::Result<()> {
         match self.never {}
     }
     pub fn loose_words(

@@ -259,20 +259,25 @@ pub fn format_into(out: &mut String, dim: u32, entries: &[(u32, f32)]) {
 
 /// The dot product of two sparse vectors over the dimensions they share,
 /// `None` when they share none. Summed in `f64`, as the index sums.
+///
+/// `b`, a query's, is passed over in a loop of its own, whose end a
+/// processor guesses: as one step of a loop that moved one or the other, the
+/// compiler made the step a choice of values, each waiting for the entry
+/// the last one read, 3.6 to 4 ns a dimension where it is 0.3 -- in some
+/// builds, and not in others.
 pub fn dot(a: &[(u32, f32)], b: &[(u32, f32)]) -> Option<f64> {
-    let (mut i, mut j) = (0, 0);
+    let mut j = 0;
     let mut sum = 0.0f64;
     let mut shared = false;
-    while i < a.len() && j < b.len() {
-        match a[i].0.cmp(&b[j].0) {
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-            std::cmp::Ordering::Equal => {
-                sum += a[i].1 as f64 * b[j].1 as f64;
-                shared = true;
-                i += 1;
-                j += 1;
-            }
+    for &(i, w) in a {
+        while j < b.len() && b[j].0 < i {
+            j += 1;
+        }
+        let Some(&(d, q)) = b.get(j) else { break };
+        if d == i {
+            sum += w as f64 * q as f64;
+            shared = true;
+            j += 1;
         }
     }
     shared.then_some(sum)
@@ -763,10 +768,12 @@ fn wide(
     walk(found, k, accept, Wide::new(meter))
 }
 
-/// The dimensions of a query [`dot`] passes in the time a row is read, 0.8
-/// to 1 ns each: what an exact `near` of many is charged for each row.
+/// The dimensions of a query [`dot`] passes in the time a row is read: 6 ns
+/// each where the vector has as many, a branch guessed wrong at each turn
+/// between the two, down to 0.3 where it has few. What an exact `near` of
+/// many is charged for each row.
 #[cfg(feature = "statements")]
-pub(crate) const DIMS_A_ROW: usize = 128;
+pub(crate) const DIMS_A_ROW: usize = 32;
 
 /// Ids summed at a time by [`summed`]: their sums are 512 KB, the most a
 /// query holds whatever the collection's size, and a collection that spans

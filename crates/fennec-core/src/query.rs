@@ -1518,13 +1518,16 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                 Value::Text(_) => folded(&*row, a),
                 _ => None,
             };
-            let mut found = false;
+            let (mut found, mut asked) = (false, 0);
             for it in items {
+                asked += 1;
                 if in_same(fold, &eval(it, row, ctx)?, &l) {
                     found = true;
                     break;
                 }
             }
+            // Each a copy of its value, as long as eight comparisons.
+            crate::engine::compared(8 * asked)?;
             Value::Bool(found)
         }
         // The parameter's list where no filter put it in place first: a
@@ -1536,7 +1539,9 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                 Value::Text(_) => folded(&*row, a),
                 _ => None,
             };
-            Value::Bool(list.iter().any(|v| in_same(fold, v, &l)))
+            let at = list.iter().position(|v| in_same(fold, v, &l));
+            crate::engine::compared(at.unwrap_or(list.len()))?;
+            Value::Bool(at.is_some())
         }
         // Answered before the query runs, as the list it becomes: one met
         // here is in a filter evaluated on its own.

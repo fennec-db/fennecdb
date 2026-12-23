@@ -133,10 +133,6 @@ mod counted {
     /// under it they take less than the documents.
     pub(crate) const WIDE: usize = 32;
 
-    /// The bytes of a query's text whose words are looked for among each
-    /// other in less than the text is charged for, 25 us at the most.
-    pub(crate) const SHORT: usize = 512;
-
     /// What a wide query does in the time a row is read, 96 ns on an Apple
     /// M1 (`docs/design/quotas.md#a-wide-query`): list heads looked at, 1.7
     /// to 3.3 ns each from 64 lists to 30 000.

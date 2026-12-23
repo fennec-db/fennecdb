@@ -895,7 +895,13 @@ messages   read,insert  where room in (get members select room where user = $jwt
     looking the dictionary through for each word <code>fuzzy</code> reads, and,
     under <code>@text(accents)</code>, asking the rows of the collection how a
     word typed with accents is written, where no row the token reads writes it
-    so. A
+    so. An exact <code>near</code> over a sparse field is charged its rows once
+    for every 32 dimensions of the query. A pass that walks the rows by
+    <code>id</code> (a scan, an aggregate, a facet no index answers) over ids
+    you gave 128 or more apart on average is charged a row more for each 128
+    between two. A long <code>in</code> list on a float field or a json path,
+    or one that mixes types, is compared an item at a time, and charged a row for
+    each 32 items past the first 32. A
     <code>/batch</code>'s
     statements share one budget, and so does everything one request runs:
     a collection's REST read or write, <code>/query</code>,

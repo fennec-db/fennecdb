@@ -488,7 +488,7 @@ fn an_exact_near_of_many_dimensions_is_charged_them() {
         let e: Vec<String> = (1..=dims).map(|i| format!("{i}:1")).collect();
         format!("near e '{{{}}}/9999' exact limit 10", e.join(","))
     };
-    for (dims, all, some) in [(1, 300, 300), (127, 300, 300), (1_280, 3_000, 1_300)] {
+    for (dims, all, some) in [(1, 300, 300), (63, 300, 300), (1_280, 12_000, 4_200)] {
         let q = format!("get s {}", near(dims));
         refused(within(&mut db, all + 9, &q));
         assert!(within(&mut db, all + 10, &q).is_ok(), "{dims}");
@@ -496,6 +496,188 @@ fn an_exact_near_of_many_dimensions_is_charged_them() {
         refused(within(&mut db, some + 9, &q));
         assert!(within(&mut db, some + 10, &q).is_ok(), "{dims}");
     }
+}
+
+/// Between two rows whose ids lie far apart the id index holds a slot for
+/// every id, and a pass that walks the rows by id looks at each: a row is
+/// charged one more for each 128 of them, whatever the pass -- a page, a
+/// scan, an aggregate, a facet, an exact sparse `near` -- and a pass that
+/// walks no ids, an index's or an exact dense `near`'s, nothing. Ids closer
+/// than that are charged what they were.
+#[test]
+fn a_walk_of_ids_far_apart_is_charged_what_it_passes() {
+    for (stride, each) in [(1, 1), (127, 1), (1_000, 8), (4_000, 32)] {
+        let mut db = database(
+            "create collection t (n int, h text @hash, v vector<2> @hnsw, e sparse<9> @inverted)",
+        );
+        let rows: Vec<String> = (1..=300)
+            .map(|i| {
+                format!(
+                    "{{id: {}, n: {i}, h: 'h{}', v: [{i}, 1], e: '{{1:{i}}}/9'}}",
+                    i * stride,
+                    i % 3
+                )
+            })
+            .collect();
+        run(&mut db, &format!("put t [{}]", rows.join(", "))).unwrap();
+        for (q, rows, walked) in [
+            ("get t", 300, true),
+            ("get t limit 7", 7, true),
+            ("get t where n < 0", 300, true),
+            ("get t where n > 0 limit 7", 7, true),
+            ("get t where n < 9 count", 300, true),
+            ("get t select sum(n)", 300, true),
+            ("get t select n, count() group by n", 300, true),
+            // Its own pass, by the scan, beside the page's row.
+            ("get t facet n limit 1", 301, true),
+            ("get t near e '{1:1}/9' exact limit 10", 300, true),
+            ("get t where h = 'h1'", 100, false),
+            ("get t where h = 'h1' and n > 0", 100, false),
+        ] {
+            let all = rows * if walked { each } else { 1 };
+            let page = if q.contains("near") { 10 } else { 0 };
+            refused(within(&mut db, all + page - 1, q));
+            let r = within(&mut db, all + page, q);
+            assert!(r.is_ok(), "{stride}: {q}: {r:?}");
+        }
+        // The vectors lie together, whatever their ids.
+        let q = "get t near v [1, 1] exact limit 10";
+        assert!(within(&mut db, 310, q).is_ok(), "{stride}");
+    }
+}
+
+/// A row's value compared with a long list's one at a time -- a float's, a
+/// path's, a text's in a list that holds a number too, or by an expression
+/// -- is charged a row for each 32 past the first, those it was compared
+/// with and no more; a list a set holds, looked up in it, is the row's own,
+/// and so is a short one. The answer is the one no budget has.
+#[test]
+fn a_list_compared_a_value_at_a_time_is_charged_them() {
+    let mut db =
+        database("create collection t (n int, k text, c text nocase, f float, j json, w text)");
+    let rows: Vec<String> = (0..300)
+        .map(|i| format!("{{n: {i}, k: 'k{i}', c: 'K{i}', f: {i}.5, j: {{a: {i}}}}}"))
+        .collect();
+    run(&mut db, &format!("put t [{}, {{n: 300}}]", rows.join(", "))).unwrap();
+    let list = |n: usize, item: &dyn Fn(usize) -> String| -> String {
+        (0..n).map(item).collect::<Vec<_>>().join(", ")
+    };
+    let miss = |n: usize| list(n, &|i| format!("{i}.25"));
+    // A number among texts, which no set holds together.
+    let mixed = |n: usize| {
+        list(n, &|i| {
+            if i == 0 {
+                "1".into()
+            } else {
+                format!("'x{i}'")
+            }
+        })
+    };
+    let texts = |n: usize| list(n, &|i| format!("'x{i}'"));
+    for (field, items, n, each) in [
+        ("f", &miss as &dyn Fn(usize) -> String, 8, 1),
+        ("f", &miss, 63, 1),
+        ("f", &miss, 1_000, 31),
+        ("j.a", &miss, 1_000, 31),
+        ("k", &mixed, 1_000, 31),
+        ("c", &mixed, 1_000, 31),
+        // Each evaluated, as long as eight are compared.
+        ("lower(k)", &texts, 7, 1),
+        ("lower(k)", &texts, 1_000, 250),
+        ("n", &|n| list(n, &|i| format!("{}", i + 9_000)), 1_000, 1),
+        ("k", &texts, 1_000, 1),
+        ("c", &texts, 1_000, 1),
+    ] {
+        let q = format!("get t where {field} in [{}]", items(n));
+        let all = 301 * each;
+        refused(within(&mut db, all - 1, &q));
+        let r = within(&mut db, all, &q);
+        assert!(r.is_ok(), "{field} {n}: {r:?}");
+        assert_eq!(count(&mut db, &q), 0, "{field} {n}");
+    }
+    // Found first, a value is compared with no other: a list as long is a
+    // scan's rows, but for the row that holds none.
+    let first = format!(
+        "get t where f in [{}, {}]",
+        list(300, &|i| format!("{i}.5")),
+        miss(900)
+    );
+    let all: usize = (0..300)
+        .map(|i| 1 + ((i + 1) / 32usize).saturating_sub(1))
+        .sum();
+    let none = 1 + 1_200 / 32 - 1;
+    assert!(within(&mut db, all + none, &first).is_ok());
+    refused(within(&mut db, all + none - 1, &first));
+    // Under a budget and without one, the same rows.
+    let half = |f: &dyn Fn(usize) -> String| {
+        format!("{}, 'none', 7, null, 12.5, 1e300", list(150, &|i| f(2 * i)))
+    };
+    for (field, items) in [
+        ("f", half(&|i| format!("{i}.5"))),
+        ("f", half(&|i| format!("'{i}.5'"))),
+        ("j.a", half(&|i| format!("{i}.0"))),
+        ("k", half(&|i| format!("'k{i}'"))),
+        ("c", half(&|i| format!("'k{i}'"))),
+        ("n", half(&|i| format!("{i}.0"))),
+        ("w", half(&|i| format!("'k{i}'"))),
+    ] {
+        for not in ["", "not "] {
+            let q = format!("get t where {not}{field} in [{items}]");
+            let free = run(&mut db, &q).unwrap();
+            let held = within(&mut db, 1_000_000, &q).unwrap();
+            let (Response::Rows(free), Response::Rows(held)) = (free, held) else {
+                panic!("{q}")
+            };
+            assert!(free.rows.len() > 1 || field == "w", "{field} {not}");
+            let ids = |r: &ResultSet| r.rows.iter().map(|r| r.id).collect::<Vec<_>>();
+            assert_eq!(ids(&free), ids(&held), "{field} {not}");
+        }
+    }
+}
+
+/// `highlight()` asks a scoped token's rows how a word typed with accents is
+/// written, a test whose failure passes the row by; refused for the list it
+/// is tested against, the statement is refused, never answered by the other
+/// spelling: whatever the budget, the answer is the one no budget has.
+#[test]
+fn a_refusal_while_a_spelling_is_asked_is_the_statement_s() {
+    let mut db = database("create collection b (f float, body text @text(accents))");
+    let mut rows = vec!["{f: 1.5, body: 'sutlac kalem'}".to_string()];
+    rows.extend(vec!["{f: 2.5, body: 's\u{fc}tla\u{e7}'}".to_string(); 40]);
+    rows.push("{f: 1.5, body: 's\u{fc}tla\u{e7} kalem'}".into());
+    run(&mut db, &format!("put b [{}]", rows.join(", "))).unwrap();
+    let list: Vec<String> = (0..2_000).map(|i| format!("{i}.25")).collect();
+    let q = format!(
+        "get b select highlight(body) where f in [{}, 1.5] match body 's\u{fc}tla\u{e7}' limit 5",
+        list.join(", ")
+    );
+    let mut ask = |rows: Option<usize>| {
+        let Statement::Select(mut sel) = fennec_ql::parse_one(&q).unwrap() else {
+            panic!("{q}");
+        };
+        sel.matcher.as_mut().unwrap().within = true;
+        let _rows = rows.map(examined_at_most);
+        db.execute(&Statement::Select(sel))
+    };
+    let told = |r: Response| match r {
+        Response::Rows(r) => format!("{:?}", r.rows.iter().map(|r| &r.values).collect::<Vec<_>>()),
+        other => panic!("{other:?}"),
+    };
+    let free = told(ask(None).unwrap());
+    let (mut answered, mut stopped) = (0, 0);
+    for rows in (1..12_000).step_by(37) {
+        match ask(Some(rows)) {
+            Ok(r) => {
+                assert_eq!(told(r), free, "{rows}");
+                answered += 1;
+            }
+            Err(e) => {
+                refused(Err(e));
+                stopped += 1;
+            }
+        }
+    }
+    assert!(answered > 0 && stopped > 0, "{answered} {stopped}");
 }
 
 /// What a budget leaves uncharged, all its statements together, of what its

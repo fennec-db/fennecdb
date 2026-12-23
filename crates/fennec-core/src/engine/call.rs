@@ -469,6 +469,17 @@ impl Database {
         charged(n)
     }
 
+    /// What each row a budget holds costs past its own charge where a pass
+    /// walks `c`'s rows by id, in rows: the id index's array has a slot for
+    /// every id between two rows, and the walk looks at each
+    /// (`docs/design/quotas.md#ids-far-apart`). None where no budget holds.
+    pub(super) fn apart(&self, c: &super::Collection) -> usize {
+        match self.call_room() {
+            usize::MAX => 0,
+            _ => c.store.id_slots() / c.store.len().max(1) / SLOTS,
+        }
+    }
+
     /// `examine`, for a query that says what it reads as it reads it, where
     /// a budget holds this thread's statements; nothing where none does, and
     /// the query counts nothing.
@@ -550,6 +561,36 @@ fn off(spare: &mut u32, n: usize) -> usize {
     let free = n.min(*spare as usize);
     *spare -= free as u32;
     n - free
+}
+
+/// The empty slots of the id index's array a walk of a collection's ids
+/// passes in the time a row is scanned: 0.35 ns each where the array is in
+/// memory, ten times that where it is not.
+const SLOTS: usize = 128;
+
+/// The values of an `in` list a row's is compared with in the time a row is
+/// read: 2.3 to 5.3 ns each.
+const VALUES: usize = 32;
+
+/// Whether a budget holds this thread's statements.
+pub(super) fn is_held() -> bool {
+    ARMED.load(Relaxed) && LEFT.get() != usize::MAX
+}
+
+/// `n` values of a list compared with a row's one at a time, charged past
+/// the row's own charge, which covers the first [`VALUES`]. Refused, the
+/// budget is spent whole: a test whose refusal is taken for a row it does
+/// not pass (`highlight()`'s, asking how a word is spelled) is refused at
+/// the next row charged.
+#[inline]
+pub(crate) fn compared(n: usize) -> Result<()> {
+    match (n / VALUES).saturating_sub(1) {
+        0 => Ok(()),
+        rows => charged(rows).inspect_err(|_| {
+            LEFT.set(0);
+            SPARED.set(Spare { rows: 0, walks: 0 });
+        }),
+    }
 }
 
 /// `n` rows off this thread's budget, if one holds it.
