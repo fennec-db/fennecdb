@@ -353,8 +353,11 @@ impl<'q> Reader<'q> {
         call::slots(id, &self.uses, &self.env)?;
         self.work_out(id, registry, clock)?;
         if self.keeps {
-            for (_, at) in &self.calc {
-                call::kept(&self.env[*at])?;
+            // What is worked out is after everything it is worked out of, and
+            // asked together: few are half a kilobyte.
+            let made = &self.env[self.base() + self.given..];
+            if outside(made) >= 512 {
+                made.iter().try_for_each(call::kept)?;
             }
         }
         Ok(())

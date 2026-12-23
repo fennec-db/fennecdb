@@ -698,26 +698,19 @@ const LONG: usize = 1024;
 /// the two had it moved, 43 instructions of each field an expression reads.
 #[inline(always)]
 pub(super) fn copied(row: DocId, v: Result<Value>) -> Result<Value> {
-    let long = match &v {
-        Ok(Value::Text(t)) => t.len() >= LONG,
-        Ok(Value::Bytes(b)) => b.len() >= LONG,
-        Ok(Value::Vector(v)) => v.len() >= LONG / 4,
-        Ok(Value::Sparse(_, v)) => v.len() >= LONG / 4,
-        Ok(Value::List(v)) => v.len() >= LONG / 32,
-        Ok(Value::Object(v)) => v.len() >= LONG / 32,
-        _ => false,
-    };
-    match long {
-        true => told_copy(row, v),
-        false => v,
+    match &v {
+        Ok(Value::Text(t)) if t.len() < LONG => v,
+        Ok(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => v,
+        _ => told_copy(row, v),
     }
 }
 
-/// Out of line, so that a value of any other kind asks its tag alone.
+/// Out of line, so that a number or a name asks its tag alone, or its length.
 #[inline(never)]
 fn told_copy(row: DocId, v: Result<Value>) -> Result<Value> {
-    if is_held() {
-        told(row, v.as_ref().map_or(0, super::weigh::copied))?;
+    let units = v.as_ref().map_or(0, super::weigh::copied);
+    if units >= LONG / 64 && is_held() {
+        told(row, units)?;
     }
     v
 }
