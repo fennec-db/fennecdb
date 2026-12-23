@@ -765,25 +765,30 @@ impl Ordered {
         }
     }
 
-    /// `rows` more read, their keys' values in `flat`, each charged what its
-    /// own take to compare.
-    pub fn compared(
-        &mut self,
-        flat: &[Value],
-        keys: &[super::OrderKey],
-        rows: usize,
-    ) -> Result<()> {
-        self.read += rows;
-        if keys.is_empty() {
+    /// The rows from `at` on in `flat` read, their keys' values, each charged
+    /// what comparing it with others takes: as far as it is the row's before
+    /// it, which is all that two are read for.
+    pub fn compared(&mut self, flat: &[Value], at: usize, keys: &[super::OrderKey]) -> Result<()> {
+        let n = keys.len().max(1);
+        let rows = (flat.len() - at) / n;
+        if rows == 0 {
             return Ok(());
         }
+        self.read += rows;
+        let from = at.saturating_sub(n);
         let mut units = 0usize;
-        for row in flat.chunks_exact(keys.len()) {
-            for (v, key) in row.iter().zip(keys) {
-                units += super::weigh::compared(v, key.2);
+        for (before, row) in flat[from..]
+            .chunks_exact(n)
+            .zip(flat[from + n..].chunks_exact(n))
+        {
+            for ((a, b), key) in before.iter().zip(row).zip(keys) {
+                // A number's tag alone is asked, a few instructions a row.
+                if !matches!(b, Value::Int(_) | Value::Float(_) | Value::Null) {
+                    units += super::weigh::compared(a, b, key.2);
+                }
             }
         }
-        let each = units.saturating_mul(self.asks) / self.rows / rows.max(1);
+        let each = units.saturating_mul(self.asks) / self.rows / rows;
         charged(rows * super::weigh::past(each))
     }
 

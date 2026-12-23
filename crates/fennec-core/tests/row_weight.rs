@@ -303,22 +303,26 @@ fn an_order_is_charged_what_it_holds_and_compares() {
     }
     let q = |k: &str| format!("get long select id order {k}");
     let held = (4500 * (4096 + 32) - (8 << 20)) / 128 - 2 * 4500;
-    // Two comparisons to pick a row, twelve to put it in its place, of 16
-    // units each.
-    let compared = 4500 * 14 * 16 / 32;
     for key in ["s desc", "upper(s)"] {
         for page in ["", " limit 4490", " limit 10 offset 4480"] {
             let rows = about(&db, &format!("{}{page}", q(key)), &[]);
-            between(rows, held + compared, held + compared + 4500 * 5);
+            between(rows, held, held + 4500 * 5);
         }
         // Cut to its page, one holds what an ordinary order does.
         let page = about(&db, &format!("{} limit 10", q(key)), &[]);
         between(page, 4500, 4500 * 5);
     }
-    // A language's order reads both texts a letter at a time.
-    let (bytes, tr) = (q("s limit 10"), q("s collate tr limit 10"));
-    let more = about(&db, &tr, &[]) - about(&db, &bytes, &[]);
-    between(more, 4500 * 2 * 1024 / 32, 4500 * 2 * 1024 / 32 * 2);
+    // Two texts are read as far as they are the same, by a language's order a
+    // letter at a time: two comparisons a row to pick it out, and to put a
+    // page in order the logarithm of it more.
+    let front = [Value::Text("x".repeat(2048))];
+    let of = |key: &str, page: &str| about(&db, &format!("{}{page}", q(key)), &front);
+    let more = |page: &str| of("($1 + s) collate tr", page) - of("$1 + s", page);
+    let one = 4500 * 2048 / 4 / 32;
+    between(more(" limit 10"), 2 * one, 3 * one);
+    between(more(" limit 1 offset 4498"), 14 * one, 15 * one);
+    let apart = q("s collate tr limit 10");
+    between(about(&db, &apart, &[]), 4500, 4500 * 5);
     // The front of the one is the other, whichever way it was held.
     for key in ["s", "s desc", "s, n * 2", "upper(s)"] {
         let whole = ids(query(&db, &q(key), &[]).unwrap());

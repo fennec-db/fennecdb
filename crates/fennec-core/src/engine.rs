@@ -22567,7 +22567,7 @@ fn order_first(
         (each, reads) = (bytes / next.len(), reads + 1);
         #[cfg(feature = "statements")]
         if let Some(o) = &mut told {
-            o.compared(&flat[at..], keys, next.len())?;
+            o.compared(&flat, at, keys)?;
         }
         step = match bytes {
             0..=0x10_0000 => (step * 2).min(READ),

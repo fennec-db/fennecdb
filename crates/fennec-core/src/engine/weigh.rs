@@ -225,16 +225,32 @@ pub(super) fn wide(ix: &VectorIndex, n: usize) -> usize {
     n.saturating_mul(ix.dim / 2048)
 }
 
-/// The units comparing `v`, a key of an `order`, with one it begins as
-/// takes: a text by its bytes 1 for 256, by a language's order 1 for 4, and
-/// a list or an object 3 a value.
+/// The units comparing `a` with `b`, two rows' values of an `order`'s key,
+/// takes, by how far they are the same: a text's bytes 1 for 256, by a
+/// language's order, which reads a letter at a time, 1 for 4, and 3 a value of
+/// a list or an object.
 #[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
-pub(super) fn compared(v: &Value, by: super::TextOrder) -> usize {
-    match v {
-        Value::Text(t) if by.coll.is_some() => t.len() / 4,
-        Value::Int(_) | Value::Float(_) | Value::Null => 0,
-        Value::List(_) | Value::Object(_) => bytes(v) / 32,
-        v => bytes(v) / 256,
+pub(super) fn compared(a: &Value, b: &Value, by: super::TextOrder) -> usize {
+    let same = |a: &[u8], b: &[u8]| {
+        let both = a.chunks_exact(32).zip(b.chunks_exact(32));
+        32 * both.take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count()
+    };
+    let is = |a: &Value, b: &Value| a.cmp_value(b).is_eq();
+    match (a, b) {
+        (Value::Text(a), Value::Text(b)) => {
+            same(a.as_bytes(), b.as_bytes()) / if by.coll.is_some() { 4 } else { 256 }
+        }
+        (Value::Bytes(a), Value::Bytes(b)) => same(a, b) / 256,
+        (Value::List(a), Value::List(b)) => {
+            3 * a.iter().zip(b).take_while(|(a, b)| is(a, b)).count()
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            let both = a.iter().zip(b);
+            3 * both
+                .take_while(|(a, b)| a.0 == b.0 && is(&a.1, &b.1))
+                .count()
+        }
+        _ => 0,
     }
 }
 
