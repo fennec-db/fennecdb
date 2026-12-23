@@ -225,6 +225,19 @@ pub(super) fn wide(ix: &VectorIndex, n: usize) -> usize {
     n.saturating_mul(ix.dim / 2048)
 }
 
+/// The units comparing `v`, a key of an `order`, with one it begins as
+/// takes: a text by its bytes 1 for 256, by a language's order 1 for 4, and
+/// a list or an object 3 a value.
+#[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
+pub(super) fn compared(v: &Value, by: super::TextOrder) -> usize {
+    match v {
+        Value::Text(t) if by.coll.is_some() => t.len() / 4,
+        Value::Int(_) | Value::Float(_) | Value::Null => 0,
+        Value::List(_) | Value::Object(_) => bytes(v) / 32,
+        v => bytes(v) / 256,
+    }
+}
+
 /// Whether every value of `t` is held in the 32 bytes of any.
 #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub(super) fn is_short(t: &DataType) -> bool {
@@ -368,9 +381,8 @@ fn own(t: &Test, by: &mut Scale) -> usize {
 /// term an `and` stopped short of, or an `or` past its first match, is so
 /// charged nothing, to within a part: charged whole before the scan, a
 /// thousand alternatives behind an equality few rows hold were a hundred
-/// rows each for what one comparison answered. And each test that reads a
-/// value to its end, whatever the filter weighs, is told how long the row's
-/// is ([`Test::Told`]).
+/// rows each for what one comparison answered. And a test beside
+/// a long text is told how long the row's own is ([`Test::Told`]).
 #[cfg(feature = "statements")]
 pub(super) fn weighed<'q>(mut t: Test<'q>, by: &mut Scale) -> Test<'q> {
     let wide = units(&t, by) >= FREE;
@@ -391,7 +403,7 @@ fn part(t: &mut Test, by: &mut Scale, wide: bool) -> usize {
         Test::Not(a) => part(a, by, wide).saturating_add(1),
         _ => {
             let n = own(t, by);
-            if let Some(slot) = through(t) {
+            if let Some(slot) = beside(t) {
                 let read = std::mem::replace(t, Test::IsNull(slot));
                 *t = Test::Told(slot, Box::new(read));
             }
@@ -406,23 +418,46 @@ fn part(t: &mut Test, by: &mut Scale, wide: bool) -> usize {
     0
 }
 
-/// The field `t` reads to its value's end, if it does: a text searched, or
-/// made the key of a set, or compared with a long one it may begin as; a
-/// list looked through.
+/// The field `t` compares with a text long enough that a row's may be read
+/// far into for it.
 #[cfg(feature = "statements")]
-fn through(t: &Test) -> Option<Slot> {
+fn beside(t: &Test) -> Option<Slot> {
     let long = |v: &Value| v.as_text().is_some_and(|t| t.len() >= 256);
     match t {
-        Test::Like(s, _) | Test::Has(s, _) | Test::Pattern(s, _) => Some(*s),
-        Test::InSet(s, values, _) => matches!(values.first(), Some(Value::Text(_))).then_some(*s),
-        #[cfg(not(target_arch = "wasm32"))]
-        Test::Long(s, _) | Test::Listed(s, ..) => Some(*s),
         Test::Cmp { slot, value, .. } => long(value).then_some(*slot),
         Test::Folded(s, _, f) => match &**f {
-            Folded::Like(_) | Folded::InSet(..) => Some(*s),
             Folded::Cmp { value, .. } => long(value).then_some(*s),
-            Folded::In(_) => None,
+            _ => None,
         },
         _ => None,
     }
+}
+
+/// The bytes of a row's text from which on the tests of `t` that read one to
+/// its end tell the budget how long it is ([`super::Filter::told`]): a
+/// kilobyte for one, looked for a letter that begins it nowhere else, and
+/// less by as often as it is gone over, by how many tests and how often
+/// each. A shorter text is read in the time the row's own charge covers, and
+/// asks one comparison of its length.
+#[cfg(feature = "statements")]
+pub(super) fn telling(t: &Test) -> usize {
+    fn over(t: &Test) -> usize {
+        let times = |n: &str| crate::query::times(n.as_bytes());
+        match t {
+            Test::And(a, b) | Test::Or(a, b) => over(a).saturating_add(over(b)),
+            Test::Not(t) | Test::Weighed(_, t) | Test::Told(_, t) => over(t),
+            Test::Like(_, Value::Text(n)) => times(n),
+            Test::Pattern(_, p) => p.pat.split('%').map(times).max().unwrap_or(1),
+            Test::Folded(_, _, f) => match &**f {
+                Folded::Like(n) => times(n),
+                Folded::InSet(..) => 1,
+                _ => 0,
+            },
+            Test::Has(..) | Test::InSet(..) => 1,
+            #[cfg(not(target_arch = "wasm32"))]
+            Test::Long(..) | Test::Listed(..) => 1,
+            _ => 0,
+        }
+    }
+    (1024 / over(t).max(1)).max(64)
 }

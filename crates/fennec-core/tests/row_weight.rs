@@ -282,20 +282,15 @@ fn a_text_worked_out_is_charged_its_length() {
     let straight = about(&db, &q(&nested("$1")), &mb);
     let picked = about(&db, &q(&past), &mb);
     between(picked, straight, straight + straight / 20);
-    // Held until every row is in order, a row for 128 bytes.
-    let held = |e: &str| {
-        about(
-            &db,
-            &format!("get t select id where id <= 2 order {e}"),
-            &mb,
-        )
-    };
-    let whole = 2 * (1 << 18) / 128;
-    between(held("upper($1)"), whole, whole + whole / 2);
-    between(held("$1 + s"), whole, whole + whole / 2);
-    // By a field too, whose texts are held as long, past the 16 MB that are
-    // put in order at once.
-    let mut db = db;
+}
+
+/// What an order holds of its rows' keys is charged past eight megabytes,
+/// and what comparing them takes by their length: by a field's own texts as
+/// by those worked out, of a page that stops a few rows short as of one that
+/// keeps them all.
+#[test]
+fn an_order_is_charged_what_it_holds_and_compares() {
+    let mut db = database();
     exec(&mut db, "create collection long (n int, s text)");
     let put = fennec_ql::parse_one("put long $1").unwrap();
     let doc = |i: i64| {
@@ -307,11 +302,23 @@ fn a_text_worked_out_is_charged_its_length() {
         db.execute_with(&put, &[Value::List(docs)]).unwrap();
     }
     let q = |k: &str| format!("get long select id order {k}");
+    let held = (4500 * (4096 + 32) - (8 << 20)) / 128 - 2 * 4500;
+    // Two comparisons to pick a row, twelve to put it in its place, of 16
+    // units each.
+    let compared = 4500 * 14 * 16 / 32;
     for key in ["s desc", "upper(s)"] {
-        between(about(&db, &q(key), &[]), 4500 * 33, 4500 * 45);
+        for page in ["", " limit 4490", " limit 10 offset 4480"] {
+            let rows = about(&db, &format!("{}{page}", q(key)), &[]);
+            between(rows, held + compared, held + compared + 4500 * 5);
+        }
+        // Cut to its page, one holds what an ordinary order does.
         let page = about(&db, &format!("{} limit 10", q(key)), &[]);
         between(page, 4500, 4500 * 5);
     }
+    // A language's order reads both texts a letter at a time.
+    let (bytes, tr) = (q("s limit 10"), q("s collate tr limit 10"));
+    let more = about(&db, &tr, &[]) - about(&db, &bytes, &[]);
+    between(more, 4500 * 2 * 1024 / 32, 4500 * 2 * 1024 / 32 * 2);
     // The front of the one is the other, whichever way it was held.
     for key in ["s", "s desc", "s, n * 2", "upper(s)"] {
         let whole = ids(query(&db, &q(key), &[]).unwrap());
@@ -320,9 +327,6 @@ fn a_text_worked_out_is_charged_its_length() {
         let _rows = examined_at_most(10_000_000);
         assert_eq!(ids(query(&db, &q(key), &[]).unwrap()), whole, "{key}");
     }
-    // The first of a page holds its own keys alone.
-    let q = "get t select id where id <= 2 order $1 + s limit 1";
-    assert!(about(&db, q, &mb) < whole / 2);
 }
 
 /// A search that goes back over a text is charged the steps it takes,

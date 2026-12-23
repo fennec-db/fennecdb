@@ -690,6 +690,19 @@ impl Value {
     /// `set docs {meta.lang: "en"}`. A value on the way that is not an
     /// object is refused rather than replaced.
     pub fn set_path(&mut self, field: &str, keys: &str, value: Value) -> Result<()> {
+        self.set_path_in(field, keys, value, &mut 0)
+    }
+
+    /// [`Value::set_path`], and in `moved` how many members made room for a
+    /// new one.
+    #[inline(always)]
+    pub(crate) fn set_path_in(
+        &mut self,
+        field: &str,
+        keys: &str,
+        value: Value,
+        moved: &mut usize,
+    ) -> Result<()> {
         let mut v = self;
         let mut walked = field.len();
         let path = format!("{field}.{keys}");
@@ -708,6 +721,7 @@ impl Value {
             let at = match m.binary_search_by(|(x, _)| x.as_str().cmp(k)) {
                 Ok(at) => at,
                 Err(at) => {
+                    *moved += m.len() - at;
                     m.insert(at, (k.to_string(), Value::Null));
                     at
                 }
@@ -1182,6 +1196,15 @@ fn floats(a: f64, b: f64) -> std::cmp::Ordering {
 #[inline(never)]
 fn nan_order(a: f64, b: f64) -> std::cmp::Ordering {
     a.is_nan().cmp(&b.is_nan())
+}
+
+impl Value {
+    /// The value as a `json` field holds it `depth` levels down, where the
+    /// field's own is made one already ([`json_value`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn into_json(self, depth: usize) -> Result<Value> {
+        json_value(self, depth)
+    }
 }
 
 /// `v` as a `json` field holds it: what JSON can say, nested no deeper

@@ -346,7 +346,7 @@ impl<'q> Reader<'q> {
         let (n, m) = (self.positions.len(), self.paths.list.len());
         if m > 0 {
             let out = &mut self.env[n..n + m];
-            if !(self.c.store).read_paths_told(id, &self.paths.list, out)? {
+            if !(self.c.store).read_paths_told(id, &self.paths.list, out, call::FEW)? {
                 out.fill(Value::Null);
             }
         }
@@ -701,8 +701,8 @@ enum Out {
 }
 
 /// The aggregates `e` calls, outside what is a group key.
-fn collect<'q>(e: &'q Expr, keys: &[&Expr], out: &mut Vec<&'q Expr>) {
-    if keys.iter().any(|k| is_key(k, e)) {
+fn collect<'q>(e: &'q Expr, keys: &Keys, out: &mut Vec<&'q Expr>) {
+    if keys.of(e).is_some() {
         return;
     }
     if e.aggregate_name().is_some() {
@@ -789,13 +789,14 @@ impl<'q> Folding<'q> {
         params: &[Value],
     ) -> Result<Folding<'q>> {
         let keys = group_keys(list, group);
+        let known = Keys::new(&keys);
         let mut calls: Vec<&Expr> = Vec::new();
         for col in list {
-            collect(&col.expr, &keys, &mut calls);
+            collect(&col.expr, &known, &mut calls);
         }
         // `having`'s own aggregates are folded after the list's, numbered on.
         if let Some(h) = having {
-            collect(h, &keys, &mut calls);
+            collect(h, &known, &mut calls);
         }
         let mut read: Vec<&Expr> = keys.clone();
         read.extend(calls.iter().copied());
@@ -835,7 +836,7 @@ impl<'q> Folding<'q> {
         let mut turn = 0;
         for col in list {
             let e = &col.expr;
-            outs.push(if let Some(j) = keys.iter().position(|k| is_key(k, e)) {
+            outs.push(if let Some(j) = known.of(e) {
                 Out::Key(j)
             } else if e.aggregate_name().is_some() {
                 turn += 1;
@@ -844,7 +845,7 @@ impl<'q> Folding<'q> {
                 let given = params.len();
                 let mut e = e.clone();
                 e.rewrite(&mut |x| {
-                    *x = if let Some(j) = keys.iter().position(|k| is_key(k, x)) {
+                    *x = if let Some(j) = known.of(x) {
                         Expr::Param(j)
                     } else if x.aggregate_name().is_some() {
                         turn += 1;
@@ -868,15 +869,17 @@ impl<'q> Folding<'q> {
             None => None,
             Some(h) => {
                 let mut h = h.clone();
+                // Looked up whatever `having` names: it is one expression.
+                let columns = Named::new(list, list.len());
                 h.rewrite(&mut |x| {
-                    *x = if let Some(j) = keys.iter().position(|k| is_key(k, x)) {
+                    *x = if let Some(j) = known.of(x) {
                         Expr::Param(j)
                     } else if x.aggregate_name().is_some() {
                         turn += 1;
                         Expr::Param(nk + turn - 1)
                     } else {
                         match x {
-                            Expr::Field(n) => match list.iter().position(|c| c.name == *n) {
+                            Expr::Field(n) => match columns.at(n) {
                                 Some(i) => Expr::Param(nk + ni + given + i),
                                 None => return Ok(false),
                             },
@@ -1178,9 +1181,10 @@ impl<'q> Folding<'q> {
         let (nk, n, width) = (self.keys.len(), a.n, self.list.len());
         let mut keys: Vec<OrderKey> = Vec::with_capacity(order.len() + nk);
         let mut picked: Vec<usize> = Vec::with_capacity(order.len());
+        let columns = Named::new(self.list, order.len());
         for s in order {
             let name = &s.field;
-            let Some(at) = self.list.iter().position(|c| c.name == *name) else {
+            let Some(at) = columns.at(name) else {
                 return Err(Error::Query(format!(
                     "`order {name}`: not a column of this select"
                 )));
@@ -1226,8 +1230,16 @@ impl<'q> Folding<'q> {
             flat.extend_from_slice(&a.key_values[at * nk..at * nk + nk]);
         }
         let k = limit.map_or(n, |l| l.saturating_add(offset)).min(n);
+        // What putting them in order takes by their keys' length.
+        #[cfg(feature = "statements")]
+        if call::is_held() {
+            call::Ordered::new(n, k).compared(&flat, &keys, n)?;
+        }
         let mut rows = Vec::with_capacity(k.saturating_sub(offset));
-        for at in order_rows(&flat, w, n, &keys, k).into_iter().skip(offset) {
+        for at in order_rows(&flat, w, n, &keys, k, true)
+            .into_iter()
+            .skip(offset)
+        {
             rows.push(Row {
                 id: 0,
                 values: a.values[at * width..at * width + width].to_vec(),

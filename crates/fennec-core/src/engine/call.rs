@@ -626,6 +626,10 @@ pub(crate) fn is_held() -> bool {
 /// texts read, folded and searched once.
 const OWN: usize = 320;
 
+/// The units under which what a row's paths take is not told: half its own,
+/// a few paths a few members in, asked of each row in one comparison.
+pub(super) const FEW: usize = OWN / 2;
+
 /// `n` values of a list compared with a row's one at a time, charged past
 /// the row's own charge, which covers the first [`VALUES`] of one list, and
 /// what every list of the row leaves so past [`OWN`].
@@ -732,6 +736,65 @@ fn kept_long(v: &Value) -> Result<()> {
         0..4 => Ok(()),
         _ if !is_held() => Ok(()),
         rows => asked(rows),
+    }
+}
+
+/// What putting rows in order takes under a budget, told as their keys are
+/// read (`docs/design/quotas.md#a-pages-keys`): what comparing them does, by
+/// their length, and the memory they are held in.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct Ordered {
+    rows: usize,
+    /// The comparisons all the rows take: two each to pick a page out, and
+    /// each of the page's the logarithm of its length to put it in order.
+    asks: usize,
+    read: usize,
+    paid: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Ordered {
+    pub fn new(rows: usize, k: usize) -> Ordered {
+        let page = k.min(rows);
+        let log = page.checked_ilog2().unwrap_or(0) as usize;
+        Ordered {
+            rows: rows.max(1),
+            asks: rows.saturating_mul(2).saturating_add(page * log),
+            read: 0,
+            paid: 0,
+        }
+    }
+
+    /// `rows` more read, their keys' values in `flat`, each charged what its
+    /// own take to compare.
+    pub fn compared(
+        &mut self,
+        flat: &[Value],
+        keys: &[super::OrderKey],
+        rows: usize,
+    ) -> Result<()> {
+        self.read += rows;
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let mut units = 0usize;
+        for row in flat.chunks_exact(keys.len()) {
+            for (v, key) in row.iter().zip(keys) {
+                units += super::weigh::compared(v, key.2);
+            }
+        }
+        let each = units.saturating_mul(self.asks) / self.rows / rows.max(1);
+        charged(rows * super::weigh::past(each))
+    }
+
+    /// `bytes` of keys and their texts held: past [`super::ROOM`], a row for
+    /// 128 of them, less 256 for each row read.
+    pub fn held(&mut self, bytes: usize) -> Result<()> {
+        let past = bytes.saturating_sub(super::ROOM);
+        let owed = (past / 128).saturating_sub(2 * self.read);
+        let more = owed.saturating_sub(self.paid);
+        self.paid += more;
+        charged(more)
     }
 }
 

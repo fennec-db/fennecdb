@@ -6003,6 +6003,9 @@ impl MarkPlan {
         let Some(Value::Text(text)) = store.read_field(id, self.pos)? else {
             return Ok(Value::Null);
         };
+        // Read a word at a time, folded and stemmed, 5 to 8 ns a byte.
+        #[cfg(feature = "statements")]
+        call::told(id, 2 * text.len())?;
         let spans = terms.spans(&text);
         let Some(words) = self.snippet else {
             return Ok(match &self.tags {
@@ -6095,7 +6098,8 @@ fn read_path(store: &Store, id: DocId, pos: usize, keys: &str) -> Result<Value> 
         return Ok(store.read_path(id, pos, keys)?.unwrap_or(Value::Null));
     }
     let mut v = [Value::Null];
-    store.read_paths_told(id, &[(pos, keys)], &mut v)?;
+    // One of as many as the list names, each a call of its own.
+    store.read_paths_told(id, &[(pos, keys)], &mut v, 16)?;
     let [v] = v;
     Ok(v)
 }
@@ -12199,6 +12203,11 @@ impl Database {
         if !crate::FULL {
             self.refuse_unbuilt(stmt)?;
         }
+        // The row a budget was told of last was another statement's.
+        #[cfg(feature = "statements")]
+        if self.call_room() != usize::MAX {
+            call::afresh();
+        }
         // Every `in $n` held to its list before anything is planned, so
         // the refusal never hangs on the rows (`lists_held`): every
         // statement passes here -- a `/batch`'s, a call's body with its
@@ -16720,12 +16729,16 @@ impl Database {
             slots.push(rd.bind(e)?);
         }
         self.weighed(ids.len(), || {
-            rd.units(k >= ids.len()) + weigh::COLUMN * keys.len()
+            let held = match is_cut(ids.len(), k) {
+                true => 0,
+                false => sorts.iter().filter(|s| s.expr.is_some()).count(),
+            };
+            rd.units(false) + weigh::COLUMN * keys.len() + weigh::HELD * held
         })?;
         #[cfg(not(target_arch = "wasm32"))]
         let long = !exprs.iter().all(|e| is_number(&c.schema, e));
         #[cfg(not(target_arch = "wasm32"))]
-        if in_runs(ids.len(), keys.len(), k, long) {
+        if in_part(ids.len(), keys.len(), k, long) || long && call::is_held() {
             plan(|| {
                 format!(
                     "order: keys worked out of each row, {} matches, the first {k} kept",
@@ -16755,13 +16768,6 @@ impl Database {
                     false => Value::Null,
                 });
             }
-            // A field's own text, held beside what is worked out, whose is
-            // charged as it is.
-            #[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
-            if long {
-                let own = slots.iter().filter(|at| **at < rd.base());
-                own.map(|at| &rd.env[*at]).try_for_each(call::kept)?;
-            }
         }
         let unfolded: Vec<OrderKey>;
         let keys = match keys.iter().any(|k| k.2.fold.is_some()) {
@@ -16772,7 +16778,7 @@ impl Database {
             }
         };
         plan(|| format!("order: keys worked out of each row, {} matches", ids.len()));
-        let idx = order_rows(&flat, n, ids.len(), keys, k);
+        let idx = order_rows(&flat, n, ids.len(), keys, k, true);
         Ok(idx.into_iter().map(|i| ids[i]).collect())
     }
 
@@ -17239,7 +17245,7 @@ impl Database {
                 flat.push(v.clone());
             }
             let k = f.top.map_or(n, |t| t.at(params)).min(n);
-            let picked = order_rows(&flat, 2, n, &order, k);
+            let picked = order_rows(&flat, 2, n, &order, k, true);
             let mut values = Vec::with_capacity(picked.len());
             for i in picked {
                 values.push(std::mem::replace(&mut counted[i], (Value::Null, 0)));
@@ -18507,6 +18513,12 @@ fn test_each<const HELD: bool>(
 /// No budget to charge what is evaluated once to.
 #[cfg(not(feature = "statements"))]
 mod call {
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(always)]
+    pub fn is_held() -> bool {
+        false
+    }
+
     #[inline(always)]
     pub fn once(_: &super::Expr, _: &super::EvalCtx) -> super::Result<()> {
         Ok(())
@@ -19334,6 +19346,12 @@ fn set_field(schema: &Schema, doc: &mut Document, k: &str, v: Value) -> Result<(
     // A field and a path into one meet one `coerce`: a site each, its
     // refusal named in both, was 147 bytes more of the browser module.
     let (f, v) = match schema.path_of(k)? {
+        // Put in where it goes: the field's own value copied out and in for
+        // each path, 20 000 of them in a `set` were nine seconds for a row.
+        #[cfg(not(target_arch = "wasm32"))]
+        Some((pos, keys)) if doc.get(&schema.fields[pos].name).is_some() => {
+            return set_member(&schema.fields[pos].name, doc, keys, v);
+        }
         Some((pos, keys)) => {
             let f = &schema.fields[pos];
             let mut whole = doc.get(&f.name).cloned().unwrap_or(Value::Null);
@@ -19349,6 +19367,32 @@ fn set_field(schema: &Schema, doc: &mut Document, k: &str, v: Value) -> Result<(
     };
     doc.set(&f.name, v.coerce(&f.ty).map_err(|e| in_field(&f.name, e))?);
     Ok(())
+}
+
+/// `v` at `keys` in `doc`'s json field `name`, which holds a value made
+/// JSON's as it was written, so that only `v` is: refused in the words, and
+/// after what refuses the path, as the whole was. The members moved to make
+/// room for a new one are told a budget.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn set_member(name: &str, doc: &mut Document, keys: &str, v: Value) -> Result<()> {
+    let (v, refused) = match v.into_json(keys.split('.').count()) {
+        Ok(v) => (v, None),
+        Err(e) => (Value::Null, Some(e)),
+    };
+    let mut moved = 0;
+    if let Some((_, whole)) = doc.fields.iter_mut().find(|(k, _)| k == name) {
+        whole.set_path_in(name, keys, v, &mut moved)?;
+    }
+    // Some 56 bytes each.
+    #[cfg(feature = "statements")]
+    if moved >= 64 {
+        call::told(doc.id, moved / 2)?;
+    }
+    match refused {
+        Some(e) => Err(in_field(name, e)),
+        None => Ok(()),
+    }
 }
 
 /// A value a field's type refused, the field named: of a document of
@@ -19841,7 +19885,7 @@ fn nearest_of(
     }
     let by: [OrderKey; 1] = [(None, true, TextOrder::BYTES, None)];
     let mut out = Vec::with_capacity(want.min(held.len()));
-    for i in order_rows(&keys, 1, held.len(), &by, want) {
+    for i in order_rows(&keys, 1, held.len(), &by, want, true) {
         if let Value::Float(d) = keys[i] {
             out.push((held[i], d as f32));
         }
@@ -20349,6 +20393,10 @@ struct Filter<'q> {
     /// Whether a budget holds it, which is told what its paths' walks take.
     #[cfg(feature = "statements")]
     told: bool,
+    /// The bytes of a text from which on it is told how long the text is
+    /// ([`weigh::telling`]): none, where none holds it.
+    #[cfg(feature = "statements")]
+    telling: usize,
     /// The paths into json fields the filter reads, each its field's
     /// position and the keys past it: read a row after the fields, each
     /// its value off the bytes, into `vals` past theirs.
@@ -20591,8 +20639,8 @@ enum Test<'q> {
     /// ([`weigh::weighed`]).
     #[cfg(feature = "statements")]
     Weighed(usize, Box<Test<'q>>),
-    /// A test that reads its row's value to the end, under a budget, which
-    /// is told what that takes ([`Filter::told`]).
+    /// A comparison with a long text under a budget, which is told how far
+    /// its row's may be read for it ([`Filter::beside`]).
     #[cfg(feature = "statements")]
     Told(Slot, Box<Test<'q>>),
     Eval(&'q Expr),
@@ -20852,9 +20900,12 @@ impl<'q> Filter<'q> {
     ) -> Filter<'q> {
         // What a budget holds is charged what its rows are asked.
         #[cfg(feature = "statements")]
-        let root = match call::is_held() {
-            true => weigh::weighed(root, &mut weigh::Scale::new(ctx.params)),
-            false => root,
+        let (told, telling, root) = match call::is_held() {
+            true => {
+                let root = weigh::weighed(root, &mut weigh::Scale::new(ctx.params));
+                (true, weigh::telling(&root), root)
+            }
+            false => (false, usize::MAX, root),
         };
         #[cfg(not(feature = "statements"))]
         let _ = ctx;
@@ -20882,7 +20933,9 @@ impl<'q> Filter<'q> {
             index_of,
             out_of_line: !paths.is_empty() || !passing.is_empty(),
             #[cfg(feature = "statements")]
-            told: call::is_held(),
+            told,
+            #[cfg(feature = "statements")]
+            telling,
             passing,
             paths_at,
             paths,
@@ -21372,119 +21425,82 @@ impl<'q> Filter<'q> {
         }
     }
 
-    /// `t`, asked of row `id`'s value `v` under a budget: its answer without
-    /// one, and what reading the value to its end takes told where that is
-    /// more than a few steps -- what [`weigh`] says of `t` covers the rest.
-    #[cfg(feature = "statements")]
-    #[inline(never)]
-    fn told(&self, t: &Test, id: DocId, v: &Value) -> Result<bool> {
-        match (t, v) {
-            (Test::Like(_, Value::Text(n)), Value::Text(h)) => crate::query::like_told(id, h, n),
-            _ => self.told_through(t, id, v),
+    /// [`Self::apart`] of row `id`'s value `v`, a budget told how long a text
+    /// is from [`Self::telling`] bytes on.
+    #[inline(always)]
+    fn apart_of(&self, slot: Slot, t: &Test, id: DocId, v: &Value) -> Result<bool> {
+        #[cfg(feature = "statements")]
+        if v.as_text().is_some_and(|h| h.len() >= self.telling) {
+            return self.told(slot, t, id, v);
         }
+        #[cfg(not(feature = "statements"))]
+        let _ = id;
+        Ok(self.apart(slot, t, v))
     }
 
-    /// [`Self::told`] of any test but `~`, which so keeps a frame of its own.
+    /// `t`, asked of row `id`'s text `v` under a budget: its answer without
+    /// one, and what reading the text to its end takes told: a search as it
+    /// goes over it, a key or a fold by its length.
     #[cfg(feature = "statements")]
     #[inline(never)]
-    fn told_through(&self, t: &Test, id: DocId, v: &Value) -> Result<bool> {
-        // Compared with a value as far as the two are the same.
-        let same = |w: &Value| match (v, w) {
-            (Value::Text(h), Value::Text(w)) => h.len().min(w.len()),
-            _ => 0,
+    fn told(&self, slot: Slot, t: &Test, id: DocId, v: &Value) -> Result<bool> {
+        let Value::Text(h) = v else {
+            return Ok(self.apart(slot, t, v));
         };
-        let read = v.as_text().map_or(0, str::len);
-        let units = match t {
-            // Compared a value at a time, and read so for the first of them.
-            Test::Has(..) => match v {
-                Value::List(items) => 5 * items.len(),
-                _ => 0,
-            },
-            Test::Cmp { value, coll, .. } => same(value) / if coll.is_some() { 16 } else { 128 },
-            Test::Folded(_, _, f) => match &**f {
-                Folded::Cmp { value, .. } => same(value) / 16,
-                Folded::Like(_) => read / 16,
-                _ => read / 3,
-            },
-            Test::InSet(..) => read / 6,
+        match t {
             #[cfg(not(target_arch = "wasm32"))]
-            Test::Listed(..) => read / 3,
-            _ => 0,
-        };
-        if units >= 32 {
-            call::told(id, units)?;
-        }
-        Ok(match (t, v) {
-            #[cfg(not(target_arch = "wasm32"))]
-            (Test::Long(_, n), Value::Text(h)) => crate::query::like_told(id, h, n)?,
-            (Test::Folded(_, f, t), Value::Text(h)) if matches!(**t, Folded::Like(_)) => {
-                let Folded::Like(n) = &**t else {
-                    return Ok(false);
+            Test::Long(_, n) => crate::query::like_told(id, h, n),
+            Test::Pattern(_, p) => {
+                let h = match p.fold {
+                    Some(f) => crate::case::fold(h, f),
+                    None => std::borrow::Cow::Borrowed(h.as_str()),
                 };
+                let (h, pat, esc) = (h.as_bytes(), p.pat.as_bytes(), p.esc.as_bytes());
+                Ok(crate::query::pattern_told(id, h, pat, esc)? == Some(true))
+            }
+            Test::Folded(_, f, t) => {
+                let Folded::Like(n) = &**t else {
+                    call::told(id, h.len() / 3)?;
+                    return Ok(self.folded(slot, v, *f, t));
+                };
+                call::told(id, h.len() / 16)?;
                 let mut s = self.scratch.borrow_mut();
                 s.clear();
                 crate::case::fold_into(h, *f, &mut s);
                 match n.len() >= crate::query::LONG && s.len() >= 16 * crate::query::LONG {
                     true => {
                         call::told(id, s.len() / 2)?;
-                        s.contains(n.as_str())
+                        Ok(s.contains(n.as_str()))
                     }
-                    false => crate::query::found_told(id, s.as_bytes(), n.as_bytes())?,
+                    false => crate::query::found_told(id, s.as_bytes(), n.as_bytes()),
                 }
             }
-            (Test::Pattern(_, p), Value::Text(h)) => {
-                let h = match p.fold {
-                    Some(f) => crate::case::fold(h, f),
-                    None => std::borrow::Cow::Borrowed(h.as_str()),
-                };
-                let (h, pat, esc) = (h.as_bytes(), p.pat.as_bytes(), p.esc.as_bytes());
-                crate::query::pattern_told(id, h, pat, esc)? == Some(true)
+            t => {
+                call::told(id, h.len() / 3)?;
+                Ok(self.apart(slot, t, v))
             }
-            (Test::InSet(s, values, set), _) => self.among(*s, values, set, v),
-            (Test::Has(_, w), Value::List(items)) => {
-                items.iter().any(|i| i.cmp_read(w) == Ordering::Equal)
-            }
-            (
-                Test::Cmp {
-                    op,
-                    value,
-                    first,
-                    coll,
-                    ..
-                },
-                _,
-            ) => {
-                let (l, r) = if *first { (v, value) } else { (value, v) };
-                let order = TextOrder {
-                    coll: *coll,
-                    fold: None,
-                };
-                compare(*op, l, r, &|| order)
-            }
-            (Test::Folded(s, ..), _) => self.apart(*s, t, v),
-            #[cfg(not(target_arch = "wasm32"))]
-            (Test::Listed(s, ..), _) => self.apart(*s, t, v),
-            _ => false,
-        })
+        }
     }
 
-    /// Whether `v` is one of `values`, a [`Test::InSet`]'s, by its set.
+    /// `t`, a comparison with a long text, about to be made with row `id`'s
+    /// `v`: told as far as the two may be the same.
     #[cfg(feature = "statements")]
-    fn among(
-        &self,
-        slot: Slot,
-        values: &[Value],
-        set: &std::cell::OnceCell<Option<HashIndex>>,
-        v: &Value,
-    ) -> bool {
-        match set.get_or_init(|| in_set(self.c, slot, values)) {
-            Some(set) => {
-                let mut key = self.key.borrow_mut();
-                key.clear();
-                crate::codec::encode_value(&mut key, v);
-                !v.is_null() && set.get(&key).is_some()
-            }
-            None => values.iter().any(|w| w.cmp_read(v) == Ordering::Equal),
+    #[inline(never)]
+    fn beside(t: &Test, id: DocId, v: &Value) -> Result<()> {
+        let (with, by) = match t {
+            Test::Cmp { value, coll, .. } => (value, if coll.is_some() { 4 } else { 128 }),
+            Test::Folded(_, _, f) => match &**f {
+                Folded::Cmp { value, .. } => (value, 16),
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        match (v, with) {
+            (Value::Text(h), Value::Text(w)) => match h.len().min(w.len()) / by {
+                0..32 => Ok(()),
+                units => call::told(id, units),
+            },
+            _ => Ok(()),
         }
     }
 
@@ -21553,7 +21569,7 @@ impl<'q> Filter<'q> {
         let n = self.paths_at;
         if !self.paths.is_empty() {
             vals.resize(n + self.paths.len(), Value::Null);
-            if !(self.c.store).read_paths_told(id, &self.paths, &mut vals[n..])? {
+            if !(self.c.store).read_paths_told(id, &self.paths, &mut vals[n..], call::FEW)? {
                 vals[n..].fill(Value::Null);
             }
         }
@@ -21609,16 +21625,31 @@ impl<'q> Filter<'q> {
                         let mut key = self.key.borrow_mut();
                         key.clear();
                         crate::codec::encode_value(&mut key, f);
+                        #[cfg(feature = "statements")]
+                        if key.len() >= self.telling {
+                            call::told(id, key.len() / 6)?;
+                        }
                         !f.is_null() && set.get(&key).is_some()
                     }
                     None => values.iter().any(|v| v.cmp_read(f) == Ordering::Equal),
                 }
             }
             Test::Like(s, v) => match (get(*s).as_text(), v.as_text()) {
+                #[cfg(feature = "statements")]
+                (Some(hay), Some(needle)) if hay.len() >= self.telling => {
+                    crate::query::like_told(id, hay, needle)?
+                }
                 (Some(hay), Some(needle)) => like_match(hay, needle),
                 _ => false,
             },
             Test::Has(s, v) => match get(*s) {
+                // Compared a value at a time, and read so for the first of
+                // them: five units each.
+                #[cfg(feature = "statements")]
+                Value::List(items) if items.len().saturating_mul(20) >= self.telling => {
+                    call::told(id, 5 * items.len())?;
+                    items.iter().any(|i| i.cmp_read(v) == Ordering::Equal)
+                }
                 Value::List(items) => items.iter().any(|i| i.cmp_read(v) == Ordering::Equal),
                 _ => false,
             },
@@ -21630,11 +21661,15 @@ impl<'q> Filter<'q> {
             Test::Distance { slot, .. }
             | Test::Within(slot, _)
             | Test::Folded(slot, ..)
-            | Test::Pattern(slot, _) => self.apart(*slot, t, get(*slot)),
+            | Test::Pattern(slot, _) => self.apart_of(*slot, t, id, get(*slot))?,
             #[cfg(not(feature = "geo"))]
-            Test::Folded(slot, ..) | Test::Pattern(slot, _) => self.apart(*slot, t, get(*slot)),
+            Test::Folded(slot, ..) | Test::Pattern(slot, _) => {
+                self.apart_of(*slot, t, id, get(*slot))?
+            }
             #[cfg(not(target_arch = "wasm32"))]
-            Test::Listed(slot, ..) | Test::Long(slot, _) => self.apart(*slot, t, get(*slot)),
+            Test::Listed(slot, ..) | Test::Long(slot, _) => {
+                self.apart_of(*slot, t, id, get(*slot))?
+            }
             #[cfg(feature = "statements")]
             Test::Singly(s, fold, values) => singly(id, get(*s), *fold, values)?,
             #[cfg(feature = "statements")]
@@ -21643,7 +21678,10 @@ impl<'q> Filter<'q> {
                 self.test(t, id, vals, idv, ctx)?
             }
             #[cfg(feature = "statements")]
-            Test::Told(s, t) => self.told(t, id, get(*s))?,
+            Test::Told(s, t) => {
+                Filter::beside(t, id, get(*s))?;
+                self.test(t, id, vals, idv, ctx)?
+            }
             Test::Eval(e) => {
                 let mut row = StoreRow {
                     store: &self.c.store,
@@ -22239,7 +22277,12 @@ fn order_key(schema: &Schema, s: &Sort, owner: &str) -> Result<OrderKey> {
 }
 
 /// The order `order` asks for between two rows' keys, before any tie-break.
-fn rank(keys: &[OrderKey], a: &[Value], b: &[Value]) -> Ordering {
+/// One copy for each of its two callers (`ASKED`: [`order_first`]'s), so that
+/// each is compiled into its own: with one for both an order by a text took 2%
+/// more instructions, and told to be in line, 5% more cycles.
+fn rank<const ASKED: bool>(keys: &[OrderKey], a: &[Value], b: &[Value]) -> Ordering {
+    #[cfg(test)]
+    tests::RANKED.with(|n| n.set(n.get() + 1));
     for (i, (_, asc, text, _)) in keys.iter().enumerate() {
         let o = match text.is_bytes() {
             true => a[i].cmp_value(&b[i]),
@@ -22291,7 +22334,7 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
             &unfolded
         }
     };
-    let idx = order_rows(&flat, n, ids.len(), keys, k);
+    let idx = order_rows(&flat, n, ids.len(), keys, k, true);
     Ok(idx.into_iter().map(|i| ids[i]).collect())
 }
 
@@ -22308,44 +22351,24 @@ fn order_ids_of(c: &Collection, ids: &[DocId], keys: &[OrderKey], k: usize) -> R
     let long = keys.iter().any(|(at, _, _, path)| {
         path.is_some() || at.is_some_and(|p| !weigh::is_short(&c.schema.fields[p].ty))
     });
-    // All of the rows' values are under 16 MB: held at once, as they were.
+    // All of the rows' values are under [`ROOM`]: held at once, as they were.
     #[cfg(not(target_arch = "wasm32"))]
-    let long = long && store.live_bytes().saturating_mul(keys.len()) > 16 << 20;
-    // A budget is told a path's walk, and charged the long values held of
-    // every row where the order has no `limit`.
-    #[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
-    let (walks, keeps) = {
-        let walks = keys.iter().any(|k| k.3.is_some());
-        let keeps = long && k >= ids.len();
-        let held = (walks || keeps) && is_held();
-        (walks && held, keeps && held)
-    };
-    #[cfg(all(not(feature = "statements"), not(target_arch = "wasm32")))]
-    let (walks, keeps) = (false, false);
+    let large = long && store.live_bytes().saturating_mul(keys.len()) > ROOM;
+    // A budget is told a path's walk, and charged what the keys take held
+    // and compared.
     #[cfg(not(target_arch = "wasm32"))]
-    if walks || keeps || ((long || keys.len() > 4) && in_runs(ids.len(), keys.len(), k, long)) {
+    if (large || keys.len() > 4) && in_part(ids.len(), keys.len(), k, large)
+        || long && call::is_held()
+    {
         let passes = keys.iter().any(|k| k.0.is_some_and(|p| store.passes(p)));
-        return order_first(ids, keys, k, &mut |run, flat| {
-            #[cfg(feature = "statements")]
-            let from = flat.len();
-            for &id in run {
-                for (pos, _, _, path) in keys {
-                    flat.push(match (pos, path) {
-                        (None, _) => Value::Int(id as i64),
-                        (Some(p), None) if passes => {
-                            store.read_field_in::<true>(id, *p)?.unwrap_or(Value::Null)
-                        }
-                        (Some(p), None) => store.read_field(id, *p)?.unwrap_or(Value::Null),
-                        (Some(p), Some(k)) => read_source(store, id, (*p, Some(k)))?,
-                    });
-                }
-            }
-            #[cfg(feature = "statements")]
-            if keeps {
-                flat[from..].iter().try_for_each(call::kept)?;
-            }
-            Ok(())
-        });
+        return match passes {
+            false => order_first(ids, keys, k, &mut |run, flat| {
+                read_keys::<false>(store, run, keys, flat)
+            }),
+            true => order_first(ids, keys, k, &mut |run, flat| {
+                read_keys::<true>(store, run, keys, flat)
+            }),
+        };
     }
     #[cfg(not(target_arch = "wasm32"))]
     if keys
@@ -22355,6 +22378,31 @@ fn order_ids_of(c: &Collection, ids: &[DocId], keys: &[OrderKey], k: usize) -> R
         return order_ids_passing(store, ids, keys, k);
     }
     order_ids(store, ids, keys, k)
+}
+
+/// The values of `keys` in rows `ids`, a row's after a row's, put after
+/// `flat`'s: [`order_ids`]'s loop, for [`order_first`].
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+fn read_keys<const PASSES: bool>(
+    store: &Store,
+    ids: &[DocId],
+    keys: &[OrderKey],
+    flat: &mut Vec<Value>,
+) -> Result<()> {
+    for &id in ids {
+        for (pos, _, _, path) in keys {
+            flat.push(match (pos, path) {
+                (None, _) => Value::Int(id as i64),
+                (Some(p), None) if PASSES => {
+                    store.read_field_in::<true>(id, *p)?.unwrap_or(Value::Null)
+                }
+                (Some(p), None) => store.read_field(id, *p)?.unwrap_or(Value::Null),
+                (Some(p), Some(k)) => read_source(store, id, (*p, Some(k)))?,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// [`order_ids`] where a field read is past a dropped place: each `null`
@@ -22391,29 +22439,36 @@ fn order_ids_passing(
             &unfolded
         }
     };
-    let idx = order_rows(&flat, n, ids.len(), keys, k);
+    let idx = order_rows(&flat, n, ids.len(), keys, k, true);
     Ok(idx.into_iter().map(|i| ids[i]).collect())
 }
 
-/// The rows whose `n` keys a page of `k` is put in order by at a time: 4 MB
-/// of them, and for a long page, whose order is worked out again with each
-/// run, up to 32, or four times the page.
+/// The bytes of keys put in order with every row's held, and past which a
+/// page's are cut to its own before their rows are ([`order_first`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn run_of(n: usize, k: usize) -> usize {
-    let held = |mb: usize| (mb << 15) / n.max(1);
-    (held(4).max(1024))
-        .max(k.saturating_mul(64).min(held(32)))
-        .max(k.saturating_mul(4))
+const ROOM: usize = 8 << 20;
+
+/// Whether a page of `k` of `rows` rows is put in order with fewer than all
+/// of them held ([`order_first`]): cut to the page at [`few`] of them, where
+/// three times as many are to come. A page of a tenth of the rows took 4 to 8%
+/// more instructions cut so than put in order whole.
+fn is_cut(rows: usize, k: usize) -> bool {
+    rows / 4 > few(k)
 }
 
-/// Whether a page of `k` of `rows` rows by `n` keys is put in order a run of
-/// them at a time ([`order_first`]): where they are more than one run, and
-/// where what a key holds may be `long` -- a text, an expression's value --
-/// past the first read of them, since a run is then as many as its bytes
-/// say.
+/// The rows held before a page of `k` is cut to: four pages of them, and as
+/// many reads.
+fn few(k: usize) -> usize {
+    k.saturating_add(READ).saturating_mul(4)
+}
+
+/// Whether a page of `k` of `rows` rows by `n` keys is put in order with a
+/// part of them held: where what a key holds is `long` -- a text, an
+/// expression's value, more than [`ROOM`] of them in all -- or the keys alone
+/// are past it, and a part is enough.
 #[cfg(not(target_arch = "wasm32"))]
-fn in_runs(rows: usize, n: usize, k: usize, long: bool) -> bool {
-    k < rows && rows > if long { READ } else { run_of(n, k) }
+fn in_part(rows: usize, n: usize, k: usize, long: bool) -> bool {
+    rows / 16 > k && long || is_cut(rows, k) && rows.saturating_mul(32 * n) > ROOM
 }
 
 /// Whether whatever `e` makes is a number or a truth, held in the 32 bytes
@@ -22434,18 +22489,21 @@ fn is_number(schema: &Schema, e: &Expr) -> bool {
 }
 
 /// The rows whose keys are read between two looks at how long they are.
-#[cfg(not(target_arch = "wasm32"))]
 const READ: usize = 1024;
 
 /// The first `k` of `ids` in the order of `keys`, whose values `read` puts
 /// after one another, a row's after a row's: what [`order_rows`] picks out
-/// of every row's keys, with those of the page and a run of rows held
-/// ([`run_of`]), where all of them were -- a hundred keys over a million
-/// rows grew a server by more than 3 GB for a page of ten. A run ends early
-/// where its texts pass as many bytes, or four times the page's: two texts of
-/// 1 KB a row were 4.2 KB of a server's memory each. The rows kept of a run stay in
-/// the order they came, so a tie is broken as it was, by the place a row
-/// came in.
+/// of every row's keys, with those of a few pages held where all of them
+/// were -- a hundred keys over a million rows grew a server by more than 3
+/// GB for a page of ten. Past four pages of rows the page is picked out of
+/// what is held and the rest let go of, and from then on a row that comes
+/// after the page's last is let go of as it is read: one comparison, where
+/// picking the page out of every row takes three. Where most rows come
+/// before it -- the newest first, by a key that ends in a text -- none is
+/// asked, and the page is picked again only once [`ROOM`] is full: once four
+/// pages, a page of a hundred thousand took half as many instructions again.
+/// The rows held stay in the order they came, so a tie is broken as it was,
+/// by the place a row came in.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::type_complexity)]
 #[inline(never)]
@@ -22464,52 +22522,117 @@ fn order_first(
         false => None,
     };
     let by = unfolded.as_deref().unwrap_or(keys);
-    let run = run_of(n, k);
-    let held = |of: &[Value]| {
+    #[cfg(feature = "statements")]
+    let mut told = call::is_held().then(|| call::Ordered::new(ids.len(), k));
+    // As many as may be held before a page is picked, whose memory is the
+    // process's once it is written: a list grown to them was copied each time.
+    let room = match is_cut(ids.len(), k) {
+        true => ids.len().min((ROOM / (32 * n)).max(few(k)) + READ),
+        false => ids.len(),
+    };
+    let mut flat: Vec<Value> = Vec::with_capacity(room * n);
+    let mut kept: Vec<DocId> = Vec::with_capacity(room);
+    // The place of the page's last row once it is picked, and the rows held
+    // before the next is.
+    let (mut last, mut most) = (None, few(k));
+    // The bytes past the values themselves, and the rows read at a time.
+    let (mut long, mut step) = (0usize, 64);
+    let texts = |of: &[Value]| {
         let long = |v: &Value| match v {
             Value::Text(t) => t.len(),
-            Value::Int(_) | Value::Float(_) | Value::Null => 0,
+            Value::Bool(_) | Value::Int(_) | Value::Float(_) => 0,
+            Value::Timestamp(_) | Value::Null => 0,
             v => weigh::bytes(v),
         };
         of.iter().map(long).sum::<usize>()
     };
-    let room = k.saturating_add(run).min(ids.len());
-    let mut flat: Vec<Value> = Vec::with_capacity(room * n);
-    let mut kept: Vec<DocId> = Vec::with_capacity(room);
-    // The texts of a run, as many bytes as its keys' own ([`run_of`]).
-    let mut most = match k < ids.len() {
-        true => k.saturating_mul(64 * 32).clamp(4 << 20, 32 << 20),
-        false => usize::MAX,
+    // What a row's take, about, counted in one read of sixteen where no
+    // budget asks: 58 instructions a row of two keys, 4% of an order by a
+    // number first.
+    let (mut each, mut reads) = (0usize, 0usize);
+    let every = match call::is_held() {
+        true => 1,
+        false => 16,
     };
     let mut rest = ids;
-    loop {
-        let (mut rows, mut long) = (0, 0);
-        while rows < run && long < most && !rest.is_empty() {
-            let (next, after) = rest.split_at(READ.min(run - rows).min(rest.len()));
-            let at = flat.len();
-            read(next, &mut flat)?;
-            if unfolded.is_some() {
-                fold_keys(&mut flat[at..], keys);
+    while !rest.is_empty() {
+        let (next, after) = rest.split_at(rest.len().min(step));
+        rest = after;
+        let at = flat.len();
+        read(next, &mut flat)?;
+        let bytes = match reads.is_multiple_of(every) {
+            true => texts(&flat[at..]),
+            false => each * next.len(),
+        };
+        (each, reads) = (bytes / next.len(), reads + 1);
+        #[cfg(feature = "statements")]
+        if let Some(o) = &mut told {
+            o.compared(&flat[at..], keys, next.len())?;
+        }
+        step = match bytes {
+            0..=0x10_0000 => (step * 2).min(READ),
+            _ => (step / 2).max(1),
+        };
+        if unfolded.is_some() {
+            fold_keys(&mut flat[at..], keys);
+        }
+        match last {
+            Some(end) => {
+                let mut to = kept.len();
+                for (i, &id) in next.iter().enumerate() {
+                    let from = at + i * n;
+                    let row = &flat[from..from + n];
+                    if rank::<true>(by, row, &flat[end..end + n]) != Ordering::Less {
+                        continue;
+                    }
+                    for j in 0..n {
+                        flat.swap(to * n + j, from + j);
+                    }
+                    kept.push(id);
+                    to += 1;
+                }
+                flat.truncate(to * n);
+                let new = to - at / n;
+                long += match every {
+                    1 => texts(&flat[at..]),
+                    _ => each * new,
+                };
+                if new > next.len() / 2 {
+                    (last, most) = (None, usize::MAX);
+                }
             }
-            long += held(&flat[at..]);
-            kept.extend_from_slice(next);
-            (rows, rest) = (rows + next.len(), after);
+            None => {
+                kept.extend_from_slice(next);
+                long += bytes;
+            }
         }
-        let mut first = order_rows(&flat, n, kept.len(), by, k);
-        if rest.is_empty() {
-            return Ok(first.into_iter().map(|i| kept[i]).collect());
+        let held = long + std::mem::size_of_val(&flat[..]);
+        #[cfg(feature = "statements")]
+        if let Some(o) = &mut told {
+            o.held(held)?;
         }
+        let whole = kept.len() < most && held < ROOM;
+        if whole || kept.len() < k.saturating_mul(4) || rest.len() < kept.len() / 2 {
+            continue;
+        }
+        // The page picked out of what is held, not put in order, and each
+        // of its rows moved down to its place.
+        let mut first = order_rows(&flat, n, kept.len(), by, k, false);
+        let end = first[k - 1];
         first.sort_unstable();
+        last = Some(first.partition_point(|&i| i < end) * n);
         for (to, &from) in first.iter().enumerate().filter(|(to, from)| to != *from) {
             kept[to] = kept[from];
             for j in 0..n {
                 flat.swap(to * n + j, from * n + j);
             }
         }
-        kept.truncate(first.len());
-        flat.truncate(first.len() * n);
-        most = most.max(4 * held(&flat));
+        kept.truncate(k);
+        flat.truncate(k * n);
+        (long, most) = (texts(&flat), few(k));
     }
+    let first = order_rows(&flat, n, kept.len(), by, k, true);
+    Ok(first.into_iter().map(|i| kept[i]).collect())
 }
 
 /// The `nocase` keys' texts in `flat`, rows of `keys.len()`, made their
@@ -22553,12 +22676,20 @@ fn fold_keys(flat: &mut [Value], keys: &[OrderKey]) {
 /// The first `k` of `count` rows, each `n` keys wide in `flat`, in the
 /// order `keys` ask for: `order` over documents, and over the groups of an
 /// aggregate -- one function, so the browser module holds one sort for both.
-fn order_rows(flat: &[Value], n: usize, count: usize, keys: &[OrderKey], k: usize) -> Vec<usize> {
+/// Where `sorted` is false they are those rows in no order, but the last.
+fn order_rows(
+    flat: &[Value],
+    n: usize,
+    count: usize,
+    keys: &[OrderKey],
+    k: usize,
+    sorted: bool,
+) -> Vec<usize> {
     let row = |i: usize| &flat[i * n..i * n + n];
     // Ties fall back to the position the row came in, which is what the
     // stable sort this replaced gave them: a selection is not stable, and a
     // page must not change with the plan.
-    let cmp = |a: &usize, b: &usize| rank(keys, row(*a), row(*b)).then(a.cmp(b));
+    let cmp = |a: &usize, b: &usize| rank::<false>(keys, row(*a), row(*b)).then(a.cmp(b));
     let mut idx: Vec<usize> = (0..count).collect();
     if k == 0 {
         return Vec::new();
@@ -22567,7 +22698,9 @@ fn order_rows(flat: &[Value], n: usize, count: usize, keys: &[OrderKey], k: usiz
         idx.select_nth_unstable_by(k - 1, cmp);
         idx.truncate(k);
     }
-    idx.sort_unstable_by(cmp);
+    if sorted {
+        idx.sort_unstable_by(cmp);
+    }
     idx
 }
 
@@ -22653,6 +22786,49 @@ fn near_floats(v: Value) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::{wider, Places};
+
+    thread_local! {
+        /// The comparisons [`rank`](super::rank) made on this thread.
+        pub(super) static RANKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A page is put in order with a part of its rows held at the
+    /// comparisons it takes with all of them, a fifth more where each comes
+    /// before the last and nowhere twice as many, however deep the page is:
+    /// put in order again after each run of rows, a deep one took half as
+    /// many instructions again.
+    #[test]
+    fn a_page_in_order_is_picked_once() {
+        use super::*;
+        const ROWS: usize = 200_000;
+        let ids: Vec<DocId> = (1..=ROWS as DocId).collect();
+        let by: [OrderKey; 1] = [(None, true, TextOrder::BYTES, None)];
+        // Every 7 919th of them, a prime; as they are; and the last first.
+        let ways: [fn(usize) -> usize; 3] = [|i| i * 7919 % ROWS, |i| i, |i| ROWS - i];
+        let ranked = |run: &mut dyn FnMut() -> Vec<DocId>| {
+            RANKED.set(0);
+            (run(), RANKED.get())
+        };
+        for way in ways {
+            let key = |id: DocId| Value::Text(format!("{:0100}", way(id as usize - 1)));
+            for k in [1, 20, 1_020, 5_020, 11_000, 50_020, ROWS - 3] {
+                let (whole, most) = ranked(&mut || {
+                    let flat: Vec<Value> = ids.iter().map(|&id| key(id)).collect();
+                    let first = order_rows(&flat, 1, ROWS, &by, k, true);
+                    first.into_iter().map(|i| ids[i]).collect()
+                });
+                let (page, asked) = ranked(&mut || {
+                    let read = &mut |run: &[DocId], flat: &mut Vec<Value>| {
+                        flat.extend(run.iter().map(|&id| key(id)));
+                        Ok(())
+                    };
+                    order_first(&ids, &by, k, read).unwrap()
+                });
+                assert!(page == whole, "{k}");
+                assert!(asked <= most + most / 5, "{k}: {asked} for {most}");
+            }
+        }
+    }
 
     /// A list that repeats a value reads its bucket once more at the most,
     /// however often it holds it, and answers what it does once: laid down

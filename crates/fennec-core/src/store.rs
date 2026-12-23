@@ -2788,7 +2788,8 @@ impl Store {
     /// and the fields of the row where two paths' fields are read in turn. A
     /// filter reads its paths before it asks any test, so a thousand of them
     /// into an object of fifty keys, behind an equality no row held, were
-    /// half a millisecond for a row charged.
+    /// half a millisecond for a row charged. Under `few` units the budget is
+    /// told nothing: they are the row's own.
     #[cfg(feature = "statements")]
     #[inline(never)]
     pub fn read_paths_told(
@@ -2796,6 +2797,7 @@ impl Store {
         id: DocId,
         paths: &[(usize, &str)],
         out: &mut [Value],
+        few: usize,
     ) -> Result<bool> {
         let Some(loc) = self.index.get(id) else {
             return Ok(false);
@@ -2821,7 +2823,7 @@ impl Store {
                 crate::engine::told(id, std::mem::take(&mut units))?;
             }
         }
-        if units >= 16 {
+        if units >= few {
             crate::engine::told(id, units)?;
         }
         Ok(true)

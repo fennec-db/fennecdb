@@ -861,8 +861,8 @@ pub fn decode_path_into(buf: &[u8], at: usize, keys: &str, slot: &mut Value) -> 
 }
 
 /// [`decode_path_into`], and in units of [`crate::engine`]'s weight what it
-/// took: each member passed four, 11 ns, a list or an object passed or read
-/// one for every two of its bytes, a text one for 64.
+/// took: each member passed four, 11 ns, a list or an object of more than 16
+/// bytes passed, or one read, one for every two of them, a text one for 64.
 #[cfg(feature = "statements")]
 pub(crate) fn decode_path_told(
     buf: &[u8],
@@ -895,9 +895,11 @@ fn decode_path_in<const TOLD: bool>(
     // Each object walked is a level down, held to `MAX_DEPTH` as the whole
     // value's read is, so a path reads no value that one refuses.
     let mut depth = 0;
+    let mut passed = 0usize;
     for k in keys.split('.') {
         if buf.get(at) != Some(&TAG_OBJECT) {
             *slot = Value::Null;
+            *units = units.saturating_add(passed);
             return Ok(());
         }
         if depth >= MAX_DEPTH {
@@ -918,8 +920,14 @@ fn decode_path_in<const TOLD: bool>(
                 std::cmp::Ordering::Less => {
                     let from = at;
                     skip_at(buf, &mut at, depth)?;
+                    // No more than twice the bytes passed, as `at` is.
+                    #[allow(clippy::arithmetic_side_effects)]
                     if TOLD {
-                        *units = units.saturating_add(4).saturating_add(walk(buf, from, at));
+                        passed += 4;
+                        // A number's or a short text's tag is not asked.
+                        if at - from > 16 {
+                            passed += walk(buf, from, at);
+                        }
                     }
                 }
                 std::cmp::Ordering::Equal => {
@@ -931,8 +939,12 @@ fn decode_path_in<const TOLD: bool>(
         }
         if !found {
             *slot = Value::Null;
+            *units = units.saturating_add(passed);
             return Ok(());
         }
+    }
+    if TOLD {
+        *units = units.saturating_add(passed);
     }
     match (buf.get(at), slot) {
         (Some(&TAG_TEXT), Value::Text(s)) => {
