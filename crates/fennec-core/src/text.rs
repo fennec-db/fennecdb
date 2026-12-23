@@ -1191,7 +1191,7 @@ impl TextIndex {
     /// machine code it ran.
     #[cfg(feature = "statements")]
     #[inline(never)]
-    pub fn search_long<F>(
+    pub fn long<F>(
         &self,
         query: &str,
         k: usize,
@@ -1216,16 +1216,24 @@ impl TextIndex {
         }
         let qtf = self.query_terms(query, reads);
         asked.told()?;
-        let reach = match &read {
-            None => Vec::new(),
-            Some(read) => self.reach(read, loose, &qtf)?,
-        };
         let mut meter = Meter::new(charge);
-        self.reached(&qtf, &reach, within, &mut meter)?;
         let (n, avgdl) = self.counted(within);
+        let Some(read) = &read else {
+            // Each word looked up once, as `search_charged` does.
+            let mut cursors: Vec<Cursor> = Vec::new();
+            for (term, count) in &qtf {
+                if let Some(list) = self.postings.get(term) {
+                    meter.list(list.len(), within)?;
+                    cursors.extend(self.cursor(list, *count as f32, n, within));
+                }
+            }
+            return self.budgeted(cursors, k, accept, avgdl, meter);
+        };
+        let reach = self.reach(read, loose, &qtf)?;
+        self.reached(&qtf, &reach, within, &mut meter)?;
         let unions = unions(&reach);
         let cursors = self.loose_cursors(&qtf, &reach, &unions, n, avgdl, within);
-        self.held(cursors, k, accept, avgdl, meter)
+        self.budgeted(cursors, k, accept, avgdl, meter)
     }
 
     /// The words of `query` a loose reading reads: each word's fold, what
@@ -1427,7 +1435,7 @@ impl TextIndex {
     }
 
     /// The ranking `cursors` make, charged to `meter` where a budget holds
-    /// it: by a walk of its own there ([`Self::held`]), so that one no
+    /// it: by a walk of its own there ([`Self::budgeted`]), so that one no
     /// budget holds counts nothing and takes no instruction more.
     #[inline(always)]
     fn walk<F>(
@@ -1443,7 +1451,7 @@ impl TextIndex {
     {
         #[cfg(feature = "statements")]
         if !meter.is_free() {
-            return self.held(cursors, k, accept, avgdl, meter);
+            return self.budgeted(cursors, k, accept, avgdl, meter);
         }
         #[cfg(not(feature = "statements"))]
         let _ = meter;
@@ -1453,6 +1461,27 @@ impl TextIndex {
 
     /// The walk a budget holds, of [`charge::WIDE`] lists or more
     /// ([`charge::Wide`]) or of fewer.
+    #[cfg(feature = "statements")]
+    #[inline(never)]
+    fn budgeted<F>(
+        &self,
+        cursors: Vec<Cursor>,
+        k: usize,
+        accept: F,
+        avgdl: f32,
+        meter: Meter,
+    ) -> Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
+        match cursors.len() < charge::WIDE {
+            true => self.held(cursors, k, accept, avgdl, meter),
+            false => self.wide(cursors, k, accept, avgdl, meter),
+        }
+    }
+
+    /// The walk a budget holds ([`charge::Read`]): one copy, called, that
+    /// neither caller's own walk makes room for.
     #[cfg(feature = "statements")]
     #[inline(never)]
     fn held<F>(
@@ -1466,31 +1495,10 @@ impl TextIndex {
     where
         F: Fn(DocId) -> bool,
     {
-        match cursors.len() < charge::WIDE {
-            true => self.narrow(cursors, k, accept, avgdl, meter),
-            false => self.wide(cursors, k, accept, avgdl, meter),
-        }
-    }
-
-    /// The walk a budget holds ([`charge::Read`]): one copy, called, that
-    /// neither caller's own walk makes room for.
-    #[cfg(feature = "statements")]
-    #[inline(never)]
-    fn narrow<F>(
-        &self,
-        cursors: Vec<Cursor>,
-        k: usize,
-        accept: F,
-        avgdl: f32,
-        meter: Meter,
-    ) -> Result<Vec<(DocId, f32)>>
-    where
-        F: Fn(DocId) -> bool,
-    {
         self.ranked(cursors, k, accept, avgdl, charge::Read::new(meter))
     }
 
-    /// [`Self::narrow`] over many lists.
+    /// [`Self::held`] over many lists.
     #[cfg(feature = "statements")]
     #[inline(never)]
     fn wide<F>(
@@ -2638,7 +2646,7 @@ mod tests {
             }
         };
         let hits = match query.len() > charge::SHORT {
-            true => ix.search_long(query, k, accept, within, loose, Some(&charge)),
+            true => ix.long(query, k, accept, within, loose, Some(&charge)),
             false => ix.search_loose(query, k, accept, within, loose, Some(&charge)),
         };
         (charged.get(), hits.ok())

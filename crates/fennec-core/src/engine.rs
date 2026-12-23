@@ -19464,7 +19464,7 @@ where
 
 /// [`search`], or for a query longer than some 25 words under a budget its
 /// own copy, which charges what reading it takes
-/// ([`TextIndex::search_long`]): asked here, so that `search`, the walk of a
+/// ([`TextIndex::long`]): asked here, so that `search`, the walk of a
 /// loose `match` in it, is the machine code it was.
 #[inline(always)]
 fn ranked<F>(
@@ -19481,7 +19481,7 @@ where
 {
     #[cfg(feature = "statements")]
     if charge.is_some() && query.len() > crate::text::charge::SHORT {
-        return ix.search_long(query, k, accept, within, m.loose(), charge);
+        return ix.long(query, k, accept, within, m.loose(), charge);
     }
     search(ix, m, query, k, accept, within, charge)
 }

@@ -664,8 +664,9 @@ ids at a time (`sparse::summed`), where they are dense in the ids they span,
 and walks them with MaxScore where they are not -- rank-safe, the bounds
 compared once rounded to `f32` after a 1e-9 slack, so a tie-break never
 depends on the pruning; the browser always sums, and has no walk. Under a
-budget either is charged what it reads, and lists that do not fit the rows
-left are walked however dense
+budget either is charged what it reads, or of 32 lists or more
+[the heads it looks at](quotas.md#a-wide-query), and lists that do not fit the
+rows left are walked however dense
 ([quotas](quotas.md#a-sparse-near-is-charged-what-it-reads)). A SPLADE
 query's dozens of lists reach most of a collection, and the walk, choosing a
 document at a time among their heads, took 2.54 ms p50 on FiQA against 0.68

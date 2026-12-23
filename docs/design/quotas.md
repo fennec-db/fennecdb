@@ -354,7 +354,8 @@ documents it reads off its words' lists, in place of the hits it returned:
 its lists hold -- a `fuzzy` or `prefix` word's variants' among them, a
 word written twice once -- where it is a filter (`TextIndex::scored`),
 charged before the walk; rerank's candidates and fuse's vector side are
-charged as they were.
+charged as they were. A query of many words or dimensions
+[the work it takes besides](#a-wide-query).
 
 *The figures* (a release server over 1M-row collections, a scoped
 token under `* read`, an M-series core; times the server's minimum over
@@ -446,9 +447,10 @@ so the walk is told of them once a turn, `TURN` (1 024) documents shared
 among the driving lists, and asks the budget there. It is refused at most a
 turn past the bound, and a turn's documents are each looked up in every list
 that drives no longer, so by as many more for each of those: at the worst
-seen 977 rows for one word, 2 036 with a word every row holds beside it,
-100 846 with a hundred (`a_ranking_past_its_budget_stops_within_a_turn`). A
-lookup adds one to a number, beside a search of twenty steps. The loop is
+seen 977 rows for one word and 2 036 with a word every row holds beside it
+(`a_ranking_past_its_budget_stops_within_a_turn`); a hundred such words,
+100 846, are a [wide query](#a-wide-query), whose turn is told by the lists it
+looks at. A lookup adds one to a number, beside a search of twenty steps. The loop is
 made twice, over a `Tally` that does this (`TextIndex::held`) and over one
 that does nothing, so a `match` no budget holds -- the server's token's, an
 open server's -- runs the loop it ran, in line with its caller as it was. In
@@ -523,11 +525,9 @@ answered only of a collection whose ids lie far apart: one more row at id
 10^12, holding that dimension, had the same call answered. The rows are the
 summing's to the bit (`a_budget_changes_no_answer_and_refuses_what_is_past_it`,
 `a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered`). A query of
-more than 64 lists (`NARROW`) that does not fit is charged them whole and
-refused first, as it was: a document costs the walk a look at every head, and
-one a single list holds is charged as one -- 65 cycles at two lists, 461 at 64
-and 11 451 at a thousand, lists no document shares, beside some 300 for a row's
-read. Without a budget such lists are summed as they were, 3.0 ms where the
+many lists is walked as one of few is, and charged
+[the heads it looks at](#a-wide-query): before, one of more than 64 that did not
+fit was refused unwalked. Without a budget such lists are summed as they were, 3.0 ms where the
 walk would take 0.2: whether they are dense says nothing of how much a walk
 would leave unread, and what would is a change to every sparse `near`, one of
 its own.
@@ -552,6 +552,90 @@ and its cycles read -2.3% to +1.3%, five far dimensions +0.1%, by set of
 queries. Counting costs a budget's walk 1% to 3% of main's cycles. The walk's
 lists are not [asked apart](#asked-apart): apart the budget's took 1.5% to
 3.5% more, not fewer.
+
+<a id="a-wide-query"></a>*A wide query is charged the work its documents do not
+tell.* The walk looks for each document at the head of every list that drives
+it, whichever holds it, so what a posting costs grows with the lists: 21 ns at
+two, 98 at 64, 2.1 us at a thousand and 27 at ten thousand (in process, words no
+document shares, an M1). Charged its postings alone, a scoped token's `match` of
+1 000 words, each in 1 000 of a million documents, took 3.4 s over HTTP for a
+tenth of its 10 000 000 rows, a sparse `near` of 1 000 dimensions far apart 2.7,
+and 30 000 words 26 s for 300 000 rows; a request's body holds millions. So
+under a budget a walk of 32 lists or more (`charge::WIDE`, `charge::Wide`) is
+charged each turn its postings, or, where they are more, a row for each 32 heads
+it looked at (`HEADS`), a lookup in a list that drives no longer counted as four
+(`LOOKUP`, 5 to 20 ns): a head takes 1.5 to 3.4 ns, a row's read 96. Both of
+those are refused after 1.1 s now. The larger of the two, not their sum: a
+posting's charge covers the first of the heads already, and of real text a
+document holds several of a long query's words, each a posting, so the sum
+charged twice what main answers in 5 ms. Queries of Zipf's words over 100 000
+documents of 40 are charged what they were up to a hundred words, 2% more at
+200, 32% at 400 and twice at a thousand, where a charged row had come to take
+184 ns; a row takes 19 to 56 now, and 50 to 87 of words no document shares, from
+32 lists to ten thousand. The bound is asked every 32 768 heads, or every
+sixteen documents where those are more, so ten thousand words are refused a call
+after 9 ms and a request after 0.8 s. A turn told by the cursors' places, as a
+narrow walk's is, was a document long there: a thousand of Zipf's words take 145
+ms under a budget where they took 239.
+
+*What a query takes before its walk* was charged nothing: a word no document
+holds costs 109 to 200 ns to read and look up, 100 000 of them 11 ms; 100 000
+read by `fuzzy` took 8.8 s over an index of ten words, each looked for among
+those read before it (`loose_read`), 0.85 ns times their square; and a word's
+walk of the dictionary is 24 us at one edit and 240 to 420 at two over a million
+words. So a query longer than 512 bytes (`SHORT`, some 25 words of any language)
+is charged before it is read (`TextIndex::reading`): a row for four bytes past
+them, for each term an index of prefixes and `accents` reads of a word; read
+loosely, a row for 128 of the square of its words, and for each word past the
+first 32 that a walk is made for, 8 times the fourth root of the index's words
+at one edit, 4 times the square root at two, within 1.6 of what 1 000 to a
+million random words, English's 234 000 and numbers took. Told by the index's
+size, not counted node by node: the walk is every `fuzzy`'s, a budget or none.
+`highlight()` reads the query again, and is charged again. A word typed with
+accents is asked of the rows a scoped token reads until one holds it so
+(`TextIndex::holds`), down its whole list where none does: a long query is
+charged a row for four asked, as they are asked (`charge::Asked`). A filter
+(`match` beside `count`, `order`, an aggregate or a `facet`) over ids far apart
+lays its lists end to end and sorts them whenever they pass the documents the
+index holds, a sort a list at the worst: 1 000 words of a document each beside
+one all of 100 000 hold took 0.15 to 0.86 s, as its words' map ordered them.
+Under a budget 32 lists or more are put together from the rarest, 1.2 ms, and
+the sorts past the 32nd charged a row for twelve ids (`charge::Sorts`).
+
+*A sparse `near`* looks its dimensions up, 10 ns each, a row for eight past 32;
+sums a look at every list twice a window of 65 536 ids, charged where that is
+more than its postings; and `exact`, which passes the query's dimensions a
+vector at 0.8 to 1 ns each, is charged its rows once for every 128 of them
+(`DIMS_A_ROW`), a filter's rows too. A row charged for any of these took 48 to
+123 ns.
+
+*What pays nothing new.* A `match` or a `near` of under 32 lists and 512 bytes.
+Its walk, and every walk no budget holds, is the machine code it was: the
+instructions of `search_charged`, the loose `search`, the budget's `held` and
+both of the sparse index's alike in a release server built with this and
+without, their literals' addresses apart. A long query under a budget takes a
+copy of its own for that (`TextIndex::long`). Over HTTP (200 000 rows, three
+identities a build, seven rounds, the median process) 25 words took -0.03% of
+the instructions and +0.2% of the cycles with a scoped token, -0.05% and -1.0%
+with the server's, five sparse dimensions +0.06% and +0.2%, and -0.15% and
+-0.4%. A build that laid the same instructions of `held` elsewhere took 7.8%
+more cycles at 25 words, and nine `nop`s before them took it back: a [layout's
+luck](#asked-apart), so `held` keeps the name, and with it the place, it had.
+fennec-server's code is +12.0 KB of 5 705, its file one page, the two wide walks
+5.7 of it and what reads a long query 4.1: a refusal cannot be added in 1.x, and
+one walk that counted would have cost every narrow one. The browser module,
+which holds no budget, takes none of it, the same bytes in each build.
+
+*Left out.* A heap of the heads in place of the scan: the work taken out rather
+than charged. In a stand-alone model of the two loops, a thousand lists no
+document shares took 39 ns a document against 2 017, a hundred 27 against 129;
+where five lists hold each, a thousand 196 against 2 078 and a hundred 137
+against 163, even at 64; and slower under that, eight lists 66 against 40. So it
+would be a walk beside the scan's for wide queries, a budget or none, whose
+additions must keep their order for the scores' last bits; a charge can loosen
+in 1.x, so it is an option there. A limit on a query's words: a refusal of what
+a small collection answers in microseconds. A `fuzzy` query's words found in a
+map rather than one among another: every `fuzzy` would pay for it.
 
 *What it costs.* The server's token's statements pay nothing new in a
 process that never took a budget: `call_room()` is `usize::MAX` and

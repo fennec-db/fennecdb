@@ -309,7 +309,7 @@ impl TextIndex {
         match self.never {}
     }
     #[cfg(feature = "statements")]
-    pub fn search_long<F>(
+    pub fn long<F>(
         &self,
         query: &str,
         k: usize,
