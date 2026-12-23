@@ -39,7 +39,11 @@ compared with [a list no set holds](../../docs/design/quotas.md#a-long-list),
 it, worked out once a pass, before it runs, and one for a statement of ordinary
 size (fennec-core's `engine/weigh.rs`): a clause that evaluates anything a row,
 a group or a child is weighed there and charged `examine(rows * weight)`
-(`Database::weighed`), a filter as its parts are reached (`Test::Weighed`); a
+(`Database::weighed`), a filter as its parts are reached (`Test::Weighed`);
+[what a row's own values take](../../docs/design/quotas.md#a-rows-own-bytes) as
+they are read: a test, a function or a path that reads one to its end tells
+its length (`call::told`, `Filter::told`, `Store::read_paths_told`), and what
+holds one until the answer is charged its bytes (`call::kept`); a
 parameter named again its bytes (`weigh::repeated`), and a dense `near`
 [its beam](../../docs/design/quotas.md#a-near-by-its-beam), before it is
 walked; a `match`'s ranking and a sparse `near`'s walk the

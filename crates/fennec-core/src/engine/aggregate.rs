@@ -258,6 +258,30 @@ impl<'q> Reader<'q> {
         n
     }
 
+    /// Fields read as they are and copied where they are the best of their
+    /// group's, `folds` of their slots: more than a few are told of as an
+    /// expression's are, for the order that has every row's the best yet.
+    #[cfg(feature = "statements")]
+    fn best_of(&mut self, folds: impl Iterator<Item = usize>) {
+        let long = |at: &usize| match self.positions.get(*at) {
+            Some(&p) => !weigh::is_short(&self.c.schema.fields[p].ty),
+            None => *at < self.base(),
+        };
+        let folds: Vec<usize> = folds.filter(long).collect();
+        if folds.len() > 4 {
+            let mut uses = vec![0usize; self.base()];
+            for at in folds {
+                uses[at] += 1;
+            }
+            for (at, n) in std::mem::take(&mut self.uses) {
+                uses[at] += n;
+            }
+            let named = uses.into_iter().enumerate();
+            self.uses = named.filter(|(_, n)| *n > 0).collect();
+            self.more = true;
+        }
+    }
+
     /// Reads row `id` into the slots, and works out what is worked out of
     /// it; false when there is no such row.
     // Out of line: the plain select's computed columns and the
@@ -330,7 +354,7 @@ impl<'q> Reader<'q> {
         self.work_out(id, registry, clock)?;
         if self.keeps {
             for (_, at) in &self.calc {
-                call::kept(id, &self.env[*at])?;
+                call::kept(&self.env[*at])?;
             }
         }
         Ok(())
@@ -902,7 +926,15 @@ impl<'q> Folding<'q> {
             n => 12 + 4 * n,
         };
         let folds = folds.sum::<usize>() + keys;
-        self.rd.units(false).saturating_add(folds)
+        let read = self.rd.units(false);
+        #[cfg(feature = "statements")]
+        {
+            let best = |f: &Fold| matches!(f, Fold::Extreme(..) | Fold::Pick(..));
+            let of = self.items.iter().zip(&self.args);
+            let slots = of.filter(|(it, _)| best(&it.start)).map(|(_, at)| *at);
+            self.rd.best_of(slots);
+        }
+        read.saturating_add(folds)
     }
 
     /// What answering a group takes in units: its keys and aggregates laid
@@ -1073,6 +1105,7 @@ impl<'q> Folding<'q> {
             #[cfg(feature = "statements")]
             if held {
                 call::afresh();
+                env[..slots].iter().try_for_each(call::kept)?;
                 call::slots(0, &self.uses, env)?;
             }
             for out in &self.outs {
@@ -1088,7 +1121,7 @@ impl<'q> Folding<'q> {
                         let v = eval(e, &mut IdRow(0), &ctx)?;
                         #[cfg(feature = "statements")]
                         if held {
-                            call::kept(0, &v)?;
+                            call::kept(&v)?;
                         }
                         v
                     }

@@ -714,17 +714,24 @@ fn told_copy(row: DocId, v: &Value) -> Result<()> {
     }
 }
 
-/// `v`, worked out of `row`, told what holding it until the statement is
-/// answered takes, where it is long: a row for 128 bytes.
+/// `v`, held until the statement is answered, charged where it is long: a
+/// row for 128 bytes, from half a kilobyte on. What time is left of a row's
+/// own charge ([`OWN`]) is not memory's.
 #[inline]
-pub(super) fn kept(row: DocId, v: &Value) -> Result<()> {
+pub(super) fn kept(v: &Value) -> Result<()> {
     match v {
-        Value::Text(t) if t.len() < 128 => Ok(()),
+        Value::Text(t) if t.len() < 512 => Ok(()),
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => Ok(()),
-        v => told(
-            row,
-            super::weigh::copied(v).saturating_mul(super::weigh::KEPT),
-        ),
+        v => kept_long(v),
+    }
+}
+
+#[inline(never)]
+fn kept_long(v: &Value) -> Result<()> {
+    match super::weigh::copied(v) / 2 {
+        0..4 => Ok(()),
+        _ if !is_held() => Ok(()),
+        rows => asked(rows),
     }
 }
 

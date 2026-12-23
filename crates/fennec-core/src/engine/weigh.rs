@@ -12,7 +12,7 @@
 
 use super::VectorIndex;
 #[cfg(feature = "statements")]
-use super::{Slot, Test};
+use super::{Folded, Slot, Test};
 use crate::query::Expr;
 #[cfg(feature = "statements")]
 use crate::query::Statement;
@@ -66,10 +66,6 @@ pub(super) const KEY: usize = 24;
 /// What a value held until its statement is answered takes besides the
 /// time it took to make: 32 bytes of the server's memory.
 pub(super) const HELD: usize = 8;
-
-/// The units of a [`copied`] held so long: a row for 128 bytes.
-#[cfg(feature = "statements")]
-pub(super) const KEPT: usize = 16;
 
 /// A group's key or aggregate, folded into, answered and put in order:
 /// some hundred bytes of memory each.
@@ -343,7 +339,7 @@ fn units(t: &Test, by: &mut Scale) -> usize {
 }
 
 /// One test that is no `and` and no `or`, whatever the length of the text it
-/// reads adds ([`through`], [`searched`]).
+/// reads adds ([`through`]).
 #[cfg(feature = "statements")]
 fn own(t: &Test, by: &mut Scale) -> usize {
     match t {
@@ -366,104 +362,38 @@ fn own(t: &Test, by: &mut Scale) -> usize {
     }
 }
 
-/// A text a part of a filter reads to its end each time the part is asked:
-/// where it is, the units for 64 bytes of it, and the bytes past which no
-/// more is read. A list is as long as its items, each those units.
-#[cfg(feature = "statements")]
-#[derive(Clone, Copy)]
-pub(super) struct Through {
-    slot: Slot,
-    units: usize,
-    most: usize,
-}
-
-#[cfg(feature = "statements")]
-impl Through {
-    /// What reading `v` takes.
-    #[inline]
-    pub fn of(&self, v: &Value) -> usize {
-        match v {
-            Value::Text(t) => t.len().min(self.most) / 64 * self.units,
-            Value::List(items) => items.len() * self.units,
-            _ => 0,
-        }
-    }
-
-    pub fn slot(&self) -> Slot {
-        self.slot
-    }
-}
-
-/// What `t` reads so: a text made the key of a set, folded or not, or
-/// compared, as far as it and the value are the same, by its fold or a
-/// language's order, or with a long one; a list looked through. One a
-/// search reads is told by the search ([`Test::Told`]).
-#[cfg(feature = "statements")]
-fn through(t: &Test) -> Option<Through> {
-    let long = |v: &Value| v.as_text().map_or(0, str::len);
-    let (slot, units, most) = match t {
-        Test::Has(s, _) => (*s, 2, usize::MAX),
-        Test::InSet(s, values, _) if matches!(values.first(), Some(Value::Text(_))) => {
-            (*s, 10, usize::MAX)
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        Test::Listed(s, ..) => (*s, 20, usize::MAX),
-        Test::Folded(s, _, f) => match &**f {
-            super::Folded::InSet(..) => (*s, 20, usize::MAX),
-            super::Folded::Cmp { value, .. } => (*s, 4, long(value)),
-            _ => return None,
-        },
-        Test::Cmp {
-            slot, value, coll, ..
-        } => match (coll.is_some(), long(value)) {
-            (true, n) => (*slot, 4, n),
-            (false, n) if n >= 1024 => (*slot, 1, n),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    Some(Through { slot, units, most })
-}
-
 /// `t`, bound under a budget, charged what a row's asking takes: as it is
 /// where the whole of it weighs nothing, and otherwise taken in parts of
 /// [`PART`] units, each charged where it is asked ([`Test::Weighed`]). A
 /// term an `and` stopped short of, or an `or` past its first match, is so
 /// charged nothing, to within a part: charged whole before the scan, a
 /// thousand alternatives behind an equality few rows hold were a hundred
-/// rows each for what one comparison answered. And each test that searches
-/// a text, whatever the filter weighs, is told what it takes. With it, what
-/// is read through of every row it is asked of, no part's.
+/// rows each for what one comparison answered. And each test that reads a
+/// value to its end, whatever the filter weighs, is told how long the row's
+/// is ([`Test::Told`]).
 #[cfg(feature = "statements")]
-pub(super) fn weighed<'q>(mut t: Test<'q>, by: &mut Scale) -> (Test<'q>, Vec<Through>) {
+pub(super) fn weighed<'q>(mut t: Test<'q>, by: &mut Scale) -> Test<'q> {
     let wide = units(&t, by) >= FREE;
-    let mut reads = Vec::new();
-    part(&mut t, by, wide, &mut reads);
-    // One such test takes no longer than the row's own read of its text.
-    if reads.len() < 2 {
-        reads.clear();
-    }
-    (t, reads)
+    part(&mut t, by, wide);
+    t
 }
 
-/// `t` in parts where the filter is `wide`, what is left of it to its
-/// parent's: its units, and what it reads through put in `reads`.
+/// `t` in parts where the filter is `wide`, and what is left of it to its
+/// parent's.
 #[cfg(feature = "statements")]
-fn part(t: &mut Test, by: &mut Scale, wide: bool, reads: &mut Vec<Through>) -> usize {
-    let from = reads.len();
+fn part(t: &mut Test, by: &mut Scale, wide: bool) -> usize {
     let n = match t {
         Test::And(a, b) | Test::Or(a, b) => {
-            let a = part(a, by, wide, reads);
-            let b = part(b, by, wide, reads);
+            let a = part(a, by, wide);
+            let b = part(b, by, wide);
             a.saturating_add(b).saturating_add(1)
         }
-        Test::Not(a) => part(a, by, wide, reads).saturating_add(1),
+        Test::Not(a) => part(a, by, wide).saturating_add(1),
         _ => {
-            reads.extend(through(t));
             let n = own(t, by);
-            if let Some(slot) = searched(t) {
-                let search = std::mem::replace(t, Test::IsNull(slot));
-                *t = Test::Told(slot, Box::new(search));
+            if let Some(slot) = through(t) {
+                let read = std::mem::replace(t, Test::IsNull(slot));
+                *t = Test::Told(slot, Box::new(read));
             }
             n
         }
@@ -472,18 +402,27 @@ fn part(t: &mut Test, by: &mut Scale, wide: bool, reads: &mut Vec<Through>) -> u
         return n;
     }
     let whole = std::mem::replace(t, Test::IsNull(Slot::Id));
-    *t = Test::Weighed(n / ROW, reads.split_off(from), Box::new(whole));
+    *t = Test::Weighed(n / ROW, Box::new(whole));
     0
 }
 
-/// The field `t` searches, if it is a search.
+/// The field `t` reads to its value's end, if it does: a text searched, or
+/// made the key of a set, or compared with a long one it may begin as; a
+/// list looked through.
 #[cfg(feature = "statements")]
-fn searched(t: &Test) -> Option<Slot> {
+fn through(t: &Test) -> Option<Slot> {
+    let long = |v: &Value| v.as_text().is_some_and(|t| t.len() >= 256);
     match t {
-        Test::Like(s, _) | Test::Pattern(s, _) => Some(*s),
+        Test::Like(s, _) | Test::Has(s, _) | Test::Pattern(s, _) => Some(*s),
+        Test::InSet(s, values, _) => matches!(values.first(), Some(Value::Text(_))).then_some(*s),
         #[cfg(not(target_arch = "wasm32"))]
-        Test::Long(s, _) => Some(*s),
-        Test::Folded(s, _, f) => matches!(**f, super::Folded::Like(_)).then_some(*s),
+        Test::Long(s, _) | Test::Listed(s, ..) => Some(*s),
+        Test::Cmp { slot, value, .. } => long(value).then_some(*slot),
+        Test::Folded(s, _, f) => match &**f {
+            Folded::Like(_) | Folded::InSet(..) => Some(*s),
+            Folded::Cmp { value, .. } => long(value).then_some(*s),
+            Folded::In(_) => None,
+        },
         _ => None,
     }
 }

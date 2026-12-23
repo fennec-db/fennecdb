@@ -293,6 +293,33 @@ fn a_text_worked_out_is_charged_its_length() {
     let whole = 2 * (1 << 18) / 128;
     between(held("upper($1)"), whole, whole + whole / 2);
     between(held("$1 + s"), whole, whole + whole / 2);
+    // By a field too, whose texts are held as long, past the 16 MB that are
+    // put in order at once.
+    let mut db = db;
+    exec(&mut db, "create collection long (n int, s text)");
+    let put = fennec_ql::parse_one("put long $1").unwrap();
+    let doc = |i: i64| {
+        let s = Value::Text(format!("{i:06}{}", "x".repeat(4090)));
+        Value::object(vec![("n".into(), Value::Int(i)), ("s".into(), s)]).unwrap()
+    };
+    for from in 0..9 {
+        let docs = (0..500).map(|i| doc(from * 500 + i * 7 % 500)).collect();
+        db.execute_with(&put, &[Value::List(docs)]).unwrap();
+    }
+    let q = |k: &str| format!("get long select id order {k}");
+    for key in ["s desc", "upper(s)"] {
+        between(about(&db, &q(key), &[]), 4500 * 33, 4500 * 45);
+        let page = about(&db, &format!("{} limit 10", q(key)), &[]);
+        between(page, 4500, 4500 * 5);
+    }
+    // The front of the one is the other, whichever way it was held.
+    for key in ["s", "s desc", "s, n * 2", "upper(s)"] {
+        let whole = ids(query(&db, &q(key), &[]).unwrap());
+        let first = ids(query(&db, &format!("{} limit 2000", q(key)), &[]).unwrap());
+        assert_eq!(first, whole[..2000], "{key}");
+        let _rows = examined_at_most(10_000_000);
+        assert_eq!(ids(query(&db, &q(key), &[]).unwrap()), whole, "{key}");
+    }
     // The first of a page holds its own keys alone.
     let q = "get t select id where id <= 2 order $1 + s limit 1";
     assert!(about(&db, q, &mb) < whole / 2);
@@ -379,7 +406,7 @@ fn a_long_text_is_charged_each_time_it_is_searched() {
     between(about(&db, &q, &[]), 50 * 3000, 50 * 4000);
     let tags = any(100, &|i| format!("tags has 'zq{i}'"));
     let q = format!("get note select count(*) where {tags}");
-    between(about(&db, &q, &[]), 100 * 1150, 100 * 1350);
+    between(about(&db, &q, &[]), 100 * 2900, 100 * 3400);
 }
 
 /// A statement's parameters are laid out once for all its groups: a list of
