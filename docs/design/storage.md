@@ -1538,12 +1538,12 @@ so the map's doubling looks whether the array may take it back in
 hundred ids apart, an import of the rows left of ten million, put every row
 after them into the map for good, sorted by every walk. The browser
 module's documents' maps are left to theirs, a lookup slower. 200 000 rows
-300 ids apart, an int, two hashed and one sorted field: 911 MB to 128, a
-`put` of 100 000 in 32 ms for 62, a scan 36 for 47 -- and a `count` by the
-sorted field, which looks each row's id up, 3.9 for 1.9: a map's probe for
-an array's slot, the one thing the array gave. At ids next to one another,
-up to 64 apart or past the gap nothing moved: an insert is 1 instruction
-more, 7 with a gap.
+300 ids apart, two hashed fields and a sorted one: 911 MB to 128, a `put`
+of 100 000 in 30 ms for 80, a scan 25 for 48 -- and a `count` of half of
+them by the sorted field, which looks each row's id up, 2.6 for 1.6: a
+map's probe for an array's slot, the one thing the array gave. At ids next
+to one another, up to 64 apart or past the gap nothing moved: an insert is
+1 instruction more, 7 with a gap.
 
 *A rebuild of the id index* -- an open's, a checkpoint's, a compact's --
 took every id below the floor back into the array, from the lowest: a queue
