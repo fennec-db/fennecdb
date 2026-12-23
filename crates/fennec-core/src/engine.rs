@@ -15445,8 +15445,16 @@ impl Database {
         // list holds it.
         #[cfg(not(target_arch = "wasm32"))]
         match &allowed {
-            Some(l) => l.iter().try_for_each(|&id| scored(id))?,
-            None => c.store.iter_ids().try_for_each(scored)?,
+            Some(l) => {
+                for &id in l {
+                    scored(id)?;
+                }
+            }
+            None => {
+                for id in c.store.iter_ids() {
+                    scored(id)?;
+                }
+            }
         }
         #[cfg(target_arch = "wasm32")]
         for id in c.store.iter_ids() {
