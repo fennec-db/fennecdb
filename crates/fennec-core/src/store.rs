@@ -2558,17 +2558,22 @@ impl Store {
     /// Leaves in `ids` the ones the store holds. Natively whether any id
     /// lies outside the array is asked once, and out of line: in a plan's
     /// own code the loop read the array's place and the list's length off
-    /// the stack for each id, 15 instructions where it takes 9.
+    /// the stack for each id, 15 instructions where it takes NN.
     #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
     pub fn keep_held(&self, ids: &mut Vec<DocId>) {
         let ix = &self.index;
         #[cfg(not(target_arch = "wasm32"))]
         if ix.sparse.is_empty() && ix.under.is_none() {
             let (dense, floor) = (&ix.dense[..], ix.floor);
-            return ids.retain(|&id| {
+            let held = |&id: &DocId| {
                 let at = id.wrapping_sub(floor);
                 at < dense.len() as u64 && !dense[at as usize].is_empty()
-            });
+            };
+            // Mostly all of them, which nothing is moved for.
+            if !ids.iter().all(held) {
+                ids.retain(held);
+            }
+            return;
         }
         ids.retain(|&id| ix.contains(id));
     }
