@@ -922,7 +922,9 @@ which reads a letter at a time, for 4; a list or an object 3 a value. So 499 pag
 would pass what is a row's own: names and titles are not sampled. Charged by their
 length whatever they hold, a hundred thousand texts of a kilobyte in a language's
 order, 0.1 s, would be thirteen million rows; compared with the row read before, two
-beginnings a row's number chose would be none.
+beginnings a row's number chose would be none. A hundred beginnings of 2 KB are more
+than 32 rows show, and what the keys take held is then the charge: 0.7 us a row of
+it, 7 s in the whole bound.
 The keys held past 8 MB are charged a row for 128 bytes, less two rows for each row
 read: of a page that stops a few rows short of the end as of one that keeps all
 (`an_order_is_charged_what_it_holds_and_compares`).
@@ -1111,7 +1113,6 @@ request, each answered 200:
 | a filter, an `order` and a computed column, each just within the weight a clause is left (`FREE`) | 4.1 us | 37 s, ten statements over a million rows in a `/batch` |
 | one clause just within it: a kilobyte searched once by `ilike` | 1.6 us | 16 s |
 | a row's own read, charged one whatever the row holds: a list of fifty texts; a text of 40 KB; one of a megabyte | 2.8 us; 2 us; 0.05 ms | 28 s; 20 s; 500 s |
-| an `order` by long texts in a language's order, whose rows share a long beginning a few at a time, of more beginnings than a sample of 32 rows shows | @@ | @@ |
 | `group` by a field no two rows share, with five aggregates; `order` by five short texts, seven computed columns, no `limit` | 850 B; 266, 291 B | 8.5 GB; 2.7, 2.9 GB, of ten million rows |
 
 *A row's own read*, once a pass, is 96 ns where a row holds what rows mostly do. A
