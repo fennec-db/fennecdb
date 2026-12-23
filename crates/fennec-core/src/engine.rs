@@ -17,7 +17,7 @@ use crate::sorted::{Range as SortRange, SortedIndex};
 use crate::sparse::SparseIndex;
 use crate::store::{Store, OP_DEL, OP_PUT};
 use crate::text::{best_first, TextIndex};
-use crate::value::{DataType, DocId, Document, Value, VecPrec};
+use crate::value::{DataType, DocId, Document, Value, VecPrec, SLOT};
 use crate::vector::{
     distance, dot, norm, normal_sum, normalized, rescale, score_from_distance, VectorIndex,
 };
@@ -6013,7 +6013,7 @@ impl MarkPlan {
         // What each mark adds: its tags, or a list and its two ends.
         let mark = match &self.tags {
             Some((pre, post)) => pre.len() + post.len(),
-            None => 3 * std::mem::size_of::<Value>(),
+            None => 3 * SLOT,
         };
         let Some(words) = self.snippet else {
             made.more(spans.len().saturating_mul(mark))?;
@@ -16399,8 +16399,7 @@ impl Database {
         let in_one_pass = one.is_some();
         let places = one.unwrap_or_default();
         let mut read = Vec::with_capacity(places.len());
-        let given = given_each(&exprs, params);
-        let mut made = Made::past(given.iter().sum());
+        let (given, mut made) = given_each(&exprs, params);
         let mut rows = Vec::new();
         let mut picked = scored.into_iter().skip(sel.offset.at(params));
         // The module counts none of its rows ahead ([`Made::rest_due`]).
@@ -16447,6 +16446,7 @@ impl Database {
                 });
             }
             rows.push(Row { id, values, score });
+            made.row();
             #[cfg(not(target_arch = "wasm32"))]
             if made.rest_due() {
                 let left = picked.clone().map(|r| r.0).take(limit - rows.len());
@@ -16652,8 +16652,7 @@ impl Database {
             slots.push(rd.bind(e)?);
         }
         let n = keys.len();
-        let given = given_each(&exprs, params);
-        let mut made = Made::past(given.iter().sum());
+        let (given, mut made) = given_each(&exprs, params);
         let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
         for &id in ids {
             let found = rd.read(id, &self.registry, self.clock)?;
@@ -16666,6 +16665,7 @@ impl Database {
                     false => Value::Null,
                 });
             }
+            made.row();
             #[cfg(not(target_arch = "wasm32"))]
             if made.rest_due() {
                 let left = ids[flat.len() / n..].iter().copied();
@@ -16709,6 +16709,7 @@ impl Database {
                 }
             }
             marks(id, &mut made)?;
+            made.row();
         }
         Ok(())
     }
@@ -17592,7 +17593,7 @@ impl Database {
         c.index_doc(&doc, Some(&old));
         if grown > MADE_FREE {
             let theirs = || assigns.iter().map(|a| a.calc.given(ctx.params, None)).sum();
-            made.grew(grown, new.map_or(0, Document::held_bytes), theirs)?;
+            made.grew(grown, new.map_or(0, |d| d.held(1)), theirs)?;
         }
         self.wal(REC_DATA, cid, &frame)?;
         self.note(cid, id);
@@ -17602,8 +17603,16 @@ impl Database {
         #[cfg(feature = "statements")]
         if wake {
             let set = stored::SET;
-            self.woken
-                .keep(ctx.registry, ctx.clock, set, Some(&old), Some(&doc))?;
+            // Kept until the statement's end as the values are in memory:
+            // counted for what they grew by there past what was written.
+            if self
+                .woken
+                .keep(ctx.registry, ctx.clock, set, Some(&old), Some(&doc))?
+            {
+                let most = doc.held(SLOT).saturating_sub(old.held(SLOT));
+                let theirs = || assigns.iter().map(|a| a.calc.given(ctx.params, None)).sum();
+                made.grew(most.saturating_sub(grown), new.map_or(0, |d| d.held(SLOT)), theirs)?;
+            }
         }
         #[cfg(not(feature = "statements"))]
         let _ = wake;
@@ -19262,7 +19271,11 @@ fn set_field(schema: &Schema, doc: &mut Document, k: &str, v: Value) -> Result<(
     let (f, v) = match schema.path_of(k)? {
         Some((pos, keys)) => {
             let f = &schema.fields[pos];
-            let mut whole = doc.get(&f.name).cloned().unwrap_or(Value::Null);
+            // Taken out of the document, which a refusal lets go of: copied,
+            // an object set by path was in memory once more a pair, a third
+            // of the time of a `set {m.a: m, m.b: m}`.
+            let held = doc.fields.iter_mut().find(|(n, _)| *n == f.name);
+            let mut whole = held.map_or(Value::Null, |(_, v)| std::mem::replace(v, Value::Null));
             whole.set_path(&f.name, keys, v)?;
             (f, whole)
         }
@@ -19339,16 +19352,16 @@ impl<'q> Calc<'q> {
         Self::bound(schema, e, ctx, false)
     }
 
-    /// About the bytes the statement gives it ([`Expr::given`]), an upsert's
-    /// document among them where it may read that.
+    /// The memory the statement gives it ([`Expr::given`]), an upsert's
+    /// document among it where it may read that.
     #[inline(never)]
     fn given(&self, params: &[Value], new: Option<&Document>) -> usize {
         match self {
-            Calc::Value(v) => v.held_bytes(),
+            Calc::Value(v) => v.held(SLOT),
             Calc::Field(_) => 0,
-            Calc::New(f) => new.and_then(|d| d.get(f)).map_or(0, Value::held_bytes),
+            Calc::New(f) => new.and_then(|d| d.get(f)).map_or(0, |v| v.held(SLOT)),
             Calc::Arith(_, a, b) => a.given(params, new) + b.given(params, new),
-            Calc::Eval(e) => e.given(params) + new.map_or(0, Document::held_bytes),
+            Calc::Eval(e) => e.given(params) + new.map_or(0, |d| d.held(SLOT)),
         }
     }
 
@@ -19474,7 +19487,7 @@ fn updated(
         // of an upsert's document is no longer than its request, nor is what
         // an expression makes of one.
         if v.is_long() && !matches!(a.calc, Calc::Value(_) | Calc::New(_)) {
-            let held = v.held_bytes();
+            let held = v.held(SLOT);
             made += match held > MADE_FREE {
                 true => held.saturating_sub(a.calc.given(ctx.params, new)),
                 false => held,

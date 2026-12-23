@@ -333,8 +333,7 @@ impl Database {
         for e in &exprs {
             calcs.push(calc.bind(e)?);
         }
-        let given = given_each(&exprs, &[]);
-        let mut made = Made::past(given.iter().sum());
+        let (given, mut made) = given_each(&exprs, &[]);
         let mut rows = Vec::with_capacity(kept.len());
         for id in kept {
             let found = calcs.is_empty() || calc.read(id, &self.registry, self.clock)?;
@@ -355,6 +354,7 @@ impl Database {
                 values,
                 score: None,
             });
+            made.row();
         }
         Ok(Some(ResultSet {
             columns,

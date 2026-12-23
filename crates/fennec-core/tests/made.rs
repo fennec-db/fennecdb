@@ -265,6 +265,76 @@ fn a_parameter_is_copied_into_so_many_rows() {
     }
 }
 
+/// Values of next to no length are counted in the memory they take, 32
+/// bytes each and an object's key a text of its own beside its value: a
+/// list of 20 000 of them, 78 KB of a request, copied into 2 000 rows was
+/// 1.3 GB counted as none, and ended a server of 1 GB for a token that may
+/// only read.
+#[test]
+fn a_value_of_no_length_is_counted_in_the_memory_it_takes() {
+    const N: usize = 40_000;
+    let mut db = rows_of(240, "", "fox");
+    exec(&mut db, "alter collection t add m json", &[]);
+    let key = |i: usize| (format!("{i:08}"), Value::Null);
+    for (kind, v, bytes) in [
+        ("texts", Value::List(vec![text(0); N]), 32),
+        ("nulls", Value::List(vec![Value::Null; N]), 32),
+        ("bools", Value::List(vec![Value::Bool(true); N]), 32),
+        ("numbers", Value::List(vec![Value::Int(1); N]), 32),
+        ("lists", Value::List(vec![Value::List(vec![]); N]), 32),
+        ("keys", Value::object((0..N).map(key).collect()).unwrap(), 72),
+    ] {
+        let one = [v];
+        // Each row its own 256 bytes, and one row's the statement's own.
+        let row = 32 + N * bytes;
+        let most = (1..).find(|n| n * (row - 256) > MAX_MADE_OVER + row);
+        let most = most.expect("a count") - 1;
+        let sql = |n: usize| format!("get t select $1 as x limit {n}");
+        let r = run(&mut db, &sql(most), &one).expect(kind);
+        assert_eq!(r.rows().unwrap().rows.len(), most, "{kind}");
+        for sql in [
+            sql(most + 1).as_str(),
+            "get t order coalesce($1, s) limit 1",
+            "get t select n, max(coalesce($1, s)) as m group n",
+            "get t select coalesce($1, s) as k, count() as c group k, n",
+        ] {
+            let said = refused(&mut db, sql, &one);
+            assert!(said.contains(OVER), "{kind}: {sql}: {said}");
+        }
+    }
+    // An object of nothing put into itself: two places and a key a member,
+    // 130 bytes, the sixteenth time 8 MiB of them twice over.
+    exec(&mut db, "set t {m: {}} where n = 1", &[]);
+    let mut done = 0;
+    let said = loop {
+        match run(&mut db, "set t {m.a: m, m.b: m} where n = 1", &[]) {
+            Ok(_) => done += 1,
+            Err(e) => break e.to_string(),
+        }
+        assert!(done < 20, "never refused");
+    };
+    assert!(said.contains(MOST), "{said}");
+    assert_eq!(done, 16);
+}
+
+/// What an expression answers of what it is given is no longer than its
+/// answer: a number of a long parameter is a number, a row or a group.
+/// Counted as the parameter, the least distance of each of 22 000
+/// documents' passages to a vector of 6 KB was refused.
+#[test]
+fn a_number_made_of_a_long_value_is_a_number() {
+    let mut db = rows_of(100, "", "fox");
+    let one = [text(8 * MIB)];
+    for sql in [
+        "get t select n, max(len(s + $1)) as m group n",
+        "get t select n, max(len($1) - n) as m, count($1 > s) as c group n order m",
+        "get t select len($1) as x, s in [$1, 'fox'] as y order n",
+    ] {
+        let r = run(&mut db, sql, &one).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert_eq!(r.rows().unwrap().rows.len(), 100, "{sql}");
+    }
+}
+
 /// What a `set` makes its rows grow by over all of them, each within its own
 /// limit: the statement whose rows grow past 256 MiB together is refused, its
 /// rows as they were, whether it had spilled them into the file or not. A

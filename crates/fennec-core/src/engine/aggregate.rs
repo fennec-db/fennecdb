@@ -640,8 +640,9 @@ pub(super) struct Folding<'q> {
     outs: Vec<Out>,
     having: Option<Expr>,
     list: &'q [Column],
-    /// The bytes the statement gives each group's keys, folds and columns,
-    /// which the group holds at the most: 0 for the few most lists give.
+    /// The memory the statement gives each group's keys, folds and columns,
+    /// which the group holds at the most, past what a row may take uncounted
+    /// ([`MADE_FREE`]): 0 for the few most lists give.
     given: usize,
     made: Made,
 }
@@ -678,6 +679,12 @@ pub(super) struct Answered {
     values: Vec<Value>,
     key_values: Vec<Value>,
     n: usize,
+}
+
+/// What a value `count(distinct ...)` keeps, `len` bytes encoded as it is
+/// held, has of the `given` its statement gives a group.
+fn of_a_distinct(given: usize, len: usize) -> usize {
+    given.min(len.saturating_sub(MADE_FREE))
 }
 
 impl<'q> Folding<'q> {
@@ -796,7 +803,7 @@ impl<'q> Folding<'q> {
         let counted = rd.env.len() - 1;
         let args: Vec<usize> = items.iter().map(|it| it.arg.unwrap_or(counted)).collect();
         read.extend(list.iter().map(|c| &c.expr));
-        let given = given_each(&read, params);
+        let (given, made) = given_each(&read, params);
         Ok(Folding {
             rd,
             keys,
@@ -808,8 +815,8 @@ impl<'q> Folding<'q> {
             outs,
             having,
             list,
-            given: given.iter().sum(),
-            made: Made::past(given.iter().sum()),
+            given: given.iter().sum::<usize>().saturating_sub(MADE_FREE),
+            made,
         })
     }
 
@@ -914,7 +921,7 @@ impl<'q> Folding<'q> {
                 encode_folded(&mut key, v, *fold);
                 let value = crate::hll::hash(&key) ^ group;
                 if !g.seen.contains_key(key.as_slice()) && new.insert((i, value)) {
-                    made.more(self.given.min(key.len()))?;
+                    made.more(of_a_distinct(self.given, key.len()))?;
                 }
             }
         }
@@ -994,7 +1001,7 @@ impl<'q> Folding<'q> {
                     fold.row_held(v, by, id, (i, at), &mut g.seen, &mut g.dkey)?;
                     // A value more in the query's set of them.
                     if self.given != 0 && g.seen.len() > seen {
-                        self.made.more(self.given.min(g.dkey.0.len()))?;
+                        self.made.more(of_a_distinct(self.given, g.dkey.0.len()))?;
                     }
                 }
             }

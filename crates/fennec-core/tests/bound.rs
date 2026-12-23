@@ -674,3 +674,36 @@ fn a_set_over_many_rows_keeps_the_few_that_pass() {
     assert_eq!(rows(&mut db, "get ledger count"), [[int(5)]]);
     assert_eq!(rows(&mut db, "get accounts select balance"), [[int(-10)]]);
 }
+
+/// The rows a write keeps for its bindings stand in memory until its end,
+/// where the file holds them in a tenth of it or less: what a `set` made
+/// them grow by there is held to 256 MiB, as what it writes is. 240 rows
+/// given 40 000 empty texts each are 40 KB a row written, and 1.3 MB kept.
+#[test]
+fn rows_kept_for_a_binding_are_counted_in_memory() {
+    let mut db = Database::new();
+    run(&mut db, "create collection t (n int, m json)").unwrap();
+    run(&mut db, "create collection log (n int)").unwrap();
+    for n in 1..=240 {
+        run(&mut db, &format!("put t {{n: {n}}}")).unwrap();
+    }
+    let light = [Value::List(vec![text(""); 40_000])];
+    let set = |db: &mut Database, sql: &str| {
+        db.execute_with(&fennec_ql::parse_one(sql).unwrap(), &light)
+    };
+    set(&mut db, "set t {m: $1}").expect("written, none kept");
+    run(&mut db, "set t {m: null}").unwrap();
+    run(
+        &mut db,
+        "create statement noted after set t as begin insert log {n: new.n} end",
+    )
+    .unwrap();
+    let said = set(&mut db, "set t {m: $1}").unwrap_err().to_string();
+    assert!(said.contains("at most 256 MiB over its rows"), "{said}");
+    assert_eq!(
+        rows(&mut db, "get t select count() where m is null"),
+        [[int(240)]]
+    );
+    set(&mut db, "set t {m: $1} where n <= 100").expect("fewer rows");
+    assert_eq!(rows(&mut db, "get log select count()"), [[int(100)]]);
+}
