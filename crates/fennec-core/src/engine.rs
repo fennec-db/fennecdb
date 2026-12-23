@@ -14033,13 +14033,7 @@ impl Database {
                 };
                 if let Some(bucket) = map.get(&key) {
                     #[cfg(not(target_arch = "wasm32"))]
-                    if met.is_some() || union.len() + bucket.len() > c.store.len() {
-                        let met = met.get_or_insert_with(|| {
-                            union.sort_unstable();
-                            union.dedup();
-                            ends.clear();
-                            HashIndex::default()
-                        });
+                    if let Some(met) = &mut met {
                         if met.get(&key).is_some() {
                             continue;
                         }
@@ -14052,6 +14046,13 @@ impl Database {
                         ends.push(union.len());
                     }
                     union.extend(bucket.iter());
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if union.len() > c.store.len() && met.is_none() {
+                        union.sort_unstable();
+                        union.dedup();
+                        ends.clear();
+                        met = Some(HashIndex::default());
+                    }
                 }
             }
             if !whole {
