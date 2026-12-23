@@ -1240,7 +1240,7 @@ impl<'q> Folding<'q> {
         // What putting them in order takes by their keys' length.
         #[cfg(feature = "statements")]
         if call::is_held() {
-            call::Ordered::new(n, k).compared(&flat, 0, &keys)?;
+            call::Ordered::new(n, k).compared(&flat, 0, &keys, outside(&flat))?;
         }
         let mut rows = Vec::with_capacity(k.saturating_sub(offset));
         for at in order_rows(&flat, w, n, &keys, k, true)

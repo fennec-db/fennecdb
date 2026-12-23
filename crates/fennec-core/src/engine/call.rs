@@ -772,16 +772,32 @@ impl Ordered {
         }
     }
 
-    /// The rows from `at` on in `flat` read, their keys' values, each charged
-    /// what comparing it with others takes: as far as two that come one after
-    /// the other are the same, which is all that two are read for. Those are
-    /// found by [`Self::SAMPLE`] of a run of the rows put in order, wherever
-    /// in the run they stood: compared with the row it was read after, one of
-    /// two prefixes a row's number chose was found the same as none.
-    pub fn compared(&mut self, flat: &[Value], at: usize, keys: &[super::OrderKey]) -> Result<()> {
+    /// The rows from `at` on in `flat` read, their keys' values with `bytes`
+    /// beside them, each charged what comparing it with others takes: as far
+    /// as two that come one after the other are the same, which is all that
+    /// two are read for. Those are found by [`Self::SAMPLE`] of a run of the
+    /// rows put in order, wherever in the run they stood: compared with the
+    /// row it was read after, one of two prefixes a row's number chose was
+    /// found the same as none. None are where keys as long, the same to their
+    /// end, are a row's own: a page of names sampled was 3% of it.
+    pub fn compared(
+        &mut self,
+        flat: &[Value],
+        at: usize,
+        keys: &[super::OrderKey],
+        bytes: usize,
+    ) -> Result<()> {
         let n = keys.len().max(1);
         let rows = (flat.len() - at) / n;
         self.read += rows;
+        let by = match keys.iter().any(|k| k.2.coll.is_some()) {
+            true => 4,
+            false => 16,
+        };
+        let most = (bytes / rows.max(1) / by).saturating_mul(self.asks / self.rows);
+        if super::weigh::past(most) == 0 {
+            return Ok(());
+        }
         for run in (0..rows).step_by(super::READ) {
             let run = run..rows.min(run + super::READ);
             let of = run.len();
@@ -796,7 +812,7 @@ impl Ordered {
                 let mixed = (from + i).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
                 *at = i * part + mixed % part;
             }
-            at[..take].sort_unstable_by(|a, b| super::rank::<false>(keys, row(*a), row(*b)));
+            at[..take].sort_unstable_by(|a, b| super::rank::<2>(keys, row(*a), row(*b)));
             let mut units = 0usize;
             for both in at[..take].windows(2) {
                 for ((a, b), key) in row(both[0]).iter().zip(row(both[1])).zip(keys) {

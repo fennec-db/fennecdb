@@ -16742,14 +16742,20 @@ impl Database {
         #[cfg(not(target_arch = "wasm32"))]
         let long = !exprs.iter().all(|e| is_number(&c.schema, e));
         #[cfg(not(target_arch = "wasm32"))]
-        if in_part(ids.len(), keys.len(), k, long) || long && call::is_held() {
+        let cut = in_part(ids.len(), keys.len(), k, long);
+        #[cfg(not(target_arch = "wasm32"))]
+        if cut || long && call::is_held() {
             plan(|| {
+                let kept = match cut {
+                    true => format!(", the first {k} kept"),
+                    false => String::new(),
+                };
                 format!(
-                    "order: keys worked out of each row, {} matches, the first {k} kept",
+                    "order: keys worked out of each row, {} matches{kept}",
                     ids.len()
                 )
             });
-            return order_first(ids, &keys, k, &mut |run, flat| {
+            return order_first(ids, &keys, (k, cut), &mut |run, flat| {
                 for &id in run {
                     let found = rd.read(id, &self.registry, self.clock)?;
                     for &at in &slots {
@@ -22283,10 +22289,11 @@ fn order_key(schema: &Schema, s: &Sort, owner: &str) -> Result<OrderKey> {
 }
 
 /// The order `order` asks for between two rows' keys, before any tie-break.
-/// One copy for each of its two callers (`ASKED`: [`order_first`]'s), so that
-/// each is compiled into its own: with one for both an order by a text took 2%
-/// more instructions, and told to be in line, 5% more cycles.
-fn rank<const ASKED: bool>(keys: &[OrderKey], a: &[Value], b: &[Value]) -> Ordering {
+/// One copy for each of its callers (`FOR`: [`order_rows`]'s 0, 1
+/// [`order_first`]'s and 2 the sample's a budget is told by), so that each is
+/// compiled into its own: with one for all an order by a text took 2% more
+/// instructions, and told to be in line, 5% more cycles.
+fn rank<const FOR: u8>(keys: &[OrderKey], a: &[Value], b: &[Value]) -> Ordering {
     #[cfg(test)]
     tests::RANKED.with(|n| n.set(n.get() + 1));
     for (i, (_, asc, text, _)) in keys.iter().enumerate() {
@@ -22363,15 +22370,15 @@ fn order_ids_of(c: &Collection, ids: &[DocId], keys: &[OrderKey], k: usize) -> R
     // A budget is told a path's walk, and charged what the keys take held
     // and compared.
     #[cfg(not(target_arch = "wasm32"))]
-    if (large || keys.len() > 4) && in_part(ids.len(), keys.len(), k, large)
-        || long && call::is_held()
-    {
+    let cut = (large || keys.len() > 4) && in_part(ids.len(), keys.len(), k, large);
+    #[cfg(not(target_arch = "wasm32"))]
+    if cut || long && call::is_held() {
         let passes = keys.iter().any(|k| k.0.is_some_and(|p| store.passes(p)));
         return match passes {
-            false => order_first(ids, keys, k, &mut |run, flat| {
+            false => order_first(ids, keys, (k, cut), &mut |run, flat| {
                 read_keys::<false>(store, run, keys, flat)
             }),
-            true => order_first(ids, keys, k, &mut |run, flat| {
+            true => order_first(ids, keys, (k, cut), &mut |run, flat| {
                 read_keys::<true>(store, run, keys, flat)
             }),
         };
@@ -22497,6 +22504,25 @@ fn is_number(schema: &Schema, e: &Expr) -> bool {
 /// The rows whose keys are read between two looks at how long they are.
 const READ: usize = 1024;
 
+/// The bytes `of`'s values hold beside themselves.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn outside(of: &[Value]) -> usize {
+    let short = |v: &Value| {
+        use Value::{Bool, Float, Int, Null, Timestamp};
+        matches!(v, Bool(_) | Int(_) | Float(_) | Timestamp(_) | Null)
+    };
+    let mut n = 0;
+    for v in of {
+        match v {
+            Value::Text(t) => n += t.len(),
+            v if short(v) => {}
+            v => n += weigh::bytes(v),
+        }
+    }
+    n
+}
+
 /// The first `k` of `ids` in the order of `keys`, whose values `read` puts
 /// after one another, a row's after a row's: what [`order_rows`] picks out
 /// of every row's keys, with those of a few pages held where all of them
@@ -22509,14 +22535,15 @@ const READ: usize = 1024;
 /// asked, and the page is picked again only once [`ROOM`] is full: once four
 /// pages, a page of a hundred thousand took half as many instructions again.
 /// The rows held stay in the order they came, so a tie is broken as it was,
-/// by the place a row came in.
+/// by the place a row came in. Not `cut`, every row's keys are held and put in
+/// order at once, as [`order_ids`] does, a budget told what that takes.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::type_complexity)]
 #[inline(never)]
 fn order_first(
     ids: &[DocId],
     keys: &[OrderKey],
-    k: usize,
+    (k, cut): (usize, bool),
     read: &mut dyn FnMut(&[DocId], &mut Vec<Value>) -> Result<()>,
 ) -> Result<Vec<DocId>> {
     if k == 0 {
@@ -22532,7 +22559,7 @@ fn order_first(
     let mut told = call::is_held().then(|| call::Ordered::new(ids.len(), k));
     // As many as may be held before a page is picked, whose memory is the
     // process's once it is written: a list grown to them was copied each time.
-    let room = match is_cut(ids.len(), k) {
+    let room = match cut && is_cut(ids.len(), k) {
         true => ids.len().min((ROOM / (32 * n)).max(few(k)) + READ),
         false => ids.len(),
     };
@@ -22543,15 +22570,6 @@ fn order_first(
     let (mut last, mut most) = (None, few(k));
     // The bytes past the values themselves, and the rows read at a time.
     let (mut long, mut step) = (0usize, 64);
-    let texts = |of: &[Value]| {
-        let long = |v: &Value| match v {
-            Value::Text(t) => t.len(),
-            Value::Bool(_) | Value::Int(_) | Value::Float(_) => 0,
-            Value::Timestamp(_) | Value::Null => 0,
-            v => weigh::bytes(v),
-        };
-        of.iter().map(long).sum::<usize>()
-    };
     // What a row's take, about, counted in one read of sixteen where no
     // budget asks: 58 instructions a row of two keys, 4% of an order by a
     // number first.
@@ -22567,13 +22585,13 @@ fn order_first(
         let at = flat.len();
         read(next, &mut flat)?;
         let bytes = match reads.is_multiple_of(every) {
-            true => texts(&flat[at..]),
+            true => outside(&flat[at..]),
             false => each * next.len(),
         };
         (each, reads) = (bytes / next.len(), reads + 1);
         #[cfg(feature = "statements")]
         if let Some(o) = &mut told {
-            o.compared(&flat, at, keys)?;
+            o.compared(&flat, at, keys, bytes)?;
         }
         step = match bytes {
             0..=0x10_0000 => (step * 2).min(READ),
@@ -22588,7 +22606,7 @@ fn order_first(
                 for (i, &id) in next.iter().enumerate() {
                     let from = at + i * n;
                     let row = &flat[from..from + n];
-                    if rank::<true>(by, row, &flat[end..end + n]) != Ordering::Less {
+                    if rank::<1>(by, row, &flat[end..end + n]) != Ordering::Less {
                         continue;
                     }
                     for j in 0..n {
@@ -22600,7 +22618,7 @@ fn order_first(
                 flat.truncate(to * n);
                 let new = to - at / n;
                 long += match every {
-                    1 => texts(&flat[at..]),
+                    1 => outside(&flat[at..]),
                     _ => each * new,
                 };
                 if new > next.len() / 2 {
@@ -22618,7 +22636,8 @@ fn order_first(
             o.held(held)?;
         }
         let whole = kept.len() < most && held < ROOM;
-        if whole || kept.len() < k.saturating_mul(4) || rest.len() < kept.len() / 2 {
+        let soon = kept.len() < k.saturating_mul(4) || rest.len() < kept.len() / 2;
+        if !cut || whole || soon {
             continue;
         }
         // The page picked out of what is held, not put in order, and each
@@ -22635,7 +22654,7 @@ fn order_first(
         }
         kept.truncate(k);
         flat.truncate(k * n);
-        (long, most) = (texts(&flat), few(k));
+        (long, most) = (outside(&flat), few(k));
     }
     let first = order_rows(&flat, n, kept.len(), by, k, true);
     Ok(first.into_iter().map(|i| kept[i]).collect())
@@ -22695,7 +22714,7 @@ fn order_rows(
     // Ties fall back to the position the row came in, which is what the
     // stable sort this replaced gave them: a selection is not stable, and a
     // page must not change with the plan.
-    let cmp = |a: &usize, b: &usize| rank::<false>(keys, row(*a), row(*b)).then(a.cmp(b));
+    let cmp = |a: &usize, b: &usize| rank::<0>(keys, row(*a), row(*b)).then(a.cmp(b));
     let mut idx: Vec<usize> = (0..count).collect();
     if k == 0 {
         return Vec::new();
@@ -22828,7 +22847,7 @@ mod tests {
                         flat.extend(run.iter().map(|&id| key(id)));
                         Ok(())
                     };
-                    order_first(&ids, &by, k, read).unwrap()
+                    order_first(&ids, &by, (k, true), read).unwrap()
                 });
                 assert!(page == whole, "{k}");
                 assert!(asked <= most + most / 5, "{k}: {asked} for {most}");
