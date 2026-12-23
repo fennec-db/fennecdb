@@ -43,7 +43,7 @@ use {
 };
 
 // What a `match` is charged, where a budget holds it.
-mod charge;
+pub(crate) mod charge;
 #[cfg(feature = "text")]
 mod terms;
 
@@ -1435,7 +1435,17 @@ impl TextIndex {
             let dl = self.lengths.get(doc).max(1) as f32;
             let denom_len = k1 * (1.0 - b + b * dl / avgdl);
             let mut score = 0.0f64;
-            for c in cursors[pivot..].iter_mut() {
+            let mut driving = cursors[pivot..].iter_mut();
+            if T::APART {
+                for c in driving.by_ref() {
+                    if c.list.docs.get(c.at) == Some(&doc) {
+                        score += c.contribution(c.at, k1, denom_len);
+                        c.at += 1;
+                        break;
+                    }
+                }
+            }
+            for c in driving {
                 if c.list.docs.get(c.at) == Some(&doc) {
                     score += c.contribution(c.at, k1, denom_len);
                     c.at += 1;
@@ -1714,6 +1724,18 @@ struct Cursor<'a> {
     weight: f32,
     /// The most this term can contribute to any single document.
     ceiling: f32,
+}
+
+#[cfg(feature = "text")]
+impl charge::Place for Cursor<'_> {
+    #[inline(always)]
+    fn at(&self) -> usize {
+        self.at
+    }
+    #[inline(always)]
+    fn docs(&self) -> &[DocId] {
+        self.list.docs
+    }
 }
 
 #[cfg(feature = "text")]

@@ -26,6 +26,10 @@
 // the values it indexes stay.
 #![cfg_attr(not(feature = "sparse"), allow(dead_code, unused_imports))]
 use crate::error::{Error, Result};
+#[cfg(all(feature = "sparse", feature = "statements"))]
+use crate::text::charge::{Meter, Read};
+#[cfg(feature = "sparse")]
+use crate::text::charge::{Place, Tally};
 use crate::text::ByScore;
 use crate::value::DocId;
 use std::collections::{BinaryHeap, HashMap};
@@ -368,26 +372,6 @@ impl SparseIndex {
         self.lists.iter().map(|l| l.docs.len()).sum()
     }
 
-    /// The postings the lists of `query`'s dimensions hold, summed: what a
-    /// `near` reading them is charged before it walks one
-    /// (`--call-max-rows`, `--request-max-rows`). A build with no named
-    /// statements holds no budget, and sums nothing: compiled out, not
-    /// returned early, as `list` then stayed out of line in `search`, 38
-    /// bytes of the browser module.
-    #[cfg(feature = "statements")]
-    pub fn postings_of(&self, query: &[(u32, f32)]) -> usize {
-        query
-            .iter()
-            .filter_map(|&(i, _)| self.list(i))
-            .map(|l| l.docs.len())
-            .sum()
-    }
-
-    #[cfg(not(feature = "statements"))]
-    pub fn postings_of(&self, _: &[(u32, f32)]) -> usize {
-        0
-    }
-
     /// The lists and the map to them as they sit in memory. Not RSS -- the
     /// same caveat as `Database::memory_bytes`.
     pub fn memory_bytes(&self) -> usize {
@@ -524,11 +508,60 @@ impl SparseIndex {
         // ids, and the walk was 1.6 KB of its module.
         match cfg!(target_arch = "wasm32") || dense(&lists) {
             true => summed(&mut lists, k, accept),
-            false => walk(lists, k, accept),
+            false => {
+                let Ok(hits) = walk(lists, k, accept, ());
+                hits
+            }
         }
     }
 
-    /// A cursor at the head of each list the query has a dimension in.
+    /// [`Self::search`] under a budget with `room` rows left
+    /// (`--call-max-rows`, `--request-max-rows`), charged the documents it
+    /// reads off its dimensions' lists: every one they hold, before they
+    /// are summed, and what the walk reads as it reads it, as a text
+    /// ranking is ([`crate::text::charge`]).
+    ///
+    /// Lists that hold more than the room are walked however dense they
+    /// are, as the walk may leave most of them unread, and the answer is
+    /// the same: a dimension a million vectors have beside one a thousand
+    /// have is 1 001 000 documents to the summing and 10 083 to the walk,
+    /// which a call may read. More than [`NARROW`] lists are refused
+    /// first, as they were.
+    ///
+    /// The summing is [`Self::search`]'s, which finds its lists again: with
+    /// the budget's code in one function with it, the loops no budget holds
+    /// were laid out anew, 1% to 5% more cycles for a walk of five
+    /// dimensions or more.
+    #[cfg(feature = "statements")]
+    pub fn search_held(
+        &self,
+        query: &[(u32, f32)],
+        k: usize,
+        accept: &dyn Fn(DocId) -> bool,
+        charge: &dyn Fn(usize) -> Result<()>,
+        room: usize,
+    ) -> Result<Vec<(DocId, f32)>> {
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+        let lists = self.cursors(query);
+        let every: usize = lists.iter().map(|c| c.list.docs.len()).sum();
+        // Its page is charged after it, as any `near`'s is.
+        let walked = match every.saturating_add(k) <= room {
+            true => !dense(&lists),
+            false => lists.len() <= NARROW,
+        };
+        if walked {
+            return held(lists, k, accept, charge);
+        }
+        charge(every)?;
+        Ok(self.search(query, k, accept))
+    }
+
+    /// A cursor at the head of each list the query has a dimension in. In
+    /// line in both that ask, at no bytes more, so that [`Self::search`] is
+    /// the machine code it was before a budget had a walk.
+    #[inline(always)]
     fn cursors(&self, query: &[(u32, f32)]) -> Vec<Cursor<'_>> {
         let mut found: Vec<Cursor> = Vec::with_capacity(query.len());
         for &(i, q) in query {
@@ -600,7 +633,18 @@ fn best(heap: BinaryHeap<ByScore>) -> Vec<(DocId, f32)> {
 /// pruned. They carry a relative slack of 1e-9 against the rounding of
 /// summing them in `f64`, far past what a sum of fewer than a million terms
 /// can drift.
-fn walk(found: Vec<Cursor>, k: usize, accept: &dyn Fn(DocId) -> bool) -> Vec<(DocId, f32)> {
+///
+/// Made twice, as the text index's is: over a `tally` that counts nothing,
+/// and over a budget's ([`crate::text::charge::Read`]). Its lists are asked
+/// in one loop in both ([`Tally::APART`] is the text index's): apart, a
+/// budget's walk took 1.5% to 3.5% more cycles here.
+#[cfg(feature = "sparse")]
+fn walk<T: Tally>(
+    found: Vec<Cursor>,
+    k: usize,
+    accept: &dyn Fn(DocId) -> bool,
+    mut tally: T,
+) -> std::result::Result<Vec<(DocId, f32)>, T::Refusal> {
     // Smallest ceiling first, through the engine's one sort of scored
     // ids: the negated ceiling is the score, the cursor's place the id.
     // The order is the pruning's efficiency, never its answer -- `reach`
@@ -626,6 +670,7 @@ fn walk(found: Vec<Cursor>, k: usize, accept: &dyn Fn(DocId) -> bool) -> Vec<(Do
     let mut pivot = 0usize;
     loop {
         while pivot < cursors.len() && (reach[pivot + 1] as f32) < worst_kept {
+            tally.passed(&cursors, pivot);
             pivot += 1;
         }
         if pivot == cursors.len() {
@@ -639,8 +684,12 @@ fn walk(found: Vec<Cursor>, k: usize, accept: &dyn Fn(DocId) -> bool) -> Vec<(Do
                 }
             }
         }
-        if doc == DocId::MAX {
-            break;
+        if doc >= tally.until() {
+            if doc == DocId::MAX {
+                break;
+            }
+            tally.turn(&cursors, pivot)?;
+            continue;
         }
         let mut score = 0.0f64;
         for c in cursors[pivot..].iter_mut() {
@@ -655,6 +704,7 @@ fn walk(found: Vec<Cursor>, k: usize, accept: &dyn Fn(DocId) -> bool) -> Vec<(Do
                 gave_up = true;
                 break;
             }
+            tally.looked();
             let c = &mut cursors[j];
             c.at += c.list.docs[c.at..].partition_point(|d| *d < doc);
             if c.list.docs.get(c.at) == Some(&doc) {
@@ -665,7 +715,33 @@ fn walk(found: Vec<Cursor>, k: usize, accept: &dyn Fn(DocId) -> bool) -> Vec<(Do
             worst_kept = keep(&mut heap, k, score as f32, doc);
         }
     }
-    best(heap)
+    tally.turn(&cursors, pivot)?;
+    Ok(best(heap))
+}
+
+/// The most lists the walk is given of a query whose lists hold more than
+/// its budget has left. A document costs the walk a look at every head, and
+/// one that a single list holds is charged as one: 65 cycles at two lists,
+/// 461 at 64, 11 451 at a thousand, beside some 300 for a row's read. So a
+/// wider query is charged its lists whole and refused before it is walked.
+#[cfg(all(feature = "sparse", feature = "statements"))]
+const NARROW: usize = 64;
+
+/// The walk a budget holds: one copy, called, that the other's makes no
+/// room for.
+#[cfg(all(feature = "sparse", feature = "statements"))]
+#[inline(never)]
+fn held(
+    found: Vec<Cursor>,
+    k: usize,
+    accept: &dyn Fn(DocId) -> bool,
+    charge: &dyn Fn(usize) -> Result<()>,
+) -> Result<Vec<(DocId, f32)>> {
+    let mut meter = Meter::new(Some(charge));
+    for c in &found {
+        meter.list(c.list.docs.len(), None)?;
+    }
+    walk(found, k, accept, Read::new(meter))
 }
 
 /// Ids summed at a time by [`summed`]: their sums are 512 KB, the most a
@@ -738,12 +814,26 @@ struct Cursor<'a> {
     ceiling: f64,
 }
 
+#[cfg(feature = "sparse")]
+impl Place for Cursor<'_> {
+    #[inline(always)]
+    fn at(&self) -> usize {
+        self.at
+    }
+    #[inline(always)]
+    fn docs(&self) -> &[DocId] {
+        &self.list.docs
+    }
+}
+
 #[cfg(not(feature = "sparse"))]
 pub use crate::off::SparseIndex;
 
 #[cfg(all(test, feature = "sparse"))]
 mod tests {
     use super::*;
+    #[cfg(feature = "statements")]
+    use crate::text::charge;
 
     fn v(s: &str) -> Vec<(u32, f32)> {
         parse(s).unwrap().1
@@ -958,13 +1048,149 @@ mod tests {
                     "round {round}, k {k}, {q:?}"
                 );
                 // Each way on its own, whichever the lists' density picks.
-                assert_eq!(
-                    walk(ix.cursors(&q), k, &accept),
-                    want,
-                    "round {round}, walked"
-                );
+                let Ok(walked) = walk(ix.cursors(&q), k, &accept, ());
+                assert_eq!(walked, want, "round {round}, walked");
                 let summed_ = summed(&mut ix.cursors(&q), k, &accept);
                 assert_eq!(summed_, want, "round {round}, summed");
+            }
+        }
+    }
+
+    /// `q` under a budget of `rows`: what it was charged, and its answer
+    /// where it was not refused.
+    #[cfg(feature = "statements")]
+    fn held_to(
+        ix: &SparseIndex,
+        q: &[(u32, f32)],
+        k: usize,
+        accept: &dyn Fn(DocId) -> bool,
+        rows: usize,
+    ) -> (usize, Option<Vec<(DocId, f32)>>) {
+        let read = std::cell::Cell::new(0);
+        let charge = |n: usize| {
+            read.set(read.get() + n);
+            match read.get() > rows {
+                true => Err(Error::Query("past the rows".into())),
+                false => Ok(()),
+            }
+        };
+        let hits = ix.search_held(q, k, accept, &charge, rows);
+        (read.get(), hits.ok())
+    }
+
+    /// Held to a budget, a `near` is the one it is without, to the bit: the
+    /// walk charged what it reads -- never more than its lists hold, and
+    /// far less where a rarer dimension carries it -- the summing every one
+    /// they hold, or, where the budget has not as many, the walk's; and
+    /// refused at one row less than the walk reads.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_budget_changes_no_answer_and_refuses_what_is_past_it() {
+        let mut seed = 0xb0d6e7_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        // Ids counted from 1 are summed; far enough apart, walked.
+        for stride in [1, 3000] {
+            let (mut asked, mut fewer) = (0, 0);
+            let mut ix = SparseIndex::new();
+            for id in 1..=6_000 {
+                // Three dimensions most vectors have, of two hundred.
+                let mut e: Vec<(u32, f32)> = (0..2 + next() % 6)
+                    .map(|_| {
+                        let among = [3, 200][(next() % 10 < 4) as usize];
+                        ((next() % among) as u32, (next() % 64 + 1) as f32 / 16.0)
+                    })
+                    .collect();
+                e.sort_by_key(|x| x.0);
+                e.dedup_by_key(|x| x.0);
+                ix.insert(id * stride, &e);
+            }
+            for i in 0..200 {
+                let mut q: Vec<(u32, f32)> = (0..1 + next() % 5)
+                    .map(|_| match next() % 10 < 4 {
+                        true => ((next() % 3) as u32, 0.25),
+                        false => ((next() % 200) as u32, 2.0),
+                    })
+                    .collect();
+                q.sort_by_key(|x| x.0);
+                q.dedup_by_key(|x| x.0);
+                let k = [1, 10, 50][i % 3];
+                let accept = |d: DocId| i % 5 != 0 || d.is_multiple_of(2);
+                let held = |rows: usize| held_to(&ix, &q, k, &accept, rows);
+                let bits =
+                    |h: &[(DocId, f32)]| h.iter().map(|h| (h.0, h.1.to_bits())).collect::<Vec<_>>();
+                let free = bits(&ix.search(&q, k, &accept));
+                let lists = ix.cursors(&q);
+                let every: usize = lists.iter().map(|c| c.list.docs.len()).sum();
+                if every == 0 {
+                    assert_eq!(held(0), (0, Some(Vec::new())), "{stride}, {q:?}");
+                    continue;
+                }
+                let (read, hits) = held(usize::MAX);
+                assert_eq!(bits(&hits.unwrap()), free, "{stride}, {q:?}");
+                match dense(&lists) {
+                    true => assert_eq!(read, every, "{stride}, {q:?}"),
+                    false => assert!(read <= every, "{stride}, {q:?}: {read} of {every}"),
+                }
+                // The least it is answered under, summed no longer.
+                let least = match held(every - 1) {
+                    (read, Some(_)) => read,
+                    (_, None) => every,
+                };
+                assert!(least <= read, "{stride}, {q:?}: {least}, then {read}");
+                let (again, hits) = held(least);
+                assert_eq!(again, least, "{stride}, {q:?}");
+                assert_eq!(bits(&hits.unwrap()), free, "{stride}, {q:?}");
+                assert_eq!(held(least - 1), (least, None), "{stride}, {q:?}");
+                asked += 1;
+                fewer += (least * 2 < every) as usize;
+            }
+            assert!(
+                asked > 150 && fewer > 40,
+                "{stride}: {asked} asked, {fewer} halved"
+            );
+        }
+    }
+
+    /// Past its budget a walk stops within a turn, wherever the bound falls,
+    /// rather than read its lists to their end and be refused there; and one
+    /// of more lists than [`NARROW`] is refused before it reads a document.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_walk_past_its_budget_stops_within_a_turn() {
+        for stride in [1, 3000] {
+            let mut ix = SparseIndex::new();
+            for id in 1..=20_000 {
+                ix.insert(id * stride, &[(0, 1.0), (1 + (id % 65) as u32, 1.0)]);
+            }
+            let looked = std::cell::Cell::new(0);
+            let accept = |_: DocId| {
+                looked.set(looked.get() + 1);
+                true
+            };
+            // Every document ties, so none is left unread.
+            for rows in [0, 1, 1_023, 1_024, 5_000, 19_999] {
+                looked.set(0);
+                let (_, hits) = held_to(&ix, &[(0, 1.0)], 10, &accept, rows);
+                assert!(hits.is_none(), "{stride}, {rows}");
+                let past = looked.get() - rows;
+                assert!(past <= charge::TURN, "{stride}, {rows}: {past} past");
+            }
+            looked.set(0);
+            let (read, hits) = held_to(&ix, &[(0, 1.0)], 10, &accept, 20_000);
+            assert_eq!(
+                (read, looked.get(), hits.unwrap().len()),
+                (20_000, 20_000, 10)
+            );
+            for (lists, walked) in [(NARROW, true), (NARROW + 1, false)] {
+                looked.set(0);
+                let q: Vec<(u32, f32)> = (1..=lists as u32).map(|i| (i, 1.0)).collect();
+                assert!(held_to(&ix, &q, 10, &accept, 5_000).1.is_none());
+                assert_eq!(looked.get() > 0, walked, "{stride}, {lists} lists");
             }
         }
     }

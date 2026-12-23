@@ -354,9 +354,6 @@ impl SparseIndex {
     pub fn postings_count(&self) -> usize {
         match self.never {}
     }
-    pub fn postings_of(&self, query: &[(u32, f32)]) -> usize {
-        match self.never {}
-    }
     pub fn memory_bytes(&self) -> usize {
         match self.never {}
     }
@@ -382,6 +379,17 @@ impl SparseIndex {
         k: usize,
         accept: &dyn Fn(DocId) -> bool,
     ) -> Vec<(DocId, f32)> {
+        match self.never {}
+    }
+    #[cfg(feature = "statements")]
+    pub fn search_held(
+        &self,
+        query: &[(u32, f32)],
+        k: usize,
+        accept: &dyn Fn(DocId) -> bool,
+        charge: &dyn Fn(usize) -> Result<()>,
+        room: usize,
+    ) -> Result<Vec<(DocId, f32)>> {
         match self.never {}
     }
 }
