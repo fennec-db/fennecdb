@@ -2485,18 +2485,19 @@ impl Facet {
 /// times over, 600 bytes, made of 80 KB a text of 640 GB, `set t {m.a: m,
 /// m.b: m}` the like of an object, and a tag of 1 MB went around each word
 /// of a page -- each the process gone, for a caller allowed to write or
-/// read one row. A `put`'s body is 64 MiB unless a server is told
-/// otherwise, so no value one could write is past it.
-pub const MAX_MADE: usize = 64 << 20;
+/// read one row. What a document may hold is not less for it: a value a
+/// `put` or a `set` is given is as long as it came. 16 MiB, MongoDB's whole
+/// document: making a row holds it several times over, 0.4 GB at 64.
+pub const MAX_MADE: usize = 16 << 20;
 
 /// The refusal of what would make more than [`MAX_MADE`], `does` naming it.
 #[cold]
 #[inline(never)]
 pub(crate) fn past_made(does: &str) -> Error {
-    const _: () = assert!(MAX_MADE == 64 << 20, "the words name the limit");
+    const _: () = assert!(MAX_MADE == 16 << 20, "the words name the limit");
     Error::Query(crate::declared::cat(&[
         does,
-        " more than 64 MiB, the most a statement makes for one row",
+        " more than 16 MiB, the most a statement makes for one row",
     ]))
 }
 

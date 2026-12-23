@@ -3,25 +3,80 @@
 
 use crate::value::DocId;
 
-/// The words of bits a set takes an id of its own before its ids are
-/// searched instead: 32 bytes a row, four of the list's.
-const WORDS_A_ROW: u64 = 4;
+/// The words of bits a set may take for each id of its own, 128 bytes: past
+/// it the blocks its ids lie in are looked up, 32 to 64 bytes an id.
+const WORDS_A_ROW: u64 = 16;
 
-/// The words any set may take, 8 KB of them: fewer are not worth a search.
+/// The words any set may take, 8 KB of them.
 const WORDS_FREE: u64 = 1024;
 
 /// A facet's set, held so that an index's entry is asked in as few steps as
 /// what the set takes allows: a bit an id between its first and its last
-/// where they lie close together, and where they lie far apart the set's own
-/// ids in order, searched. An id is any number its writer gives: a bit for each up to
-/// the largest, the set's ids 1 to 2 000 and one of 2^52 asked for 562 TB,
-/// and the process aborted, a server's every tenant with it; on wasm32 the
-/// id was cut to 32 bits, a bit past the end, and the module trapped.
+/// where they lie close together, and where they lie far apart a table of
+/// the blocks of 64 ids one lies in. An id is any number its writer gives: a
+/// bit for each up to the largest, the set's ids 1 to 2 000 and one of 2^52
+/// asked for 562 TB, and the process aborted, a server's every tenant with
+/// it; on wasm32 the id was cut to 32 bits, a bit past the end, and the
+/// module trapped. The set's sorted ids searched instead of the table took
+/// 35 to 50 ns an entry where it takes 2 to 5.
 pub enum Members {
-    /// The bits, and the word of an id the first of them is.
+    /// The bits, and the word of an id the first of them is: 0 where the
+    /// bits from id 0 are few enough, as an ordinary collection's are.
     Bits(u64, Vec<u64>),
-    /// The ids, ascending.
-    Ids(Vec<DocId>),
+    Blocks(Blocks),
+}
+
+/// The blocks of 64 ids a set's lie in, each its number and its ids' bits,
+/// in a table of a power of two of slots, half of them empty -- one of no
+/// bits -- at least, a block in the first empty from where its number falls.
+pub struct Blocks {
+    slots: Vec<(u64, u64)>,
+    /// An odd number: a block falls at the high bits of its number times
+    /// it. Drawn for each table natively, where one known would let a writer
+    /// choose ids that all fall in one place, each lookup a walk of the
+    /// table; a page's rows are its own user's.
+    by: u64,
+    shift: u32,
+}
+
+impl Blocks {
+    fn of(ids: &[DocId]) -> Blocks {
+        let len = (ids.len() * 2).next_power_of_two().max(2);
+        #[cfg(not(target_arch = "wasm32"))]
+        let by = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), len) | 1;
+        #[cfg(target_arch = "wasm32")]
+        let by = 0x9e37_79b9_7f4a_7c15;
+        let mut t = Blocks {
+            slots: vec![(0, 0); len],
+            by,
+            shift: 64 - len.trailing_zeros(),
+        };
+        for &d in ids {
+            let at = t.at(d / 64);
+            t.slots[at] = (d / 64, t.slots[at].1 | 1 << (d % 64));
+        }
+        t
+    }
+
+    /// The slot of `block`, or the empty one it would take.
+    #[inline(always)]
+    fn at(&self, block: u64) -> usize {
+        let mut at = (block.wrapping_mul(self.by) >> self.shift) as usize;
+        loop {
+            let (held, bits) = self.slots[at];
+            if held == block || bits == 0 {
+                return at;
+            }
+            at = (at + 1) & (self.slots.len() - 1);
+        }
+    }
+
+    /// 1 where the set holds `d`.
+    #[inline(always)]
+    fn bit(&self, d: DocId) -> u64 {
+        // An empty slot has no bits, whatever block it was asked of.
+        (self.slots[self.at(d / 64)].1 >> (d % 64)) & 1
+    }
 }
 
 impl Members {
@@ -30,15 +85,14 @@ impl Members {
         for &d in ids {
             (lo, hi) = (lo.min(d), hi.max(d));
         }
-        let from = lo.min(hi) / 64;
+        let most = WORDS_FREE.max(ids.len() as u64 * WORDS_A_ROW);
+        let from = match hi / 64 < most {
+            true => 0,
+            false => lo / 64,
+        };
         let words = hi / 64 - from + 1;
-        if words > WORDS_FREE.max(ids.len() as u64 * WORDS_A_ROW) {
-            // A filter's rows come ascending, a ranking's as they scored.
-            let mut ids = ids.to_vec();
-            if !ids.is_sorted() {
-                ids.sort_unstable();
-            }
-            return Members::Ids(ids);
+        if words > most {
+            return Members::Blocks(Blocks::of(ids));
         }
         let mut bits = vec![0u64; words as usize];
         for &d in ids {
@@ -47,29 +101,49 @@ impl Members {
         Members::Bits(from, bits)
     }
 
-    /// How many of `docs` the set holds. Those of an index's entry come
-    /// ascending, a stretch at a time, so a search goes on from where the
-    /// last ended, in steps that double: the more of the set `docs` holds,
-    /// the fewer.
+    /// How many of `docs` the set holds.
+    #[cfg(target_arch = "wasm32")]
+    #[inline(always)]
+    pub fn count(&self, docs: impl Iterator<Item = DocId>) -> u64 {
+        let mut n = 0;
+        for d in docs {
+            n += self.bit(d);
+        }
+        n
+    }
+
+    /// 1 where the set holds `d`, in the browser module one copy of it: a
+    /// loop for each way a set is held, at each place that counts, was 1 KB.
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn bit(&self, d: DocId) -> u64 {
+        match self {
+            Members::Bits(from, bits) => bit(bits, *from, d),
+            Members::Blocks(blocks) => blocks.bit(d),
+        }
+    }
+
+    /// How many of `docs` the set holds.
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline(always)]
     pub fn count(&self, docs: impl Iterator<Item = DocId>) -> u64 {
         let mut n = 0;
         match self {
-            Members::Bits(from, bits) => {
+            // The first arm is the second's, its subtraction folded away: it
+            // was 1.7 of the 17 instructions an entry takes.
+            Members::Bits(0, bits) => {
                 for d in docs {
-                    let at = (d / 64).wrapping_sub(*from);
-                    let word = match at < bits.len() as u64 {
-                        true => bits[at as usize],
-                        false => 0,
-                    };
-                    n += (word >> (d % 64)) & 1;
+                    n += bit(bits, 0, d);
                 }
             }
-            Members::Ids(ids) => {
-                let mut at = 0;
+            Members::Bits(from, bits) => {
                 for d in docs {
-                    at = seek(ids, at, d);
-                    n += ids.get(at).is_some_and(|&k| k == d) as u64;
+                    n += bit(bits, *from, d);
+                }
+            }
+            Members::Blocks(blocks) => {
+                for d in docs {
+                    n += blocks.bit(d);
                 }
             }
         }
@@ -77,20 +151,15 @@ impl Members {
     }
 }
 
-/// The place of the first of `ids`, ascending, that is not below `d`, looked
-/// for from `at` on: on by steps that double and back by halving, or by
-/// halving what is before it.
-fn seek(ids: &[DocId], at: usize, d: DocId) -> usize {
-    let (mut lo, mut step) = (at, 1);
-    if ids.get(at).is_none_or(|&k| k >= d) {
-        return ids[..at].partition_point(|&k| k < d);
-    }
-    while ids.get(lo + step).is_some_and(|&k| k < d) {
-        lo += step;
-        step *= 2;
-    }
-    let hi = ids.len().min(lo + step);
-    lo + ids[lo..hi].partition_point(|&k| k < d)
+/// The bit of `d` in `bits`, whose first word is an id's word `from`.
+#[inline(always)]
+fn bit(bits: &[u64], from: u64, d: DocId) -> u64 {
+    let at = (d / 64).wrapping_sub(from);
+    let word = match at < bits.len() as u64 {
+        true => bits[at as usize],
+        false => 0,
+    };
+    (word >> (d % 64)) & 1
 }
 
 #[cfg(test)]
@@ -132,15 +201,15 @@ mod tests {
         }
     }
 
-    /// A set takes 32 bytes a row at most, or 8 KB: ids close together their
-    /// bits, wherever they start, and one far from the rest none for the
-    /// gap.
+    /// A set takes 128 bytes a row at most, or 8 KB: ids close together
+    /// their bits, wherever they start, and one far from the rest none for
+    /// the gap.
     #[test]
     fn a_set_takes_no_room_for_the_gaps() {
         let words = |ids: &[DocId]| match Members::of(ids) {
             Members::Bits(_, bits) => Some(bits.len()),
-            Members::Ids(ids) => {
-                assert!(ids.is_sorted());
+            Members::Blocks(b) => {
+                assert!(b.slots.len() <= 4 * ids.len());
                 None
             }
         };
@@ -148,14 +217,14 @@ mod tests {
         assert_eq!(words(&close), Some(1563));
         let late: Vec<DocId> = close.iter().map(|d| d + (1 << 40)).collect();
         assert_eq!(words(&late), Some(1563));
-        let apart: Vec<DocId> = close.iter().map(|d| d * 256).collect();
-        assert_eq!(words(&apart), Some(400_000 - 3));
-        let further: Vec<DocId> = close.iter().map(|d| d * 257).collect();
+        let apart: Vec<DocId> = close.iter().map(|d| d * 1024).collect();
+        assert_eq!(words(&apart), Some(1_600_000 - 15));
+        let few: Vec<DocId> = (1_500_001..=1_501_000).collect();
+        assert_eq!(words(&few), Some(17));
+        let further: Vec<DocId> = close.iter().map(|d| d * 1025).collect();
         assert_eq!(words(&further), None);
         let mut one = close;
         one.push(1 << 52);
-        assert_eq!(words(&one), None);
-        one.reverse();
         assert_eq!(words(&one), None);
         assert_eq!(words(&[1, 60_000]), Some(938));
         assert_eq!(words(&[1, 70_000]), None);

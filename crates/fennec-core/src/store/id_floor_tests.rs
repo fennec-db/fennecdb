@@ -517,7 +517,7 @@ impl Run {
     /// A put of a new row, given the next id.
     fn put_new(&mut self) -> DocId {
         let mark = self.st.mark();
-        let id = self.st.allocate_id();
+        let id = self.st.allocate_id().unwrap();
         assert_eq!(id, self.model.next_id, "the next id");
         self.remember(id, mark);
         self.write(id);
@@ -1066,7 +1066,7 @@ fn the_id_index_holds_every_workload_under_mains_memory_and_reads_back() {
 fn rows(n: u64) -> Store {
     let mut st = Store::new();
     for _ in 0..n {
-        let id = st.allocate_id();
+        let id = st.allocate_id().unwrap();
         st.append(OP_PUT, id, &payload(id, 0));
     }
     st
@@ -1106,14 +1106,14 @@ fn a_cut_raises_the_floor_once_the_first_half_is_empty() {
         assert_eq!(st.raw(id).unwrap(), Some(&payload(id, 0)[..]));
     }
     // The next new id lands in the array, past its end as ever.
-    let id = st.allocate_id();
+    let id = st.allocate_id().unwrap();
     st.append(OP_PUT, id, &payload(id, 0));
     assert_eq!((id, st.index.slot(id)), (1_001, Some(500)));
     // Every slot cut once: a queue's array stays within twice its rows'
     // doubling, and within main's room past the floor.
     for _ in 0..100_000 {
         st.cut_ids();
-        let id = st.allocate_id();
+        let id = st.allocate_id().unwrap();
         st.append(OP_PUT, id, &payload(id, 0));
         let oldest = st.iter_ids().next().unwrap();
         st.append(OP_DEL, oldest, &[]);

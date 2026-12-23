@@ -1514,6 +1514,75 @@ a write moves the floor only by a cut, up, or the drop to 1, in one step
 that the writes below it paid for, and a rebuild lays the index out as
 main's.
 
+### Ids far apart
+
+**What holds a set of ids takes room for the ids it holds, never for the
+ones between them.** An id is any number from 1 to 2^63 - 1 its writer
+gives it: an app's snowflake ids, a clock's milliseconds, a page's rows not
+yet sent (from 2^52 on), or a caller's choice of the worst. Three places
+took a slot or a bit an id instead.
+
+*The array of the id index and of the documents' maps* grew over a gap of up
+to 4 096 ids (`MAX_DENSE_GAP`) whatever it held already, so rows 4 096 ids
+apart took 48 KB of the id index each, and 16 KB of each documents' map
+beside it: a `put` of 20 000 of them, 600 KB of JSON, passed 512 MB and the
+process was gone. Now an array of more than 2^18 slots (`DENSE_FREE`, 3 MB)
+leaves no slot empty past 64 for each id held (`in_proportion`): such an id
+goes into the map beside it, as one past the gap always did. 64 slots are
+768 bytes, what a `put` of a row of one int takes at its peak, so the index
+at most doubles a request's memory: the `put` above peaks at 34 MB. A new
+row's id, the slot after the last, leaves none empty and is never asked.
+The rows a collection gains pay for a stretch that was out of proportion,
+so the map's doubling looks whether the array may take it back in
+(`IdIndex::take_over`, `DocMap::take_over`): without it, 100 000 rows a
+hundred ids apart, an import of the rows left of ten million, put every row
+after them into the map for good, sorted by every walk. The browser
+module's documents' maps are left to theirs, a lookup slower. 200 000 rows
+300 ids apart, an int, two hashed and one sorted field: 911 MB to 128, a
+`put` of 100 000 in 32 ms for 62, a scan 36 for 47 -- and a `count` by the
+sorted field, which looks each row's id up, 3.9 for 1.9: a map's probe for
+an array's slot, the one thing the array gave. At ids next to one another,
+up to 64 apart or past the gap nothing moved: an insert is 1 instruction
+more, 7 with a gap.
+
+*A rebuild of the id index* -- an open's, a checkpoint's, a compact's --
+took every id below the floor back into the array, from the lowest: a queue
+whose ids had climbed to 10^9 and one old row written again were 12 GB at
+the next checkpoint. They stay apart where the array would be out of
+proportion, and a relocation walks them there.
+
+*A facet's set*, asked of an index's entries, was a bit an id up to the
+largest: 2 000 rows and one of 2^52 asked for 562 TB, and the process
+aborted -- a server's every tenant, by a read a scoped token may send; the
+browser module cut the id to 32 bits, set a bit past the end and trapped.
+`Members` holds the bits between the set's first and last where they take
+128 bytes a row at most, else a table of the blocks of 64 ids the rows lie
+in, 32 to 64 bytes a row, its hash drawn for each table so that no writer
+chooses where ids fall. Over 200 000 rows 5 000 ids apart, a hashed facet
+of half of them took 5.6 ms for 8.3, of a tenth 1.9 for 4.8 -- the zeroed
+bits it no longer touches -- and of ids from 10^9 on 0.8 for 3.2; over ids
+next to one another it is the code it was, 9.3 ms for 9.6 over a million
+rows. Searching the set's sorted ids instead was 35 to 50 ns an entry, up
+to ten times main's.
+
+*The last id.* A collection given 2^63 - 1 handed the next row 2^63, read
+back as `-9223372036854775808`, a number no statement could name it by, and
+one a file's or a primary's record gave 2^64 - 2 ran out of numbers. A new
+row past the last is refused (`Store::allocate_id`), as SQLite's
+`AUTOINCREMENT` refuses one, and its block put back; a row given an `id` of
+its own still goes in.
+
+`far_ids.rs` holds each through the engine, a replica, an open and a
+compact among them, `store.rs`'s and `members.rs`'s own tests the counts.
+Found sound beside them, each tried with the largest value it takes:
+`limit`, `offset` and `top`, written or a parameter's, in a page, a
+`lookup`, a group and REST; `ef`, `ef_search`, `ef_construction`, `fuse k`,
+candidates; `bucket`'s and `@ttl`'s widths; a radius, a box; a snippet's
+words; the sparse index's windows and dimensions, a `match`'s bitmap (words
+no more than postings); `/_changes`'s and the held writes' numbers. `m` is
+taken as written: at its largest, 32 767, a node's links are 256 KB, which
+whoever writes the schema chooses.
+
 ### The documents' maps
 
 **The text index's lengths and a graph's nodes shed their dead ids

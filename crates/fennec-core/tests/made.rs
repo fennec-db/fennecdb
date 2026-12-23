@@ -1,5 +1,5 @@
 //! What a statement makes for a row out of values it was given or the row
-//! holds is at most 64 MiB (`query::MAX_MADE`), refused before it is made
+//! holds is at most 16 MiB (`query::MAX_MADE`), refused before it is made
 //! and its block put back: lengths a request's few bytes multiply.
 
 use fennec_core::prelude::*;
@@ -26,7 +26,7 @@ fn length(db: &mut Database, c: &str) -> i64 {
     }
 }
 
-const MOST: &str = "more than 64 MiB, the most a statement makes for one row";
+const MOST: &str = "more than 16 MiB, the most a statement makes for one row";
 
 /// A text joined with itself doubles a statement at a time: 30 of them made
 /// 80 KB into 86 TB, for a caller who may write one row. The one past the
@@ -36,7 +36,7 @@ fn a_text_is_joined_up_to_the_limit() {
     let mut db = Database::new();
     exec(&mut db, "create collection t (s text, u text)", &[]);
     let quarter = Value::Text("x".repeat(MAX_MADE / 4));
-    exec(&mut db, "put t {s: $1}", &[quarter.clone()]);
+    exec(&mut db, "put t {s: $1}", std::slice::from_ref(&quarter));
     exec(&mut db, "set t {s: s + s}", &[]);
     exec(&mut db, "set t {s: s + s}", &[]);
     assert_eq!(length(&mut db, "t"), MAX_MADE as i64);
@@ -46,7 +46,7 @@ fn a_text_is_joined_up_to_the_limit() {
         "get t select s + 'x' as more",
         "put t {s: $1 + $1 + $1 + $1 + $1}",
     ] {
-        let said = refused(&mut db, sql, &[quarter.clone()]);
+        let said = refused(&mut db, sql, std::slice::from_ref(&quarter));
         assert_eq!(said, format!("query error: `+` would join {MOST}"), "{sql}");
     }
     // Two fields made of one are the row's together; a parameter is as long
@@ -78,8 +78,8 @@ fn an_object_is_put_into_itself_up_to_the_limit() {
         assert!(done < 10, "never refused");
     };
     assert!(said.contains(MOST), "{said}");
-    // 1 MB, then 3, 7, 15 and 31: the next writes 62 and is the last.
-    assert_eq!(done, 5);
+    // 1 MB, then 3 and 7, and 15 of 14 written: the next would write 30.
+    assert_eq!(done, 3);
 }
 
 /// A tag goes around every word marked, an ellipsis at each end of every

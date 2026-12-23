@@ -19255,7 +19255,7 @@ fn updated(
         // What the row's own values are made into, held to what a statement
         // makes for a row ([`MAX_MADE`]); a literal or a parameter is no
         // longer than its request.
-        if !matches!(a.calc, Calc::Value(_)) {
+        if v.is_long() && !matches!(a.calc, Calc::Value(_)) {
             made += v.held_bytes();
             if made > MAX_MADE {
                 return Err(past_made(

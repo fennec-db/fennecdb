@@ -43,8 +43,8 @@
     "fennec-lite.wasm": {
       "of": "make wasm-lite: without the indexes or the schema check, a test build no package ships",
       "raw": {
-        "measured": 646846,
-        "budget": 651698
+        "measured": 653865,
+        "budget": 658769
       },
       "gzip": {
         "measured": 272968,

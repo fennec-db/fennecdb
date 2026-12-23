@@ -60,7 +60,12 @@ list's first item.
 
 **[`limit`, `offset` and `top` take a parameter, read where the plan reads
 them](../../docs/design/fennecql.md#count-parameters)** (`Count::at`); a value is
-refused as its literal is (`Select::check_counts`).
+refused as its literal is (`Select::check_counts`). What a statement makes
+for one row -- a `+`'s text, a marked text, a `set`'s copies of the row's
+own values -- [is at most 16 MiB](../../docs/design/crates.md#limits)
+(`query::MAX_MADE`), a tag 1 024 bytes, refused before it is made: a
+function or an operator that comes to make a text or a list from others
+asks the same.
 
 **[`in (get ...)` is answered before the query, as the list it
 is.](../../docs/design/fennecql.md#inner-gets)** `Database::answered` puts an

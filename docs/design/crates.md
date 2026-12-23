@@ -787,6 +787,26 @@ and `1e-400` as 0 (`num::read_f64`,
 [vector-search.md](vector-search.md#numbers-in), *Past the range,
 refused*). Full table in `site/content/docs/limits.html`.
 
+*What a statement makes for one row out of values it was given or the row
+holds is at most 16 MiB* (`query::MAX_MADE`): the text a `+` joins, a text
+with its marks, what a `set` writes into a row of the row's own values. A
+request's bytes add up; these multiply. `set t {s: s + s}` in a `/batch` 30
+times over, 900 bytes, doubled 80 KB of text past the memory of any server,
+`set t {m.a: m, m.b: m}` an object the same way, and a tag of 0.5 MB went
+around each of 20 000 words -- each the process gone, for a token that may
+write, or read, one row. Each is refused before it is made, in a write with
+its block put back. A value a `put` or a `set` is given is as long as it
+came, up to a document's 4 GiB: only what is computed from a row is held.
+The bound is MongoDB's whole document rather than the 64 MiB a body may be,
+since a row being written is held several times over -- the row as it was,
+the value, the document, its record -- 0.4 GB at 64 MiB and 0.11 at 16. A
+tag of `highlight()` or `snippet()`, and an ellipsis, is at most 1 024 bytes
+(`MAX_TAG`): under the 16 MiB alone, a page of 1 000 rows made 16 GB.
+What a `select` lists over and over (`s as a, s as b, ...`), and a
+parameter written many times, grow with the statement's own text and are
+not held here: the answer's ceiling refuses them once made
+([http.md](http.md#an-answers-ceiling)). Held by `made.rs`.
+
 *An expression tree is at most 512 levels deep, however it was made*
 (`query::MAX_EXPR_DEPTH`, `Expr::depth`): the nodes on its longest path
 from its root, a field, a value and a parameter none, an inner `get`'s

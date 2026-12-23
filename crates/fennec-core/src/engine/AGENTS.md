@@ -226,6 +226,19 @@ once let go of, its number no other file's; never by inode number, the
 next file's once it is closed. Built where debug assertions are, and in
 fennec-core's own tests: nothing of it is on a release binary's path.
 
+What holds a set of ids [takes room for those ids, never for the ones
+between](../../../../docs/design/storage.md#ids-far-apart): an id is any
+number to 2^63 - 1 its writer gives. The id index's and a `DocMap`'s array
+leaves slots empty only in proportion to what it holds (`in_proportion`:
+2^18 slots, or 64 an id), the rest in the map until the rows since pay for
+the stretch (`take_over`, asked as the map doubles); a rebuild leaves the
+ids below the floor apart past the same proportion; a facet's set is bits
+of 128 bytes a row at most, else a table of blocks whose hash no writer
+knows (`Members`). Never size a list or a loop by an id, a difference of
+ids or a number a statement gives without asking it against the rows or a
+bound first. `Store::allocate_id` hands out none past 2^63 - 1.
+`tests/far_ids.rs` holds them.
+
 A collection's id index sheds its dead ids alike, in memory: its array
 is a suffix of main's -- the array from id 1 that 0.2.0 kept -- ending
 where it ends, from a [floor](../../../../docs/design/storage.md#the-id-floor)

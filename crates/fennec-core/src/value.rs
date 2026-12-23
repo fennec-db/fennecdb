@@ -612,6 +612,14 @@ pub const MAX_PATH_KEYS: usize = MAX_JSON_DEPTH;
 pub static NULL: Value = Value::Null;
 
 impl Value {
+    /// Whether the value may be of any length: not a number, a time, a bool
+    /// or `null`.
+    #[inline(always)]
+    pub(crate) fn is_long(&self) -> bool {
+        use Value::*;
+        !matches!(self, Null | Bool(_) | Int(_) | Float(_) | Timestamp(_))
+    }
+
     /// About the bytes the value is written in: its texts, keys and numbers.
     pub(crate) fn held_bytes(&self) -> usize {
         match self {
