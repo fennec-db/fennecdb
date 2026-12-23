@@ -1195,6 +1195,18 @@ applies to.
   this guessed it could not hold, a frame's own `window.open`, it did; what it
   did not, and the switches Electrobun starts WebView2 with, are below
   (WebView2's two holes).
+- **The look for a window WebView2 opened.** `webviewWindows` (lib.mjs) reads
+  the app's WebView2 processes from WMI, then their windows from Get-Process,
+  and one can end between the two. Asked for them by id, Get-Process makes an
+  error of one that is gone, and PowerShell exits 1 for an error silenced,
+  with nothing on either stream: `menu` failed so on x64 (job 158003643178,
+  "the windows were not listed: undefined"). The app dropped the store of the
+  studio window `menu` had closed, which it can once that window's browser has
+  let go of it, within the 0.6 s of the look, 1.9 s after the close. So
+  Get-Process is asked for every process and the app's are kept, and a failure
+  says PowerShell's exit code and both its streams. An error of WMI's own was
+  written and gone past, and an empty list passed the check; it fails it now.
+  `test/checks-lib.test.ts` holds all three, on Windows with PowerShell itself.
 - **A preload that comes late.** Electrobun adds a view's preload
   (AddScriptToExecuteOnDocumentCreated, which completes later) and navigates
   in the same call without waiting for it (win/nativeWrapper.cpp:7828 and
