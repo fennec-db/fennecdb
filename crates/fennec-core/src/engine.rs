@@ -15525,9 +15525,10 @@ impl Database {
         // a call that skips nearly all of it.
         let charge = |n| self.examine(n);
         let charge = self.budgeted(&charge);
+        let work = self.worked();
 
         let Some(rr) = &sel.rerank else {
-            let hits = ranked(ix, m, &query, want, accept, within, charge)?;
+            let hits = ranked(ix, m, &query, want, accept, within, charge, work)?;
             plan(|| {
                 format!(
                     "match: the text index on {}{}, {} ranked",
@@ -15574,7 +15575,7 @@ impl Database {
                 qv.len()
             )));
         }
-        let hits = ranked(ix, m, &query, candidates, accept, within, charge)?;
+        let hits = ranked(ix, m, &query, candidates, accept, within, charge, work)?;
         // Every candidate's vector is read from the store.
         self.examine(hits.len())?;
         plan(|| {
@@ -16639,13 +16640,11 @@ impl Database {
             true => sel.filter.as_ref().map(|f| Filter::new(c, f, ctx)),
             false => None,
         };
-        // The query is read again, and charged as its ranking's reading was.
+        // The query is read again, and charged as its ranking's reading
+        // was; a row asked how it spells a word is read and tested.
+        let work = self.worked();
         #[cfg(feature = "statements")]
-        let charge = |n| self.examine(n);
-        #[cfg(feature = "statements")]
-        let charge = self.budgeted(&charge);
-        #[cfg(feature = "statements")]
-        let mut asked = crate::text::charge::Asked::new(&query, charge, 1);
+        let mut asked = crate::text::charge::Asked::new(work, 1);
         #[cfg(not(target_arch = "wasm32"))]
         let seen = |d: DocId| {
             #[cfg(feature = "statements")]
@@ -16661,7 +16660,7 @@ impl Database {
         let reads: crate::text::Reads = None;
         #[cfg(feature = "statements")]
         if let Some(ix) = ix {
-            ix.reading(&query, m.loose(), charge)?;
+            ix.reading(&query, m.loose(), work)?;
         }
         let read = ix
             .map(|ix| ix.read_terms(&query, reads))
@@ -16669,7 +16668,7 @@ impl Database {
         let mut terms = crate::highlight::Terms::new(read, spec);
         if m.fuzzy > 0 || m.prefix {
             if let Some(ix) = ix {
-                for w in ix.loose_words(&query, m.loose(), reads)? {
+                for w in ix.loose_words(&query, m.loose(), reads, work)? {
                     terms.add(w);
                 }
             }
@@ -16766,7 +16765,7 @@ impl Database {
         // Charged the documents its terms' lists hold, as a ranking is.
         let charge = |n| self.examine(n);
         let charge = self.budgeted(&charge);
-        let mut ids = ix.scored(&query, m.loose(), within, charge)?;
+        let mut ids = ix.scored(&query, m.loose(), within, charge, self.worked())?;
         let scored = ids.len();
         // The filter's rows among them: the list read already, and
         // otherwise what its index names, if one does, then each row the
@@ -18302,6 +18301,11 @@ impl Database {
         crate::text::FREE
     }
 
+    #[inline(always)]
+    fn worked(&self) -> crate::text::Work<'static> {
+        crate::text::IDLE
+    }
+
     /// The browser module's facet counts by the index it has, as it did.
     #[inline(always)]
     fn entries_pay(&self, _: u64, _: usize, _: usize) -> bool {
@@ -19462,11 +19466,12 @@ where
     }
 }
 
-/// [`search`], or for a query longer than some 25 words under a budget its
-/// own copy, which charges what reading it takes
-/// ([`TextIndex::long`]): asked here, so that `search`, the walk of a
-/// loose `match` in it, is the machine code it was.
+/// [`search`], a budget's `work` told what reading the query takes: where it
+/// is told more than that, by a copy of its own ([`TextIndex::search_told`]),
+/// asked here, so that `search`, the walk of a loose `match` in it, is the
+/// machine code it was.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn ranked<F>(
     ix: &TextIndex,
     m: &Match,
@@ -19475,14 +19480,20 @@ fn ranked<F>(
     accept: F,
     within: Option<&[DocId]>,
     charge: crate::text::Charge,
+    work: crate::text::Work,
 ) -> Result<Vec<(DocId, f32)>>
 where
     F: Fn(DocId) -> bool,
 {
     #[cfg(feature = "statements")]
-    if charge.is_some() && query.len() > crate::text::charge::SHORT {
-        return ix.long(query, k, accept, within, m.loose(), charge);
+    if work.is_some() {
+        if ix.is_told(query, m.loose(), within) {
+            return ix.search_told(query, k, accept, within, m.loose(), charge, work);
+        }
+        ix.reading(query, m.loose(), work)?;
     }
+    #[cfg(not(feature = "statements"))]
+    let _ = work;
     search(ix, m, query, k, accept, within, charge)
 }
 

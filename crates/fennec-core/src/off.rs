@@ -309,7 +309,12 @@ impl TextIndex {
         match self.never {}
     }
     #[cfg(feature = "statements")]
-    pub fn long<F>(
+    pub fn is_told(&self, _: &str, _: crate::text::Loose, _: Option<&[DocId]>) -> bool {
+        match self.never {}
+    }
+    #[cfg(feature = "statements")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_told<F>(
         &self,
         query: &str,
         k: usize,
@@ -317,6 +322,7 @@ impl TextIndex {
         within: Option<&[DocId]>,
         loose: crate::text::Loose,
         charge: crate::text::Charge,
+        work: crate::text::Work,
     ) -> crate::error::Result<Vec<(DocId, f32)>>
     where
         F: Fn(DocId) -> bool,
@@ -329,6 +335,7 @@ impl TextIndex {
         loose: crate::text::Loose,
         within: Option<&[DocId]>,
         charge: crate::text::Charge,
+        work: crate::text::Work,
     ) -> crate::error::Result<Vec<DocId>> {
         match self.never {}
     }
@@ -337,7 +344,7 @@ impl TextIndex {
         &self,
         query: &str,
         loose: crate::text::Loose,
-        charge: crate::text::Charge,
+        work: crate::text::Work,
     ) -> crate::error::Result<()> {
         match self.never {}
     }
@@ -346,6 +353,7 @@ impl TextIndex {
         query: &str,
         loose: crate::text::Loose,
         reads: crate::text::Reads,
+        work: crate::text::Work,
     ) -> crate::error::Result<Vec<&str>> {
         match self.never {}
     }

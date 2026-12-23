@@ -1275,4 +1275,32 @@ mod tests {
         assert_eq!((read, hits), (500, Some(Vec::new())));
         assert!(held_to(&far, &none, 10, &|_| true, 499).1.is_none());
     }
+
+    /// A list the walk leaves behind is looked up in at every document after:
+    /// four heads each, charged where the lists are too short for the
+    /// lookups to be told as documents read.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_wide_near_is_charged_the_lists_it_looks_up_in() {
+        let (docs, light) = (6_400u64, 64u32);
+        let mut ix = SparseIndex::new();
+        for id in 0..docs {
+            // Dimension 0 in every vector, each other in one of the last.
+            let last = (docs - id) as u32;
+            let mut e = vec![(0, 1.0)];
+            e.extend((last <= light).then_some((last, 1.0)));
+            ix.insert(1 + id * 3_000, &e);
+        }
+        let mut q = vec![(0, 1e6)];
+        q.extend((1..=light).map(|i| (i, 1e-3)));
+        let (read, hits) = held_to(&ix, &q, 10, &|_| true, usize::MAX);
+        assert_eq!(hits.unwrap(), ix.search(&q, 10, &|_| true));
+        // Ten fill the page looked for at every head; past them dimension 0
+        // drives alone, each of its documents looked up in all the others.
+        // The first turns are told the documents of the lists, all of them.
+        let heads = (docs as usize - 10) * light as usize * LOOKUP;
+        let least = heads / HEADS;
+        let most = least + 2 * (docs as usize + light as usize);
+        assert!((least..most).contains(&read), "{read} of {least}");
+    }
 }

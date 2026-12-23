@@ -498,33 +498,121 @@ fn an_exact_near_of_many_dimensions_is_charged_them() {
     }
 }
 
+/// What a budget leaves uncharged, all its statements together, of what its
+/// matches do besides reading documents, in rows and in walks of the
+/// dictionary (`engine/call.rs`, `SPARE`).
+const SPARE: usize = 4_096;
+const WALKS: usize = 64;
+
+/// `n` words no document holds, 11 bytes each with the space after.
+fn absent(n: usize) -> String {
+    let w: Vec<String> = (0..n).map(|i| format!("absent{i:04}")).collect();
+    w.join(" ")
+}
+
 /// A query of more words than a sentence holds is charged what they take
 /// besides the documents their lists hold: reading them, and `highlight()`
-/// reading them again. A sentence is charged neither.
+/// reading them again.
 #[test]
 fn a_match_of_many_words_is_charged_reading_them() {
     let mut db = database("create collection d (body text @text)");
     run(&mut db, "put d {body: 'a shelf of oak'}").unwrap();
-    let words = |n: usize| {
-        let w: Vec<String> = (0..n).map(|i| format!("absent{i:04}")).collect();
-        w.join(" ")
+    // Four bytes a row.
+    let read = (10_000 * 11 - 1) / 4;
+    let words = absent(10_000);
+    for (q, read) in [
+        (format!("get d match body '{words}' limit 1"), read),
+        (
+            format!("get d select highlight(body) match body '{words}' limit 1"),
+            2 * read,
+        ),
+        (format!("get d match body '{words}' count"), read),
+    ] {
+        refused(within(&mut db, read - SPARE - 1, &q));
+        assert!(within(&mut db, read - SPARE, &q).is_ok());
+    }
+}
+
+/// A sentence, its `fuzzy` and its `highlight()` with it, is charged
+/// nothing of it, and a request asking many of them is: what is left
+/// uncharged is the request's, not each statement's. So are a held write's
+/// runs, and a call has its own.
+#[test]
+fn a_request_s_short_matches_share_what_is_left_uncharged() {
+    let mut db = database("create collection d (body text @text)");
+    let words: Vec<String> = (0..10_000).map(|i| format!("{{body: 'w{i}'}}")).collect();
+    run(&mut db, &format!("put d [{}]", words.join(", "))).unwrap();
+    run(&mut db, "put d {body: 'absentminded'}").unwrap();
+    let words = format!("{} absentminded", absent(24));
+    let q = format!("get d select highlight(body) match body '{words}' fuzzy limit 1");
+    // 25 words read twice, a walk each: 4 of the root of the words held.
+    let (text, walks) = (2 * (words.len() / 4), 50);
+    let walk = 4 * 100;
+    // And the document each reads.
+    let all = |n: usize| {
+        let past = |n: usize, spare: usize| n.saturating_sub(spare);
+        past(n * walks, WALKS) * walk + past(n * text, SPARE) + n
     };
-    let q = format!("get d match body '{}' limit 1", words(40));
+    assert!(all(1) == 1 && all(40) > 750_000);
     assert!(within(&mut db, 1, &q).is_ok());
-    // 11 bytes a word, the first 512 free, four a row.
-    let read = (10_000 * 11 - 1 - 512) / 4;
-    let q = format!("get d match body '{}' limit 1", words(10_000));
-    refused(within(&mut db, read - 1, &q));
-    assert!(within(&mut db, read, &q).is_ok());
-    let q = format!(
-        "get d select highlight(body) match body '{}' limit 1",
-        words(10_000)
-    );
-    refused(within(&mut db, 2 * read - 1, &q));
-    assert!(within(&mut db, 2 * read, &q).is_ok());
-    let q = format!("get d match body '{}' count", words(10_000));
-    refused(within(&mut db, read - 1, &q));
-    assert!(within(&mut db, read, &q).is_ok());
+    for n in [2, 40] {
+        let batch = vec![q.as_str(); n].join("; ");
+        refused(within(&mut db, all(n) - 1, &batch));
+        assert!(within(&mut db, all(n), &batch).is_ok(), "{n}");
+        // A request over, the next one's is whole again.
+        assert!(within(&mut db, 1, &q).is_ok());
+        for (rows, fits) in [(all(n), true), (all(n) - 1, false)] {
+            let _across = examined_across();
+            for _ in 1..n {
+                assert!(within(&mut db, rows, &q).is_ok());
+            }
+            assert_eq!(within(&mut db, rows, &q).is_ok(), fits, "{n}");
+        }
+    }
+    // A call's body is held to its own, and takes none of the request's.
+    run(&mut db, &format!("create statement one() as {q}")).unwrap();
+    db.set_call_max_rows(1);
+    let calls = vec!["call one()"; 40].join("; ");
+    assert!(within(&mut db, 1, &format!("{calls}; {q}")).is_ok());
+}
+
+/// A word typed with accents is asked of the rows holding it whether a
+/// scoped token reads one (`TextIndex::holds`): down its whole list where it
+/// reads none, by its ranking and again by `highlight()`, whose asking reads
+/// and tests each row. Charged of a query however short.
+#[test]
+fn a_spelling_asked_of_rows_a_token_does_not_read_is_charged() {
+    let mut db = database("create collection b (owner text @hash, body text @text(accents))");
+    let bobs = 20_000;
+    let rows = vec!["{owner: 'bob', body: 's\u{fc}tla\u{e7}'}"; bobs];
+    run(&mut db, &format!("put b [{}]", rows.join(", "))).unwrap();
+    run(&mut db, "put b {owner: 'ann', body: 'sutlac kalem'}").unwrap();
+    let mut ask = |select: &str, rows: usize| {
+        let q = format!(
+            "get b {select} where owner = 'ann' match body 'kalem s\u{fc}tla\u{e7}' limit 1"
+        );
+        let Statement::Select(mut sel) = fennec_ql::parse_one(&q).unwrap() else {
+            panic!("{q}");
+        };
+        // As a scoped token's statement is scored.
+        sel.matcher.as_mut().unwrap().within = true;
+        let _rows = examined_at_most(rows);
+        db.execute(&Statement::Select(sel))
+    };
+    // The ranking walks every spelling's list, and asks a row's place among
+    // those it reads, 80 in the time one is read: nothing past what every
+    // request is left.
+    let ranked = bobs + 10;
+    assert!(ask("select owner", ranked).is_ok());
+    // `highlight()` reads and tests each of bob's.
+    let past = ranked + bobs - SPARE;
+    refused(ask("select highlight(body)", past));
+    let r = ask("select highlight(body)", past + 1_000).unwrap();
+    let Response::Rows(r) = r else { panic!() };
+    // Both words marked: read as any spelling's, none of hers written so.
+    let mark = |a, b| Value::List(vec![Value::Int(a), Value::Int(b)]);
+    let marks = Value::List(vec![mark(0, 6), mark(7, 12)]);
+    assert_eq!(r.rows[0].values[0], marks);
 }
 
 #[test]

@@ -314,7 +314,7 @@ impl Database {
     /// again -- a connection's panic must unwind alone. [`Bound`]'s work,
     /// for a body that takes the database whole.
     pub(super) fn bounded<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let before = hold(self.call_max_rows, self.call_max_rows, Of::Call);
+        let before = hold(self.call_max_rows, SPARE, self.call_max_rows, Of::Call);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         give_back(before);
         r.unwrap_or_else(|p| std::panic::resume_unwind(p))
@@ -466,14 +466,7 @@ impl Database {
         if !ARMED.load(Relaxed) {
             return Ok(());
         }
-        let left = LEFT.get();
-        if left != usize::MAX {
-            if n > left {
-                return Err(past_rows());
-            }
-            LEFT.set(left - n);
-        }
-        Ok(())
+        charged(n)
     }
 
     /// `examine`, for a query that says what it reads as it reads it, where
@@ -484,6 +477,13 @@ impl Database {
         examine: &'a impl Fn(usize) -> Result<()>,
     ) -> crate::text::Charge<'a> {
         (self.call_room() != usize::MAX).then_some(examine)
+    }
+
+    /// The budget holding this thread's statements, if one does, told what a
+    /// ranked query does besides reading rows
+    /// (`docs/design/quotas.md#a-wide-query`).
+    pub(super) fn worked(&self) -> crate::text::Work<'static> {
+        (self.call_room() != usize::MAX).then_some(&Worked)
     }
 
     /// Whether a facet over a set of `rows` tests an index's `entries`, of
@@ -505,6 +505,59 @@ impl Database {
     pub(super) fn entries_cost(&self, rows: u64, entries: usize, values: usize) -> usize {
         (entries / ENTRIES_A_ROW as usize + values).min(rows as usize)
     }
+}
+
+/// What a budget leaves uncharged, all its statements together, of what its
+/// ranked queries do besides reading rows: their text and the rows asked how
+/// a word is spelled, and the dictionary walked for the words `fuzzy` reads.
+#[derive(Clone, Copy)]
+struct Spare {
+    rows: usize,
+    walks: usize,
+}
+
+/// A query of some 25 words, of an index holding their prefixes too, read
+/// twice, by its ranking and `highlight()`: 0.4 ms, and 30 over a
+/// dictionary of a million words. Left out of each statement instead, a
+/// `/batch` of two hundred ran 4.3 s for 3 000 rows.
+const SPARE: Spare = Spare {
+    rows: 4_096,
+    walks: 64,
+};
+
+/// This thread's budget, told of that work: what is past [`SPARE`] comes out
+/// of its rows.
+struct Worked;
+
+impl crate::text::charge::Budget for Worked {
+    fn work(&self, rows: usize) -> Result<()> {
+        let mut spare = SPARED.get();
+        let free = rows.min(spare.rows);
+        spare.rows -= free;
+        SPARED.set(spare);
+        charged(rows - free)
+    }
+
+    fn walks(&self, n: usize, rows: usize) -> Result<()> {
+        let mut spare = SPARED.get();
+        let free = n.min(spare.walks);
+        spare.walks -= free;
+        SPARED.set(spare);
+        charged((n - free).saturating_mul(rows))
+    }
+}
+
+/// `n` rows off this thread's budget, if one holds it.
+#[inline]
+fn charged(n: usize) -> Result<()> {
+    let left = LEFT.get();
+    if left != usize::MAX {
+        if n > left {
+            return Err(past_rows());
+        }
+        LEFT.set(left - n);
+    }
+    Ok(())
 }
 
 /// The entries of an index tested against a set in the time one of its rows
@@ -561,12 +614,16 @@ thread_local! {
     /// another call -- which a bound held in the database would charge, or
     /// refuse.
     static LEFT: Cell<usize> = const { Cell::new(usize::MAX) };
+    /// What this thread's budget still leaves uncharged ([`Worked`]): taken,
+    /// given back and carried as [`LEFT`] is.
+    static SPARED: Cell<Spare> = const { Cell::new(SPARE) };
     /// The bound [`LEFT`] counts down from, and whose it is: what a refusal
     /// names. Read only by one, and by [`in_call`].
     static CAP: Cell<(usize, Of)> = const { Cell::new((usize::MAX, Of::Nothing)) };
     /// Inside [`examined_across`], the rows the request's last run left,
-    /// `usize::MAX` before its first; `None` outside.
-    static CARRIED: Cell<Option<usize>> = const { Cell::new(None) };
+    /// `usize::MAX` before its first, and what it left uncharged; `None`
+    /// outside.
+    static CARRIED: Cell<Option<(usize, Spare)>> = const { Cell::new(None) };
 }
 
 /// Whether a budget, a call's or a request's, was ever taken in the
@@ -590,12 +647,13 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy)]
 struct Held {
     left: usize,
+    spare: Spare,
     cap: (usize, Of),
 }
 
-/// This thread's budget set to `left` of `cap` rows of `of`'s, [`ARMED`]
-/// set if it was not; the one it replaces handed back.
-fn hold(left: usize, cap: usize, of: Of) -> Held {
+/// This thread's budget set to `left` of `cap` rows of `of`'s and to
+/// `spare`, [`ARMED`] set if it was not; the one it replaces handed back.
+fn hold(left: usize, spare: Spare, cap: usize, of: Of) -> Held {
     // Read before it is written: written by every budget, the line moved
     // as a count's did.
     if !ARMED.load(Relaxed) {
@@ -603,6 +661,7 @@ fn hold(left: usize, cap: usize, of: Of) -> Held {
     }
     Held {
         left: LEFT.replace(left),
+        spare: SPARED.replace(spare),
         cap: CAP.replace((cap, of)),
     }
 }
@@ -610,6 +669,7 @@ fn hold(left: usize, cap: usize, of: Of) -> Held {
 /// What [`hold`] replaced put back.
 fn give_back(h: Held) {
     LEFT.set(h.left);
+    SPARED.set(h.spare);
     CAP.set(h.cap);
 }
 
@@ -620,7 +680,7 @@ struct Bound(Held);
 
 impl Bound {
     fn new(db: &Database) -> Self {
-        Bound(hold(db.call_max_rows, db.call_max_rows, Of::Call))
+        Bound(hold(db.call_max_rows, SPARE, db.call_max_rows, Of::Call))
     }
 }
 
@@ -645,8 +705,8 @@ pub fn examined_at_most(rows: usize) -> Examined {
     if rows == 0 {
         return Examined(None);
     }
-    let left = CARRIED.get().map_or(rows, |left| left.min(rows));
-    Examined(Some(hold(left, rows, Of::Request)))
+    let (left, spare) = CARRIED.get().unwrap_or((rows, SPARE));
+    Examined(Some(hold(left.min(rows), spare, rows, Of::Request)))
 }
 
 /// A request's budget, held on this thread until it is dropped
@@ -658,7 +718,7 @@ impl Drop for Examined {
         if let Some(h) = self.0 {
             // Inside `examined_across`: what this run left, the next's.
             if CARRIED.get().is_some() {
-                CARRIED.set(Some(LEFT.get()));
+                CARRIED.set(Some((LEFT.get(), SPARED.get())));
             }
             give_back(h);
         }
@@ -673,11 +733,11 @@ impl Drop for Examined {
 /// every wake, its rows charged to no one.
 #[must_use = "the runs share a budget until the guard is dropped"]
 pub fn examined_across() -> Across {
-    Across(CARRIED.replace(Some(usize::MAX)))
+    Across(CARRIED.replace(Some((usize::MAX, SPARE))))
 }
 
 /// The runs of one request held to one budget ([`examined_across`]).
-pub struct Across(Option<usize>);
+pub struct Across(Option<(usize, Spare)>);
 
 impl Drop for Across {
     fn drop(&mut self) {

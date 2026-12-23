@@ -105,18 +105,35 @@ mod counted {
     /// The charge of a query no budget holds.
     pub const FREE: Charge<'static> = None;
 
+    /// A budget, told what its ranked queries do besides reading documents,
+    /// in the rows read in that time. It leaves the first of it uncharged,
+    /// all its statements together: left out of each instead, a `/batch` of
+    /// twenty short ones was charged two hundred rows for ten seconds.
+    pub trait Budget {
+        fn work(&self, rows: usize) -> Result<()>;
+        /// `n` walks of a dictionary for a word `fuzzy` reads, each as long
+        /// as `rows` take.
+        fn walks(&self, n: usize, rows: usize) -> Result<()>;
+    }
+
+    /// Where a query a budget holds says what it does besides
+    /// ([`Budget`]), as [`Charge`] is where it says what it reads.
+    pub type Work<'a> = Option<&'a dyn Budget>;
+
+    /// The work of a query no budget holds.
+    pub const IDLE: Work<'static> = None;
+
     /// The most documents a ranking a budget holds looks at between two
     /// charges ([`Read`]), so the furthest past the bound it is refused.
     #[cfg(any(feature = "text", feature = "sparse"))]
     pub(crate) const TURN: usize = 1024;
 
-    /// The lists, and the words `fuzzy` walks the dictionary for, a query
-    /// has before what it does besides reading documents is charged: under
-    /// it that takes less than the documents, or a few milliseconds.
+    /// The lists a query has before the heads its walk looks at are charged:
+    /// under it they take less than the documents.
     pub(crate) const WIDE: usize = 32;
 
-    /// The bytes of a query's text charged nothing to read: some 25 words of
-    /// any language.
+    /// The bytes of a query's text whose words are looked for among each
+    /// other in less than the text is charged for, 25 us at the most.
     pub(crate) const SHORT: usize = 512;
 
     /// What a wide query does in the time a row is read, 96 ns on an Apple
@@ -165,48 +182,68 @@ mod counted {
     }
 
     /// The rows a scoped token reads, asked one at a time whether they hold
-    /// a word as it was typed (`TextIndex::holds`): charged where the query
-    /// is long, as the words of one no row of the token's holds are each
-    /// asked of every row holding them. Past the budget every row is said
-    /// to hold it, so that no list is asked further of a query refused
-    /// ([`Self::told`]).
+    /// a word as it was typed (`TextIndex::holds`), charged: a word none of
+    /// them holds so is asked of every row that does, whoever's. Past the
+    /// budget every row is said to hold it, so that no list is asked
+    /// further of a query refused ([`Self::told`]).
     pub(crate) struct Asked<'a> {
-        charge: Charge<'a>,
+        work: Work<'a>,
         /// The rows asked in the time one is read.
         a_row: usize,
+        /// Asked, and not charged yet.
         asked: Cell<usize>,
         refused: OnceCell<Error>,
     }
 
     impl<'a> Asked<'a> {
-        pub fn new(query: &str, charge: Charge<'a>, a_row: usize) -> Self {
+        pub fn new(work: Work<'a>, a_row: usize) -> Self {
             Asked {
-                charge: charge.filter(|_| query.len() > SHORT),
+                work,
                 a_row,
                 asked: Cell::new(0),
                 refused: OnceCell::new(),
             }
         }
 
+        /// Asked by a search of `within`.
+        pub fn among(work: Work<'a>, within: Option<&[DocId]>) -> Self {
+            Self::new(work, Self::a_row(within.unwrap_or(&[])))
+        }
+
+        /// The searches of `within` made in the time a row is read: 3.5 ns
+        /// each of ten rows, 19 of half a million.
+        pub fn a_row(within: &[DocId]) -> usize {
+            80 / within.len().max(2).ilog2() as usize
+        }
+
         /// One more row to ask: whether the budget is past.
         #[inline]
         pub fn past(&self) -> bool {
-            self.charge.is_some() && self.one()
+            self.work.is_some() && self.one()
         }
 
         fn one(&self) -> bool {
             let n = self.asked.get() + 1;
             self.asked.set(n);
-            if n.is_multiple_of(1024) && self.refused.get().is_none() {
-                if let Some(Err(e)) = self.charge.map(|c| c(1024 / self.a_row)) {
-                    let _ = self.refused.set(e);
-                }
+            if n >= 1_024 {
+                self.tell();
             }
             self.refused.get().is_some()
         }
 
+        fn tell(&self) {
+            let n = self.asked.get();
+            self.asked.set(n % self.a_row);
+            if let (Some(work), None) = (self.work, self.refused.get()) {
+                if let Err(e) = work.work(n / self.a_row) {
+                    let _ = self.refused.set(e);
+                }
+            }
+        }
+
         /// The refusal, where a row was asked past the budget.
         pub fn told(&mut self) -> Result<()> {
+            self.tell();
             self.refused.take().map_or(Ok(()), Err)
         }
     }
@@ -435,6 +472,8 @@ mod free {
 
     pub type Charge<'a> = std::marker::PhantomData<&'a ()>;
     pub const FREE: Charge<'static> = std::marker::PhantomData;
+    pub type Work<'a> = std::marker::PhantomData<&'a ()>;
+    pub const IDLE: Work<'static> = std::marker::PhantomData;
 
     #[cfg(feature = "text")]
     pub(crate) struct Sorts;
