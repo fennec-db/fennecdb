@@ -600,7 +600,7 @@ fn a_spelling_asked_of_rows_a_token_does_not_read_is_charged() {
         db.execute(&Statement::Select(sel))
     };
     // The ranking walks every spelling's list, and asks a row's place among
-    // those it reads, 80 in the time one is read: nothing past what every
+    // those it reads, 96 in the time one is read: nothing past what every
     // request is left.
     let ranked = bobs + 10;
     assert!(ask("select owner", ranked).is_ok());

@@ -71,12 +71,12 @@ impl Loose {
 }
 
 /// The rows a statement reads, where it reads fewer than the index holds,
-/// as a test of a row: a scoped token's `match`, the rows its filter
-/// selects ([`crate::query::Match::within`]). `None`: every row. Under
+/// as whether it reads one of a list's: a scoped token's `match`, the rows
+/// its filter selects ([`crate::query::Match::within`]). `None`: every row. Under
 /// `@text(accents)` it decides whether a word typed with accents reads its
 /// spelling, which only a row the statement reads may decide
 /// (`TextIndex::holds`).
-pub type Reads<'a> = Option<&'a dyn Fn(DocId) -> bool>;
+pub type Reads<'a> = Option<&'a dyn Fn(&[DocId]) -> bool>;
 
 /// The most words of an index one word of a query may reach through
 /// `fuzzy` or `prefix`, itself among them. Past it the query is refused,
@@ -850,14 +850,15 @@ impl TextIndex {
         let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
         #[cfg(feature = "statements")]
         let mut asked = charge::Asked::among(work, within);
-        let test = |d: DocId| {
+        let test = |docs: &[DocId]| {
+            let mine = |d| within.is_some_and(|w| w.binary_search(&d).is_ok());
             #[cfg(feature = "statements")]
-            if asked.past() {
-                return true;
-            }
-            within.is_some_and(|w| w.binary_search(&d).is_ok())
+            let read = asked.any(docs, mine);
+            #[cfg(not(feature = "statements"))]
+            let read = docs.iter().any(|&d| mine(d));
+            read
         };
-        let reads = within.map(|_| &test as &dyn Fn(DocId) -> bool);
+        let reads = within.map(|_| &test as &dyn Fn(&[DocId]) -> bool);
         #[cfg(feature = "statements")]
         self.reading(query, loose, work)?;
         let read = match loose.is_plain() {
@@ -956,8 +957,10 @@ impl TextIndex {
         // The browser holds no scoped token to ask for it: left in, the
         // counting was 151 bytes brotli of its module.
         let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
-        let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
-        let reads = within.map(|_| &test as &dyn Fn(DocId) -> bool);
+        let test = |docs: &[DocId]| {
+            within.is_some_and(|w| docs.iter().any(|d| w.binary_search(d).is_ok()))
+        };
+        let reads = within.map(|_| &test as &dyn Fn(&[DocId]) -> bool);
         let qtf = self.query_terms(query, reads);
         let (n, avgdl) = self.counted(within);
         let mut cursors: Vec<Cursor> = Vec::with_capacity(qtf.len());
@@ -1042,7 +1045,7 @@ impl TextIndex {
     fn holds(&self, t: &str, reads: Reads) -> bool {
         self.postings
             .get(t)
-            .is_some_and(|l| reads.is_none_or(|r| l.docs.iter().any(|&d| r(d))))
+            .is_some_and(|l| reads.is_none_or(|r| r(l.docs)))
     }
 
     /// The terms `query` reads (`query_terms`), what `highlight()` marks.
@@ -1124,8 +1127,10 @@ impl TextIndex {
             return self.search_charged(query, k, accept, within, charge);
         }
         let within = within.filter(|_| cfg!(not(target_arch = "wasm32")));
-        let test = |d: DocId| within.is_some_and(|w| w.binary_search(&d).is_ok());
-        let reads = within.map(|_| &test as &dyn Fn(DocId) -> bool);
+        let test = |docs: &[DocId]| {
+            within.is_some_and(|w| docs.iter().any(|d| w.binary_search(d).is_ok()))
+        };
+        let reads = within.map(|_| &test as &dyn Fn(&[DocId]) -> bool);
         let read = self.loose_read(query, loose, reads)?;
         if k == 0 || self.lengths.len() == 0 {
             return Ok(Vec::new());
@@ -1215,8 +1220,9 @@ impl TextIndex {
     {
         self.reading(query, loose, work)?;
         let mut asked = charge::Asked::among(work, within);
-        let test = |d: DocId| asked.past() || within.is_some_and(|w| w.binary_search(&d).is_ok());
-        let reads = within.map(|_| &test as &dyn Fn(DocId) -> bool);
+        let mine = |d| within.is_some_and(|w| w.binary_search(&d).is_ok());
+        let test = |docs: &[DocId]| asked.any(docs, mine);
+        let reads = within.map(|_| &test as &dyn Fn(&[DocId]) -> bool);
         let read = match loose.is_plain() {
             true => None,
             false => Some(self.loose_read(query, loose, reads)?),
@@ -2088,7 +2094,8 @@ mod tests {
 
     /// Every document a plain `query` scores above zero.
     fn matching(ix: &TextIndex, query: &str) -> Vec<DocId> {
-        ix.scored(query, Loose::default(), None, FREE, IDLE).unwrap()
+        ix.scored(query, Loose::default(), None, FREE, IDLE)
+            .unwrap()
     }
 
     #[test]
@@ -2406,7 +2413,8 @@ mod tests {
         let (without, with) = (index("köfte"), index("sütlaç"));
         let alice: &[DocId] = &[1, 3];
         let test = |d: DocId| alice.contains(&d);
-        let reads: Reads = Some(&test);
+        let any = |docs: &[DocId]| docs.iter().any(|&d| test(d));
+        let reads: Reads = Some(&any);
         let fuzzy = Loose {
             fuzzy: 1,
             prefix: false,
@@ -3415,8 +3423,13 @@ mod tests {
             prefix: true,
         };
         assert_eq!(loose("datbas", both), [1, 2]);
-        assert_eq!(ix.scored("databasse", fuzzy(), None, FREE, IDLE).unwrap(), [1, 2]);
-        let mut words = ix.loose_words("databasse indexes", fuzzy(), None, IDLE).unwrap();
+        assert_eq!(
+            ix.scored("databasse", fuzzy(), None, FREE, IDLE).unwrap(),
+            [1, 2]
+        );
+        let mut words = ix
+            .loose_words("databasse indexes", fuzzy(), None, IDLE)
+            .unwrap();
         words.sort_unstable();
         assert_eq!(words, ["database", "databases"]);
     }

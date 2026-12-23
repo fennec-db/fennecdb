@@ -519,7 +519,7 @@ struct Spare {
 /// A query of some 25 words, of an index holding their prefixes too, read
 /// twice, by its ranking and `highlight()`: 0.4 ms, and 30 over a
 /// dictionary of a million words. Left out of each statement instead, a
-/// `/batch` of two hundred ran 4.3 s for 3 000 rows.
+/// `/batch` of two hundred ran 4.2 s within 5 000 rows.
 const SPARE: Spare = Spare {
     rows: 4_096,
     walks: 64,

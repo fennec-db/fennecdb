@@ -108,7 +108,7 @@ mod counted {
     /// A budget, told what its ranked queries do besides reading documents,
     /// in the rows read in that time. It leaves the first of it uncharged,
     /// all its statements together: left out of each instead, a `/batch` of
-    /// twenty short ones was charged two hundred rows for ten seconds.
+    /// twenty short ones ran 15 s within 5 000 rows.
     pub trait Budget {
         fn work(&self, rows: usize) -> Result<()>;
         /// `n` walks of a dictionary for a word `fuzzy` reads, each as long
@@ -181,17 +181,18 @@ mod counted {
         }
     }
 
-    /// The rows a scoped token reads, asked one at a time whether they hold
-    /// a word as it was typed (`TextIndex::holds`), charged: a word none of
-    /// them holds so is asked of every row that does, whoever's. Past the
-    /// budget every row is said to hold it, so that no list is asked
-    /// further of a query refused ([`Self::told`]).
+    /// The rows asked between two charges ([`Asked`]).
+    const ASKED: usize = 1_024;
+
+    /// The rows a scoped token reads, asked whether one of them holds a word
+    /// as it was typed ([`super::super::Reads`]), charged: a word none of
+    /// them holds so is asked of every row that does, whoever's.
     pub(crate) struct Asked<'a> {
         work: Work<'a>,
         /// The rows asked in the time one is read.
         a_row: usize,
-        /// Asked, and not charged yet.
-        asked: Cell<usize>,
+        /// Asked past the last row charged.
+        over: Cell<usize>,
         refused: OnceCell<Error>,
     }
 
@@ -200,7 +201,7 @@ mod counted {
             Asked {
                 work,
                 a_row,
-                asked: Cell::new(0),
+                over: Cell::new(0),
                 refused: OnceCell::new(),
             }
         }
@@ -210,40 +211,36 @@ mod counted {
             Self::new(work, Self::a_row(within.unwrap_or(&[])))
         }
 
-        /// The searches of `within` made in the time a row is read: 3.5 ns
-        /// each of ten rows, 19 of half a million.
+        /// The searches of `within` charged as a row read: 1.9 ns each of
+        /// ten rows, 5.2 of a thousand and 13 of half a million, 53 to 71
+        /// a row charged.
         pub fn a_row(within: &[DocId]) -> usize {
-            80 / within.len().max(2).ilog2() as usize
+            96 / within.len().max(2).ilog2() as usize
         }
 
-        /// One more row to ask: whether the budget is past.
-        #[inline]
-        pub fn past(&self) -> bool {
-            self.work.is_some() && self.one()
-        }
-
-        fn one(&self) -> bool {
-            let n = self.asked.get() + 1;
-            self.asked.set(n);
-            if n >= 1_024 {
-                self.tell();
-            }
+        /// Whether `reads` passes one of `docs`. Past the budget one is said
+        /// to, so that no list is asked further of a query refused
+        /// ([`Self::told`]).
+        pub fn any(&self, docs: &[DocId], reads: impl Fn(DocId) -> bool) -> bool {
             self.refused.get().is_some()
+                || docs.chunks(ASKED).any(|some| {
+                    let at = some.iter().position(|&d| reads(d));
+                    self.past(at.map_or(some.len(), |i| i + 1)) || at.is_some()
+                })
         }
 
-        fn tell(&self) {
-            let n = self.asked.get();
-            self.asked.set(n % self.a_row);
-            if let (Some(work), None) = (self.work, self.refused.get()) {
-                if let Err(e) = work.work(n / self.a_row) {
-                    let _ = self.refused.set(e);
-                }
+        /// `n` more were asked: whether the budget is past.
+        fn past(&self, n: usize) -> bool {
+            let n = self.over.get() + n;
+            self.over.set(n % self.a_row);
+            match self.work.map(|w| w.work(n / self.a_row)) {
+                Some(Err(e)) => self.refused.set(e).is_ok(),
+                _ => false,
             }
         }
 
-        /// The refusal, where a row was asked past the budget.
+        /// The refusal, if the rows asked were past the budget.
         pub fn told(&mut self) -> Result<()> {
-            self.tell();
             self.refused.take().map_or(Ok(()), Err)
         }
     }

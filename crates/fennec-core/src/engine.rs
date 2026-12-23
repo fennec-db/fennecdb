@@ -16646,16 +16646,19 @@ impl Database {
         #[cfg(feature = "statements")]
         let mut asked = crate::text::charge::Asked::new(work, 1);
         #[cfg(not(target_arch = "wasm32"))]
-        let seen = |d: DocId| {
+        let seen = |docs: &[DocId]| {
+            let mine = |d| {
+                let test = test.as_ref();
+                test.is_some_and(|t| t.matches(d, ctx).unwrap_or(false))
+            };
             #[cfg(feature = "statements")]
-            if asked.past() {
-                return true;
-            }
-            test.as_ref()
-                .is_some_and(|t| t.matches(d, ctx).unwrap_or(false))
+            let read = asked.any(docs, mine);
+            #[cfg(not(feature = "statements"))]
+            let read = docs.iter().any(|&d| mine(d));
+            read
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let reads = test.as_ref().map(|_| &seen as &dyn Fn(DocId) -> bool);
+        let reads = test.as_ref().map(|_| &seen as &dyn Fn(&[DocId]) -> bool);
         #[cfg(target_arch = "wasm32")]
         let reads: crate::text::Reads = None;
         #[cfg(feature = "statements")]
