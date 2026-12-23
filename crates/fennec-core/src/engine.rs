@@ -15432,34 +15432,28 @@ impl Database {
             };
             self.examine(rows.saturating_mul(each))?;
         }
+        // The rows by a list of them, a filter's its own: not every row of
+        // the collection asked whether the filter's list holds it. In the
+        // browser module every row walked, as a list of them all may be
+        // past its memory (`build_ids`).
+        #[cfg(not(target_arch = "wasm32"))]
+        let every;
+        #[cfg(not(target_arch = "wasm32"))]
+        let ids = match &allowed {
+            Some(l) => l.iter().copied(),
+            None => {
+                every = c.store.ids();
+                every.iter().copied()
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let ids = c.store.iter_ids().filter(|&id| accept(id));
         let mut hits = Vec::new();
-        let mut scored = |id: DocId| -> Result<()> {
+        for id in ids {
             if let Some(Value::Sparse(_, e)) = c.store.read_field(id, pos)? {
                 if let Some(score) = crate::sparse::dot(&e, &q) {
                     hits.push((id, score as f32));
                 }
-            }
-            Ok(())
-        };
-        // A filter's rows by its list of them, not every row by whether the
-        // list holds it.
-        #[cfg(not(target_arch = "wasm32"))]
-        match &allowed {
-            Some(l) => {
-                for &id in l {
-                    scored(id)?;
-                }
-            }
-            None => {
-                for id in c.store.iter_ids() {
-                    scored(id)?;
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        for id in c.store.iter_ids() {
-            if accept(id) {
-                scored(id)?;
             }
         }
         hits.sort_by(best_first);
