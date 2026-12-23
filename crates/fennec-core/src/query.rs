@@ -2553,6 +2553,7 @@ impl Made {
 
     /// `bytes` more, refused past the limit: asked before they are made
     /// where their length is known.
+    #[inline(never)]
     pub fn more(&mut self, bytes: usize) -> Result<()> {
         self.bytes = self.bytes.saturating_add(bytes);
         const _: () = assert!(MAX_MADE_OVER == 32 << 20, "the words name the limit");
@@ -2568,11 +2569,11 @@ impl Made {
 
     /// `v`, worked out for a row by an expression the statement gave
     /// `given` bytes: at most those came of it, the rest being the row's.
-    #[inline]
+    #[inline(always)]
     pub fn value(&mut self, v: &Value, given: usize) -> Result<()> {
-        match given > 0 && v.is_long() {
-            true => self.more(v.held_bytes().min(given)),
-            false => Ok(()),
+        match given {
+            0 => Ok(()),
+            _ => self.more(v.held_bytes().min(given)),
         }
     }
 
