@@ -640,6 +640,11 @@ pub(super) struct Folding<'q> {
     outs: Vec<Out>,
     having: Option<Expr>,
     list: &'q [Column],
+    /// The memory the statement gives each group's keys, folds and columns,
+    /// which the group holds at the most, past what a row may take uncounted
+    /// ([`MADE_FREE`]): 0 for the few most lists give.
+    given: usize,
+    made: Made,
 }
 
 /// The groups rows were folded into: emptied for each parent of a
@@ -674,6 +679,12 @@ pub(super) struct Answered {
     values: Vec<Value>,
     key_values: Vec<Value>,
     n: usize,
+}
+
+/// What a value `count(distinct ...)` keeps, `len` bytes encoded as it is
+/// held, has of the `given` its statement gives a group.
+fn of_a_distinct(given: usize, len: usize) -> usize {
+    given.min(len.saturating_sub(MADE_FREE))
 }
 
 impl<'q> Folding<'q> {
@@ -791,6 +802,11 @@ impl<'q> Folding<'q> {
         rd.env.push(Value::Bool(true));
         let counted = rd.env.len() - 1;
         let args: Vec<usize> = items.iter().map(|it| it.arg.unwrap_or(counted)).collect();
+        read.extend(list.iter().map(|c| &c.expr));
+        let each = given_each(&read, params);
+        // A group holds its keys, and its folds until its row takes them.
+        let sum = |of: std::ops::Range<usize>| each[of].iter().sum::<usize>();
+        let given = sum(0..nk) + sum(nk..nk + ni).max(sum(nk + ni..each.len()));
         Ok(Folding {
             rd,
             keys,
@@ -802,7 +818,18 @@ impl<'q> Folding<'q> {
             outs,
             having,
             list,
+            given: given.saturating_sub(MADE_FREE),
+            made: Made::past(given),
         })
+    }
+
+    /// `n` groups more, each holding what the statement gives it.
+    #[inline]
+    fn more(&mut self, n: usize) -> Result<()> {
+        match self.given {
+            0 => Ok(()),
+            given => self.made.more(given.saturating_mul(n)),
+        }
     }
 
     /// The list's column names.
@@ -826,6 +853,85 @@ impl<'q> Folding<'q> {
 
     /// Folds the rows `ids` into `g`, the group of each by its keys.
     pub(super) fn fold(
+        &mut self,
+        g: &mut Groups,
+        ids: &[DocId],
+        reg: &Registry,
+        clock: Option<i64>,
+    ) -> Result<()> {
+        if self.keys.is_empty() {
+            self.more(1)?;
+        }
+        // A list the statement gives much is asked a row at a time whether
+        // the rest is to be counted first; every other's rows are not.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.given != 0 {
+            for (i, id) in ids.iter().enumerate() {
+                self.fold_rows(g, std::slice::from_ref(id), reg, clock)?;
+                if self.made.rest_due() {
+                    self.count_rest(g, &ids[i + 1..], reg, clock)?;
+                }
+            }
+            return Ok(());
+        }
+        self.fold_rows(g, ids, reg, clock)
+    }
+
+    /// What the rows `left` would add to `g`, counted and none of it kept
+    /// ([`Made::rest_due`]): a group or a distinct value `g` does not hold
+    /// is told from the others by its key's hash, so that two of one hash
+    /// are counted as one -- never more than the rows themselves would be.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    fn count_rest(
+        &mut self,
+        g: &Groups,
+        left: &[DocId],
+        reg: &Registry,
+        clock: Option<i64>,
+    ) -> Result<()> {
+        let mut made = self.made.clone();
+        let mut new = std::collections::HashSet::new();
+        let mut key = Vec::new();
+        for &id in left {
+            if !self.rd.read(id, reg, clock)? {
+                continue;
+            }
+            let env = &self.rd.env;
+            key.clear();
+            for (t, f) in self.terms.iter().zip(&self.key_folds) {
+                encode_folded(&mut key, &env[*t], *f);
+            }
+            let held = match self.keys.is_empty() {
+                true => Some(0),
+                false => g.index.get(&key).map(|n| n.first().unwrap_or(0) as u32),
+            };
+            let group = crate::hll::hash(&key);
+            if held.is_none() && new.insert((usize::MAX, group)) {
+                made.more(self.given)?;
+            }
+            for (i, item) in self.items.iter().enumerate() {
+                let (Fold::Distinct(_, fold), v) = (&item.start, &env[self.args[i]]) else {
+                    continue;
+                };
+                if v.is_null() {
+                    continue;
+                }
+                key.clear();
+                key.extend_from_slice(&(i as u32).to_le_bytes());
+                key.extend_from_slice(&held.unwrap_or(u32::MAX).to_le_bytes());
+                encode_folded(&mut key, v, *fold);
+                let value = crate::hll::hash(&key) ^ group;
+                if !g.seen.contains_key(key.as_slice()) && new.insert((i, value)) {
+                    made.more(of_a_distinct(self.given, key.len()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn fold_rows(
         &mut self,
         g: &mut Groups,
         ids: &[DocId],
@@ -864,6 +970,9 @@ impl<'q> Folding<'q> {
                         let n = match g.index.get(&g.key) {
                             Some(n) => n.first().unwrap_or(0) as usize,
                             None => {
+                                if self.given != 0 {
+                                    self.made.more(self.given)?;
+                                }
                                 g.index.insert(g.key.clone(), Bucket::one(g.n as DocId));
                                 for t in &self.terms {
                                     g.key_values.push(env[*t].clone());
@@ -891,7 +1000,12 @@ impl<'q> Folding<'q> {
                 let v = &env[arg];
                 if !fold.add(v)? {
                     let by = self.items[i].by.map(|b| &env[b]);
-                    fold.row_held(v, by, id, (i, at), &mut g.seen, &mut g.dkey)?
+                    let seen = g.seen.len();
+                    fold.row_held(v, by, id, (i, at), &mut g.seen, &mut g.dkey)?;
+                    // A value more in the query's set of them.
+                    if self.given != 0 && g.seen.len() > seen {
+                        self.made.more(of_a_distinct(self.given, g.dkey.0.len()))?;
+                    }
                 }
             }
         }
@@ -913,19 +1027,24 @@ impl<'q> Folding<'q> {
         let (nk, ni, n) = (self.keys.len(), self.items.len(), g.n);
         let width = self.list.len();
         let mut values: Vec<Value> = Vec::with_capacity(n * width);
+        // The parameters stay where they are from group to group: copied
+        // for each, one of 1 MB was a gigabyte copied for a thousand.
         let mut env: Vec<Value> = Vec::with_capacity(nk + ni + params.len());
+        env.resize(nk + ni, Value::Null);
+        env.extend_from_slice(params);
         let mut folds = g.folds.drain(..);
         let mut passed: Vec<Value> = Vec::new();
         let sifted = self.having.is_some() || keep.is_some();
         for at in 0..n {
-            env.clear();
-            env.extend_from_slice(&g.key_values[at * nk..at * nk + nk]);
+            env.truncate(nk + ni + params.len());
+            for (i, k) in g.key_values[at * nk..at * nk + nk].iter().enumerate() {
+                env[i] = k.clone();
+            }
             // A loop: `extend` over the folds' `take` was 0.3 KB more of
             // the browser module.
-            for f in folds.by_ref().take(ni) {
-                env.push(f.value());
+            for (i, f) in folds.by_ref().take(ni).enumerate() {
+                env[nk + i] = f.value();
             }
-            env.extend_from_slice(params);
             for out in &self.outs {
                 values.push(match out {
                     Out::Key(j) => env[*j].clone(),
@@ -1325,6 +1444,14 @@ impl Database {
         let mut f = Folding::new(child, &l.aggregate, &l.group, l.having.as_ref(), params)?;
         let mut g = Groups::default();
         let grouped = !l.group.is_empty();
+        // Ungrouped, each parent holds one row of the list, so what they come
+        // to is known here: refused at the last of them, a request held the
+        // 256 MiB, and four at once a server's gigabyte.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !grouped {
+            let all = f.given.saturating_mul(parents.len());
+            f.made.clone().more(all)?;
+        }
         let (limit, offset) = (l.limit.map(|n| n.at(params)), l.offset.at(params));
         // Ungrouped, the children are picked as the level's rows would be;
         // grouped, every child is folded and the groups paged.
@@ -1359,6 +1486,7 @@ impl Database {
         for i in 0..parents.len() {
             let kin = steps[depth].kin(parents.at(i))?;
             if let Some(j) = memo.get(&kin) {
+                f.more(groups[j as usize].len())?;
                 let (again, n) = (groups[j as usize].clone(), folded[j as usize]);
                 (children, answered) = (children + n, answered + again.len());
                 folded.push(n);

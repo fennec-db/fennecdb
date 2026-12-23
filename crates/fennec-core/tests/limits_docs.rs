@@ -319,6 +319,53 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             ]),
         ),
         row(
+            "what a statement makes for one row",
+            vec![n(query::MAX_MADE)],
+            "query::MAX_MADE",
+            Held::Driven(&[
+                (
+                    "crates/fennec-core/tests/made.rs",
+                    "a_text_is_joined_up_to_the_limit",
+                ),
+                (
+                    "crates/fennec-core/tests/made.rs",
+                    "an_object_is_put_into_itself_up_to_the_limit",
+                ),
+                (
+                    "crates/fennec-core/tests/made.rs",
+                    "a_tag_is_short_and_a_marked_text_held_to_the_limit",
+                ),
+            ]),
+        ),
+        row(
+            "what a statement makes over all its rows",
+            vec![n(query::MAX_MADE_OVER)],
+            "query::MAX_MADE_OVER",
+            Held::Driven(&[
+                (
+                    "crates/fennec-core/tests/made.rs",
+                    "marks_add_up_over_the_rows",
+                ),
+                (
+                    "crates/fennec-core/tests/made.rs",
+                    "a_parameter_is_copied_into_so_many_rows",
+                ),
+                (
+                    "crates/fennec-core/tests/made.rs",
+                    "what_a_set_makes_adds_up_over_its_rows",
+                ),
+            ]),
+        ),
+        row(
+            "a tag of highlight() or snippet(), its ellipsis",
+            vec![n(query::MAX_TAG)],
+            "query::MAX_TAG",
+            Held::Driven(&[(
+                "crates/fennec-core/tests/made.rs",
+                "a_tag_is_short_and_a_marked_text_held_to_the_limit",
+            )]),
+        ),
+        row(
             "values of one facet",
             vec![n(query::MAX_FACET_VALUES)],
             "query::MAX_FACET_VALUES",
@@ -525,16 +572,31 @@ fn rows(problems: &mut Vec<String>) -> Vec<Row> {
             ),
         ),
         row(
+            "a row's id",
+            vec![1.0, i64::MAX as f64],
+            "1 and i64::MAX",
+            Held::Driven(&[(
+                "crates/fennec-core/tests/far_ids.rs",
+                "no_new_row_is_given_an_id_past_the_last",
+            )]),
+        ),
+        row(
             "gap in an externally given id",
             vec![src("crates/fennec-core/src/store.rs", "", "const MAX_DENSE_GAP: u64 = ")],
             "store.rs's MAX_DENSE_GAP",
             Held::Path(
                 "within it the dense array grows, past it the id goes into the sparse map, \
                  found either way: a path, not a refusal",
-                &[(
-                    "crates/fennec-core/src/store.rs",
-                    "a_gap_of_4096_grows_the_dense_array_and_one_more_does_not",
-                )],
+                &[
+                    (
+                        "crates/fennec-core/src/store.rs",
+                        "a_gap_of_4096_grows_the_dense_array_and_one_more_does_not",
+                    ),
+                    (
+                        "crates/fennec-core/src/store.rs",
+                        "ids_a_gap_apart_take_room_in_proportion_to_them",
+                    ),
+                ],
             ),
         ),
         row(

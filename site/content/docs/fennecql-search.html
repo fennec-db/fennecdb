@@ -430,8 +430,8 @@ get articles select title, snippet(body, 20, $2, $3, $4) match body $1 limit 10
     list of <code>[start, end]</code> pairs; <code>snippet(body, 20)</code> is
     <code>{"text": …, "marks": [[start, end], …]}</code>.</li>
   <li><b>With tags you get the marked text</b>, each mark between the two
-    values you pass — literals or parameters. The engine adds no markup of
-    its own and escapes nothing.</li>
+    values you pass — literals or parameters, 1 024 bytes each at most. The
+    engine adds no markup of its own and escapes nothing.</li>
   <li><b>Offsets count UTF-16 code units</b>, what a JavaScript, Java,
     Kotlin, C#, Dart or Swift <code>NSString</code> index counts:
     <code>text.slice(start, end)</code> is the marked word.</li>

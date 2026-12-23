@@ -6,7 +6,7 @@
 use crate::collate::{Collation, TextOrder};
 use crate::error::{Error, Result};
 use crate::schema::Schema;
-use crate::value::{DocId, Value};
+use crate::value::{DocId, Value, SLOT};
 use std::cmp::Ordering;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +194,23 @@ impl Expr {
     #[inline(never)]
     pub fn duplicate(&self) -> Expr {
         self.clone()
+    }
+
+    /// The memory its value may have of the statement itself: its literals'
+    /// and its parameters', past their places ([`Value::held`]), each as
+    /// often as it is written. None of what answers a number or a bool: the
+    /// least distance of each document's passages to `$1`, a vector of 6 KB,
+    /// is no 6 KB a document.
+    pub(crate) fn given(&self, params: &[Value]) -> usize {
+        match self {
+            Expr::Lit(v) => v.held(SLOT),
+            Expr::Param(i) => params.get(*i).map_or(0, |v| v.held(SLOT)),
+            Expr::Arith(ArithOp::Add, a, b) => a.given(params) + b.given(params),
+            Expr::Call(f, args) if !MEASURES.contains(&f.as_str()) => {
+                args.iter().map(|a| a.given(params)).sum()
+            }
+            _ => 0,
+        }
     }
 
     /// How deep it is ([`MAX_EXPR_DEPTH`]): the nodes on its longest path
@@ -841,6 +858,9 @@ pub fn arith(op: ArithOp, l: &Value, r: &Value) -> Result<Value> {
         // texts: `"n" + 1` stays a type error, as a number made text
         // silently would hide the mistake a typed field exists to catch.
         (Value::Text(a), Value::Text(b)) if op == ArithOp::Add => {
+            if a.len() + b.len() > MAX_MADE {
+                return Err(past_made("`+` would join"));
+            }
             let mut s = String::with_capacity(a.len() + b.len());
             s.push_str(a);
             s.push_str(b);
@@ -2139,6 +2159,10 @@ pub const AGGREGATES: [&str; 10] = [
     "hll_combine",
 ];
 
+/// The functions whose answer is a number or a bool, whatever they are given
+/// ([`Expr::given`]).
+const MEASURES: [&str; 6] = ["cosine", "l2", "dot", "len", "distance", "within"];
+
 /// The most distinct values a query's `count(distinct ...)` items hold
 /// between them, over all their groups. Each is its encoding in a hash
 /// map, about 60 to 70 bytes with the map's own -- some 70 MB at the
@@ -2479,6 +2503,172 @@ impl Facet {
         }
     }
 }
+
+/// The most memory a statement makes for one row out of values it was given
+/// or the row holds ([`Value::held`]): the text a `+` joins, the text a
+/// `highlight()` marks, what a `set` writes into a row of the row's own
+/// values -- a value it was given, `new.body` or `coalesce($1, body)`, is as
+/// long as it came. Their lengths multiply where a request's bytes only add
+/// up: `set t {s: s + s}` 23 times over, 600 bytes, made of 80 KB a text of
+/// 640 GB, `set t {m.a: m, m.b: m}` the like of an object, and a tag of 1 MB
+/// went around each word of a page -- each the process gone, for a caller
+/// allowed to write or read one row. What a document may hold is not less
+/// for it: a value a `put` or a `set` is given is as long as it came. 16
+/// MiB, MongoDB's whole document, or half a million values of no length:
+/// making a row holds it several times over, 0.4 GB at 64.
+pub const MAX_MADE: usize = 16 << 20;
+
+/// The refusal of what would make more than [`MAX_MADE`], `does` naming it.
+#[cold]
+#[inline(never)]
+pub(crate) fn past_made(does: &str) -> Error {
+    const _: () = assert!(MAX_MADE == 16 << 20, "the words name the limit");
+    Error::Query(crate::declared::cat(&[
+        does,
+        " more than 16 MiB, the most a statement makes for one row",
+    ]))
+}
+
+/// The most memory a statement makes over all its rows: what its literals
+/// and its parameters put into each, the tags around a text's marks, what
+/// its `set`s make its rows grow by in the store, past what it was given and
+/// [`MADE_FREE`] a row of an answer. Each row was within [`MAX_MADE`] and
+/// their number multiplied it: 5 000 rows of 4 KB
+/// marked with two tags of 1 KB, 2 KB of a request, `select $1 as x` of a
+/// parameter of 1 MB over 2 000 rows, a text joined with itself 20 times
+/// over 200 -- each the process gone. What rows hold themselves is not
+/// counted, an answer's ceiling being the server's
+/// (`docs/design/http.md#an-answers-ceiling`); nor is what the statement was
+/// given, once: a parameter goes into one row however long it came. As much
+/// as an answer holds by default (`--http-max-answer-bytes`): at 32 MiB
+/// `set t {b: a}`, a new field filled from another over a table of text,
+/// was refused from 32 MB on, which v0.2.0 answered up to some 100 MB a
+/// gigabyte of memory. A read past an eighth of it counts the rows left
+/// before it keeps one more ([`Made::rest_due`]), and a `set` spills
+/// its rows into the file as it goes (`Database::spill_when_due`), so that
+/// neither holds the whole of it on its way to being refused.
+pub const MAX_MADE_OVER: usize = 256 << 20;
+
+/// The bytes a statement may put into each row uncounted, about what a row
+/// of an answer takes itself: `slug + '.html'` pays nothing for the count,
+/// and a million rows are refused past half a gigabyte of what it made.
+pub(crate) const MADE_FREE: usize = 256;
+
+/// What a statement has made over its rows, past what it was given
+/// ([`MAX_MADE_OVER`]).
+#[derive(Clone, Default)]
+pub(crate) struct Made {
+    bytes: usize,
+    /// What is its own: what it was given, once, and [`MADE_FREE`] a row of
+    /// an answer or an order.
+    given: usize,
+    /// Whether the rows left were counted ([`Self::rest_due`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    counted: bool,
+}
+
+impl Made {
+    pub fn past(given: usize) -> Made {
+        Made {
+            given,
+            ..Made::default()
+        }
+    }
+
+    /// A row is made, [`MADE_FREE`] of it uncounted.
+    #[inline(always)]
+    pub fn row(&mut self) {
+        self.given += MADE_FREE;
+    }
+
+    /// Whether what the rows left add is to be counted now, none of it kept:
+    /// once a statement, past an eighth of the limit. What it is refused
+    /// for it then is before it holds more, and four such requests at once
+    /// are 0.1 GB and not the gigabyte a server has; what is answered works
+    /// those rows out twice, and below the eighth nothing is counted ahead.
+    /// Not in the browser module, whose page asks one at a time.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(always)]
+    pub fn rest_due(&mut self) -> bool {
+        if self.bytes.saturating_sub(self.given) <= MAX_MADE_OVER / 8 || self.counted {
+            return false;
+        }
+        self.counted = true;
+        true
+    }
+
+    /// `bytes` more, refused past the limit: asked before they are made
+    /// where their length is known.
+    #[inline(never)]
+    pub fn more(&mut self, bytes: usize) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        const _: () = assert!(MAX_MADE_OVER == 256 << 20, "the words name the limit");
+        if self.bytes.saturating_sub(self.given) <= MAX_MADE_OVER {
+            return Ok(());
+        }
+        Err(Error::Query(
+            "a statement makes at most 256 MiB over its rows out of what it was given, its tags \
+             and what its `set` copies: ask for fewer rows, with a `where` or a `limit`"
+                .into(),
+        ))
+    }
+
+    /// `v`, worked out for a row by an expression the statement gave
+    /// `given`, its place among them: at most those came of it, the rest
+    /// being the row's.
+    #[inline(always)]
+    pub fn value(&mut self, v: &Value, given: usize) -> Result<()> {
+        match given {
+            0 => Ok(()),
+            _ => self.more((SLOT + v.held(SLOT)).min(given)),
+        }
+    }
+
+    /// A row a `set` made `grown` bytes longer, `new` bytes of them an
+    /// upsert's document's; `given` is asked, past the limit, for the bytes
+    /// the statement itself gave, which are its own to write once.
+    #[inline(never)]
+    pub fn grew(&mut self, grown: usize, new: usize, given: impl Fn() -> usize) -> Result<()> {
+        let grown = grown.saturating_sub(new);
+        if self.given == 0 && self.bytes.saturating_add(grown) > MAX_MADE_OVER {
+            self.given = given();
+        }
+        self.more(grown)
+    }
+}
+
+/// The memory the statement gives each of `exprs` ([`Expr::given`]), the
+/// place of what is worked out beside it -- a field's is the row's -- or
+/// none where all it gives them is a few bytes ([`MADE_FREE`]).
+#[inline]
+pub(crate) fn given_each(exprs: &[&Expr], params: &[Value]) -> Vec<usize> {
+    // Most lists work nothing out.
+    match exprs.is_empty() {
+        true => Vec::new(),
+        false => given_some(exprs, params),
+    }
+}
+
+#[inline(never)]
+fn given_some(exprs: &[&Expr], params: &[Value]) -> Vec<usize> {
+    let mut each: Vec<usize> = exprs.iter().map(|e| e.given(params)).collect();
+    // Asked before their places are added: a page of twenty prices worked
+    // out counts nothing.
+    if each.iter().sum::<usize>() <= MADE_FREE {
+        each.fill(0);
+        return each;
+    }
+    for (n, e) in each.iter_mut().zip(exprs) {
+        if !matches!(e, Expr::Field(_)) {
+            *n += SLOT;
+        }
+    }
+    each
+}
+
+/// The most bytes a tag of `highlight()` or `snippet()` holds, or the
+/// latter's ellipsis: each goes around every word marked.
+pub const MAX_TAG: usize = 1024;
 
 /// The most values one facet answers with. Past it a facet without `top` is
 /// refused rather than cut: a list cut where it happened to stop is a
@@ -5204,5 +5394,45 @@ mod tests {
         }
         let most = Interval::of(&Value::Text("9223372036854775807ms".into()));
         assert_eq!(most.unwrap(), Interval::Ms(i64::MAX, 0));
+    }
+}
+
+#[cfg(test)]
+mod made_tests {
+    use super::*;
+
+    /// A `set`'s rows are counted past what the statement gave, asked for it
+    /// once they pass the limit without, and an upsert's documents are its
+    /// own to write however long.
+    #[test]
+    fn a_row_grows_past_what_the_statement_gave() {
+        let row = MAX_MADE_OVER / 4;
+        let mut own = Made::default();
+        for _ in 0..4 {
+            own.grew(row, 0, || 0).expect("within the limit");
+        }
+        assert!(own.grew(1, 0, || 0).is_err());
+        let mut given = Made::default();
+        for _ in 0..5 {
+            given.grew(row, 0, || row).expect("one of them given");
+        }
+        assert!(given.grew(1, 0, || row).is_err());
+        let mut upsert = Made::default();
+        for _ in 0..100 {
+            upsert.grew(row, row, || 0).expect("the document's own");
+        }
+    }
+
+    /// The rows left are counted once, past an eighth of the limit, what the
+    /// statement gave and what each row may take uncounted.
+    #[test]
+    fn the_rest_is_due_once_past_an_eighth() {
+        let mut made = Made::default();
+        made.more(MAX_MADE_OVER / 8 + MADE_FREE).expect("an eighth");
+        made.row();
+        assert!(!made.rest_due());
+        made.more(1).expect("past it");
+        assert!(made.rest_due());
+        assert!(!made.rest_due());
     }
 }

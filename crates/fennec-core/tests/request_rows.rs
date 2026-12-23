@@ -510,7 +510,7 @@ fn a_walk_of_ids_far_apart_is_charged_what_it_passes() {
         let mut db = database(
             "create collection t (n int, h text @hash, v vector<2> @hnsw, e sparse<9> @inverted)",
         );
-        let rows: Vec<String> = (1..=300)
+        let rows: Vec<String> = (1..=60)
             .map(|i| {
                 format!(
                     "{{id: {}, n: {i}, h: 'h{}', v: [{i}, 1], e: '{{1:{i}}}/9'}}",
@@ -521,18 +521,18 @@ fn a_walk_of_ids_far_apart_is_charged_what_it_passes() {
             .collect();
         run(&mut db, &format!("put t [{}]", rows.join(", "))).unwrap();
         for (q, rows, walked) in [
-            ("get t", 300, true),
+            ("get t", 60, true),
             ("get t limit 7", 7, true),
-            ("get t where n < 0", 300, true),
+            ("get t where n < 0", 60, true),
             ("get t where n > 0 limit 7", 7, true),
-            ("get t where n < 9 count", 300, true),
-            ("get t select sum(n)", 300, true),
-            ("get t select n, count() group by n", 300, true),
+            ("get t where n < 9 count", 60, true),
+            ("get t select sum(n)", 60, true),
+            ("get t select n, count() group by n", 60, true),
             // Its own pass, by the scan, beside the page's row.
-            ("get t facet n limit 1", 301, true),
-            ("get t near e '{1:1}/9' exact limit 10", 300, true),
-            ("get t where h = 'h1'", 100, false),
-            ("get t where h = 'h1' and n > 0", 100, false),
+            ("get t facet n limit 1", 61, true),
+            ("get t near e '{1:1}/9' exact limit 10", 60, true),
+            ("get t where h = 'h1'", 20, false),
+            ("get t where h = 'h1' and n > 0", 20, false),
         ] {
             let all = rows * if walked { each } else { 1 };
             let page = if q.contains("near") { 10 } else { 0 };
@@ -542,8 +542,17 @@ fn a_walk_of_ids_far_apart_is_charged_what_it_passes() {
         }
         // The vectors lie together, whatever their ids.
         let q = "get t near v [1, 1] exact limit 10";
-        assert!(within(&mut db, 310, q).is_ok(), "{stride}");
+        assert!(within(&mut db, 70, q).is_ok(), "{stride}");
     }
+    // Past 2^18 slots the array spans 64 a row at most, the rest of the rows
+    // in the map beside it: no walk of many passes more, however far apart.
+    let mut db = database("create collection t (n int)");
+    let rows: Vec<String> = (1..=3_000)
+        .map(|i| format!("{{id: {}, n: {i}}}", i * 4_000))
+        .collect();
+    run(&mut db, &format!("put t [{}]", rows.join(", "))).unwrap();
+    refused(within(&mut db, 2_999, "get t where n < 0"));
+    assert!(within(&mut db, 3_000, "get t where n < 0").is_ok());
 }
 
 /// A row's value compared with a long list's one at a time -- a float's, a

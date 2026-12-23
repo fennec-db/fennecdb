@@ -47,6 +47,7 @@ pub mod history;
 pub mod hll;
 pub mod json;
 pub mod maps;
+mod members;
 #[cfg(feature = "statements")]
 pub mod named;
 pub mod num;

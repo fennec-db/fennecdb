@@ -139,7 +139,9 @@ normalising `add_index` in `Schema::new` 91.
 
 ## Hash buckets
 
-**A `@hash` bucket holds its ids ascending, in runs** (`engine/bucket.rs`).
+**A `@hash` bucket holds its ids ascending, in runs** (`engine/bucket.rs`),
+and so are the ids an id index holds outside its array kept, in order
+([storage.md](storage.md#ids-far-apart)).
 A bucket was a `Vec` in the order its ids came, and a row left it by
 `retain`, a walk of the whole bucket: with a field of a few values -- a
 country, a device, an event's name -- every delete walked a fifth of the

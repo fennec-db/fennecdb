@@ -15,7 +15,9 @@
 //! end mapped and writes its image from a pin.
 //!
 //! And what a studio file's answer holds: no copy of the file. And what an
-//! MCP stdio line past its bound holds: its bound, never the line.
+//! MCP stdio line past its bound holds: its bound, never the line. And what
+//! a statement holds that is refused for what it makes over its rows, or
+//! that writes many: an eighth of its limit, and a spill.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -984,4 +986,46 @@ fn a_stdio_line_past_its_bound_holds_no_more_than_its_bound() {
         peak <= MOST + MOST / 2 + BESIDE,
         "{peak} bytes held reading a line past its bound of {MOST}"
     );
+}
+
+/// What a statement makes over its rows, held: a read past an eighth of
+/// `MAX_MADE_OVER` counts the rows left before it keeps one more, so one
+/// refused held an eighth and a few of its values, not the limit; a `set`
+/// spills its rows as it writes them, so it holds a few spills, not every
+/// row twice over in the store and the block.
+#[test]
+fn a_statement_refused_over_its_rows_held_an_eighth_and_a_set_its_spills() {
+    use fennec_core::query::MAX_MADE_OVER;
+    use fennec_core::value::Value;
+    let _alone = alone();
+    const MIB: usize = 1 << 20;
+    let mut db = fennec_core::fs::open_mapped(scratch().join("made.fennec")).unwrap();
+    let mut exec = |sql: &str, params: &[Value]| {
+        let stmt = fennec_ql::parse_one(sql).unwrap();
+        let mut said = None;
+        let peak = peak_of(|| said = db.execute_with(&stmt, params).err());
+        (peak, said.map(|e| e.to_string()))
+    };
+    exec("create collection t (s text @text, u text)", &[]);
+    for n in 0..300 {
+        exec(&format!("put t {{s: 'fox {n}'}}"), &[]);
+    }
+    let long = [Value::Text("x".repeat(MIB))];
+    for sql in [
+        "get t select $1 as x",
+        "get t select s + $1 as x",
+        "get t order s + $1",
+        "get t select max(s + $1) as m group id",
+        "get t select $1 + s as k, count() as c group k",
+        "get t select count(distinct s + $1) as c",
+    ] {
+        let (peak, said) = exec(sql, &long);
+        eprintln!("{sql} held {peak} at the most");
+        assert!(said.is_some_and(|s| s.contains("256 MiB")), "{sql}");
+        assert!(peak < MAX_MADE_OVER / 8 * 2 + 8 * MIB, "{sql}: {peak}");
+    }
+    let (peak, said) = exec("set t {u: $1} limit 200", &long);
+    eprintln!("a set writing 200 MiB held {peak} at the most");
+    assert_eq!(said, None);
+    assert!(peak < 100 * MIB, "a set of 200 MiB held {peak}");
 }

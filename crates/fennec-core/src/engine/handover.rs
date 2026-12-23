@@ -197,7 +197,9 @@ impl Database {
     }
 
     /// [`Self::spill`], once the open block's frames amount to `spill_at`
-    /// bytes and it may spill: not once a spill could not be made.
+    /// bytes and it may spill: not once a spill could not be made. Asked
+    /// after a statement, and after each row of a `set` and an upsert.
+    #[inline]
     pub(super) fn spill_when_due(&mut self) -> Result<()> {
         let due = self.block.as_ref().is_some_and(|b| {
             b.frames.len() - HEAD_ROOM >= self.spill_at as usize && !b.unspillable

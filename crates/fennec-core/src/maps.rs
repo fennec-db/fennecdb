@@ -16,8 +16,11 @@
 //! writes its keys to collide, and no release is built with the cfg --
 //! every crate that ships refuses it.
 
+use crate::value::DocId;
 use std::borrow::Borrow;
 use std::collections::HashMap;
+#[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
+use std::hash::BuildHasher;
 use std::hash::{Hash, Hasher};
 
 /// What builds an index map's hashers: `Fx` in the browser and in a
@@ -526,6 +529,68 @@ impl Hasher for Fx {
     }
 }
 
+/// A map from document ids: the id index's and the documents' maps' ids
+/// that lie outside their arrays (`store.rs`).
+pub type ById<V> = HashMap<DocId, V, IdKeys>;
+
+/// What builds a [`ById`]'s hashers. An id is one word, which one multiply
+/// spreads over every bit: SipHash took 10 of the 17 ns a row's location
+/// took among 60 000, and a `match` looks an id up a posting. An id is
+/// whatever its writer gives, so what it is xored with and what it is
+/// multiplied by come of a number drawn at random for the map, as a facet's
+/// table's is (`members.rs`): ids to collide are chosen blind. One number
+/// rather than two, a collection being as large as it was.
+#[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
+#[derive(Clone)]
+pub struct IdKeys(u64);
+
+/// The browser's and a simulation's, which draw none: `Fx`, whose half turn
+/// brings an id's spread bits to where a map reads them.
+#[cfg(any(target_arch = "wasm32", fennec_sim))]
+pub type IdKeys = Keys;
+
+#[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
+impl Default for IdKeys {
+    fn default() -> Self {
+        IdKeys(Keys::default().hash_one(0u64))
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
+impl BuildHasher for IdKeys {
+    type Hasher = IdHash;
+    #[inline(always)]
+    fn build_hasher(&self) -> IdHash {
+        IdHash(self.0)
+    }
+}
+
+/// The hash of the one id written to it ([`IdKeys`]).
+#[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
+pub struct IdHash(u64);
+
+#[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
+impl Hasher for IdHash {
+    /// Both halves of the product, so that a map's bucket, its low bits,
+    /// and its tag, the top seven, hear every bit of the id: of ids a
+    /// multiple of 4 096 apart a product's own low bits are all one.
+    #[inline(always)]
+    fn write_u64(&mut self, id: u64) {
+        let m = (id ^ self.0) as u128 * (self.0.rotate_left(32) | 1) as u128;
+        self.0 = m as u64 ^ (m >> 64) as u64;
+    }
+    /// Never asked: an id is written as the one word it is.
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,6 +625,35 @@ mod tests {
         }
         assert!(tags.iter().all(|&n| n > 30), "{tags:?}");
         assert!(buckets.iter().all(|&n| n > 80), "{buckets:?}");
+    }
+
+    /// Ids as writers give them -- one after another, a stride apart, a
+    /// clock's, from 2^52 on -- fall evenly over a table's buckets, a
+    /// hash's low bits, and over the tags they are told apart by there, the
+    /// top seven of the word a map reads.
+    #[test]
+    fn ids_fall_evenly_whatever_lies_between_them() {
+        use std::hash::BuildHasher;
+        const N: u64 = 1 << 14;
+        for (from, step) in [
+            (1, 1),
+            (64, 64),
+            (300, 300),
+            (4_096, 4_096),
+            (1 << 52, 1 << 20),
+            (1_766_000_000_000 << 22, 1 << 22),
+        ] {
+            let keys = IdKeys::default();
+            let (mut tags, mut buckets) = ([0u32; 128], [0u32; 256]);
+            for i in 0..N {
+                let h = keys.hash_one(from + i * step) as usize;
+                tags[h >> (usize::BITS - 7)] += 1;
+                buckets[h & 255] += 1;
+            }
+            // 128 and 64 each were they thrown there.
+            assert!(tags.iter().all(|&n| n < 512), "{step}: {tags:?}");
+            assert!(buckets.iter().all(|&n| n < 256), "{step}: {buckets:?}");
+        }
     }
 
     /// Past the split every key is found where it went, each grows a shard

@@ -16,15 +16,15 @@ use std::collections::BTreeMap;
 /// same ids in the same order, take the same room.
 struct MainDocs {
     dense: Vec<u32>,
-    sparse: HashMap<DocId, u32>,
+    sparse: ById<u32>,
     count: usize,
 }
 
 impl MainDocs {
-    fn new(keys: &std::hash::RandomState) -> MainDocs {
+    fn new(keys: &crate::maps::IdKeys) -> MainDocs {
         MainDocs {
             dense: Vec::new(),
-            sparse: HashMap::with_hasher(keys.clone()),
+            sparse: ById::with_hasher(keys.clone()),
             count: 0,
         }
     }
@@ -128,8 +128,19 @@ fn held(m: &DocMap, main: &MainDocs, what: &str) {
             main.sparse.capacity()
         )
     };
-    assert!(bytes(m) <= main.bytes(), "{what}: {}", shown());
     let end = m.floor - 1 + m.dense.len() as u64;
+    // Past the slots an array spans whatever it holds, main's went on over
+    // gaps out of proportion to its ids, whose ids lie in the map here
+    // ([`in_proportion`]): the layouts are no longer one. The array ends
+    // within main's, and the map is over by itself at the most, where
+    // main's room took its ids already.
+    let past = main.dense.len() as u64 > DENSE_FREE;
+    let map = if past { map_real(&m.sparse) } else { 0 };
+    assert!(bytes(m) <= main.bytes() + map, "{what}: {}", shown());
+    if past {
+        assert!(end <= main.dense.len() as u64, "{what}: {}", shown());
+        return;
+    }
     assert_eq!(end, main.dense.len() as u64, "{what}: the end, {}", shown());
     match m.floor {
         1 => assert_eq!(
@@ -532,7 +543,7 @@ fn a_sparse_number_below_a_raised_floor_moves_into_the_map_below_it() {
 fn the_oracle_reads_a_doc_maps_own_bytes() {
     let mut g = Rng(0xd0c);
     let mut live: Vec<DocId> = Vec::with_capacity(20_000);
-    let mut map: HashMap<DocId, u32> = HashMap::default();
+    let mut map: ById<u32> = ById::default();
     // The readings' own list allocated before the count starts.
     map_real(&map);
     let before = super::id_floor_tests::held_bytes();

@@ -596,6 +596,11 @@ const _: () = assert!(std::mem::size_of::<Value>() == 16);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Value>() == 32);
 
+/// The memory a value's place takes, as what a statement makes is counted
+/// ([`Value::held`]): a server's 32 bytes in the browser module too, whose
+/// 16 would answer there what a server refuses.
+pub(crate) const SLOT: usize = 32;
+
 /// How deep a `json` value nests: an object or a list in one, 64 levels
 /// down. A limit on the stack rather than on the data -- the codec, the
 /// JSON reader and writer and the comparisons recurse a level at a time --
@@ -612,6 +617,39 @@ pub const MAX_PATH_KEYS: usize = MAX_JSON_DEPTH;
 pub static NULL: Value = Value::Null;
 
 impl Value {
+    /// Whether the value may be of any length: not a number, a time, a bool
+    /// or `null`.
+    #[inline(always)]
+    pub(crate) fn is_long(&self) -> bool {
+        use Value::*;
+        !matches!(self, Null | Bool(_) | Int(_) | Float(_) | Timestamp(_))
+    }
+
+    /// About the bytes the value takes past its own place, `each` for the
+    /// place of every value in it: [`SLOT`] of memory, or 1 -- its tag -- in
+    /// a record. A member's key takes a place beside its value's. By its
+    /// length alone an empty text, a list of nulls and an object of no more
+    /// than keys were next to nothing, and 32 bytes a value held: 20 000
+    /// empty texts, 78 KB of a request, copied into 2 000 rows were 1.3 GB
+    /// counted as none. A copy has no room to spare, so a length is what it
+    /// takes; an allocation's own 16 bytes or so are left out.
+    pub(crate) fn held(&self, each: usize) -> usize {
+        match self {
+            Value::Null | Value::Bool(_) => 0,
+            // In its place, and up to 9 bytes of a record.
+            Value::Int(_) | Value::Float(_) | Value::Timestamp(_) => 8 / each,
+            Value::Text(s) => s.len(),
+            Value::Bytes(b) => b.len(),
+            Value::Vector(v) => v.len() * 4,
+            Value::Sparse(_, v) => v.len() * 8,
+            Value::List(v) => v.iter().map(|v| each + v.held(each)).sum(),
+            Value::Object(m) => m
+                .iter()
+                .map(|(k, v)| 2 * each + k.len() + v.held(each))
+                .sum(),
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Value::Null => "null",
@@ -1454,6 +1492,11 @@ pub struct Document {
 }
 
 impl Document {
+    /// What its values take past their places ([`Value::held`]).
+    pub(crate) fn held(&self, each: usize) -> usize {
+        self.fields.iter().map(|(_, v)| v.held(each)).sum()
+    }
+
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v)
     }

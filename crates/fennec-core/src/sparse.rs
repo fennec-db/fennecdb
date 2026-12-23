@@ -807,10 +807,13 @@ fn summed(lists: &mut [Cursor], k: usize, accept: &dyn Fn(DocId) -> bool) -> Vec
             break;
         };
         let lo = next & !(window as DocId - 1);
-        let hi = lo + window as DocId;
+        // Its last id, not the one past it: a file's or a primary's record
+        // may hold ids whose window ends at 2^64, which wrapped to 0, and no
+        // list ever moved.
+        let last = lo + (window as DocId - 1);
         for c in lists.iter_mut() {
             let (docs, weights) = (&c.list.docs, &c.list.weights);
-            while let Some(&d) = docs.get(c.at).filter(|d| **d < hi) {
+            while let Some(&d) = docs.get(c.at).filter(|d| **d <= last) {
                 let i = (d - lo) as usize;
                 sums[i] += c.weight * weights[c.at] as f64;
                 held[i / word] |= 1 << (i % word);
@@ -1228,6 +1231,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The last window of ids there is, summed as any other: rows a crafted
+    /// file puts there, and a query's walk ends.
+    #[test]
+    fn the_last_window_of_ids_is_summed() {
+        let mut ix = SparseIndex::new();
+        let ids = || (1..=600u64).map(|i| DocId::MAX - i);
+        for d in ids() {
+            ix.insert(d, &[(0, 1.0), (1, (d % 7) as f32)]);
+        }
+        let found = ix.search(&[(0, 1.0), (1, 1.0)], 5, &|_| true);
+        assert_eq!(found.len(), 5);
+        assert!(
+            found.iter().all(|&(d, s)| d % 7 == 6 && s == 7.0),
+            "{found:?}"
+        );
     }
 
     /// A `near` of many dimensions is the one it is without a budget, and

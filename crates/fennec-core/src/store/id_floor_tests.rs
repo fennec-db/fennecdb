@@ -147,8 +147,8 @@ thread_local! {
 /// clone of every map after every write made the property test seven times
 /// slower. A map put where another lay -- a store reopened in the run's
 /// place -- is forgotten first ([`forget_maps`]).
-pub(super) fn map_real<V: Clone>(map: &HashMap<DocId, V>) -> usize {
-    let at = map as *const HashMap<DocId, V> as usize;
+pub(super) fn map_real<V: Clone>(map: &ById<V>) -> usize {
+    let at = map as *const ById<V> as usize;
     let seen = [at, map.capacity(), map.len()];
     let known = READ.with(|r| r.borrow().iter().find(|e| e[..3] == seen).map(|e| e[3]));
     if let Some(bytes) = known {
@@ -196,15 +196,15 @@ impl Rng {
 /// as the store's are counted.
 struct MainIds {
     dense: Vec<Loc>,
-    sparse: HashMap<DocId, Loc>,
+    sparse: ById<Loc>,
     sparse_floor: DocId,
 }
 
 impl MainIds {
-    fn new(keys: &std::hash::RandomState) -> MainIds {
+    fn new(keys: &crate::maps::IdKeys) -> MainIds {
         MainIds {
             dense: Vec::new(),
-            sparse: HashMap::with_hasher(keys.clone()),
+            sparse: ById::with_hasher(keys.clone()),
             sparse_floor: 0,
         }
     }
@@ -281,7 +281,7 @@ impl MainIds {
     }
 
     /// Main's replay of a file write by write over its live rows.
-    fn inserted(keys: &std::hash::RandomState, ids: &[(DocId, Loc)]) -> MainIds {
+    fn inserted(keys: &crate::maps::IdKeys, ids: &[(DocId, Loc)]) -> MainIds {
         let mut m = MainIds::new(keys);
         for &(id, l) in ids {
             m.insert(id, l);
@@ -291,7 +291,7 @@ impl MainIds {
 
     /// Main's compact in memory (`Store::compacted`): room for the rows
     /// reserved, each inserted in id order.
-    fn compacted(keys: &std::hash::RandomState, ids: &[(DocId, Loc)]) -> MainIds {
+    fn compacted(keys: &crate::maps::IdKeys, ids: &[(DocId, Loc)]) -> MainIds {
         let mut m = MainIds::new(keys);
         m.dense.reserve(ids.len());
         for &(id, l) in ids {
@@ -306,7 +306,7 @@ impl MainIds {
     /// an image's index says where its shares end, one share's too; else
     /// in turn, room for the documents reserved and each pushed in id
     /// order.
-    fn opened(keys: &std::hash::RandomState, ids: &[(DocId, Loc)], len: u64) -> MainIds {
+    fn opened(keys: &crate::maps::IdKeys, ids: &[(DocId, Loc)], len: u64) -> MainIds {
         let mut m = MainIds::new(keys);
         let (count, mut was) = (ids.len() as u64, 0);
         let near = ids
@@ -374,8 +374,27 @@ fn held(ix: &IdIndex, main: &MainIds, what: &str) {
             main.sparse.capacity()
         )
     };
-    assert!(bytes(ix) <= main.bytes(), "{what}: {}", shown());
     let end = ix.floor - 1 + ix.dense.len() as u64;
+    // Past the slots an array spans whatever it holds, main's went on over
+    // gaps out of proportion to its ids, whose ids lie in the map here
+    // ([`in_proportion`]): the layouts are no longer one. The array ends
+    // within main's, and the map is over by itself at the most, where
+    // main's room took its ids already.
+    let past = main.dense.len() as u64 > DENSE_FREE;
+    let map = if past { map_real(&ix.sparse) } else { 0 };
+    assert!(bytes(ix) <= main.bytes() + map, "{what}: {}", shown());
+    // The sparse ids in order, left by a walk, are none of main's, which
+    // made them at each: 8 bytes an id in runs half full at the least.
+    let order = asked(|| ix.order.get().cloned());
+    assert!(
+        order <= 17 * ix.sparse.len() + 9_000,
+        "{what}: {order} bytes of order, {}",
+        shown()
+    );
+    if past {
+        assert!(end <= main.dense.len() as u64, "{what}: {}", shown());
+        return;
+    }
     assert_eq!(end, main.dense.len() as u64, "{what}: the end, {}", shown());
     match ix.floor {
         1 => assert_eq!(
@@ -391,10 +410,14 @@ fn held(ix: &IdIndex, main: &MainIds, what: &str) {
             shown()
         ),
     }
+    // Below no sparse id either way; a look for ids to take over
+    // ([`IdIndex::apart`]) sets it right where main left it lower.
+    let first = ix.sparse.keys().min().copied().unwrap_or(DocId::MAX);
     assert!(
         ix.sparse.len() == main.sparse.len()
             && ix.sparse.capacity() == main.sparse.capacity()
-            && ix.sparse_floor == main.sparse_floor,
+            && ix.sparse_floor >= main.sparse_floor
+            && ix.sparse_floor <= first,
         "{what}: main's map, its floor {} where main's is {}, {}",
         ix.sparse_floor,
         main.sparse_floor,
@@ -517,7 +540,7 @@ impl Run {
     /// A put of a new row, given the next id.
     fn put_new(&mut self) -> DocId {
         let mark = self.st.mark();
-        let id = self.st.allocate_id();
+        let id = self.st.allocate_id().unwrap();
         assert_eq!(id, self.model.next_id, "the next id");
         self.remember(id, mark);
         self.write(id);
@@ -684,8 +707,11 @@ impl Run {
     fn rebuilt(&mut self, what: &str, was: DocId) {
         let ix = &self.st.index;
         held(ix, &self.main, what);
-        assert!(ix.under.is_none(), "{what}: ids below the floor");
         let mains = self.main.dense.len();
+        if mains as u64 > DENSE_FREE {
+            return;
+        }
+        assert!(ix.under.is_none(), "{what}: ids below the floor");
         assert!(
             [1, was, self.st.next_id()].contains(&ix.floor) || ix.floor > half(mains) as u64,
             "{what}: a floor of {} under half of main's {mains}",
@@ -698,6 +724,9 @@ impl Run {
         judge_store(&self.st, &self.model, what);
         let ix = &self.st.index;
         held(ix, &self.main, what);
+        if self.main.dense.len() as u64 > DENSE_FREE {
+            return;
+        }
         let mut ours: Vec<DocId> = ix.sparse.keys().copied().collect();
         let mut mains: Vec<DocId> = self.main.sparse.keys().copied().collect();
         ours.sort_unstable();
@@ -1066,7 +1095,7 @@ fn the_id_index_holds_every_workload_under_mains_memory_and_reads_back() {
 fn rows(n: u64) -> Store {
     let mut st = Store::new();
     for _ in 0..n {
-        let id = st.allocate_id();
+        let id = st.allocate_id().unwrap();
         st.append(OP_PUT, id, &payload(id, 0));
     }
     st
@@ -1106,14 +1135,14 @@ fn a_cut_raises_the_floor_once_the_first_half_is_empty() {
         assert_eq!(st.raw(id).unwrap(), Some(&payload(id, 0)[..]));
     }
     // The next new id lands in the array, past its end as ever.
-    let id = st.allocate_id();
+    let id = st.allocate_id().unwrap();
     st.append(OP_PUT, id, &payload(id, 0));
     assert_eq!((id, st.index.slot(id)), (1_001, Some(500)));
     // Every slot cut once: a queue's array stays within twice its rows'
     // doubling, and within main's room past the floor.
     for _ in 0..100_000 {
         st.cut_ids();
-        let id = st.allocate_id();
+        let id = st.allocate_id().unwrap();
         st.append(OP_PUT, id, &payload(id, 0));
         let oldest = st.iter_ids().next().unwrap();
         st.append(OP_DEL, oldest, &[]);
@@ -1409,9 +1438,9 @@ fn a_rebuild_leaves_no_small_floor() {
 
 /// A write over an id below the floor grows its map as a new id does --
 /// hashbrown makes room before it looks -- and is held to the floor's
-/// slots alike: 448 ids filling 512 buckets under a floor of 2 001, 21 864
+/// slots alike: 448 ids filling 512 buckets under a floor of 2 001, 21 856
 /// bytes with their box and the walks' list's room, one written again took
-/// the map to 1 024 buckets, 43 624 bytes where the floor saved 24 000,
+/// the map to 1 024 buckets, 43 616 bytes where the floor saved 24 000,
 /// with no drop asked.
 #[test]
 fn a_write_over_an_id_below_the_floor_is_held_to_its_slots() {
@@ -1422,9 +1451,9 @@ fn a_write_over_an_id_below_the_floor_is_held_to_its_slots() {
     r.block(false, |r| (1..=448).for_each(|id| r.put(id)));
     let ix = &r.st.index;
     assert_eq!(
-        std::mem::size_of::<Under>(),
-        88,
-        "the box the figures count"
+        std::mem::size_of::<Under>() - std::mem::size_of::<crate::maps::IdKeys>(),
+        72,
+        "the box the figures count, less its map's number, 8 bytes on a server"
     );
     assert_eq!((ix.floor, ix.below()), (2_001, (448, 448)));
     r.block(false, |r| r.put(5));
@@ -1573,7 +1602,7 @@ fn the_oracle_reads_a_maps_own_bytes() {
         off: 0,
         len: 1,
     };
-    let mut map: HashMap<DocId, Loc> = HashMap::default();
+    let mut map: ById<Loc> = ById::default();
     // The readings' own list allocated before the count starts.
     map_real(&map);
     let before = HELD.with(Cell::get);

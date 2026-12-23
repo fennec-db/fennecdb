@@ -814,9 +814,10 @@ filter's among them: [match as a filter](#match-as-a-filter)), a required
 `lookup`'s -- and is refused beside `near`, which ranks
 every row the filter passes rather than selecting some. A `@hash` field
 of text, int, bool or timestamp, whose bucket key is the value's encoding,
-counts from the buckets (a bitset of the set when there is a filter, where
-testing every entry against it is less work than reading the set's rows:
-[quotas.md](quotas.md#a-facet-over-a-set)); the
+counts from the buckets (each entry tested against the set when there is a
+filter, where that is less work than reading the set's rows:
+[quotas.md](quotas.md#a-facet-over-a-set); held as bits, or where its ids
+lie far apart as blocks of them: [storage.md](storage.md#ids-far-apart)); the
 rest reads the field of every row, a list once a row for each value, null
 a value, counted under `codec::encode_value` as `group` keys its rows, so
 `tests/facets.rs` holds a scalar facet to `group ... count` over the same

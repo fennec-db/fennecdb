@@ -690,11 +690,11 @@ and takes 3.5 ns a row at any distance, and an index's rows are looked up. So
 under a budget each row of such a pass is charged one more for every 128 slots
 there are a row (`Database::apart`), 45 to 66 ns each; ids less than 128 apart on
 average are charged what they were
-(`a_walk_of_ids_far_apart_is_charged_what_it_passes`). Taking it out is a change
-of the layout -- an array only where enough of its slots are held, the map
-elsewhere, whose walk sorts its keys -- which every write, open and lookup runs
-through and `store::id_floor_tests` hold to main's bytes for any order of writes:
-work of its own, and one that saves the memory too.
+(`a_walk_of_ids_far_apart_is_charged_what_it_passes`). Since, the array spans
+2^18 slots, or 64 a row, before a gap leaves an id to the map beside it
+([storage.md](storage.md#ids-far-apart)), so ids written far apart are charged
+only in a collection of a few thousand rows; the charge stays for the slots
+rows deleted leave in the middle of the array, which no cut gives back.
 
 <a id="a-long-list"></a>*A long `in` list* is a set, looked up once a row, where
 its values and the field are of one type of int, text, time or boolean. A float
