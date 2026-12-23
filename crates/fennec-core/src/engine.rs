@@ -22944,6 +22944,71 @@ mod tests {
         assert_eq!((paths.of((3, "k7")), paths.of((4, "k7"))), (Some(7), None));
     }
 
+    /// A path set into a json field is put in place as the field's value
+    /// copied, set into and made JSON's whole would be, and refused so.
+    #[test]
+    fn a_member_is_put_in_place_as_the_whole_was() {
+        use super::*;
+        use crate::schema::Field;
+        let schema = Schema::new("t", vec![Field::new("j", DataType::Json)]).unwrap();
+        let nested = |n: usize| (0..n).fold(Value::Int(1), |v, _| Value::List(vec![v]));
+        let json = |t: &str| crate::json::parse(t).unwrap();
+        let deep = |n: usize| vec!["a"; n].join(".");
+        let mut paths: Vec<String> = ["a", "a.b", "a.b.c", "z.y", "m"].map(String::from).into();
+        paths.extend((60..67).map(deep));
+        let held = [
+            "null",
+            "1",
+            "[1]",
+            "{}",
+            r#"{"a":1,"n":[2]}"#,
+            r#"{"a":{"b":{}},"x":null}"#,
+        ];
+        let mut values: Vec<Value> = (0..68).map(nested).collect();
+        values.extend([
+            Value::Null,
+            Value::Text("t".into()),
+            Value::Float(f64::NAN),
+            Value::Timestamp(5),
+            Value::Bytes(vec![1]),
+            Value::Vector(vec![1.0]),
+            Value::Object(vec![
+                ("b".into(), Value::Int(1)),
+                ("a".into(), Value::Timestamp(1)),
+            ]),
+        ]);
+        let (mut took, mut refused) = (0, 0);
+        for whole in held.map(json) {
+            for keys in &paths {
+                for v in &values {
+                    let mut was = whole.clone();
+                    let was = (schema.path_of(&format!("j.{keys}")).map(|_| ()))
+                        .and_then(|()| was.set_path("j", keys, v.clone()))
+                        .and_then(|()| was.coerce(&DataType::Json).map_err(|e| in_field("j", e)));
+                    let mut doc = Document {
+                        id: 1,
+                        fields: Vec::new(),
+                    };
+                    doc.set("j", whole.clone());
+                    let now = set_field(&schema, &mut doc, &format!("j.{keys}"), v.clone());
+                    let now = now.map(|()| doc.get("j").cloned().unwrap());
+                    match was.is_ok() {
+                        true => took += 1,
+                        false => refused += 1,
+                    }
+                    let (now, was) = (format!("{now:?}"), format!("{was:?}"));
+                    assert!(
+                        now == was,
+                        "{} at {:.20}: {now:.200} for {was:.200}",
+                        v.type_name(),
+                        keys
+                    );
+                }
+            }
+        }
+        assert!(took > 100 && refused > 100, "{took} {refused}");
+    }
+
     /// A page put in order holds its own keys and a run of rows', whatever
     /// its keys are: a hundred expressions, a text field, a text worked out,
     /// down as up, where every one of 20 000 rows' was held.

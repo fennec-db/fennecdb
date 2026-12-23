@@ -758,6 +758,9 @@ pub(super) struct Ordered {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Ordered {
+    /// The rows of a run put in order to say how far two are the same.
+    const SAMPLE: usize = 32;
+
     pub fn new(rows: usize, k: usize) -> Ordered {
         let page = k.min(rows);
         let log = page.checked_ilog2().unwrap_or(0) as usize;
@@ -770,30 +773,43 @@ impl Ordered {
     }
 
     /// The rows from `at` on in `flat` read, their keys' values, each charged
-    /// what comparing it with others takes: as far as it is the row's before
-    /// it, which is all that two are read for.
+    /// what comparing it with others takes: as far as two that come one after
+    /// the other are the same, which is all that two are read for. Those are
+    /// found by [`Self::SAMPLE`] of a run of the rows put in order, wherever
+    /// in the run they stood: compared with the row it was read after, one of
+    /// two prefixes a row's number chose was found the same as none.
     pub fn compared(&mut self, flat: &[Value], at: usize, keys: &[super::OrderKey]) -> Result<()> {
         let n = keys.len().max(1);
         let rows = (flat.len() - at) / n;
-        if rows == 0 {
-            return Ok(());
-        }
         self.read += rows;
-        let from = at.saturating_sub(n);
-        let mut units = 0usize;
-        for (before, row) in flat[from..]
-            .chunks_exact(n)
-            .zip(flat[from + n..].chunks_exact(n))
-        {
-            for ((a, b), key) in before.iter().zip(row).zip(keys) {
-                // A number's tag alone is asked, a few instructions a row.
-                if !matches!(b, Value::Int(_) | Value::Float(_) | Value::Null) {
+        for run in (0..rows).step_by(super::READ) {
+            let run = run..rows.min(run + super::READ);
+            let of = run.len();
+            // A run of a few rows, as long texts are read, with those before.
+            let from = (at / n + run.end).saturating_sub(of.max(Self::SAMPLE));
+            let within = at / n + run.end - from;
+            let take = within.min(Self::SAMPLE);
+            let row = |i: usize| &flat[(from + i) * n..(from + i) * n + n];
+            // One of each equal part of them, no row's number saying which.
+            let (part, mut at) = (within / take, [0usize; Self::SAMPLE]);
+            for (i, at) in at[..take].iter_mut().enumerate() {
+                let mixed = (from + i).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+                *at = i * part + mixed % part;
+            }
+            at[..take].sort_unstable_by(|a, b| super::rank::<false>(keys, row(*a), row(*b)));
+            let mut units = 0usize;
+            for both in at[..take].windows(2) {
+                for ((a, b), key) in row(both[0]).iter().zip(row(both[1])).zip(keys) {
                     units += super::weigh::compared(a, b, key.2);
+                    if a.cmp_value(b).is_ne() {
+                        break;
+                    }
                 }
             }
+            let each = units.saturating_mul(self.asks) / self.rows / (take - 1).max(1);
+            charged(of * super::weigh::past(each))?;
         }
-        let each = units.saturating_mul(self.asks) / self.rows / rows;
-        charged(rows * super::weigh::past(each))
+        Ok(())
     }
 
     /// `bytes` of keys and their texts held: past [`super::ROOM`], a row for

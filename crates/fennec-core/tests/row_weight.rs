@@ -291,11 +291,12 @@ fn a_text_worked_out_is_charged_its_length() {
 #[test]
 fn an_order_is_charged_what_it_holds_and_compares() {
     let mut db = database();
-    exec(&mut db, "create collection long (n int, s text)");
+    exec(&mut db, "create collection long (n int, odd int, s text)");
     let put = fennec_ql::parse_one("put long $1").unwrap();
     let doc = |i: i64| {
         let s = Value::Text(format!("{i:06}{}", "x".repeat(4090)));
-        Value::object(vec![("n".into(), Value::Int(i)), ("s".into(), s)]).unwrap()
+        let ints = [("n", i), ("odd", i % 2)].map(|(k, v)| (k.into(), Value::Int(v)));
+        Value::object(ints.into_iter().chain([("s".into(), s)]).collect()).unwrap()
     };
     for from in 0..9 {
         let docs = (0..500).map(|i| doc(from * 500 + i * 7 % 500)).collect();
@@ -315,12 +316,22 @@ fn an_order_is_charged_what_it_holds_and_compares() {
     // Two texts are read as far as they are the same, by a language's order a
     // letter at a time: two comparisons a row to pick it out, and to put a
     // page in order the logarithm of it more.
-    let front = [Value::Text("x".repeat(2048))];
-    let of = |key: &str, page: &str| about(&db, &format!("{}{page}", q(key)), &front);
-    let more = |page: &str| of("($1 + s) collate tr", page) - of("$1 + s", page);
-    let one = 4500 * 2048 / 4 / 32;
-    between(more(" limit 10"), 2 * one, 3 * one);
-    between(more(" limit 1 offset 4498"), 14 * one, 15 * one);
+    // Whether every row's begins alike or each as one in two does, and those
+    // stand where they do.
+    let fronts = ["x", "y"].map(|c| Value::Text(c.repeat(2048)));
+    for (key, given) in [
+        ("($1 + s)", &fronts[..1]),
+        ("(case when odd = 1 then $1 else $2 end + s)", &fronts),
+    ] {
+        let of = |by: &str, page: &str| {
+            let q = format!("get long select id where id <= 1000 order {key}{by}{page}");
+            about(&db, &q, given)
+        };
+        let more = |page: &str| of(" collate tr", page) - of("", page);
+        let one = 1000 * 2048 / 4 / 32;
+        between(more(" limit 10"), 2 * one * 9 / 10, 3 * one);
+        between(more(" limit 1 offset 998"), 11 * one * 9 / 10, 12 * one);
+    }
     let apart = q("s collate tr limit 10");
     between(about(&db, &apart, &[]), 4500, 4500 * 5);
     // The front of the one is the other, whichever way it was held.
@@ -331,6 +342,58 @@ fn an_order_is_charged_what_it_holds_and_compares() {
         let _rows = examined_at_most(10_000_000);
         assert_eq!(ids(query(&db, &q(key), &[]).unwrap()), whole, "{key}");
     }
+}
+
+/// `snippet()` and `highlight()` read the text again to mark it, and are
+/// charged its length: two units a byte, past the first few.
+#[test]
+fn marking_a_text_is_charged_its_length() {
+    let mut db = database();
+    exec(&mut db, "create collection page (body text @text)");
+    let put = fennec_ql::parse_one("put page {body: $1}").unwrap();
+    let text = |bytes: usize| Value::Text("a common word of it ".repeat(bytes / 20));
+    for len in [100, 4_000, 40_000] {
+        for _ in 0..50 {
+            db.execute_with(&put, &[text(len)]).unwrap();
+        }
+    }
+    let of = |list: &str, rows: &str| {
+        let q = format!("get page select {list} where {rows} match body \"common\" limit 200");
+        about(&db, &q, &[])
+    };
+    for list in ["snippet(body, 1)", "highlight(body)"] {
+        let more = |rows: &str| of(list, rows) - of("id", rows);
+        assert!(more("id <= 50") < 5, "{list}");
+        for (rows, len) in [("id > 50 and id <= 100", 4_000), ("id > 100", 40_000)] {
+            let whole = 50 * len / 16;
+            between(more(rows), whole / 2, whole * 3 / 2);
+        }
+    }
+}
+
+/// The members of an object that make room for a new one are charged a
+/// `set`: 20 000 of them put in front, each of every one before it, were
+/// seconds for a row.
+#[test]
+fn a_set_of_many_paths_is_charged_what_it_moves() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    exec(&mut db, "create collection w (j json)");
+    exec(&mut db, "put w {j: {z: 0}}");
+    let set = |n: usize| many(n, ", ", |i| format!("j.k{:05}: {i}", n - i));
+    let past = |db: &mut Database, q: &str, of: usize| {
+        let statement = fennec_ql::parse_one(q).unwrap();
+        let _rows = examined_at_most(of);
+        db.execute(&statement).is_err()
+    };
+    let q = |n: usize| format!("set w {{{}}} where id = 1", set(n));
+    // Half of three thousand squared, two of them a unit.
+    let moved = 3000 * 3000 / 4 / 32;
+    assert!(past(&mut db, &q(3000), moved));
+    assert!(!past(&mut db, &q(3000), moved * 3 / 2));
+    let r = query(&db, "get w select j.k00001, j.k03000, j.z", &[]).unwrap();
+    let Response::Rows(r) = r else { panic!() };
+    assert_eq!(r.rows[0].values, [2999, 0, 0].map(Value::Int));
 }
 
 /// A search that goes back over a text is charged the steps it takes,
@@ -468,6 +531,29 @@ fn many_names_are_told_apart() {
         let want: Vec<Value> = (0..200).map(|i| Value::Int(i + off)).collect();
         assert_eq!(r.rows[0].values, want, "{list}");
     }
+    // A group's keys, its columns in its `having` and in an `order`, each the
+    // first of its name, and one that is none of them.
+    let keys = many(100, ", ", |i| format!("j.k{i} as a{i}"));
+    let sums = many(100, ", ", |i| format!("sum(j.k{i} + 1) as s{i}"));
+    let group = many(100, ", ", |i| format!("a{i}"));
+    let holds = many(100, " and ", |i| format!("a{i} = {i} and s{i} = {}", i + 1));
+    let order = many(100, ", ", |i| format!("s{i} desc, a{i}"));
+    let q = |holds: &str, order: &str| {
+        let q = format!("get w select {keys}, {sums} group {group} having {holds} order {order}");
+        query(&db, &q, &[])
+    };
+    let Response::Rows(r) = q(&holds, &order).unwrap() else {
+        panic!()
+    };
+    let want = (0..100).chain(1..101).map(Value::Int).collect::<Vec<_>>();
+    assert_eq!((r.rows.len(), &r.rows[0].values), (1, &want));
+    let Response::Rows(r) = q(&holds.replace("a99 = 99", "a99 = 98"), &order).unwrap() else {
+        panic!()
+    };
+    assert!(r.rows.is_empty());
+    assert!(q(&holds, &format!("{order}, a100")).is_err());
+    let many_and = format!("get w select {keys} group {group} having {holds} and a100 = 1");
+    assert!(fennec_ql::parse(&many_and).is_err());
     for item in ["j.k1 + 1", "sum(j.k1)"] {
         let list = many(100, ", ", |i| format!("{item} as a{i}"));
         let twice = fennec_ql::parse(&format!("get w select {list}, {item} as a40"));
