@@ -512,8 +512,8 @@ impl Database {
 /// a word is spelled, and the dictionary walked for the words `fuzzy` reads.
 #[derive(Clone, Copy)]
 struct Spare {
-    rows: usize,
-    walks: usize,
+    rows: u32,
+    walks: u32,
 }
 
 /// A query of some 25 words, of an index holding their prefixes too, read
@@ -532,19 +532,24 @@ struct Worked;
 impl crate::text::charge::Budget for Worked {
     fn work(&self, rows: usize) -> Result<()> {
         let mut spare = SPARED.get();
-        let free = rows.min(spare.rows);
-        spare.rows -= free;
+        let past = off(&mut spare.rows, rows);
         SPARED.set(spare);
-        charged(rows - free)
+        charged(past)
     }
 
     fn walks(&self, n: usize, rows: usize) -> Result<()> {
         let mut spare = SPARED.get();
-        let free = n.min(spare.walks);
-        spare.walks -= free;
+        let past = off(&mut spare.walks, n);
         SPARED.set(spare);
-        charged((n - free).saturating_mul(rows))
+        charged(past.saturating_mul(rows))
     }
+}
+
+/// `n` taken off `spare`: how many are past it.
+fn off(spare: &mut u32, n: usize) -> usize {
+    let free = n.min(*spare as usize);
+    *spare -= free as u32;
+    n - free
 }
 
 /// `n` rows off this thread's budget, if one holds it.

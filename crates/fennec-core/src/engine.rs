@@ -19470,7 +19470,7 @@ where
 }
 
 /// [`search`], a budget's `work` told what reading the query takes: where it
-/// is told more than that, by a copy of its own ([`TextIndex::search_told`]),
+/// is told more than that, by a copy of its own ([`TextIndex::told`]),
 /// asked here, so that `search`, the walk of a loose `match` in it, is the
 /// machine code it was.
 #[inline(always)]
@@ -19491,7 +19491,7 @@ where
     #[cfg(feature = "statements")]
     if work.is_some() {
         if ix.is_told(query, m.loose(), within) {
-            return ix.search_told(query, k, accept, within, m.loose(), charge, work);
+            return ix.told(query, k, accept, within, m.loose(), charge, work);
         }
         ix.reading(query, m.loose(), work)?;
     }

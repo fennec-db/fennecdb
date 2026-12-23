@@ -1200,7 +1200,7 @@ impl TextIndex {
     }
 
     /// Whether a budget that holds `query` is told more of it than its text
-    /// and the documents its lists hold: [`Self::search_told`]'s.
+    /// and the documents its lists hold: [`Self::told`]'s.
     #[cfg(feature = "statements")]
     pub fn is_told(&self, query: &str, loose: Loose, within: Option<&[DocId]>) -> bool {
         // A word is asked of a scoped token's rows where it holds accents.
@@ -1216,7 +1216,7 @@ impl TextIndex {
     #[cfg(feature = "statements")]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    pub fn search_told<F>(
+    pub fn told<F>(
         &self,
         query: &str,
         k: usize,
@@ -2712,7 +2712,7 @@ mod tests {
         let charge = |n: usize| charge::Budget::work(&budget, n);
         let (charge, work): (Charge, Work) = (Some(&charge), Some(&budget));
         let hits = match ix.is_told(query, loose, within) {
-            true => ix.search_told(query, k, accept, within, loose, charge, work),
+            true => ix.told(query, k, accept, within, loose, charge, work),
             false => ix.search_loose(query, k, accept, within, loose, charge),
         };
         (budget.told.get(), hits.ok())

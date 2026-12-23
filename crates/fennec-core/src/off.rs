@@ -314,7 +314,7 @@ impl TextIndex {
     }
     #[cfg(feature = "statements")]
     #[allow(clippy::too_many_arguments)]
-    pub fn search_told<F>(
+    pub fn told<F>(
         &self,
         query: &str,
         k: usize,
