@@ -21,7 +21,7 @@ pub use counted::*;
 #[cfg(not(feature = "statements"))]
 pub use free::*;
 
-#[cfg(any(feature = "text", feature = "sparse"))]
+#[cfg(any(feature = "text", feature = "sparse", feature = "statements"))]
 use crate::value::DocId;
 
 /// A cursor over a list of documents, ascending: a word's, or a sparse
@@ -92,8 +92,9 @@ impl Tally for () {
 
 #[cfg(feature = "statements")]
 mod counted {
+    use super::DocId;
     #[cfg(any(feature = "text", feature = "sparse"))]
-    use super::{DocId, Place, Tally};
+    use super::{Place, Tally};
     use crate::error::{Error, Result};
     use std::cell::{Cell, OnceCell};
 

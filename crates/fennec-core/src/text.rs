@@ -78,6 +78,17 @@ impl Loose {
 /// (`TextIndex::holds`).
 pub type Reads<'a> = Option<&'a dyn Fn(&[DocId]) -> bool>;
 
+/// `test`, where the statement reads `within` alone: never in the browser,
+/// which holds no scoped token, so that none of it is built there.
+#[cfg(feature = "text")]
+#[inline(always)]
+fn those_of<'a>(within: Option<&[DocId]>, test: &'a dyn Fn(&[DocId]) -> bool) -> Reads<'a> {
+    match cfg!(target_arch = "wasm32") {
+        true => None,
+        false => within.map(|_| test),
+    }
+}
+
 /// The most words of an index one word of a query may reach through
 /// `fuzzy` or `prefix`, itself among them. Past it the query is refused,
 /// never cut: a word read as the first 10 000 of its 30 000 completions is
@@ -858,7 +869,7 @@ impl TextIndex {
             let read = docs.iter().any(|&d| mine(d));
             read
         };
-        let reads = within.map(|_| &test as &dyn Fn(&[DocId]) -> bool);
+        let reads = those_of(within, &test);
         #[cfg(feature = "statements")]
         self.reading(query, loose, work)?;
         let read = match loose.is_plain() {
@@ -960,7 +971,7 @@ impl TextIndex {
         let test = |docs: &[DocId]| {
             within.is_some_and(|w| docs.iter().any(|d| w.binary_search(d).is_ok()))
         };
-        let reads = within.map(|_| &test as &dyn Fn(&[DocId]) -> bool);
+        let reads = those_of(within, &test);
         let qtf = self.query_terms(query, reads);
         let (n, avgdl) = self.counted(within);
         let mut cursors: Vec<Cursor> = Vec::with_capacity(qtf.len());
@@ -1130,7 +1141,7 @@ impl TextIndex {
         let test = |docs: &[DocId]| {
             within.is_some_and(|w| docs.iter().any(|d| w.binary_search(d).is_ok()))
         };
-        let reads = within.map(|_| &test as &dyn Fn(&[DocId]) -> bool);
+        let reads = those_of(within, &test);
         let read = self.loose_read(query, loose, reads)?;
         if k == 0 || self.lengths.len() == 0 {
             return Ok(Vec::new());
@@ -1222,7 +1233,7 @@ impl TextIndex {
         let mut asked = charge::Asked::among(work, within);
         let mine = |d| within.is_some_and(|w| w.binary_search(&d).is_ok());
         let test = |docs: &[DocId]| asked.any(docs, mine);
-        let reads = within.map(|_| &test as &dyn Fn(&[DocId]) -> bool);
+        let reads = those_of(within, &test);
         let read = match loose.is_plain() {
             true => None,
             false => Some(self.loose_read(query, loose, reads)?),
