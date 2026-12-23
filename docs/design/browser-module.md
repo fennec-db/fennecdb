@@ -59,7 +59,7 @@ which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (580.4 KB, 201.4 brotli, against 880.2 and 302.2 with
+module with none (580.6 KB, 201.5 brotli, against 880.3 and 302.2 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
 (beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
