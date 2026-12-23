@@ -15447,9 +15447,13 @@ impl Database {
             }
         };
         #[cfg(target_arch = "wasm32")]
-        let ids = c.store.iter_ids().filter(|&id| accept(id));
+        let ids = c.store.iter_ids();
         let mut hits = Vec::new();
         for id in ids {
+            #[cfg(target_arch = "wasm32")]
+            if !accept(id) {
+                continue;
+            }
             if let Some(Value::Sparse(_, e)) = c.store.read_field(id, pos)? {
                 if let Some(score) = crate::sparse::dot(&e, &q) {
                     hits.push((id, score as f32));
