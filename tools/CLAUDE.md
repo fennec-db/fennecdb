@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/strip_check.py` with `tools/test_strip_check.py`, `tools/symbols.sh`, `tools/reproducible.py` with `tools/test_reproducible.py`, `tools/version.py` with `tools/test_version.py`, `tools/osv_check.py` with `tools/test_osv_check.py` and `tools/audit-ignore.json`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../CLAUDE.md).
+The install channels', the toolchain's and the workflows' invariants, for `tools/homebrew-formula.py`, `tools/linux-packages-check.sh`, `tools/windows-zip.sh`, `tools/windows-zip-check.ps1`, `tools/install-ps1-check.ps1`, `tools/linux-ffi.sh`, `tools/linux-ffi-check.sh`, `tools/toolchain_check.py`, `rust-toolchain.toml`, `tools/image-check.sh`, `tools/image-latest.sh`, `tools/release-latest.sh`, `tools/release-verify.sh`, `tools/size_check.py` with `tools/size-budgets.json`'s `assets`, `tools/strip_check.py` with `tools/test_strip_check.py`, `tools/symbols.sh`, `tools/reproducible.py` with `tools/test_reproducible.py`, `tools/version.py` with `tools/test_version.py`, `tools/osv_check.py` with `tools/test_osv_check.py` and `tools/audit-ignore.json`, `site/install.sh`, `site/install.ps1`, the release workflows (`release.yml`, `packages.yml`, `swift-binary.yml` and `desktop.yml`'s attach jobs), and every workflow in `.github/workflows/` with `tools/workflow_check.py`, `tools/install-flutter.sh`, `tools/apt_install.sh` with `tools/test_apt_install.py` and `.github/dependabot.yml`; the toolchain's rule binds every Dockerfile and script naming a rust image too. The rules every change meets, and where every other area's are, are in the root's [CLAUDE.md](../CLAUDE.md).
 
 ## Invariants
 
@@ -239,3 +239,15 @@ environment), and an entry nothing needs is a finding: a job let off that
 no longer needs it or is gone, or whose workflow is gone or renamed, an
 action in `MAJOR_TAGS` no pin names by its major alone, a script in
 `WRITE_SCRIPTS` no job that writes runs.
+
+A step that installs Ubuntu's packages runs `tools/apt_install.sh`, which
+gives up a mirror that is slow, dead or without a package, whoever's it is
+(a runner's is Azure's or EC2's), for Ubuntu's own, never `apt-get`: a slow
+mirror ends no download of apt's by itself. Only what fetches is under its
+clock, never what unpacks. `tools/test_apt_install.py`, in the fmt job,
+holds the script to that and every workflow to the script: the jobs left are
+listed in its `APT_ITSELF` with the reason (the perf jobs, and
+`release.yml`'s and `reproducible.yml`'s, which check out a tag that may be
+from before the script), one listed that needs it no longer a finding, and a
+workflow a pull request runs by its `paths:` names the script there
+([why](../docs/design/integrations.md#a-runners-packages)).

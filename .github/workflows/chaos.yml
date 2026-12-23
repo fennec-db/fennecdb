@@ -97,9 +97,7 @@ jobs:
           # netem is a module of the runner's kernel, which every container
           # shares: a fault that cannot take would make the run a pass.
           sudo modprobe sch_netem || {
-            # the runner image's Microsoft repository answers 403 at times (14 December): nothing here installs from it
-            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*; sudo apt-get update -qq
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+            sh tools/apt_install.sh "linux-modules-extra-$(uname -r)"
             sudo modprobe sch_netem
           }
       - name: Load the image

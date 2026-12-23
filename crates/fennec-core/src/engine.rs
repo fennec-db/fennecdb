@@ -8507,8 +8507,8 @@ impl Database {
     /// by reading it, which the load takes in the place of its own walk of
     /// the mapping: a reader taking no lock (`fs::open_read_only`), whose
     /// mapping stops short of the bytes an open to write the file may cut.
-    /// A file's alone (`std-fs`).
-    #[cfg(all(feature = "std-fs", not(target_arch = "wasm32")))]
+    /// A mapped file's alone (`fs::read_looked`).
+    #[cfg(all(feature = "std-fs", any(unix, windows), target_pointer_width = "64"))]
     pub(crate) fn load_surveyed(&mut self, file: crate::store::Base, s: Survey) -> Result<usize> {
         self.surveyed = Some(s);
         let took = self.load_mapped(file);

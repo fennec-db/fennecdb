@@ -41,6 +41,7 @@ on:
       - 'crates/fennec-wasm/size_report.py'
       - 'tools/bench_smoke.py'
       - 'tools/bench_record.py'
+      - 'tools/apt_install.sh'
       - '.github/workflows/bench-smoke.yml'
   schedule:
     - cron: '41 4 * * 2'
@@ -139,7 +140,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install brotli
-        run: sudo apt-get install -y --no-install-recommends brotli
+        run: sh tools/apt_install.sh --no-install-recommends brotli
       - name: Every browser-module target, small
         run: make bench-smoke SMOKE=wasm
       - if: failure()

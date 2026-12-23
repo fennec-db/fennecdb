@@ -2275,9 +2275,16 @@ mod tests {
                 .collect::<String>()
         };
         // Every 97th character past the BMP, 10 811 of them, and the ends
-        // of each half's range.
+        // of each half's range; 33 of those and the ends under Miri, which
+        // took the whole sweep 7 to 9 minutes of CI's runner
+        // (docs/design/conventions.md#miri).
+        let (stride, sweep) = if cfg!(miri) {
+            (97 * 331, 38)
+        } else {
+            (97, 10_816)
+        };
         let sampled = (0x10000..=0x10FFFFu32)
-            .step_by(97)
+            .step_by(stride)
             .chain([0x103FF, 0x10400, 0x1F600, 0x10FC00, 0x10FFFF]);
         let mut n = 0;
         for (k, code) in sampled.enumerate() {
@@ -2290,7 +2297,7 @@ mod tests {
             );
             n += 1;
         }
-        assert_eq!(n, 10_816);
+        assert_eq!(n, sweep);
         let smile = pair('😀', false);
         let truck = pair('🚚', true);
         assert_eq!(
@@ -2408,13 +2415,16 @@ mod tests {
         // it stands, and each control character is refused at its byte: the
         // table a run ends by (`ENDS_RUN`) holds the three and nothing else,
         // every ASCII byte tried and characters whose bytes are past ASCII's,
-        // leading and following.
+        // leading and following. Under Miri a few of the ASCII ones, alone
+        // and among five more: the whole was 76 to 100 s of CI's runner.
+        let (each, lens) = if cfg!(miri) { (19, 5) } else { (1, 1) };
         let held = (0x20u8..0x80)
+            .step_by(each)
             .filter(|c| !matches!(c, b'"' | b'\\'))
             .map(char::from)
             .chain(['\u{80}', 'é', 'ÿ', '\u{7ff}', '日', '\u{ffff}', '😀']);
         for c in held {
-            for len in 0..6 {
+            for len in (0..6).step_by(lens) {
                 for at in 0..=len {
                     let text = format!("{}{c}{}", "a".repeat(at), "b".repeat(len - at));
                     let read = parse(&format!("[\"{text}\", 1]")).unwrap();
@@ -2422,8 +2432,8 @@ mod tests {
                 }
             }
         }
-        for c in (0u8..0x20).map(char::from) {
-            for at in 0..6 {
+        for c in (0u8..0x20).step_by(each).map(char::from) {
+            for at in (0..6).step_by(lens) {
                 let text = format!("[\"{}{c}b\", 1]", "a".repeat(at));
                 let e = parse(&text).unwrap_err().to_string();
                 let escaped = format!("`\\u{:04x}` at byte {}", u32::from(c), 2 + at);

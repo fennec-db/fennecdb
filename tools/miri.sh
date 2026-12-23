@@ -97,7 +97,9 @@ PLAIN=$(plain)
 # written once. aarch64's `four_at_a_time_is_one_at_a_time` (>240) and
 # `int8_kernels_match_the_scalar_strips` (>240) are left out as the f32 and
 # f16 sweep is, the first with its quick test, the second with
-# `the_code_kernels_are_dot_over_widened_codes`.
+# `the_code_kernels_are_dot_over_widened_codes`. A sweep whose size is a
+# count takes fewer of its cases under `cfg!(miri)` in the test itself, and
+# is not named here (two of `json::`'s).
 slow() { names <<'END'
 # 245 KiB a bit at a time, by table and by instruction: 290, and 210 for
 # aarch64. Its lanes are safe code; the `unsafe` is the call, which
