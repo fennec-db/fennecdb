@@ -308,13 +308,39 @@ impl TextIndex {
     {
         match self.never {}
     }
+    #[cfg(feature = "statements")]
+    pub fn is_told(&self, _: &str, _: crate::text::Loose, _: Option<&[DocId]>) -> bool {
+        match self.never {}
+    }
+    #[cfg(feature = "statements")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn told<F>(
+        &self,
+        query: &str,
+        k: usize,
+        accept: F,
+        within: Option<&[DocId]>,
+        loose: crate::text::Loose,
+        charge: crate::text::Charge,
+        work: crate::text::Work,
+    ) -> crate::error::Result<Vec<(DocId, f32)>>
+    where
+        F: Fn(DocId) -> bool,
+    {
+        match self.never {}
+    }
     pub fn scored(
         &self,
         query: &str,
         loose: crate::text::Loose,
         within: Option<&[DocId]>,
         charge: crate::text::Charge,
+        work: crate::text::Work,
     ) -> crate::error::Result<Vec<DocId>> {
+        match self.never {}
+    }
+    #[cfg(feature = "statements")]
+    pub fn reading(&self, query: &str, work: crate::text::Work) -> crate::error::Result<()> {
         match self.never {}
     }
     pub fn loose_words(
@@ -322,6 +348,7 @@ impl TextIndex {
         query: &str,
         loose: crate::text::Loose,
         reads: crate::text::Reads,
+        work: crate::text::Work,
     ) -> crate::error::Result<Vec<&str>> {
         match self.never {}
     }

@@ -30,14 +30,26 @@ subscription's seed and at each of its turns, charged where a call's rows
 are (`examine`), a statement the work it does: a scan by its length, never
 a row; each facet pass, over a set its rows, or its index's entries at 128
 a row where testing them is the less work (`entries_cost`); an exact
-`near`'s vectors; a `match`'s ranking and a sparse `near`'s walk the
+`near`'s vectors, a sparse one's once for 32 of the query's dimensions; a
+walk by id of [ids far apart](../../docs/design/quotas.md#ids-far-apart), a
+row more for 128 empty slots a row (`Database::apart`); a row's value
+compared with [a list no set holds](../../docs/design/quotas.md#a-long-list),
+32 values a row (`call::compared`); a `match`'s ranking and a sparse `near`'s walk the
 postings they read, told once a turn (fennec-core's `text/charge.rs`), whole
 lists where they are read whole (`match` as a filter, a sparse `near` that
-sums, which is walked where they do not fit the rows left); a point walk's
-tests. 400 past it, a write put back, never cut. A
-held write's runs share one budget (`examined_across`), each look held to
-its bound apart. A call's body is held to `--call-max-rows` alone and hands
-the rest back (`call::LEFT`); the server's token is not held.
+sums, which is walked where they do not fit the rows left), and of
+[32 lists or more](../../docs/design/quotas.md#a-wide-query) the list heads
+it looked at where they are more, 32 a row (`charge::Wide`), a narrower walk
+the machine code it ran; what a `match` does besides, of whatever length,
+past one allowance a budget and never one a statement (`call::SPARE`): its
+text, `fuzzy`'s walks of the dictionary, and the rows asked how a word typed
+with accents is spelled, by a ranking and by `highlight()` (`charge::Asked`);
+a point walk's tests. What repeating a word or a value would multiply is
+taken out for every caller instead, held by a count
+([a word](../../docs/design/quotas.md#a-word-repeated)). 400 past it, a write put back, never cut. A held write's
+runs share one budget (`examined_across`), each look held to its bound apart.
+A call's body is held to `--call-max-rows` alone and hands the rest back
+(`call::LEFT`); the server's token is not held.
 
 **[Every 503 says when to come back, in its body
 too.](../../docs/design/quotas.md#retry-after-in-bodies)** Write one with

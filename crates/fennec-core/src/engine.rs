@@ -47,6 +47,8 @@ pub use bound::{HookRuns, Ran, Runs, RUNS_KEPT};
 #[cfg(feature = "statements")]
 mod call;
 #[cfg(feature = "statements")]
+pub(crate) use call::compared;
+#[cfg(feature = "statements")]
 pub use call::{
     claims_carried, examined_across, examined_at_most, request_bound, Across, CallRead, Callee,
     Examined,
@@ -13794,7 +13796,7 @@ impl Database {
         let Some(f) = filter else {
             plan(|| "filter: none, rows in id order".into());
             let n = cap.unwrap_or(usize::MAX).min(c.store.len());
-            self.examine(n)?;
+            self.examine(n.saturating_mul(1 + self.apart(c)))?;
             return Ok(match cap {
                 Some(k) => c.store.iter_ids().take(k).collect(),
                 None => c.store.ids(),
@@ -13803,6 +13805,8 @@ impl Database {
 
         let mut out = Vec::new();
         let tested;
+        // What each of them is charged.
+        let mut each = 1;
         // The rows an equality's bucket gave each hold it, and are tested
         // without it. Under a token's rules it is mostly the rule's own,
         // `owner = $jwt.sub` over its bucket, which fennec-http asks before
@@ -13868,8 +13872,10 @@ impl Database {
                 #[cfg(target_arch = "wasm32")]
                 let (from, ids) = (0, c.store.iter_ids());
                 let rows = c.store.len();
+                each += self.apart(c);
+                let room = room / each;
                 if rows > room && from == 0 && want == usize::MAX {
-                    self.examine(rows)?;
+                    self.examine(rows.saturating_mul(each))?;
                 }
                 // How far a cap or an id floor lets a pass past the room go
                 // is not known: its loop alone asks, as it counts.
@@ -13880,7 +13886,7 @@ impl Database {
                 true
             }
         };
-        self.examine(tested)?;
+        self.examine(tested.saturating_mul(each))?;
         plan(|| {
             let what = if scanned {
                 format!("a full scan, {tested} of {} rows tested", c.store.len())
@@ -14010,6 +14016,12 @@ impl Database {
             let mut union: Vec<DocId> = Vec::new();
             let mut ends: Vec<usize> = Vec::new();
             let mut whole = true;
+            // The keys met since the buckets held more ids than there are
+            // rows, as only a list that repeats one can: `in ('a', 'a',
+            // ...)`, 7 KB of a value half a million rows hold, laid its
+            // bucket down a thousand times, 4 GB of ids.
+            #[cfg(not(target_arch = "wasm32"))]
+            let mut met: Option<HashIndex> = None;
             for v in vals {
                 // The same coercion the single equality needs, and for the
                 // same reason. An element the index cannot express takes the
@@ -14020,6 +14032,13 @@ impl Database {
                     break;
                 };
                 if let Some(bucket) = map.get(&key) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(met) = &mut met {
+                        if met.get(&key).is_some() {
+                            continue;
+                        }
+                        met.add(key, 0);
+                    }
                     // Where the run before ends, from the second bucket on:
                     // one bucket, the usual list, is its own answer, and
                     // noting its end was an allocation more a query.
@@ -14027,6 +14046,13 @@ impl Database {
                         ends.push(union.len());
                     }
                     union.extend(bucket.iter());
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if union.len() > c.store.len() && met.is_none() {
+                        union.sort_unstable();
+                        union.dedup();
+                        ends.clear();
+                        met = Some(HashIndex::default());
+                    }
                 }
             }
             if !whole {
@@ -14341,7 +14367,7 @@ impl Database {
                     let mut probe = match self.filter_candidates(c, f, params, usize::MAX)? {
                         Some((rows, true)) => FilterProbe::done(rows),
                         Some((rows, false)) => FilterProbe::new(rows),
-                        None => FilterProbe::new(c.store.ids()),
+                        None => FilterProbe::new(self.ids_of(c)?),
                     };
                     probe.run(usize::MAX, matches)?;
                     self.examine(probe.tested.max(probe.matched.len()))?;
@@ -14354,7 +14380,7 @@ impl Database {
         let mut probe = match self.filter_candidates(c, f, params, usize::MAX)? {
             Some((rows, true)) => FilterProbe::done(rows),
             Some((rows, false)) => FilterProbe::new(rows),
-            None => FilterProbe::new(c.store.ids()),
+            None => FilterProbe::new(self.ids_of(c)?),
         };
         // `exact` is the verification path: it always scans everything.
         let cap = if near.exact { usize::MAX } else { budget + 1 };
@@ -14473,7 +14499,7 @@ impl Database {
                 None => match self.filter_candidates(c, f, params, usize::MAX)? {
                     Some((rows, true)) => FilterProbe::done(rows),
                     Some((rows, false)) => FilterProbe::new(rows),
-                    None => FilterProbe::new(c.store.ids()),
+                    None => FilterProbe::new(self.ids_of(c)?),
                 },
             };
             probe.run(usize::MAX, matches)?;
@@ -15027,7 +15053,7 @@ impl Database {
         // Every vector measured, charged as the full build's exact scan is.
         let ids = match &sel.filter {
             Some(_) => self.matching_ids(&sel.collection, &sel.filter, params)?,
-            None => self.examine(c.store.len()).map(|()| c.store.ids())?,
+            None => self.every_id(c)?,
         };
         plan(|| {
             format!(
@@ -15112,7 +15138,7 @@ impl Database {
         // Every point measured, charged as an exact vector scan is.
         let ids = match &sel.filter {
             Some(_) => self.matching_ids(&sel.collection, &sel.filter, params)?,
-            None => self.examine(c.store.len()).map(|()| c.store.ids())?,
+            None => self.every_id(c)?,
         };
         plan(|| format!("near: every point measured, {} rows", ids.len()));
         nearest_of(&c.store, pos, from, &ids, want)
@@ -15396,21 +15422,27 @@ impl Database {
             .field_pos(field)
             .expect("an indexed field is in the schema");
         // Every vector measured, charged before it is, as a dense exact
-        // scan is; a filter's rows were charged by `matching_ids`.
-        if allowed.is_none() {
-            self.examine(c.store.len())?;
+        // scan is; a filter's rows were charged by `matching_ids`. Beside a
+        // query of many dimensions a row takes as long as they do.
+        #[cfg(feature = "statements")]
+        {
+            let dims = q.len() / crate::sparse::DIMS_A_ROW;
+            let (rows, each) = match &allowed {
+                Some(l) => (l.len(), dims.saturating_sub(1)),
+                None => (c.store.len(), dims.max(1) + self.apart(c)),
+            };
+            self.examine(rows.saturating_mul(each))?;
         }
-        let mut hits = Vec::new();
-        for id in c.store.iter_ids() {
-            if !accept(id) {
-                continue;
-            }
-            if let Some(Value::Sparse(_, e)) = c.store.read_field(id, pos)? {
-                if let Some(score) = crate::sparse::dot(&e, &q) {
-                    hits.push((id, score as f32));
-                }
-            }
-        }
+        // A filter's rows by its list of them, not every row of the
+        // collection by whether the list holds it.
+        let store = &c.store;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut hits = match &allowed {
+            Some(l) => measured(store, pos, &q, l.iter().copied(), |_| true)?,
+            None => measured(store, pos, &q, store.iter_ids(), |_| true)?,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let mut hits = measured(store, pos, &q, store.iter_ids(), accept)?;
         hits.sort_by(best_first);
         hits.truncate(want);
         Ok(hits)
@@ -15517,9 +15549,10 @@ impl Database {
         // a call that skips nearly all of it.
         let charge = |n| self.examine(n);
         let charge = self.budgeted(&charge);
+        let work = self.worked();
 
         let Some(rr) = &sel.rerank else {
-            let hits = search(ix, m, &query, want, accept, within, charge)?;
+            let hits = ranked(ix, m, &query, want, accept, within, charge, work)?;
             plan(|| {
                 format!(
                     "match: the text index on {}{}, {} ranked",
@@ -15566,7 +15599,7 @@ impl Database {
                 qv.len()
             )));
         }
-        let hits = search(ix, m, &query, candidates, accept, within, charge)?;
+        let hits = ranked(ix, m, &query, candidates, accept, within, charge, work)?;
         // Every candidate's vector is read from the store.
         self.examine(hits.len())?;
         plan(|| {
@@ -16631,26 +16664,44 @@ impl Database {
             true => sel.filter.as_ref().map(|f| Filter::new(c, f, ctx)),
             false => None,
         };
+        // The query is read again, and charged as its ranking's reading
+        // was; a row asked how it spells a word is read and tested.
+        let work = self.worked();
+        #[cfg(feature = "statements")]
+        let mut asked = crate::text::charge::Asked::new(work, 1);
         #[cfg(not(target_arch = "wasm32"))]
-        let seen = |d: DocId| {
-            test.as_ref()
-                .is_some_and(|t| t.matches(d, ctx).unwrap_or(false))
+        let seen = |docs: &[DocId]| {
+            let mine = |d| {
+                let test = test.as_ref();
+                test.is_some_and(|t| t.matches(d, ctx).unwrap_or(false))
+            };
+            #[cfg(feature = "statements")]
+            let read = asked.any(docs, mine);
+            #[cfg(not(feature = "statements"))]
+            let read = docs.iter().any(|&d| mine(d));
+            read
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let reads = test.as_ref().map(|_| &seen as &dyn Fn(DocId) -> bool);
+        let reads = test.as_ref().map(|_| &seen as &dyn Fn(&[DocId]) -> bool);
         #[cfg(target_arch = "wasm32")]
         let reads: crate::text::Reads = None;
+        #[cfg(feature = "statements")]
+        if let Some(ix) = ix {
+            ix.reading(&query, work)?;
+        }
         let read = ix
             .map(|ix| ix.read_terms(&query, reads))
             .unwrap_or_default();
         let mut terms = crate::highlight::Terms::new(read, spec);
         if m.fuzzy > 0 || m.prefix {
             if let Some(ix) = ix {
-                for w in ix.loose_words(&query, m.loose(), reads)? {
+                for w in ix.loose_words(&query, m.loose(), reads, work)? {
                     terms.add(w);
                 }
             }
         }
+        #[cfg(feature = "statements")]
+        asked.told()?;
         let text = |e: &Expr, what: &str| -> Result<String> {
             match eval(e, &mut NoRow, ctx)? {
                 Value::Text(t) => Ok(t),
@@ -16741,7 +16792,7 @@ impl Database {
         // Charged the documents its terms' lists hold, as a ranking is.
         let charge = |n| self.examine(n);
         let charge = self.budgeted(&charge);
-        let mut ids = ix.scored(&query, m.loose(), within, charge)?;
+        let mut ids = ix.scored(&query, m.loose(), within, charge, self.worked())?;
         let scored = ids.len();
         // The filter's rows among them: the list read already, and
         // otherwise what its index names, if one does, then each row the
@@ -16901,6 +16952,7 @@ impl Database {
             let ix = bucketed.then(|| c.hash(&f.field)).transpose()?.flatten();
             let ix = ix.filter(|ix| all || self.entries_pay(rows, entries, ix.len()));
             self.examine(match ix {
+                None if all => (rows as usize).saturating_mul(1 + self.apart(c)),
                 None => rows as usize,
                 Some(ix) if all => ix.len(),
                 Some(ix) => self.entries_cost(rows, entries, ix.len()),
@@ -17120,6 +17172,7 @@ impl Database {
         self.examine(match indexed {
             true if all => bounds.len() - 1,
             true => self.entries_cost(rows, entries, bounds.len()),
+            false if all => (rows as usize).saturating_mul(1 + self.apart(c)),
             false => rows as usize,
         })?;
         let counts = match counts {
@@ -18210,6 +18263,50 @@ fn build_path_index(c: &mut Collection, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// The rows of `ids` that `accept` lets through and that share a dimension
+/// with `q`, each with its dot product: an exact sparse `near`'s. Natively
+/// a function of its own, as [`test_each`] is: in line, the walk to a row
+/// past the empty slots before it took a fifth longer a slot.
+#[cfg_attr(target_arch = "wasm32", inline(always))]
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
+fn measured(
+    store: &Store,
+    pos: usize,
+    q: &[(u32, f32)],
+    ids: impl Iterator<Item = DocId>,
+    accept: impl Fn(DocId) -> bool,
+) -> Result<Vec<(DocId, f32)>> {
+    let mut hits = Vec::new();
+    for id in ids {
+        if !accept(id) {
+            continue;
+        }
+        if let Some(Value::Sparse(_, e)) = store.read_field(id, pos)? {
+            if let Some(score) = crate::sparse::dot(&e, q) {
+                hits.push((id, score as f32));
+            }
+        }
+    }
+    Ok(hits)
+}
+
+impl Database {
+    /// Every id of `c`, what the walk to them passes charged first; the
+    /// rows are its caller's to charge.
+    #[inline(always)]
+    fn ids_of(&self, c: &Collection) -> Result<Vec<DocId>> {
+        self.examine(c.store.len().saturating_mul(self.apart(c)))?;
+        Ok(c.store.ids())
+    }
+
+    /// [`Self::ids_of`], a row each charged too: a pass over them all.
+    #[inline(always)]
+    fn every_id(&self, c: &Collection) -> Result<Vec<DocId>> {
+        self.examine(c.store.len())?;
+        self.ids_of(c)
+    }
+}
+
 /// Tests `ids` against `test` until `want` of them match, pushing those
 /// onto `out`: how many it tested. A filter's candidates and the scan, the
 /// one loop each always was; `HELD`, a scan that may pass the rows its
@@ -18258,6 +18355,13 @@ fn test_each<const HELD: bool>(
     Ok(tested)
 }
 
+/// No budget to charge a list's comparisons to.
+#[cfg(not(feature = "statements"))]
+#[inline(always)]
+pub(crate) fn compared(_: usize) -> Result<()> {
+    Ok(())
+}
+
 /// A build without named statements runs no call: no statement's rows are
 /// counted, and the bound's checks fold away.
 #[cfg(not(feature = "statements"))]
@@ -18275,6 +18379,16 @@ impl Database {
     #[inline(always)]
     fn budgeted<'a>(&self, _: &'a impl Fn(usize) -> Result<()>) -> crate::text::Charge<'a> {
         crate::text::FREE
+    }
+
+    #[inline(always)]
+    fn worked(&self) -> crate::text::Work<'static> {
+        crate::text::IDLE
+    }
+
+    #[inline(always)]
+    fn apart(&self, _: &Collection) -> usize {
+        0
     }
 
     /// The browser module's facet counts by the index it has, as it did.
@@ -19437,6 +19551,37 @@ where
     }
 }
 
+/// [`search`], a budget's `work` told what reading the query takes: where it
+/// is told more than that, by a copy of its own ([`TextIndex::told`]),
+/// asked here, so that `search`, the walk of a loose `match` in it, is the
+/// machine code it was.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn ranked<F>(
+    ix: &TextIndex,
+    m: &Match,
+    query: &str,
+    k: usize,
+    accept: F,
+    within: Option<&[DocId]>,
+    charge: crate::text::Charge,
+    work: crate::text::Work,
+) -> Result<Vec<(DocId, f32)>>
+where
+    F: Fn(DocId) -> bool,
+{
+    #[cfg(feature = "statements")]
+    if work.is_some() {
+        if ix.is_told(query, m.loose(), within) {
+            return ix.told(query, k, accept, within, m.loose(), charge, work);
+        }
+        ix.reading(query, work)?;
+    }
+    #[cfg(not(feature = "statements"))]
+    let _ = work;
+    search(ix, m, query, k, accept, within, charge)
+}
+
 /// How `explain` says a `match` reads its words, as the clause wrote it.
 fn loosely(m: &Match) -> &'static str {
     match (m.fuzzy, m.prefix) {
@@ -20095,6 +20240,39 @@ fn reads_written(c: &Collection, slot: Slot) -> bool {
     }
 }
 
+/// Whether a set holds the values of an `in` over `slot` ([`in_set`]).
+fn settable(c: &Collection, slot: Slot, values: &[Value]) -> bool {
+    let ty = match slot {
+        Slot::Id => &DataType::Int,
+        Slot::At(p) => &c.schema.fields[p].ty,
+        Slot::Path(_) => return false,
+    };
+    values.iter().all(|v| {
+        matches!(
+            (ty, v),
+            (DataType::Int, Value::Int(_))
+                | (DataType::Text, Value::Text(_))
+                | (DataType::Timestamp, Value::Timestamp(_))
+                | (DataType::Bool, Value::Bool(_))
+        )
+    })
+}
+
+/// Whether `v` is one of `values`, compared one at a time as a scan with no
+/// budget compares them, those it was compared with charged.
+#[cfg(feature = "statements")]
+#[inline(never)]
+fn singly(v: &Value, fold: Option<CaseFold>, values: &[Value]) -> Result<bool> {
+    let at = values.iter().position(|w| match (fold, v, w) {
+        (Some(f), Value::Text(x), Value::Text(y)) => {
+            crate::case::cmp_to_folded(x, y, f) == Ordering::Equal
+        }
+        _ => w.cmp_read(v) == Ordering::Equal,
+    });
+    call::compared(at.map_or(values.len(), |i| i + 1))?;
+    Ok(at.is_some())
+}
+
 /// The values of an `in` over `slot` as the keys a hash index files them
 /// under, when the list is long and a key's bytes say what `cmp_value`
 /// says: every value of the type the field holds -- an int, a text, a
@@ -20105,20 +20283,11 @@ fn reads_written(c: &Collection, slot: Slot) -> bool {
 /// ([`as_field`]) -- a json field or a path is compared a value at a time,
 /// as before.
 fn in_set(c: &Collection, slot: Slot, values: &[Value]) -> Option<HashIndex> {
-    let ty = match slot {
-        Slot::Id => DataType::Int,
-        Slot::At(p) => c.schema.fields[p].ty.clone(),
-        Slot::Path(_) => return None,
-    };
+    if !settable(c, slot, values) {
+        return None;
+    }
     let mut set = HashIndex::default();
     for v in values {
-        match (&ty, v) {
-            (DataType::Int, Value::Int(_))
-            | (DataType::Text, Value::Text(_))
-            | (DataType::Timestamp, Value::Timestamp(_))
-            | (DataType::Bool, Value::Bool(_)) => {}
-            _ => return None,
-        }
         let mut key = Vec::new();
         crate::codec::encode_value(&mut key, v);
         set.add(key, 0);
@@ -20186,6 +20355,12 @@ enum Test<'q> {
     /// checked and folded once a query: through `eval`, a scan by one took
     /// five times a scan by `~`.
     Pattern(Slot, Box<Pattern>),
+    /// `in` a long list no set holds ([`settable`]), under a budget, which
+    /// is charged the values a row's is compared with
+    /// ([`call::compared`]): [`Test::InSet`]'s answer, or a `nocase`
+    /// field's [`Folded::InSet`]'s.
+    #[cfg(feature = "statements")]
+    Singly(Slot, Option<CaseFold>, Vec<Value>),
     Eval(&'q Expr),
 }
 
@@ -20625,6 +20800,12 @@ impl<'q> Filter<'q> {
                     values.iter_mut().for_each(|v| as_field(c, s, v));
                 }
                 let long = values.len() >= IN_SET_AT;
+                #[cfg(feature = "statements")]
+                if let Some(s) = s.filter(|_| long && call::is_held()) {
+                    if !settable(c, s, &values) {
+                        return Test::Singly(s, fold, values);
+                    }
+                }
                 match (s, fold) {
                     (Some(s), Some(f)) => {
                         let t = match long {
@@ -21062,6 +21243,8 @@ impl<'q> Filter<'q> {
             Test::Folded(slot, ..) | Test::Pattern(slot, _) => self.apart(*slot, t, get(*slot)),
             #[cfg(not(target_arch = "wasm32"))]
             Test::Listed(slot, ..) => self.apart(*slot, t, get(*slot)),
+            #[cfg(feature = "statements")]
+            Test::Singly(s, fold, values) => singly(get(*s), *fold, values)?,
             Test::Eval(e) => {
                 let mut row = StoreRow {
                     store: &self.c.store,
@@ -21902,6 +22085,64 @@ fn near_floats(v: Value) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::{wider, Places};
+
+    /// A list that repeats a value reads its bucket once more at the most,
+    /// however often it holds it, and answers what it does once: laid down
+    /// each time, a thousand of one that half a million rows hold were 4 GB
+    /// of ids. Counted by the room the ids took.
+    #[test]
+    fn a_value_repeated_in_a_list_reads_its_bucket_once() {
+        use super::*;
+        use crate::schema::Field;
+        let mut db = Database::new();
+        let mut k = Field::new("k", DataType::Text);
+        k.index = IndexKind::HASH;
+        db.execute(&Statement::CreateCollection {
+            schema: Schema::new("t", vec![k]).unwrap(),
+            if_not_exists: false,
+        })
+        .unwrap();
+        let text = |s: &str| Expr::Lit(Value::Text(s.into()));
+        let docs = (0..3_000).map(|i| vec![("k".into(), text(&format!("k{}", i % 3)))]);
+        db.execute(&Statement::Put {
+            collection: "t".into(),
+            docs: docs.collect(),
+            docs_param: None,
+            insert: true,
+            if_absent: false,
+            else_set: None,
+            require: None,
+            pick: None,
+        })
+        .unwrap();
+        let c = db.collection("t").unwrap();
+        let ask = |keys: &[&str]| {
+            let items = keys.iter().map(|k| text(k)).collect();
+            let f = Expr::In(Box::new(Expr::Field("k".into())), items);
+            let found = db.filter_candidates(c, &f, &[], usize::MAX).unwrap();
+            let (ids, whole) = found.unwrap();
+            assert!(whole);
+            ids
+        };
+        for some in [
+            &["k1"][..],
+            &["k1", "none"],
+            &["k2", "k0"],
+            &["k0", "k1", "k2"],
+        ] {
+            let once = ask(some);
+            for times in [2, 3, 4, 5, 9, 2_000] {
+                let ids = ask(&some.repeat(times));
+                assert_eq!(ids, once, "{some:?} {times}");
+                // Every row, then each bucket once more, doubled.
+                assert!(
+                    ids.capacity() <= 4 * 3_000,
+                    "{some:?} {times}: {}",
+                    ids.capacity()
+                );
+            }
+        }
+    }
 
     /// A record's length is a varint whose tenth byte holds its 64th bit
     /// alone, read so by a judgment's look at a head and by the stream's

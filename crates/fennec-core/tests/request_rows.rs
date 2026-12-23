@@ -474,6 +474,329 @@ fn a_sparse_near_is_charged_its_vectors_or_its_postings() {
     assert!(within(&mut db, 1, "get s near e '{2:1}/8' limit 10").is_ok());
 }
 
+/// Beside a query of many dimensions an exact `near` passes each of them a
+/// vector: its rows are charged as many more, a filter's too, which its
+/// filter was charged once.
+#[test]
+fn an_exact_near_of_many_dimensions_is_charged_them() {
+    let mut db = database("create collection s (n int, e sparse<9999> @inverted)");
+    let rows: Vec<String> = (0..300)
+        .map(|i| format!("{{n: {i}, e: '{{1:{}}}/9999'}}", i + 1))
+        .collect();
+    run(&mut db, &format!("put s [{}]", rows.join(", "))).unwrap();
+    let near = |dims: usize| {
+        let e: Vec<String> = (1..=dims).map(|i| format!("{i}:1")).collect();
+        format!("near e '{{{}}}/9999' exact limit 10", e.join(","))
+    };
+    for (dims, all, some) in [(1, 300, 300), (63, 300, 300), (1_280, 12_000, 4_200)] {
+        let q = format!("get s {}", near(dims));
+        refused(within(&mut db, all + 9, &q));
+        assert!(within(&mut db, all + 10, &q).is_ok(), "{dims}");
+        let q = format!("get s where n < 100 {}", near(dims));
+        refused(within(&mut db, some + 9, &q));
+        assert!(within(&mut db, some + 10, &q).is_ok(), "{dims}");
+    }
+}
+
+/// Between two rows whose ids lie far apart the id index holds a slot for
+/// every id, and a pass that walks the rows by id looks at each: a row is
+/// charged one more for each 128 of them, whatever the pass -- a page, a
+/// scan, an aggregate, a facet, an exact sparse `near` -- and a pass that
+/// walks no ids, an index's or an exact dense `near`'s, nothing. Ids closer
+/// than that are charged what they were.
+#[test]
+fn a_walk_of_ids_far_apart_is_charged_what_it_passes() {
+    for (stride, each) in [(1, 1), (127, 1), (1_000, 8), (4_000, 32)] {
+        let mut db = database(
+            "create collection t (n int, h text @hash, v vector<2> @hnsw, e sparse<9> @inverted)",
+        );
+        let rows: Vec<String> = (1..=300)
+            .map(|i| {
+                format!(
+                    "{{id: {}, n: {i}, h: 'h{}', v: [{i}, 1], e: '{{1:{i}}}/9'}}",
+                    i * stride,
+                    i % 3
+                )
+            })
+            .collect();
+        run(&mut db, &format!("put t [{}]", rows.join(", "))).unwrap();
+        for (q, rows, walked) in [
+            ("get t", 300, true),
+            ("get t limit 7", 7, true),
+            ("get t where n < 0", 300, true),
+            ("get t where n > 0 limit 7", 7, true),
+            ("get t where n < 9 count", 300, true),
+            ("get t select sum(n)", 300, true),
+            ("get t select n, count() group by n", 300, true),
+            // Its own pass, by the scan, beside the page's row.
+            ("get t facet n limit 1", 301, true),
+            ("get t near e '{1:1}/9' exact limit 10", 300, true),
+            ("get t where h = 'h1'", 100, false),
+            ("get t where h = 'h1' and n > 0", 100, false),
+        ] {
+            let all = rows * if walked { each } else { 1 };
+            let page = if q.contains("near") { 10 } else { 0 };
+            refused(within(&mut db, all + page - 1, q));
+            let r = within(&mut db, all + page, q);
+            assert!(r.is_ok(), "{stride}: {q}: {r:?}");
+        }
+        // The vectors lie together, whatever their ids.
+        let q = "get t near v [1, 1] exact limit 10";
+        assert!(within(&mut db, 310, q).is_ok(), "{stride}");
+    }
+}
+
+/// A row's value compared with a long list's one at a time -- a float's, a
+/// path's, a text's in a list that holds a number too, or by an expression
+/// -- is charged a row for each 32 past the first, those it was compared
+/// with and no more; a list a set holds, looked up in it, is the row's own,
+/// and so is a short one. The answer is the one no budget has.
+#[test]
+fn a_list_compared_a_value_at_a_time_is_charged_them() {
+    let mut db =
+        database("create collection t (n int, k text, c text nocase, f float, j json, w text)");
+    let rows: Vec<String> = (0..300)
+        .map(|i| format!("{{n: {i}, k: 'k{i}', c: 'K{i}', f: {i}.5, j: {{a: {i}}}}}"))
+        .collect();
+    run(&mut db, &format!("put t [{}, {{n: 300}}]", rows.join(", "))).unwrap();
+    let list = |n: usize, item: &dyn Fn(usize) -> String| -> String {
+        (0..n).map(item).collect::<Vec<_>>().join(", ")
+    };
+    let miss = |n: usize| list(n, &|i| format!("{i}.25"));
+    // A number among texts, which no set holds together.
+    let mixed = |n: usize| {
+        list(n, &|i| {
+            if i == 0 {
+                "1".into()
+            } else {
+                format!("'x{i}'")
+            }
+        })
+    };
+    let texts = |n: usize| list(n, &|i| format!("'x{i}'"));
+    for (field, items, n, each) in [
+        ("f", &miss as &dyn Fn(usize) -> String, 8, 1),
+        ("f", &miss, 63, 1),
+        ("f", &miss, 1_000, 31),
+        ("j.a", &miss, 1_000, 31),
+        ("k", &mixed, 1_000, 31),
+        ("c", &mixed, 1_000, 31),
+        // Each evaluated, as long as eight are compared.
+        ("lower(k)", &texts, 7, 1),
+        ("lower(k)", &texts, 1_000, 250),
+        ("n", &|n| list(n, &|i| format!("{}", i + 9_000)), 1_000, 1),
+        ("k", &texts, 1_000, 1),
+        ("c", &texts, 1_000, 1),
+    ] {
+        let q = format!("get t where {field} in [{}]", items(n));
+        let all = 301 * each;
+        refused(within(&mut db, all - 1, &q));
+        let r = within(&mut db, all, &q);
+        assert!(r.is_ok(), "{field} {n}: {r:?}");
+        assert_eq!(count(&mut db, &q), 0, "{field} {n}");
+    }
+    // Found first, a value is compared with no other: a list as long is a
+    // scan's rows, but for the row that holds none.
+    let first = format!(
+        "get t where f in [{}, {}]",
+        list(300, &|i| format!("{i}.5")),
+        miss(900)
+    );
+    let all: usize = (0..300)
+        .map(|i| 1 + ((i + 1) / 32usize).saturating_sub(1))
+        .sum();
+    let none = 1 + 1_200 / 32 - 1;
+    assert!(within(&mut db, all + none, &first).is_ok());
+    refused(within(&mut db, all + none - 1, &first));
+    // Under a budget and without one, the same rows.
+    let half = |f: &dyn Fn(usize) -> String| {
+        format!("{}, 'none', 7, null, 12.5, 1e300", list(150, &|i| f(2 * i)))
+    };
+    for (field, items) in [
+        ("f", half(&|i| format!("{i}.5"))),
+        ("f", half(&|i| format!("'{i}.5'"))),
+        ("j.a", half(&|i| format!("{i}.0"))),
+        ("k", half(&|i| format!("'k{i}'"))),
+        ("c", half(&|i| format!("'k{i}'"))),
+        ("n", half(&|i| format!("{i}.0"))),
+        ("w", half(&|i| format!("'k{i}'"))),
+    ] {
+        for not in ["", "not "] {
+            let q = format!("get t where {not}{field} in [{items}]");
+            let free = run(&mut db, &q).unwrap();
+            let held = within(&mut db, 1_000_000, &q).unwrap();
+            let (Response::Rows(free), Response::Rows(held)) = (free, held) else {
+                panic!("{q}")
+            };
+            assert!(free.rows.len() > 1 || field == "w", "{field} {not}");
+            let ids = |r: &ResultSet| r.rows.iter().map(|r| r.id).collect::<Vec<_>>();
+            assert_eq!(ids(&free), ids(&held), "{field} {not}");
+        }
+    }
+}
+
+/// `highlight()` asks a scoped token's rows how a word typed with accents is
+/// written, a test whose failure passes the row by; refused for the list it
+/// is tested against, the statement is refused, never answered by the other
+/// spelling: whatever the budget, the answer is the one no budget has.
+#[test]
+fn a_refusal_while_a_spelling_is_asked_is_the_statement_s() {
+    let mut db = database("create collection b (f float, body text @text(accents))");
+    let mut rows = vec!["{f: 1.5, body: 'sutlac kalem'}".to_string()];
+    rows.extend(vec!["{f: 2.5, body: 's\u{fc}tla\u{e7}'}".to_string(); 40]);
+    rows.push("{f: 1.5, body: 's\u{fc}tla\u{e7} kalem'}".into());
+    run(&mut db, &format!("put b [{}]", rows.join(", "))).unwrap();
+    let list: Vec<String> = (0..2_000).map(|i| format!("{i}.25")).collect();
+    let q = format!(
+        "get b select highlight(body) where f in [{}, 1.5] match body 's\u{fc}tla\u{e7}' limit 5",
+        list.join(", ")
+    );
+    let mut ask = |rows: Option<usize>| {
+        let Statement::Select(mut sel) = fennec_ql::parse_one(&q).unwrap() else {
+            panic!("{q}");
+        };
+        sel.matcher.as_mut().unwrap().within = true;
+        let _rows = rows.map(examined_at_most);
+        db.execute(&Statement::Select(sel))
+    };
+    let told = |r: Response| match r {
+        Response::Rows(r) => format!("{:?}", r.rows.iter().map(|r| &r.values).collect::<Vec<_>>()),
+        other => panic!("{other:?}"),
+    };
+    let free = told(ask(None).unwrap());
+    let (mut answered, mut stopped) = (0, 0);
+    for rows in (1..12_000).step_by(37) {
+        match ask(Some(rows)) {
+            Ok(r) => {
+                assert_eq!(told(r), free, "{rows}");
+                answered += 1;
+            }
+            Err(e) => {
+                refused(Err(e));
+                stopped += 1;
+            }
+        }
+    }
+    assert!(answered > 0 && stopped > 0, "{answered} {stopped}");
+}
+
+/// What a budget leaves uncharged, all its statements together, of what its
+/// matches do besides reading documents, in rows and in walks of the
+/// dictionary (`engine/call.rs`, `SPARE`).
+const SPARE: usize = 4_096;
+const WALKS: usize = 64;
+
+/// `n` words no document holds, 11 bytes each with the space after.
+fn absent(n: usize) -> String {
+    let w: Vec<String> = (0..n).map(|i| format!("absent{i:04}")).collect();
+    w.join(" ")
+}
+
+/// A query of more words than a sentence holds is charged what they take
+/// besides the documents their lists hold: reading them, and `highlight()`
+/// reading them again.
+#[test]
+fn a_match_of_many_words_is_charged_reading_them() {
+    let mut db = database("create collection d (body text @text)");
+    run(&mut db, "put d {body: 'a shelf of oak'}").unwrap();
+    // Four bytes a row.
+    let read = (10_000 * 11 - 1) / 4;
+    let words = absent(10_000);
+    for (q, read) in [
+        (format!("get d match body '{words}' limit 1"), read),
+        (
+            format!("get d select highlight(body) match body '{words}' limit 1"),
+            2 * read,
+        ),
+        (format!("get d match body '{words}' count"), read),
+    ] {
+        refused(within(&mut db, read - SPARE - 1, &q));
+        assert!(within(&mut db, read - SPARE, &q).is_ok());
+    }
+}
+
+/// A sentence, its `fuzzy` and its `highlight()` with it, is charged
+/// nothing of it, and a request asking many of them is: what is left
+/// uncharged is the request's, not each statement's. So are a held write's
+/// runs, and a call has its own.
+#[test]
+fn a_request_s_short_matches_share_what_is_left_uncharged() {
+    let mut db = database("create collection d (body text @text)");
+    let words: Vec<String> = (0..10_000).map(|i| format!("{{body: 'w{i}'}}")).collect();
+    run(&mut db, &format!("put d [{}]", words.join(", "))).unwrap();
+    run(&mut db, "put d {body: 'absentminded'}").unwrap();
+    let words = format!("{} absentminded", absent(24));
+    let q = format!("get d select highlight(body) match body '{words}' fuzzy limit 1");
+    // 25 words read twice, a walk each: 4 of the root of the words held.
+    let (text, walks) = (2 * (words.len() / 4), 50);
+    let walk = 4 * 100;
+    // And the document each reads.
+    let all = |n: usize| {
+        let past = |n: usize, spare: usize| n.saturating_sub(spare);
+        past(n * walks, WALKS) * walk + past(n * text, SPARE) + n
+    };
+    assert!(all(1) == 1 && all(40) > 750_000);
+    assert!(within(&mut db, 1, &q).is_ok());
+    for n in [2, 40] {
+        let batch = vec![q.as_str(); n].join("; ");
+        refused(within(&mut db, all(n) - 1, &batch));
+        assert!(within(&mut db, all(n), &batch).is_ok(), "{n}");
+        // A request over, the next one's is whole again.
+        assert!(within(&mut db, 1, &q).is_ok());
+        for (rows, fits) in [(all(n), true), (all(n) - 1, false)] {
+            let _across = examined_across();
+            for _ in 1..n {
+                assert!(within(&mut db, rows, &q).is_ok());
+            }
+            assert_eq!(within(&mut db, rows, &q).is_ok(), fits, "{n}");
+        }
+    }
+    // A call's body is held to its own, and takes none of the request's.
+    run(&mut db, &format!("create statement one() as {q}")).unwrap();
+    db.set_call_max_rows(1);
+    let calls = vec!["call one()"; 40].join("; ");
+    assert!(within(&mut db, 1, &format!("{calls}; {q}")).is_ok());
+}
+
+/// A word typed with accents is asked of the rows holding it whether a
+/// scoped token reads one (`TextIndex::holds`): down its whole list where it
+/// reads none, by its ranking and again by `highlight()`, whose asking reads
+/// and tests each row. Charged of a query however short.
+#[test]
+fn a_spelling_asked_of_rows_a_token_does_not_read_is_charged() {
+    let mut db = database("create collection b (owner text @hash, body text @text(accents))");
+    let bobs = 20_000;
+    let rows = vec!["{owner: 'bob', body: 's\u{fc}tla\u{e7}'}"; bobs];
+    run(&mut db, &format!("put b [{}]", rows.join(", "))).unwrap();
+    run(&mut db, "put b {owner: 'ann', body: 'sutlac kalem'}").unwrap();
+    let mut ask = |select: &str, rows: usize| {
+        let q = format!(
+            "get b {select} where owner = 'ann' match body 'kalem s\u{fc}tla\u{e7}' limit 1"
+        );
+        let Statement::Select(mut sel) = fennec_ql::parse_one(&q).unwrap() else {
+            panic!("{q}");
+        };
+        // As a scoped token's statement is scored.
+        sel.matcher.as_mut().unwrap().within = true;
+        let _rows = examined_at_most(rows);
+        db.execute(&Statement::Select(sel))
+    };
+    // The ranking walks every spelling's list, and asks a row's place among
+    // those it reads, 96 in the time one is read: nothing past what every
+    // request is left.
+    let ranked = bobs + 10;
+    assert!(ask("select owner", ranked).is_ok());
+    // `highlight()` reads and tests each of bob's.
+    let past = ranked + bobs - SPARE;
+    refused(ask("select highlight(body)", past));
+    let r = ask("select highlight(body)", past + 1_000).unwrap();
+    let Response::Rows(r) = r else { panic!() };
+    // Both words marked: read as any spelling's, none of hers written so.
+    let mark = |a, b| Value::List(vec![Value::Int(a), Value::Int(b)]);
+    let marks = Value::List(vec![mark(0, 6), mark(7, 12)]);
+    assert_eq!(r.rows[0].values[0], marks);
+}
+
 #[test]
 fn a_point_index_s_walk_is_charged_the_rows_its_filter_tested() {
     let mut db = database("create collection g (n int, loc geo @geo)");
@@ -661,6 +984,16 @@ fn a_call_ranking_a_common_dimension_beside_a_rare_one_is_answered() {
     }
     let e = run(&mut db, "call common()").unwrap_err().to_string();
     assert!(e.contains("--call-max-rows"), "{e}");
+    // Beside a hundred rare ones the same, whatever their number: the lists
+    // hold 144 240, the walk reads 48 000 of them, and looking at a hundred
+    // lists' heads a document is what it is charged.
+    let rare: Vec<String> = (201..=300).map(|i| format!("{i}:2")).collect();
+    let q = format!(
+        "get counted select n near e '{{1:0.25,118:2,{}}}/600' limit 10",
+        rare.join(",")
+    );
+    assert!(within(&mut db, 100_000, &q).is_ok());
+    refused(within(&mut db, 60_000, &q));
 }
 
 #[test]

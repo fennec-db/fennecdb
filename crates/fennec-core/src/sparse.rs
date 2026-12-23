@@ -27,7 +27,7 @@
 #![cfg_attr(not(feature = "sparse"), allow(dead_code, unused_imports))]
 use crate::error::{Error, Result};
 #[cfg(all(feature = "sparse", feature = "statements"))]
-use crate::text::charge::{Meter, Read};
+use crate::text::charge::{Meter, Read, Wide, HEADS, LOOKUP, WIDE};
 #[cfg(feature = "sparse")]
 use crate::text::charge::{Place, Tally};
 use crate::text::ByScore;
@@ -259,20 +259,25 @@ pub fn format_into(out: &mut String, dim: u32, entries: &[(u32, f32)]) {
 
 /// The dot product of two sparse vectors over the dimensions they share,
 /// `None` when they share none. Summed in `f64`, as the index sums.
+///
+/// `b`, a query's, is passed over in a loop of its own, whose end a
+/// processor guesses: as one step of a loop that moved one or the other, the
+/// compiler made the step a choice of values, each waiting for the entry
+/// the last one read, 3.6 to 4 ns a dimension where it is 0.3 -- in some
+/// builds, and not in others.
 pub fn dot(a: &[(u32, f32)], b: &[(u32, f32)]) -> Option<f64> {
-    let (mut i, mut j) = (0, 0);
+    let mut j = 0;
     let mut sum = 0.0f64;
     let mut shared = false;
-    while i < a.len() && j < b.len() {
-        match a[i].0.cmp(&b[j].0) {
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-            std::cmp::Ordering::Equal => {
-                sum += a[i].1 as f64 * b[j].1 as f64;
-                shared = true;
-                i += 1;
-                j += 1;
-            }
+    for &(i, w) in a {
+        while j < b.len() && b[j].0 < i {
+            j += 1;
+        }
+        let Some(&(d, q)) = b.get(j) else { break };
+        if d == i {
+            sum += w as f64 * q as f64;
+            shared = true;
+            j += 1;
         }
     }
     shared.then_some(sum)
@@ -519,14 +524,16 @@ impl SparseIndex {
     /// (`--call-max-rows`, `--request-max-rows`), charged the documents it
     /// reads off its dimensions' lists: every one they hold, before they
     /// are summed, and what the walk reads as it reads it, as a text
-    /// ranking is ([`crate::text::charge`]).
+    /// ranking is ([`crate::text::charge`]) -- or, of a wide query, where
+    /// they are more, the rows read in the time its looks at the lists'
+    /// heads take, each list's asked once a document walked and once a
+    /// window summed.
     ///
     /// Lists that hold more than the room are walked however dense they
     /// are, as the walk may leave most of them unread, and the answer is
     /// the same: a dimension a million vectors have beside one a thousand
     /// have is 1 001 000 documents to the summing and 10 083 to the walk,
-    /// which a call may read. More than [`NARROW`] lists are refused
-    /// first, as they were.
+    /// which a call may read.
     ///
     /// The summing is [`Self::search`]'s, which finds its lists again: with
     /// the budget's code in one function with it, the loops no budget holds
@@ -544,17 +551,25 @@ impl SparseIndex {
         if k == 0 {
             return Ok(Vec::new());
         }
+        // Each dimension's list looked for, 10 ns.
+        let found = query.len().saturating_sub(WIDE) * LOOKUP / HEADS;
+        charge(found)?;
+        let room = room.saturating_sub(found);
         let lists = self.cursors(query);
         let every: usize = lists.iter().map(|c| c.list.docs.len()).sum();
+        // Twice a window: for the next one's first document, and in turn.
+        // Few windows are empty where the lists are dense, so their span's
+        // count is near the ones summed.
+        let looks = (span(&lists) / WINDOW + 1).saturating_mul(2 * lists.len());
+        let sums = every.max(looks / HEADS);
         // Its page is charged after it, as any `near`'s is.
-        let walked = match every.saturating_add(k) <= room {
-            true => !dense(&lists),
-            false => lists.len() <= NARROW,
-        };
-        if walked {
-            return held(lists, k, accept, charge);
+        if !dense(&lists) || sums.saturating_add(k) > room {
+            return match lists.len() < WIDE {
+                true => held(lists, k, accept, charge),
+                false => wide(lists, k, accept, charge),
+            };
         }
-        charge(every)?;
+        charge(sums)?;
         Ok(self.search(query, k, accept))
     }
 
@@ -691,6 +706,7 @@ fn walk<T: Tally>(
             tally.turn(&cursors, pivot)?;
             continue;
         }
+        tally.seen(cursors.len() - pivot);
         let mut score = 0.0f64;
         for c in cursors[pivot..].iter_mut() {
             if c.list.docs.get(c.at) == Some(&doc) {
@@ -719,16 +735,8 @@ fn walk<T: Tally>(
     Ok(best(heap))
 }
 
-/// The most lists the walk is given of a query whose lists hold more than
-/// its budget has left. A document costs the walk a look at every head, and
-/// one that a single list holds is charged as one: 65 cycles at two lists,
-/// 461 at 64, 11 451 at a thousand, beside some 300 for a row's read. So a
-/// wider query is charged its lists whole and refused before it is walked.
-#[cfg(all(feature = "sparse", feature = "statements"))]
-const NARROW: usize = 64;
-
-/// The walk a budget holds: one copy, called, that the other's makes no
-/// room for.
+/// The walk a budget holds, of fewer than [`WIDE`] lists: one copy, called,
+/// that the other's makes no room for.
 #[cfg(all(feature = "sparse", feature = "statements"))]
 #[inline(never)]
 fn held(
@@ -743,6 +751,29 @@ fn held(
     }
     walk(found, k, accept, Read::new(meter))
 }
+
+/// [`held`] over [`WIDE`] lists or more ([`Wide`]).
+#[cfg(all(feature = "sparse", feature = "statements"))]
+#[inline(never)]
+fn wide(
+    found: Vec<Cursor>,
+    k: usize,
+    accept: &dyn Fn(DocId) -> bool,
+    charge: &dyn Fn(usize) -> Result<()>,
+) -> Result<Vec<(DocId, f32)>> {
+    let mut meter = Meter::new(Some(charge));
+    for c in &found {
+        meter.list(c.list.docs.len(), None)?;
+    }
+    walk(found, k, accept, Wide::new(meter))
+}
+
+/// The dimensions of a query [`dot`] passes in the time a row is read: 6 ns
+/// each where the vector has as many, a branch guessed wrong at each turn
+/// between the two, down to 0.3 where it has few. What an exact `near` of
+/// many is charged for each row.
+#[cfg(feature = "statements")]
+pub(crate) const DIMS_A_ROW: usize = 32;
 
 /// Ids summed at a time by [`summed`]: their sums are 512 KB, the most a
 /// query holds whatever the collection's size, and a collection that spans
@@ -1157,8 +1188,8 @@ mod tests {
     }
 
     /// Past its budget a walk stops within a turn, wherever the bound falls,
-    /// rather than read its lists to their end and be refused there; and one
-    /// of more lists than [`NARROW`] is refused before it reads a document.
+    /// rather than read its lists to their end and be refused there, and one
+    /// of many lists by the heads it looks at.
     #[test]
     #[cfg(feature = "statements")]
     fn a_walk_past_its_budget_stops_within_a_turn() {
@@ -1186,12 +1217,97 @@ mod tests {
                 (read, looked.get(), hits.unwrap().len()),
                 (20_000, 20_000, 10)
             );
-            for (lists, walked) in [(NARROW, true), (NARROW + 1, false)] {
+            for lists in [WIDE - 1, WIDE, 65] {
                 looked.set(0);
                 let q: Vec<(u32, f32)> = (1..=lists as u32).map(|i| (i, 1.0)).collect();
                 assert!(held_to(&ix, &q, 10, &accept, 5_000).1.is_none());
-                assert_eq!(looked.get() > 0, walked, "{stride}, {lists} lists");
+                let rows = looked.get().max(looked.get() * lists / HEADS);
+                assert!(
+                    rows <= 5_000 + 2 * charge::TURN,
+                    "{stride}, {lists}: {rows}"
+                );
             }
         }
+    }
+
+    /// A `near` of many dimensions is the one it is without a budget, and
+    /// charged what it takes: walked, the heads it looks at where they are
+    /// more than the documents it reads; summed, a look at every list a
+    /// window; and past the first [`WIDE`] dimensions, looking each up.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_wide_near_is_charged_what_it_takes() {
+        // Every vector has one dimension of 800, ten vectors each.
+        let make = |stride: DocId| {
+            let mut ix = SparseIndex::new();
+            for id in 0..8_000 {
+                ix.insert(1 + id * stride, &[((id % 800) as u32, 1.0)]);
+            }
+            ix
+        };
+        let ask = |lists: u32| (0..lists).map(|i| (i, 1.0)).collect::<Vec<_>>();
+        // Of 800 dimensions, those past the first 32 at 8 a row.
+        let asked = |lists: usize| lists.saturating_sub(WIDE) * LOOKUP / HEADS;
+        let far = make(3_000);
+        for lists in [31, 32, 64, 800] {
+            let q = ask(lists as u32);
+            let (read, hits) = held_to(&far, &q, 10, &|_| true, usize::MAX);
+            assert_eq!(hits.unwrap(), far.search(&q, 10, &|_| true), "{lists}");
+            let heads = 10 * lists * lists / HEADS;
+            let read = read - asked(lists);
+            match lists <= WIDE {
+                true => assert_eq!(read, 10 * lists),
+                false => assert!(
+                    read <= heads && read + 1 + heads / 1_000 >= heads,
+                    "{lists}: {read} of {heads}"
+                ),
+            }
+        }
+        // Some 200 ids apart, 8 000 postings are just dense, and the tests'
+        // windows hold one or two: the looks are more than the postings.
+        let sums = make(200);
+        let q = ask(800);
+        assert!(dense(&sums.cursors(&q)));
+        let (read, hits) = held_to(&sums, &q, 10, &|_| true, usize::MAX);
+        assert_eq!(hits.unwrap(), sums.search(&q, 10, &|_| true));
+        let windows = 8_000 * 200 / WINDOW;
+        let looks = 2 * windows * 800 / HEADS;
+        assert!(
+            read.abs_diff(looks + asked(800)) <= 100,
+            "{read} of {looks}"
+        );
+        // Dimensions no vector has are looked up and no more.
+        let none: Vec<(u32, f32)> = (0..4_032).map(|i| (1_000 + i, 1.0)).collect();
+        let (read, hits) = held_to(&far, &none, 10, &|_| true, usize::MAX);
+        assert_eq!((read, hits), (500, Some(Vec::new())));
+        assert!(held_to(&far, &none, 10, &|_| true, 499).1.is_none());
+    }
+
+    /// A list the walk leaves behind is looked up in at every document after:
+    /// four heads each, charged where the lists are too short for the
+    /// lookups to be told as documents read.
+    #[test]
+    #[cfg(feature = "statements")]
+    fn a_wide_near_is_charged_the_lists_it_looks_up_in() {
+        let (docs, light) = (6_400u64, 64u32);
+        let mut ix = SparseIndex::new();
+        for id in 0..docs {
+            // Dimension 0 in every vector, each other in one of the last.
+            let last = (docs - id) as u32;
+            let mut e = vec![(0, 1.0)];
+            e.extend((last <= light).then_some((last, 1.0)));
+            ix.insert(1 + id * 3_000, &e);
+        }
+        let mut q = vec![(0, 1e6)];
+        q.extend((1..=light).map(|i| (i, 1e-3)));
+        let (read, hits) = held_to(&ix, &q, 10, &|_| true, usize::MAX);
+        assert_eq!(hits.unwrap(), ix.search(&q, 10, &|_| true));
+        // Ten fill the page looked for at every head; past them dimension 0
+        // drives alone, each of its documents looked up in all the others.
+        // The first turns are told the documents of the lists, all of them.
+        let heads = (docs as usize - 10) * light as usize * LOOKUP;
+        let least = heads / HEADS;
+        let most = least + 2 * (docs as usize + light as usize);
+        assert!((least..most).contains(&read), "{read} of {least}");
     }
 }
