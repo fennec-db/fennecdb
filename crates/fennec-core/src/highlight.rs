@@ -22,7 +22,9 @@
 //! variation selector after a digit -- marked text can never split a
 //! character from its accent.
 
+use crate::error::Result;
 use crate::maps::Map;
+use crate::query::{past_made, MAX_MADE};
 use crate::schema::TextIndexSpec;
 use crate::text::{combining, indexed_terms, splits_words};
 
@@ -242,8 +244,14 @@ pub fn utf16_len(s: &str) -> usize {
 
 /// `text` with each span wrapped in `pre` and `post`. The text is not
 /// escaped: the tags are the caller's, and so is what it renders them in.
-pub fn marked(text: &str, spans: &[(usize, usize)], pre: &str, post: &str) -> String {
-    let mut out = String::with_capacity(text.len() + spans.len() * (pre.len() + post.len()));
+/// Refused past [`MAX_MADE`], before any of it is made.
+pub fn marked(text: &str, spans: &[(usize, usize)], pre: &str, post: &str) -> Result<String> {
+    let tags = spans.len().saturating_mul(pre.len() + post.len());
+    let len = text.len().saturating_add(tags);
+    if len > MAX_MADE {
+        return Err(past_made("a text's marks would make it"));
+    }
+    let mut out = String::with_capacity(len);
     let mut at = 0;
     for &(from, to) in spans {
         out.push_str(text.get(at..from).unwrap_or(""));
@@ -253,7 +261,7 @@ pub fn marked(text: &str, spans: &[(usize, usize)], pre: &str, post: &str) -> St
         at = to;
     }
     out.push_str(text.get(at..).unwrap_or(""));
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

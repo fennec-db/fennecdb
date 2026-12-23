@@ -612,6 +612,20 @@ pub const MAX_PATH_KEYS: usize = MAX_JSON_DEPTH;
 pub static NULL: Value = Value::Null;
 
 impl Value {
+    /// About the bytes the value is written in: its texts, keys and numbers.
+    pub(crate) fn held_bytes(&self) -> usize {
+        match self {
+            Value::Null | Value::Bool(_) => 1,
+            Value::Int(_) | Value::Float(_) | Value::Timestamp(_) => 8,
+            Value::Text(s) => s.len(),
+            Value::Bytes(b) => b.len(),
+            Value::Vector(v) => v.len() * 4,
+            Value::Sparse(_, v) => v.len() * 8,
+            Value::List(v) => v.iter().map(Value::held_bytes).sum(),
+            Value::Object(m) => m.iter().map(|(k, v)| k.len() + v.held_bytes()).sum(),
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Value::Null => "null",

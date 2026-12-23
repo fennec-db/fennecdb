@@ -9,6 +9,7 @@ use crate::crc::crc32c;
 use crate::error::{not_built, Error, Result};
 use crate::geo::GeoIndex;
 use crate::history::History;
+use crate::members::Members;
 use crate::plugin::{Plugin, Registry, WriteOp};
 use crate::query::*;
 use crate::schema::{collatable, Composite, IndexKind, Metric, Schema, SchemaCell};
@@ -6003,7 +6004,7 @@ impl MarkPlan {
         let spans = terms.spans(&text);
         let Some(words) = self.snippet else {
             return Ok(match &self.tags {
-                Some((pre, post)) => Value::Text(marked(&text, &spans, pre, post)),
+                Some((pre, post)) => Value::Text(marked(&text, &spans, pre, post)?),
                 None => Value::List(offsets(&text, &spans, 0)),
             });
         };
@@ -6024,7 +6025,7 @@ impl MarkPlan {
         Ok(match &self.tags {
             Some((pre, post)) => {
                 let mut s = String::from(before);
-                s.push_str(&marked(cut, &inside, pre, post));
+                s.push_str(&marked(cut, &inside, pre, post)?);
                 s.push_str(after);
                 Value::Text(s)
             }
@@ -13484,7 +13485,10 @@ impl Database {
             let mut held = None;
             let named = doc.id != 0;
             let op = if doc.id == 0 {
-                doc.id = c.store.allocate_id();
+                doc.id = c
+                    .store
+                    .allocate_id()
+                    .ok_or_else(|| no_id_left(collection))?;
                 WriteOp::Insert
             } else if c.store.contains(doc.id) {
                 let gone = match expiry {
@@ -16653,7 +16657,11 @@ impl Database {
         }
         let text = |e: &Expr, what: &str| -> Result<String> {
             match eval(e, &mut NoRow, ctx)? {
-                Value::Text(t) => Ok(t),
+                Value::Text(t) if t.len() <= MAX_TAG => Ok(t),
+                Value::Text(t) => Err(Error::Query(format!(
+                    "{what} is at most {MAX_TAG} bytes, and this one {}",
+                    t.len()
+                ))),
                 other => Err(Error::Type(format!(
                     "{what} is text, found {}",
                     other.type_name()
@@ -16814,7 +16822,7 @@ impl Database {
         let mut out = Vec::with_capacity(sel.facets.len());
         // Which rows the set holds, for the buckets: made once, for the
         // first field that reads them.
-        let mut member: Option<Vec<u64>> = None;
+        let mut member: Option<Members> = None;
         for f in &sel.facets {
             // One call whichever set it counts: `facet` is inlined, and
             // called from two arms it was two copies of itself, 2.6 KB of
@@ -16868,7 +16876,7 @@ impl Database {
         f: &Facet,
         ids: &[DocId],
         all: bool,
-        member: &mut Option<Vec<u64>>,
+        member: &mut Option<Members>,
         params: &[Value],
     ) -> Result<FacetValues> {
         let rows = if all { c.store.len() } else { ids.len() } as u64;
@@ -16907,26 +16915,23 @@ impl Database {
             })?;
             if let Some(ix) = ix {
                 if !all && member.is_none() {
-                    *member = Some(member_bits(ids));
+                    *member = Some(Members::of(ids));
                 }
-                let bit = |bits: &[u64], d: DocId| {
-                    let w = bits.get(d as usize / 64).copied().unwrap_or(0);
-                    (w >> (d % 64)) & 1
-                };
                 let mut held = 0u64;
                 for (key, docs) in ix.iter() {
                     let mut n = docs.len() as u64;
-                    if let (Some(bits), false) = (&*member, all) {
-                        n = 0;
-                        for d in docs.iter() {
-                            n += bit(bits, d);
-                        }
+                    if let (Some(set), false) = (&*member, all) {
+                        n = set.count(docs.iter());
                     }
                     // The first of the set the bucket holds, read as written.
                     let mut shown = None;
                     if fold.is_some() && n > 0 {
                         for d in docs.iter() {
-                            if all || member.as_deref().is_some_and(|b| bit(b, d) == 1) {
+                            if all
+                                || member
+                                    .as_ref()
+                                    .is_some_and(|s| s.count([d].into_iter()) == 1)
+                            {
                                 shown = c.store.read_field(d, pos)?;
                                 break;
                             }
@@ -17070,7 +17075,7 @@ impl Database {
         bounds: &[Value],
         ids: &[DocId],
         all: bool,
-        member: &mut Option<Vec<u64>>,
+        member: &mut Option<Members>,
     ) -> Result<FacetValues> {
         let rows = if all { c.store.len() } else { ids.len() } as u64;
         let field = &c.schema.fields[pos];
@@ -17108,9 +17113,9 @@ impl Database {
                 }
                 if all || self.entries_pay(rows, entries, 0) {
                     if !all && member.is_none() {
-                        *member = Some(member_bits(ids));
+                        *member = Some(Members::of(ids));
                     }
-                    counts = ix.range_counts(&at, if all { None } else { member.as_deref() });
+                    counts = ix.range_counts(&at, if all { None } else { member.as_ref() });
                 }
             }
         }
@@ -19239,6 +19244,7 @@ fn updated(
     new: Option<&Document>,
 ) -> Result<Document> {
     let mut doc = old.clone();
+    let mut made = 0;
     for a in set {
         // Checked before the value is worked out, over the document as it
         // was, as every other is.
@@ -19246,6 +19252,17 @@ fn updated(
             return Err(Error::NotFound(format!("field `{}`", a.key)));
         }
         let v = a.calc.value(schema, old, ctx, new)?;
+        // What the row's own values are made into, held to what a statement
+        // makes for a row ([`MAX_MADE`]); a literal or a parameter is no
+        // longer than its request.
+        if !matches!(a.calc, Calc::Value(_)) {
+            made += v.held_bytes();
+            if made > MAX_MADE {
+                return Err(past_made(
+                    "a `set` would write into a row out of its own values",
+                ));
+            }
+        }
         match a.at {
             Some(p) => {
                 let f = &schema.fields[p];
@@ -19258,6 +19275,19 @@ fn updated(
         }
     }
     Ok(doc)
+}
+
+/// A new document no id is left for: its collection was given one of the
+/// last an `id` holds, and the ids past it are read as negative numbers.
+#[cold]
+#[inline(never)]
+fn no_id_left(collection: &str) -> Error {
+    Error::Query(crate::declared::cat(&[
+        "`",
+        collection,
+        "` has given out the last id there is, 9223372036854775807: a new document needs an \
+         `id` of its own",
+    ]))
 }
 
 /// A required field left out or given `null`: SQL's `not null`, which
@@ -19561,17 +19591,6 @@ fn each_value(
         }
     }
     Ok(())
-}
-
-/// Which rows `ids` holds, a bit an id: what a facet asks an index's
-/// entries against.
-fn member_bits(ids: &[DocId]) -> Vec<u64> {
-    let top = ids.iter().max().map_or(0, |&d| d as usize + 1);
-    let mut bits = vec![0u64; top.div_ceil(64)];
-    for &d in ids {
-        bits[d as usize / 64] |= 1 << (d % 64);
-    }
-    bits
 }
 
 /// A ranking as the rows carry it. One conversion for `match`, `near` and

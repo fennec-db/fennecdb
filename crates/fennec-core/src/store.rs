@@ -600,6 +600,25 @@ impl Clone for IdIndex {
 /// The largest gap still considered worth extending the dense array for.
 const MAX_DENSE_GAP: u64 = 4096;
 
+/// The slots a dense array may span an id it holds, once it spans more than
+/// [`DENSE_FREE`]: at 12 bytes a slot, 768 bytes a row of the id index.
+/// Under the gap alone a writer giving ids 4 096 apart had 48 KB of it a
+/// row -- a `put` of 20 000 rows, 400 KB of JSON, was a gigabyte, and the
+/// process gone.
+const DENSE_A_ROW: u64 = 64;
+
+/// The slots a dense array spans whatever it holds, 3 MB of the id index:
+/// a small collection's ids lie as far apart as the gap lets them.
+const DENSE_FREE: u64 = 1 << 18;
+
+/// Whether an array that holds `held` ids may leave slots empty to reach
+/// slot `at`: past it, an id goes into the map beside the array. Never asked
+/// of the slot after the last, a new row's, which leaves none empty.
+#[inline]
+fn in_proportion(at: u64, held: usize) -> bool {
+    at < DENSE_FREE || at / DENSE_A_ROW <= held as u64
+}
+
 /// The fewest slots of an array a cut is made of. A cut gives back 64
 /// slots at least, 768 bytes, where an id written back below the floor
 /// costs a map entry -- 116 bytes the map's first -- and a small table's
@@ -732,7 +751,10 @@ impl IdIndex {
         // out from an id a file or a primary's frame holds there -- took an
         // id below its floor past its end, at `floor + at`, a wrap of its
         // own (a panic where overflows are checked).
-        if id >= self.floor && at - len < MAX_DENSE_GAP {
+        if id >= self.floor
+            && at - len < MAX_DENSE_GAP
+            && (at == len || in_proportion(at, self.count))
+        {
             // Keep the invariant: the sparse ids the array now covers move
             // into it ([`Self::grow_over`]).
             if self.sparse_floor <= id {
@@ -785,8 +807,18 @@ impl IdIndex {
         if self.sparse.is_empty() || id < self.sparse_floor {
             self.sparse_floor = id;
         }
+        let full = self.sparse.len() == self.sparse.capacity();
         let old = self.sparse.insert(id, loc);
         self.count += old.is_none() as usize;
+        // The rows since may have put a stretch of ids that was out of
+        // proportion back in it: looked at as the map doubles, whose ids
+        // pay for the look, and only where one lies within the gap. Else
+        // the rows a collection gained after such a stretch stayed in the
+        // map for good, every walk sorting them.
+        let end = self.floor + self.dense.len() as u64 - 1;
+        if full && old.is_none() && self.sparse_floor - end <= MAX_DENSE_GAP {
+            self.take_over(end);
+        }
         old
     }
 
@@ -800,13 +832,24 @@ impl IdIndex {
     /// the whole map per insert while the array grew through the run.
     #[inline(never)]
     fn grow_over(&mut self, id: DocId, loc: Loc) -> Option<Loc> {
+        if !self.take_over(id) {
+            return self.apart(id, loc);
+        }
+        self.put_slot((id - self.floor) as usize, loc)
+    }
+
+    /// The array grown to `id`, or left as it is where `id` is its last,
+    /// and on over the sparse ids it can reach under the gap and in
+    /// proportion ([`in_proportion`]), each it covers moved in. `false`
+    /// where the browser module's memory has no room for it.
+    fn take_over(&mut self, id: DocId) -> bool {
         let floor = self.floor;
         let mut keys: Vec<DocId> = self.sparse.keys().copied().collect();
         keys.sort_unstable();
         let mut end = id;
         let mut taken = 0;
         for &k in &keys {
-            if k > end && k - end > MAX_DENSE_GAP {
+            if k > end && (k - end > MAX_DENSE_GAP || !in_proportion(k - floor, self.count)) {
                 break;
             }
             end = end.max(k);
@@ -818,11 +861,11 @@ impl IdIndex {
         // `id` goes apart with the ids it would have taken over.
         let had = self.dense.len();
         for to in [id, end] {
-            let to = (to - floor + 1) as usize;
+            let to = (to + 1 - floor) as usize;
             if to > self.dense.len() {
                 if to > self.dense.capacity() && !self.grow(to) {
                     self.dense.truncate(had);
-                    return self.apart(id, loc);
+                    return false;
                 }
                 self.dense.resize(to, Loc::EMPTY);
             }
@@ -834,7 +877,7 @@ impl IdIndex {
             }
         }
         self.sparse_floor = keys.get(taken).copied().unwrap_or(DocId::MAX);
-        self.put_slot((id - floor) as usize, loc)
+        true
     }
 
     /// The array's allocation grown to hold `to` slots. At a floor of 1 the
@@ -1143,6 +1186,11 @@ impl IdIndex {
             false => 1,
         };
         match low {
+            // Left below the floor where the array would span ids out of
+            // proportion to those it holds: a queue whose ids had climbed
+            // to 10^9, one old row written again, was 12 GB at its next
+            // checkpoint or compact.
+            Some(_) if !in_proportion(self.floor - to + len as u64, self.count) => return,
             Some(_) => self.lower(to),
             None if to > self.floor => {
                 if self.floor == 1 {
@@ -1265,24 +1313,32 @@ impl IdIndex {
     }
 
     /// Replaces every location with `f`'s, visiting the ids in `iter`'s
-    /// order. No id is below the floor: both callers, a checkpoint's
+    /// order. An id is below the floor only where taking it into the array
+    /// would leave that out of proportion: both callers, a checkpoint's
     /// (`Store::relocate_image`) and a compact's (`Store::relocate_live`),
-    /// lay the index out first (`Store::rebuild_ids`), which takes every one
-    /// into the array, so the branch that walked them here was never taken.
+    /// lay the index out first (`Store::rebuild_ids`).
     fn relocate(&mut self, mut f: impl FnMut(DocId, Loc) -> Loc) {
-        debug_assert!(self.under.is_none(), "relocated before a rebuild");
         let floor = self.floor;
+        if let Some(under) = &mut self.under {
+            under.sorted.take();
+            relocate_apart(&mut under.map, &mut f);
+        }
         for (i, l) in self.dense.iter_mut().enumerate() {
             if !l.is_empty() {
                 *l = f(floor + i as u64, *l);
             }
         }
-        let mut extra: Vec<DocId> = self.sparse.keys().copied().collect();
-        extra.sort_unstable();
-        for id in extra {
-            if let Some(l) = self.sparse.get_mut(&id) {
-                *l = f(id, *l);
-            }
+        relocate_apart(&mut self.sparse, &mut f);
+    }
+}
+
+/// [`IdIndex::relocate`] of the ids a map holds, ascending.
+fn relocate_apart(map: &mut HashMap<DocId, Loc>, f: &mut dyn FnMut(DocId, Loc) -> Loc) {
+    let mut ids: Vec<DocId> = map.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        if let Some(l) = map.get_mut(&id) {
+            *l = f(id, *l);
         }
     }
 }
@@ -1528,7 +1584,11 @@ impl DocMap {
         // length <= MAX_DENSE_GAP` -- below the floor `at` wraps, asked
         // first: one write into a slot for both, as main's had.
         let old = 'old: {
-            if at < len || (id >= self.floor && at - len < MAX_DENSE_GAP) {
+            if at < len
+                || (id >= self.floor
+                    && at - len < MAX_DENSE_GAP
+                    && (at == len || in_proportion(at, self.count)))
+            {
                 let i = at as usize;
                 if i >= self.dense.len() {
                     // Apart where the browser module's memory has no room
@@ -1564,7 +1624,14 @@ impl DocMap {
     #[inline(never)]
     fn put_apart(&mut self, id: DocId, n: u32) -> u32 {
         if id == 0 || id >= self.floor {
-            return self.sparse.insert(id, n).unwrap_or(0);
+            #[cfg(not(target_arch = "wasm32"))]
+            let full = self.sparse.len() == self.sparse.capacity();
+            let old = self.sparse.insert(id, n).unwrap_or(0);
+            #[cfg(not(target_arch = "wasm32"))]
+            if full && old == 0 {
+                self.take_over();
+            }
+            return old;
         }
         let keys = &self.sparse;
         let under = self
@@ -1578,6 +1645,37 @@ impl DocMap {
             self.dropped();
         }
         old
+    }
+
+    /// The array grown over the sparse numbers past its end that only its
+    /// proportion kept out of it ([`in_proportion`]) and no longer does,
+    /// each moved in: asked as the map doubles, as [`IdIndex::apart`] asks
+    /// it. Native alone: the browser module's stay in the map, a lookup
+    /// slower.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    fn take_over(&mut self) {
+        let last = self.floor + self.dense.len() as u64 - 1;
+        let past = || self.sparse.keys().copied().filter(|&k| k > last);
+        let near = |k: DocId| k - last <= MAX_DENSE_GAP && k - self.floor >= DENSE_FREE;
+        if !past().min().is_some_and(near) {
+            return;
+        }
+        let mut keys: Vec<DocId> = past().collect();
+        keys.sort_unstable();
+        let mut end = last;
+        for k in keys {
+            if k - end > MAX_DENSE_GAP || !in_proportion(k - self.floor, self.count) {
+                break;
+            }
+            end = k;
+            let to = (k + 1 - self.floor) as usize;
+            if to > self.dense.capacity() && !self.grow(to) {
+                break;
+            }
+            self.dense.resize(to, 0);
+            self.dense[to - 1] = self.take_sparse(k);
+        }
     }
 
     pub fn remove(&mut self, id: DocId) -> Option<u32> {
@@ -2320,10 +2418,17 @@ impl Store {
         self.index.reserve(n);
     }
 
-    pub fn allocate_id(&mut self) -> DocId {
+    /// The next new document's id, `None` past the last an `id` holds: it
+    /// is read and written as an `i64`, and handed out past that -- a
+    /// collection given 2^63 - 1 by a writer -- came back as a negative
+    /// number no statement could name the row by again.
+    pub fn allocate_id(&mut self) -> Option<DocId> {
         let id = self.next_id;
+        if id > i64::MAX as u64 {
+            return None;
+        }
         self.next_id += 1;
-        id
+        Some(id)
     }
 
     /// Cuts the empty run the id index's array starts with where its first
@@ -4255,7 +4360,7 @@ mod tests {
     fn put_read_delete_replay() {
         let sc = schema();
         let mut st = Store::new();
-        let id = st.allocate_id();
+        let id = st.allocate_id().unwrap();
         let doc = Document {
             id,
             fields: vec![
@@ -4305,6 +4410,105 @@ mod tests {
         );
         for id in [1, 1 + MAX_DENSE_GAP, far] {
             assert_eq!(ix.get(id), Some(at), "{id}");
+        }
+    }
+
+    /// Ids as far apart as the gap lets them leave no 48 KB of the id index
+    /// a row, nor 16 of a documents' map: once an array spans [`DENSE_FREE`]
+    /// slots it spans [`DENSE_A_ROW`] for each id held, the rest go into the
+    /// map, and every one is found and walked in order. The rows that come
+    /// after pay for the stretch, and the array takes it back in.
+    #[test]
+    fn ids_a_gap_apart_take_room_in_proportion_to_them() {
+        let at = |id: DocId| Loc {
+            seg: 0,
+            off: id as u32,
+            len: 1,
+        };
+        for step in [65, 1_000, MAX_DENSE_GAP] {
+            let (mut ix, mut m) = (IdIndex::default(), DocMap::default());
+            let rows = 1_000_000 / step.min(100);
+            for id in (1..=rows).map(|i| i * step) {
+                ix.insert(id, at(id));
+                m.insert(id, id as u32);
+                let most = 2 * DENSE_FREE.max(ix.len() as u64 * DENSE_A_ROW) + MAX_DENSE_GAP;
+                assert!(ix.dense.capacity() as u64 <= most, "{step}: {id}");
+                assert!(m.dense.capacity() as u64 <= most, "{step}: {id}");
+            }
+            assert!(!ix.sparse.is_empty() && !m.sparse.is_empty(), "{step}");
+            assert_eq!(
+                ix.ids(),
+                (1..=rows).map(|i| i * step).collect::<Vec<_>>(),
+                "{step}"
+            );
+            // New rows from the last on, each a slot of its own.
+            let last = rows * step;
+            let mut next = last;
+            while !ix.sparse.is_empty() || !m.sparse.is_empty() {
+                next += 1;
+                ix.insert(next, at(next));
+                m.insert(next, next as u32);
+                assert!(
+                    next - last <= 2 * last / DENSE_A_ROW,
+                    "{step}: never taken in"
+                );
+            }
+            assert_eq!((ix.dense.len() as u64, m.dense.len() as u64), (next, next));
+            assert_eq!(
+                (ix.len() as u64, m.len() as u64),
+                (rows + next - last, rows + next - last)
+            );
+            for id in (1..=rows).map(|i| i * step).chain(last + 1..=next) {
+                assert_eq!(ix.get(id), Some(at(id)), "{step}: {id}");
+                assert_eq!(m.get(id), id as u32, "{step}: {id}");
+            }
+        }
+    }
+
+    /// A queue whose ids climbed, an old row written again far below the
+    /// ids it holds: no rebuild -- an open's, a checkpoint's, a compact's --
+    /// lays the array over the ids between, 12 bytes each, and a relocation
+    /// moves the row apart with the rest, in the ids' order. An id near
+    /// enough is taken back in, as one always was.
+    #[test]
+    fn a_row_far_below_a_queue_is_left_apart_by_a_rebuild() {
+        let at = |id: DocId| Loc {
+            seg: 0,
+            off: id as u32,
+            len: 1,
+        };
+        for (climbed, taken) in [(200_000u64, true), (3_000_000, false)] {
+            let mut ix = IdIndex::default();
+            for id in 1..=climbed {
+                if ix.cut_due(id) {
+                    ix.cut(id);
+                }
+                ix.insert(id, at(id));
+                if id > 100 {
+                    ix.remove(id - 100);
+                }
+            }
+            assert!(ix.floor > climbed / 2);
+            ix.insert(5, at(5));
+            ix.insert(3, at(3));
+            ix.rebuild(climbed + 1);
+            assert_eq!(ix.floor == 1, taken, "{climbed}");
+            assert_eq!(ix.under.is_none(), taken, "{climbed}");
+            assert!(taken || ix.dense.capacity() < 4_096, "{climbed}");
+            let ids: Vec<DocId> = [3, 5].into_iter().chain(climbed - 99..=climbed).collect();
+            assert_eq!(ix.ids(), ids);
+            let mut moved = Vec::new();
+            ix.relocate(|id, l| {
+                assert_eq!(l, at(id));
+                moved.push(id);
+                at(id + 1)
+            });
+            assert_eq!(moved, ids);
+            let walked: Vec<_> = ix.walk(0).collect();
+            assert_eq!(
+                walked,
+                ids.iter().map(|&d| (d, at(d + 1))).collect::<Vec<_>>()
+            );
         }
     }
 
@@ -4895,7 +5099,7 @@ mod tests {
         let sc = schema();
         let mut st = Store::new();
         for i in 0..100 {
-            let id = st.allocate_id();
+            let id = st.allocate_id().unwrap();
             let doc = Document {
                 id,
                 fields: vec![

@@ -487,7 +487,11 @@ impl SortedIndex {
     pub fn range_ids(&self, r: &Range, cap: usize) -> Option<Vec<DocId>> {
         match *self {}
     }
-    pub fn range_counts(&self, keys: &[Key], member: Option<&[u64]>) -> Option<Vec<u64>> {
+    pub fn range_counts(
+        &self,
+        keys: &[Key],
+        member: Option<&crate::members::Members>,
+    ) -> Option<Vec<u64>> {
         match *self {}
     }
     #[cfg(not(target_arch = "wasm32"))]

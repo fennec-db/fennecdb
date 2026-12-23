@@ -841,6 +841,9 @@ pub fn arith(op: ArithOp, l: &Value, r: &Value) -> Result<Value> {
         // texts: `"n" + 1` stays a type error, as a number made text
         // silently would hide the mistake a typed field exists to catch.
         (Value::Text(a), Value::Text(b)) if op == ArithOp::Add => {
+            if a.len() + b.len() > MAX_MADE {
+                return Err(past_made("`+` would join"));
+            }
             let mut s = String::with_capacity(a.len() + b.len());
             s.push_str(a);
             s.push_str(b);
@@ -2474,6 +2477,32 @@ impl Facet {
         }
     }
 }
+
+/// The most bytes a statement makes for one row out of values it was given
+/// or the row holds: the text a `+` joins, the text a `highlight()` marks,
+/// what a `set` writes into a row of the row's own values. Their lengths
+/// multiply where a request's bytes only add up: `set t {s: s + s}` 23
+/// times over, 600 bytes, made of 80 KB a text of 640 GB, `set t {m.a: m,
+/// m.b: m}` the like of an object, and a tag of 1 MB went around each word
+/// of a page -- each the process gone, for a caller allowed to write or
+/// read one row. A `put`'s body is 64 MiB unless a server is told
+/// otherwise, so no value one could write is past it.
+pub const MAX_MADE: usize = 64 << 20;
+
+/// The refusal of what would make more than [`MAX_MADE`], `does` naming it.
+#[cold]
+#[inline(never)]
+pub(crate) fn past_made(does: &str) -> Error {
+    const _: () = assert!(MAX_MADE == 64 << 20, "the words name the limit");
+    Error::Query(crate::declared::cat(&[
+        does,
+        " more than 64 MiB, the most a statement makes for one row",
+    ]))
+}
+
+/// The most bytes a tag of `highlight()` or `snippet()` holds, or the
+/// latter's ellipsis: each goes around every word marked.
+pub const MAX_TAG: usize = 1024;
 
 /// The most values one facet answers with. Past it a facet without `top` is
 /// refused rather than cut: a list cut where it happened to stop is a
