@@ -747,6 +747,8 @@ pub(super) struct Ordered {
     asks: usize,
     read: usize,
     paid: usize,
+    /// The rows read since the last sample, and the bytes of their keys.
+    due: (usize, usize),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -762,45 +764,56 @@ impl Ordered {
             asks: rows.saturating_mul(2).saturating_add(page * log),
             read: 0,
             paid: 0,
+            due: (0, 0),
         }
     }
 
-    /// The rows from `at` on in `flat` read, their keys' values with `bytes`
-    /// beside them, each charged what comparing it with others takes: as far
-    /// as two that come one after the other are the same, which is all that
-    /// two are read for. Those are found by [`Self::SAMPLE`] of a run of the
-    /// rows put in order, wherever in the run they stood: compared with the
-    /// row it was read after, one of two prefixes a row's number chose was
-    /// found the same as none. None are where keys as long, the same to their
-    /// end, are a row's own: a page of names sampled was 3% of it.
+    /// `rows` more rows read, the last in `flat`, their keys' values with
+    /// `bytes` beside them, each charged what comparing it with others takes:
+    /// as far as two that come one after the other are the same, which is all
+    /// that two are read for. Those are found by [`Self::SAMPLE`] of a run of
+    /// the rows put in order, wherever in the run they stood: compared with
+    /// the row it was read after, one of two prefixes a row's number chose was
+    /// found the same as none. A run is [`super::READ`] of them, or what is
+    /// left at the `last`, however few long texts are read at a time. None are
+    /// where keys as long, the same to their end, are a row's own: a page of
+    /// names sampled was 3% of it.
     pub fn compared(
         &mut self,
         flat: &[Value],
-        at: usize,
         keys: &[super::OrderKey],
-        bytes: usize,
+        (rows, bytes): (usize, usize),
+        last: bool,
     ) -> Result<()> {
-        let n = keys.len().max(1);
-        let rows = (flat.len() - at) / n;
         self.read += rows;
+        self.due = (self.due.0 + rows, self.due.1.saturating_add(bytes));
+        if self.due.0 < super::READ && !last {
+            return Ok(());
+        }
+        let (due, bytes) = std::mem::take(&mut self.due);
         let by = match keys.iter().any(|k| k.2.coll.is_some()) {
             true => 4,
             false => 16,
         };
-        let most = (bytes / rows.max(1) / by).saturating_mul(self.asks / self.rows);
+        let most = (bytes / due.max(1) / by).saturating_mul(self.asks / self.rows);
         if super::weigh::past(most) == 0 {
             return Ok(());
         }
-        for run in (0..rows).step_by(super::READ) {
-            let run = run..rows.min(run + super::READ);
-            let of = run.len();
-            // A run of a few rows, as long texts are read, with those before.
-            let from = (at / n + run.end).saturating_sub(of.max(Self::SAMPLE));
-            let within = at / n + run.end - from;
-            let take = within.min(Self::SAMPLE);
+        let n = keys.len().max(1);
+        let all = flat.len() / n;
+        let mut left = due;
+        while left > 0 {
+            // Those of them let go of since are as those that were kept.
+            let (of, end) = (left.min(super::READ), all.saturating_sub(due - left));
+            left -= of;
+            let from = end.saturating_sub(of.max(Self::SAMPLE));
+            let take = (end - from).min(Self::SAMPLE);
+            if take < 2 {
+                break;
+            }
             let row = |i: usize| &flat[(from + i) * n..(from + i) * n + n];
             // One of each equal part of them, no row's number saying which.
-            let (part, mut at) = (within / take, [0usize; Self::SAMPLE]);
+            let (part, mut at) = ((end - from) / take, [0usize; Self::SAMPLE]);
             for (i, at) in at[..take].iter_mut().enumerate() {
                 let mixed = (from + i).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
                 *at = i * part + mixed % part;
@@ -815,7 +828,7 @@ impl Ordered {
                     }
                 }
             }
-            let each = units.saturating_mul(self.asks) / self.rows / (take - 1).max(1);
+            let each = units.saturating_mul(self.asks) / self.rows / (take - 1);
             charged(of * super::weigh::past(each))?;
         }
         Ok(())
@@ -836,16 +849,26 @@ impl Ordered {
 /// `uses` says, told where what they hold is long: each a copy.
 #[inline(always)]
 pub(super) fn slots(row: DocId, uses: &[(usize, usize)], env: &[Value]) -> Result<()> {
-    let mut units = 0usize;
-    for &(at, n) in uses {
-        match env.get(at) {
-            Some(Value::Text(t)) if t.len() < LONG => {}
-            Some(v @ (Value::Text(_) | Value::List(_) | Value::Object(_) | Value::Vector(_))) => {
-                units = units.saturating_add(super::weigh::copied(v).saturating_mul(n));
-            }
-            _ => {}
-        }
+    // A name's length alone is asked, and the rest where one is long.
+    let short = |&(at, _): &(usize, usize)| match env.get(at) {
+        Some(Value::Text(t)) => t.len() < LONG,
+        v => !matches!(
+            v,
+            Some(Value::List(_) | Value::Object(_) | Value::Vector(_))
+        ),
+    };
+    match uses.iter().all(short) {
+        true => Ok(()),
+        false => told_slots(row, uses, env),
     }
+}
+
+#[inline(never)]
+fn told_slots(row: DocId, uses: &[(usize, usize)], env: &[Value]) -> Result<()> {
+    let units = uses.iter().fold(0usize, |n, &(at, times)| {
+        let each = env.get(at).map_or(0, super::weigh::copied);
+        n.saturating_add(each.saturating_mul(times))
+    });
     match units {
         0..16 => Ok(()),
         n => told(row, n),

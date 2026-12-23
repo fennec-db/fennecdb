@@ -100,6 +100,24 @@ fn member(v: &Value) -> usize {
     2 + copied(v) + 7 * matches!(v, Value::Text(_)) as usize
 }
 
+/// Whether `e` may make a text, or a list: a value longer than the 32 bytes
+/// of any, whose length is asked at each row. No truth is, no length, and no
+/// sum one of whose sides is a number: `+` joins two texts or adds two.
+#[cfg(feature = "statements")]
+pub(super) fn is_long(e: &Expr) -> bool {
+    use crate::query::ArithOp;
+    match e {
+        Expr::Arith(ArithOp::Add, a, b) => is_long(a) && is_long(b),
+        Expr::Lit(v) => {
+            use Value::{Bool, Float, Int, Null, Timestamp};
+            !matches!(v, Null | Bool(_) | Int(_) | Float(_) | Timestamp(_))
+        }
+        Expr::Call(name, _) => name != "len",
+        Expr::Param(_) | Expr::Field(_) => true,
+        _ => false,
+    }
+}
+
 /// Weighs expressions as `eval` evaluates them, a node at a time: what
 /// takes 14 ns a node on average where a bound filter's takes 3. What a
 /// text's length adds is not here: a text searched, joined or read by a

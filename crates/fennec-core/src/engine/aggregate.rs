@@ -252,8 +252,11 @@ impl<'q> Reader<'q> {
             };
             let named = (0..base.min(by.slots())).map(|at| (at, by.named(at)));
             self.uses = named.filter(|(at, n)| *n > 0 && long(*at)).collect();
-            self.keeps = held;
-            self.told = true;
+            let kept = |c: &Calc| matches!(c, Calc::Expr(e) if weigh::is_long(e));
+            self.keeps = held && self.calc.iter().any(|(c, _)| kept(c));
+            // One path alone takes less than the value it is in read whole,
+            // which a row's own charge covers whatever it holds.
+            self.told = !self.uses.is_empty() || self.keeps || self.paths.list.len() > 1;
         }
         n
     }
@@ -278,7 +281,7 @@ impl<'q> Reader<'q> {
             }
             let named = uses.into_iter().enumerate();
             self.uses = named.filter(|(_, n)| *n > 0).collect();
-            self.more = true;
+            (self.more, self.told) = (true, true);
         }
     }
 
@@ -1277,7 +1280,7 @@ impl<'q> Folding<'q> {
         // What putting them in order takes by their keys' length.
         #[cfg(feature = "statements")]
         if call::is_held() {
-            call::Ordered::new(n, k).compared(&flat, 0, &keys, outside(&flat))?;
+            call::Ordered::new(n, k).compared(&flat, &keys, (n, outside(&flat)), true)?;
         }
         let mut rows = Vec::with_capacity(k.saturating_sub(offset));
         for at in order_rows(&flat, w, n, &keys, k, true)

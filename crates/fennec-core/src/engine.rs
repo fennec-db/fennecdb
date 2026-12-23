@@ -21552,8 +21552,9 @@ impl<'q> Filter<'q> {
 
     #[inline(never)]
     fn read_paths(&self, id: DocId, vals: &mut Vec<Value>) -> Result<()> {
+        // One path alone is a row's own read (`Reader::units`).
         #[cfg(feature = "statements")]
-        if self.told {
+        if self.told && self.paths.len() > 1 {
             return self.read_told(id, vals);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -22595,7 +22596,7 @@ fn order_first(
         (each, reads) = (bytes / next.len(), reads + 1);
         #[cfg(feature = "statements")]
         if let Some(o) = &mut told {
-            o.compared(&flat, at, keys, bytes)?;
+            o.compared(&flat, keys, (next.len(), bytes), rest.is_empty())?;
         }
         step = match bytes {
             0..=0x10_0000 => (step * 2).min(READ),
