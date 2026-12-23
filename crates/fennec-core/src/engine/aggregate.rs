@@ -809,7 +809,7 @@ impl<'q> Folding<'q> {
             having,
             list,
             given: given.iter().sum(),
-            made: Made::default(),
+            made: Made::past(given.iter().sum()),
         })
     }
 

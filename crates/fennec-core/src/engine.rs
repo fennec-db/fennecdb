@@ -6013,7 +6013,7 @@ impl MarkPlan {
         // What each mark adds: its tags, or the list of its two ends.
         let mark = match &self.tags {
             Some((pre, post)) => pre.len() + post.len(),
-            None => 2 * std::mem::size_of::<Value>(),
+            None => std::mem::size_of::<Value>(),
         };
         let Some(words) = self.snippet else {
             made.more(spans.len().saturating_mul(mark))?;
@@ -16395,7 +16395,8 @@ impl Database {
         let in_one_pass = one.is_some();
         let places = one.unwrap_or_default();
         let mut read = Vec::with_capacity(places.len());
-        let (given, mut made) = (given_each(exprs.iter().copied(), params), Made::default());
+        let given = given_each(exprs.iter().copied(), params);
+        let mut made = Made::past(given.iter().sum());
         let mut rows = Vec::new();
         for (id, score) in scored.into_iter().skip(sel.offset.at(params)) {
             if rows.len() >= limit {
@@ -16632,7 +16633,8 @@ impl Database {
             slots.push(rd.bind(e)?);
         }
         let n = keys.len();
-        let (given, mut made) = (given_each(exprs.iter().copied(), params), Made::default());
+        let given = given_each(exprs.iter().copied(), params);
+        let mut made = Made::past(given.iter().sum());
         let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
         for &id in ids {
             let found = rd.read(id, &self.registry, self.clock)?;

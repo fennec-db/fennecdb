@@ -2527,34 +2527,40 @@ pub(crate) fn past_made(does: &str) -> Error {
 /// parameter of 1 MB over 2 000 rows, a text joined with itself 20 times
 /// over 200 -- each the process gone. What rows hold themselves is not
 /// counted, an answer's ceiling being the server's
-/// (`docs/design/http.md#an-answers-ceiling`). Four times a row's, so that a
-/// parameter as long as a body may be still goes into one row.
-pub const MAX_MADE_OVER: usize = 64 << 20;
+/// (`docs/design/http.md#an-answers-ceiling`); nor is what the statement was
+/// given, once: a parameter goes into one row however long it came. Twice a
+/// row's: a `set` holds what it writes in the store and in its block's
+/// record beside the rows as they were, and at 64 MiB the 200 rows were
+/// 0.5 GB when they were refused, a server of 512 MB gone.
+pub const MAX_MADE_OVER: usize = 32 << 20;
 
 /// The bytes a statement may put into each row uncounted, about what a row
 /// of an answer takes itself: `slug + '.html'` pays nothing for the count.
 pub(crate) const MADE_FREE: usize = 256;
 
-/// What a statement has made over its rows ([`MAX_MADE_OVER`]).
+/// What a statement has made over its rows, past what it was given
+/// ([`MAX_MADE_OVER`]).
 #[derive(Default)]
-pub(crate) struct Made(usize);
+pub(crate) struct Made {
+    bytes: usize,
+    given: usize,
+}
 
 impl Made {
+    pub fn past(given: usize) -> Made {
+        Made { bytes: 0, given }
+    }
+
     /// `bytes` more, refused past the limit: asked before they are made
     /// where their length is known.
     pub fn more(&mut self, bytes: usize) -> Result<()> {
-        self.0 = self.0.saturating_add(bytes);
-        self.within(0)
-    }
-
-    /// Whether what was made is within the limit past `given`.
-    fn within(&self, given: usize) -> Result<()> {
-        const _: () = assert!(MAX_MADE_OVER == 64 << 20, "the words name the limit");
-        if self.0.saturating_sub(given) <= MAX_MADE_OVER {
+        self.bytes = self.bytes.saturating_add(bytes);
+        const _: () = assert!(MAX_MADE_OVER == 32 << 20, "the words name the limit");
+        if self.bytes.saturating_sub(self.given) <= MAX_MADE_OVER {
             return Ok(());
         }
         Err(Error::Query(
-            "a statement makes at most 64 MiB over its rows out of what it was given, its tags \
+            "a statement makes at most 32 MiB over its rows out of what it was given, its tags \
              and what its `set` copies: ask for fewer rows, with a `where` or a `limit`"
                 .into(),
         ))
@@ -2575,11 +2581,11 @@ impl Made {
     /// the statement itself gave, which are its own to write once.
     #[inline(never)]
     pub fn grew(&mut self, grown: usize, new: usize, given: impl Fn() -> usize) -> Result<()> {
-        self.0 = self.0.saturating_add(grown.saturating_sub(new));
-        match self.0 > MAX_MADE_OVER {
-            true => self.within(given()),
-            false => Ok(()),
+        let grown = grown.saturating_sub(new);
+        if self.given == 0 && self.bytes.saturating_add(grown) > MAX_MADE_OVER {
+            self.given = given();
         }
+        self.more(grown)
     }
 }
 

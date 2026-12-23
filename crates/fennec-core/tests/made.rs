@@ -1,6 +1,6 @@
 //! What a statement makes for a row out of values it was given or the row
 //! holds is at most 16 MiB (`query::MAX_MADE`), and what it makes over all
-//! its rows out of what it was given 64 (`query::MAX_MADE_OVER`), refused
+//! its rows out of what it was given 32 (`query::MAX_MADE_OVER`), refused
 //! before it is made and its block put back: lengths a request's few bytes
 //! multiply, by themselves or by the rows.
 
@@ -127,7 +127,7 @@ fn a_tag_is_short_and_a_marked_text_held_to_the_limit() {
     assert!(said.contains(MOST), "{said}");
 }
 
-const OVER: &str = "a statement makes at most 64 MiB over its rows";
+const OVER: &str = "a statement makes at most 32 MiB over its rows";
 const MIB: usize = 1 << 20;
 
 fn text(n: usize) -> Value {
@@ -211,7 +211,7 @@ fn marks_add_up_over_the_rows() {
 }
 
 /// A parameter put into every row, each copy as long as it came: 1 MiB over
-/// 2 000 rows ended a process of 512 MB. Refused past 64 MiB of copies
+/// 2 000 rows ended a process of 512 MB. Refused past 32 MiB of copies
 /// wherever a statement keeps one a row or a group -- a column, a key of
 /// `order`, a group's key, its fold, a value `count(distinct ...)` keeps --
 /// and where it keeps none, answered.
@@ -220,11 +220,11 @@ fn a_parameter_is_copied_into_so_many_rows() {
     let mut db = rows_of(100, " @text", "fox");
     let one = [text(MIB)];
     for (sql, most) in [
-        ("get t select $1 as x", 64),
-        ("get t select s + $1 as x", 64),
-        ("get t select coalesce(u, $1) as x", 64),
-        ("get t select $1 as x, $1 as y", 32),
-        ("get t match s 'fox' select n, $1 as x", 64),
+        ("get t select $1 as x", 33),
+        ("get t select s + $1 as x", 33),
+        ("get t select coalesce(u, $1) as x", 33),
+        ("get t select $1 as x, $1 as y", 17),
+        ("get t match s 'fox' select n, $1 as x", 33),
     ] {
         let r = run(&mut db, &format!("{sql} limit {most}"), &one).expect(sql);
         assert_eq!(r.rows().unwrap().rows.len(), most, "{sql}");
@@ -263,7 +263,7 @@ fn a_parameter_is_copied_into_so_many_rows() {
 }
 
 /// A text joined with itself over many rows: each row within its own limit,
-/// 200 of them 3.2 GB. The statement whose rows grow past 64 MiB together
+/// 200 of them 3.2 GB. The statement whose rows grow past 32 MiB together
 /// is refused, its rows as they were, and so is a parameter copied into as
 /// many; what a statement is given once is its own to write, an upsert's
 /// documents among it.
@@ -283,14 +283,14 @@ fn what_a_set_makes_adds_up_over_its_rows() {
         assert!(held < MAX_MADE as i64, "each row reached its own limit");
     };
     assert!(said.contains(OVER), "{said}");
-    assert_eq!(held, 16 << 15, "200 rows of 512 KB, and not of 1 024");
+    assert_eq!(held, 16 << 14, "200 rows of 256 KB, and not of 512");
     assert_eq!(lengths(&mut db), [Value::Int(held), Value::Int(held)]);
 
     let mut db = rows_of(100, " @text", "fox");
     let one = [text(MIB)];
     let said = refused(&mut db, "set t {u: $1}", &one);
     assert!(said.contains(OVER), "{said}");
-    exec(&mut db, "set t {u: $1} limit 64", &one);
+    exec(&mut db, "set t {u: $1} limit 32", &one);
     // Written over again they grow by nothing.
     exec(&mut db, "set t {u: $1} where u != null", &one);
     let docs = |n: usize| {

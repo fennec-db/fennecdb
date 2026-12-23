@@ -333,7 +333,8 @@ impl Database {
         for e in &exprs {
             calcs.push(calc.bind(e)?);
         }
-        let (given, mut made) = (given_each(exprs.iter().copied(), &[]), Made::default());
+        let given = given_each(exprs.iter().copied(), &[]);
+        let mut made = Made::past(given.iter().sum());
         let mut rows = Vec::with_capacity(kept.len());
         for id in kept {
             let found = calcs.is_empty() || calc.read(id, &self.registry, self.clock)?;
