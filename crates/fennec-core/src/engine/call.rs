@@ -480,6 +480,50 @@ impl Database {
         }
     }
 
+    /// The rows each row of a pass is charged besides its own for what it is
+    /// asked, in the units of [`super::weigh`]: worked out once a pass,
+    /// before it runs, and none where no budget holds.
+    #[inline]
+    pub(super) fn weight(&self, units: impl FnOnce() -> usize) -> usize {
+        match self.call_room() {
+            usize::MAX => 0,
+            _ => super::weigh::past(units()),
+        }
+    }
+
+    /// `rows` rows charged what each is asked besides ([`Self::weight`]).
+    #[inline]
+    pub(super) fn weighed(&self, rows: usize, units: impl FnOnce() -> usize) -> Result<()> {
+        match self.weight(units) {
+            0 => Ok(()),
+            each => self.examine(rows.saturating_mul(each)),
+        }
+    }
+
+    /// A walk of `ix`'s graph over a beam `ef` wide, or the `want` rows
+    /// asked for, charged before it is taken
+    /// (`docs/design/quotas.md#a-near-by-its-beam`).
+    pub(super) fn walks(
+        &self,
+        ix: &super::VectorIndex,
+        ef: Option<usize>,
+        want: usize,
+    ) -> Result<()> {
+        let beam = ef.unwrap_or(ix.spec.ef_search).max(want);
+        self.examine(super::weigh::walk(ix, beam))
+    }
+
+    /// The parameters `stmt` reads more than once, charged each time past
+    /// the first before anything is planned
+    /// (`docs/design/quotas.md#a-parameter-read-again`).
+    #[inline]
+    pub(super) fn repeats(&self, stmt: &Statement, params: &[Value]) -> Result<()> {
+        match self.call_room() {
+            usize::MAX => Ok(()),
+            _ => self.examine(super::weigh::repeated(stmt, params)),
+        }
+    }
+
     /// `examine`, for a query that says what it reads as it reads it, where
     /// a budget holds this thread's statements; nothing where none does, and
     /// the query counts nothing.
@@ -569,11 +613,11 @@ fn off(spare: &mut u32, n: usize) -> usize {
 const SLOTS: usize = 128;
 
 /// The values of an `in` list a row's is compared with in the time a row is
-/// read: 2.3 to 5.3 ns each.
-const VALUES: usize = 32;
+/// read, 2.3 to 5.3 ns each: a unit of a row's weight.
+const VALUES: usize = super::weigh::ROW;
 
 /// Whether a budget holds this thread's statements.
-pub(super) fn is_held() -> bool {
+pub(crate) fn is_held() -> bool {
     ARMED.load(Relaxed) && LEFT.get() != usize::MAX
 }
 
@@ -586,11 +630,45 @@ pub(super) fn is_held() -> bool {
 pub(crate) fn compared(n: usize) -> Result<()> {
     match (n / VALUES).saturating_sub(1) {
         0 => Ok(()),
-        rows => charged(rows).inspect_err(|_| {
-            LEFT.set(0);
-            SPARED.set(Spare { rows: 0, walks: 0 });
-        }),
+        rows => asked(rows),
     }
+}
+
+/// `n` rows charged by a test as it is asked of one: refused, the budget is
+/// spent whole, for a test whose refusal is taken for a row it does not
+/// pass ([`compared`]).
+#[inline]
+pub(super) fn asked(n: usize) -> Result<()> {
+    charged(n).inspect_err(|_| {
+        LEFT.set(0);
+        SPARED.set(Spare { rows: 0, walks: 0 });
+    })
+}
+
+/// `e`, evaluated once a statement and over no row -- the vector `near`
+/// takes, a document's value, an argument -- charged what it weighs before
+/// it is, where a budget holds: nothing for a value or a parameter.
+#[inline]
+pub(super) fn once(e: &Expr, ctx: &EvalCtx) -> Result<()> {
+    if matches!(e, Expr::Lit(_) | Expr::Param(_)) || !is_held() {
+        return Ok(());
+    }
+    let w = super::weigh::Scale::new(ctx.params, None).weigh(e);
+    charged(super::weigh::past(w.units))
+}
+
+/// The next [`crate::query::PAIRS`] pairs of a `case`, `rest` from their
+/// first, charged what they weigh as they are reached: weighed whole before
+/// it ran, a `case` of a hundred whose rows met the first was charged sixty
+/// rows each for one comparison.
+#[inline]
+pub(crate) fn branches(rest: &[Expr], ctx: &EvalCtx) -> Result<()> {
+    if !is_held() {
+        return Ok(());
+    }
+    let mut by = super::weigh::Scale::new(ctx.params, None);
+    let next = rest.iter().take(2 * crate::query::PAIRS);
+    compared(next.fold(0, |n, e| by.weigh(e).units.saturating_add(n)))
 }
 
 /// `n` rows off this thread's budget, if one holds it.
@@ -820,7 +898,10 @@ pub(super) fn broken(name: &str, why: Option<&str>) -> Error {
 fn value_of(e: &Expr, ctx: &EvalCtx) -> Result<Value> {
     match e {
         Expr::Lit(v) => Ok(v.clone()),
-        e => eval(e, &mut NoRow, ctx),
+        e => {
+            once(e, ctx)?;
+            eval(e, &mut NoRow, ctx)
+        }
     }
 }
 

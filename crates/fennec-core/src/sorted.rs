@@ -845,6 +845,18 @@ impl SortedIndex {
         Ok(true)
     }
 
+    /// How many entries [`Self::each_int`] hands over: two searches and the
+    /// chunks between.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn ints(&self, r: &Range) -> usize {
+        match self {
+            SortedIndex::Num(o) => {
+                (o.keys).count_within(&num_bound(&r.lo, true), &num_bound(&r.hi, false))
+            }
+            _ => 0,
+        }
+    }
+
     /// Walks the ids in order -- `null` first ascending, last descending, as
     /// `cmp_value` puts it below every value -- within `range` when one is
     /// given, calling `emit` until it returns `false`.

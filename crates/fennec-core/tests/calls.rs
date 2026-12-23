@@ -304,7 +304,8 @@ fn near_match_and_a_lookups_children_count_against_a_calls_rows() {
         let e = run(&mut db, &format!("call {name}")).unwrap_err();
         assert!(e.to_string().contains("--call-max-rows"), "{name}: {e}");
     }
-    db.set_call_max_rows(5);
+    // Two for each vector its walk's beam holds, and its four.
+    db.set_call_max_rows(12);
     for name in ["close", "worded", "theirs"] {
         run(&mut db, &format!("call {name}")).unwrap_or_else(|e| panic!("{name}: {e}"));
     }

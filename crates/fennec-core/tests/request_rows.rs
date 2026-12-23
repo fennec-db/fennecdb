@@ -248,8 +248,9 @@ fn an_exact_near_is_charged_the_vectors_it_measured() {
     // Three hundred vectors measured, then its one row.
     refused(within(&mut db, 300, exact));
     assert!(within(&mut db, 301, exact).is_ok());
-    // The graph's walk is charged its rows alone.
-    assert!(within(&mut db, 1, "get v near e [1, 1] limit 1").is_ok());
+    // The graph's walk its beam's, whatever it answers (`row_weight.rs`).
+    refused(within(&mut db, 200, "get v near e [1, 1] limit 1"));
+    assert!(within(&mut db, 201, "get v near e [1, 1] limit 1").is_ok());
 }
 
 /// `q` is charged `rows` rows, no more and no less: under a budget of three

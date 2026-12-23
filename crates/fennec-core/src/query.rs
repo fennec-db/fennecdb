@@ -914,6 +914,25 @@ pub(crate) fn like_match(hay: &str, needle: &str) -> bool {
     h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }
 
+/// A pattern or a needle past which looking for it a place at a time may
+/// take its length at each: `~` over 1 MB of one letter for half as many
+/// of it and another would be 250 billion comparisons.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const LONG: usize = 64;
+
+/// [`like_match`] of a needle as long: by the standard library's searcher,
+/// which takes the two's lengths together at the worst, in a text long
+/// enough to pay for it. The browser module, whose statements are its
+/// page's, leaves it out.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+pub(crate) fn like_long(hay: &str, needle: &str) -> bool {
+    match hay.len() < 16 * LONG {
+        true => like_match(hay, needle),
+        false => crate::case::lower(hay).contains(&crate::case::lower(needle)),
+    }
+}
+
 /// Whether `h` is `p` as SQL's `like` reads a pattern, both UTF-8: `%` any
 /// run of characters, `_` one, and `e` -- the escape, empty for none --
 /// before a character taking it as written. `None` for a pattern that ends
@@ -922,6 +941,33 @@ pub(crate) fn like_match(hay: &str, needle: &str) -> bool {
 /// `%` is gone back to, since an earlier one could only take what the
 /// later one takes.
 pub(crate) fn like_pattern(h: &[u8], p: &[u8], e: &[u8]) -> Option<bool> {
+    like_told(h, p, e, &mut |_| true)
+}
+
+/// [`like_pattern`] of a long pattern under a budget, charged the steps it
+/// takes as [`crate::engine::compared`] charges a list's: a pattern met in
+/// part at every place of a text takes the two's lengths multiplied.
+#[cfg(feature = "statements")]
+#[inline(never)]
+fn like_charged(h: &[u8], p: &[u8], e: &[u8]) -> Result<Option<bool>> {
+    let (mut steps, mut charged) = (p.len(), Ok(()));
+    let m = like_told(h, p, e, &mut |n| {
+        steps += n;
+        if steps >= 1 << 16 {
+            charged = crate::engine::compared(steps);
+            steps = 0;
+        }
+        charged.is_ok()
+    });
+    charged?;
+    crate::engine::compared(steps)?;
+    Ok(m)
+}
+
+/// [`like_pattern`], `go` told the bytes and characters it looks at as it
+/// looks, and stopping it.
+#[inline(always)]
+fn like_told(h: &[u8], p: &[u8], e: &[u8], go: &mut impl FnMut(usize) -> bool) -> Option<bool> {
     // A character's length in bytes, by its first.
     let len = |b: u8| 1 + (b >= 0xC0) as usize + (b >= 0xE0) as usize + (b >= 0xF0) as usize;
     // Refused whatever the text, as a mistake in the statement: found as
@@ -939,6 +985,9 @@ pub(crate) fn like_pattern(h: &[u8], p: &[u8], e: &[u8]) -> Option<bool> {
     let (mut i, mut j) = (0, 0);
     let mut back = None;
     loop {
+        if !go(1) {
+            return Some(false);
+        }
         if let Some(&c) = p.get(j) {
             let lit = !e.is_empty() && p[j..].starts_with(e);
             let at = j + if lit { e.len() } else { 0 };
@@ -977,7 +1026,10 @@ pub(crate) fn like_pattern(h: &[u8], p: &[u8], e: &[u8]) -> Option<bool> {
                 let c = p[bj + if lit { e.len() } else { 0 }];
                 if lit || (c != b'%' && c != b'_') {
                     match h[i..].iter().position(|&b| b == c) {
-                        Some(k) => i += k,
+                        Some(k) => {
+                            go(k);
+                            i += k
+                        }
                         None => return Some(false),
                     }
                 }
@@ -1042,7 +1094,15 @@ fn sql_like(
             "`escape` takes one character, with no case where case is ignored".into(),
         ));
     }
-    match like_pattern(fit(h).as_bytes(), fit(p).as_bytes(), e.as_bytes()) {
+    let (h, p) = (fit(h), fit(p));
+    #[cfg(feature = "statements")]
+    let m = match p.len() >= LONG && crate::engine::is_held() {
+        true => like_charged(h.as_bytes(), p.as_bytes(), e.as_bytes())?,
+        false => like_pattern(h.as_bytes(), p.as_bytes(), e.as_bytes()),
+    };
+    #[cfg(not(feature = "statements"))]
+    let m = like_pattern(h.as_bytes(), p.as_bytes(), e.as_bytes());
+    match m {
         Some(m) => Ok(Value::Bool(m)),
         None => Err(Error::Query("a `like` pattern ends in its escape".into())),
     }
@@ -1435,6 +1495,11 @@ impl Statement {
     }
 }
 
+/// The conditions and values of a `case` charged together as they are
+/// reached ([`crate::engine::branches`]).
+#[cfg(feature = "statements")]
+pub(crate) const PAIRS: usize = 8;
+
 pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
     Ok(match expr {
         Expr::Lit(v) => v.clone(),
@@ -1491,6 +1556,8 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
                     Some(f) => {
                         like_match(&crate::case::fold(hay, f), &crate::case::fold(needle, f))
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    None if needle.len() >= LONG => like_long(hay, needle),
                     None => like_match(hay, needle),
                 }),
                 _ => Value::Bool(false),
@@ -1565,6 +1632,10 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
             // divides only where it may.
             if name == "case" {
                 let (pairs, rest) = args.as_chunks::<2>();
+                #[cfg(feature = "statements")]
+                if pairs.len() > PAIRS && crate::engine::is_held() {
+                    return case_charged(args, row, ctx);
+                }
                 for [c, v] in pairs {
                     if truthy(&eval(c, row, ctx)?) {
                         return eval(v, row, ctx);
@@ -1586,6 +1657,26 @@ pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value
         }
         Expr::Arith(op, a, b) => arith(*op, &eval(a, row, ctx)?, &eval(b, row, ctx)?)?,
     })
+}
+
+/// A `case` of more pairs than its expression was weighed with, under a
+/// budget: charged the rest as they are reached, [`PAIRS`] at a time.
+#[cfg(feature = "statements")]
+#[inline(never)]
+fn case_charged(args: &[Expr], row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
+    let (pairs, rest) = args.as_chunks::<2>();
+    for (i, [c, v]) in pairs.iter().enumerate() {
+        if i >= PAIRS && i % PAIRS == 0 {
+            crate::engine::branches(&args[2 * i..], ctx)?;
+        }
+        if truthy(&eval(c, row, ctx)?) {
+            return eval(v, row, ctx);
+        }
+    }
+    match rest {
+        [e] => eval(e, row, ctx),
+        _ => Ok(Value::Null),
+    }
 }
 
 /// A text, in place, as the time it names, as a `timestamp` field reads

@@ -82,6 +82,7 @@ mod request_rows;
 mod require;
 mod returning;
 mod rewrite;
+mod row_weight;
 mod scheduled;
 mod side_files;
 mod sorted;

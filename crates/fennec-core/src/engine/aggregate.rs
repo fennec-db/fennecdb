@@ -12,6 +12,7 @@
 //! than look up by name. So a row costs what the old fixed aggregates cost
 //! when the list is fields alone, and the rest one `eval` an item.
 
+use super::weigh::Scale;
 use super::*;
 #[cfg(feature = "analytics")]
 use crate::hll::Sketch;
@@ -219,6 +220,33 @@ impl<'q> Reader<'q> {
             Ok(true)
         })?;
         Ok(e)
+    }
+
+    /// What a row takes of it in units ([`super::weigh`]): its fields read
+    /// in their one pass, each path walked, each expression evaluated --
+    /// `held`, its values kept until the statement is answered.
+    pub(super) fn units(&self, held: bool) -> usize {
+        let mut by = Scale::new(&self.env, None);
+        let fields = &self.c.schema.fields;
+        for (i, p) in self.positions.iter().enumerate() {
+            by.note(i, weigh::vector(&fields[*p].ty));
+        }
+        let mut n = self.positions.len() + weigh::ALONE * self.paths.len();
+        for (calc, _) in &self.calc {
+            n = n.saturating_add(match calc {
+                Calc::Id => 1,
+                #[cfg(feature = "analytics")]
+                Calc::Bucket(_, _, zone) => match zone {
+                    None => weigh::COLUMN,
+                    Some(_) => weigh::ROW / 2,
+                },
+                Calc::Expr(e) => match by.weigh(e) {
+                    w if held => w.held(),
+                    w => w.units,
+                },
+            });
+        }
+        n
     }
 
     /// Reads row `id` into the slots, and works out what is worked out of
@@ -805,6 +833,45 @@ impl<'q> Folding<'q> {
         })
     }
 
+    /// What folding a row takes in units ([`super::weigh`]): what is read
+    /// and worked out of it, its group found, and each aggregate told it.
+    pub(super) fn units(&self) -> usize {
+        let folds = self.items.iter().map(|it| match it.start {
+            // Its value among the query's, a hundred bytes of memory each.
+            Fold::Distinct(..) => weigh::ROW + weigh::HELD,
+            Fold::Pick(..) => 4,
+            #[cfg(feature = "analytics")]
+            Fold::Hll(..) => 5,
+            _ => 1,
+        });
+        let keys = match self.keys.len() {
+            0 => 0,
+            n => 12 + 4 * n,
+        };
+        (self.rd.units(false)).saturating_add(folds.sum::<usize>() + keys)
+    }
+
+    /// What answering a group takes in units: its keys and aggregates and
+    /// the query's parameters laid out for its expressions, each column
+    /// made and held, `having` asked, and `order` more held of it to put
+    /// the groups in order.
+    pub(super) fn group_units(&self, params: &[Value], order: usize) -> usize {
+        let (nk, ni) = (self.keys.len(), self.items.len());
+        let mut by = Scale::after(nk + ni, params);
+        let mut n: usize = params.iter().map(|p| 1 + weigh::copied(p)).sum();
+        n = n.saturating_add(weigh::GROUPED * (nk + ni) + weigh::HELD * order);
+        for out in &self.outs {
+            n = n.saturating_add(match out {
+                Out::Key(_) | Out::Fold(_) => 1,
+                Out::Expr(e) => by.weigh(e).held(),
+            });
+        }
+        match &self.having {
+            Some(h) => n.saturating_add(by.weigh(h).units),
+            None => n,
+        }
+    }
+
     /// The list's column names.
     pub(super) fn columns(&self) -> Vec<String> {
         self.list.iter().map(|c| c.name.clone()).collect()
@@ -1140,6 +1207,12 @@ impl Database {
         let int = fd.ty == DataType::Int;
         let (reg, clock) = (&self.registry, self.clock);
         let (mut key, mut last, mut n) = (Vec::new(), Vec::new(), 0usize);
+        // An entry is no row's read: a time cut to its bucket, and told each
+        // count, 37 ns with one of each and 109 with fifty.
+        if self.call_room() != usize::MAX {
+            let units = 6 + rd.units(false) + items.len();
+            self.examine(ix.ints(&range).saturating_mul(units) / weigh::ROW)?;
+        }
         let walked = ix.each_int(&range, &mut |t| {
             rd.env[slot] = if int {
                 Value::Int(t)
@@ -1247,6 +1320,7 @@ impl Database {
             }
             None => self.selected_ids(c, sel, &ctx)?,
         };
+        self.weighed(ids.len(), || f.units())?;
         f.fold(&mut g, &ids, reg, clock)?;
         // In the browser module `walked` is always `None`.
         #[allow(clippy::unnecessary_literal_unwrap)]
@@ -1274,6 +1348,7 @@ impl Database {
             true => Some(&mut keep),
             false => None,
         };
+        self.weighed(g.n, || f.group_units(params, sel.order.len()))?;
         let answered = f.rows(&mut g, params, reg, clock, keep)?;
         // What `required` tested, charged to a call.
         if let Some(steps) = &steps {
@@ -1356,9 +1431,16 @@ impl Database {
         // made, beside how many children they folded.
         let (mut memo, mut folded) = (Memo::default(), Vec::with_capacity(parents.len()));
         let keeps = shares(steps, depth, matches!(parents, Parents::Ids(_)));
+        #[cfg(feature = "statements")]
+        let (each, answer) = (
+            self.weight(|| f.units()),
+            self.weight(|| f.group_units(params, l.order.len())),
+        );
         for i in 0..parents.len() {
             let kin = steps[depth].kin(parents.at(i))?;
             if let Some(j) = memo.get(&kin) {
+                #[cfg(feature = "statements")]
+                self.examine(groups[j as usize].len() / weigh::COPIED)?;
                 let (again, n) = (groups[j as usize].clone(), folded[j as usize]);
                 (children, answered) = (children + n, answered + again.len());
                 folded.push(n);
@@ -1372,8 +1454,16 @@ impl Database {
                 kept.drain(..offset.min(kept.len()));
             }
             children += kept.len();
+            #[cfg(feature = "statements")]
+            if each > 0 {
+                self.examine(kept.len().saturating_mul(each))?;
+            }
             f.start(&mut g);
             f.fold(&mut g, &kept, reg, clock)?;
+            #[cfg(feature = "statements")]
+            if answer > 0 {
+                self.examine(g.n.saturating_mul(answer))?;
+            }
             let sift: Keep = match below {
                 Some(_) => Some(&mut keep),
                 None => None,

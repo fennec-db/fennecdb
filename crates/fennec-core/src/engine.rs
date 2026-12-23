@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 
 mod aggregate;
 mod bucket;
+mod weigh;
 pub use bucket::Bucket;
 #[cfg(not(target_arch = "wasm32"))]
 mod digest;
@@ -47,7 +48,7 @@ pub use bound::{HookRuns, Ran, Runs, RUNS_KEPT};
 #[cfg(feature = "statements")]
 mod call;
 #[cfg(feature = "statements")]
-pub(crate) use call::compared;
+pub(crate) use call::{branches, compared, is_held};
 #[cfg(feature = "statements")]
 pub use call::{
     claims_carried, examined_across, examined_at_most, request_bound, Across, CallRead, Callee,
@@ -12168,6 +12169,7 @@ impl Database {
         // arguments, the module's. One handed no parameters walks nothing.
         if !params.is_empty() {
             stmt.lists_held(params)?;
+            self.repeats(stmt, params)?;
         }
         let (collection, filter) = match stmt {
             Statement::Select(sel) => {
@@ -13401,6 +13403,9 @@ impl Database {
         // only where no hook may change one.
         #[cfg(not(target_arch = "wasm32"))]
         let encoded = !hooks.iter().any(|h| h.rewrites());
+        if let Some(set) = else_set {
+            self.weighed(built.len().max(1), || set_units(set, params, &schema))?;
+        }
         // An upsert's pairs, bound once a statement as a `set`'s are, `new.f`
         // reading the document put.
         let assigns: Option<Vec<Assign>> = else_set.map(|set| {
@@ -14372,6 +14377,7 @@ impl Database {
                     probe.run(usize::MAX, matches)?;
                     self.examine(probe.tested.max(probe.matched.len()))?;
                     let ids = probe.into_sorted();
+                    self.examine(weigh::wide(ix, ids.len()))?;
                     plan(|| format!("near: the {} rows searched exactly", ids.len()));
                     return sp.search_ids(qv, want, near.ef, &ids);
                 }
@@ -14407,6 +14413,10 @@ impl Database {
         let field = &near.field;
         if whole {
             let ids = probe.into_sorted();
+            self.examine(weigh::wide(ix, ids.len()))?;
+            if !near.exact && ids.len() > budget {
+                self.walks(ix, near.ef, want)?;
+            }
             let accept = |id: DocId| ids.binary_search(&id).is_ok();
             return Ok(if near.exact {
                 plan(|| {
@@ -14477,6 +14487,7 @@ impl Database {
         matches: &dyn Fn(DocId) -> Result<bool>,
         probe: Option<FilterProbe>,
     ) -> Result<Vec<(DocId, f32)>> {
+        self.walks(sp.ix, ef, want)?;
         let mut tested = 0usize;
         let hits = sp.search(qv, want, ef, &mut |id| {
             tested += 1;
@@ -14502,8 +14513,13 @@ impl Database {
                     None => FilterProbe::new(self.ids_of(c)?),
                 },
             };
+            // The rest of the set, each row of it tested or an index's:
+            // charged before it is.
+            #[cfg(feature = "statements")]
+            self.examine((probe.rows.len() - probe.tested).max(probe.matched.len()))?;
             probe.run(usize::MAX, matches)?;
             let ids = probe.into_sorted();
+            self.examine(weigh::wide(sp.ix, ids.len()))?;
             if hits.len() < want.min(ids.len()) {
                 plan(|| {
                     format!(
@@ -14959,6 +14975,7 @@ impl Database {
                 ))
             })
         })?;
+        call::once(&near.vector, ctx)?;
         let qv = near_vector(eval(&near.vector, &mut NoRow, ctx)?, &near.field)?;
         if qv.len() != ix.dim {
             return Err(Error::Type(format!(
@@ -14997,9 +15014,10 @@ impl Database {
                         // hits alone, 10 rows were charged for a million
                         // vectors read. Its caller charges its hits as any
                         // `near`'s, the rows handed over.
-                        self.examine(ix.len())?;
+                        self.examine(ix.len().saturating_add(weigh::wide(ix, ix.len())))?;
                         break sp.search_exact(&qv, want, &|_| true)?;
                     }
+                    self.walks(ix, ef, want)?;
                     let hits = sp.search(&qv, want, ef, &mut |_| Ok(true))?;
                     match past_tombstones(ix, near, want, hits.len(), widened) {
                         Short::Whole => break hits,
@@ -15038,6 +15056,7 @@ impl Database {
         ctx: &EvalCtx,
     ) -> Result<Vec<(DocId, f32)>> {
         use crate::schema::Quant;
+        call::once(&near.vector, ctx)?;
         let qv = near_vector(eval(&near.vector, &mut NoRow, ctx)?, &near.field)?;
         if qv.len() != dim {
             return Err(Error::Type(format!(
@@ -15121,6 +15140,7 @@ impl Database {
                 "`ef` widens a vector search's beam, and `near` over a point is exact".into(),
             ));
         }
+        call::once(&near.vector, ctx)?;
         let Some(from) = crate::geo::point_of(&eval(&near.vector, &mut NoRow, ctx)?)? else {
             return Err(Error::Type(
                 "`near` over a point takes a point, [lon, lat], and was given null".into(),
@@ -15364,6 +15384,7 @@ impl Database {
                 "`ef` is the HNSW beam; `{field}` is searched exactly, through its inverted index"
             )));
         }
+        call::once(&near.vector, ctx)?;
         let (d, q) = match eval(&near.vector, &mut NoRow, ctx)? {
             Value::Sparse(d, e) => crate::sparse::normalise(d, e).map_err(Error::Type)?,
             Value::Text(t) => crate::sparse::parse(&t)?,
@@ -15592,6 +15613,7 @@ impl Database {
             IndexKind::Vector(spec) => spec.metric,
             _ => Metric::Cosine,
         };
+        call::once(&rr.vector, ctx)?;
         let qv = near_vector(eval(&rr.vector, &mut NoRow, ctx)?, &rr.field)?;
         if qv.len() != dim {
             return Err(Error::Type(format!(
@@ -16085,6 +16107,7 @@ impl Database {
             // at all. Elsewhere `order` has no such guarantee, which is why
             // the engine sorts in full there.
             kept.sort_unstable();
+            self.weighed(kept.len(), || weigh::KEY * keys.len())?;
             kept = order_ids_of(&child.store, &kept, keys, want)?;
         }
         Ok((kept, bucket.len() + self.charged(steps)?))
@@ -16154,9 +16177,15 @@ impl Database {
         // by their `id`.
         let docs = matches!(parents, Parents::Ids(_));
         let (mut memo, keeps) = (Memo::default(), shares(steps, depth, docs));
+        #[cfg(feature = "statements")]
+        let each = self.weight(|| weigh::ALONE * sources.len());
         for i in 0..parents.len() {
             let kin = steps[depth].kin(parents.at(i))?;
             if let Some(j) = memo.get(&kin) {
+                // Copied for each parent: ten thousand children of one key,
+                // under ten thousand rows naming it, are a hundred million.
+                #[cfg(feature = "statements")]
+                self.examine(groups[j as usize].len() / weigh::COPIED)?;
                 let again = groups[j as usize].clone();
                 groups.push(again);
                 continue;
@@ -16167,6 +16196,11 @@ impl Database {
                 if let Ok(j) = u32::try_from(groups.len()) {
                     memo.put(&kin, j);
                 }
+            }
+            #[cfg(feature = "statements")]
+            if each > 0 {
+                let page = kept.len().saturating_sub(offset).min(limit);
+                self.examine(page.saturating_mul(each))?;
             }
             let mut group = Vec::new();
             for cid in kept.into_iter().skip(offset) {
@@ -16377,6 +16411,23 @@ impl Database {
         let places = one.unwrap_or_default();
         let mut read = Vec::with_capacity(places.len());
         let mut rows = Vec::new();
+        // A list of a few fields alone, which every row's charge covers, asks
+        // nothing.
+        #[cfg(feature = "statements")]
+        if sources.len() > weigh::FEW || !calcs.is_empty() || !marks.is_empty() {
+            let page = scored.len().saturating_sub(sel.offset.at(params));
+            self.weighed(page.min(limit), || {
+                let own = |s: &Source| match s {
+                    Source::Id | Source::Calc(_) => 1,
+                    Source::At(_) if in_one_pass => weigh::COLUMN,
+                    Source::At(_) => weigh::ALONE,
+                    // Its text read again and marked.
+                    Source::Mark(_) => weigh::ROW,
+                };
+                let own = sources.iter().map(own).sum::<usize>();
+                calc.units(true).saturating_add(own)
+            })?;
+        }
         for (id, score) in scored.into_iter().skip(sel.offset.at(params)) {
             if rows.len() >= limit {
                 break;
@@ -16562,6 +16613,7 @@ impl Database {
                     };
                     format!("order: {by}, every key read, {} matches, {kept}", ids.len())
                 });
+                self.weighed(ids.len(), || weigh::KEY * keys.len())?;
                 ids = order_ids_of(&c.store, &ids, &keys, k)?;
             }
             Ok((ids, facet_ids))
@@ -16607,6 +16659,26 @@ impl Database {
         let mut slots = Vec::with_capacity(exprs.len());
         for e in &exprs {
             slots.push(rd.bind(e)?);
+        }
+        self.weighed(ids.len(), || {
+            rd.units(k >= ids.len()) + weigh::COLUMN * keys.len()
+        })?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if pages(ids.len(), k) {
+            plan(|| {
+                format!(
+                    "order: keys worked out of each row, {} matches, the first {k} kept",
+                    ids.len()
+                )
+            });
+            return order_first(ids, &keys, k, &mut |id, flat| {
+                let found = rd.read(id, &self.registry, self.clock)?;
+                flat.extend(slots.iter().map(|&at| match found {
+                    true => rd.env[at].clone(),
+                    false => Value::Null,
+                }));
+                Ok(())
+            });
         }
         let n = keys.len();
         let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
@@ -16703,6 +16775,7 @@ impl Database {
         #[cfg(feature = "statements")]
         asked.told()?;
         let text = |e: &Expr, what: &str| -> Result<String> {
+            call::once(e, ctx)?;
             match eval(e, &mut NoRow, ctx)? {
                 Value::Text(t) => Ok(t),
                 other => Err(Error::Type(format!(
@@ -17317,6 +17390,7 @@ impl Database {
         // reading by places (`one_pass`) was 1.4 KB more of the browser
         // module, and took `one_pass` out of line from `select`.
         let mut rows = Vec::with_capacity(ids.len());
+        self.weighed(ids.len(), || weigh::COLUMN * columns.len())?;
         for (i, &id) in ids.iter().enumerate() {
             // A row the write did not find is not answered: the count and
             // the rows agree.
@@ -17380,6 +17454,9 @@ impl Database {
             registry,
             clock: self.clock,
         };
+        // Once where it writes no row: what reads no field is worked out as
+        // it is bound.
+        self.weighed(ids.len().max(1), || set_units(set, params, &schema))?;
         let assigns: Vec<Assign> = set
             .iter()
             .map(|(key, e)| Assign {
@@ -18362,6 +18439,15 @@ pub(crate) fn compared(_: usize) -> Result<()> {
     Ok(())
 }
 
+/// No budget to charge what is evaluated once to.
+#[cfg(not(feature = "statements"))]
+mod call {
+    #[inline(always)]
+    pub fn once(_: &super::Expr, _: &super::EvalCtx) -> super::Result<()> {
+        Ok(())
+    }
+}
+
 /// A build without named statements runs no call: no statement's rows are
 /// counted, and the bound's checks fold away.
 #[cfg(not(feature = "statements"))]
@@ -18389,6 +18475,26 @@ impl Database {
     #[inline(always)]
     fn apart(&self, _: &Collection) -> usize {
         0
+    }
+
+    #[inline(always)]
+    fn weight(&self, _: impl FnOnce() -> usize) -> usize {
+        0
+    }
+
+    #[inline(always)]
+    fn walks(&self, _: &VectorIndex, _: Option<usize>, _: usize) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn weighed(&self, _: usize, _: impl FnOnce() -> usize) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn repeats(&self, _: &Statement, _: &[Value]) -> Result<()> {
+        Ok(())
     }
 
     /// The browser module's facet counts by the index it has, as it did.
@@ -19100,7 +19206,10 @@ fn build_docs(
                     }
                     None => v.clone(),
                 },
-                None => eval(e, &mut NoRow, ctx)?,
+                None => {
+                    call::once(e, ctx)?;
+                    eval(e, &mut NoRow, ctx)?
+                }
             };
             #[cfg(target_arch = "wasm32")]
             let v = eval(e, &mut NoRow, ctx)?;
@@ -19343,6 +19452,14 @@ impl RowAccess for Upserting<'_> {
     }
 }
 
+/// What working `set`'s values out over a row takes, in units ([`weigh`]).
+fn set_units(set: &[(String, Expr)], params: &[Value], schema: &Schema) -> usize {
+    let mut by = weigh::Scale::new(params, Some(schema));
+    set.iter().fold(0usize, |n, (_, e)| {
+        n.saturating_add(weigh::COLUMN + by.weigh(e).units)
+    })
+}
+
 /// `old` with a `set`'s pairs applied, every expression over the document
 /// as it was -- and an upsert's over `new`, the document put.
 fn updated(
@@ -19508,6 +19625,7 @@ fn text_query<'c>(c: &'c Collection, m: &Match, ctx: &EvalCtx) -> Result<(&'c Te
     let Some(ix) = ix else {
         return Err(no_text_index(c, &m.field));
     };
+    call::once(&m.query, ctx)?;
     match eval(&m.query, &mut NoRow, ctx)? {
         Value::Text(t) => Ok((ix, t)),
         other => Err(Error::Type(format!(
@@ -20330,6 +20448,10 @@ enum Test<'q> {
     #[cfg(not(target_arch = "wasm32"))]
     Listed(Slot, Option<CaseFold>, &'q [Expr], Box<Positions>),
     Like(Slot, Value),
+    /// [`Test::Like`] of a needle long enough to be looked for otherwise
+    /// ([`crate::query::like_long`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    Long(Slot, String),
     Has(Slot, Value),
     /// `distance(<a point field>, <point>) <op> <value>`, the call and its
     /// arguments either way round: the distance worked out as the call
@@ -20361,6 +20483,11 @@ enum Test<'q> {
     /// field's [`Folded::InSet`]'s.
     #[cfg(feature = "statements")]
     Singly(Slot, Option<CaseFold>, Vec<Value>),
+    /// A part of a filter that takes as long as reading this many rows,
+    /// under a budget, which is charged them each time it is asked
+    /// ([`weigh::weighed`]).
+    #[cfg(feature = "statements")]
+    Weighed(usize, Box<Test<'q>>),
     Eval(&'q Expr),
 }
 
@@ -20578,7 +20705,7 @@ impl<'q> Filter<'q> {
             }
             (taking, f) => Filter::bind(c, f, ctx, &mut positions, &mut paths, taking),
         };
-        Filter::made(c, root, positions, paths)
+        Filter::made(c, root, positions, paths, ctx)
     }
 
     /// [`Filter::new`] of `f` but for its `and` term `field = value`, which
@@ -20604,7 +20731,7 @@ impl<'q> Filter<'q> {
             true => Filter::bind(c, f, ctx, &mut positions, &mut paths, None),
             false => chain.tests(f),
         };
-        Filter::made(c, root, positions, paths)
+        Filter::made(c, root, positions, paths, ctx)
     }
 
     /// The filter of `root`, which reads the fields at `positions` and the
@@ -20614,6 +20741,7 @@ impl<'q> Filter<'q> {
         root: Test<'q>,
         mut positions: Vec<usize>,
         paths: Vec<(usize, &'q str)>,
+        ctx: &EvalCtx,
     ) -> Filter<'q> {
         let mut index_of = vec![usize::MAX; c.schema.fields.len()];
         for (i, p) in positions.iter_mut().enumerate() {
@@ -20622,6 +20750,14 @@ impl<'q> Filter<'q> {
             // query rather than once a row.
             *p = c.schema.place(*p);
         }
+        // What a budget holds is charged what its rows are asked.
+        #[cfg(feature = "statements")]
+        let root = match call::is_held() {
+            true => weigh::weighed(root, &mut weigh::Scale::new(ctx.params, Some(&c.schema))),
+            false => root,
+        };
+        #[cfg(not(feature = "statements"))]
+        let _ = ctx;
         let paths_at = positions.len();
         // Not in the browser module, which holds one copy of the reader.
         let past_dropped = match (c.schema.dropped.first(), positions.iter().max()) {
@@ -20830,6 +20966,10 @@ impl<'q> Filter<'q> {
                     let needle = crate::case::fold(&t, f).into_owned();
                     Test::Folded(s, f, Box::new(Folded::Like(needle)))
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                (Some(s), Some(Value::Text(t))) if t.len() >= crate::query::LONG => {
+                    Test::Long(s, t)
+                }
                 (Some(s), Some(v)) => Test::Like(s, v),
                 _ => Test::Eval(e),
             },
@@ -20893,6 +21033,11 @@ impl<'q> Filter<'q> {
             None => s.to_string(),
         };
         let pat = fit(&pat);
+        // Charged the steps it takes, which `eval` says it refused.
+        #[cfg(feature = "statements")]
+        if pat.len() >= crate::query::LONG && call::is_held() {
+            return None;
+        }
         if esc.chars().nth(1).is_some() || fit(&esc) != esc {
             return None;
         }
@@ -21006,6 +21151,11 @@ impl<'q> Filter<'q> {
             Test::Folded(_, f, folded) => self.folded(slot, v, *f, folded),
             #[cfg(not(target_arch = "wasm32"))]
             Test::Listed(_, fold, items, set) => self.listed(v, *fold, items, set),
+            #[cfg(not(target_arch = "wasm32"))]
+            Test::Long(_, needle) => match v {
+                Value::Text(hay) => crate::query::like_long(hay, needle),
+                _ => false,
+            },
             Test::Pattern(_, p) => match v {
                 Value::Text(h) => {
                     let h = match p.fold {
@@ -21114,6 +21264,10 @@ impl<'q> Filter<'q> {
                 w => w.cmp_read(v) == Ordering::Equal,
             }),
             Folded::Like(needle) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if needle.len() >= crate::query::LONG {
+                    return whole().contains(needle.as_str());
+                }
                 let (h, n) = (whole(), needle.as_bytes());
                 n.is_empty() || h.as_bytes().windows(n.len()).any(|w| w == n)
             }
@@ -21138,6 +21292,8 @@ impl<'q> Filter<'q> {
                     walk(*b, bound, out);
                 }
                 Test::Not(a) => walk(*a, bound, out),
+                #[cfg(feature = "statements")]
+                Test::Weighed(_, a) => walk(*a, bound, out),
                 _ => {}
             }
         }
@@ -21242,9 +21398,14 @@ impl<'q> Filter<'q> {
             #[cfg(not(feature = "geo"))]
             Test::Folded(slot, ..) | Test::Pattern(slot, _) => self.apart(*slot, t, get(*slot)),
             #[cfg(not(target_arch = "wasm32"))]
-            Test::Listed(slot, ..) => self.apart(*slot, t, get(*slot)),
+            Test::Listed(slot, ..) | Test::Long(slot, _) => self.apart(*slot, t, get(*slot)),
             #[cfg(feature = "statements")]
             Test::Singly(s, fold, values) => singly(get(*s), *fold, values)?,
+            #[cfg(feature = "statements")]
+            Test::Weighed(rows, t) => {
+                call::asked(*rows)?;
+                self.test(t, id, vals, idv, ctx)?
+            }
             Test::Eval(e) => {
                 let mut row = StoreRow {
                     store: &self.c.store,
@@ -21904,6 +22065,21 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
 #[inline(always)]
 fn order_ids_of(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Result<Vec<DocId>> {
     #[cfg(not(target_arch = "wasm32"))]
+    if keys.len() > 4 && pages(ids.len(), k) {
+        return order_first(ids, keys, k, &mut |id, flat| {
+            for (pos, _, _, path) in keys {
+                let v = match (pos, path) {
+                    (None, _) => Some(Value::Int(id as i64)),
+                    (Some(p), None) if store.passes(*p) => store.read_field_in::<true>(id, *p)?,
+                    (Some(p), None) => store.read_field(id, *p)?,
+                    (Some(p), Some(k)) => store.read_path(id, *p, k)?,
+                };
+                flat.push(v.unwrap_or(Value::Null));
+            }
+            Ok(())
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if keys
         .iter()
         .any(|(p, _, _, path)| path.is_none() && p.is_some_and(|p| store.passes(p)))
@@ -21951,6 +22127,93 @@ fn order_ids_passing(
     Ok(idx.into_iter().map(|i| ids[i]).collect())
 }
 
+/// Whether a page of the first `k` of `rows` rows is put in order a run of
+/// them at a time ([`order_first`]): past its first run a key is let go of
+/// that a page as short cannot hold.
+#[cfg(not(target_arch = "wasm32"))]
+fn pages(rows: usize, k: usize) -> bool {
+    rows > run_of(k)
+}
+
+/// The rows a page of `k` is put in order with at a time, beside the `k` it
+/// holds: choosing the first `k` of both is a pass over them, so there are
+/// no fewer than twice the page.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_of(k: usize) -> usize {
+    k.saturating_mul(2).max(4096)
+}
+
+/// The first `k` of `ids` in the order of `keys`, whose values `read` puts
+/// after one another for a row: what [`order_rows`] picks out of every
+/// row's keys, with those of the page and a run of rows held, where all of
+/// them were -- a hundred keys over a million rows grew a server by more
+/// than 3 GB for a page of ten. A row that comes after the page's last as it
+/// stands is let go of as it is read, one tied with it too, since it came
+/// later; the rest wait for a run of them, and the first `k` are chosen
+/// again. The rows kept stay in the order they came, so a tie is broken as
+/// it was, by the place a row came in.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn order_first(
+    ids: &[DocId],
+    keys: &[OrderKey],
+    k: usize,
+    read: &mut dyn FnMut(DocId, &mut Vec<Value>) -> Result<()>,
+) -> Result<Vec<DocId>> {
+    if k == 0 {
+        return Ok(Vec::new());
+    }
+    let n = keys.len();
+    let most = k.saturating_add(run_of(k)).min(ids.len());
+    let unfolded = match keys.iter().any(|k| k.2.fold.is_some()) {
+        true => Some(folded_keys(&mut [], keys)),
+        false => None,
+    };
+    let by = unfolded.as_deref().unwrap_or(keys);
+    let mut flat: Vec<Value> = Vec::with_capacity(most * n);
+    let mut kept: Vec<DocId> = Vec::with_capacity(most);
+    let mut first: Vec<usize> = Vec::new();
+    // The page's last row as it stands, by its place among those kept.
+    let mut last = None;
+    for &id in ids {
+        let at = flat.len();
+        read(id, &mut flat)?;
+        if unfolded.is_some() {
+            fold_keys(&mut flat[at..], keys);
+        }
+        if let Some(l) = last {
+            let l: usize = l;
+            if rank(by, &flat[at..], &flat[l * n..l * n + n]) != Ordering::Less {
+                flat.truncate(at);
+                continue;
+            }
+        }
+        kept.push(id);
+        if kept.len() < most {
+            continue;
+        }
+        let row = |i: usize| &flat[i * n..i * n + n];
+        let cmp = |a: &usize, b: &usize| rank(by, row(*a), row(*b)).then(a.cmp(b));
+        first.clear();
+        first.extend(0..kept.len());
+        first.select_nth_unstable_by(k - 1, cmp);
+        first.truncate(k);
+        let end = first[k - 1];
+        first.sort_unstable();
+        last = first.binary_search(&end).ok();
+        for (to, &from) in first.iter().enumerate().filter(|(to, from)| to != *from) {
+            kept[to] = kept[from];
+            for j in 0..n {
+                flat.swap(to * n + j, from * n + j);
+            }
+        }
+        kept.truncate(k);
+        flat.truncate(k * n);
+    }
+    let idx = order_rows(&flat, n, kept.len(), by, k);
+    Ok(idx.into_iter().map(|i| kept[i]).collect())
+}
+
 /// The `nocase` keys' texts in `flat`, rows of `keys.len()`, made their
 /// folds, once a row, and the keys that order them -- by their bytes or
 /// their collation, the fold done. Compared by their folds as they were,
@@ -21961,6 +22224,22 @@ fn order_ids_passing(
 /// module's scan with an order went 1.76 -> 1.85 ms (`make wasm-speed`).
 #[inline(never)]
 fn folded_keys(flat: &mut [Value], keys: &[OrderKey]) -> Vec<OrderKey> {
+    fold_keys(flat, keys);
+    let mut out = Vec::with_capacity(keys.len());
+    for (p, asc, t, path) in keys {
+        let t = TextOrder {
+            coll: t.coll,
+            fold: None,
+        };
+        out.push((*p, *asc, t, path.clone()));
+    }
+    out
+}
+
+/// Each text of `flat`, rows of `keys`' values, that has a fold made it.
+/// The browser module, which folds from one place, keeps it there.
+#[cfg_attr(target_arch = "wasm32", inline(always))]
+fn fold_keys(flat: &mut [Value], keys: &[OrderKey]) {
     let mut scratch = String::new();
     for (i, v) in flat.iter_mut().enumerate() {
         if let (Some(f), Value::Text(t)) = (keys[i % keys.len()].2.fold, v) {
@@ -21971,15 +22250,6 @@ fn folded_keys(flat: &mut [Value], keys: &[OrderKey]) -> Vec<OrderKey> {
             std::mem::swap(t, &mut scratch);
         }
     }
-    let mut out = Vec::with_capacity(keys.len());
-    for (p, asc, t, path) in keys {
-        let t = TextOrder {
-            coll: t.coll,
-            fold: None,
-        };
-        out.push((*p, *asc, t, path.clone()));
-    }
-    out
 }
 
 /// The first `k` of `count` rows, each `n` keys wide in `flat`, in the
