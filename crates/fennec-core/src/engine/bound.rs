@@ -265,10 +265,10 @@ impl Woken {
     /// A row the statement wrote -- an `event` of its collection's, with
     /// the row as it stood and as written -- asked each binding of that
     /// event's condition, and kept with the bindings it passed where it
-    /// passed one. The 10 001st row passing one refuses the write as it is
-    /// written, never cut: no binding runs a part of a write. Out of line:
-    /// `erase` calls it in place, and a collection's every `del` runs
-    /// `erase`.
+    /// passed one: whether it was. The 10 001st row passing one refuses the
+    /// write as it is written, never cut: no binding runs a part of a write.
+    /// Out of line: `erase` calls it in place, and a collection's every
+    /// `del` runs `erase`.
     #[inline(never)]
     pub(super) fn keep(
         &mut self,
@@ -277,7 +277,7 @@ impl Woken {
         event: u8,
         old: Option<&Document>,
         new: Option<&Document>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         COUNTS.with(|c| c.set((c.get().0 + 1, c.get().1)));
         let now = match self.now {
             Some(t) => t,
@@ -330,7 +330,7 @@ impl Woken {
             }
         }
         if passed == 0 {
-            return Ok(());
+            return Ok(false);
         }
         if self.rows.len() >= MAX_WOKEN {
             return Err(past_woken());
@@ -341,7 +341,7 @@ impl Woken {
             old: old.filter(|_| sides & OLD_SIDE != 0).cloned(),
             passed,
         });
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -494,7 +494,8 @@ impl Database {
             Some(o) => (super::stored::SET, Some(o)),
             None => (super::stored::INSERT, None),
         };
-        w.keep(registry, self.clock, event, old, Some(new))
+        w.keep(registry, self.clock, event, old, Some(new))?;
+        Ok(())
     }
 
     /// The statement `out` answered has ended with a binding's work due

@@ -10,64 +10,64 @@
   "binaries": {
     "fennec": {
       "build": "cargo build --profile cli --target x86_64-unknown-linux-musl -p fennec-cli",
-      "measured": 5782512,
-      "budget": 5812000
+      "measured": 5836000,
+      "budget": 5866000
     },
     "fennec-server": {
       "build": "cargo build --release --target x86_64-unknown-linux-musl -p fennec-server",
-      "measured": 9376656,
-      "budget": 9424000
+      "measured": 9433000,
+      "budget": 9481000
     },
     "small": {
       "build": "make small TARGET=x86_64-unknown-linux-musl",
-      "measured": 3222216,
-      "budget": 3239000
+      "measured": 3255000,
+      "budget": 3272000
     }
   },
   "browser": {
     "fennec.wasm": {
       "of": "make wasm: the module @fennecdb/web ships, every feature",
       "raw": {
-        "measured": 893314,
-        "budget": 900014
+        "measured": 901417,
+        "budget": 908178
       },
       "gzip": {
-        "measured": 371856,
-        "budget": 374645
+        "measured": 375073,
+        "budget": 377887
       },
       "brotli": {
-        "measured": 306755,
-        "budget": 309056
+        "measured": 309458,
+        "budget": 311779
       }
     },
     "fennec-lite.wasm": {
       "of": "make wasm-lite: without the indexes or the schema check, a test build no package ships",
       "raw": {
-        "measured": 646846,
-        "budget": 651698
+        "measured": 656729,
+        "budget": 661655
       },
       "gzip": {
-        "measured": 272968,
-        "budget": 275016
+        "measured": 274929,
+        "budget": 276991
       },
       "brotli": {
-        "measured": 228408,
-        "budget": 230122
+        "measured": 230348,
+        "budget": 232076
       }
     },
     "fennec-min.wasm": {
       "of": "make wasm-min: with no feature, a test build no package ships",
       "raw": {
-        "measured": 590340,
-        "budget": 594768
+        "measured": 594490,
+        "budget": 598949
       },
       "gzip": {
-        "measured": 243542,
-        "budget": 245369
+        "measured": 246010,
+        "budget": 247856
       },
       "brotli": {
-        "measured": 204226,
-        "budget": 205758
+        "measured": 206289,
+        "budget": 207837
       }
     },
     "client": {

@@ -690,11 +690,11 @@ and takes 3.5 ns a row at any distance, and an index's rows are looked up. So
 under a budget each row of such a pass is charged one more for every 128 slots
 there are a row (`Database::apart`), 45 to 66 ns each; ids less than 128 apart on
 average are charged what they were
-(`a_walk_of_ids_far_apart_is_charged_what_it_passes`). Taking it out is a change
-of the layout -- an array only where enough of its slots are held, the map
-elsewhere, whose walk sorts its keys -- which every write, open and lookup runs
-through and `store::id_floor_tests` hold to main's bytes for any order of writes:
-work of its own, and one that saves the memory too.
+(`a_walk_of_ids_far_apart_is_charged_what_it_passes`). Since, the array spans
+2^18 slots, or 64 a row, before a gap leaves an id to the map beside it
+([storage.md](storage.md#ids-far-apart)), so ids written far apart are charged
+only in a collection of a few thousand rows; the charge stays for the slots
+rows deleted leave in the middle of the array, which no cut gives back.
 
 <a id="a-long-list"></a>*A long `in` list* is a set, looked up once a row, where
 its values and the field are of one type of int, text, time or boolean. A float
@@ -956,17 +956,19 @@ is charged (200 000 rows of a value each, in process), and at 10 000 000 of them
 The widest is a collection of ten million rows, no two of a group, folded into five
 aggregates each: a statement of ordinary size, which weighs one, at 290 bytes a group
 and 110 an aggregate. Over a million such rows it is a tenth of that, whatever the
-bound. Every row of the table past 0.3 GB is more than an answer may be
-([charged too little](#charged-too-little)). A server that cannot spare it for a
+bound. Texts a statement makes out of what it was given are held apart from this, to
+256 MiB over its rows ([crates.md](crates.md#limits)). Every row of the table past
+0.3 GB is more than an answer may be ([charged too little](#charged-too-little)). A server that cannot spare it for a
 token's request lowers `--request-max-rows`, which holds it in proportion.
 
-*Its size*: the static x86-64 binaries that ship, +44 KB of `fennec-server`'s 9 157,
-+44 of the shell's 5 647 and +48 of the slim one's 3 147: the weighing, what a row's
-own values are told by, a page's runs, names looked up, and the charges where rows
-are examined, since a refusal cannot be added in 1.x. The browser module, which holds
-no budget, takes none of it: 50 bytes more of 893 274, and 33 of the build without
-the indexes, for a group's parameters laid out once and the names a list, a group, a
-`having` and an `order` share looked for by one loop of each.
+*Its size*: the static x86-64 binaries that ship, some 70 KB of `fennec-server`'s
+9 212, 70 of the shell's 5 699 and 64 of the slim one's 3 179: the weighing, what a
+row's own values are told by, a page picked out of a part of its rows, names looked up,
+and the charges where rows are examined, which 1.x may add to only
+[so far](#charged-too-little). The browser module, which holds
+no budget, takes none of it: 95 bytes fewer than main's 902 259, and 104 fewer in the
+build without the indexes, since a list, a group, a `having` and an `order` look a name
+up by one loop where each held its own.
 
 *Many names are looked up.* Each path a filter or a list names was looked for among
 those before it, and each column's name, by the parser and again by the run, before

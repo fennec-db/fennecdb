@@ -2965,6 +2965,21 @@ test('a bucket by a zone fetches the zones', { skip: !wasm }, async () => {
   db.close();
 });
 
+// A row's id is any number to 2^63 - 1: a page's rows not yet sent lie from
+// 2^52 on. A facet over a filtered set holding one cut the id to 32 bits,
+// set a bit past the end of the set's and trapped the module.
+test('a facet counts a filtered set whose rows lie far apart', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  db.run('create collection t (g text @hash, n int @sorted)');
+  const near = Array.from({ length: 200 }, (_, i) => ({ id: i + 1, g: `g${i % 2}`, n: i }));
+  const far = [2 ** 52, 2 ** 52 + 1, Number.MAX_SAFE_INTEGER].map((id) => ({ id, g: 'g1', n: 150 }));
+  db.run('put t $1', [[...near, ...far]]);
+  const [{ facets }] = (await db.batch(['get t where n >= 100 facet g, n ranges [0, 150, 200]'])).results;
+  assert.deepEqual(facets.g, [{ value: 'g1', count: 53 }, { value: 'g0', count: 50 }]);
+  assert.deepEqual(facets.n.map((r) => r.count), [50, 53]);
+});
+
 // Highlights are UTF-16 offsets: what a JavaScript string's `slice` takes,
 // past an emoji and a Han character outside the first plane; the facets
 // count every matched row, whatever the page, and come back on the rows.

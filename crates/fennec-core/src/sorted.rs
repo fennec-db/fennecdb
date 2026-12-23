@@ -23,6 +23,7 @@ use crate::case::CaseFold;
 use crate::collate::{Collation, TextOrder};
 use crate::engine::stops;
 use crate::error::Result;
+use crate::members::Members;
 use crate::value::{DataType, DocId, Value};
 use std::cmp::Ordering;
 use std::ops::Bound;
@@ -788,14 +789,14 @@ impl SortedIndex {
     }
 
     /// How many rows hold a value in each range `keys` bound -- from each
-    /// key, included, to the next, excluded -- of the rows `member` holds
-    /// (a bit an id), or of every row: `facet price ranges [...]`. Over
+    /// key, included, to the next, excluded -- of the rows `member` holds,
+    /// or of every row: `facet price ranges [...]`. Over
     /// every row a range is counted from the chunks' lengths, over a set by
     /// walking its entries and asking the set. `None` for an index that
     /// cannot answer: a text or json field's, or bounds that are not
     /// numbers. `null` lies in no range, as in no comparison, nor does a
     /// `NaN`: a range ends short of its bound, and no bound is past a `NaN`.
-    pub fn range_counts(&self, keys: &[Key], member: Option<&[u64]>) -> Option<Vec<u64>> {
+    pub fn range_counts(&self, keys: &[Key], member: Option<&Members>) -> Option<Vec<u64>> {
         let SortedIndex::Num(o) = self else {
             return None;
         };
@@ -811,13 +812,9 @@ impl SortedIndex {
             let (lo, hi) = ((w[0], 0), (w[1], 0));
             out.push(match member {
                 None => o.keys.count(&lo, &hi) as u64,
-                Some(bits) => {
-                    let mut n = 0;
-                    for e in o.keys.range(&Bound::Included(lo), &Bound::Excluded(hi)) {
-                        let word = bits.get(e.1 as usize / 64).copied().unwrap_or(0);
-                        n += (word >> (e.1 % 64)) & 1;
-                    }
-                    n
+                Some(set) => {
+                    let within = (Bound::Included(lo), Bound::Excluded(hi));
+                    set.count(o.keys.range(&within.0, &within.1).map(|e| e.1))
                 }
             });
         }
