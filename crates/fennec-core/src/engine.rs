@@ -18482,11 +18482,6 @@ impl Database {
     }
 
     #[inline(always)]
-    fn weight(&self, _: impl FnOnce() -> usize) -> usize {
-        0
-    }
-
-    #[inline(always)]
     fn walks(&self, _: &VectorIndex, _: Option<usize>, _: usize) -> Result<()> {
         Ok(())
     }
@@ -22154,6 +22149,7 @@ fn run_of(n: usize, k: usize) -> usize {
 /// a run stay in the order they came, so a tie is broken as it was, by the
 /// place a row came in.
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::type_complexity)]
 #[inline(never)]
 fn order_first(
     ids: &[DocId],

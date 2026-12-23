@@ -748,9 +748,8 @@ is charged 65 rows a row, a thousand sums 33, a hundred computed columns 51, and
 *A filter is charged by the part a row reached* (`weigh::weighed`,
 `Test::Weighed`). An `and` stops at the first term a row fails, and an `or` at the
 first it passes. Charged whole before the scan, `n = 7 and <a thousand
-alternatives>` was a hundred rows a row for what one comparison answered, and a
-call at its default bound refused it over 1 500 rows, 30 us of a core. So a filter
-of 128 units or more is taken in parts of 64 or a little over, some twenty terms,
+alternatives>` would be 65 rows a row for what one comparison answers, and a call at
+its default bound refused it over 1 500 rows, 30 us of a core. So a filter of 128 units or more is taken in parts of 64 or a little over, some twenty terms,
 and each charges its rows where a row reaches it, 2 ns beside the part's 200: that
 filter over 100 000 rows is charged 100 419. A narrower one, and every filter no
 budget holds, binds to the tests it did. An expression no filter binds -- `n + 1 =
@@ -764,10 +763,11 @@ docs, examples and tests held at v0.2.0 (`integrations/fennecql-corpus`) half as
 three nodes of a row in their filter, 99.9% no more than 22 and the widest 43, in
 their lists no more than 29 and in their keys 7. What weighs one: 42 comparisons,
 a list of any 21 fields, 18 and a value worked out of them, seven of the last,
-three distinct counts beside others, five keys. The one group an ungrouped
-list answers is charged past seven aggregates, ten of them 5 rows in all. At `--call-max-rows`
-as it is unless told, 100 000, what is refused took 1 ms of main's time or more,
-but where a parameter of a megabyte is read again a dozen times, 0.5 to 0.7
+three distinct counts beside others, five keys. The one group an ungrouped list
+answers is charged past seven aggregates, ten of them 5 rows in all. At
+`--call-max-rows` as it is unless told, 100 000, what is refused took 1 ms of main's
+time or more, but where a parameter of a megabyte is read again a dozen times, 0.5
+to 0.7
 (`a_statement_of_ordinary_size_weighs_one`,
 `a_wide_filter_is_charged_what_each_row_reached`).
 
@@ -788,12 +788,11 @@ once (`call::once`)
 
 *A text's length twice over.* `~` compared its needle at every place of the text,
 the two's lengths multiplied: `$1 ~ $2` of 1 MB of one letter and half as many, 275
-billion comparisons for one row. A needle of 64 bytes or more is now
-found by the standard library's searcher, for every caller, natively: 4 ms. SQL's
-`like`, whose `_` it does not know, does that still of a pattern's part between two
-`%`, so that under a budget one of 64 bytes or more is charged the steps it takes,
-32 a row (`query::like_charged`). Shorter, neither is bound to a row's charge: see
-below.
+billion comparisons for one row. A needle of 64 bytes or more is now found by the
+standard library's searcher, for every caller, natively: 4 ms. SQL's `like`, whose
+`_` it does not know, does that still of a pattern's part between two `%`, so that
+under a budget one of 64 bytes or more is charged the steps it takes, 32 a row
+(`query::like_charged`). Shorter, neither is bound to a row's charge: see below.
 
 <a id="a-near-by-its-beam"></a>*A `near` is charged its beam* (`weigh::walk`) before
 its walk, where it was charged the rows it answered: `ef 1000000 limit 1` took 65 ms
@@ -844,10 +843,10 @@ is charged (200 000 rows of a value each, in process), and at 10 000 000 of them
 | `count(distinct ...)` | 110 | held to 1 000 000 values a statement, 0.1 GB |
 
 The widest is a collection of ten million rows, no two of a group, folded into five
-aggregates each: a statement of ordinary size, which weighs one. A group takes 290
-bytes and 110 an aggregate, and no fewer rows of one collection come to it. A server
-that cannot spare that for a token's request lowers `--request-max-rows`, which
-holds it in proportion.
+aggregates each: a statement of ordinary size, which weighs one, at 290 bytes a group
+and 110 an aggregate. Over a million such rows it is a tenth of that, whatever the
+bound. A server that cannot spare it for a token's request lowers
+`--request-max-rows`, which holds it in proportion.
 
 *Still by the row alone*: the bytes a row itself holds. A row's read is 96 ns where
 it holds what rows mostly do, and a row of 1 MB is charged one as any is: `body ~

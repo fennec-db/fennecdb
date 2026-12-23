@@ -54,6 +54,7 @@ pub(super) const ALONE: usize = 6;
 pub(super) const COPIED: usize = 4;
 
 /// The fields of a list, each [`ALONE`] or not, no row is charged for.
+#[cfg(feature = "statements")]
 pub(super) const FEW: usize = 4 * ROW / ALONE;
 
 /// A key of an `order` by fields: read alone, held until the page is
@@ -61,10 +62,7 @@ pub(super) const FEW: usize = 4 * ROW / ALONE;
 pub(super) const KEY: usize = 24;
 
 /// The conditions and values of a `case` weighed with the expression.
-#[cfg(feature = "statements")]
 const FIRST: usize = 2 * crate::query::PAIRS;
-#[cfg(not(feature = "statements"))]
-const FIRST: usize = 0;
 
 /// What a value held until its statement is answered takes besides the
 /// time it took to make: 32 bytes of the server's memory, and 128 for each

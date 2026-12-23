@@ -917,7 +917,7 @@ pub(crate) fn like_match(hay: &str, needle: &str) -> bool {
 /// A pattern or a needle past which looking for it a place at a time may
 /// take its length at each: `~` over 1 MB of one letter for half as many
 /// of it and another would be 250 billion comparisons.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub(crate) const LONG: usize = 64;
 
 /// [`like_match`] of a needle as long: by the standard library's searcher,
@@ -1501,7 +1501,6 @@ impl Statement {
 
 /// The conditions and values of a `case` charged together as they are
 /// reached ([`crate::engine::branches`]).
-#[cfg(feature = "statements")]
 pub(crate) const PAIRS: usize = 8;
 
 pub fn eval(expr: &Expr, row: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
