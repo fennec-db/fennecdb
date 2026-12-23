@@ -22468,7 +22468,7 @@ fn few(k: usize) -> usize {
 /// are past it, and a part is enough.
 #[cfg(not(target_arch = "wasm32"))]
 fn in_part(rows: usize, n: usize, k: usize, long: bool) -> bool {
-    rows / 16 > k && long || is_cut(rows, k) && rows.saturating_mul(32 * n) > ROOM
+    rows / 24 > k && long || is_cut(rows, k) && rows.saturating_mul(32 * n) > ROOM
 }
 
 /// Whether whatever `e` makes is a number or a truth, held in the 32 bytes
