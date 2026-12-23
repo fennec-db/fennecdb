@@ -883,8 +883,25 @@ messages   read,insert  where room in (get members select room where user = $jwt
     unread beside a rarer word's, and is charged what it read; the common
     word alone, or a <code>match</code> beside <code>order</code>,
     <code>count</code> or an aggregate, reads every document its words
-    are in. A sparse <code>near</code> of up to 64 dimensions is charged
-    likewise where every document on its lists would pass the bound. A
+    are in. A sparse <code>near</code> is charged
+    likewise where every document on its lists would pass the bound. A query
+    whose words or dimensions bring 32 lists or more is also charged the time it
+    takes to look for each document under all of them, as the rows read in it: a
+    thousand words no two of which share a document, 31 rows a document. A word
+    is a list, and several under <code>fuzzy</code> or over an index with
+    <code>prefix=</code>. What a <code>match</code> does before it reads a
+    document is charged the same way past the first of it a request is left, a
+    query of some 25 words and its <code>highlight()</code>: reading its text,
+    looking the dictionary through for each word <code>fuzzy</code> reads, and,
+    under <code>@text(accents)</code>, asking the rows of the collection how a
+    word typed with accents is written, where no row the token reads writes it
+    so. An exact <code>near</code> over a sparse field is charged its rows once
+    for every 32 dimensions of the query. A pass that walks the rows by
+    <code>id</code> (a scan, an aggregate, a facet no index answers) over ids
+    you gave 128 or more apart on average is charged a row more for each 128
+    between two. A long <code>in</code> list on a float field or a json path,
+    or one that mixes types, is compared an item at a time, and charged a row for
+    each 32 items past the first 32. A
     <code>/batch</code>'s
     statements share one budget, and so does everything one request runs:
     a collection's REST read or write, <code>/query</code>,

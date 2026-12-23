@@ -285,7 +285,9 @@ parts of an index over several fields and a radius or a box over `@geo`
 of equalities written short, so it is answered as the union of one bucket per
 element, and only when *every* element resolves to something the field's type
 can express: one it cannot sends the whole list back to the scan, because a
-union missing an element's rows is a wrong answer rather than a slow one. `id`
+union missing an element's rows is a wrong answer rather than a slow one. A
+list that repeats a value reads its bucket once more at the most
+([why](quotas.md#a-long-list)). `id`
 has no `@hash` and cannot have one -- `Schema::new` reserves the name -- so the
 store's id index answers it directly; before that it was a full scan, 383 us
 against 0.50 us over 20 000 documents. Everything else -- `!=`, `~`, `has`, a

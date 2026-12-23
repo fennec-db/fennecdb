@@ -2401,6 +2401,12 @@ impl Store {
     pub fn contains(&self, id: DocId) -> bool {
         self.index.contains(id)
     }
+    /// The slots of the id index's array, held or empty: what a walk of the
+    /// ids looks at.
+    #[cfg(feature = "statements")]
+    pub(crate) fn id_slots(&self) -> usize {
+        self.index.dense.len()
+    }
     /// Document ids, **in ascending order**.
     pub fn ids(&self) -> Vec<DocId> {
         self.index.ids()
