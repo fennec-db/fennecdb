@@ -910,8 +910,12 @@ messages   read,insert  where room in (get members select room where user = $jwt
     text is charged by its length each time it is searched, looked up in a list
     or worked on, past the first kilobyte, so one <code>~</code> over texts of
     4 KB is 23 rows a row; a json path by the members before it, past the first
-    few paths; and a long text held for every row, by an <code>order</code> with
-    no <code>limit</code> or a computed column, a row for 128 bytes. And
+    few paths; a text <code>snippet()</code> or <code>highlight()</code> marks by
+    its length, a row for 16 bytes; and a long text held for every row, by a
+    computed column or an <code>order</code> past 8 MB of them, with no
+    <code>limit</code> or with a page near the end, a row for 128 bytes. An
+    <code>order</code> is charged comparing long texts as far as they begin the
+    same, by a <code>collate</code> 64 times what it is by their bytes. And
     <code>near</code> is charged its beam, 200 rows at the default
     <code>ef</code> and more as <code>ef</code> or <code>limit</code> widens it. A
     <code>/batch</code>'s

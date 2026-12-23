@@ -43,7 +43,9 @@ a group or a child is weighed there and charged `examine(rows * weight)`
 [what a row's own values take](../../docs/design/quotas.md#a-rows-own-bytes) as
 they are read: a test, a function or a path that reads one to its end tells
 its length (`call::told`, `Filter::told`, `Store::read_paths_told`), and what
-holds one until the answer is charged its bytes (`call::kept`); a
+holds one until the answer is charged its bytes (`call::kept`), an `order`
+those of its keys and [comparing
+them](../../docs/design/quotas.md#what-an-order-compares) (`call::Ordered`); a
 parameter named again its bytes (`weigh::repeated`), and a dense `near`
 [its beam](../../docs/design/quotas.md#a-near-by-its-beam), before it is
 walked; a `match`'s ranking and a sparse `near`'s walk the
@@ -61,7 +63,10 @@ taken out for every caller instead, held by a count
 ([a word](../../docs/design/quotas.md#a-word-repeated)). 400 past it, a write put back, never cut. A held write's
 runs share one budget (`examined_across`), each look held to its bound apart.
 A call's body is held to `--call-max-rows` alone and hands the rest back
-(`call::LEFT`); the server's token is not held.
+(`call::LEFT`); the server's token is not held. A charge rises in 1.x only for
+a statement that holds a core past ten seconds inside the default bound or
+takes more memory than an answer may, never for one that takes less
+([charged too little](../../docs/design/quotas.md#charged-too-little)).
 
 **[Every 503 says when to come back, in its body
 too.](../../docs/design/quotas.md#retry-after-in-bodies)** Write one with
