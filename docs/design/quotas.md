@@ -624,13 +624,13 @@ Walking the shorter of the two lists instead would leave a ranking's asking next
 to nothing, and is an option in 1.x: `highlight()` holds no list of the rows it
 may read.
 
-A filter
-(`match` beside `count`, `order`, an aggregate or a `facet`) over ids far apart
-lays its lists end to end and sorts them whenever they pass the documents the
-index holds, a sort a list at the worst: 1 000 words of a document each beside
-one all of 100 000 hold took 0.15 to 0.86 s, as its words' map ordered them.
-Under a budget 32 lists or more are put together from the rarest, 1.2 ms, and
-the sorts past the 32nd charged a row for twelve ids (`charge::Sorts`).
+A filter (`match` beside `count`, `order`, an aggregate or a `facet`) over ids
+far apart lays its lists end to end and sorts them whenever they pass the
+documents the index holds, a sort a list at the worst: 1 000 words of a document
+each beside one all of 100 000 hold took 0.15 to 0.86 s, as its words' map
+ordered them. Under a budget 32 lists or more are put together from the rarest,
+1.2 ms, and the sorts past the 32nd charged a row for twelve ids
+(`charge::Sorts`).
 
 *A sparse `near`* looks its dimensions up, 10 ns each, a row for eight past 32;
 sums a look at every list twice a window of 65 536 ids, charged where that is
