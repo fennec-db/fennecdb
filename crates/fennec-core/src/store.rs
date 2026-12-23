@@ -800,9 +800,16 @@ impl IdIndex {
             && (at == len || in_proportion(at, self.count))
         {
             // Keep the invariant: the sparse ids the array now covers move
-            // into it ([`Self::grow_over`]).
+            // into it ([`Self::grow_over`]). Past the slots it spans
+            // whatever it holds, `id` goes to them instead, until the map
+            // doubles: those waiting for their proportion were looked
+            // through at each write of a load in no order that fell just
+            // past the end, 0.5 us a row of one.
             if self.sparse_floor <= id {
-                return self.grow_over(id, loc);
+                return match at < DENSE_FREE {
+                    true => self.grow_over(id, loc),
+                    false => self.apart(id, loc),
+                };
             }
             // The slot just grown, past those `front` counts; apart where
             // the browser module's memory has no room to grow the array
