@@ -961,14 +961,14 @@ bound. Texts a statement makes out of what it was given are held apart from this
 0.3 GB is more than an answer may be ([charged too little](#charged-too-little)). A server that cannot spare it for a
 token's request lowers `--request-max-rows`, which holds it in proportion.
 
-*Its size*: the static x86-64 binaries that ship, some 70 KB of `fennec-server`'s
-9 212, 70 of the shell's 5 699 and 64 of the slim one's 3 179: the weighing, what a
-row's own values are told by, a page picked out of a part of its rows, names looked up,
-and the charges where rows are examined, which 1.x may add to only
-[so far](#charged-too-little). The browser module, which holds
-no budget, takes none of it: 95 bytes fewer than main's 902 259, and 104 fewer in the
-build without the indexes, since a list, a group, a `having` and an `order` look a name
-up by one loop where each held its own.
+*Its size*: the static x86-64 binaries that ship, 72 KB of `fennec-server`'s 9 217, 76
+of the shell's 5 703 and 72 of the slim one's 3 199, as CI measured them: the weighing,
+what a row's own values are told by, a page picked out of a part of its rows, names
+looked up, and the charges where rows are examined, which 1.x may add to only [so
+far](#charged-too-little). The browser module, which holds no budget, takes none of it:
+95 bytes fewer than main's 902 259, and 104 fewer in the build without the indexes,
+since a list, a group, a `having` and an `order` look a name up by one loop where each
+held its own.
 
 *Many names are looked up.* Each path a filter or a list names was looked for among
 those before it, and each column's name, by the parser and again by the run, before
