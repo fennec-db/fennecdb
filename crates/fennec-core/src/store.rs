@@ -837,7 +837,7 @@ impl IdIndex {
             let keys = &self.sparse;
             let under = self.under.get_or_insert_with(|| {
                 Box::new(Under {
-                    map: ById::with_hasher(*keys.hasher()),
+                    map: ById::with_hasher(keys.hasher().clone()),
                     sorted: std::sync::OnceLock::new(),
                 })
             });
@@ -1778,7 +1778,7 @@ impl DocMap {
         let keys = &self.sparse;
         let under = self
             .under
-            .get_or_insert_with(|| ById::with_hasher(*keys.hasher()));
+            .get_or_insert_with(|| ById::with_hasher(keys.hasher().clone()));
         let old = match under.insert(id, n) {
             Some(old) => old,
             None => self.take_sparse(id),
@@ -2554,6 +2554,19 @@ impl Store {
     }
     pub fn contains(&self, id: DocId) -> bool {
         self.index.contains(id)
+    }
+    /// Leaves in `ids` the ones the store holds. Natively whether any id
+    /// lies outside the array is asked once: the compiler asked it ahead of
+    /// the loop or an id at a time by what else lay around it, 11
+    /// instructions an id or 15.
+    #[inline]
+    pub fn keep_held(&self, ids: &mut Vec<DocId>) {
+        let ix = &self.index;
+        #[cfg(not(target_arch = "wasm32"))]
+        if ix.sparse.is_empty() && ix.under.is_none() {
+            return ids.retain(|&id| ix.slot(id).is_some_and(|i| !ix.dense[i].is_empty()));
+        }
+        ids.retain(|&id| ix.contains(id));
     }
     /// The slots of the id index's array, held or empty: what a walk of the
     /// ids looks at.

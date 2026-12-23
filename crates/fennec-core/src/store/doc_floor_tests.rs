@@ -24,7 +24,7 @@ impl MainDocs {
     fn new(keys: &crate::maps::IdKeys) -> MainDocs {
         MainDocs {
             dense: Vec::new(),
-            sparse: ById::with_hasher(*keys),
+            sparse: ById::with_hasher(keys.clone()),
             count: 0,
         }
     }

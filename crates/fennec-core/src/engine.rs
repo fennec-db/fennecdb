@@ -14284,7 +14284,7 @@ impl Database {
         let _ = (held, given);
         Ok(candidates.map(|mut b| {
             b.sort_unstable();
-            b.retain(|id| c.store.contains(*id));
+            c.store.keep_held(&mut b);
             // If the filter is exactly that equality, or exactly a list that
             // was pushed down whole, or exactly the range an ordered index
             // expressed, no re-evaluation is needed.
