@@ -374,8 +374,16 @@ fn held(ix: &IdIndex, main: &MainIds, what: &str) {
             main.sparse.capacity()
         )
     };
-    assert!(bytes(ix) <= main.bytes(), "{what}: {}", shown());
     let end = ix.floor - 1 + ix.dense.len() as u64;
+    // Past the slots an array spans whatever it holds, main's went on over
+    // gaps out of proportion to its ids, whose ids lie in the map here
+    // ([`in_proportion`]): the layouts are no longer one, and
+    // `ids_a_gap_apart_take_room_in_proportion_to_them` holds the bytes.
+    if main.dense.len() as u64 > DENSE_FREE {
+        assert!(end <= main.dense.len() as u64, "{what}: {}", shown());
+        return;
+    }
+    assert!(bytes(ix) <= main.bytes(), "{what}: {}", shown());
     assert_eq!(end, main.dense.len() as u64, "{what}: the end, {}", shown());
     match ix.floor {
         1 => assert_eq!(
@@ -391,10 +399,14 @@ fn held(ix: &IdIndex, main: &MainIds, what: &str) {
             shown()
         ),
     }
+    // Below no sparse id either way; a look for ids to take over
+    // ([`IdIndex::apart`]) sets it right where main left it lower.
+    let first = ix.sparse.keys().min().copied().unwrap_or(DocId::MAX);
     assert!(
         ix.sparse.len() == main.sparse.len()
             && ix.sparse.capacity() == main.sparse.capacity()
-            && ix.sparse_floor == main.sparse_floor,
+            && ix.sparse_floor >= main.sparse_floor
+            && ix.sparse_floor <= first,
         "{what}: main's map, its floor {} where main's is {}, {}",
         ix.sparse_floor,
         main.sparse_floor,
@@ -684,8 +696,11 @@ impl Run {
     fn rebuilt(&mut self, what: &str, was: DocId) {
         let ix = &self.st.index;
         held(ix, &self.main, what);
-        assert!(ix.under.is_none(), "{what}: ids below the floor");
         let mains = self.main.dense.len();
+        if mains as u64 > DENSE_FREE {
+            return;
+        }
+        assert!(ix.under.is_none(), "{what}: ids below the floor");
         assert!(
             [1, was, self.st.next_id()].contains(&ix.floor) || ix.floor > half(mains) as u64,
             "{what}: a floor of {} under half of main's {mains}",
@@ -698,6 +713,9 @@ impl Run {
         judge_store(&self.st, &self.model, what);
         let ix = &self.st.index;
         held(ix, &self.main, what);
+        if self.main.dense.len() as u64 > DENSE_FREE {
+            return;
+        }
         let mut ours: Vec<DocId> = ix.sparse.keys().copied().collect();
         let mut mains: Vec<DocId> = self.main.sparse.keys().copied().collect();
         ours.sort_unstable();

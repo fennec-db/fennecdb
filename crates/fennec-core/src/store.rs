@@ -812,12 +812,13 @@ impl IdIndex {
         self.count += old.is_none() as usize;
         // The rows since may have put a stretch of ids that was out of
         // proportion back in it: looked at as the map doubles, whose ids
-        // pay for the look, and only where one lies within the gap. Else
-        // the rows a collection gained after such a stretch stayed in the
-        // map for good, every walk sorting them.
-        let end = self.floor + self.dense.len() as u64 - 1;
-        if full && old.is_none() && self.sparse_floor - end <= MAX_DENSE_GAP {
-            self.take_over(end);
+        // pay for the look, and only where one lies within the gap that the
+        // proportion may have kept out. Else the rows a collection gained
+        // after such a stretch stayed in the map for good, every walk
+        // sorting them.
+        let (end, first) = (self.dense.len() as u64, self.sparse_floor - self.floor);
+        if full && old.is_none() && first >= DENSE_FREE && first - end < MAX_DENSE_GAP {
+            self.take_over(self.floor + end - 1);
         }
         old
     }

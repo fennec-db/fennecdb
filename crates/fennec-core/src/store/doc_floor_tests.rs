@@ -128,8 +128,16 @@ fn held(m: &DocMap, main: &MainDocs, what: &str) {
             main.sparse.capacity()
         )
     };
-    assert!(bytes(m) <= main.bytes(), "{what}: {}", shown());
     let end = m.floor - 1 + m.dense.len() as u64;
+    // Past the slots an array spans whatever it holds, main's went on over
+    // gaps out of proportion to its ids, whose ids lie in the map here
+    // ([`in_proportion`]): the layouts are no longer one, and
+    // `ids_a_gap_apart_take_room_in_proportion_to_them` holds the bytes.
+    if main.dense.len() as u64 > DENSE_FREE {
+        assert!(end <= main.dense.len() as u64, "{what}: {}", shown());
+        return;
+    }
+    assert!(bytes(m) <= main.bytes(), "{what}: {}", shown());
     assert_eq!(end, main.dense.len() as u64, "{what}: the end, {}", shown());
     match m.floor {
         1 => assert_eq!(
