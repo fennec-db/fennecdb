@@ -868,25 +868,40 @@ memory is not the bound but how it is come to:
   notes of what to put back stay.
 - A read past an eighth of the bound counts what the rows left would add
   before it keeps one more (`Made::rest_due`, `count_rest`), once, a row's
-  values at a time: a refused one held 23 to 48 MB where it held the 256
-  MiB, and four of them at once a server's gigabyte. A group or a distinct
-  value not met yet is told from the others by its key's hash there, so the
-  count is never above the rows' own. What is answered past the eighth works
+  values at a time: a refused one holds 23 to 48 MB of text, or 43 to 106 of
+  values of no length with the parameter's own beside them, where it held
+  the 256 MiB, and four of them at once a server's gigabyte. A group or a
+  distinct value not met yet is told from the others by its key's hash
+  there, so the count is never above the rows' own. What is answered past the eighth works
   the rows left out twice; below it nothing is counted ahead, nor in the
-  browser module.
+  browser module. A `lookup`'s fold without a `group` is one row a parent,
+  known before the first (`fold_level`); its groups are not counted ahead,
+  their parents' children read once, and hold the bound as they are refused.
+
+The bound is memory and did not move for it. Of a million rows a page with
+two columns worked out takes 0.40 GB, one with a default of eight tags in
+half its rows 0.48, an `order` by such a default 0.36, a group a row by it
+0.77 and a backfill of it 0.14, all answered: the 256 bytes a row of each
+are what leaves them room. What it refuses, main answered in half a
+gigabyte or more: a text of 1 MB in each of 258 rows, 0.53 GB with its JSON,
+a default of forty tags in each of 200 000, as much. Only copies of values
+of no length, whose JSON is a tenth of them, are refused from 0.3 GB on, 420
+of a list of 20 000 empty texts.
 
 Every request above is refused with a server of 1 GB alive, and of 512 MB,
 alone and four at once; what 512 MB does not hold is four backfills at once,
 or one of a million rows, 0.27 GB of memory beside as much page cache the
-kernel had yet to write. A `set` is held to the bound whatever its spills
+kernel had yet to write. What holds the bound to its end -- an answer just
+under it, 0.27 GB of values of no length and 0.45 of text with its JSON, or
+a refused group under each parent of a `lookup`, 0.27 -- ends a server of
+1 GB four at once. A `set` is held to the bound whatever its spills
 save, for the block is held whole elsewhere: a primary's feed makes it one
 record and keeps it (`Tee::land`: 1.35 GB for that backfill of 250 MB, 2.1
 before it spilled), and a replica applies it whole (1.5 GB); a database in
 memory and the browser module spill nothing, and a statement bound to the
 write keeps its rows. So a `set` past the bound goes a `limit` of its rows
-at a time. Nor is the bound a server's: four answers of 250 MB at once end
-one of 1 GB, a plain `get`'s as before it, which `--http-max-answer-bytes`
-holds.
+at a time. Nor is the bound a server's: a plain `get`'s four answers of 250
+MB at once end one of 1 GB too, which `--http-max-answer-bytes` holds.
 
 What a `select` lists over and over (`s as a, s as b, ...`) and one
 parameter written many times in a `put` grow with the statement's own text,
