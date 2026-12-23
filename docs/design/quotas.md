@@ -582,19 +582,49 @@ ms under a budget where they took 239.
 holds costs 109 to 200 ns to read and look up, 100 000 of them 11 ms; 100 000
 read by `fuzzy` took 8.8 s over an index of ten words, each looked for among
 those read before it (`loose_read`), 0.85 ns times their square; and a word's
-walk of the dictionary is 24 us at one edit and 240 to 420 at two over a million
-words. So a query longer than 512 bytes (`SHORT`, some 25 words of any language)
-is charged before it is read (`TextIndex::reading`): a row for four bytes past
-them, for each term an index of prefixes and `accents` reads of a word; read
-loosely, a row for 128 of the square of its words, and for each word past the
-first 32 that a walk is made for, 8 times the fourth root of the index's words
-at one edit, 4 times the square root at two, within 1.6 of what 1 000 to a
-million random words, English's 234 000 and numbers took. Told by the index's
-size, not counted node by node: the walk is every `fuzzy`'s, a budget or none.
-`highlight()` reads the query again, and is charged again. A word typed with
-accents is asked of the rows a scoped token reads until one holds it so
-(`TextIndex::holds`), down its whole list where none does: a long query is
-charged a row for four asked, as they are asked (`charge::Asked`). A filter
+walk of the dictionary is 24 us at one edit and 240 to 470 at two over a million
+words. So a budget is told that too (`charge::Budget`, `Database::worked`),
+before it is done: of a query's text (`TextIndex::reading`) a row for four bytes,
+for each term an index of prefixes and `accents` reads of a word; of one past 512
+bytes read loosely, a row for 128 of the square of its words, which of a shorter
+one are 25 us at most; and for each word a walk is made for
+(`TextIndex::walked`), 8 times the fourth root of the index's words at one edit,
+4 times the square root at two, within 1.6 of what 1 000 to a million random
+words, English's 234 000 and numbers took. Told by the index's size, not counted
+node by node: the walk is every `fuzzy`'s, a budget or none. `highlight()` reads
+the query again, and is charged again.
+
+*A budget leaves the first of it uncharged, all its statements together*
+(`engine/call.rs`, `SPARE`): 4 096 rows and 64 walks of a dictionary, a query of
+some 25 words read twice, by its ranking and `highlight()`, 0.4 ms and 30 over a
+million words. A held write's runs share it as they do the rows, and a call has
+its own. The first form left them out of each statement, 512 bytes and 32 walks,
+and a `/batch` repeats a statement: 200 matches of 46 words by `fuzzy` over a
+million distinct ones, 110 KB, took 4.2 s within 5 000 rows, and a body holds a
+hundred thousand (the review's finding). They are refused after 1.1 s now at the
+default bound, and after 22 ms at that one
+(`a_request_s_short_matches_share_what_is_left_uncharged`).
+
+*A word typed with accents* is asked of the rows a scoped token reads until one
+holds it so (`TextIndex::holds`), down its whole list where none does: each time
+the query holds it, twice where it is read loosely, and again by `highlight()`,
+which reads and tests a row to ask it. Charged in a long query alone, a statement
+of 155 bytes, nine such words by `fuzzy` with their marks, took 0.76 s over
+another's million rows for under 200, and twenty in a `/batch` 15 s within 5 000
+(the review's finding). So the rows are charged however short the query, 1 024 at
+a time as they are asked (`charge::Asked`): `highlight()`'s a row each, as a
+scan's are, 26 ns with a filter of one field; a ranking's, a search of the rows
+the token reads, a row for 96 over the log2 of their number -- 1.9 ns each of ten
+rows, 5.2 of a thousand, 13 of half a million -- which is 53 to 71 ns a row. Those
+statements are refused after 0.29 s at the default bound and 1 ms at 5 000
+(`a_spelling_asked_of_rows_a_token_does_not_read_is_charged`). A list is handed
+to the question whole (`text::Reads`) rather than a row at a time, so that the
+counting is none a row: a million rows asked are 1.9 ms where main took 3.5.
+Walking the shorter of the two lists instead would leave a ranking's asking next
+to nothing, and is an option in 1.x: `highlight()` holds no list of the rows it
+may read.
+
+A filter
 (`match` beside `count`, `order`, an aggregate or a `facet`) over ids far apart
 lays its lists end to end and sorts them whenever they pass the documents the
 index holds, a sort a list at the worst: 1 000 words of a document each beside
@@ -609,22 +639,45 @@ vector at 0.8 to 1 ns each, is charged its rows once for every 128 of them
 (`DIMS_A_ROW`), a filter's rows too. A row charged for any of these took 48 to
 123 ns.
 
-*What pays nothing new.* A `match` or a `near` of under 32 lists and 512 bytes.
-Its walk, and every walk no budget holds, is the machine code it was: the
-instructions of `search_charged`, the loose `search`, the budget's `held` and
-both of the sparse index's alike in a release server built with this and
-without, their literals' addresses apart. A long query under a budget takes a
-copy of its own for that (`TextIndex::long`). Over HTTP (200 000 rows, three
-identities a build, seven rounds, the median process) 25 words took -0.03% of
-the instructions and +0.2% of the cycles with a scoped token, -0.05% and -1.0%
-with the server's, five sparse dimensions +0.06% and +0.2%, and -0.15% and
--0.4%. A build that laid the same instructions of `held` elsewhere took 7.8%
-more cycles at 25 words, and nine `nop`s before them took it back: a [layout's
-luck](#asked-apart), so `held` keeps the name, and with it the place, it had.
-fennec-server's code is +12.0 KB of 5 705, its file one page, the two wide walks
-5.7 of it and what reads a long query 4.1: a refusal cannot be added in 1.x, and
-one walk that counted would have cost every narrow one. The browser module,
-which holds no budget, takes none of it, the same bytes in each build.
+*What pays nothing new.* A `match` or a `near` of under 32 lists, within what its
+budget leaves uncharged. That is 25 words of an index of words, or 25 dimensions;
+read by `fuzzy`, or over an index of prefixes, a word brings several lists and
+fewer pass 32. Over 100 000 and 400 000 documents of twelve of Zipf's words, 25
+words drawn alike from their 50 000 are charged what they were, read by `fuzzy`
+too -- in the review's corpus 10 224 rows by `fuzzy` where they were 6 604 --
+and over `@text(prefix=4)` 57 037 rows where they were 54 862, and 111 530 where
+110 942; 40 words there 18% and 26% more, 49 and 53 ns a row where they were 59
+and 71. The walk of under 32, and every walk no budget holds, is the machine code
+it was: the instructions of `search_charged`, the loose `search`, the budget's
+`held` and both of the sparse index's alike in a release server built with this
+and without, their literals' addresses apart. A query a budget is told more of
+than its text takes a copy of its own for that (`TextIndex::told`). Over HTTP
+(200 000 rows, three identities a build, eight or nine rounds, the median
+process) 25 words took +0.00% of the instructions and +0.4% of the cycles with a
+scoped token, +0.01% and -3.2% with the server's; two words -0.03% and +0.5%,
++0.45% and +0.4%; five by `fuzzy`, which a budget now counts the walks of, +0.2%
+and +0.3%; five sparse dimensions +0.1% and +0.3%, and +0.07% and +0.2%; main
+against itself 0.1% of the instructions and up to 2.8% of the cycles.
+
+*Two builds on the way read slower by where things lay*, no instruction more.
+One laid `held` elsewhere, 7.8% more cycles at 25 words, and nine `nop`s before it
+took them back: a [layout's luck](#asked-apart), so `held` keeps the name, and
+with it the place, it had, and the walks beside it are named to come after. In
+the other the server's token's sparse `near`, which no budget holds, took 36% more
+cycles for five dimensions, all of them slots discarded after a wrong guess
+(28% of them against 16%, Apple's counters), wherever the linker put the walk and
+its heap's `pop`: its frame began 48 bytes past a cache line, for a budget's guard
+sixteen bytes larger in a frame of the request's above it, and 0 or 32 past in
+main and each build that did not. `Spare` is two `u32`s, and the guard eight bytes
+smaller, for that alone. Found, not explained: a change to any frame above can
+bring it back, and an order of the walk that does not care is work of its own.
+
+fennec-server's code is +16.3 KB of 5 705, the two wide walks 5.6 of it and what
+reads a query 4.5, and the static x86-64 binaries that ship +24 KB of 9 085, the
+shell +20 of 5 575 and the slim one +24 of 3 075: a refusal cannot be added in
+1.x, and one walk that counted would have cost every narrow one. The browser
+module, which holds no budget and no scoped token, takes none of it: 268 bytes
+fewer, the asking of a token's rows, which it held and never ran, left out.
 
 *Left out.* A heap of the heads in place of the scan: the work taken out rather
 than charged. In a stand-alone model of the two loops, a thousand lists no
