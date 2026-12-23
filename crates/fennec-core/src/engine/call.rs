@@ -688,34 +688,38 @@ pub(super) fn afresh() {
     TOLD.set((0, 0));
 }
 
-/// The bytes past which a value copied is told of.
-const LONG: usize = 256;
+/// The bytes past which a value copied is told of: what a shorter one takes
+/// is that of the names and operators beside it, and telling of each from
+/// 256 on was 5% of a scan by `len` of texts of 300.
+const LONG: usize = 1024;
 
-/// `v`, a value of `row` an expression copied, told where it is long.
-#[inline]
-pub(crate) fn copied(row: DocId, v: &Value) -> Result<()> {
-    let long = match v {
-        Value::Text(t) => t.len() >= LONG,
-        Value::Bytes(b) => b.len() >= LONG,
-        Value::Vector(v) => v.len() >= LONG / 4,
-        Value::Sparse(_, v) => v.len() >= LONG / 4,
-        Value::List(v) => v.len() >= LONG / 32,
-        Value::Object(v) => v.len() >= LONG / 32,
+/// `v`, a value of `row` an expression copied, told where it is long: any
+/// other goes back as it came, where a refusal beside it in one `Result` of
+/// the two had it moved, 43 instructions of each field an expression reads.
+#[inline(always)]
+pub(super) fn copied(row: DocId, v: Result<Value>) -> Result<Value> {
+    let long = match &v {
+        Ok(Value::Text(t)) => t.len() >= LONG,
+        Ok(Value::Bytes(b)) => b.len() >= LONG,
+        Ok(Value::Vector(v)) => v.len() >= LONG / 4,
+        Ok(Value::Sparse(_, v)) => v.len() >= LONG / 4,
+        Ok(Value::List(v)) => v.len() >= LONG / 32,
+        Ok(Value::Object(v)) => v.len() >= LONG / 32,
         _ => false,
     };
     match long {
         true => told_copy(row, v),
-        false => Ok(()),
+        false => v,
     }
 }
 
 /// Out of line, so that a value of any other kind asks its tag alone.
 #[inline(never)]
-fn told_copy(row: DocId, v: &Value) -> Result<()> {
-    match is_held() {
-        true => told(row, super::weigh::copied(v)),
-        false => Ok(()),
+fn told_copy(row: DocId, v: Result<Value>) -> Result<Value> {
+    if is_held() {
+        told(row, v.as_ref().map_or(0, super::weigh::copied))?;
     }
+    v
 }
 
 /// `v`, held until the statement is answered, charged where it is long: a
@@ -807,32 +811,53 @@ impl Ordered {
 /// `uses` says, told where what they hold is long: each a copy.
 #[inline(always)]
 pub(super) fn slots(row: DocId, uses: &[(usize, usize)], env: &[Value]) -> Result<()> {
+    let mut units = 0usize;
     for &(at, n) in uses {
-        let units = match env.get(at) {
-            Some(Value::Text(t)) => t.len() / 64,
-            Some(v @ (Value::List(_) | Value::Object(_) | Value::Vector(_))) => {
-                super::weigh::copied(v)
+        match env.get(at) {
+            Some(Value::Text(t)) if t.len() < LONG => {}
+            Some(v @ (Value::Text(_) | Value::List(_) | Value::Object(_) | Value::Vector(_))) => {
+                units = units.saturating_add(super::weigh::copied(v).saturating_mul(n));
             }
-            _ => 0,
-        };
-        if units >= 4 {
-            told(row, units.saturating_mul(n))?;
+            _ => {}
         }
     }
-    Ok(())
+    match units {
+        0..16 => Ok(()),
+        n => told(row, n),
+    }
 }
 
-/// A text of `len` bytes read by a function, or made of two joined, told as
-/// the row's told of last: what is long is so by a value of its row, which
-/// was told itself as it was read, or by a parameter's, which every row is
-/// charged. Neither knows the row it is asked of, and handing it down was 2%
-/// of every row an expression is worked out of.
-#[inline]
+/// A text of `len` bytes made of two joined, told as the row's told of last:
+/// what is long is so by a value of its row, which was told itself as it was
+/// read, or by a parameter's, which every row is charged. It does not know
+/// the row it is asked of, and handing it down was 2% of every row an
+/// expression is worked out of.
+#[inline(always)]
 pub(crate) fn made(len: usize) -> Result<()> {
-    match len > 8 * LONG {
-        true => told(TOLD.get().0, len / 64),
+    match len > 2 * LONG {
+        true => told_made(len),
         false => Ok(()),
     }
+}
+
+#[inline(never)]
+fn told_made(len: usize) -> Result<()> {
+    told(TOLD.get().0, len / 64)
+}
+
+/// Whether a function's arguments hold a text to tell of ([`handed`]).
+#[inline(always)]
+pub(crate) fn is_long(args: &[Value]) -> bool {
+    (args.iter()).any(|v| matches!(v, Value::Text(t) if t.len() > 2 * LONG))
+}
+
+/// The texts of a function's arguments, which it reads whole whatever it
+/// makes of them, told as [`made`] is. Out of its caller's line, which asks
+/// whether there is one: each asked for itself was 1.5% of a `lower` over
+/// titles.
+#[inline(never)]
+pub(crate) fn handed(args: &[Value]) -> Result<()> {
+    (args.iter().filter_map(|v| v.as_text())).try_for_each(|t| made(t.len()))
 }
 
 /// `e`, evaluated once a statement and over no row -- the vector `near`

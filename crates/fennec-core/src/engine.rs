@@ -48,7 +48,7 @@ pub use bound::{HookRuns, Ran, Runs, RUNS_KEPT};
 #[cfg(feature = "statements")]
 mod call;
 #[cfg(feature = "statements")]
-pub(crate) use call::{branches, compared, is_held, made, told};
+pub(crate) use call::{branches, compared, handed, is_held, is_long, made, told};
 #[cfg(feature = "statements")]
 pub use call::{
     claims_carried, examined_across, examined_at_most, request_bound, Across, CallRead, Callee,
@@ -7036,19 +7036,26 @@ fn check_key_types(
 /// allocated -- which cost more than reading a field twice: a scan of
 /// 20 000 rows with a comparison and an order took 2.39 ms natively and
 /// 3.51 in the browser module, and takes 1.93 and 2.86 without.
-struct StoreRow<'a> {
+///
+/// `TOLD`: a budget may hold it, which is told what each long value takes. A
+/// row of its own, so that a scan no budget holds asks nothing of what it
+/// reads: asked of each field, an expression over one took 2% more.
+struct StoreRow<'a, const TOLD: bool> {
     store: &'a Store,
     schema: &'a Schema,
     id: DocId,
 }
 
-impl<'a> RowAccess for StoreRow<'a> {
+impl<'a, const TOLD: bool> RowAccess for StoreRow<'a, TOLD> {
     fn id(&self) -> DocId {
         self.id
     }
     fn field(&mut self, name: &str) -> Result<Value> {
         let at = source_or_err(self.schema, name, "")?;
-        told_of(self.id, read_source(self.store, self.id, at))
+        match TOLD {
+            true => told_of(self.id, read_source(self.store, self.id, at)),
+            false => read_source(self.store, self.id, at),
+        }
     }
     fn text_order(&self, name: &str) -> TextOrder {
         self.schema
@@ -7062,10 +7069,7 @@ impl<'a> RowAccess for StoreRow<'a> {
 #[cfg(feature = "statements")]
 #[inline(always)]
 fn told_of(id: DocId, v: Result<Value>) -> Result<Value> {
-    if let Ok(v) = &v {
-        call::copied(id, v)?;
-    }
-    v
+    call::copied(id, v)
 }
 
 /// No budget to tell.
@@ -8026,7 +8030,7 @@ impl Database {
             columns,
             &mut |id| match filter {
                 Some(f) => {
-                    let mut row = StoreRow {
+                    let mut row = StoreRow::<true> {
                         store: &c.store,
                         schema: &c.schema,
                         id,
@@ -8097,7 +8101,7 @@ impl Database {
             // it (`answer_filter`): no term of the shape runs over an
             // expired row.
             if let Some(a) = &alive {
-                let mut row = StoreRow {
+                let mut row = StoreRow::<true> {
                     store: &c.store,
                     schema: &c.schema,
                     id,
@@ -21683,11 +21687,13 @@ impl<'q> Filter<'q> {
                 self.test(t, id, vals, idv, ctx)?
             }
             Test::Eval(e) => {
-                let mut row = StoreRow {
-                    store: &self.c.store,
-                    schema: &self.c.schema,
-                    id,
-                };
+                let (store, schema) = (&self.c.store, &self.c.schema);
+                #[cfg(feature = "statements")]
+                if self.told {
+                    let mut row = StoreRow::<true> { store, schema, id };
+                    return Ok(truthy(&eval(e, &mut row, ctx)?));
+                }
+                let mut row = StoreRow::<false> { store, schema, id };
                 truthy(&eval(e, &mut row, ctx)?)
             }
         })

@@ -842,11 +842,12 @@ pub fn arith(op: ArithOp, l: &Value, r: &Value) -> Result<Value> {
         // silently would hide the mistake a typed field exists to catch.
         (Value::Text(a), Value::Text(b)) if op == ArithOp::Add => {
             #[cfg(feature = "statements")]
-            crate::engine::made(a.len() + b.len())?;
-            let mut s = String::with_capacity(a.len() + b.len());
-            s.push_str(a);
-            s.push_str(b);
-            Value::Text(s)
+            if a.len() + b.len() >= LONG * LONG {
+                crate::engine::made(a.len() + b.len())?;
+            }
+            // Not made and pushed to twice: beside the budget's question the
+            // three were calls, 2.6% of a scan by `title + 'a'`.
+            Value::Text([a.as_str(), b.as_str()].concat())
         }
         (Timestamp(a), Timestamp(b)) if op == ArithOp::Sub => Int(whole(*a, *b)?),
         (Int(_) | Float(_), Int(_) | Float(_)) => {
@@ -1098,8 +1099,9 @@ pub(crate) fn found_told(row: DocId, h: &[u8], n: &[u8]) -> Result<bool> {
     Ok(false)
 }
 
-/// [`like_pattern`], `go` told the bytes and characters it looks at as it
-/// looks, and stopping it.
+/// [`like_pattern`], `go` told the bytes and characters it looked at each
+/// time it goes back over the text, and stopping it: nothing is counted of
+/// what it does between two.
 #[inline(always)]
 fn like_steps(h: &[u8], p: &[u8], e: &[u8], go: &mut impl FnMut(usize) -> bool) -> Option<bool> {
     // A character's length in bytes, by its first.
@@ -1119,9 +1121,6 @@ fn like_steps(h: &[u8], p: &[u8], e: &[u8], go: &mut impl FnMut(usize) -> bool) 
     let (mut i, mut j) = (0, 0);
     let mut back = None;
     loop {
-        if !go(1) {
-            return Some(false);
-        }
         if let Some(&c) = p.get(j) {
             let lit = !e.is_empty() && p[j..].starts_with(e);
             let at = j + if lit { e.len() } else { 0 };
@@ -1151,6 +1150,8 @@ fn like_steps(h: &[u8], p: &[u8], e: &[u8], go: &mut impl FnMut(usize) -> bool) 
         }
         match back {
             Some((bj, bi)) if bi < h.len() => {
+                // What was met of the pattern there, and the one it was not.
+                let mut steps = i - bi + 1;
                 i = bi + len(h[bi]);
                 // A character written after the `%` can match only where
                 // its first byte stands, found by a scan of the bytes
@@ -1161,14 +1162,17 @@ fn like_steps(h: &[u8], p: &[u8], e: &[u8], go: &mut impl FnMut(usize) -> bool) 
                 if lit || (c != b'%' && c != b'_') {
                     match h[i..].iter().position(|&b| b == c) {
                         Some(k) => {
-                            go(k / 4);
+                            steps += k / 4;
                             i += k
                         }
                         None => {
-                            go((h.len() - i) / 4);
+                            go(steps + (h.len() - i) / 4);
                             return Some(false);
                         }
                     }
+                }
+                if !go(steps) {
+                    return Some(false);
                 }
                 j = bj;
                 back = Some((bj, i));
