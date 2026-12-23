@@ -232,8 +232,8 @@ pub(super) fn wide(ix: &VectorIndex, n: usize) -> usize {
 #[cfg(all(feature = "statements", not(target_arch = "wasm32")))]
 pub(super) fn compared(a: &Value, b: &Value, by: super::TextOrder) -> usize {
     let same = |a: &[u8], b: &[u8]| {
-        let both = a.chunks_exact(32).zip(b.chunks_exact(32));
-        32 * both.take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count()
+        let both = a.as_chunks::<32>().0.iter().zip(b.as_chunks::<32>().0);
+        32 * both.take_while(|(a, b)| a.eq_ignore_ascii_case(*b)).count()
     };
     let is = |a: &Value, b: &Value| a.cmp_value(b).is_eq();
     match (a, b) {

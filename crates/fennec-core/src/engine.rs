@@ -7046,6 +7046,10 @@ struct StoreRow<'a, const TOLD: bool> {
     id: DocId,
 }
 
+/// Whether a budget may hold a row read past a filter: one kind of row in the
+/// browser module, whose rows none does.
+const HELD: bool = cfg!(feature = "statements");
+
 impl<'a, const TOLD: bool> RowAccess for StoreRow<'a, TOLD> {
     fn id(&self) -> DocId {
         self.id
@@ -8030,7 +8034,7 @@ impl Database {
             columns,
             &mut |id| match filter {
                 Some(f) => {
-                    let mut row = StoreRow::<true> {
+                    let mut row = StoreRow::<HELD> {
                         store: &c.store,
                         schema: &c.schema,
                         id,
@@ -8101,7 +8105,7 @@ impl Database {
             // it (`answer_filter`): no term of the shape runs over an
             // expired row.
             if let Some(a) = &alive {
-                let mut row = StoreRow::<true> {
+                let mut row = StoreRow::<HELD> {
                     store: &c.store,
                     schema: &c.schema,
                     id,

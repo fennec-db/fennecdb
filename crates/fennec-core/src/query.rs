@@ -846,8 +846,18 @@ pub fn arith(op: ArithOp, l: &Value, r: &Value) -> Result<Value> {
                 crate::engine::made(a.len() + b.len())?;
             }
             // Not made and pushed to twice: beside the budget's question the
-            // three were calls, 2.6% of a scan by `title + 'a'`.
-            Value::Text([a.as_str(), b.as_str()].concat())
+            // three were calls, 2.6% of a scan by `title + 'a'`. In the
+            // browser module, which asks none, they are 1.2 KB fewer.
+            #[cfg(not(target_arch = "wasm32"))]
+            let s = [a.as_str(), b.as_str()].concat();
+            #[cfg(target_arch = "wasm32")]
+            let s = {
+                let mut s = String::with_capacity(a.len() + b.len());
+                s.push_str(a);
+                s.push_str(b);
+                s
+            };
+            Value::Text(s)
         }
         (Timestamp(a), Timestamp(b)) if op == ArithOp::Sub => Int(whole(*a, *b)?),
         (Int(_) | Float(_), Int(_) | Float(_)) => {
@@ -4084,7 +4094,7 @@ pub fn group_keys<'a>(list: &'a [Column], group: &'a [Expr]) -> Vec<&'a Expr> {
     let columns = Named::new(list, group.len());
     for g in group {
         let named = match g {
-            Expr::Field(n) => columns.at(n).map(|i| &list[i]),
+            Expr::Field(n) => columns.at(n).and_then(|i| list.get(i)),
             _ => None,
         };
         out.push(named.map_or(g, |c| &c.expr));
@@ -4122,8 +4132,14 @@ impl<'a> Named<'a> {
         if let Some(many) = &self.many {
             return many.get(name).copied();
         }
-        self.list.iter().position(|c| c.name == name)
+        column(self.list, name)
     }
+}
+
+/// The first of `list` named `name`: one loop in the browser module too.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn column(list: &[Column], name: &str) -> Option<usize> {
+    list.iter().position(|c| *c.name == *name)
 }
 
 /// Where the first of each of `names` is.
@@ -4139,12 +4155,16 @@ fn placed<'a>(names: impl Iterator<Item = &'a str>) -> crate::maps::Map<&'a str,
 
 /// A group's keys, and which of them an expression is ([`is_key`]): looked
 /// through, and natively looked up once they are many, a field by its name
-/// and an item the list names by where it is.
+/// and an item the list names by where it is. The list itself in the browser
+/// module, which grew by 150 bytes handed it in a struct.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Keys<'a, 'k> {
     list: &'k [&'a Expr],
-    #[cfg(not(target_arch = "wasm32"))]
     many: Option<ManyKeys<'a>>,
 }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) type Keys<'a> = [&'a Expr];
 
 #[cfg(not(target_arch = "wasm32"))]
 type ManyKeys<'a> = (
@@ -4152,27 +4172,43 @@ type ManyKeys<'a> = (
     crate::maps::Map<usize, usize>,
 );
 
-impl<'a, 'k> Keys<'a, 'k> {
-    #[inline(always)]
-    pub fn new(list: &'k [&'a Expr]) -> Keys<'a, 'k> {
-        Keys {
-            list,
-            #[cfg(not(target_arch = "wasm32"))]
-            many: (list.len() > FEW_NAMES).then(|| many_keys(list)),
-        }
+/// `list`'s keys, to ask which an expression is.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(always)]
+pub(crate) fn keyed<'a, 'k>(list: &'k [&'a Expr]) -> Keys<'a, 'k> {
+    Keys {
+        list,
+        many: (list.len() > FEW_NAMES).then(|| many_keys(list)),
     }
+}
 
-    #[inline(always)]
-    pub fn of(&self, e: &Expr) -> Option<usize> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some((fields, items)) = &self.many {
-            return match e {
-                Expr::Field(n) => fields.get(&**n).copied(),
-                e => items.get(&(std::ptr::from_ref(e) as usize)).copied(),
-            };
-        }
-        self.list.iter().position(|k| is_key(k, e))
+#[cfg(target_arch = "wasm32")]
+#[inline(always)]
+pub(crate) fn keyed<'a, 'k>(list: &'k [&'a Expr]) -> &'k Keys<'a> {
+    list
+}
+
+/// Which of `keys` `e` is.
+#[inline(always)]
+pub(crate) fn key_of(keys: &Keys, e: &Expr) -> Option<usize> {
+    #[cfg(target_arch = "wasm32")]
+    let list = keys;
+    #[cfg(not(target_arch = "wasm32"))]
+    let list = keys.list;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((fields, items)) = &keys.many {
+        return match e {
+            Expr::Field(n) => fields.get(&**n).copied(),
+            e => items.get(&(std::ptr::from_ref(e) as usize)).copied(),
+        };
     }
+    key(list, e)
+}
+
+/// One loop in the browser module, whose callers each held one.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn key(list: &[&Expr], e: &Expr) -> Option<usize> {
+    list.iter().position(|k| is_key(k, e))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -4273,7 +4309,7 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
             ));
         }
     }
-    let keys = Keys::new(&known);
+    let keys = keyed(&known);
     let mut met = Met::default();
     for (i, c) in list.iter().enumerate() {
         grouped(&c.expr, &keys, false)?;
@@ -4288,7 +4324,7 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
     if let Some(h) = having {
         let names: Vec<Expr> = list.iter().map(|c| Expr::Field(c.name.clone())).collect();
         known.extend(&names);
-        grouped(h, &Keys::new(&known), false)?;
+        grouped(h, &keyed(&known), false)?;
     }
     Ok(())
 }
@@ -4299,7 +4335,7 @@ fn check_folds(list: &[Column], group: &[Expr], having: Option<&Expr>) -> Result
 /// but in `count`, and an aggregate given the wrong arguments. `inside`:
 /// within an aggregate's arguments, where the rows' fields are what it reads.
 fn grouped(e: &Expr, keys: &Keys, inside: bool) -> Result<()> {
-    if !inside && keys.of(e).is_some() {
+    if !inside && key_of(keys, e).is_some() {
         return Ok(());
     }
     let Expr::Call(name, args) = e else {

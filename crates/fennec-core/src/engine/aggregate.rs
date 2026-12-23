@@ -433,10 +433,46 @@ const HLL_STATE: u8 = 1;
 const HLL_MERGE: u8 = 2;
 
 /// The values `count(distinct ...)` met, each under its item's and its
-/// group's numbers, and how many they are. In a hash index's own map, which
-/// hashes a key once for its look and its place and none again as it grows: a
-/// title a row over 200 000 rows, it was hashed three times, 40% of the time.
-type Seen = (crate::maps::Sharded<Vec<u8>, Bucket>, usize);
+/// group's numbers. In a hash index's own map, which hashes a key once for
+/// its look and its place and none again as it grows: a title a row over
+/// 200 000 rows, it was hashed three times, 40% of the time.
+#[derive(Default)]
+struct Seen {
+    map: crate::maps::Sharded<Vec<u8>, Bucket>,
+    /// How many they are, which natively is every shard asked.
+    #[cfg(not(target_arch = "wasm32"))]
+    n: usize,
+}
+
+impl Seen {
+    /// Whether `key` is met for the first time.
+    #[inline(always)]
+    fn added(&mut self, key: &[u8]) -> bool {
+        let new = self.map.added(key);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.n += new as usize;
+        }
+        new
+    }
+
+    #[inline(always)]
+    fn len(&self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        return self.map.len();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.n
+    }
+
+    #[inline(always)]
+    fn clear(&mut self) {
+        self.map.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.n = 0;
+        }
+    }
+}
 
 impl Fold {
     /// The fold `name` starts at; `ty`, the type of the field it reads as
@@ -615,9 +651,8 @@ impl Fold {
                 if key.len() >= 512 {
                     call::told(id, key.len())?;
                 }
-                if seen.0.added(key.as_slice()) {
-                    seen.1 += 1;
-                    if seen.1 > MAX_DISTINCT_VALUES {
+                if seen.added(key.as_slice()) {
+                    if seen.len() > MAX_DISTINCT_VALUES {
                         return Err(Error::Query(format!(
                             "`count(distinct ...)` holds more than {MAX_DISTINCT_VALUES} \
                              values: a count is not cut short, so narrow the filter"
@@ -711,7 +746,7 @@ enum Out {
 
 /// The aggregates `e` calls, outside what is a group key.
 fn collect<'q>(e: &'q Expr, keys: &Keys, out: &mut Vec<&'q Expr>) {
-    if keys.of(e).is_some() {
+    if key_of(keys, e).is_some() {
         return;
     }
     if e.aggregate_name().is_some() {
@@ -798,7 +833,7 @@ impl<'q> Folding<'q> {
         params: &[Value],
     ) -> Result<Folding<'q>> {
         let keys = group_keys(list, group);
-        let known = Keys::new(&keys);
+        let known = keyed(&keys);
         let mut calls: Vec<&Expr> = Vec::new();
         for col in list {
             collect(&col.expr, &known, &mut calls);
@@ -845,7 +880,7 @@ impl<'q> Folding<'q> {
         let mut turn = 0;
         for col in list {
             let e = &col.expr;
-            outs.push(if let Some(j) = known.of(e) {
+            outs.push(if let Some(j) = key_of(&known, e) {
                 Out::Key(j)
             } else if e.aggregate_name().is_some() {
                 turn += 1;
@@ -854,7 +889,7 @@ impl<'q> Folding<'q> {
                 let given = params.len();
                 let mut e = e.clone();
                 e.rewrite(&mut |x| {
-                    *x = if let Some(j) = known.of(x) {
+                    *x = if let Some(j) = key_of(&known, x) {
                         Expr::Param(j)
                     } else if x.aggregate_name().is_some() {
                         turn += 1;
@@ -881,7 +916,7 @@ impl<'q> Folding<'q> {
                 // Looked up whatever `having` names: it is one expression.
                 let columns = Named::new(list, list.len());
                 h.rewrite(&mut |x| {
-                    *x = if let Some(j) = known.of(x) {
+                    *x = if let Some(j) = key_of(&known, x) {
                         Expr::Param(j)
                     } else if x.aggregate_name().is_some() {
                         turn += 1;
@@ -985,8 +1020,7 @@ impl<'q> Folding<'q> {
     /// every list answers, its folds at their start.
     pub(super) fn start(&self, g: &mut Groups) {
         g.index.clear();
-        g.seen.0.clear();
-        g.seen.1 = 0;
+        g.seen.clear();
         g.key_values.clear();
         g.folds.clear();
         (g.n, g.last, g.streak, g.dkey.1) = (0, usize::MAX, false, 0);
