@@ -597,19 +597,20 @@ walks a budget leaves, and a call refuses them at the bound it has unless told;
 it takes about ninety words of nine letters, or 360 to 600 of five to eight, over
 such a dictionary. The walk (`fuzzy.rs`, `Walk::node`) holds no count of its
 nodes: an addition a node is every `fuzzy`'s, a budget or none, and a second copy
-of the walk that counts is its code again, 3.8 KB of it `node`'s. Left as it is, since it can be
-loosened in 1.x; `--call-max-rows` answers them meanwhile.
+of the walk that counts is its code again, 3.8 KB of it `node`'s. Left as it is,
+since it can be loosened in 1.x; `--call-max-rows` answers them meanwhile.
 
 <a id="a-word-repeated"></a>*A word a query repeats is found by its hash.* Read
 loosely, each word of a query was looked for among the distinct ones before it by
 a walk of them (`loose_read`): 100 000 distinct words 8.8 s, and 20 000 followed
 by one letter 13.3 million times, a body of 26.7 MB, 150.6 s, for a server's
 token as for a scoped one, whose budget had been charged the distinct words'
-square alone (the independent check's finding). Past 32 distinct words (`THROUGH`)
-natively each is looked up in a map, so reading is a pass over the words: 56 ns
-one, whether 2 000 are distinct or 32, 111 ns a row charged of one-letter words
-and 210 of 200 000 distinct ones, and the square is charged no more, as nothing
-takes it: that body is answered in 0.9 s over HTTP, the same rows. A query of fewer runs the walk it ran, 25 words by `fuzzy` within 2% of
+square alone (the independent check's finding). Past 32 distinct words
+(`THROUGH`) natively each is looked up in a map, so reading is a pass over the
+words: 56 ns one, whether 2 000 are distinct or 32, 111 ns a row charged of
+one-letter words and 210 of 200 000 distinct ones, and the square is charged no
+more, as nothing takes it: that body is answered in 0.9 s over HTTP, the same
+rows. A query of fewer runs the walk it ran, 25 words by `fuzzy` within 2% of
 what they took. The browser module keeps the walk alone
 (`a_repeated_word_is_looked_for_among_few`, by the words compared). Of the rest a
 query's text goes through, its plain reading and `highlight()`'s words were in
@@ -660,23 +661,23 @@ and sums a look at every list twice a window of 65 536 ids, charged where that i
 more than its postings. A row charged for either took 48 to 123 ns.
 
 *An exact one* passes the query's dimensions at every vector (`sparse::dot`), and
-is charged its rows once for every 32 of them (`DIMS_A_ROW`), a filter's rows too.
-A dimension took 3.6 to 4 ns in the server and 0.8 to 1 in a harness, where the
-charge was first set at 128: the loop moved one list or the other a step, and the
-compiler had made the step a choice of values, each waiting on the entry the last
-one read, or a jump, by what it stood in. The query's list is now passed in a
-loop of its own, which no compiler can make that choice of: 1 270 dimensions over
-200 000 vectors of ten 0.12 s over HTTP where they took 1.03. What a dimension takes is
-then by the vector: 0.3 ns where it holds a dozen, and 6 where it holds as many as
-the query, a jump guessed wrong at each turn between the two (192 beside vectors
-of 150, 1.1 us more than one dimension's). So 32, a row's 96 ns at half of that,
-which charges a query far wider than its vectors ten times what it takes: it can
-loosen in 1.x. A filter's rows are read from its list, where every row of the
-collection was asked whether the list held it: 200 of 200 000 1.05 -> 0.15 ms, and
-70 -> 0.14 of ids a thousand apart.
+is charged its rows once for every 32 of them (`DIMS_A_ROW`), a filter's rows
+too. A dimension took 3.6 to 4 ns in the server and 0.8 to 1 in a harness, where
+the charge was first set at 128: the loop moved one list or the other a step, and
+the compiler had made the step a choice of values, each waiting on the entry the
+last one read, or a jump, by what it stood in. The query's list is now passed in
+a loop of its own, which no compiler can make that choice of: 1 270 dimensions
+over 200 000 vectors of ten 0.12 s over HTTP where they took 1.03. What a
+dimension takes is then by the vector: 0.3 ns where it holds a dozen, and 6 where
+it holds as many as the query, a jump guessed wrong at each turn between the two
+(192 beside vectors of 150, 1.1 us more than one dimension's). So 32, a row's 96
+ns at half of that, which charges a query far wider than its vectors ten times
+what it takes: it can loosen in 1.x. A filter's rows are read from its list,
+where every row of the collection was asked whether the list held it: 200 of 200
+000 1.05 -> 0.15 ms, and 70 -> 0.14 of ids a thousand apart.
 
 <a id="ids-far-apart"></a>*Ids far apart.* The id index is an array with a slot
-for every id, up to 4 096 empty ones between two rows (storage.md,
+for every id, up to 4 096 empty ones between two rows (`store.rs`,
 `MAX_DENSE_GAP`), and a pass that walks the rows by id looks at each: 0.35 ns a
 slot, so that a row of ids a thousand apart takes a scan 0.36 us where it takes
 19 ns of ids counted from 1, and ten times that where the array is not in memory
@@ -684,20 +685,21 @@ slot, so that a row of ids a thousand apart takes a scan 0.36 us where it takes
 which is what an exact sparse `near` was seen to take (the independent check's
 finding). It is every such pass's: a page or a scan by id, an aggregate, a
 `group` or an `order` by the scan, a facet no index answers, a `near`'s filter no
-index answers. An exact dense `near` reads its vectors where they lie together and
-takes 3.5 ns a row at any distance, and an index's rows are looked up. So under a
-budget each row of such a pass is charged one more for every 128 slots there are a
-row (`Database::apart`), 45 to 66 ns each; ids less than 128 apart on average are
-charged what they were (`a_walk_of_ids_far_apart_is_charged_what_it_passes`).
-Taking it out is a change of the layout -- an array only where enough of its slots
-are held, the map elsewhere, whose walk sorts its keys -- which every write, open
-and lookup runs through and `store::id_floor_tests` hold to main's bytes for any
-order of writes: work of its own, and one that saves the memory too.
+index answers. An exact dense `near` reads its vectors where they lie together
+and takes 3.5 ns a row at any distance, and an index's rows are looked up. So
+under a budget each row of such a pass is charged one more for every 128 slots
+there are a row (`Database::apart`), 45 to 66 ns each; ids less than 128 apart on
+average are charged what they were
+(`a_walk_of_ids_far_apart_is_charged_what_it_passes`). Taking it out is a change
+of the layout -- an array only where enough of its slots are held, the map
+elsewhere, whose walk sorts its keys -- which every write, open and lookup runs
+through and `store::id_floor_tests` hold to main's bytes for any order of writes:
+work of its own, and one that saves the memory too.
 
 <a id="a-long-list"></a>*A long `in` list* is a set, looked up once a row, where
 its values and the field are of one type of int, text, time or boolean. A float
-field's, a path's, or a list of texts that holds a number is compared a value at a
-time, 2.3 to 5.3 ns each, and one beside an expression evaluated so, 26 ns: a
+field's, a path's, or a list of texts that holds a number is compared a value at
+a time, 2.3 to 5.3 ns each, and one beside an expression evaluated so, 26 ns: a
 thousand floats over a million rows took 2.4 s for a row each. Under a budget the
 values a row's is compared with, up to the one it is, are charged a row for 32
 past the first 32, an evaluated one as eight (`call::compared`; `Test::Singly`,
