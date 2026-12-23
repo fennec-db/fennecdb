@@ -16,7 +16,10 @@ fn exec(db: &mut Database, sql: &str, params: &[Value]) {
 }
 
 fn refused(db: &mut Database, sql: &str, params: &[Value]) -> String {
-    run(db, sql, params).expect_err(sql).to_string()
+    match run(db, sql, params) {
+        Ok(_) => panic!("{sql}: not refused"),
+        Err(e) => e.to_string(),
+    }
 }
 
 /// The length of the one row's `s`.
@@ -316,6 +319,19 @@ fn a_value_of_no_length_is_counted_in_the_memory_it_takes() {
     };
     assert!(said.contains(MOST), "{said}");
     assert_eq!(done, 16);
+}
+
+/// A group's fold is held once, by the group and then by its row: as many
+/// groups as rows of a `select` are answered, and one more is refused.
+#[test]
+fn a_fold_is_held_once() {
+    let mut db = rows_of(40, "", "fox");
+    let one = [text(8 * MIB)];
+    let sql = |n: usize| format!("get t select n, max(s + $1) as m where n <= {n} group n");
+    let r = run(&mut db, &sql(33), &one).expect("at the limit");
+    assert_eq!(r.rows().unwrap().rows.len(), 33);
+    let said = refused(&mut db, &sql(34), &one);
+    assert!(said.contains(OVER), "{said}");
 }
 
 /// What an expression answers of what it is given is no longer than its

@@ -2568,6 +2568,13 @@ pub(crate) struct Made {
 }
 
 impl Made {
+    pub fn past(given: usize) -> Made {
+        Made {
+            given,
+            ..Made::default()
+        }
+    }
+
     /// A row is made, [`MADE_FREE`] of it uncounted.
     #[inline(always)]
     pub fn row(&mut self) {
@@ -2632,34 +2639,31 @@ impl Made {
 
 /// The memory the statement gives each of `exprs` ([`Expr::given`]), the
 /// place of what is worked out beside it -- a field's is the row's -- or
-/// none where all it gives them is a few bytes ([`MADE_FREE`]); and the
-/// count of what they make, their sum the statement's own once.
+/// none where all it gives them is a few bytes ([`MADE_FREE`]).
 #[inline]
-pub(crate) fn given_each(exprs: &[&Expr], params: &[Value]) -> (Vec<usize>, Made) {
+pub(crate) fn given_each(exprs: &[&Expr], params: &[Value]) -> Vec<usize> {
     // Most lists work nothing out.
     match exprs.is_empty() {
-        true => (Vec::new(), Made::default()),
+        true => Vec::new(),
         false => given_some(exprs, params),
     }
 }
 
 #[inline(never)]
-fn given_some(exprs: &[&Expr], params: &[Value]) -> (Vec<usize>, Made) {
-    let mut made = Made::default();
+fn given_some(exprs: &[&Expr], params: &[Value]) -> Vec<usize> {
     let mut each: Vec<usize> = exprs.iter().map(|e| e.given(params)).collect();
     // Asked before their places are added: a page of twenty prices worked
     // out counts nothing.
     if each.iter().sum::<usize>() <= MADE_FREE {
         each.fill(0);
-        return (each, made);
+        return each;
     }
     for (n, e) in each.iter_mut().zip(exprs) {
         if !matches!(e, Expr::Field(_)) {
             *n += SLOT;
         }
-        made.given += *n;
     }
-    (each, made)
+    each
 }
 
 /// The most bytes a tag of `highlight()` or `snippet()` holds, or the

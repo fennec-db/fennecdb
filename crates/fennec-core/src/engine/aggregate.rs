@@ -803,7 +803,10 @@ impl<'q> Folding<'q> {
         let counted = rd.env.len() - 1;
         let args: Vec<usize> = items.iter().map(|it| it.arg.unwrap_or(counted)).collect();
         read.extend(list.iter().map(|c| &c.expr));
-        let (given, made) = given_each(&read, params);
+        let each = given_each(&read, params);
+        // A group holds its keys, and its folds until its row takes them.
+        let sum = |of: std::ops::Range<usize>| each[of].iter().sum::<usize>();
+        let given = sum(0..nk) + sum(nk..nk + ni).max(sum(nk + ni..each.len()));
         Ok(Folding {
             rd,
             keys,
@@ -815,8 +818,8 @@ impl<'q> Folding<'q> {
             outs,
             having,
             list,
-            given: given.iter().sum::<usize>().saturating_sub(MADE_FREE),
-            made,
+            given: given.saturating_sub(MADE_FREE),
+            made: Made::past(given),
         })
     }
 

@@ -16399,7 +16399,8 @@ impl Database {
         let in_one_pass = one.is_some();
         let places = one.unwrap_or_default();
         let mut read = Vec::with_capacity(places.len());
-        let (given, mut made) = given_each(&exprs, params);
+        let given = given_each(&exprs, params);
+        let mut made = Made::past(given.iter().sum());
         let mut rows = Vec::new();
         let mut picked = scored.into_iter().skip(sel.offset.at(params));
         // The module counts none of its rows ahead ([`Made::rest_due`]).
@@ -16652,7 +16653,8 @@ impl Database {
             slots.push(rd.bind(e)?);
         }
         let n = keys.len();
-        let (given, mut made) = given_each(&exprs, params);
+        let given = given_each(&exprs, params);
+        let mut made = Made::past(given.iter().sum());
         let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
         for &id in ids {
             let found = rd.read(id, &self.registry, self.clock)?;
