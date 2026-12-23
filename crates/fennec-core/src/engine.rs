@@ -16395,7 +16395,7 @@ impl Database {
         let in_one_pass = one.is_some();
         let places = one.unwrap_or_default();
         let mut read = Vec::with_capacity(places.len());
-        let given = given_each(exprs.iter().copied(), params);
+        let given = given_each(&exprs, params);
         let mut made = Made::past(given.iter().sum());
         let mut rows = Vec::new();
         for (id, score) in scored.into_iter().skip(sel.offset.at(params)) {
@@ -16633,7 +16633,7 @@ impl Database {
             slots.push(rd.bind(e)?);
         }
         let n = keys.len();
-        let given = given_each(exprs.iter().copied(), params);
+        let given = given_each(&exprs, params);
         let mut made = Made::past(given.iter().sum());
         let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
         for &id in ids {

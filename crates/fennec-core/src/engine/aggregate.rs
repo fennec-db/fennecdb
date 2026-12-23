@@ -795,8 +795,8 @@ impl<'q> Folding<'q> {
         rd.env.push(Value::Bool(true));
         let counted = rd.env.len() - 1;
         let args: Vec<usize> = items.iter().map(|it| it.arg.unwrap_or(counted)).collect();
-        let columns = list.iter().map(|c| &c.expr);
-        let given = given_each(read.iter().copied().chain(columns), params);
+        read.extend(list.iter().map(|c| &c.expr));
+        let given = given_each(&read, params);
         Ok(Folding {
             rd,
             keys,

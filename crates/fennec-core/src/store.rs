@@ -1443,28 +1443,36 @@ impl IdIndex {
     /// lay the index out first (`Store::rebuild_ids`).
     fn relocate(&mut self, mut f: impl FnMut(DocId, Loc) -> Loc) {
         let floor = self.floor;
+        // Each map's part in line: `f` handed to a function of their own
+        // lived in memory through the slots' loop, 4 instructions a row of
+        // a compact.
         if let Some(under) = &mut self.under {
             under.sorted.take();
-            relocate_apart(&mut under.map, &mut f);
+            for id in ascending(&under.map) {
+                if let Some(l) = under.map.get_mut(&id) {
+                    *l = f(id, *l);
+                }
+            }
         }
         for (i, l) in self.dense.iter_mut().enumerate() {
             if !l.is_empty() {
                 *l = f(floor + i as u64, *l);
             }
         }
-        relocate_apart(&mut self.sparse, &mut f);
+        for id in ascending(&self.sparse) {
+            if let Some(l) = self.sparse.get_mut(&id) {
+                *l = f(id, *l);
+            }
+        }
     }
 }
 
-/// [`IdIndex::relocate`] of the ids a map holds, ascending.
-fn relocate_apart(map: &mut ById<Loc>, f: &mut dyn FnMut(DocId, Loc) -> Loc) {
+/// The ids a map holds, in order.
+#[inline(never)]
+fn ascending(map: &ById<Loc>) -> Vec<DocId> {
     let mut ids: Vec<DocId> = map.keys().copied().collect();
     ids.sort_unstable();
-    for id in ids {
-        if let Some(l) = map.get_mut(&id) {
-            *l = f(id, *l);
-        }
-    }
+    ids
 }
 
 /// [`IdIndex::walk`]: the dense slots that hold a location, then the

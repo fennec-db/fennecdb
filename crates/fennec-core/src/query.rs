@@ -2592,11 +2592,18 @@ impl Made {
 
 /// The bytes the statement gives each of `exprs`, its literals' and its
 /// parameters', or none where all of them are a few ([`MADE_FREE`]).
-pub(crate) fn given_each<'e>(
-    exprs: impl Iterator<Item = &'e Expr>,
-    params: &[Value],
-) -> Vec<usize> {
-    let mut each: Vec<usize> = exprs.map(|e| e.given(params)).collect();
+#[inline]
+pub(crate) fn given_each(exprs: &[&Expr], params: &[Value]) -> Vec<usize> {
+    // Most lists work nothing out.
+    match exprs.is_empty() {
+        true => Vec::new(),
+        false => given_some(exprs, params),
+    }
+}
+
+#[inline(never)]
+fn given_some(exprs: &[&Expr], params: &[Value]) -> Vec<usize> {
+    let mut each: Vec<usize> = exprs.iter().map(|e| e.given(params)).collect();
     if each.iter().sum::<usize>() <= MADE_FREE {
         each.fill(0);
     }
