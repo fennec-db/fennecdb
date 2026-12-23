@@ -129,12 +129,15 @@ fn held(m: &DocMap, main: &MainDocs, what: &str) {
         )
     };
     let end = m.floor - 1 + m.dense.len() as u64;
-    assert!(bytes(m) <= main.bytes(), "{what}: {}", shown());
     // Past the slots an array spans whatever it holds, main's went on over
     // gaps out of proportion to its ids, whose ids lie in the map here
-    // ([`in_proportion`]): the layouts are no longer one, and the array
-    // ends within main's.
-    if main.dense.len() as u64 > DENSE_FREE {
+    // ([`in_proportion`]): the layouts are no longer one. The array ends
+    // within main's, and the map is over by itself at the most, where
+    // main's room took its ids already.
+    let past = main.dense.len() as u64 > DENSE_FREE;
+    let map = if past { map_real(&m.sparse) } else { 0 };
+    assert!(bytes(m) <= main.bytes() + map, "{what}: {}", shown());
+    if past {
         assert!(end <= main.dense.len() as u64, "{what}: {}", shown());
         return;
     }

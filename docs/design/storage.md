@@ -1175,7 +1175,9 @@ in the map.
 **Main's room.** The index's allocations are never more than main's for
 the same writes, in any order: its array's capacity, 12 bytes a slot,
 and each map's buckets for its capacity, a `(DocId, Loc)` and a control
-byte each and a group of control bytes (`map_bytes`). One thing is over:
+byte each and a group of control bytes (`map_bytes`). Two things are over:
+past 2^18 slots, the map of the ids kept out of the array where main's
+room, doubled, would have held them, a few hundred bytes to 50 an id; and
 the sparse ids in order, 8 bytes each and 16 at the most, which a walk
 leaves behind it where main's made them anew at each. At a floor of 1 the
 array is main's, its allocation too. Above it the index keeps main's
@@ -1425,7 +1427,8 @@ order beside them within 17 an id; its end main's, its room
 main's at a floor of 1 and main's room past the floor above it, its
 sparse map main's to its room and its floor -- where main's array spans
 more than 2^18 slots its end within main's, and the bytes under main's
-still; after each phase every live
+but for the map of the ids kept out, which main's room may have held
+already; after each phase every live
 id reads back, in order from any id, and at each block's first write the
 empty run the array starts with is under half of it. Its 40 seeds of 60
 phases pass by default, in 30 s of a debug build, and 1 000 with
@@ -1784,7 +1787,7 @@ cleared. After every write the map's bytes are at or under main's as
 `id_floor_tests`' counting allocator reads them, its end main's, its room
 main's at a floor of 1 and main's room past the floor above it, its sparse
 map main's to its room and its count main's -- past 2^18 slots its end
-within main's, the bytes under main's still; after each phase every id
+within main's, the bytes under main's but for that map's; after each phase every id
 reads back from both and the map's entries are the model's. Its 40 seeds
 make 3 474 cuts, write 37 096 ids below a floor and drop 10 floors, in 40
 s of a debug build; `FENNEC_DOC_FLOOR_SEEDS` runs more,

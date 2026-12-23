@@ -375,7 +375,14 @@ fn held(ix: &IdIndex, main: &MainIds, what: &str) {
         )
     };
     let end = ix.floor - 1 + ix.dense.len() as u64;
-    assert!(bytes(ix) <= main.bytes(), "{what}: {}", shown());
+    // Past the slots an array spans whatever it holds, main's went on over
+    // gaps out of proportion to its ids, whose ids lie in the map here
+    // ([`in_proportion`]): the layouts are no longer one. The array ends
+    // within main's, and the map is over by itself at the most, where
+    // main's room took its ids already.
+    let past = main.dense.len() as u64 > DENSE_FREE;
+    let map = if past { map_real(&ix.sparse) } else { 0 };
+    assert!(bytes(ix) <= main.bytes() + map, "{what}: {}", shown());
     // The sparse ids in order, left by a walk, are none of main's, which
     // made them at each: 8 bytes an id in runs half full at the least.
     let order = asked(|| ix.order.get().cloned());
@@ -384,11 +391,7 @@ fn held(ix: &IdIndex, main: &MainIds, what: &str) {
         "{what}: {order} bytes of order, {}",
         shown()
     );
-    // Past the slots an array spans whatever it holds, main's went on over
-    // gaps out of proportion to its ids, whose ids lie in the map here
-    // ([`in_proportion`]): the layouts are no longer one, and the array
-    // ends within main's.
-    if main.dense.len() as u64 > DENSE_FREE {
+    if past {
         assert!(end <= main.dense.len() as u64, "{what}: {}", shown());
         return;
     }

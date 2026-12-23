@@ -561,10 +561,11 @@ struct Sorted {
 /// limit 1` as long, and each scan of an app's snowflake ids: now 3 to 11
 /// us, the first one apart. Ids come mostly in order, which an append
 /// takes; one written or deleted among the others costs its place found and
-/// a run moved, 0.07 us among 100 000, so the list is let go of once a sixteenth of it has
-/// changed since a walk last read it: what a load in no order paid by then
-/// is what sorting it again costs. The ids alone, a walk looking each one's
-/// location up: kept beside them, every write over one had them to find.
+/// a run moved, 0.07 us among 100 000, so the list is let go of once a
+/// sixteenth of it has changed since a walk last read it: what a load in no
+/// order paid by then is what sorting it again costs. The ids alone, a walk
+/// looking each one's location up: kept beside them, every write over one
+/// had them to find.
 struct Order {
     ids: Bucket,
     /// The ids written or deleted among the others since a walk.
@@ -806,10 +807,12 @@ impl IdIndex {
             // through at each write of a load in no order that fell just
             // past the end, 0.5 us a row of one.
             if self.sparse_floor <= id {
-                return match at < DENSE_FREE {
-                    true => self.grow_over(id, loc),
-                    false => self.apart(id, loc),
-                };
+                if at < DENSE_FREE {
+                    return self.grow_over(id, loc);
+                }
+                if self.waits(id) {
+                    return self.apart(id, loc);
+                }
             }
             // The slot just grown, past those `front` counts; apart where
             // the browser module's memory has no room to grow the array
@@ -824,6 +827,19 @@ impl IdIndex {
             return None;
         }
         self.apart(id, loc)
+    }
+
+    /// Whether a sparse id lies at or below `id`, their floor set right
+    /// first where the id at it is gone: left low by a delete, every new
+    /// row past it went into the map, which may be empty and have room for
+    /// a hundred thousand before it doubles.
+    #[cold]
+    #[inline(never)]
+    fn waits(&mut self, id: DocId) -> bool {
+        if !self.sparse.contains_key(&self.sparse_floor) {
+            self.sparse_floor = self.order().ids.first().unwrap_or(DocId::MAX);
+        }
+        self.sparse_floor <= id
     }
 
     /// [`Self::insert`] of an id below the floor or past the gap from the
@@ -907,8 +923,8 @@ impl IdIndex {
     /// The array grown to `id`, or left as it is where `id` is its last,
     /// and on over the sparse ids it can reach under the gap, or within
     /// main's reach, and in proportion ([`in_proportion`]), each it covers
-    /// moved in: never past main's array. `false`
-    /// where the browser module's memory has no room for it.
+    /// moved in: never past main's array. `false` where the browser
+    /// module's memory has no room for it.
     fn take_over(&mut self, id: DocId) -> bool {
         let floor = self.floor;
         let (mut end, mut left) = (id, DocId::MAX);
@@ -1601,8 +1617,8 @@ impl Iterator for Walk<'_> {
 /// drops to 1 in one step, main's array in main's room ([`Self::dropped`]).
 /// The sparse map is main's within those slots, the ids it holds and its
 /// room: every insert and delete reaches it as main's did. Its bytes are at
-/// or under main's for every order of writes `store::doc_floor_tests`
-/// draws, past them too.
+/// or under main's for every order of writes, but past those slots for the
+/// map's own (`store::doc_floor_tests`).
 ///
 /// Simpler than the id index's floor where its owners let it be: nothing
 /// walks it, so the ids below the floor need no sorted list; and nothing
@@ -4695,6 +4711,27 @@ mod tests {
                 .map(|i| i * STEP)
                 .chain(last + 1..=end);
             assert!(ix.walk(0).eq(ids.map(|id| (id, at(id)))));
+        }
+        // Every id that waited deleted, or all but one far off: the next
+        // new row lies in the array, whatever the map has room for.
+        for far in [false, true] {
+            let mut ix = IdIndex::default();
+            for id in (1..=60_000).map(|i| i * 100) {
+                ix.insert(id, at(id));
+            }
+            let first = ix.dense.len() as u64;
+            if far {
+                ix.insert(1 << 52, at(1 << 52));
+            }
+            for id in (1..=60_000).map(|i| i * 100).filter(|&id| id > first) {
+                ix.remove(id);
+            }
+            assert_eq!(ix.sparse.len(), far as usize);
+            for id in first + 1..=first + 100_000 {
+                ix.insert(id, at(id));
+            }
+            let end = ix.dense.len() as u64;
+            assert_eq!((end, ix.sparse.len()), (first + 100_000, far as usize));
         }
         // Rows from ten million on: main's map, and so this one's.
         let (mut ix, mut m) = (IdIndex::default(), DocMap::default());
