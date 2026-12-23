@@ -429,6 +429,12 @@ const HLL_STATE: u8 = 1;
 #[cfg(feature = "analytics")]
 const HLL_MERGE: u8 = 2;
 
+/// The values `count(distinct ...)` met, each under its item's and its
+/// group's numbers, and how many they are. In a hash index's own map, which
+/// hashes a key once for its look and its place and none again as it grows: a
+/// title a row over 200 000 rows, it was hashed three times, 40% of the time.
+type Seen = (crate::maps::Sharded<Vec<u8>, Bucket>, usize);
+
 impl Fold {
     /// The fold `name` starts at; `ty`, the type of the field it reads as
     /// it is, refuses what that type cannot be folded by before any row.
@@ -558,7 +564,7 @@ impl Fold {
         by: Option<&Value>,
         id: DocId,
         at: (usize, usize),
-        seen: &mut crate::maps::Map<Vec<u8>, Bucket>,
+        seen: &mut Seen,
         scratch: &mut (Vec<u8>, usize),
     ) -> Result<()> {
         if v.is_null() {
@@ -606,14 +612,14 @@ impl Fold {
                 if key.len() >= 512 {
                     call::told(id, key.len())?;
                 }
-                if !seen.contains_key(key.as_slice()) {
-                    if seen.len() >= MAX_DISTINCT_VALUES {
+                if seen.0.added(key.as_slice()) {
+                    seen.1 += 1;
+                    if seen.1 > MAX_DISTINCT_VALUES {
                         return Err(Error::Query(format!(
                             "`count(distinct ...)` holds more than {MAX_DISTINCT_VALUES} \
                              values: a count is not cut short, so narrow the filter"
                         )));
                     }
-                    seen.insert(key.clone(), Bucket::default());
                     *n += 1;
                 }
             }
@@ -748,7 +754,7 @@ pub(super) struct Groups {
     /// browser module. `count(distinct ...)`'s values go in one more of
     /// them, each under its item's and its group's numbers.
     index: crate::maps::Map<Vec<u8>, Bucket>,
-    seen: crate::maps::Map<Vec<u8>, Bucket>,
+    seen: Seen,
     key_values: Vec<Value>,
     folds: Vec<Fold>,
     n: usize,
@@ -976,7 +982,8 @@ impl<'q> Folding<'q> {
     /// every list answers, its folds at their start.
     pub(super) fn start(&self, g: &mut Groups) {
         g.index.clear();
-        g.seen.clear();
+        g.seen.0.clear();
+        g.seen.1 = 0;
         g.key_values.clear();
         g.folds.clear();
         (g.n, g.last, g.streak, g.dkey.1) = (0, usize::MAX, false, 0);
