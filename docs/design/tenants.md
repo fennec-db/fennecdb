@@ -1767,7 +1767,9 @@ anything; and `fennec-server` 6.4 KB of code (`__text` 5 808 852 to
 over an earlier one, no longer truncated first, takes 25 us where it took
 57. Rejected: *bound again after the
 rename* -- at a follower's hello and at the tick after a compact, as
-`<t>.hooks` is -- which leaves the kill between the two, a directory's fsync
+`<t>.hooks` was until the same announcement named it
+([named-statements.md](named-statements.md#where-the-secret-lives), *A swap
+names its image in the set too*) -- which leaves the kill between the two, a directory's fsync
 wide at an image and a second at a compact, and a drill that kills a node
 as it catches up kills it there; *the sidecar synced before the rename*, an
 fsync more under the database's write lock at each, for a power loss that

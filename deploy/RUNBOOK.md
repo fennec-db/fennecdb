@@ -1406,7 +1406,12 @@ tenant's file not looked at (a directory the node may not search, an I/O
 error) -- as it starts, as the tenant opens or before a hook of it is
 changed, renames it `<t>.hooks.unread` (`.unread.2` and on, never over
 one) and logs ``tenant `<t>`'s hook secrets ...: set aside as <path>, which
-nothing reads``; the tenant's hooks are answered 401 until set again.
+nothing reads``; the tenant's hooks are answered 401 until set again. A
+line saying the secrets ``were not bound to its file's next image`` comes
+before that: the disk took no write as the node put a compacted file, or a
+primary's image, in the tenant's place. Make room and leave the node running
+until it logs they ``are bound to its file again``; killed before, it sets
+them aside as it starts.
 The file holds the secrets, mode 0600 (on Windows an ACL granting the node's
 account alone). Nothing reads or removes it: it stays through a delete and a
 re-creation of the tenant, and on the source node of a move, which does not

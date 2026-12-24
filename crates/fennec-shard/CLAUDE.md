@@ -143,16 +143,24 @@ reads none), and on a Unix never its device, a boot's number
 follow, delete, reclaim and restore (`Tenants::put_away`,
 `put_away_beside`), never adopted by another file -- an open sets aside one
 naming another than it opened, and an event verified against a set no
-longer the tenant's is the one 401 (`Store::opened`, `is_current`) --
-carried by its open's own renames alone (`rebind`) and kept by a
-promotion. One that does not read, names another file or none, or whose
-file an error hides, is set aside (`Store::set_aside`, `<t>.hooks.unread`),
-never removed nor written over: no router keeps a secret; one naming
-another file or none is logged as set again only onto a file that is the
-tenant's own (`ASKED`), which no node can tell from another owner's of
-the name, and the runbook and `webhooks.html` say so. A set 0.2.0 kept with `key delivery` reads, written back as kept
-(`Hook::delivery`), so a move carries it. `hook-secrets` answers a set to the node's admin token alone,
-never logged or traced. The router's `PUT` is refused (409) while the
+longer the tenant's is the one 401 (`Store::opened`, `is_current`) -- and
+kept by a promotion. Its open's own renames alone carry it, and a node
+dying at any moment of one loses none: each image is named beside the
+file, synced, before it is renamed over it (`Store::swapping`, told as
+`.instance` is), one that could not be written then at the first tick that
+can (`rebind_swapped`), and the file before is named no more once the image
+has its place (`rebind`). A change of an open tenant's set holds
+`Tenant::bound`'s lock, as a swap does to tell of its image, and binds it
+to the file the open holds, never another put there (`replace`). One that
+does not read, names another file or none, or whose file an error hides, is
+set aside (`Store::set_aside`, `<t>.hooks.unread`), never removed nor
+written over: no router keeps a secret; one naming another file or none is
+logged as set again only onto a file that is the tenant's own (`ASKED`),
+which no node can tell from another owner's of the name, and the runbook
+and `webhooks.html` say so. A set 0.2.0 kept with `key delivery` reads,
+written back as kept (`Hook::delivery`), so a move carries it.
+`hook-secrets` answers a set to the node's admin token alone, never logged
+or traced. The router's `PUT` is refused (409) while the
 tenant moves -- its claim, its moving mark (`unmoving`), the frozen source
 -- as a quota's is, and is answered once the primary and every copy a
 failover could promote hold its version, a copy behind named and counted
