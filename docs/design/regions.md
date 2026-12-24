@@ -122,7 +122,10 @@ directory; one whose claim is held is passed over, the move under way its
 own. The source a region's router exported is marked moving in its
 directory with nothing to undo it by, so that router's look at its own
 moves left in their middle ([tenants.md](tenants.md#a-move-left-in-its-middle))
-passes it by: whether it takes writes again is the note's to say. A move
+passes it by: whether it takes writes again is the note's to say. An export
+that failed is the exception: refused, it drops the note, and the router that
+froze the source thaws it itself, marked with what undoes it where the thaw
+went unheard ([tenants.md](tenants.md#a-move-left-in-its-middle)). A move
 across regions of a tenant whose noted move never landed takes
 that one back first, as a repair would, under its own claim -- so a client
 asking again once a region cut off answers finishes what the first try

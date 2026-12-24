@@ -684,6 +684,7 @@ fn a_follow_and_a_promotion_change_a_files_identity() {
     assert_eq!(status, 200, "{body}");
     let followed = instance_in(&body);
     assert_ne!(made, followed);
+    assert_eq!(instance_in(&says_of_acme(&n2, "id2")), followed);
     reads(n2.port, "acme", "get notes select title", "\"one\"");
     let reclaim = |ids: &str| {
         let body = format!(r#"{{"instances":[{ids}]}}"#);
@@ -712,6 +713,7 @@ fn a_follow_and_a_promotion_change_a_files_identity() {
     let promoted = instance_in(&body);
     assert_ne!(promoted, made);
     assert_ne!(promoted, followed);
+    assert_eq!(instance_in(&says_of_acme(&n2, "id2")), promoted);
     let promoted = fennec_http::instance::parse(&promoted).unwrap();
     assert_eq!(n2.tenants.instance("acme"), Some(promoted));
     let (status, body) = reclaim(&format!("\"{made}\",\"{followed}\""));
@@ -1207,11 +1209,12 @@ fn a_create_whose_put_went_unanswered_is_taken_back() {
     assert_eq!(files_left(port), 0);
 }
 
-/// A deleted tenant's replica its node would not take off is noted and
-/// reported, and stays on the node for an operator: unnoted, it stayed for
-/// good, unsaid, and a create of the name placed there met it, 409.
+/// A deleted tenant's replica its node would not take off is noted under
+/// the identity its attach recorded, and taken back by the repair after.
+/// Unnoted, it stayed for good, unsaid, and a create of the name placed
+/// there met it, 409; noted with none, it was an operator's to remove.
 #[test]
-fn a_deleted_tenants_replica_that_stayed_is_reported() {
+fn a_deleted_tenants_replica_that_stayed_is_taken_back() {
     let (n1, n2) = (node("dr1"), node("dr2"));
     let p2 = Proxy::to(n2.port);
     let port = router();
@@ -1222,19 +1225,464 @@ fn a_deleted_tenants_replica_that_stayed_is_reported() {
     p2.arm("DELETE /_admin/tenants/acme ", Act::Refuse, 1);
     let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
     assert_eq!(status, 204, "{body}");
+    assert!(n2.holds("acme"));
+    assert_eq!(files_left(port), 1);
     let (status, body) = repair(port);
     assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""left":[]"#), "{body}");
+    assert!(!n2.holds("acme"), "the repair left the copy");
+    assert_eq!(files_left(port), 0);
+    assert_eq!(p2.seen("DELETE /_admin/tenants/acme "), 1);
+}
+
+/// `acme` on n1, `nodes` n1 to n3 behind proxies, its replica on n3 and its
+/// copy from before on n2 still: n2 was silent, and failed over, as a
+/// repair gave the tenant another. n2 answers again, no repair since.
+fn an_extra_copy(tags: [&str; 3], nodes: &[Node; 3]) -> (u16, [Proxy; 3]) {
+    let port = router();
+    let proxies = [0, 1, 2].map(|i| Proxy::to(nodes[i].port));
+    extra_copy_over(port, tags, nodes, &proxies, || {});
+    (port, proxies)
+}
+
+/// [`an_extra_copy`] by the router at `port`, `replaced` run as n2 is
+/// silent and the repair has not given the tenant n3 yet.
+fn extra_copy_over(
+    port: u16,
+    tags: [&str; 3],
+    nodes: &[Node; 3],
+    proxies: &[Proxy; 3],
+    replaced: impl FnOnce(),
+) {
+    for (i, name) in ["n1", "n2", "n3"].iter().enumerate() {
+        put_node(port, name, &proxies[i].addr, tags[i], "");
+    }
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    reads(nodes[1].port, "acme", "get notes select title", "\"one\"");
+    proxies[1].arm("GET /_admin/tenants HTTP", Act::Refuse, usize::MAX);
+    let (status, body) = call(port, "POST", "/_shard/nodes/n2/failover", "");
+    assert_eq!(status, 200, "{body}");
+    replaced();
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n3".into())));
+    proxies[1].disarm("GET /_admin/tenants HTTP");
+    assert!(nodes[1].holds("acme"));
+}
+
+/// What `nd`, of `tag`, says of its file of `acme` (`GET
+/// /_admin/tenants/<t>/lineage`).
+fn says_of_acme(nd: &Node, tag: &str) -> String {
+    let token = format!("adm-{tag}");
+    let target = "/_admin/tenants/acme/lineage";
+    let (status, body) = call_as(nd.port, "GET", target, "", Some(&token));
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+/// Waits until `nd`'s copy of `acme` holds its primary's history.
+fn ready(nd: &Node, tag: &str) {
+    until("the copy never took its primary's image", || {
+        says_of_acme(nd, tag).contains(r#""ready":true"#)
+    });
+}
+
+/// A tenant deleted goes from every node this router put a file of it on: a
+/// copy on a node its replica was moved off while that was down goes with
+/// the primary and the replica, and the name is made there again. Asked of
+/// those two alone, the delete forgot what named the third: the deleted
+/// tenant's rows stayed on n2, no repair listed them, and a create of the
+/// name there was answered 409.
+#[test]
+fn a_deleted_tenants_extra_copy_goes_with_it() {
+    let tags = ["xc1", "xc2", "xc3"];
+    let nodes = tags.map(node);
+    let (port, _proxies) = an_extra_copy(tags, &nodes);
+    let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    for (nd, tag) in nodes.iter().zip(tags) {
+        assert!(!nd.holds("acme"), "{tag} kept the deleted tenant's rows");
+    }
+    assert_eq!(files_left(port), 0);
+    create_on(port, "acme", "n2");
+}
+
+/// A deleted tenant's copy on a node that does not answer is noted as left
+/// there, under the identity recorded for it, and taken back by the repair
+/// after the node answers.
+#[test]
+fn a_deleted_tenants_extra_copy_on_a_node_down_is_taken_back_once_it_answers() {
+    let tags = ["xd1", "xd2", "xd3"];
+    let nodes = tags.map(node);
+    let (port, [_p1, p2, _p3]) = an_extra_copy(tags, &nodes);
+    p2.arm(" /_", Act::Cut, usize::MAX);
+    let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    assert_eq!(files_left(port), 1);
+    let (_, body) = repair(port);
     assert!(
-        reports(
-            &body,
-            "acme",
-            "n2",
-            "a deleted tenant's replica that stayed"
-        ),
+        reports(&body, "acme", "n2", "a deleted tenant's file that stayed"),
         "{body}"
     );
-    assert!(n2.holds("acme"), "the repair took the copy off");
-    assert_eq!(p2.seen("DELETE /_admin/tenants/acme "), 1);
+    assert!(nodes[1].holds("acme"));
+    p2.disarm(" /_");
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""left":[]"#), "{body}");
+    assert!(!nodes[1].holds("acme"), "the repair left the copy");
+    assert_eq!(files_left(port), 0);
+    create_on(port, "acme", "n2");
+}
+
+/// A deleted tenant's copy its node gave no identity -- one from before
+/// them -- is reported for an operator: nothing names it for the node to
+/// judge, and passed over, the delete forgot the one row that said n2 holds
+/// it.
+#[test]
+fn a_deleted_tenants_copy_of_no_identity_is_an_operators() {
+    let tags = ["xo1", "xo2", "xo3"];
+    let nodes = tags.map(node);
+    let port = router();
+    let proxies = [0, 1, 2].map(|i| Proxy::to(nodes[i].port));
+    proxies[1].before_identities();
+    extra_copy_over(port, tags, &nodes, &proxies, || {});
+    let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    let why = "`n2` gave it no identity to take it back by";
+    assert!(reports(&body, "acme", "n2", why), "{body}");
+    assert!(nodes[1].holds("acme"));
+    assert_eq!(files_left(port), 1);
+    delete_by_hand(nodes[1].port, "xo2", "acme");
+    let (_, body) = repair(port);
+    assert!(body.contains(r#""left":[]"#), "{body}");
+    assert_eq!(files_left(port), 0);
+}
+
+/// A file its node said is gone is named no more: a move's source deleted as
+/// the move ended, or by the repair after, and a replica detached. Named
+/// still, the tenant's delete waited for that node, shut down since, and
+/// noted a file nobody holds, which an alert tells an operator of.
+#[test]
+fn a_file_its_node_deleted_is_not_noted_as_left() {
+    let at = |n: &Node| format!("127.0.0.1:{}", n.port);
+    for (tag, refused) in [("wd", false), ("wr", true)] {
+        let tags = [1, 2, 3].map(|n| format!("{tag}{n}"));
+        let [n1, n2, n3] = [0, 1, 2].map(|n| node(&tags[n]));
+        let p1 = Proxy::to(n1.port);
+        let port = router();
+        put_node(port, "n1", &p1.addr, &tags[0], "");
+        put_node(port, "n2", &at(&n2), &tags[1], "");
+        put_node(port, "n3", &at(&n3), &tags[2], "");
+        create_acme(port);
+        assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+        if refused {
+            p1.arm("DELETE /_admin/tenants/acme ", Act::Refuse, 1);
+        }
+        let (status, body) = move_acme(port, "n3");
+        assert_eq!(status, 200, "{body}");
+        let removed = format!(r#""source_removed":{}"#, !refused);
+        assert!(body.contains(&removed), "{body}");
+        if refused {
+            let (status, body) = repair(port);
+            assert_eq!(status, 200, "{body}");
+        }
+        assert!(!n1.holds("acme"), "{tag}");
+        p1.arm(" /", Act::Cut, usize::MAX);
+        let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(files_left(port), 0, "{tag}");
+    }
+
+    let nodes = ["we1", "we2", "we3"].map(node);
+    let p2 = Proxy::to(nodes[1].port);
+    let port = router();
+    put_node(port, "n1", &at(&nodes[0]), "we1", "a");
+    put_node(port, "n2", &p2.addr, "we2", "b");
+    put_node(port, "n3", &at(&nodes[2]), "we3", "b");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    let (status, body) = move_acme(port, "n3");
+    assert_eq!(status, 200, "{body}");
+    until("acme never got its replica on n1", || {
+        placed(port, "acme") == ("n3".into(), Some("n1".into()))
+    });
+    assert!(!nodes[1].holds("acme"));
+    p2.arm(" /", Act::Cut, usize::MAX);
+    until("the tenant is deleted", || {
+        // Its claim held by the repair that gave it n1, for a moment.
+        let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
+        assert!(status == 204 || status == 409, "{body}");
+        status == 204
+    });
+    assert_eq!(files_left(port), 0, "detached");
+}
+
+/// Nor is a pair's standby copy the move off its primary deleted, on a node
+/// that was the tenant's primary before it rejoined and is named so still.
+#[test]
+fn a_standbys_copy_its_node_deleted_is_not_noted_as_left() {
+    let n1 = node("wp1");
+    let (n2, n3) = (node_of("wp2", Some(n1.port)), node("wp3"));
+    let p2 = Proxy::to(n2.port);
+    let dir = Directory::in_memory();
+    let db = Arc::clone(dir.db());
+    let (port, _) = router_over(dir, false);
+    let at = |n: &Node| format!("127.0.0.1:{}", n.port);
+    put_node(port, "n1", &at(&n1), "wp1", "");
+    put_node(port, "n2", &p2.addr, "wp2", "");
+    put_node(port, "n3", &at(&n3), "wp3", "");
+    let paired = format!(
+        r#"{{"addr":"{}","token":"adm-wp1","region":"eu","standby":"n2"}}"#,
+        at(&n1)
+    );
+    let (status, body) = call(port, "PUT", "/_shard/nodes/n1", &paired);
+    assert!(status == 200 || status == 201, "{body}");
+    create_acme(port);
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+    let mut d = Directory::load(db).unwrap();
+    d.note_placed("acme", "n2", Some(0xb2), None).unwrap();
+    let (status, body) = move_acme(port, "n3");
+    assert_eq!(status, 200, "{body}");
+    assert!(!n2.holds("acme"));
+    p2.arm(" /", Act::Cut, usize::MAX);
+    let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    assert_eq!(files_left(port), 0);
+}
+
+/// The delete takes back the file the router recorded, no other: one put on
+/// n2 by hand since, under the name, carries another identity, and is kept
+/// and reported for an operator, its rows in place.
+#[test]
+fn a_file_put_where_a_deleted_tenants_copy_was_is_an_operators() {
+    let tags = ["xh1", "xh2", "xh3"];
+    let nodes = tags.map(node);
+    let (port, _proxies) = an_extra_copy(tags, &nodes);
+    made_by_hand(nodes[1].port, "xh2", "acme");
+    let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    let why = "its node holds another file there now";
+    assert!(reports(&body, "acme", "n2", why), "{body}");
+    let found = "get notes select title";
+    reads(nodes[1].port, "acme", found, "\"by hand\"");
+}
+
+/// A router killed in the middle of a delete -- the primary's file gone, the
+/// replica's `DELETE` on its way -- forgets nothing the nodes still hold:
+/// the router started after it over its directory has the tenant placed, and
+/// the delete asked again takes the rest. The directory forgot the tenant
+/// first, and a router killed there left the replica's file on its node,
+/// and the extra copy on n2, with no row naming either.
+#[test]
+fn a_router_killed_in_a_delete_forgets_no_file_a_node_holds() {
+    let tags = ["xk1", "xk2", "xk3"];
+    let nodes = tags.map(node);
+    let (before, _router, path) = router_on_disk(&nodes[0], true);
+    let p3 = Proxy::to(nodes[2].port);
+    put_node(
+        before,
+        "n1",
+        &format!("127.0.0.1:{}", nodes[0].port),
+        tags[0],
+        "",
+    );
+    create_acme(before);
+    put_node(before, "n3", &p3.addr, tags[2], "");
+    let (status, body) = repair(before);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(before, "acme").1.as_deref(), Some("n3"));
+    p3.arm("DELETE /_admin/tenants/acme ", Act::Hold, 1);
+    let deleted = std::thread::spawn(move || call(before, "DELETE", "/_shard/tenants/acme", ""));
+    p3.wait_holding();
+    let taken = path.with_file_name("taken.fennec");
+    std::fs::copy(&path, &taken).unwrap();
+    assert!(!nodes[0].holds("acme"));
+    assert!(nodes[2].holds("acme"));
+
+    let (after, _) = router_over(opened(&taken, false), true);
+    let (status, body) = call(after, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    assert!(
+        !nodes[2].holds("acme"),
+        "the replica's file is in no record"
+    );
+    assert_eq!(files_left(after), 0);
+    p3.release();
+    assert_eq!(deleted.join().unwrap().0, 204);
+}
+
+/// A copy its tenant's replica was moved off is taken back by the repair
+/// once its node is back, the tenant living: it holds no write its primary
+/// does not, and went on following it with no row naming it. The replica the
+/// directory names stays.
+#[test]
+fn a_copy_its_tenants_replica_was_moved_off_is_taken_back() {
+    let tags = ["xl1", "xl2", "xl3"];
+    let nodes = tags.map(node);
+    let (port, proxies) = an_extra_copy(tags, &nodes);
+    assert_eq!(write_acme(port, "two").0, 200);
+    ready(&nodes[2], tags[2]);
+    // Not while the look does not find the replica on its node.
+    proxies[2].arm("GET /_admin/tenants HTTP", Act::Refuse, 1);
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert!(nodes[1].holds("acme"), "{body}");
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains(r#""left":[]"#), "{body}");
+    assert!(!nodes[1].holds("acme"), "the repair left the extra copy");
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n3".into())));
+    reads(nodes[2].port, "acme", "get notes select title", "\"two\"");
+    assert_eq!(files_left(port), 0);
+}
+
+/// Not while the replica the directory names holds nothing of the tenant: an
+/// attach is recorded as its follow is answered, and one whose stream does
+/// not come up, or whose image is minutes on its way, lists the tenant over
+/// an empty file. Taken back then, the copy on n2 was the one whole one
+/// beside the primary, whose loss after took every acknowledged write.
+#[test]
+fn an_extra_copy_stays_until_the_replica_took_the_tenants_image() {
+    let tags = ["xi1", "xi2", "xi3"];
+    let nodes = tags.map(node);
+    let port = router();
+    let proxies = [0, 1, 2].map(|i| Proxy::to(nodes[i].port));
+    extra_copy_over(port, tags, &nodes, &proxies, || {
+        proxies[0].arm("/_replication", Act::Refuse, usize::MAX);
+    });
+    assert!(nodes[2].holds("acme"));
+    for _ in 0..2 {
+        let (status, body) = repair(port);
+        assert_eq!(status, 200, "{body}");
+        assert!(nodes[1].holds("acme"), "the one whole copy is gone: {body}");
+    }
+    // Its primary lost with its disk now, n2's would be the one copy.
+    let (_, body) = call(port, "POST", "/_shard/nodes/n1/failover", "");
+    assert!(body.contains("not taken its primary's image"), "{body}");
+    proxies[0].disarm("/_replication");
+    ready(&nodes[2], tags[2]);
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert!(!nodes[1].holds("acme"), "the repair left the extra copy");
+    reads(nodes[2].port, "acme", "get notes select title", "\"one\"");
+}
+
+/// Nor while the replica, made over an older copy its node held, has not
+/// heard from the primary since: of the tenant's lineage, and without the
+/// writes taken since that copy fell behind, which the extra one has.
+#[test]
+fn an_extra_copy_stays_while_the_replica_is_an_older_one_not_caught_up() {
+    let tags = ["xw1", "xw2", "xw3"];
+    let nodes = tags.map(node);
+    let (port, proxies) = an_extra_copy(tags, &nodes);
+    ready(&nodes[2], tags[2]);
+    // n3 silent in its turn, the tenant's copy is n2's again, whose stream
+    // does not come up; n3's goes on.
+    proxies[2].arm("GET /_admin/tenants HTTP", Act::Refuse, usize::MAX);
+    let (status, body) = call(port, "POST", "/_shard/nodes/n3/failover", "");
+    assert_eq!(status, 200, "{body}");
+    proxies[0].arm("/_replication", Act::Refuse, usize::MAX);
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    proxies[2].disarm("GET /_admin/tenants HTTP");
+    assert_eq!(write_acme(port, "two").0, 200);
+    reads(nodes[2].port, "acme", "get notes select title", "\"two\"");
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert!(nodes[2].holds("acme"), "the last copy of `two`: {body}");
+    proxies[0].disarm("/_replication");
+    ready(&nodes[1], tags[1]);
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert!(!nodes[2].holds("acme"), "the repair left the extra copy");
+    reads(nodes[1].port, "acme", "get notes select title", "\"two\"");
+}
+
+/// Nor while the replica's node holds another file under the name, one put
+/// there by hand: taking writes, it says it is ready, and is of another
+/// lineage, which no failover promotes.
+#[test]
+fn an_extra_copy_stays_while_the_replicas_node_holds_another_file() {
+    let tags = ["xs1", "xs2", "xs3"];
+    let nodes = tags.map(node);
+    let (port, _proxies) = an_extra_copy(tags, &nodes);
+    made_by_hand(nodes[2].port, "xs3", "acme");
+    let said = says_of_acme(&nodes[2], "xs3");
+    assert!(said.contains(r#""ready":true"#), "{said}");
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert!(nodes[1].holds("acme"), "the one copy is gone: {body}");
+}
+
+/// Nor by a router promoted behind the one that failed the tenant over: its
+/// directory has the tenant on n1 still, by the identity n1's file had as
+/// n2's copy followed it, where n1 follows n3 now. n2's copy may hold writes
+/// n3 was never sent, and n1 took n3's image over its own: only n1 can say
+/// the file is another, and asked of the directory alone the last of those
+/// writes went.
+#[test]
+fn a_copy_from_before_a_failover_the_router_knows_nothing_of_stays() {
+    let tags = ["xb1", "xb2", "xb3"];
+    let nodes = tags.map(node);
+    let (before, _router, path) = router_on_disk(&nodes[0], true);
+    let proxies = [0, 1, 2].map(|i| Proxy::to(nodes[i].port));
+    extra_copy_over(before, tags, &nodes, &proxies, || {});
+    ready(&nodes[2], tags[2]);
+    let taken = path.with_file_name("taken.fennec");
+    std::fs::copy(&path, &taken).unwrap();
+    proxies[1].arm("GET /_admin/tenants HTTP", Act::Refuse, usize::MAX);
+    let (status, body) = call(before, "POST", "/_shard/nodes/n1/failover", "");
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = repair(before);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(before, "acme"), ("n3".into(), Some("n1".into())));
+    proxies[1].disarm("GET /_admin/tenants HTTP");
+
+    let (after, _) = router_over(opened(&taken, true), true);
+    assert_eq!(placed(after, "acme"), ("n1".into(), Some("n3".into())));
+    let (_, body) = repair(after);
+    assert!(nodes[1].holds("acme"), "{body}");
+}
+
+/// What a repair leaves where it is, the tenant living, as before: a copy of
+/// the file its tenant was served from before a failover, which may hold
+/// writes the copy promoted was never sent, and an old primary on a node
+/// that answers, its tenant's replica on one of another zone. Neither is
+/// told from the other's writes by the router, and the tenant's delete takes
+/// both.
+#[test]
+fn a_copy_from_before_a_failover_and_an_old_primary_stay() {
+    let tags = ["xf1", "xf2", "xf3"];
+    let nodes = tags.map(node);
+    let (port, proxies) = an_extra_copy(tags, &nodes);
+    let n4 = node("xf4");
+    put_node(port, "n4", &format!("127.0.0.1:{}", n4.port), "xf4", "b");
+    for (i, name) in ["n1", "n2", "n3"].iter().enumerate() {
+        put_node(port, name, &proxies[i].addr, tags[i], "a");
+    }
+    reads(nodes[2].port, "acme", "get notes select title", "\"one\"");
+    let (status, body) = call(port, "POST", "/_shard/nodes/n1/failover", "");
+    assert_eq!(status, 200, "{body}");
+    for _ in 0..2 {
+        let (status, body) = repair(port);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(placed(port, "acme"), ("n3".into(), Some("n4".into())));
+        assert!(nodes[1].holds("acme"), "{body}");
+        assert!(nodes[0].holds("acme"), "{body}");
+        // The second repair finds the tenant's copy whole.
+        ready(&n4, "xf4");
+    }
+    let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    for nd in nodes.iter().chain([&n4]) {
+        assert!(!nd.holds("acme"), "a node kept the deleted tenant's rows");
+    }
 }
 
 /// A move undone -- its target refused the tenant's quota -- whose `DELETE`
@@ -1681,7 +2129,8 @@ fn plain_node(tag: &str) -> Node {
 /// so the directory places it nowhere -- was taken back as a file of no
 /// write, the row of a tenant made since lost. An identity needs no
 /// lineage: the file made again carries its own, the repair's take-back
-/// naming the source's is refused, and the file is reported and kept.
+/// naming the source's is refused, and the file is reported and kept. The
+/// delete asks for the source first, which n1 refuses here.
 #[test]
 fn a_tenant_made_again_where_a_file_of_no_lineage_was_noted_stays() {
     let (n1, n2) = (plain_node("pl1"), plain_node("pl2"));
@@ -1694,13 +2143,16 @@ fn a_tenant_made_again_where_a_file_of_no_lineage_was_noted_stays() {
     let (status, body) = call(port, "POST", "/_shard/tenants/acme/move", r#"{"to":"n2"}"#);
     assert_eq!(status, 200, "{body}");
     assert!(body.contains(r#""source_removed":false"#), "{body}");
+    p1.arm("/acme/reclaim ", Act::Refuse, 1);
     let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
     assert_eq!(status, 204, "{body}");
+    assert!(n1.holds("acme"));
     made_by_hand(n1.port, "pl1", "acme");
     let (status, body) = repair(port);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(p1.seen("/acme/reclaim"), 1, "the repair never asked");
-    assert!(reports(&body, "acme", "n1", "a move's source"), "{body}");
+    assert_eq!(p1.seen("/acme/reclaim"), 2, "the repair never asked");
+    let why = "a deleted tenant's file that stayed";
+    assert!(reports(&body, "acme", "n1", why), "{body}");
     assert!(
         reports(&body, "acme", "n1", "holds another file there now"),
         "{body}"
@@ -2001,6 +2453,134 @@ fn a_freeze_landing_after_its_moves_thaw_freezes_nothing() {
     let (status, body) = move_acme(port, "n2");
     assert_eq!(status, 200, "{body}");
     reads(n2.port, "acme", "get notes select title", "\"three\"");
+}
+
+/// What the global router asks of a region's to move `acme` across regions
+/// -- its export, or its thaw: the answer's status line.
+fn asked_across(port: u16, what: &str) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(WITHIN)).unwrap();
+    write!(
+        s,
+        "POST /_shard/tenants/acme/{what} HTTP/1.1\r\nHost: localhost\r\nFennec-Global: 1\r\n\
+         Content-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let out = String::from_utf8_lossy(&out);
+    out.lines().next().unwrap_or("").to_string()
+}
+
+/// An export for a move across regions that failed as its source was cut
+/// off, its thaw never heard: the router that froze the source thaws it once
+/// it answers, with nobody asking -- the global router, told of the refusal,
+/// keeps no note of the move. The directory said the tenant was active, and
+/// its node answered every write 503, for good. An export that succeeded
+/// leaves its source frozen for that move to thaw, as before.
+#[test]
+fn an_export_that_failed_has_its_source_thawed_as_it_answers() {
+    let n1 = node("xt1");
+    let p1 = Proxy::to(n1.port);
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "xt1", "");
+    create_acme(port);
+    p1.arm("GET /_admin/tenants/acme/file ", Act::Refuse, 1);
+    p1.arm("/acme/thaw ", Act::Cut, usize::MAX);
+    let answer = asked_across(port, "export");
+    assert!(answer.contains(" 502 "), "{answer}");
+    assert!(frozen(&n1));
+    assert_eq!(write_acme(port, "refused").0, 503);
+    p1.disarm("/acme/thaw ");
+    until_written(port, "two");
+    let (_, shown) = call(port, "GET", "/_shard/tenants/acme", "");
+    assert!(shown.contains(r#""state":"active""#), "{shown}");
+
+    let answer = asked_across(port, "export");
+    assert!(answer.contains(" 200 "), "{answer}");
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert!(frozen(&n1), "thawed under its move");
+    let answer = asked_across(port, "thaw");
+    assert!(answer.contains(" 200 "), "{answer}");
+    assert_eq!(write_acme(port, "three").0, 200);
+}
+
+/// An export whose freeze its source answered nothing to, delivered once
+/// the export was undone, freezes nothing, as a move's does: the thaw named
+/// it. Landing after it, it froze the tenant for good.
+#[test]
+fn an_exports_freeze_landing_after_its_thaw_freezes_nothing() {
+    let n1 = node("xz1");
+    let p1 = Proxy::to(n1.port);
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "xz1", "");
+    create_acme(port);
+    p1.arm("/acme/freeze ", Act::Late, 1);
+    let answer = asked_across(port, "export");
+    assert!(answer.contains(" 502 "), "{answer}");
+    let answered = p1.late();
+    assert!(!frozen(&n1), "the late freeze landed: {answered}");
+    assert_eq!(write_acme(port, "two").0, 200);
+}
+
+/// An export of a tenant whose move across regions landed is refused, its
+/// source left frozen for that move's finish, which goes forward: failing,
+/// it thawed the source, whose writes the finish then lost.
+#[test]
+fn an_export_beside_a_move_that_landed_thaws_nothing() {
+    let n1 = node("xn1");
+    let p1 = Proxy::to(n1.port);
+    let mut dir = Directory::in_memory();
+    let noted = fennec_shard::directory::Move {
+        tenant: "acme".into(),
+        source: "eu".into(),
+        region: "us".into(),
+        ..Default::default()
+    };
+    dir.note_move(&noted).unwrap();
+    dir.move_landed("acme", &Default::default()).unwrap();
+    let (port, _) = router_over(dir, false);
+    put_node(port, "n1", &p1.addr, "xn1", "");
+    create_acme(port);
+    n1.tenants.freeze("acme").unwrap();
+    p1.arm("GET /_admin/tenants/acme/file ", Act::Refuse, 1);
+    let answer = asked_across(port, "export");
+    assert!(frozen(&n1), "{answer}");
+    assert!(answer.contains(" 409 "), "{answer}");
+}
+
+/// A mark an export that failed left, met by a router beside a move of the
+/// tenant that landed since -- a standby promoted before the mark's end
+/// reached it -- thaws nothing: the source stands frozen for that move's
+/// finish, and a node from before a freeze's name thaws it whoever froze it.
+/// Thawed, it took writes the finish then dropped with it.
+#[test]
+fn a_failed_exports_mark_beside_a_move_that_landed_thaws_nothing() {
+    let n1 = node("xm1");
+    let p1 = Proxy::to(n1.port);
+    p1.before_identities();
+    let dir = Directory::in_memory();
+    let db = Arc::clone(dir.db());
+    let (before, _) = router_over(dir, false);
+    put_node(before, "n1", &p1.addr, "xm1", "");
+    create_acme(before);
+    n1.tenants.freeze("acme").unwrap();
+    let mut dir = Directory::load(db).unwrap();
+    dir.place_moving("acme", "n1", 0xe1, None).unwrap();
+    let noted = fennec_shard::directory::Move {
+        tenant: "acme".into(),
+        source: "eu".into(),
+        region: "us".into(),
+        ..Default::default()
+    };
+    dir.note_move(&noted).unwrap();
+    dir.move_landed("acme", &Default::default()).unwrap();
+    let (after, _) = router_over(dir, false);
+    let (_, body) = repair(after);
+    assert!(frozen(&n1), "{body}");
+    let why = "a move of it to another region landed";
+    assert!(body.contains(why), "{body}");
 }
 
 /// A source cut off as its move failed, failed over, and back: its file,

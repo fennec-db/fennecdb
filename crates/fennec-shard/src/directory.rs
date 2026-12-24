@@ -146,8 +146,15 @@ const SCHEMA: [&str; 13] = [
     FILES,
 ];
 
-const FILES: &str =
-    "create collection if not exists files (key text @hash, tenant text, node text, instance text)";
+const FILES: &str = "create collection if not exists files \
+     (key text @hash, tenant text, node text, instance text, follows text)";
+
+/// The field `files` took after it was first written: `follows`, the
+/// identity the tenant's primary carried as this file was made its copy,
+/// null for a primary's own ([`Directory::copy_following`]). Added as
+/// `LEFTOVER_FIELDS` are; a router from before it writes none, and its
+/// copies are told from an old primary by nothing, so stay where they are.
+const FILE_FIELDS: [&str; 1] = ["follows"];
 
 /// A tenant's webhook secrets as the directory knows them
 /// ([`HookSet`]): the names of its hooks and the version of the set its
@@ -572,6 +579,7 @@ impl Directory {
                     ("readers", &READER_FIELDS[..]),
                     ("lineages", &LINEAGE_FIELDS[..]),
                     ("leftovers", &LEFTOVER_FIELDS[..]),
+                    ("files", &FILE_FIELDS[..]),
                 ] {
                     for f in fields {
                         if g.collection(coll)?.schema.field_pos(f).is_none() {
@@ -1412,17 +1420,26 @@ impl Directory {
 
     /// Every file a router noted as left on a node ([`Leftover`]), by key.
     pub fn leftovers(&self) -> Result<Vec<Leftover>> {
+        self.leftovers_at(None)
+    }
+
+    /// [`Self::leftovers`], or the one at `key` alone, by its hash: a
+    /// repair and a delete ask file by file.
+    fn leftovers_at(&self, key: Option<String>) -> Result<Vec<Leftover>> {
         let g = read(&self.db);
         // `instances` where the collection has it: a standby's, following a
         // primary from before it, has not.
-        let sql = match g
+        let instances = match g
             .collection("leftovers")
             .is_ok_and(|c| c.schema.field_pos("instances").is_some())
         {
-            true => "get leftovers select tenant, node, why, noted, instances order key",
-            false => "get leftovers select tenant, node, why, noted order key",
+            true => ", instances",
+            false => "",
         };
-        let found = rows(&g, "leftovers", sql)?;
+        let at = key.as_ref().map_or("", |_| " where key = $1");
+        let sql = format!("get leftovers select tenant, node, why, noted{instances}{at} order key");
+        let params: Vec<Value> = key.into_iter().map(Value::Text).collect();
+        let found = rows_with(&g, "leftovers", &sql, &params)?;
         Ok(found
             .into_iter()
             .map(|(_, row)| Leftover {
@@ -1450,29 +1467,83 @@ impl Directory {
     /// directory -- a standby's following a primary from before it -- keeps
     /// no such record.
     pub fn placed_instance(&self, tenant: &str, node: &str) -> Option<u64> {
-        let g = read(&self.db);
-        g.collection("files").ok()?;
-        let stmt = fennec_ql::parse_one("get files select instance where key = $1").ok()?;
-        match g.query(&stmt, &[Value::Text(format!("{tenant}/{node}"))]) {
-            Ok(Response::Rows(rs)) => rs.rows.into_iter().find_map(|r| match &r.values[0] {
-                Value::Text(t) => fennec_http::instance::parse(t),
-                _ => None,
-            }),
-            _ => None,
-        }
+        self.placed_file(tenant, node)?
+    }
+
+    /// Whether this directory names a file of `tenant` on `node`, and the
+    /// identity it does by ([`Self::placed_instance`]): `Some(None)` for one
+    /// its node, from before identities, answered none of.
+    pub fn placed_file(&self, tenant: &str, node: &str) -> Option<Option<u64>> {
+        let named = self.file_at(tenant, node, "get files select instance where key = $1")?;
+        Some(fennec_http::instance::parse(&named))
+    }
+
+    /// What `sql` selects of `tenant`'s row on `node` in `files`, where it
+    /// has one: empty where the row holds none. A directory from before
+    /// `files`, or before the field, has none.
+    fn file_at(&self, tenant: &str, node: &str, sql: &str) -> Option<String> {
+        let key = Value::Text(format!("{tenant}/{node}"));
+        let found = rows_with(&read(&self.db), "files", sql, &[key]).ok()?;
+        Some(text(&found.first()?.1[0]))
+    }
+
+    /// The identity `tenant`'s file on `node` carried as this router made
+    /// it a copy of the file this directory has the tenant served from, on
+    /// `primary`, still, and that file's own. None for an old primary's, nor
+    /// for a copy made before a failover or a move since: either may hold
+    /// writes that file never did, which a copy of it, taking none of its
+    /// own, cannot. The primary's row may be an older file's all the same,
+    /// so its node is asked which it holds (`Router::take_back_copies`).
+    pub fn copy_following(&self, tenant: &str, node: &str, primary: &str) -> Option<(u64, u64)> {
+        let of = self.file_at(tenant, node, "get files select follows where key = $1")?;
+        let of = fennec_http::instance::parse(&of)?;
+        let id = self.placed_instance(tenant, node)?;
+        (self.placed_instance(tenant, primary) == Some(of)).then_some((id, of))
     }
 
     /// Records the identity `tenant`'s file on `node` carries, as its node
-    /// answered the call that made or changed it -- or forgets it, `None`
-    /// -- unsynced: the write at once after it -- a replica's record, a
+    /// answered the call that made or changed it -- `None` where it named
+    /// none -- unsynced: the write at once after it -- a replica's record, a
     /// release's block -- syncs it, and lost, the file is reported, never
-    /// followed ([`FILES`]). A placement writes its file's in its own block
-    /// ([`Self::place_with`], [`Self::place_promoted`]).
-    pub fn note_placed(&mut self, tenant: &str, node: &str, id: Option<u64>) -> Result<()> {
+    /// followed ([`FILES`]). `follows`, for a copy, is the identity its
+    /// primary's file carries ([`Self::copy_following`]). A placement writes
+    /// its file's in its own block ([`Self::place_with`],
+    /// [`Self::place_promoted`]).
+    pub fn note_placed(
+        &mut self,
+        tenant: &str,
+        node: &str,
+        id: Option<u64>,
+        follows: Option<u64>,
+    ) -> Result<()> {
         if !self.made("files") {
             self.run(FILES, &[])?;
         }
-        self.write_block_as(&files_rows(tenant, node, id), false)
+        // A standby router promoted where it stood, over a directory from
+        // before the field, has not added it.
+        let kept = (read(&self.db).collection("files")?.schema)
+            .field_pos(FILE_FIELDS[0])
+            .is_some();
+        if follows.is_some() && !kept {
+            self.run("alter collection files add field follows text", &[])?;
+        }
+        let [del, mut put] = files_rows(tenant, node, id);
+        if let Some(of) = follows {
+            put.0 = "put files {key: $1, tenant: $2, node: $3, instance: $4, follows: $5}";
+            put.1.push(Value::Text(fennec_http::instance::text(of)));
+        }
+        self.write_block_as(&[del, put], false)
+    }
+
+    /// Forgets `tenant`'s file on `node`, whose node said it holds none,
+    /// unsynced: lost, a delete of the tenant asks that node again. Nothing
+    /// is written where no row names it.
+    pub fn forget_placed(&mut self, tenant: &str, node: &str) -> Result<()> {
+        if self.placed_file(tenant, node).is_none() {
+            return Ok(());
+        }
+        let [del, _] = files_rows(tenant, node, None);
+        self.write_block_as(&[del], false)
     }
 
     /// What the directory knows of `tenant`'s webhook secrets: `None` where
@@ -1529,10 +1600,8 @@ impl Directory {
 
     /// `tenant`'s file on `node`, where it is noted as left there.
     pub fn leftover(&self, tenant: &str, node: &str) -> Result<Option<Leftover>> {
-        Ok(self
-            .leftovers()?
-            .into_iter()
-            .find(|l| l.tenant == tenant && l.node == node))
+        let at = self.leftovers_at(Some(format!("{tenant}/{node}")))?;
+        Ok(at.into_iter().next())
     }
 
     /// How many files a router noted as left on nodes:
@@ -1833,11 +1902,7 @@ impl Directory {
         node: &str,
         noted: Option<i64>,
     ) -> Result<bool> {
-        let had = self
-            .leftovers()?
-            .into_iter()
-            .find(|l| l.tenant == tenant && l.node == node);
-        match had {
+        match self.leftover(tenant, node)? {
             Some(l) if noted.is_none_or(|n| n == l.noted) => {
                 let key = Value::Text(format!("{tenant}/{node}"));
                 self.run("del leftovers where key = $1", &[key])?;
@@ -2180,23 +2245,22 @@ impl Directory {
     /// directory for a region keeping its own keeps the ones here, which
     /// follow it there.
     pub fn remove_tenant(&mut self, tenant: &str) -> Result<()> {
-        self.remove_tenant_with(tenant, None)
+        self.remove_tenant_with(tenant, &[])
     }
 
-    /// [`Self::remove_tenant`], and `left` noted as a file of the tenant
-    /// left on its node in the same block: a move's frozen source, which a
-    /// tenant released into another region leaves placed by nothing
-    /// ([`Beside::left`]).
-    pub fn remove_tenant_with(&mut self, tenant: &str, left: Option<Left<'_>>) -> Result<()> {
-        if left.is_some() {
+    /// [`Self::remove_tenant`], and each of `left` noted as a file of the
+    /// tenant left on its node in the same block: a move's frozen source,
+    /// which a tenant released into another region leaves placed by nothing
+    /// ([`Beside::left`]), and a deleted tenant's files that stayed.
+    pub fn remove_tenant_with(&mut self, tenant: &str, left: &[Left<'_>]) -> Result<()> {
+        if !left.is_empty() {
             self.make_leftovers()?;
         }
         // Noted first, in the block: read before the guard below, as the
         // change it is noted at is read under a guard of its own.
         let mut stmts: Vec<Stmt> = left
-            .map(|l| self.leftover_rows(tenant, l))
-            .into_iter()
-            .flatten()
+            .iter()
+            .flat_map(|l| self.leftover_rows(tenant, *l))
             .collect();
         {
             let g = read(&self.db);
@@ -2444,7 +2508,17 @@ fn routers_of(v: &Value) -> Vec<String> {
 }
 
 fn rows(db: &Database, coll: &str, sql: &str) -> Result<Vec<(DocId, Vec<Value>)>> {
-    match db.query(&fennec_ql::parse_one(sql)?, &[]) {
+    rows_with(db, coll, sql, &[])
+}
+
+/// [`rows`] of a statement and its parameters.
+fn rows_with(
+    db: &Database,
+    coll: &str,
+    sql: &str,
+    params: &[Value],
+) -> Result<Vec<(DocId, Vec<Value>)>> {
+    match db.query(&fennec_ql::parse_one(sql)?, params) {
         Ok(Response::Rows(rs)) => Ok(rs.rows.into_iter().map(|r| (r.id, r.values)).collect()),
         Ok(_) => Ok(Vec::new()),
         // A standby's collections arrive with the primary's first writes:
@@ -3602,6 +3676,58 @@ mod tests {
         assert_eq!(rows_of(&d, "acme")[1..], [1, 0, 0, 0, 0]);
     }
 
+    /// A copy is named by the file it was made to follow, for as long as its
+    /// tenant is served from that file: an old primary's is no copy, nor is
+    /// one from before a failover, whose new primary may lack what it holds.
+    /// A directory from before `follows` is given it by the first copy
+    /// recorded, and a copy recorded there before it is told from nothing.
+    #[test]
+    fn a_copy_is_named_while_its_tenant_is_served_from_the_file_it_follows() {
+        let mut d = Directory::in_memory();
+        for sql in [
+            "drop collection files",
+            "create collection files (key text @hash, tenant text, node text, instance text)",
+            "put files {key: 'acme/n4', tenant: 'acme', node: 'n4', instance: '00000000000000d4'}",
+        ] {
+            let stmt = fennec_ql::parse_one(sql).unwrap();
+            write(&d.db).execute(&stmt).unwrap();
+        }
+        let made = Beside {
+            instance: Some(Some(0xa1)),
+            ..Beside::default()
+        };
+        d.place_with("acme", "n1", State::Active, made).unwrap();
+        assert_eq!(d.copy_following("acme", "n4", "n1"), None);
+        d.note_placed("acme", "n2", Some(0xb2), Some(0xa1)).unwrap();
+        d.note_placed("acme", "n3", Some(0xc3), Some(0xa1)).unwrap();
+        d.note_placed("beta", "n2", Some(0xe5), None).unwrap();
+        assert_eq!(d.copy_following("acme", "n2", "n1"), Some((0xb2, 0xa1)));
+        assert_eq!(d.copy_following("acme", "n4", "n1"), None);
+        assert_eq!(d.copy_following("acme", "n1", "n1"), None);
+        assert_eq!(d.copy_following("beta", "n2", "n1"), None);
+
+        let promoted = Promoted {
+            instance: Some(Some(0xc4)),
+            ..Promoted::default()
+        };
+        d.place_promoted("acme", "n3", Some("n1"), promoted)
+            .unwrap();
+        for node in ["n1", "n2", "n3"] {
+            assert_eq!(d.copy_following("acme", node, "n3"), None, "{node}");
+        }
+        // A file its node named none of is a file there all the same, until
+        // the node says there is none.
+        d.note_placed("acme", "n2", None, None).unwrap();
+        assert_eq!(d.placed_file("acme", "n2"), Some(None));
+        d.forget_placed("acme", "n2").unwrap();
+        assert_eq!(d.placed_file("acme", "n2"), None);
+        let at = read(&d.db).change_seq();
+        d.forget_placed("acme", "n2").unwrap();
+        assert_eq!(read(&d.db).change_seq(), at);
+        d.remove_tenant("acme").unwrap();
+        assert_eq!(d.placed_file("acme", "n3"), None);
+    }
+
     /// A promotion lands whole: its placement, the identity it minted, the
     /// lineage its node says the promoted file is of and the history it
     /// forked, one block -- a refused placement leaves the tenant on the
@@ -3776,10 +3902,10 @@ mod tests {
         refusing.store(true, std::sync::atomic::Ordering::SeqCst);
         let refused = d.remove_tenant_with(
             "acme",
-            Some(Left {
+            &[Left {
                 node: "n2",
                 ..source
-            }),
+            }],
         );
         assert!(matches!(refused, Err(Error::Io(_))), "{refused:?}");
         assert_eq!(d.leftovers().unwrap(), []);
@@ -3787,10 +3913,10 @@ mod tests {
         refusing.store(false, std::sync::atomic::Ordering::SeqCst);
         d.remove_tenant_with(
             "acme",
-            Some(Left {
+            &[Left {
                 node: "n2",
                 ..source
-            }),
+            }],
         )
         .unwrap();
         assert!(!d.exists("acme"));
