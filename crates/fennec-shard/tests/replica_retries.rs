@@ -1675,6 +1675,8 @@ fn a_copy_from_before_a_failover_and_an_old_primary_stay() {
         assert_eq!(placed(port, "acme"), ("n3".into(), Some("n4".into())));
         assert!(nodes[1].holds("acme"), "{body}");
         assert!(nodes[0].holds("acme"), "{body}");
+        // The second repair finds the tenant's copy whole.
+        ready(&n4, "xf4");
     }
     let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
     assert_eq!(status, 204, "{body}");
