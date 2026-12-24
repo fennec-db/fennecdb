@@ -55,8 +55,13 @@ const STREAM: u64 = 1 << 40;
 const LIVE_PUMP: u64 = 10_000;
 const PROGRESS: u64 = 600_000;
 const LIVENESS: u64 = 48 * 3_600_000;
-/// S-step-3's interval, in events.
+/// S-step-3's interval, in events, for each [`FILE_STEP`] bytes of the file:
+/// an open reads it all, so a check costs an event the same however long the
+/// file. Every 25 events whatever its length, seed 1000411, whose writes are
+/// held to two a second for 525 343 events, was blocked past 645 s on
+/// GitHub's runner over a file of megabytes.
 const FILE_CHECK: u64 = 25;
+const FILE_STEP: u64 = 64 << 10;
 /// A plan is drawn this far ahead of each event its fault phase runs: past
 /// what any seed reaches, so the count of events ends the phase.
 const PLAN_MS_AN_EVENT: u64 = 200;
@@ -812,6 +817,11 @@ pub struct World {
     /// What the core met, as a scenario's steps, where asked.
     pub(crate) skeleton: Option<Vec<String>>,
     frames: BTreeMap<(u64, u64), Vec<u8>>,
+    /// The shape's rows as S-step-4 read them last, and the replica's
+    /// change then: read again only once it wrote.
+    shape: Option<(u64, Vec<String>)>,
+    /// The event S-step-3 opens the file at next.
+    file_check: u64,
     /// The issuer, which signs with the server's key, and one signing with
     /// a key no server takes.
     issuer: Access,
@@ -938,6 +948,8 @@ impl World {
                 }]
             }),
             frames: BTreeMap::new(),
+            shape: None,
+            file_check: FILE_CHECK,
             issuer,
             forger,
             token,
@@ -1403,11 +1415,10 @@ impl World {
         if self.q.len() > oracle::QUEUED {
             self.violation("bounded work", format!("{} events queued", self.q.len()));
         }
-        if self.check_file
-            && self.events.is_multiple_of(FILE_CHECK)
-            && self.client.failure().is_none()
-        {
+        if self.check_file && self.events >= self.file_check && self.client.failure().is_none() {
             self.same_as_its_file();
+            let len = self.disk.file().bytes.len() as u64;
+            self.file_check = self.events + FILE_CHECK * (1 + len / FILE_STEP);
         }
         let took = began.elapsed().as_secs_f64() * 1000.0;
         if took > self.slowest.0 {
@@ -1748,22 +1759,31 @@ impl World {
 
     /// A stream's bytes to the core. Bytes of a seed in parts are held to
     /// S-step-4: while `_sync_seed` holds parts, the shape's rows are as
-    /// they were.
+    /// they were. A seed comes in bytes by the ten: rows are read where the
+    /// replica wrote since they were read last, not twice a delivery.
     fn bytes(&mut self, id: u64, bytes: &[u8], seeding: bool) {
-        let before = seeding.then(|| self.rows("get tasks"));
+        let at = self.client.change_seq();
+        let before = seeding.then(|| match self.shape.take() {
+            Some((seq, rows)) if seq == at => rows,
+            _ => self.rows("get tasks"),
+        });
         if self.skeleton.is_some() {
             self.frames_in(id, bytes);
         }
         self.sync.bytes(&mut self.client, id, bytes);
         if let Some(before) = before {
-            if !rows_of(&self.client, "get _sync_seed").is_empty()
-                && self.rows("get tasks") != before
-            {
+            if self.client.change_seq() == at {
+                self.shape = Some((at, before));
+                return;
+            }
+            let now = self.rows("get tasks");
+            if now != before && !rows_of(&self.client, "get _sync_seed").is_empty() {
                 self.violation(
                     "half seeded",
                     "the shape's rows changed while its seed's parts wait in _sync_seed".into(),
                 );
             }
+            self.shape = Some((self.client.change_seq(), now));
         }
     }
 
@@ -2137,6 +2157,8 @@ impl World {
             &format!("reopened, power={:?}: {said}", power.map(|p| p.1)),
         );
         self.client = db;
+        // A power loss's file may hold other rows at a change met before.
+        self.shape = None;
         // The app's provider hands the sync the token it was handed last.
         self.sync = Sync::start(
             &mut self.client,
