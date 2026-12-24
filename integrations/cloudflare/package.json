@@ -1,6 +1,6 @@
 {
   "name": "@fennecdb/cloudflare",
-  "version": "0.2.0",
+  "version": "1.0.0-rc.1",
   "description": "fennecdb in a Cloudflare Durable Object: the database kept in the object's storage as a file would hold it",
   "license": "Apache-2.0",
   "type": "module",
@@ -12,7 +12,7 @@
     "README.md"
   ],
   "peerDependencies": {
-    "@fennecdb/web": ">=0.1.5"
+    "@fennecdb/web": ">=0.1.5 || >=1.0.0-rc.1"
   },
   "peerDependenciesMeta": {
     "@fennecdb/web": {
