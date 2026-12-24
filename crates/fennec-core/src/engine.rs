@@ -22537,7 +22537,8 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
 /// `order_ids`: any test or copy beside its loop there -- a loop of its
 /// own, a generic copy, a call out of line -- moved its registers and took
 /// 1 to 11 instructions a row from every other collection's order.
-#[inline(always)]
+#[cfg_attr(target_arch = "wasm32", inline(always))]
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
 fn order_ids_of(c: &Collection, ids: &[DocId], keys: &[OrderKey], k: usize) -> Result<Vec<DocId>> {
     let store = &c.store;
     // By a few numbers a row holds 48 bytes and less, and keeps its loop. What
