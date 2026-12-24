@@ -312,7 +312,9 @@ scheduled for a note alone.</p>
 <p>A repair also has a node take back a copy it holds of a tenant whose
 replica went to another node while it was down, once it is back. It does so
 only while the tenant is served from the very file that copy followed, which
-holds every write the copy does. A copy from before a failover or a move, and
+holds every write the copy does, and once the replica the tenant has now holds
+its primary's history: the router asks both nodes first. While the replica is
+still taking its image the copy stays, for a later repair to take. A copy from before a failover or a move, and
 an old primary's file, may hold writes no other file does: they stay on their
 node until a replica is placed there again, or the tenant is deleted, which
 takes the tenant's file back from every node the router placed one on.</p>

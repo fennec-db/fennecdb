@@ -46,11 +46,12 @@ by its identity, an older file's noted there kept beside it (`image_left`).
 A move across regions marks none (`place` clears it): its source is that
 move's to thaw. One refused at its export keeps no note, so there a thaw
 unheard is marked, with no target, by the router that froze the source, once
-the export failed and never before (`export_held`, refused beside a move that
-landed). A freeze and a thaw name their move
-(`Fennec-Instance`, its image's identity; `freeze_as`, `thaw_as`), so one
-landing late ends or makes no other's. A mark on another history -- its
-router promoted since, maybe behind the flip -- is undone only where the
+the export failed and never before (`export_held`); beside a move noted landed
+out of this region (`left_region`) an export is refused and such a mark left. A
+freeze and a thaw name their move (`Fennec-Instance`, its image's identity;
+`freeze_as`, `thaw_as`), so one landing late ends or makes no other's. A mark
+on another history -- its router promoted since, maybe behind the flip -- is
+undone only where the
 target holds none of the image or the source's very rows
 (`never_flipped`), an operator's otherwise: never two copies taking writes,
 nor the image, failed over off its source, noted by its identity, the live
@@ -137,11 +138,14 @@ install's until its stamp. `<t>.instance` of an open tenant is read and
 written under `Tenant::bound`'s lock, which a swap holds without the slot,
 and of one let go only once `<file>.lock` is had, which a compact beside may
 hold past the tenant. A row noted under an id is forgotten on its node's
-word alone, never on a listing that lacks it (`look_at_leftovers`). Its
+word alone, never on a listing that lacks it (`look_at_leftovers`), and a
+`files` row as its node says the file is gone (`forget_placed`). Its
 tenant living, a copy its replica was moved off goes at a repair only while
 the primary's file is the one it was made to follow (`files.follows`,
-`take_back_copies`): an old primary's, or a copy from before a failover or a
-move, may hold writes no other file does, and stays.
+`take_back_copies`), and never on the directory's word: the primary's node
+says it holds that file, the replica's that it holds its history (`copied`).
+An old primary's, or a copy from before a failover or a move, may hold writes
+no other file does, and stays.
 
 **[A tenant's hook secrets are its file's, relayed by the router and kept
 by none of its records.](../../docs/design/named-statements.md#where-the-secret-lives)**

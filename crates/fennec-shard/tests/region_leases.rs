@@ -2221,8 +2221,7 @@ fn a_copy_from_before_a_move_across_regions_stays() {
     let on = |copy: &str| {
         let _ = shard(w.global, "POST", "/_shard/replicas", "");
         let (_, shown) = shard(w.global, "GET", "/_shard/tenants/acme", "");
-        shown.contains(&format!(r#""node":"eu1""#))
-            && shown.contains(&format!(r#""replica":"{copy}""#))
+        shown.contains(r#""node":"eu1""#) && shown.contains(&format!(r#""replica":"{copy}""#))
     };
     until("eu2 holds the replica", || on("eu2"));
     until("eu2 reads it", || {

@@ -767,7 +767,11 @@ which says why each has none:
   tenants' again, from the files it has: killed or cut off, while a repair
   was attaching the copy too, it keeps each file's identity, and the router
   names it. A copy whose tenant was given another elsewhere meanwhile is
-  taken off the node by that repair, holding nothing its primary does not;
+  taken off the node by that repair, holding nothing its primary does not --
+  once the replica elsewhere holds the primary's history: until then it stays,
+  the log saying `stays until the next repair` and why, and a `POST
+  /_shard/replicas` after the replica caught up takes it. One of 0.2.0 on the
+  primary's node keeps it too, until that node is upgraded;
   one from before a failover or a move of the tenant stays on the node,
   unlisted, and is that tenant's copy again when a repair next needs one
   there. Its tenant deleted, either goes with it.
