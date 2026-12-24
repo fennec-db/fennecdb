@@ -1120,11 +1120,24 @@ sources in 3 to 28 merges a week, `git log --first-parent`): a week's runs
 are all a target has. So each weekly run goes on past its half hour until
 10 million (`--min-runs`: no run ends before its count, whatever the clock
 says), a count rather than a time sized to a guess of the runner's speed.
-At the rate of their last five minutes the eight take 40 (`bucket_xml`)
-to 137 minutes (`image`), 191 at two thirds of it, inside the job's
-300-minute timeout and a hosted job's six hours: about 1 000 runner
-minutes a week where half an hour each was some 540 (fourteen jobs took
-31.4 to 32.2 minutes, 446 in all). `tools/fuzz_state.py` says each
+Of the twenty on 24 December (run 51630367430) eleven took their half hour
+and seven 43 (`bucket_xml`) to 137 minutes (`image`). `json` had made
+9 720 747 runs when it was cancelled after 264 minutes, 624 a second, each
+reading its text eleven times; `sync_stream` 2 831 578, 181 a second from
+its first hour on, which is fifteen hours for 10 million where a hosted
+job has six. A run of `json` reads its text eight times since, the round
+trip taking a reader's answer rather than reading again (16 and 34% less
+CPU over 60 000 runs of two seeds), and one of `sync_stream` cuts the
+first 64 pieces of its stream and gives the rest whole
+(`SYNC_STREAM_PIECES`; a seed's stream is 371 bytes at most, so a cut
+later than byte 64 times the piece is all that is lost): 2.0 to 2.9 times
+the runs a second from a grown corpus, both side by side on an M1 over
+seven seeds. A runner's six hours may still not hold that, so its count is
+made by four jobs of 2.5 million, each from a seed of its own, which the
+count adds up, and `gh workflow run fuzz.yml -f target=sync_stream` runs
+one target's jobs alone. Each job has 350 minutes, and a week is about
+1 500 runner minutes where half an hour each was some 540 (fourteen jobs
+took 31.4 to 32.2 minutes, 446 in all). `tools/fuzz_state.py` says each
 target's count for a commit (RELEASING.md's 1.0 check 8): it reads every
 completed run of `fuzz.yml` and every attempt of each (`filter=all`: by
 default GitHub lists a run's last attempt alone, and a job run again would

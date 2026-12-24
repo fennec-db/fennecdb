@@ -252,7 +252,19 @@ class Reach(unittest.TestCase):
     def test_fuzz_yml_runs_each_target_to_the_count_a_release_reads_in_the_step_it_reads(self):
         with open(os.path.join(os.path.dirname(HERE), ".github/workflows/fuzz.yml")) as f:
             text = f.read()
-        self.assertIn(f"--min-runs {fs.NEED}\"", text)
+        self.assertIn('--seed $SEED --min-runs $RUNS"', text)
+        # Its RUNS: a target's own where it is made in parts, or the count.
+        own = re.search(r"\n      RUNS: \$\{\{ matrix\.target == '(\w+)' && '(\d+)' \|\| '(\d+)' \}\}\n", text)
+        parts = re.findall(r"\n          - target: (\w+)\n            part: (\d+)", text)
+        self.assertEqual({t for t, _ in parts}, {own.group(1)})
+        self.assertEqual([int(n) for _, n in parts], list(range(2, len(parts) + 2)))
+        self.assertGreaterEqual(int(own.group(2)) * (len(parts) + 1), fs.NEED)
+        self.assertEqual(int(own.group(3)), fs.NEED)
+        self.assertIn(f"part {{0}} of {len(parts) + 1}:", text)
+        # Its jobs' names: read by their target, but for one not asked for.
+        name = re.search(r"\n    name: >-\n(.*?)\n    runs-on:", text, re.S).group(1)
+        said = re.findall(r"format\('([^']*)'", name)
+        self.assertEqual([bool(fs.JOB_NAME.match(s.replace("{0}", "json"))) for s in said], [False, True, True], said)
         self.assertRegex(text, r"\n      - name: " + re.escape(fs.FUZZ_STEP) + r"\$\{\{ matrix\.target \}\}")
 
 

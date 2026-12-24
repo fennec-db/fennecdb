@@ -1296,8 +1296,8 @@ Before a 1.x tag, check:
    each job that failed in its fuzz step). A target it says is short has
    code that changed after the last run it counted: dispatch `fuzz.yml` on
    the branch at that commit (`gh workflow run fuzz.yml --ref <branch>`,
-   some two and a half hours, `image` the longest) and read it again once
-   the run ends. The version's own pull request (step 1) leaves every
+   some four hours, `json` the longest; `-f target=<target>` for the one
+   that is short) and read it again once the run ends. The version's own pull request (step 1) leaves every
    target at 0, since it changes the workspace's manifest, which each
    target's code holds: dispatch the run on that pull request's branch,
    whose commits count once it is merged, and change nothing a target
