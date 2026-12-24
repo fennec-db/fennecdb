@@ -16,7 +16,7 @@
     "ci": "sh scripts/ci.sh"
   },
   "dependencies": {
-    "@fennecdb/web": "0.1.10"
+    "@fennecdb/web": "0.2.0"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
