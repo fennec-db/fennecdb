@@ -110,6 +110,9 @@ CHURN_LEN = 2048
 # block spills (kind 10) before it lands (kind 11).
 SPILL_DOCS = 40
 SPILL_LEN = 512 * 1024
+# A page of a collection the check reads (`Server.every`): 10 000 of the
+# longest rows but a spill's are 20 MiB, and a spill's are 40 in all.
+PAGE = 10_000
 # Paced so that most cuts land in a compact and many in a spill: a compact
 # took 0.03 to 1.4 s and a spill 0.4 to 0.6 s in run 2, whose pauses of
 # 0.5 s and 2 s left a compact in flight at three cuts of five and a spill
@@ -312,6 +315,25 @@ class Server:
             raise SystemExit(f"`{q}` answered {status}: {data[:300]!r}")
         out = json.loads(data)
         return out["rows"] if isinstance(out, dict) else out
+
+    def every(self, c):
+        """Every row of collection `c`, in pages by id: whole, five cuts'
+        writes pass the ceiling on an answer (`--http-max-answer-bytes`, 256
+        MiB), which refuses it 413 (runs 51295927289 and 51457937753, whose
+        last cuts were never checked). Held to the collection's own count,
+        so a row no page held is a finding."""
+        rows = []
+        page = self.rows(f"get {c} order id limit {PAGE}")
+        while page:
+            rows += page
+            if len(page) < PAGE:
+                break
+            page = self.rows(f"get {c} where id > $1 order id limit {PAGE}", (page[-1]["id"],))
+        counted = self.rows(f"get {c} count")
+        n = counted[0]["count"] if counted else 0
+        if n != len(rows):
+            raise SystemExit(f"`get {c}` in pages by id held {len(rows)} rows, and its `count` is {n}")
+        return rows
 
     def seq(self):
         """The last change the database holds, on disk or not yet, and its
@@ -752,7 +774,7 @@ def snapshot(s):
     digest by its id, with its version where it has one; the keys."""
     out = {}
     for c in COLLECTIONS:
-        rows = s.rows(f"get {c}")
+        rows = s.every(c)
         if c == "idem":
             out[c] = sorted(r.get("k") for r in rows)
         elif c in ("churn", "spill"):
@@ -992,7 +1014,7 @@ class Check:
 
     def docs(self):
         committed = {int(k): v for k, v in self.state["docs"].items()}
-        rows = by_id(self.s.rows("get docs"))
+        rows = by_id(self.s.every("docs"))
         known = dict(committed)
         for i, (w, c, b) in committed.items():
             r = rows.get(i)
@@ -1055,7 +1077,7 @@ class Check:
         sent = {}
         for e in sorted(self.sends("c"), key=lambda e: e["q"]):
             sent.setdefault(e["id"], []).append(e)
-        rows = by_id(self.s.rows("get churn"))
+        rows = by_id(self.s.every("churn"))
         out = {}
         moved = 0
         for i in set(last) | set(sent) | set(rows):
@@ -1095,7 +1117,7 @@ class Check:
             if (e["q"] in self.acked and not self.sync) or e["v"] <= (self.on_disk["spill"] or -1):
                 floor = k
         allowed = versions[floor:]
-        rows = self.s.rows("get spill")
+        rows = self.s.every("spill")
         held = {r.get("v") for r in rows}
         if rows and len(rows) != SPILL_DOCS:
             self.fail(f"a spill is half there: {len(rows)} of {SPILL_DOCS} documents")
@@ -1141,7 +1163,7 @@ class Check:
         acked = [e for e in mine if e["q"] in self.acked]
         flight = [e for e in mine if e["q"] not in self.acked]
         counts = {}
-        for r in self.s.rows("get idem"):
+        for r in self.s.every("idem"):
             counts[r.get("k")] = counts.get(r.get("k"), 0) + 1
         for k in committed:
             if counts.get(k, 0) != 1:
@@ -1183,7 +1205,7 @@ class Check:
             elif again:
                 replayed += 1
         counts = {}
-        for r in self.s.rows("get idem"):
+        for r in self.s.every("idem"):
             counts[r.get("k")] = counts.get(r.get("k"), 0) + 1
         for e in mine:
             if counts.get(e["k"], 0) != 1:

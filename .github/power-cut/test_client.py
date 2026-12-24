@@ -87,10 +87,8 @@ class Rows:
         self.docs = docs
         self.others = others
 
-    def rows(self, q, params=()):
-        if q == "get docs":
-            return list(self.docs)
-        return list(self.others.get(q.split()[-1], []))
+    def every(self, c):
+        return list(self.docs if c == "docs" else self.others.get(c, []))
 
 
 def load(interval, own, until, stop=None, stall=None, slow=None, every=0.004, begin=0.0, pause=None):
@@ -1084,6 +1082,43 @@ class StandbySynced(unittest.TestCase):
 # Run 49443455756's first cut, tenant `a`: the standby on the history the
 # node's first start took, the node back on the one its open forked there.
 BEFORE, AFTER = 0x85415F592EC79EFD, 0x85415F59DE0D55F3
+
+
+class Paged(client.Server):
+    """A server answering a collection's pages by id and its count, `lost`
+    in the count alone."""
+
+    def __init__(self, ids, lost=()):
+        super().__init__("http://127.0.0.1:9", "t")
+        self.ids, self.lost, self.asked = sorted(ids), lost, []
+
+    def rows(self, q, params=()):
+        self.asked.append(q)
+        if q == "get docs count":
+            return [{"count": len(self.ids)}]
+        after = params[0] if " where id > $1 " in q else None
+        limit = int(q.rsplit(" ", 1)[1])
+        left = [i for i in self.ids if i not in self.lost and (after is None or i > after)]
+        return [{"id": i} for i in left[:limit]]
+
+
+class Every(unittest.TestCase):
+    """A collection is read whole in pages, none past the answer's ceiling."""
+
+    def read(self, n, **kw):
+        s = Paged(range(1, n + 1), **kw)
+        with mock.patch.object(client, "PAGE", 4):
+            return [r["id"] for r in s.every("docs")], s.asked
+
+    def test_every_row_is_read_once_whatever_the_last_page_holds(self):
+        for n in (0, 1, 3, 4, 5, 8, 11):
+            ids, asked = self.read(n)
+            self.assertEqual(ids, list(range(1, n + 1)))
+            self.assertTrue(all("limit 4" in q or q == "get docs count" for q in asked), asked)
+
+    def test_a_row_no_page_held_ends_the_check(self):
+        with self.assertRaisesRegex(SystemExit, "held 8 rows, and its `count` is 9"):
+            self.read(9, lost=(6,))
 
 
 class Primary(client.Server):
