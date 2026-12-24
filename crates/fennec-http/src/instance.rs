@@ -68,8 +68,10 @@
 //! and then stamps a fresh one, unsynced, which the promote answers and the
 //! promoting router records: lost to a crash, the file carries none,
 //! reported and never followed.
-//! A follow puts the identity away before it writes `.follows`, its sync
-//! covering the unlink, so no identity it had comes back with a later one.
+//! A follow puts the identity it had away and the new one in its place in
+//! one rename, just before `.follows` is renamed in, whose sync covers both
+//! ([`turn`]): no identity it had comes back with a later one, and a node
+//! killed as it follows leaves its file named.
 //! A file whose binding or role does not hold carries no identity, and none
 //! is taken back.
 //!
@@ -231,8 +233,32 @@ struct Sidecar {
 }
 
 impl Sidecar {
+    /// `id` for `file` as it stands -- and, `held` by an open, for the
+    /// image a swap under way is about to put in its place.
+    fn of(id: u64, file: &Path, following: bool, held: Option<&Bound>) -> io::Result<Sidecar> {
+        let file = binding(file)?;
+        let next = held.and_then(|h| h.next).filter(|n| !same(*n, file));
+        Ok(Sidecar {
+            id,
+            file,
+            next,
+            following,
+        })
+    }
+
     fn names(&self, file: Binding) -> bool {
         same(self.file, file) || self.next.is_some_and(|n| same(n, file))
+    }
+
+    /// Its lines, as [`read`] reads them.
+    fn text(&self) -> String {
+        let (d, i, b) = self.file;
+        let role = if self.following { "f" } else { "n" };
+        let mut lines = format!("{LAYOUT} {} {d} {i} {b} {role}\n", text(self.id));
+        if let Some((d, i, b)) = self.next {
+            lines.push_str(&format!("{NEXT}{d} {i} {b}\n"));
+        }
+        lines
     }
 }
 
@@ -278,17 +304,7 @@ fn read(dir: &Path, name: &str) -> Option<Sidecar> {
 /// leaves the end of the line that was second, which either starts with
 /// [`NEXT`] and is whole or does not read.
 fn write(dir: &Path, name: &str, s: Sidecar) -> io::Result<()> {
-    let mut line = format!(
-        "{LAYOUT} {} {} {} {} {}\n",
-        text(s.id),
-        s.file.0,
-        s.file.1,
-        s.file.2,
-        if s.following { "f" } else { "n" }
-    );
-    if let Some(n) = s.next {
-        line.push_str(&format!("{NEXT}{} {} {}\n", n.0, n.1, n.2));
-    }
+    let line = s.text();
     // Made its owner's alone, as its tenant's file is; one there keeps its
     // mode. Opened only where it is no link (`private_beside`): written
     // through one, the line went into whatever file a writer of the
@@ -329,7 +345,10 @@ pub(crate) fn held(dir: &Path, name: &str, held: Option<Binding>) -> Option<u64>
 /// read and write of the sidecar while the tenant is open: a swap comes
 /// from whatever thread compacts the file or lands an image on it, under
 /// the database's lock and not the slot's, and would have written back an
-/// identity a follow put away between the swap's look and its write.
+/// identity a follow put away between the swap's look and its write. Such a
+/// thread may hold the database past the tenant: a follow, a take-back and
+/// a delete, which let the tenant go, take the file's lock before they
+/// touch the sidecar, and a close closes no database another holds.
 #[derive(Clone, Copy)]
 pub(crate) struct Bound {
     /// The file as the open took it, or as a stamp or a swap since found it.
@@ -350,10 +369,10 @@ impl Bound {
 /// file, made to name both, so a kill on either side of the rename leaves
 /// the file there named ([`fennec_core::engine::Sink::on_swap`]).
 ///
-/// Noted where there is no sidecar too: a copy made to follow may take its
-/// primary's image between its identity put away and the new one's stamp,
-/// which then names the image as well. A file another put in the place of
-/// the one held, by hand, is not named: the rename is about to replace it.
+/// Noted where there is no sidecar too: a stamp between here and the rename
+/// -- a freeze's, of a file that had none -- then names the image as well. A
+/// file another put in the place of the one held, by hand, is not named: the
+/// rename is about to replace it.
 pub(crate) fn swapping(held: &mut Bound, file: &Path, side: &Path) {
     let (Some(dir), Some(name)) = (file.parent(), file.file_stem().and_then(|n| n.to_str())) else {
         return;
@@ -393,27 +412,60 @@ pub(crate) fn stamp(
     id: u64,
     held: Option<&mut Bound>,
 ) -> io::Result<()> {
-    let now = binding(file)?;
-    let next = held.as_ref().and_then(|h| h.next);
-    let s = Sidecar {
-        id,
-        file: now,
-        next: next.filter(|n| !same(*n, now)),
-        following: follows(dir, name),
-    };
+    let s = Sidecar::of(id, file, follows(dir, name), held.as_deref())?;
     write(dir, name, s)?;
     if let Some(held) = held {
-        held.file = Some(now);
+        held.file = Some(s.file);
     }
     Ok(())
 }
 
-/// Puts the identity away before the file is made to follow, removed or
-/// replaced, syncing nothing itself: a follow syncs the directory as it
-/// writes `.follows` after it. Kept, an identity the follow's stamp did not
-/// replace -- lost to a power loss -- would hold again once a promotion
-/// removed `.follows`, and one beside a file removed or renamed over would
-/// name an inode the next file there may be given ([`birth`]).
+/// Turns the identity of `file`, about to be told to follow -- its new
+/// `.follows` written beside, synced, and renamed in next: the one it had
+/// goes, and `id`, where the follow gives one, is there in its place, in
+/// the role the file then has. One rename, so a kill before it leaves the
+/// identity the file had, a copy's or an old primary's, and one after it
+/// the new: put away first and given once the file was open again, as it
+/// was, a copy killed in the fsyncs between carried none, and its router,
+/// which knew both, had to leave it to an operator (14 kills of 14). Left:
+/// an old primary, or a file just made, killed between this rename and
+/// `.follows`', its identity naming a role it does not have yet.
+///
+/// Synced by the directory's sync after `.follows` is renamed in, and its
+/// bytes by nothing: a power loss leaves it whole, empty -- none -- or the
+/// one before with the `.follows` before. Written in place over that one it
+/// could have come back under the new `.follows`, and held again, a live
+/// tenant's, once a promotion removed it. One that would not be written is
+/// put away as ever, the follow going on ([`stamp`] gives it after).
+pub(crate) fn turn(
+    dir: &Path,
+    name: &str,
+    file: &Path,
+    id: Option<u64>,
+    held: Option<&mut Bound>,
+) -> io::Result<()> {
+    let to = path(dir, name);
+    let beside = dir.join(format!("{name}.instance.writing"));
+    let turned = id.map(|id| {
+        let s = Sidecar::of(id, file, true, held.as_deref())?;
+        let mut f = fennec_core::fs::create_like(&beside, &to)?;
+        std::io::Write::write_all(&mut f, s.text().as_bytes())?;
+        drop(f);
+        std::fs::rename(&beside, &to)?;
+        if let Some(held) = held {
+            held.file = Some(s.file);
+        }
+        Ok::<_, io::Error>(())
+    });
+    match turned {
+        Some(Ok(())) => Ok(()),
+        Some(Err(_)) | None => put_away(dir, name),
+    }
+}
+
+/// Puts the identity away before the file is made, removed or replaced,
+/// syncing nothing itself. Kept, one beside a file removed or renamed over
+/// would name an inode the next file there may be given ([`birth`]).
 pub(crate) fn put_away(dir: &Path, name: &str) -> io::Result<()> {
     match std::fs::remove_file(path(dir, name)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
