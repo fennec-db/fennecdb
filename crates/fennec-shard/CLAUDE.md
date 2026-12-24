@@ -143,10 +143,15 @@ reads none), and on a Unix never its device, a boot's number
 follow, delete, reclaim and restore (`Tenants::put_away`,
 `put_away_beside`), never adopted by another file -- an open sets aside one
 naming another than it opened, and an event verified against a set no
-longer the tenant's is the one 401 (`Store::opened`, `is_current`) --
-carried by its open's own renames alone (`rebind`) and kept by a
-promotion. One that does not read, names another file or none, or whose
-file an error hides, is set aside (`Store::set_aside`, `<t>.hooks.unread`),
+longer the tenant's is the one 401 (`Store::opened`, `is_current`) -- and
+kept by a promotion. Its open's own renames alone carry it, and a node
+dying at any moment of one loses none: each image is named beside the
+file, synced, before it is renamed over it (`Store::swapping`, told as
+`.instance` is), a change of an open tenant's set holding
+`Tenant::bound`'s lock, as a swap does to tell of its image, and the file
+before is named no more once the image has its place (`rebind`). One that
+does not read, names another file or none, or whose file an error hides,
+is set aside (`Store::set_aside`, `<t>.hooks.unread`),
 never removed nor written over: no router keeps a secret; one naming
 another file or none is logged as set again only onto a file that is the
 tenant's own (`ASKED`), which no node can tell from another owner's of
