@@ -3521,6 +3521,10 @@ impl ImageOut for Vec<u8> {
     }
 }
 
+/// What a file's sink calls with the place of each image it is about to
+/// rename over its file ([`Sink::on_swap`]).
+pub type Told = Box<dyn Fn(&std::path::Path) + Send>;
+
 /// The persistence layer. The engine only says "append these bytes"; where
 /// they are written (file, IndexedDB, OPFS, S3) is this layer's problem.
 pub trait Sink: Send {
@@ -3672,7 +3676,7 @@ pub trait Sink: Send {
     /// database's write lock and the sink's own, so it asks neither. Only a
     /// file's sink renames anything.
     #[cfg(not(target_arch = "wasm32"))]
-    fn on_swap(&mut self, told: Box<dyn Fn(&std::path::Path) + Send>) {
+    fn on_swap(&mut self, told: Told) {
         let _ = told;
     }
     /// Pushes to disk what an earlier process wrote and never synced: a

@@ -16,7 +16,7 @@
 //! of a network file system that keeps no locks, each take the lock of the
 //! same file.
 
-use fennec_core::engine::{Durability, ImageOut, Sink};
+use fennec_core::engine::{Durability, ImageOut, Sink, Told};
 use fennec_core::error::Result as CoreResult;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -126,7 +126,7 @@ impl Sink for Holding {
     fn adopt(&mut self, side: &std::path::Path, written: &File) -> CoreResult<()> {
         self.sink.adopt(side, written)
     }
-    fn on_swap(&mut self, told: Box<dyn Fn(&std::path::Path) + Send>) {
+    fn on_swap(&mut self, told: Told) {
         self.sink.on_swap(told)
     }
     fn sync_existing(&mut self) -> CoreResult<()> {
@@ -1377,7 +1377,7 @@ mod tests {
             fn adopt(&mut self, _: &std::path::Path, _: &File) -> CoreResult<()> {
                 self.ok("adopt")
             }
-            fn on_swap(&mut self, _: Box<dyn Fn(&std::path::Path) + Send>) {
+            fn on_swap(&mut self, _: Told) {
                 self.note("on_swap");
             }
             fn sync_existing(&mut self) -> CoreResult<()> {

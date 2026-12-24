@@ -2058,7 +2058,7 @@ impl Sink for Tee {
         Ok(())
     }
     #[cfg(not(target_arch = "wasm32"))]
-    fn on_swap(&mut self, told: Box<dyn Fn(&std::path::Path) + Send>) {
+    fn on_swap(&mut self, told: fennec_core::engine::Told) {
         self.file.on_swap(told)
     }
     fn record(&mut self, seq: u64, bytes: &[u8]) -> fennec_core::error::Result<()> {

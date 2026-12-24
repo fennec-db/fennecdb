@@ -7,7 +7,7 @@
 // The mapped file and the file system's calls: `mmap`, `madvise`, `fcntl`, a clone.
 #![allow(unsafe_code)]
 
-use crate::engine::{Database, Durability, ImageOut, Sink, MAGIC};
+use crate::engine::{Database, Durability, ImageOut, Sink, Told, MAGIC};
 use crate::error::Result;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
@@ -165,7 +165,7 @@ struct Disk {
     failed: Option<crate::error::Error>,
     /// Told of each image before its rename ([`Sink::on_swap`]). Here, not
     /// in the sink, which is held to its size ([`FileSink::origin`]).
-    told: Option<Box<dyn Fn(&Path) + Send>>,
+    told: Option<Told>,
     /// What a sync writes into the sync log rather than fsync the file.
     #[cfg(unix)]
     tail: Tail,
@@ -1667,7 +1667,7 @@ impl Sink for FileSink {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn on_swap(&mut self, told: Box<dyn Fn(&Path) + Send>) {
+    fn on_swap(&mut self, told: Told) {
         lock(&self.disk).told = Some(told);
     }
 
