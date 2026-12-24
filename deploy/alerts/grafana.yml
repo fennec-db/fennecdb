@@ -478,7 +478,7 @@ groups:
           severity: warning
         annotations:
           summary: "A move on {{ $labels.instance }} has not recorded done in 15 minutes"
-          runbook: deploy/RUNBOOK.md#placing-and-moving-a-tenant
+          runbook: deploy/RUNBOOK.md#a-move-left-in-its-middle
       - uid: fennec-tenants-unhomed
         title: FennecTenantsUnhomed
         condition: B

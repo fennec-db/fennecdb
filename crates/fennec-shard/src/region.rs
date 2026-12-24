@@ -1289,6 +1289,9 @@ impl Router {
     /// here: the image, its quota, its node and its hook secrets, whole,
     /// where it holds any. Thawed again where it fails.
     fn export_held(&self, tenant: &str) -> Outcome<Exported> {
+        // A move inside this directory left in its middle is undone first,
+        // its mark replaced by this one's.
+        self.undo_move(tenant, true)?;
         let from = self
             .read_dir()
             .placement(tenant)
@@ -1339,8 +1342,15 @@ impl Router {
     }
 
     /// Undoes [`Self::export_held`]: the tenant takes writes on its node
-    /// again.
+    /// again. Never exported, and left in the middle of a move inside this
+    /// directory, it takes them once that move is undone, by its own rule
+    /// ([`Router::undo_move`]): thawed past it, a source whose move the
+    /// router before this one had ended was a second primary, and the
+    /// move's image a file nothing named.
     fn thaw_held(&self, tenant: &str) -> Outcome<()> {
+        if self.read_dir().own_move(tenant).is_some() {
+            return self.undo_move(tenant, true);
+        }
         let from = self
             .read_dir()
             .placement(tenant)
@@ -2473,7 +2483,7 @@ fn response_of(status: u16, headers: &[(String, String)], body: Vec<u8>) -> Resp
     resp
 }
 
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 

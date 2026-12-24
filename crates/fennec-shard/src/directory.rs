@@ -41,9 +41,10 @@ const SCHEMA: [&str; 13] = [
     "create collection if not exists nodes \
      (name text @hash, addr text, token text, region text, zone text)",
     // `failed_from` (`TENANT_FIELDS`): the node a failover took the tenant
-    // off, written with the placement on the copy it promoted.
+    // off, written with the placement on the copy it promoted;
+    // `moving_to`, what a move inside this directory is undone by.
     "create collection if not exists tenants \
-     (name text @hash, node text @hash, state text, failed_from text)",
+     (name text @hash, node text @hash, state text, failed_from text, moving_to text)",
     // Which node replicates which. A collection of its own rather than a
     // field on `nodes`: a directory written before this existed opens as it
     // is, and the engine had no `alter` to add one then.
@@ -299,7 +300,16 @@ const NODE_FIELDS: [&str; 2] = ["region", "zone"];
 /// directory from before it as `NODE_FIELDS` are; a router from before it
 /// neither writes nor reads it, and one following such a directory ends
 /// nothing, as before.
-const TENANT_FIELDS: [&str; 1] = ["failed_from"];
+///
+/// `moving_to`, beside a placement marked moving by a move inside this
+/// directory, what the router that finds it so undoes it by ([`OwnMove`]):
+/// `<move> <history>`, and ` <node>` where the move's image may be there.
+/// Null under any other placement, one a move across regions marks among
+/// them ([`Directory::place`]), whose source is that move's to thaw. A
+/// router from before it neither writes nor reads it: `state` says
+/// `moving` as it did, the tenant served where it is and moved again by
+/// an operator.
+const TENANT_FIELDS: [&str; 2] = ["failed_from", "moving_to"];
 
 /// The fields `readers` took after it was first written: `lineage`, and
 /// `marked` -- the copy was told it is a read replica's, which no hook's
@@ -364,9 +374,33 @@ pub struct Node {
 pub enum State {
     Active,
     /// A move started and has not been recorded as finished. The tenant is
-    /// still served from `node`; the state only says a copy may exist on
-    /// another node, which the next move of it clears.
+    /// still served from `node`, its file there frozen, and a copy may
+    /// exist on another node. A move inside this directory left so is
+    /// undone by its router ([`OwnMove`]).
     Moving,
+}
+
+/// A move inside this directory begun and not recorded done, as a tenant's
+/// placement marked moving names it (`moving_to`): what the router that
+/// left it so -- stopped in its middle, or its source never heard to thaw
+/// -- or the one after it undoes it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnMove {
+    pub tenant: String,
+    /// Its source, where the tenant is placed.
+    pub from: String,
+    /// The identity proposed for its image, which names it to its source
+    /// (`fennec_http::tenants::Tenants::freeze_as`).
+    pub id: u64,
+    /// Its target, where the image may be: none once the router that began
+    /// the move undid it but for its source's thaw.
+    pub to: Option<String>,
+    /// Whether this directory holds the move's flip had it been: it is on
+    /// the history the move was begun on, or its file is, opened again
+    /// after a kill ([`Directory::begun_here`]). A standby router's may be
+    /// a change behind the one it took over from. A copy of the file reads
+    /// as the file, so a source gone since is judged by its target's word.
+    pub ours: bool,
 }
 
 impl State {
@@ -1673,16 +1707,113 @@ impl Directory {
     }
 
     /// The node `tenant` was last failed over off (`failed_from`), where its
-    /// placement names one: read from the database, as nothing maps it.
+    /// placement names one.
     pub fn failed_from(&self, tenant: &str) -> Option<String> {
+        self.beside(tenant, "failed_from")
+    }
+
+    /// Records `tenant` placed on `from` as moving inside this directory,
+    /// `id` its move, and its target `to` until all of the move is undone
+    /// but the source's thaw ([`OwnMove`]): written before the source is
+    /// frozen, so a router stopped at any step after finds it.
+    pub fn place_moving(
+        &mut self,
+        tenant: &str,
+        from: &str,
+        id: u64,
+        to: Option<&str>,
+    ) -> Result<()> {
+        // A standby router promoted where it stood, over a directory from
+        // before the fields, has not added them.
+        for f in TENANT_FIELDS {
+            let has = (read(&self.db).collection("tenants")?.schema)
+                .field_pos(f)
+                .is_some();
+            if !has {
+                self.run(&format!("alter collection tenants add field {f} text"), &[])?;
+            }
+        }
+        let mut mark = format!(
+            "{} {:016x}",
+            fennec_http::instance::text(id),
+            read(&self.db).history().current()
+        );
+        if let Some(to) = to {
+            mark.push(' ');
+            mark.push_str(to);
+        }
+        let ((sql, mut params), row) = self.placing(tenant, from, State::Moving);
+        // A move is a placed tenant's, so its row is there to mark.
+        if let Some(moving_to) = params.get_mut(4) {
+            *moving_to = Value::Text(mark);
+        }
+        self.run(sql, &params)?;
+        put_tenant(&mut self.tenants, &mut self.homes, tenant.into(), &row);
+        Ok(())
+    }
+
+    /// `tenant`'s move inside this directory, begun and not recorded done:
+    /// none for a tenant a move across regions marked moving, nor for one a
+    /// router from before `moving_to` did.
+    pub fn own_move(&self, tenant: &str) -> Option<OwnMove> {
+        let p = self.tenants.get(tenant)?;
+        if p.state != State::Moving {
+            return None;
+        }
+        let mark = self.beside(tenant, "moving_to")?;
+        let mut parts = mark.splitn(3, ' ');
+        let id = fennec_http::instance::parse(parts.next()?)?;
+        let history = u64::from_str_radix(parts.next()?, 16).ok()?;
+        Some(OwnMove {
+            tenant: tenant.into(),
+            from: p.node.clone(),
+            id,
+            to: parts.next().map(str::to_string),
+            ours: self.begun_here(history),
+        })
+    }
+
+    /// Whether what was written on `history` was written to this file: its
+    /// current one, or the one an open that found it not stopped clean
+    /// forked from, and nothing since -- a flip is on disk before a request
+    /// goes by it ([`Self::run`]), so a killed router's own file has it.
+    /// Taken for a promotion, a kill left the source frozen for as long as
+    /// the move's target was down too. A copy of the file taken while the
+    /// move was under way, opened in its place, forks as that file does and
+    /// is not told from it here: the move may have been done after it, its
+    /// source then deleted (`Router::thaw_source`).
+    fn begun_here(&self, history: u64) -> bool {
+        let db = read(&self.db);
+        let now = db.history().current();
+        now == history
+            || (db.forked_on_open() == Some(now) && db.history_found().current() == history)
+    }
+
+    /// Every [`Self::own_move`], by tenant.
+    pub fn own_moves(&self) -> Vec<OwnMove> {
+        let mut moving: Vec<&String> = (self.tenants.iter())
+            .filter(|(_, p)| p.state == State::Moving)
+            .map(|(t, _)| t)
+            .collect();
+        moving.sort_unstable();
+        moving
+            .into_iter()
+            .filter_map(|t| self.own_move(t))
+            .collect()
+    }
+
+    /// The text `field` of `tenant`'s placement holds, where it holds one:
+    /// read from the database, as nothing maps it.
+    fn beside(&self, tenant: &str, field: &str) -> Option<String> {
         let g = read(&self.db);
         if !g
             .collection("tenants")
-            .is_ok_and(|c| c.schema.field_pos("failed_from").is_some())
+            .is_ok_and(|c| c.schema.field_pos(field).is_some())
         {
             return None;
         }
-        let stmt = fennec_ql::parse_one("get tenants select failed_from where name = $1").ok()?;
+        let sql = format!("get tenants select {field} where name = $1");
+        let stmt = fennec_ql::parse_one(&sql).ok()?;
         match g.query(&stmt, &[Value::Text(tenant.into())]) {
             Ok(Response::Rows(rs)) => rs.rows.into_iter().find_map(|r| match &r.values[0] {
                 Value::Text(n) if !n.is_empty() => Some(n.clone()),
@@ -1895,7 +2026,9 @@ impl Directory {
     ///
     /// No failover: `failed_from` is cleared, so a router following the
     /// directory reads this placement as the move or the create it is, not
-    /// as the failover an earlier placement of the row was.
+    /// as the failover an earlier placement of the row was. Nor a move
+    /// inside this directory, `moving_to` cleared with it
+    /// ([`Self::place_moving`]).
     pub fn place(&mut self, tenant: &str, node: &str, state: State) -> Result<()> {
         let ((sql, params), row) = self.placing(tenant, node, state);
         self.run(sql, &params)?;
@@ -1905,19 +2038,25 @@ impl Directory {
 
     /// The statement [`Self::place`] writes, and the row the maps take of
     /// it ([`put_tenant`]).
-    fn placing(&self, tenant: &str, node: &str, state: State) -> (Stmt, [Value; 4]) {
+    fn placing(&self, tenant: &str, node: &str, state: State) -> (Stmt, [Value; 5]) {
         let row = [
             Value::Text(tenant.into()),
             Value::Text(node.into()),
             Value::Text(state.as_str().into()),
             Value::Null,
+            Value::Null,
         ];
-        let stmt = match (self.exists(tenant), self.keeps_failed_from()) {
-            (true, true) => (
-                "set tenants {node: $2, state: $3, failed_from: $4} where name = $1",
+        let stmt = match (self.exists(tenant), tenant_fields(&read(&self.db)).len()) {
+            (true, 5..) => (
+                "set tenants {node: $2, state: $3, failed_from: $4, moving_to: $5} \
+                 where name = $1",
                 row.to_vec(),
             ),
-            (true, false) => (
+            (true, 4) => (
+                "set tenants {node: $2, state: $3, failed_from: $4} where name = $1",
+                row[..4].to_vec(),
+            ),
+            (true, _) => (
                 "set tenants {node: $2, state: $3} where name = $1",
                 row[..3].to_vec(),
             ),
@@ -2201,8 +2340,9 @@ fn node_fields(db: &Database) -> Vec<&'static str> {
     fields
 }
 
-/// The fields a tenant is read by: `failed_from` where the collection has
-/// it -- a standby's, following a primary from before it, has not.
+/// The fields a tenant is read by: `failed_from` and `moving_to` where the
+/// collection has them, in the order they came -- a standby's, following a
+/// primary from before them, has not.
 fn tenant_fields(db: &Database) -> Vec<&'static str> {
     let mut fields = vec!["name", "node", "state"];
     if let Ok(c) = db.collection("tenants") {
@@ -3519,6 +3659,80 @@ mod tests {
             assert_eq!(d.former_lineages("acme"), ["aaaaaaaa"]);
             assert_eq!(d.history("acme").as_deref(), Some("bbbbbbbb000000fe"));
         }
+    }
+
+    /// A move inside the directory is named beside its placement by what
+    /// undoes it -- its id, its target, whether the directory is on the
+    /// history it was begun on -- read again after a restart, and by every
+    /// other placement no longer: a move across regions, whose source is
+    /// not this router's to thaw, among them. A row from before the field
+    /// names none, and the field is added where it is first written.
+    #[test]
+    fn a_move_inside_the_directory_is_named_by_what_undoes_it() {
+        let mut d = Directory::in_memory();
+        d.place("acme", "n1", State::Active).unwrap();
+        assert_eq!(d.own_move("acme"), None);
+        d.place_moving("acme", "n1", 0xa1, Some("a node")).unwrap();
+        let begun = OwnMove {
+            tenant: "acme".into(),
+            from: "n1".into(),
+            id: 0xa1,
+            to: Some("a node".into()),
+            ours: true,
+        };
+        assert_eq!(d.own_move("acme"), Some(begun.clone()));
+        assert_eq!(d.placement("acme").unwrap().state, State::Moving);
+        let again = Directory::load(Arc::clone(&d.db)).unwrap();
+        assert_eq!(again.own_moves(), std::slice::from_ref(&begun));
+        // A router promoted over it is on a history of its own.
+        write(&d.db).fork(7).unwrap();
+        assert!(!d.own_move("acme").unwrap().ours);
+        d.place_moving("acme", "n1", 0xa1, None).unwrap();
+        let undone = OwnMove { to: None, ..begun };
+        assert_eq!(d.own_move("acme"), Some(undone));
+        // An export's mark, another move's.
+        d.place("acme", "n1", State::Moving).unwrap();
+        assert_eq!(d.own_move("acme"), None);
+        assert!(d.own_moves().is_empty());
+
+        // The same file opened after a kill, which forks it: not a router
+        // promoted, whose fork is another.
+        let dir = std::env::temp_dir().join(format!("fennec-own-move-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let db = fennec_core::fs::open(path("shard.fennec")).unwrap();
+        let mut d = Directory::load(Arc::new(RwLock::new(db))).unwrap();
+        d.place("acme", "n1", State::Active).unwrap();
+        d.place_moving("acme", "n1", 0xa1, Some("n2")).unwrap();
+        std::fs::copy(path("shard.fennec"), path("killed.fennec")).unwrap();
+        let db = fennec_core::fs::open(path("killed.fennec")).unwrap();
+        assert!(db.forked_on_open().is_some());
+        let killed = Directory::load(Arc::new(RwLock::new(db))).unwrap();
+        assert!(killed.own_move("acme").unwrap().ours);
+        write(&killed.db).fork(8).unwrap();
+        assert!(!killed.own_move("acme").unwrap().ours);
+        drop((d, killed));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A directory from before the fields, followed until now.
+        let mut old = Database::new();
+        for sql in [
+            "create collection tenants (name text @hash, node text @hash, state text)",
+            "put tenants {name: 'acme', node: 'n1', state: 'moving'}",
+        ] {
+            old.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+        }
+        let lineage = old.history().lineage.clone();
+        old.follow(lineage).unwrap();
+        let mut d = Directory::load(Arc::new(RwLock::new(old))).unwrap();
+        assert_eq!(d.own_move("acme"), None);
+        write(&d.db).fork(9).unwrap();
+        d.place_moving("acme", "n1", 0xb2, Some("n2")).unwrap();
+        assert_eq!(
+            d.own_move("acme").map(|m| (m.id, m.ours)),
+            Some((0xb2, true))
+        );
+        assert_eq!(d.failed_from("acme"), None);
     }
 
     /// A move's flip notes the source it leaves as a file left there, in
