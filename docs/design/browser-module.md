@@ -61,12 +61,12 @@ HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `having` are in every build). `make wasm-sizes` builds each added to the
 module with none (580.6 KB, 201.5 brotli, against 880.3 and 302.2 with
 every one) and left out of the full one, brotli added and saved:
-`vector` 21.4 and 18.6, `sorted` 8.6 and 22.6 (with `composite`), `composite` 10.9 and 10.3
-(beside it), `collate` 8.8 and 8.1, `text` 18.0 and 18.4
+`vector` 22.3 and 19.5, `sorted` 8.9 and 23.2 (with `composite`), `composite` 11.1 and 10.5
+(beside it), `collate` 8.6 and 8.0, `text` 18.9 and 18.9
 (with `fuzzy`, `prefix` and its term table; 5.7 and 7.3 before the first two, 10.9 and 13.0 before the table),
-`facets` 3.8 and 4.0, `highlight` 3.8 and 3.2 (beside `text`), `nocase` 3.1 and 2.4, `geo`
-2.5 and 5.5 (its index with it), `analytics` 5.5 and 4.9, `sparse` 2.5
-and 1.0, the schema check 9.9 and 9.6. The module with every feature is the code
+`facets` 3.9 and 3.9, `highlight` 4.1 and 3.6 (beside `text`), `nocase` 2.9 and 2.4, `geo`
+2.6 and 5.6 (its index with it), `analytics` 5.5 and 4.9, `sparse` 3.2
+and 1.0, the schema check 9.8 and 9.7. The module with every feature is the code
 it was (`make size-report BASE=main`: 14 bytes less of it, functions moved
 and closures renumbered, brotli within noise), each check for a missing
 one behind `crate::FULL`, a `cfg!` of them all as `EVERY_INDEX` is: a
@@ -119,8 +119,8 @@ schema check, search -- `match`, `highlight` and `snippet`, facets,
 `near` with its graph, `fuse` -- and the standard query features. A
 plugin is an extra one kind of app needs: geo, sparse vectors, a
 language's collation, `bucket` and the HLL sketches. Held to that rule
-the core is about 283 KB brotli and the extras about 19 together (`geo`
-5.5, `collate` 8.1, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
+the core is about 283 KB brotli and the extras about 20 together (`geo`
+5.6, `collate` 8.0, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
 the full module's 302: too little to pay for modules built ahead
 for sets of features and a choice of one per page, let alone a module a
 plugin loaded beside the engine, which would carry its own copy of the

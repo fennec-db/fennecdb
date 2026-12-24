@@ -1291,7 +1291,11 @@ Before a 1.x tag, check:
    code that changed after the last run it counted: dispatch `fuzz.yml` on
    the branch at that commit (`gh workflow run fuzz.yml --ref <branch>`,
    some two and a half hours, `image` the longest) and read it again once
-   the run ends. A job it says is OPEN, at any code, is accounted for: a
+   the run ends. The version's own pull request (step 1) leaves every
+   target at 0, since it changes the workspace's manifest, which each
+   target's code holds: dispatch the run on that pull request's branch,
+   whose commits count once it is merged, and change nothing a target
+   reaches after it. A job it says is OPEN, at any code, is accounted for: a
    finding's input made at the commit its run tested (`fennec-fuzz
    reproduce` from the recipe in its log, kept private as SECURITY.md
    asks) and replayed on the commit to be tagged (`fennec-fuzz replay`),
