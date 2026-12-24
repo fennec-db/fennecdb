@@ -444,20 +444,53 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
    from`**: the two copies differ, and `why` names both. Where the target's
    is a change ahead, it took writes for the tenant before the routers
    changed over: put it in the source's place. `eu-a` is the source, `eu-b`
-   the target, `$NODE_ADMIN` each node's admin token:
+   the target, `$NODE_ADMIN` each node's admin token. A node's delete takes
+   the tenant's quota and its hook secrets with the file, and an image
+   carries neither, so each is read first:
 
    ```sh
-   curl -o acme.image http://eu-b:8080/_admin/tenants/acme/file -H "Authorization: Bearer $NODE_ADMIN"
+   umask 077   # the hook secrets go through a file
+   curl -f -o acme.image http://eu-b:8080/_admin/tenants/acme/file -H "Authorization: Bearer $NODE_ADMIN"
+   curl -f -o acme.hooks http://eu-b:8080/_admin/tenants/acme/hook-secrets -H "Authorization: Bearer $NODE_ADMIN"
+   curl -f -o acme.quota http://eu-b:8080/_admin/tenants/acme/quota -H "Authorization: Bearer $NODE_ADMIN"
+   # none of the three failed: go on
    curl -X DELETE http://eu-a:8080/_admin/tenants/acme -H "Authorization: Bearer $NODE_ADMIN"
    curl -T acme.image http://eu-a:8080/_admin/tenants/acme/file -H "Authorization: Bearer $NODE_ADMIN"
+   curl -T acme.hooks http://eu-a:8080/_admin/tenants/acme/hook-secrets -H "Authorization: Bearer $NODE_ADMIN"
    curl -X DELETE http://eu-b:8080/_admin/tenants/acme -H "Authorization: Bearer $NODE_ADMIN"
    curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $ROOT"
    ```
 
    The repair finds the target holding nothing of it, and the tenant takes
-   writes on the source. Keep `acme.image` until it does. Where the source's
-   copy is the one to keep, delete the target's alone, then repair.
-4. **A router of 0.2.0** left it so, which the log says at the router's start
+   writes on the source. Then set its quota again, the `set` that
+   `acme.quota` shows (`{}`: it had none of its own); until the tenant takes
+   writes this is refused, 409:
+
+   ```sh
+   curl -X PUT http://10.1.0.21:8090/_shard/tenants/acme/quota -H "Authorization: Bearer $ROOT" -d '{"bytes":1073741824}'
+   rm acme.hooks
+   ```
+
+   Keep `acme.image` until then. Where the source's copy is the one to keep,
+   delete the target's alone, then repair.
+4. **`its source ... holds no file of it, and ... the move's image`**: the
+   target's file is the only copy, and the router deletes it on no account.
+   Either the source lost its disk, or the router's own file was put back
+   from a copy taken in the middle of the move, which was done after it: the
+   target is then the tenant's primary. A volume the source started without
+   is mounted and its node started again, then a repair. Otherwise the steps
+   of 3, the source's `DELETE` answering 404.
+5. **`... holds it frozen, and not by this move`**: frozen by hand, or by a
+   router of 0.2.0 that moved the tenant while it ran over this directory.
+   The router leaves it, as a move across regions freezes its source so.
+   Ask the global router, where there is one, that the tenant is at home here
+   (`GET /_shard/tenants/acme`), then thaw it, and the next look undoes the
+   move:
+
+   ```sh
+   curl -X POST http://eu-a:8080/_admin/tenants/acme/thaw -H "Authorization: Bearer $NODE_ADMIN"
+   ```
+6. **A router of 0.2.0** left it so, which the log says at the router's start
    (`moving it again clears the state`): move it again. A node of 0.2.0 takes
    a thaw as any; one of its files frozen as its tenant was failed over is a
    replica again only once the node has restarted (`is frozen: a move is
@@ -831,6 +864,11 @@ not. Read the end of its `why`:
   that file back (the router runs one of its own 2 s after a replica's
   attach fails); the next repair tries again, or finds the file gone.
 - `did not answer this repair's look` -- the node was silent; below.
+- `it may hold writes no other copy does` -- a tenant failed over off the
+  source of a move that the router before this one may have finished: the
+  file may have been the tenant's primary, and what it acknowledged then is
+  on no other node. Read it as below, and put the rows it alone holds back
+  into the tenant before you remove it.
 
 A move whose target already holds a file of the tenant (the install
 answered 409) takes it back only if it is one this router noted with an

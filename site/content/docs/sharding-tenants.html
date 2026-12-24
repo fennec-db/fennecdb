@@ -182,7 +182,9 @@ begins no other. A standby router promoted in the middle of a move asks the
 target first: where that holds rows the source does not, the router before it
 had finished the move, and it opens no second copy to writes but says so,
 for an operator (<code>deploy/RUNBOOK.md</code>, <i>A move left in its
-middle</i>). A router that stops after the flip, before the
+middle</i>). So does any router whose source holds no file of the tenant
+any more, its disk lost, while the target holds the image: the router never
+deletes what may be the only copy. A router that stops after the flip, before the
 source is deleted, comes back with the tenant on the target and the frozen
 source noted as a file left on its node:
 <code>fennec_router_files_left</code> counts it, and the next repair

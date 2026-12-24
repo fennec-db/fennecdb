@@ -40,14 +40,19 @@ leading the directory, never left to an operator, as its nodes answer
 (`undo_moves`: at its start, every `CHECK_EVERY`, each repair), under the
 tenant's claim, so never one under way: the placement stays marked moving,
 `moving_to` naming the move and its target (`place_moving`, `OwnMove`),
-until the source says it is thawed (a 404 too), its image then taken back
-by its identity. A move across regions marks none (`place` clears it): its
-source is that move's to thaw. A freeze and a thaw name their move
+until the source says it is thawed (a 404 too, but where its target holds
+the image: the only copy, or the live primary), its image then taken back
+by its identity, an older file's noted there kept beside it (`image_left`).
+A move across regions marks none (`place` clears it): its source is that
+move's to thaw. A freeze and a thaw name their move
 (`Fennec-Instance`, its image's identity; `freeze_as`, `thaw_as`), so one
 landing late ends or makes no other's. A mark on another history -- its
 router promoted since, maybe behind the flip -- is undone only where the
 target holds none of the image or the source's very rows
-(`never_flipped`), an operator's otherwise: never two copies taking writes. A
+(`never_flipped`), an operator's otherwise: never two copies taking writes,
+nor the image, failed over off its source, noted by its identity, the live
+file's own. A move is an operator's on its nodes' answers alone (`JUDGED`),
+by its id: a call unanswered is asked again at the next look. A
 directory change is one block: a placement with what goes beside it, its
 file's identity, lineage, quota and hook set -- a promotion's too
 (`place_promoted`), a create dropping what its name kept -- and a tenant
