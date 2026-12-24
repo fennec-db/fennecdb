@@ -22789,7 +22789,10 @@ fn order_first(
         false => ids.len(),
     };
     let mut flat: Vec<Value> = Vec::with_capacity(room * n);
-    let mut kept: Vec<DocId> = Vec::with_capacity(room);
+    // The rows held, once any is let go of; until then `ids`' first, and no
+    // list of them: 1.6 MB of 200 000, which Linux mapped anew at each order,
+    // 1% of one by a json path.
+    let mut kept: Option<Vec<DocId>> = None;
     // The place of the page's last row once it is picked, and the rows held
     // before the next is.
     let (mut last, mut most) = (None, few(k));
@@ -22825,8 +22828,8 @@ fn order_first(
         if unfolded.is_some() {
             fold_keys(&mut flat[at..], keys);
         }
-        match last {
-            Some(end) => {
+        match (last, &mut kept) {
+            (Some(end), Some(kept)) => {
                 let mut to = kept.len();
                 for (i, &id) in next.iter().enumerate() {
                     let from = at + i * n;
@@ -22850,39 +22853,44 @@ fn order_first(
                     (last, most) = (None, usize::MAX);
                 }
             }
-            None => {
-                kept.extend_from_slice(next);
+            (_, kept) => {
+                if let Some(kept) = kept {
+                    kept.extend_from_slice(next);
+                }
                 long += bytes;
             }
         }
+        let rows = flat.len() / n;
         let held = long + std::mem::size_of_val(&flat[..]);
         #[cfg(feature = "statements")]
         if let Some(o) = &mut told {
             o.held(held)?;
         }
         cut |= long >= from;
-        let whole = kept.len() < most && held < ROOM;
-        let soon = kept.len() < k.saturating_mul(4) || rest.len() < kept.len() / 2;
+        let whole = rows < most && held < ROOM;
+        let soon = rows < k.saturating_mul(4) || rest.len() < rows / 2;
         if !cut || whole || soon {
             continue;
         }
         // The page picked out of what is held, not put in order, and each
         // of its rows moved down to its place.
-        let mut first = order_rows(&flat, n, kept.len(), by, k, false);
+        let mut first = order_rows(&flat, n, rows, by, k, false);
         let end = first[k - 1];
         first.sort_unstable();
         last = Some(first.partition_point(|&i| i < end) * n);
+        let mut at = Vec::with_capacity(room);
+        at.extend((first.iter()).map(|&i| kept.as_deref().unwrap_or(ids)[i]));
+        kept = Some(at);
         for (to, &from) in first.iter().enumerate().filter(|(to, from)| to != *from) {
-            kept[to] = kept[from];
             for j in 0..n {
                 flat.swap(to * n + j, from * n + j);
             }
         }
-        kept.truncate(k);
         flat.truncate(k * n);
         (long, most) = (outside(&flat), few(k));
     }
-    let first = order_rows(&flat, n, kept.len(), by, k, true);
+    let first = order_rows(&flat, n, flat.len() / n, by, k, true);
+    let kept = kept.as_deref().unwrap_or(ids);
     Ok(first.into_iter().map(|i| kept[i]).collect())
 }
 
