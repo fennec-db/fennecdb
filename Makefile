@@ -16,7 +16,7 @@ FEATURES ?=
 # `make test`'s logs, counted for the tests that skipped themselves (tools/skips_check.py)
 SKIPS = python3 tools/skips_check.py
 SCHEMA ?= 1
-# `make studio-desktop STUDIO_SERVER=0.1.12`: the server the desktop app bundles
+# `make studio-desktop STUDIO_SERVER=0.2.0`: the server the desktop app bundles
 # is that release's, not built from this checkout. A release's version, and
 # nothing else: make expands `$(shell ...)` in a value given on its command line,
 # so whatever passes one on (desktop.yml's signing job) checks it first, and
@@ -140,7 +140,7 @@ studio-test: wasm
 
 ## fennec studio as a desktop app (beta; macOS on Apple silicon, see
 ## integrations/studio-desktop/README.md): the server and the `fennec` shell it
-## bundles built from this checkout (scripts/get-server.sh; STUDIO_SERVER=0.1.12
+## bundles built from this checkout (scripts/get-server.sh; STUDIO_SERVER=0.2.0
 ## downloads that release's asset, which holds both, instead and checks its
 ## SHA-256 against the release's SHA256SUMS), then the unsigned .app and .dmg,
 ## in build/ and artifacts/ there.

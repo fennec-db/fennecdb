@@ -171,15 +171,16 @@ integrations/studio-desktop/build/stable-macos-arm64/fennec studio.app
 integrations/studio-desktop/artifacts/macos-arm64-fennecstudio.dmg
 ```
 
-`make studio-desktop STUDIO_SERVER=0.1.12` bundles that release's server and
-shell instead: it downloads `fennec-v0.1.12-<target>.tar.gz`, which holds both,
+`make studio-desktop STUDIO_SERVER=0.2.0` bundles that release's server and
+shell instead: it downloads `fennec-v0.2.0-<target>.tar.gz`, which holds both,
 and checks its SHA-256 against the release's own `SHA256SUMS` (the same
-script, `scripts/get-server.sh 0.1.12`). Either way a server without the two
+script, `scripts/get-server.sh 0.2.0`). Either way a server without the two
 flags the app starts it with, `--studio` and `--exit-on-stdin-close`, is
 refused with a message saying so: the first release with `--studio` is 0.1.11
 and the first with both is 0.1.12, and every release before them (up to
 0.1.10) has neither. A shell without `fennec verify` and `--key-file`, which the
-backups use, is refused the same way (0.1.12 has both).
+backups use, is refused the same way (0.2.0, the first release whose files and
+programs are named fennec, has both).
 
 By hand, from this directory:
 
@@ -945,7 +946,7 @@ GitHub's to say (the Environments API asks for administration rights, which a
 workflow token is not given as far as the permissions go): where it may not, the
 step warns and goes on, and the order above is what stands behind it. Without
 the secrets the job ends at its second step with a notice. With them,
-Actions, desktop, Run workflow, with a release's tag (`v0.1.12`): the job
+Actions, desktop, Run workflow, with a release's tag (`vX.Y.Z`): the job
 bundles that release's server (SHA-256 checked), signs and notarizes with the
 certificate in a keychain of its own that only `codesign` and `security` may
 use (and no cache restored in it), holds the result to the same hook check the

@@ -90,7 +90,7 @@ export function outOfStepNotice(name: string, serverSaid: string): Notice {
 	return {
 		title: "This app's database server is out of step with it",
 		message: `The fennec-server inside this app refused how the app starts it, so ${name} was not opened.`,
-		hint: "The app and its server were built apart. Build the app again (make studio-desktop), with a fennec-server from this checkout or from release 0.1.12 or later, which have --studio and --exit-on-stdin-close.",
+		hint: "The app and its server were built apart. Build the app again (make studio-desktop), with a fennec-server from this checkout or from release 0.2.0 or later, which have --studio and --exit-on-stdin-close.",
 		detail: tail(serverSaid, 4),
 	};
 }
