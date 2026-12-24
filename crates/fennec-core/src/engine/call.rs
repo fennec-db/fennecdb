@@ -815,8 +815,10 @@ impl Ordered {
             // One of each equal part of them, no row's number saying which.
             let (part, mut at) = ((end - from) / take, [0usize; Self::SAMPLE]);
             for (i, at) in at[..take].iter_mut().enumerate() {
-                let mixed = (from + i).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
-                *at = i * part + mixed % part;
+                // In 64 bits, which a phone's `usize` may not hold.
+                let mixed = (from + i) as u64;
+                let mixed = mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+                *at = i * part + (mixed % part as u64) as usize;
             }
             at[..take].sort_unstable_by(|a, b| super::rank::<2>(keys, row(*a), row(*b)));
             let mut units = 0usize;
