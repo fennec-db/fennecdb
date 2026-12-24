@@ -7297,7 +7297,8 @@ impl Router {
             }
         }
         let src = self.node(&m.from)?;
-        let same = self.compared(&m.tenant, (&m.from, &src), (to, &dst), 0);
+        // Waited for as an image of the most an install takes is.
+        let same = self.compared(&m.tenant, (&m.from, &src), (to, &dst), 1 << 30);
         let why = match same {
             Ok(true) => return Ok(()),
             Ok(false) => "the two copies cannot be compared".to_string(),

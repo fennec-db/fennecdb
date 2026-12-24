@@ -6440,6 +6440,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A freeze and a thaw a router names a move by are that move's alone:
+    /// a thaw leaves another move's freeze standing, and a freeze landing
+    /// after the thaw that ended its move is refused, a later move's taken.
+    /// One naming none ends or makes any, as a node from before moves were
+    /// named has them.
+    #[test]
+    fn a_freeze_and_a_thaw_are_their_moves() {
+        let dir = scratch("freeze-named");
+        let reg = Tenants::new(&dir).unwrap();
+        reg.create("t").unwrap();
+        let frozen = || reg.get("t").unwrap().is_frozen();
+        let first = reg.freeze_as("t", Some(0xa1)).unwrap();
+        assert!(first.is_some(), "the file's identity");
+        assert!(reg.thaw_as("t", Some(0xb2)).unwrap());
+        assert!(frozen(), "thawed by another move's thaw");
+        assert!(!reg.thaw_as("t", Some(0xa1)).unwrap());
+        assert!(!frozen());
+        for ended in [0xa1, 0xb2] {
+            let late = reg.freeze_as("t", Some(ended));
+            assert!(matches!(late, Err(Refused(409, _))), "{late:?}");
+            assert!(!frozen(), "a late freeze landed");
+        }
+        assert_eq!(reg.freeze_as("t", Some(0xc3)).unwrap(), first);
+        assert!(frozen());
+        reg.thaw("t").unwrap();
+        assert!(!frozen(), "a thaw naming no move left one");
+        reg.freeze("t").unwrap();
+        assert!(reg.thaw_as("t", Some(0xd4)).unwrap());
+        reg.thaw("t").unwrap();
+        assert!(!frozen());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A frozen tenant follows where the follow names the identity its file
+    /// carries -- a move's source failed over since, never thawed -- and
+    /// takes no write between: refused, it was no copy again until its node
+    /// restarted. One naming none, or another file's, is refused as before.
+    #[test]
+    fn a_frozen_file_follows_by_its_identity_alone() {
+        let dir = scratch("frozen-follows");
+        let reg = replicating(&dir);
+        let url = Some("http://127.0.0.1:9");
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection n (i int)");
+        drop(t);
+        let id = reg.freeze_as("t", Some(0xa1)).unwrap().unwrap();
+        assert!(matches!(reg.follow("t", url), Err(Refused(409, _))));
+        let other = reg.follow_as("t", url, None, None, Some(&[id ^ 1]), false);
+        assert!(matches!(other, Err(Kept::Other(Some(had))) if had == id));
+        assert!(reg.get("t").unwrap().is_frozen());
+        let named = reg.follow_as("t", url, None, Some(0xf0), Some(&[id]), false);
+        assert!(matches!(named, Ok(Some(0xf0))));
+        let t = reg.get("t").unwrap();
+        assert!(t.read().history().following);
+        assert!(!t.is_frozen(), "a copy taken off its freeze");
+        if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
+            f.halt();
+        }
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A copy that refused a primary of another lineage, deleted by its
     /// refusal (`delete_refused`), stops a rebuild under way as a delete
     /// does, and the file goes. It read whether the copy still followed

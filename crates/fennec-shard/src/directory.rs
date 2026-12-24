@@ -3640,6 +3640,61 @@ mod tests {
         }
     }
 
+    /// A move inside the directory is named beside its placement by what
+    /// undoes it -- its id, its target, whether the directory is on the
+    /// history it was begun on -- read again after a restart, and by every
+    /// other placement no longer: a move across regions, whose source is
+    /// not this router's to thaw, among them. A row from before the field
+    /// names none, and the field is added where it is first written.
+    #[test]
+    fn a_move_inside_the_directory_is_named_by_what_undoes_it() {
+        let mut d = Directory::in_memory();
+        d.place("acme", "n1", State::Active).unwrap();
+        assert_eq!(d.own_move("acme"), None);
+        d.place_moving("acme", "n1", 0xa1, Some("a node")).unwrap();
+        let begun = OwnMove {
+            tenant: "acme".into(),
+            from: "n1".into(),
+            id: 0xa1,
+            to: Some("a node".into()),
+            ours: true,
+        };
+        assert_eq!(d.own_move("acme"), Some(begun.clone()));
+        assert_eq!(d.placement("acme").unwrap().state, State::Moving);
+        let again = Directory::load(Arc::clone(&d.db)).unwrap();
+        assert_eq!(again.own_moves(), std::slice::from_ref(&begun));
+        // A router promoted over it is on a history of its own.
+        write(&d.db).fork(7).unwrap();
+        assert!(!d.own_move("acme").unwrap().ours);
+        d.place_moving("acme", "n1", 0xa1, None).unwrap();
+        let undone = OwnMove { to: None, ..begun };
+        assert_eq!(d.own_move("acme"), Some(undone));
+        // An export's mark, another move's.
+        d.place("acme", "n1", State::Moving).unwrap();
+        assert_eq!(d.own_move("acme"), None);
+        assert!(d.own_moves().is_empty());
+
+        // A directory from before the fields, followed until now.
+        let mut old = Database::new();
+        for sql in [
+            "create collection tenants (name text @hash, node text @hash, state text)",
+            "put tenants {name: 'acme', node: 'n1', state: 'moving'}",
+        ] {
+            old.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+        }
+        let lineage = old.history().lineage.clone();
+        old.follow(lineage).unwrap();
+        let mut d = Directory::load(Arc::new(RwLock::new(old))).unwrap();
+        assert_eq!(d.own_move("acme"), None);
+        write(&d.db).fork(9).unwrap();
+        d.place_moving("acme", "n1", 0xb2, Some("n2")).unwrap();
+        assert_eq!(
+            d.own_move("acme").map(|m| (m.id, m.ours)),
+            Some((0xb2, true))
+        );
+        assert_eq!(d.failed_from("acme"), None);
+    }
+
     /// A move's flip notes the source it leaves as a file left there, in
     /// its block, and a release forgets the tenant with that note: a
     /// refusal of either leaves no note and the tenant where it was. Noted

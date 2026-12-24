@@ -218,7 +218,8 @@ fn the_router_counts_what_it_answered_forwarded_and_moved() {
         root,
     );
     assert_eq!(r.0, 200, "{}", r.1);
-    // Frozen on a node that does not answer: begun, failed, thawed.
+    // Frozen on a node that does not answer: begun, failed, its source's
+    // thaw as unheard, so the tenant is moving until its node answers one.
     let r = call(
         port,
         "POST",
@@ -338,7 +339,7 @@ fn the_router_counts_what_it_answered_forwarded_and_moved() {
         ("fennec_router_tenants{node=\"n1\"}", "0"),
         ("fennec_router_tenants{node=\"n2\"}", "1"),
         ("fennec_router_tenants{node=\"dead\"}", "1"),
-        ("fennec_router_tenants_moving", "0"),
+        ("fennec_router_tenants_moving", "1"),
         ("fennec_router_following", "0"),
     ] {
         assert_eq!(sample(&text, line), Some(want), "{line}\n{text}");
