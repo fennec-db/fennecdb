@@ -65,7 +65,7 @@ a power cut left beside a name gone ([durability.md](durability.md#a-swap-half-d
 judged by the `stat` before the open, a failed sync took that file back,
 every write of it with it (the #778 review). A create meets such a name
 first, under the tenant's lock and before it puts the name's identity and
-hook secrets away (`Tenants::half_swapped`): the swap finished, the
+hook secrets away (`half_swapped_held`): the swap finished, the
 tenant there -- 409 "already exists", which a router takes as the tenant
 placed -- or what an open refuses kept and the create refused, 500 in
 the open's words; taken by the create's open, the image answered as a
@@ -1241,10 +1241,10 @@ back.
 **The identity.** A node gives each tenant file 64 random bits
 (`fennec_http::instance`, `fresh_id`), kept in `<tenant>.instance` beside it
 as `.follows` and `.quota` are: minted as a create (`PUT
-/_admin/tenants/<t>`) or an install (`PUT .../file`) makes the file, put
-away before a follow writes `.follows` and given anew once the follow is
-made, gone with `.follows` as a promotion removes it and minted anew after
-it, and answered as `"instance"` by the create, the install, the follow,
+/_admin/tenants/<t>`) or an install (`PUT .../file`) makes the file, turned
+into another just before a follow's `.follows` is renamed in (*A follow
+turns the identity as `.follows` lands*, below), gone with `.follows` as a
+promotion removes it and minted anew after it, and answered as `"instance"` by the create, the install, the follow,
 the promote and the freeze. A
 standby (`--replica-of`) gives its copies none at a create or an install:
 they follow by the node's word, with no `.follows`, and no router reads a
@@ -1347,9 +1347,9 @@ the path given and, through a link, beside its file). A rename over a file
 cannot give the new one the inode it frees, since both exist as it lands;
 only the next file made there can. The node's own renames -- a `compact`, a
 checkpoint, a follower taking its primary's image -- keep the file what it
-was, and the close binds the identity to what they made (below); lost to a
-crash before the close, the sidecar names the inode before, which only that
-same file's next rename of its own can be given back. **The known edge:** a
+was: each is noted in the sidecar before it is made (*A swap names its
+image before its rename*, below), and the close binds the identity to what
+they made. **The known edge:** a
 file replaced outside fennec's ways -- by hand (`rm` and a copy, the
 shell's `save`), or by a binary from before this branch -- with the sidecar
 kept, where no birth time is read, may be given the inode the
@@ -1513,13 +1513,13 @@ carries the sidecar's identity only where the sidecar names that binding,
 and a close -- `close_with`, `shutdown_with`, a reclaim's own -- forgets an
 identity naming another file and binds the one naming this file to what
 this process's own renames made of it (a `compact`, a checkpoint, a
-follower taking its primary's image). Lost to a crash before the close, the
-binding names the file before, which the file no longer is: a file kept,
-never one taken. Reading the sidecar at each open to check it there cost
-15-20 us of an empty tenant's 67. The sidecar is written in place and its
-bytes never synced -- cut short, the line does not read, which is no
-identity, and readers and writers meet under the slot alone; written beside
-and renamed, a create cost 150 us more in process. It names the file's role
+follower taking its primary's image). Reading the sidecar at each open to
+check it there cost 15-20 us of an empty tenant's 67. The sidecar is
+written in place and its bytes never synced -- cut short, the line does
+not read, which is no identity, and readers and writers meet under the
+slot, an open tenant's under `Tenant::bound`'s lock too -- and never
+truncated first, so a kill leaves it whole; written beside
+and renamed, as a follow writes it, a create cost 150 us more in process. It names the file's role
 as well, `f` where `.follows` was there as it was written and `n` where
 not, and an identity holds only in its role. A promotion removes
 `.follows`, synced, so the follow's identity goes with it: putting the
@@ -1531,10 +1531,11 @@ is 46 us, and the pair's failover went from 3.8 ms a tenant to 4.2, the
 failover across two nodes from 8.1 to 8.7 (`make shard-bench
 ARGS=failovers`, three runs a side with the stamp and without, at a load
 of 3; an ABBA of eight a side there read 3.8 against 5.3, noisier) --
-against a lapsed lease's seconds. A follow puts the identity away before `.follows` is
-written, its directory sync covering the unlink: kept, the create's, in
-role `n`, would hold again once a promotion removed `.follows` wherever a
-power loss lost the follow's stamp. A create and an install unlink one a
+against a lapsed lease's seconds. A follow renames the new identity over
+the old before `.follows` is renamed in, its directory sync covering both:
+written in place, the create's, in role `n`, would hold again once a
+promotion removed `.follows` wherever a power loss lost what the follow
+wrote over it. A create and an install unlink one a
 binary from before left where the file is to be, which a file system that
 keeps no birth time could give the new file's inode. A standby's copy made
 with its node has no `.follows`, so a promotion would leave what it carried
@@ -1543,6 +1544,151 @@ later one raises and this one reads as no identity. Rows written there, or
 into the file, by hand under the file's identity are taken with it: the
 identity says which file the router left, not what was written to it
 since.
+
+**A swap names its image before its rename.** `Sink::on_swap` has a file's
+sink tell of each image it is about to rename over the file, whole at its
+place and the file before still there -- at `FileSink::swap_in`, the one
+place every compact, checkpoint and image adopted goes through -- and
+`instance::swapping` then writes a second line into the sidecar, `next
+<device> <inode> <birth ns>`, the first naming the file as it stands. A
+kill on either side of the rename so leaves a file the sidecar names, and
+the next close drops the second line. Up to then the identity was bound to
+what the node's renames made at the close alone, "lost to a crash before
+the close, a file kept, never one taken" -- and a kill has no close. A copy
+takes its primary's image as it is made, a rename over the empty file its
+`PUT` made and its follow stamped, so every replica that lived through no
+close carried nothing once its node was killed, and an old primary carried
+nothing once it had compacted. The router's attach, naming the identity it
+recorded, was answered 409 with none, noted the file for an operator and
+never followed over it; its node was then no place for that tenant's
+replica. `make chaos`'s run of 2026-12-19 (GitHub's 50463722477, 50 seeds
+of 10 minutes on the release's musl binaries) failed seeds 8004 and 8046 of
+it, two node deaths apart leaving a tenant with no copy though all three
+nodes answered, and 15 of the 17 files its failing seeds' routers listed
+under `left` were such; three nodes and a leasing router on a laptop showed
+it at every kill, the sidecar naming inode 206387547 beside a file of
+206387552.
+
+What it names is no other file than those two: the image by its place while
+this process holds the database's lock, the file only where it is the one
+the open took or an earlier swap made -- one put there by hand under the
+running node is left out, and the rename replaces it. On Windows the image
+is named by its volume and id, its birth time left 0: a rename over a file
+gives the one renamed that one's creation time (tunneling, above), so the
+image's own named no file after it, which `windows (server) arm` met on this
+change's first run. A swap comes from the
+thread that compacts or follows, not from the slot's holder, so what an
+open knows its file as (`Tenant::bound`) is locked through every read and
+write of the sidecar: without it, a follow putting the identity away
+between a swap's read and its write had the old one back. A compact beside
+may outlive the tenant, holding the database past its last request: a
+follow and a reclaim, which let the tenant go, take `<file>.lock`, the
+database's until it is dropped, before they touch the sidecar, as a delete
+did already. Touched first, the follow left a file of none for as long as
+it waited for the compact, and the reclaim's close dropped the note of an
+image about to be renamed in
+(`a_reopen_waits_for_what_still_holds_the_database`,
+`a_take_back_judges_the_file_once_a_swap_beside_it_ended`). A swap that
+finds no sidecar is kept in memory, and a stamp before its rename names
+both. A rename that failed
+leaves a line naming a file gone, the database failed until it is opened
+again, and only a file put there by hand could be given its inode: the known
+edge above. A binary from before reads the first line alone and finds what
+it found, no identity where a swap was made and not closed; the line's
+number stays 1. A power loss may still take the line, which nothing syncs,
+as it may take the whole sidecar: a file kept, reported.
+
+It costs a swap two `stat`s, a read and a write of some 100 bytes, 50 us in
+process on an M1 at a load of 6, beside its image's fsync and its
+directory's; an open one closure kept in the sink's `Disk`, no request
+anything; and `fennec-server` 6.4 KB of code (`__text` 5 808 852 to
+5 815 252, aarch64-apple-darwin release, the file 16 bytes larger). A stamp
+over an earlier one, no longer truncated first, takes 25 us where it took
+57. Rejected: *bound again after the
+rename* -- at a follower's hello and at the tick after a compact, as
+`<t>.hooks` is -- which leaves the kill between the two, a directory's fsync
+wide at an image and a second at a compact, and a drill that kills a node
+as it catches up kills it there; *the sidecar synced before the rename*, an
+fsync more under the database's write lock at each, for a power loss that
+costs a report; *the file's lineage and change*, which recur (below).
+Tests: `a_file_keeps_its_identity_whenever_a_swap_is_killed` and
+`a_swap_names_no_other_file_and_brings_no_identity_back`
+(`instance::tests`), fennec-core's
+`a_sink_tells_of_each_image_before_it_renames_it_in`, fennec-server's
+`a_tenants_file_keeps_its_identity_through_a_kill` -- the nodes killed with
+`SIGKILL`: a copy after its image, an old primary after a compact, and a
+file put by hand refused and kept -- and fennec-shard's
+`a_replica_whose_node_was_killed_is_its_tenants_copy_again` and
+`a_copy_replaced_while_its_node_was_down_is_there_for_the_next_failover`,
+through the router; before it, the last three failed at their first follow
+(409, 502 and 502).
+
+**A follow turns the identity as `.follows` lands.** With the swaps named, a
+copy still lost its identity where its node was killed while it was being
+made to follow, a copy taken back after an earlier kill among them: the
+follow unlinked the sidecar, wrote and synced `.follows` and its directory,
+opened the file, which syncs again, and stamped the new identity last. The
+router notes such a copy under both identities it knows, the one the file
+had and the one it proposed, and the file carried neither: 14 kills of 14
+that cut a follow left it to an operator, and 28 of 29 of a copy just made
+(the review of the change above, real nodes under `--sync always`). Under
+load the renames alone have taken 13.3 s. Now the new `.follows` is written
+beside and synced, the new sidecar, in role `f`, renamed over the old one
+(`instance::turn`), `.follows` renamed in, and the one sync of the directory
+covers both. Killed before, the file carries what it had; after, what the
+router proposed; a copy, `f` on both sides, one of the two at every point.
+The follow still stamps the file once it is open, which is all there is
+where the turn's file would not be written.
+
+The order before was row 47's (*Four refinements*, below): the identity given
+after the change, since a follow that failed half way, renewed first, left
+an operator's file under an identity a reclaim would take, rows and all.
+What it was for holds otherwise since. A follow keeps a proposal only on a
+file carrying an identity the router named, so an operator's file gets none;
+the identity's role is the file's, so one whose `.follows` never landed
+holds nothing; and a follow that fails once `.follows` is in place, its open
+refused, puts it away, so what keeps a file from opening stays an operator's
+to see. A kill there leaves the file told to follow, under the follow's
+identity, and a reclaim takes it with writes no other copy has, which are
+what the follow, the router's word that the tenant is elsewhere, gives up.
+A follow that fails before anything changed leaves the identity as it was,
+where it left none, so the router's next try is over the same file.
+
+A create gives its file the identity before the file has the tenant's name:
+made beside, empty (`<t>.fennec.importing`, an install's name, which a
+node's start sweeps), named by the sidecar, then renamed in
+(`instance::stamp_beside`). Stamped after the open's fsyncs, 3 kills of 3 in
+a `PUT` left a file of none; stamped as soon as the file was made, 33 of the
+38 files a killed `PUT` left still had none -- making a file and its sidecar
+takes a Mac milliseconds where the machine is busy -- and made beside, none
+of 211. Left without: an old primary's file, or a new copy's not told to
+follow yet, between the sidecar's rename and `.follows`', in role `n` until
+the second lands; and an install's, a move's target, from its rename to its
+stamp, its directory's fsync between.
+
+Two release nodes and a router on a Mac, the copy's node killed with `-9`
+within 30 ms of the repair that attaches it, 150 rounds each: of a copy
+taken back after an earlier kill, 86 of the 101 attaches cut left it to an
+operator before, none of 67 now, and none of 159 more with a debug build; of
+a copy just made, 135 of 150 before, 2 now, both between the two renames.
+The musl binaries in a container, killed within 12 ms, left none of the 55
+and none of the 134 cut.
+`a_file_keeps_an_identity_wherever_its_follow_is_killed` takes the directory
+as a kill at each step leaves it, a `PUT`'s, a primary's follow, a copy's of
+another node and of the same again, and
+`a_follow_that_fails_leaves_the_identity_it_found_or_none` the two failures
+(`tenants::tests`). A create costs what it did, the file and the rename more
+against a lock it no longer takes twice (23.6 ms, 23.9 before, over HTTP on
+an M1, eight turns of 40, its fsyncs the most of it), a follow too (44.7 and
+44.3), and one told again of the node it follows 40.3 against 37.4;
+`fennec-server`'s `__text` grows 2.8 KB, its file 16 bytes
+(aarch64-apple-darwin release).
+
+Rejected: *the sidecar naming both identities, the old for role `n`*, which
+closes the old primary's moment too and has a promotion bring the old one
+back wherever a power loss kept that line, a live tenant under an identity a
+stale row names; *the sidecar unlinked and written anew*, the moment between
+the two for a copy as well.
 
 Taking them back was this branch's first design, and two reviews found it
 lost tenants. Judged by the router -- the names a node listed, then a
@@ -1580,10 +1726,12 @@ through the node's judgment, as above.
 Four refinements of row 47's design, each where the code or a measurement
 showed a hole: the router proposes identities, since a create's `PUT` that
 went unanswered left a file whose identity no router learned; the follow
-puts the old identity away before the change and gives a new one after it,
+put the old identity away before the change and gave a new one after it,
 since a follow that failed half way, renewed first, left an operator's
 file under the identity of a follow that never took it -- which a reclaim
-would have taken, rows and all; the identity is bound to its file, since a
+would have taken, rows and all -- until the identity's role and the names
+a follow is given kept such a file out of its reach (*A follow turns the
+identity as `.follows` lands*, above); the identity is bound to its file, since a
 binary from before deletes a file and leaves its sidecar, and a file made
 again under it by that binary carried the identity the router noted; and a
 promotion renews nothing, the identity bound to the file's role instead,
@@ -1843,41 +1991,35 @@ before it: the reclaim answered `Ok(false)`, the install's refusal was a
 
 ### A detached copy taken back by its identity
 
-*Proposed for 1.0, not built.* A replica taken off its record leaves its
-copy on its node noted with no identity: a move's `detach`, an old
-primary's file whose node did not answer (`note_old_primary`), and a
-failover's own -- the tenants whose replica the failed node held lose the
-record (`failover_replicas`' `lost`), and the copy, once a repair has
-placed the tenant's replica elsewhere, is a file the repair's look notes
-as one the router did not (`place_replica`). A file noted with none is
-never followed over nor taken back, by design (*The identity* above: only
-an identity tells the file the router left from a later one): `reclaim_noted`
-keeps it, an attach or a move onto its node is refused (`clear_target`),
-and `replica_node` passes the node over (`kept`). So a node failed over
-comes back holding copies no repair can use, and in a region of three
-nodes, two failed over in turn, a tenant has no node left for its copy
-until an operator removes those files (RUNBOOK.md, *Files left on nodes*)
-and asks for a repair -- what `make chaos`'s first runs stopped on, and
-what its settle does as the runbook's operator
-([integrations.md](integrations.md#the-chaos-drill)). The RUNBOOK's
-*Known gaps* names it until this is built.
+*Built for a failover's copies; a detach's and a silent old primary's still
+proposed.* A replica's attach records its copy's identity (`files`,
+`note_placed`), which a failover taking the replica off its record leaves
+there (`failover_replicas`' `lost`): the repair's look finds it and notes no
+file (`place_replica`), and an attach onto that node follows over it, naming
+it, however long the tenant's replica was elsewhere meanwhile. What kept it
+from working was the node: a copy killed carried no identity after its first
+image, until a swap named its image before its rename (above). So in a
+region of three nodes, two failed over in turn, no operator removes a file
+for a tenant to have its copy
+(`a_copy_replaced_while_its_node_was_down_is_there_for_the_next_failover`);
+`make chaos`'s first runs stopped on that, and its settle still does as the
+runbook's operator where a file is listed
+([integrations.md](integrations.md#the-chaos-drill)).
 
-The fix: keep each replica's identity in the directory. The follow answers
-its copy's `instance` already, and the attach knows it; recorded beside the
-replica's row (a field added as `lineage` was), it is the identity a
-detach, a failover's `lost` and the repair's look note the copy under, so
-the next look has its node take it back -- the node judging under the
-tenant's slot, 200 gone, 409 naming another file (`reclaim_noted`) -- or,
-where the repair wants a replica on that node, the attach follows over it
-naming the identity (`follow_as`'s `named`), as an old primary's file is
-followed today (`a_tenant_failed_over_twice_has_its_copy_back_each_time`).
-A copy whose identity changed since -- a later follow, a promotion, an
-install minting another -- carries another and stays noted for an
-operator, as now: the identity names one file, never a place, so nothing a
-newer router placed is written over. It costs a field written where the
-replica is recorded, nothing on a request's path. To hold it: a region of
-three nodes, two failed over in turn and back, gives every tenant its copy
-with no file left noted (`fennec_router_files_left` 0), the operator's
-step gone from the drill's settle; a detached copy whose node minted
-another identity meanwhile is kept and noted; and a router from before the
-field, whose rows carry none, notes as it does now.
+Still noted with no identity, and so never followed over nor taken back
+(*The identity* above): a move's `detach` whose `DELETE` failed, and an old
+primary whose node did not answer as its tenant's replica went elsewhere
+(`note_old_primary`) -- its node no place for that tenant's replica
+(`replica_node`'s `kept`) until an operator removes the file or, for the old
+primary, whose writes no copy was sent go with it, looks at it first. The
+fix for both is the row noted under the identity `files` holds, so the next
+look has the node take the file back, the node judging, 409 where it carries
+another since.
+
+And a copy still held where `files` alone names it -- its node down as its
+tenant was given another -- is forgotten as the tenant is deleted, the
+`DELETE` dropping those rows with the tenant's others (`remove_tenant`) and
+asking the nodes of its primary, standby and replicas alone: nothing
+lists the file after, and a create of the name on that node is answered 409.
+As it was before the swaps were named; its fix is the delete's own, each
+node `files` names noted under its identity (RUNBOOK.md, *Known gaps*).

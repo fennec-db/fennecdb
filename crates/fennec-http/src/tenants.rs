@@ -28,7 +28,7 @@ use crate::node_stream::NodeStreams;
 use crate::quota::{self, Held as QuotaHeld, Kind, Quota, Set};
 use crate::replication::{fresh_id, Follower, Replication, Said};
 use crate::sse::Hub;
-use fennec_core::engine::PinnedImage;
+use fennec_core::engine::{PinnedImage, Sink};
 use fennec_core::history::History;
 use fennec_core::prelude::*;
 use std::collections::HashMap;
@@ -165,10 +165,13 @@ pub struct Tenant {
     /// it: a refusal deletes the copy only while that open still holds the
     /// slot ([`Tenants::delete_refused`]).
     opened: u64,
-    /// The file as this open took it, or as a stamp since bound its
-    /// identity to it ([`crate::instance`]): the file its identity names
-    /// while this process holds it. Changed under the slot alone.
-    bound: Mutex<Option<instance::Binding>>,
+    /// The file as this open took it, or as a stamp or a swap since bound
+    /// its identity to it ([`crate::instance`]): the file its identity
+    /// names while this process holds it, held through every read and write
+    /// of `<name>.instance` meanwhile. Shared with the file's sink, which
+    /// notes each image it renames in under the database's lock: nothing
+    /// asks for that lock, or the slot's, with this one held.
+    bound: Arc<Mutex<instance::Bound>>,
     /// The compacts of its file its hook secrets were last carried past
     /// ([`Tenants::rebind_hooks`]).
     hooks_compactions: AtomicU64,
@@ -189,8 +192,8 @@ pub struct Tenant {
 }
 
 impl Tenant {
-    fn bound(&self) -> Option<instance::Binding> {
-        *self.bound.lock().unwrap_or_else(|e| e.into_inner())
+    fn bound(&self) -> MutexGuard<'_, instance::Bound> {
+        self.bound.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Its follower, to promote or to start again ([`Self::steering`]).
@@ -252,8 +255,15 @@ const READER: &str = "reader";
 /// Writes a tenant's `.follows` whole or not at all: beside, synced, then
 /// renamed, and the rename made durable -- until its directory is synced a
 /// power loss can bring back the file before, the node it followed then, or
-/// a copy marked heard that has heard nothing since its follow.
-fn write_follows(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+/// a copy marked heard that has heard nothing since its follow. `turn` runs
+/// between its fsync and its rename: what goes with the record, which the
+/// one sync of the directory covers ([`instance::turn`]).
+fn write_follows(
+    dir: &Path,
+    name: &str,
+    text: &str,
+    turn: &mut dyn FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let tmp = dir.join(format!("{name}.follows.writing"));
     let path = dir.join(format!("{name}.follows"));
     fennec_core::fs::create_like(&tmp, &path)
@@ -262,7 +272,11 @@ fn write_follows(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
             f.write_all(text.as_bytes())?;
             f.sync_all()
         })
+        .and_then(|_| step("follows written"))
+        .and_then(|_| turn())
+        .and_then(|_| step("identity turned"))
         .and_then(|_| std::fs::rename(&tmp, &path))
+        .and_then(|_| step("follows renamed"))
         .and_then(|_| dir_synced(&path))
 }
 
@@ -436,7 +450,7 @@ fn finished(file: &Path, named: &Path, refused: &mut Vec<PathBuf>) -> bool {
 
 /// [`Tenants::half_swapped`] under the tenant's lock its caller holds:
 /// an install's, which holds it from before its image is taken until its
-/// rename.
+/// rename, and a create's, until its open's end.
 fn half_swapped_held(
     name: &str,
     path: &Path,
@@ -505,7 +519,13 @@ thread_local! {
     /// error the answer: what takes a failed fsync's path, which no disk
     /// here fails on demand.
     static FAILS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// What a test does at each step: takes the directory as a node killed
+    /// there leaves it.
+    static AT: std::cell::RefCell<Option<AtStep>> = const { std::cell::RefCell::new(None) };
 }
+
+#[cfg(test)]
+type AtStep = Box<dyn Fn(&'static str)>;
 
 /// An import's side file as its image is written into it, noting whether
 /// a write failed: the disk's refusal is a 500, the image's a 400.
@@ -537,6 +557,11 @@ fn step(what: &'static str) -> std::io::Result<()> {
             )));
         }
         STEPS.with(|s| s.borrow_mut().push(what));
+        AT.with(|at| {
+            if let Some(at) = &*at.borrow() {
+                at(what)
+            }
+        });
     }
     #[cfg(not(test))]
     let _ = what;
@@ -559,7 +584,7 @@ fn mark_heard(dir: &Path, name: &str) {
         return;
     }
     let marked = format!("{}\n{HEARD}", text.trim_end_matches('\n'));
-    if let Err(e) = write_follows(dir, name, &marked) {
+    if let Err(e) = write_follows(dir, name, &marked, &mut || Ok(())) {
         crate::log!("tenant `{name}` heard from its primary, but could not note it: {e}");
     }
 }
@@ -1225,13 +1250,15 @@ impl Tenants {
     /// Records the node a tenant is told to follow -- none, on a standby,
     /// for the node's own upstream, an empty line -- and the lineage it is
     /// told that node's tenant is of, as not heard from yet: whole or not at
-    /// all, written beside and renamed, as a tenant's file is installed.
+    /// all, written beside and renamed, as a tenant's file is installed, its
+    /// identity turned just before ([`write_follows`]).
     fn record_following(
         &self,
         name: &str,
         url: Option<&str>,
         lineage: Option<u32>,
         reader: bool,
+        turn: &mut dyn FnMut() -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         let mut text = url.unwrap_or("").to_string();
         if let Some(l) = lineage {
@@ -1242,7 +1269,7 @@ impl Tenants {
             text.push('\n');
             text.push_str(READER);
         }
-        write_follows(&self.dir, name, &text)
+        write_follows(&self.dir, name, &text, turn)
     }
 
     /// Opens every tenant that follows a node of its own, and on a standby
@@ -1631,10 +1658,13 @@ impl Tenants {
     }
 
     /// [`Tenants::follow_lineage`], the file given an identity as it is made
-    /// to follow, which it answers with (its old one put away first,
-    /// [`Self::put_away`], the new one given after, [`Self::stamp`]): before
-    /// then it may have been a file a router left, and noted under the
-    /// identity it had. One minted where none is `proposed`; a proposal is
+    /// to follow, which it answers with (its old one gone and the new one
+    /// there in one rename, just before `.follows` says so,
+    /// [`instance::turn`]): before then it may have been a file a router
+    /// left, and noted under the identity it had. A file whose open then
+    /// fails is left none: what keeps it from opening is an operator's to
+    /// see, and a reclaim naming the follow's identity would take it. One is
+    /// minted where none is `proposed`; a proposal is
     /// the identity of the file the router's own `PUT` made, kept only where
     /// the file carried it as the follow began, and none given otherwise.
     /// A follow the router gave up on and noted under it may land late,
@@ -1692,7 +1722,6 @@ impl Tenants {
             _ => {}
         }
         let wanted = from.map(str::to_string).or_else(|| repl.upstream.clone());
-        let record = || self.record_following(name, from, lineage, reader);
         let followed = self.with_slot(name, |held| {
             self.refuse_if_shutting_down()?;
             let path = self.path(name);
@@ -1703,7 +1732,23 @@ impl Tenants {
                 }
             }
             let kept = proposed.is_none() || named.is_some() || had == proposed;
-            let give = |held: &Held| kept.then(|| self.stamp(name, proposed, held)).flatten();
+            let id = kept.then(|| proposed.unwrap_or_else(fresh_id));
+            let give = |held: &Held| id.and_then(|_| self.stamp(name, id, held));
+            // The node it follows recorded, its identity turned with it: an
+            // open file's held off its swaps, whose note of the identity it
+            // had would bring it back.
+            let record = |open: Option<&Tenant>| {
+                self.record_following(name, from, lineage, reader, &mut || {
+                    let mut bound = open.map(|t| t.bound());
+                    instance::turn(&self.dir, name, &path, id, bound.as_deref_mut())
+                })
+                .map_err(|e| {
+                    Refused(
+                        500,
+                        format!("could not record the node tenant `{name}` follows: {e}"),
+                    )
+                })
+            };
             if let Held::Open(t) = &*held {
                 // Let go before its lock is asked for, as a release lets go
                 // first: a rebuild of a worn graph that has built it waits
@@ -1743,17 +1788,12 @@ impl Tenants {
                     // would mark heard a copy that heard nothing since.
                     // Renewed all the same: a copy a router left following
                     // this node and adopts is its replica from here.
-                    self.put_away(name)?;
+                    self.put_away_hooks(name)?;
                     let follower = t.repl.as_ref().and_then(|r| r.follower());
                     if let Some(f) = follower {
                         f.halt();
                     }
-                    let recorded = record().map_err(|e| {
-                        Refused(
-                            500,
-                            format!("could not record the node tenant `{name}` follows: {e}"),
-                        )
-                    });
+                    let recorded = record(Some(t));
                     if let Some(f) = follower {
                         if recorded.is_ok() {
                             f.expect_lineage(lineage);
@@ -1783,14 +1823,18 @@ impl Tenants {
             if !path.exists() {
                 return Err(Refused(404, format!("no tenant `{name}` on this node")).into());
             }
-            self.put_away(name)?;
-            record().map_err(|e| {
-                Refused(
-                    500,
-                    format!("could not record the node tenant `{name}` follows: {e}"),
-                )
+            // Its file's lock before anything of it changes, as a delete
+            // takes it, and kept through the open: a compact beside may hold
+            // the database, and its sink, past the release, its swap writing
+            // the identity it read before the turn back after it. And a file
+            // another process has open is refused as it was, identity and
+            // all.
+            let lock = hold_tenant(name, &path)?;
+            self.put_away_hooks(name)?;
+            record(None)?;
+            let t = self.open_as(name, &path, lock, true).inspect_err(|_| {
+                let _ = instance::put_away(&self.dir, name);
             })?;
-            let t = self.open_as(name, &path, true)?;
             *held = Held::Open(t);
             Ok(give(held))
         });
@@ -1825,23 +1869,35 @@ impl Tenants {
             // every request for the name with it, then answered 500.
             let _claim = self.claim(name, "made")?;
             self.refuse_if_shutting_down()?;
+            // Its lock from here to its open's end, which holds it on.
+            let lock = hold_tenant(name, &path)?;
+            // A tenant a power cut left half swapped, its name gone and its
+            // swap's image beside it, is met first ([`half_swapped_held`]):
+            // taken by the create's open, it answered as a new tenant with
+            // the old one's rows, its identity put away before it.
+            if half_swapped_held(name, &path, "create")?.is_some() {
+                return Err(finished_there(name));
+            }
             // An identity a file of the name left -- a binary from before
             // this one deleting it -- names another file, and goes before
             // this one is made, where a file system that keeps no birth
             // time could give it that one's inode ([`instance`]).
-            // A tenant a power cut left half swapped, its name gone and its
-            // swap's image beside it, is met first ([`Self::half_swapped`]):
-            // taken by the create's open, it answered as a new tenant with
-            // the old one's rows, this put away before it.
-            if self.half_swapped(name, &path, "create")?.is_some() {
-                return Err(finished_there(name));
-            }
             self.put_away(name)?;
-            let t = self.open_file(name, &path)?;
-            *held = Held::Open(Arc::clone(&t));
+            // Made beside, empty, as the open would make it, and given its
+            // identity before it has the name ([`instance::stamp_beside`]);
+            // where an install writes, whose leftovers a start sweeps.
+            let unmade =
+                |e: std::io::Error| Refused(500, format!("could not make tenant `{name}`: {e}"));
+            let file = fennec_core::fs::resolved(&path);
+            let beside = fennec_core::fs::beside(&file, "importing");
+            drop(fennec_core::fs::create_private(&beside).map_err(unmade)?);
+            let id = proposed.unwrap_or_else(fresh_id);
             let id = (!self.standby())
-                .then(|| self.stamp(name, proposed, held))
-                .flatten();
+                .then(|| instance::stamp_beside(&self.dir, name, &beside, id))
+                .and_then(|given| self.given(name, id, given));
+            std::fs::rename(&beside, &file).map_err(unmade)?;
+            let t = self.open_as(name, &path, lock, false)?;
+            *held = Held::Open(Arc::clone(&t));
             Ok((t, id))
         })?;
         self.make_room(name, false);
@@ -1886,7 +1942,10 @@ impl Tenants {
     /// either, only in the role it has ([`instance::carried`]).
     fn carried(&self, name: &str, held: &Held) -> Option<u64> {
         match held {
-            Held::Open(t) => instance::held(&self.dir, name, t.bound()),
+            Held::Open(t) => {
+                let bound = t.bound();
+                instance::held(&self.dir, name, bound.file)
+            }
             Held::Closed => instance::carried(&self.dir, name, &self.path(name)),
         }
     }
@@ -1899,13 +1958,19 @@ impl Tenants {
     #[inline(never)]
     fn stamp(&self, name: &str, proposed: Option<u64>, held: &Held) -> Option<u64> {
         let id = proposed.unwrap_or_else(fresh_id);
-        match instance::stamp(&self.dir, name, &self.path(name), id) {
-            Ok(bound) => {
-                if let Held::Open(t) = held {
-                    *t.bound.lock().unwrap_or_else(|e| e.into_inner()) = Some(bound);
-                }
-                Some(id)
-            }
+        let mut bound = match held {
+            Held::Open(t) => Some(t.bound()),
+            Held::Closed => None,
+        };
+        let given = instance::stamp(&self.dir, name, &self.path(name), id, bound.as_deref_mut());
+        self.given(name, id, given)
+    }
+
+    /// `id`, where the sidecar giving it was written; else none, said, and
+    /// nothing left of it.
+    fn given(&self, name: &str, id: u64, given: std::io::Result<()>) -> Option<u64> {
+        match given {
+            Ok(()) => Some(id),
             Err(e) => {
                 crate::log!(
                     "tenant `{name}`'s file was given no identity, and a file a router \
@@ -1917,20 +1982,13 @@ impl Tenants {
         }
     }
 
-    /// Puts away the identity of a file about to be made to follow, under
-    /// its slot, before `.follows` is written: a router that noted the file
-    /// as left under it takes back nothing it has become since. Durable by
-    /// the follow's own directory sync after it ([`instance::put_away`]).
-    /// Given a new one only once the follow is made ([`Self::stamp`]): a
-    /// follow that failed half way leaves a file of none, which a reclaim
-    /// naming the follow's would otherwise take with whatever it held.
-    /// Refused (500) where it could not be put away: an identity from
-    /// before, kept under the follow's lost stamp, held again once a
-    /// promotion removed `.follows`, a live tenant a reclaim would take.
+    /// Puts away the identity of a file about to go, or left by one gone
+    /// where another is about to be made, under its slot: a router that
+    /// noted the file as left under it takes back nothing that comes after.
+    /// Refused (500) where it could not be. A follow turns it instead
+    /// ([`instance::turn`]).
     ///
-    /// Its hook secrets go with it, synced (`tenant_hooks::Store::put_away`):
-    /// a later file at the place -- another tenant of the name, a copy
-    /// following another primary -- is armed by no set this one held.
+    /// Its hook secrets go with it ([`Self::put_away_hooks`]).
     fn put_away(&self, name: &str) -> std::result::Result<(), Refused> {
         instance::put_away(&self.dir, name).map_err(|e| {
             Refused(
@@ -1938,6 +1996,14 @@ impl Tenants {
                 format!("tenant `{name}`'s identity could not be put away before it changes: {e}"),
             )
         })?;
+        self.put_away_hooks(name)
+    }
+
+    /// Puts away a tenant's hook secrets, synced
+    /// (`tenant_hooks::Store::put_away`): a later file at the place --
+    /// another tenant of the name, a copy following another primary -- is
+    /// armed by no set this one held.
+    fn put_away_hooks(&self, name: &str) -> std::result::Result<(), Refused> {
         self.hooks.put_away(name).map_err(|e| {
             Refused(
                 500,
@@ -1957,10 +2023,11 @@ impl Tenants {
     /// tenant there ([`finished_there`]), which a router takes as the tenant
     /// placed, and a promotion promotes it; or what an open refuses, kept
     /// for a person to decide, 500 with the open's words
-    /// ([`fennec_core::fs::finish_swap`]). Each pays its lock taken once
-    /// more and a `lstat` of each side name; a promotion asks the `lstat`s
-    /// first with no lock, and takes it only where something is beside
-    /// the name ([`fennec_core::fs::anything_beside`]).
+    /// ([`fennec_core::fs::finish_swap`]). Each pays a `lstat` of each side
+    /// name, under the lock it holds ([`half_swapped_held`]); a promotion,
+    /// which takes it here, asks the `lstat`s first with none, and takes it
+    /// only where something is beside the name
+    /// ([`fennec_core::fs::anything_beside`]).
     fn half_swapped(
         &self,
         name: &str,
@@ -1998,8 +2065,10 @@ impl Tenants {
     /// so removed after the drop with none, a process that took the lock
     /// meanwhile -- a shell, an app -- wrote on into a file gone; removed
     /// before it, under the hold, a mapped file stays where it is open
-    /// (Windows). Held by another by then, the file is its, and stays.
+    /// (Windows). Held by another by then, the file is its, and stays. Its
+    /// identity goes before it, as at a delete.
     fn take_back_made(&self, name: &str, path: &Path, file: &Path) {
+        let _ = instance::put_away(&self.dir, name);
         let Ok(_held) = hold_tenant(name, path) else {
             return;
         };
@@ -2011,14 +2080,16 @@ impl Tenants {
     }
 
     fn open_file(&self, name: &str, path: &Path) -> std::result::Result<Arc<Tenant>, Refused> {
-        self.open_as(name, path, false)
+        self.open_as(name, path, hold_tenant(name, path)?, false)
     }
 
-    /// Opens a tenant's file; `demote` makes a primary's file follow.
+    /// Opens a tenant's file under its `lock` ([`hold_tenant`]); `demote`
+    /// makes a primary's file follow.
     fn open_as(
         &self,
         name: &str,
         path: &Path,
+        lock: fennec_abi::lock::FileLock,
         demote: bool,
     ) -> std::result::Result<Arc<Tenant>, Refused> {
         let failed = |e: fennec_core::error::Error| {
@@ -2028,12 +2099,26 @@ impl Tenants {
         // go with the database, whoever drops it last. Taken by nothing, a
         // shell over `acme.fennec` beside the node appended its write where
         // the node appended its next, and the file opened no more.
-        let lock = hold_tenant(name, path)?;
+        //
         // The file as this process takes it, before anything here can
         // rename it: its identity is the sidecar's only where the sidecar
         // names this file ([`instance::held`]). None for a file the open
-        // makes, which its stamp binds.
-        let bound = instance::binding(path).ok();
+        // makes.
+        let taken = instance::binding(path).ok();
+        // Told of each image the file's sink is to rename over it, a
+        // compact's or its primary's, before it does: a kill after the
+        // rename and before the close leaves the file its identity.
+        let bound = Arc::new(Mutex::new(instance::Bound::taken(taken)));
+        let within = {
+            let (bound, file) = (Arc::clone(&bound), path.to_path_buf());
+            move |mut sink: Box<dyn Sink>| {
+                sink.on_swap(Box::new(move |side| {
+                    let mut bound = bound.lock().unwrap_or_else(|e| e.into_inner());
+                    instance::swapping(&mut bound, &file, side);
+                }));
+                fennec_abi::lock::holding(lock)(sink)
+            }
+        };
         // Made by this open where it is missing or empty: written the magic
         // alone (`fs::open`), with no fsync.
         let file = fennec_core::fs::resolved(path);
@@ -2046,14 +2131,13 @@ impl Tenants {
         };
         let (mut db, feed) = match &self.repl {
             None => {
-                let wrap = fennec_abi::lock::holding(lock);
-                let db = fennec_core::fs::open_serving(path, self.mapped, Box::new(wrap));
+                let db = fennec_core::fs::open_serving(path, self.mapped, Box::new(within));
                 (db.map_err(failed)?, None)
             }
             Some(r) => {
                 let file = path.to_string_lossy().into_owned();
                 let (db, feed) =
-                    crate::replication::open_serving_holding(&file, r.buffer, self.mapped, lock)
+                    crate::replication::open_serving_within(&file, r.buffer, self.mapped, within)
                         .map_err(failed)?;
                 (db, Some(feed))
             }
@@ -2113,6 +2197,7 @@ impl Tenants {
                 // (`make chaos`'s catch-up fault, five runs on 2026-11-13).
                 db.follow(history.lineage.clone())
                     .and_then(|_| db.sync())
+                    .and_then(|_| Ok(step("made to follow")?))
                     .map_err(failed)?;
                 true
             }
@@ -2147,7 +2232,7 @@ impl Tenants {
         // name the file it took, put away where they name another, which a
         // restore put in its place under the running node -- and a
         // statement taking a hook the tenant holds none for is said.
-        self.hooks.opened(name, bound, opened);
+        self.hooks.opened(name, taken, opened);
         db.allow_hooks();
         // The listings' `armed`: whether the tenant's set holds a hook that
         // takes its events as a listing is written -- not one kept with
@@ -2303,7 +2388,7 @@ impl Tenants {
             quota: held,
             ready,
             opened,
-            bound: Mutex::new(bound),
+            bound,
             hooks_compactions: AtomicU64::new(0),
             syncing: AtomicBool::new(false),
             kept_to_exit: AtomicBool::new(false),
@@ -2601,7 +2686,7 @@ impl Tenants {
                 .insert(t.name.clone(), place);
             streams.detach(&t.name, feed);
         }
-        let (name, bound, opened) = (t.name.clone(), t.bound(), t.opened);
+        let (name, bound, opened) = (t.name.clone(), t.bound().file, t.opened);
         *held = Held::Closed;
         // Held from its open: a compact's or a checkpoint's rename is this
         // process's own, and the file keeps its identity across it.
@@ -3152,8 +3237,13 @@ impl Tenants {
             }
             if let Held::Open(t) = &*held {
                 self.release(t, name)?;
-                let bound = t.bound();
+                let bound = Arc::clone(&t.bound);
                 *held = Held::Closed;
+                // Once whatever ran beside the database let it go too: a
+                // compact between its note of an image and its rename had
+                // the note dropped here, and the file it then left, kept.
+                let _gone = hold_tenant(name, &path)?;
+                let bound = bound.lock().unwrap_or_else(|e| e.into_inner()).file;
                 // Held from its open to here: what its own renames made of
                 // the file is still the file it was.
                 instance::closing(&self.dir, name, bound, &path);
@@ -3477,7 +3567,7 @@ impl Tenants {
                     }
                 }
                 // Its last rewrite this process's, as a close's is.
-                instance::closing(&self.dir, &t.name, t.bound(), &self.path(&t.name));
+                instance::closing(&self.dir, &t.name, t.bound().file, &self.path(&t.name));
                 self.hooks.rebind(&t.name, t.opened);
                 // The file synced and its sync log removed, as the close the
                 // lock kept below never runs would (`Database::close_log`).
@@ -4412,6 +4502,8 @@ mod tests {
                 assert_eq!(status, 500, "{what}: {why}");
                 assert!(steps_taken().ends_with(&["taken back"]), "{what}");
                 assert!(!reg.path(failing).exists(), "{what}: the file stayed");
+                let identity = dir.join(format!("{failing}.instance"));
+                assert!(!identity.exists(), "{what}: its identity stayed");
                 assert!(reg.get(failing).is_err(), "{what}: the registry kept it");
                 // The name free and its lock let go: made again, it is there.
                 run(&reg.create(failing).unwrap(), "create collection n (i int)");
@@ -4787,12 +4879,15 @@ mod tests {
     /// compact -- still holds the database, and with it the file's lock:
     /// the open waits for it, held here at a gate until the open is seen
     /// waiting (`lock::waiting_for`), and goes on once it lets go, rather
-    /// than answer 500 or open a second database over the file.
+    /// than answer 500 or open a second database over the file. Nothing of
+    /// the file changes before then: put away as the tenant went, its
+    /// identity was gone for as long as the wait, a node killed meanwhile
+    /// leaving a file of none, and beside the swap a compact makes there.
     #[test]
     fn a_reopen_waits_for_what_still_holds_the_database() {
         let dir = scratch("reopen");
         let reg = Arc::new(replicating(&dir));
-        let t = reg.create("t").unwrap();
+        let (t, _) = reg.create_as("t", Some(0xa1)).unwrap();
         run(&t, "create collection n (i int)");
         run(&t, "put n {i: 1}");
         let (open_gate, gate) = std::sync::mpsc::channel::<()>();
@@ -4800,13 +4895,19 @@ mod tests {
             let db = Arc::clone(&t.db);
             std::thread::spawn(move || {
                 gate.recv().unwrap();
+                let compact = fennec_ql::parse_one("compact").unwrap();
+                db.write().unwrap().execute(&compact).unwrap();
                 drop(db);
             })
         };
         drop(t);
         let follow = {
             let reg = Arc::clone(&reg);
-            std::thread::spawn(move || reg.follow("t", Some("http://127.0.0.1:9")))
+            let (url, new) = (Some("http://127.0.0.1:9"), Some(0xb2));
+            std::thread::spawn(move || {
+                let named: Option<&[u64]> = Some(&[0xa1]);
+                reg.follow_as("t", url, None, new, named, false)
+            })
         };
         let path = dir.join("t.fennec");
         while !fennec_abi::lock::waiting_for(&path) {
@@ -4815,9 +4916,13 @@ mod tests {
             }
             std::thread::yield_now();
         }
+        let killed = killed(&dir, "reopen-killed");
+        assert_eq!(replicating(&killed).instance("t"), Some(0xa1), "killed");
         open_gate.send(()).unwrap();
         holder.join().unwrap();
-        follow.join().unwrap().unwrap();
+        assert_eq!(follow.join().unwrap().unwrap(), Some(0xb2));
+        assert_eq!(reg.instance("t"), Some(0xb2));
+        let _ = std::fs::remove_dir_all(killed);
         let t = reg.get("t").unwrap();
         assert!(t.read().history().following);
         let stmt = fennec_ql::parse_one("get n count").unwrap();
@@ -4828,6 +4933,146 @@ mod tests {
         if let Some(f) = t.repl.as_ref().and_then(|r| r.follower()) {
             f.halt();
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `dir` as a node killed now leaves it: the same files by a second name
+    /// each, since a copy is another file to an identity, but for the locks,
+    /// which go with their process.
+    fn killed(dir: &Path, tag: &str) -> PathBuf {
+        let left = scratch(tag);
+        std::fs::create_dir_all(&left).unwrap();
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if !e.path().to_string_lossy().ends_with(".lock") {
+                std::fs::hard_link(e.path(), left.join(e.file_name())).unwrap();
+            }
+        }
+        left
+    }
+
+    /// A file told to follow carries, killed anywhere on the way, the
+    /// identity it had or the one the follow gives it -- both of which the
+    /// router proposing it noted, a follow over it naming either -- and one
+    /// just made the one proposed: a file made (a `PUT`), the same made to
+    /// follow, that copy told to follow another node, and told so again,
+    /// each asked of a node started over the files as they are at each step.
+    /// Put away first and given once the file was open again, the copy of a
+    /// node killed in the follow's fsyncs carried none, and was an
+    /// operator's to remove (14 of 14 follows cut, and 3 of 3 `PUT`s). The
+    /// one step without, between two renames, is an old primary's, or a
+    /// file's just made.
+    #[test]
+    fn a_file_keeps_an_identity_wherever_its_follow_is_killed() {
+        let dir = scratch("follow-cut");
+        let reg = replicating(&dir);
+        type Cut = Vec<(&'static str, Option<u64>)>;
+        // What `what` answers, and what the file carries at each step.
+        let cut = |what: &dyn Fn() -> Option<u64>| -> (Option<u64>, Cut) {
+            let steps: std::rc::Rc<std::cell::RefCell<Cut>> = Default::default();
+            let (from, noted) = (dir.clone(), std::rc::Rc::clone(&steps));
+            let note = move |step| {
+                let left = killed(&from, "follow-cut-killed");
+                let carried = replicating(&left).instance("t");
+                noted.borrow_mut().push((step, carried));
+                let _ = std::fs::remove_dir_all(left);
+            };
+            AT.with(|at| *at.borrow_mut() = Some(Box::new(note)));
+            let answered = what();
+            AT.with(|at| *at.borrow_mut() = None);
+            (answered, steps.take())
+        };
+        let follow = |port: u16, had: u64, new: u64| {
+            let url = format!("http://127.0.0.1:{port}");
+            reg.follow_as("t", Some(&url), None, Some(new), Some(&[had]), false)
+                .unwrap()
+        };
+        let (made, first, second, third) = (0xa1, 0xb2, 0xc3, 0xd4);
+        let put = || reg.create_as("t", Some(made)).unwrap().1;
+        let steps = [
+            ("file synced", Some(made)),
+            ("directory synced", Some(made)),
+        ];
+        assert_eq!(cut(&put), (Some(made), steps.to_vec()));
+        let steps = [
+            ("follows written", Some(made)),
+            ("identity turned", None),
+            ("follows renamed", Some(first)),
+            ("made to follow", Some(first)),
+        ];
+        let told = cut(&|| follow(9, made, first));
+        assert_eq!(told, (Some(first), steps.to_vec()));
+        for (port, had, new) in [(10, first, second), (10, second, third)] {
+            let steps = [
+                ("follows written", Some(had)),
+                ("identity turned", Some(new)),
+                ("follows renamed", Some(new)),
+            ];
+            let told = cut(&|| follow(port, had, new));
+            assert_eq!(told, (Some(new), steps.to_vec()), "a copy's, at {port}");
+        }
+        for (_, follower) in reg.followers() {
+            follower.halt();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A follow that fails leaves the file the identity it had where it had
+    /// changed nothing, so the router's next try is over the same file, and
+    /// none once the file was told to follow and did not open: what keeps it
+    /// from opening is an operator's to see, never a reclaim's to take.
+    #[test]
+    fn a_follow_that_fails_leaves_the_identity_it_found_or_none() {
+        let dir = scratch("follow-fails");
+        let reg = replicating(&dir);
+        for (step, left) in [("follows written", Some(0xa1)), ("made to follow", None)] {
+            let name = step.replace(' ', "-");
+            drop(reg.create_as(&name, Some(0xa1)).unwrap());
+            FAILS.with(|f| f.set(Some(step)));
+            let url = Some("http://127.0.0.1:9");
+            let told = reg.follow_as(&name, url, None, Some(0xb2), Some(&[0xa1]), false);
+            FAILS.with(|f| f.set(None));
+            assert!(
+                matches!(&told, Err(Kept::Refused(Refused(500, _)))),
+                "{step}: {told:?}"
+            );
+            assert_eq!(reg.instance(&name), left, "{step}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A take-back waits for whatever still holds the database before it
+    /// judges the file's identity again: a compact between its note of an
+    /// image and its rename had the note dropped by the take-back's close,
+    /// and the file the rename then left was no one's.
+    #[test]
+    fn a_take_back_judges_the_file_once_a_swap_beside_it_ended() {
+        let dir = scratch("take-back-swap");
+        let reg = Arc::new(replicating(&dir));
+        let (t, _) = reg.create_as("t", Some(0xa1)).unwrap();
+        run(&t, "create collection n (i int)");
+        let (db, bound) = (Arc::clone(&t.db), Arc::clone(&t.bound));
+        db.write().unwrap().sync().unwrap();
+        drop(t);
+        let path = reg.path("t");
+        let image = fennec_core::fs::beside(&path, "beside");
+        std::fs::copy(&path, &image).unwrap();
+        instance::swapping(&mut bound.lock().unwrap(), &path, &image);
+        let taking = {
+            let reg = Arc::clone(&reg);
+            std::thread::spawn(move || reg.reclaim("t", &[0xa1]))
+        };
+        while !fennec_abi::lock::waiting_for(&path) {
+            if taking.is_finished() {
+                panic!("not waited for: {:?}", taking.join().unwrap());
+            }
+            std::thread::yield_now();
+        }
+        let noted = std::fs::read_to_string(dir.join("t.instance")).unwrap();
+        assert_eq!(noted.lines().count(), 2, "the swap's note dropped: {noted}");
+        std::fs::rename(&image, &path).unwrap();
+        drop(db);
+        assert!(matches!(taking.join().unwrap(), Ok(true)));
+        assert!(!path.exists() && !dir.join("t.instance").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
