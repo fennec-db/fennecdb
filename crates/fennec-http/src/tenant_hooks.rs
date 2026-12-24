@@ -134,7 +134,9 @@ pub struct Store {
     /// ([`Store::changing`]). The map's write lock is taken for the swap
     /// alone, after the sync: a read of the sets -- an event's `verify`, a
     /// listing's `armed`, every tenant's -- never waits on one tenant's
-    /// fsync, which it did while the map's lock was held across it.
+    /// fsync, which it did while the map's lock was held across it. A swap
+    /// waits for it with its tenant's database and [`Bound`] locked
+    /// ([`Store::swapping`]): nothing that holds it asks for either.
     writing: Mutex<()>,
 }
 
@@ -150,10 +152,10 @@ enum Unread {
     /// nothing says it is not the tenant's set.
     Unread(&'static str),
     /// It names another file than the tenant's, or none: the tenant's own
-    /// file restored or copied by hand -- or another owner's file of the name, made after
-    /// the tenant went, into which the set's secrets, set again, would
-    /// verify the first owner's deliveries. The node cannot tell which;
-    /// its log line asks the operator to ([`ASKED`]).
+    /// file restored or copied by hand -- or another owner's file of the
+    /// name, made after the tenant went, into which the set's secrets, set
+    /// again, would verify the first owner's deliveries. The node cannot
+    /// tell which; its log line asks the operator to ([`ASKED`]).
     Bound(&'static str),
 }
 
@@ -174,6 +176,9 @@ struct Entry {
     /// that set it while open ([`Store::opened`]): only that open's own
     /// renames carry it ([`Store::swapping`]). 0 for none.
     held: u64,
+    /// Whether the log says its sidecar could not be written to name what
+    /// `bound` does: said once, however many ticks try ([`Store::rebind`]).
+    said: bool,
 }
 
 /// A tenant's hooks, as one version.
@@ -275,11 +280,6 @@ impl Store {
 
     fn read_map(&self) -> std::sync::RwLockReadGuard<'_, HashMap<String, Entry>> {
         self.sets.read().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Whether any tenant holds a set.
-    pub(crate) fn any(&self) -> bool {
-        !self.read_map().is_empty()
     }
 
     /// Whether tenant `name` holds a set.
@@ -409,6 +409,7 @@ impl Store {
                 // the next [`Self::rebind`] names it alone.
                 bound: (bound, next.map(|_| now)),
                 held: 0,
+                said: false,
             }),
             Ok(None) => Err(Unread::Unread("hold no hook")),
             Err(_) => Err(Unread::Unread("hold a set that does not read")),
@@ -620,13 +621,17 @@ impl Store {
             let (Some(e), Some(file)) = (e, held.file) else {
                 return;
             };
-            // In memory whatever the write does: the tick writes it then.
+            // In memory whatever the write does: the ticks write it then.
             e.bound = (file, held.next);
             (Arc::clone(&e.set), e.bound)
         };
         if let Err(e) = self.bind(name, &set.0, set.1) {
+            if let Some(e) = self.write_map().get_mut(name) {
+                e.said = true;
+            }
             crate::log!(
-                "tenant `{name}`'s hook secrets were not bound to its file's next image: {e}"
+                "tenant `{name}`'s hook secrets were not bound to its file's next image, and a \
+                 node killed before a tick has bound them sets them aside: {e}"
             );
         }
     }
@@ -639,13 +644,14 @@ impl Store {
 
     /// `name`'s set made to name its file alone again once the image it
     /// was told of ([`Self::swapping`]) has taken the file's place: at a
-    /// close, a shutdown, a follower's hello and the tick after a compact
-    /// ([`crate::tenants::Tenants::rebind_hooks`]), each for `open`, the open
-    /// of the file whose renames these are, and as a node starts over what a
-    /// kill left (0). The file before is gone, and its inode a later file's
-    /// to be given, which where no birth time is read the set would name.
-    /// An image not in its place yet, or never, and a file put there by hand
-    /// leave the set as it is. Synced, and a tenant holding no set pays a
+    /// close, a shutdown, a follower's hello and each tick after
+    /// ([`Self::rebind_swapped`]), each for `open`, the open of the file
+    /// whose renames these are, and as a node starts over what a kill left
+    /// (0). The file before is gone, and its inode a later file's to be
+    /// given, which where no birth time is read the set would name. An image
+    /// not in its place yet, or never, and a file put there by hand leave
+    /// the set as it is; so does a write that fails, said once, which the
+    /// next tick tries again. Synced, and a tenant holding no set pays a
     /// map's look.
     pub(crate) fn rebind(&self, name: &str, open: u64) {
         if !self.holds(name) {
@@ -664,15 +670,39 @@ impl Store {
             Ok(now) if instance::same(next, now) => now,
             _ => return,
         };
-        match self.bind(name, &set, (now, None)) {
-            Ok(()) => {
-                if let Some(e) = self.write_map().get_mut(name) {
-                    e.bound = (now, None);
-                }
+        let written = self.bind(name, &set, (now, None));
+        let mut said = false;
+        if let Some(e) = self.write_map().get_mut(name) {
+            said = std::mem::replace(&mut e.said, written.is_err());
+            if written.is_ok() {
+                e.bound = (now, None);
             }
-            Err(e) => {
-                crate::log!("tenant `{name}`'s hook secrets were not bound to its file again: {e}")
+        }
+        match written {
+            Ok(()) if said => {
+                crate::log!("tenant `{name}`'s hook secrets are bound to its file again")
             }
+            Err(e) if !said => crate::log!(
+                "tenant `{name}`'s hook secrets were not bound to its file again, tried at each \
+                 tick: {e}"
+            ),
+            _ => {}
+        }
+    }
+
+    /// [`Self::rebind`] for every set still naming a swap's two files, its
+    /// tenant open or closed since: the node's tick. Asked of the set and
+    /// not of the compacts' count, which a tick took as carried whatever the
+    /// write did: a set that could not be written before its image's rename,
+    /// nor at the one tick after, named a file gone until the tenant's next
+    /// compact or its close, and a kill in between lost it.
+    pub(crate) fn rebind_swapped(&self) {
+        let swapped: Vec<(String, u64)> = (self.read_map().iter())
+            .filter(|(_, e)| e.bound.1.is_some())
+            .map(|(name, e)| (name.clone(), e.held))
+            .collect();
+        for (name, open) in swapped {
+            self.rebind(&name, open);
         }
     }
 
@@ -712,7 +742,12 @@ impl Store {
                 ),
             ));
         }
-        let file = instance::binding(&self.file(name)).map_err(failed)?;
+        let there = instance::binding(&self.file(name)).map_err(failed)?;
+        // A file put in the place of the one the open holds, by hand, is
+        // another's: bound to it, the whole set armed it from the next start.
+        let file = (held.file)
+            .filter(|f| !names((*f, held.next), there))
+            .unwrap_or(there);
         let bound = (file, held.next.filter(|n| !instance::same(*n, file)));
         let _changing = self.changing();
         self.write(name, &Self::text(bound, set.version, &json))
@@ -726,6 +761,7 @@ impl Store {
                 set: Arc::new(set),
                 bound,
                 held: held.open,
+                said: false,
             },
         );
         Ok(Some(version))
@@ -1381,11 +1417,11 @@ mod tests {
 
     /// No block of bytes a node lets go holds a tenant hook's secret: not
     /// the sidecar's text a hook's `PUT` writes, nor those a set writes as
-    /// its tenant's file is swapped, before and after, nor the JSON a set is read from
-    /// at a node's start, nor what a set leaves as the node lets it go --
-    /// each wiped as what holds it drops. Every block of bytes freed while
-    /// each step runs is read ([`freed::holding`]); the sidecar is read
-    /// here between them.
+    /// its tenant's file is swapped, before and after, nor the JSON a set is
+    /// read from at a node's start, nor what a set leaves as the node lets
+    /// it go -- each wiped as what holds it drops. Every block of bytes
+    /// freed while each step runs is read ([`freed::holding`]); the sidecar
+    /// is read here between them.
     #[test]
     fn no_block_a_node_lets_go_holds_a_hooks_secret() {
         let (dir, file) = scratch("freed");

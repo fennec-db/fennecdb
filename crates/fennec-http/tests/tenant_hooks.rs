@@ -632,6 +632,37 @@ fn a_compact_of_the_nodes_own_carries_the_set_to_the_file_it_made() {
     assert_eq!(taken.status, 200, "{}", taken.body);
 }
 
+/// A set that could not be written before a compact's rename, nor at the
+/// ticks after it -- a full disk's, a directory in its way here -- is
+/// written at the first that can, its tenant open still or closed since,
+/// and a crash after that tick keeps it. Tried at one tick alone, it named
+/// a file gone until the tenant's next compact or its close.
+#[test]
+fn a_set_no_tick_could_write_is_written_at_the_first_that_can() {
+    let n = node("unwritten", false);
+    tenant(n.port, "acme");
+    assert_eq!(set_secret(n.port, "acme", "whsec_unwritten").status, 200);
+    let held = n.tenants.hooks().version("acme");
+    let (sidecar, way) = (n.dir.join("acme.hooks"), n.dir.join("acme.hooks.writing"));
+    for closed in [false, true] {
+        let before = std::fs::read(&sidecar).unwrap();
+        std::fs::create_dir(&way).unwrap();
+        let r = query(n.port, "acme", "compact");
+        assert_eq!(r.status, 200, "{}", r.body);
+        n.tenants.rebind_hooks();
+        n.tenants.rebind_hooks();
+        if closed {
+            assert_eq!(n.tenants.close_idle(Duration::ZERO), 1);
+        }
+        assert_eq!(std::fs::read(&sidecar).unwrap(), before, "in its way");
+        std::fs::remove_dir(&way).unwrap();
+        n.tenants.rebind_hooks();
+        // A start over the directory, as after a crash.
+        let again = Tenants::new(&n.dir).unwrap();
+        assert_eq!(again.hooks().version("acme"), held, "closed: {closed}");
+    }
+}
+
 /// A follow drops a copy's set -- it follows another primary's file now
 /// -- and the router sends it the set again; a promotion keeps the set the
 /// copy holds, its events taken there.
@@ -889,6 +920,22 @@ fn a_file_put_in_place_under_a_running_node_is_armed_by_no_secret_before_it() {
     assert!(!sidecar.exists());
     let unread = std::fs::read_to_string(n.dir.join("acme.hooks.unread.2")).unwrap();
     assert!(unread.contains("a later secret"), "{unread}");
+
+    // And under the tenant open: a hook set after it is the open's file's,
+    // as the set it joins is, and the next start arms no other with it.
+    assert_eq!(set_secret(n.port, "acme", "whsec_third").status, 200);
+    std::fs::copy(&file, &aside).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    let made = admin(
+        n.port,
+        "PUT",
+        "/_admin/tenants/acme/hooks/pushes",
+        r#"{"scheme":"github","secrets":["the last secret"]}"#,
+    );
+    assert_eq!(made.status, 200, "{}", made.body);
+    assert_eq!(Tenants::new(&n.dir).unwrap().hooks().version("acme"), None);
+    let unread = std::fs::read_to_string(n.dir.join("acme.hooks.unread.3")).unwrap();
+    assert!(unread.contains("whsec_third") && unread.contains("the last secret"));
 }
 
 /// A sidecar a crash left half written -- its secrets in no set -- goes as

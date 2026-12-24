@@ -180,9 +180,6 @@ pub struct Tenant {
     /// notes each image it renames in under the database's lock: nothing
     /// asks for that lock, or the slot's, with this one held.
     bound: Arc<Mutex<instance::Bound>>,
-    /// The compacts of its file its hook secrets were last carried past
-    /// ([`Tenants::rebind_hooks`]).
-    hooks_compactions: AtomicU64,
     /// Whether its sync is queued or running on the node's sync threads
     /// ([`Tenants::sync_each`]): a tick finding it so passes it over.
     syncing: AtomicBool,
@@ -2408,40 +2405,22 @@ impl Tenants {
             ready,
             opened,
             bound,
-            hooks_compactions: AtomicU64::new(0),
             syncing: AtomicBool::new(false),
             kept_to_exit: AtomicBool::new(false),
             steering: Mutex::new(()),
         }))
     }
 
-    /// Has each open tenant's hook secrets name its file as a compact of
-    /// this process's left it -- beside the queries, or a `compact` -- and
-    /// the file before no more, at the node's tick
-    /// ([`crate::tenant_hooks`]). They name both from before the compact's
-    /// rename, so a crash costs nothing; but the file before is gone, its
-    /// inode free for a file put at the place by hand, and a tenant busy
-    /// enough to stay open runs for hours to the close that names it no
-    /// more too. Asked by the compacts' count, so a tick costs a tenant holding
-    /// a set one look under a read lock it does not wait for, a `stat`
-    /// only where its file was compacted since; a node holding no set asks
-    /// one map.
+    /// Has each tenant's hook secrets name its file as a compact of this
+    /// process's left it -- beside the queries, or a `compact` -- and the
+    /// file before no more, at the node's tick ([`crate::tenant_hooks`]).
+    /// They name both from before the compact's rename, so a crash costs
+    /// nothing; but the file before is gone, its inode free for a file put
+    /// at the place by hand, and a tenant busy enough to stay open runs for
+    /// hours to the close that names it no more too. A tick costs a look at
+    /// the sets the node holds, and a `stat` for each still naming both.
     pub fn rebind_hooks(&self) {
-        if !self.hooks.any() {
-            return;
-        }
-        for t in self.open_tenants() {
-            if !self.hooks.holds(&t.name) {
-                continue;
-            }
-            // A writer holding it: the next tick looks.
-            let Ok(g) = t.db.try_read() else { continue };
-            let n = g.compactions();
-            drop(g);
-            if t.hooks_compactions.swap(n, Ordering::Relaxed) != n {
-                self.hooks.rebind(&t.name, t.opened);
-            }
-        }
+        self.hooks.rebind_swapped();
     }
 
     /// Runs `f` on tenant `name`'s hook secrets under its slot, where its
