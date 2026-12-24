@@ -1571,7 +1571,11 @@ it at every kill, the sidecar naming inode 206387547 beside a file of
 What it names is no other file than those two: the image by its place while
 this process holds the database's lock, the file only where it is the one
 the open took or an earlier swap made -- one put there by hand under the
-running node is left out, and the rename replaces it. A swap comes from the
+running node is left out, and the rename replaces it. On Windows the image
+is named by its volume and id, its birth time left 0: a rename over a file
+gives the one renamed that one's creation time (tunneling, above), so the
+image's own named no file after it, which `windows (server) arm` met on this
+change's first run. A swap comes from the
 thread that compacts or follows, not from the slot's holder, so what an
 open knows its file as (`Tenant::bound`) is locked through every read and
 write of the sidecar: without it, a follow putting the identity away

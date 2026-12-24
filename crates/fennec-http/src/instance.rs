@@ -366,9 +366,13 @@ pub(crate) fn swapping(held: &mut Bound, file: &Path, side: &Path) {
             .any(|h| same(*h, *b))
     };
     let now = binding(file).ok().filter(ours).or(took);
+    // On Windows by its id alone, no birth time named: NTFS gives a file
+    // renamed into a name the creation time of the one it replaced there
+    // (tunneling), so the image's own is not the one it has after.
+    let renamed = |b: Binding| (b.0, b.1, if cfg!(windows) { 0 } else { b.2 });
     *held = Bound {
         file: now,
-        next: binding(side).ok(),
+        next: binding(side).ok().map(renamed),
     };
     let named = read(dir, name).filter(|s| took.is_some_and(|t| s.names(t)));
     if let (Some(s), Some(file)) = (named, now) {
