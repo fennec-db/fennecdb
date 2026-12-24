@@ -171,7 +171,7 @@ XCFramework holds a framework and a library both; the XCFramework keeps
 that framework for apps that embed it themselves. CI's `flutter-plugin`
 job packs the plugin as `packages.yml` publishes it (`flutter pub publish
 --to-archive`), and `tools/flutter_archive_check.py` holds the archive to
-14.2 MB packed and 26.4 MB unpacked, no Mach-O or slice twice, each under its
+14.9 MB packed and 27.7 MB unpacked, no Mach-O or slice twice, each under its
 platform's directory and built for no newer a system than its pod
 declares; the example is built from that archive for macOS, where its
 integration test opens a file through the dylib the app embeds, and for

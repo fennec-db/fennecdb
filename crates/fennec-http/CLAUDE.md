@@ -34,7 +34,21 @@ a row where testing them is the less work (`entries_cost`); an exact
 walk by id of [ids far apart](../../docs/design/quotas.md#ids-far-apart), a
 row more for 128 empty slots a row (`Database::apart`); a row's value
 compared with [a list no set holds](../../docs/design/quotas.md#a-long-list),
-32 values a row (`call::compared`); a `match`'s ranking and a sparse `near`'s walk the
+32 values a row (`call::compared`); a row by
+[the weight](../../docs/design/quotas.md#a-rows-weight) of what is evaluated of
+it, worked out once a pass, before it runs, and one for a statement of ordinary
+size (fennec-core's `engine/weigh.rs`): a clause that evaluates anything a row,
+a group or a child is weighed there and charged `examine(rows * weight)`
+(`Database::weighed`), a filter as its parts are reached (`Test::Weighed`);
+[what a row's own values take](../../docs/design/quotas.md#a-rows-own-bytes) as
+they are read: a test, a function or a path that reads one to its end tells
+its length (`call::told`, `Filter::told`, `Store::read_paths_told`), and what
+holds one until the answer is charged its bytes (`call::kept`), an `order`
+those of its keys and [comparing
+them](../../docs/design/quotas.md#what-an-order-compares) (`call::Ordered`); a
+parameter named again its bytes (`weigh::repeated`), and a dense `near`
+[its beam](../../docs/design/quotas.md#a-near-by-its-beam), before it is
+walked; a `match`'s ranking and a sparse `near`'s walk the
 postings they read, told once a turn (fennec-core's `text/charge.rs`), whole
 lists where they are read whole (`match` as a filter, a sparse `near` that
 sums, which is walked where they do not fit the rows left), and of
@@ -49,7 +63,10 @@ taken out for every caller instead, held by a count
 ([a word](../../docs/design/quotas.md#a-word-repeated)). 400 past it, a write put back, never cut. A held write's
 runs share one budget (`examined_across`), each look held to its bound apart.
 A call's body is held to `--call-max-rows` alone and hands the rest back
-(`call::LEFT`); the server's token is not held.
+(`call::LEFT`); the server's token is not held. A charge rises in 1.x only for
+a statement that holds a core past ten seconds inside the default bound or
+takes more memory than an answer may, never for one that takes less
+([charged too little](../../docs/design/quotas.md#charged-too-little)).
 
 **[Every 503 says when to come back, in its body
 too.](../../docs/design/quotas.md#retry-after-in-bodies)** Write one with

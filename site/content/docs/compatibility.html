@@ -35,7 +35,7 @@ and removed only in 2.0. 0.x releases promise nothing.</p>
 </tbody>
 </table>
 
-<h2>What is not frozen</h2>
+<h2 id="not-frozen">What is not frozen</h2>
 
 <ul>
   <li>The Rust crates' API. None is published; use fennecdb through the
@@ -45,6 +45,17 @@ and removed only in 2.0. 0.x releases promise nothing.</p>
   <li>How a page lays out its IndexedDB or OPFS data. Only that the data
     restores.</li>
   <li>The studio's pages and the desktop app (beta).</li>
+  <li><b>What a statement is charged for its work.</b> The bounds on the rows
+    a request and a call examine, <code>--request-max-rows</code> and
+    <code>--call-max-rows</code>, what is counted against them and their
+    defaults are frozen; what one statement is charged against them is not. A
+    minor release may charge more for a statement that holds a core for more
+    than ten seconds inside the default bound, or takes more memory than an
+    answer may (<code>--http-max-answer-bytes</code>, 256 MiB unless set). It
+    is a fix of what the statement takes from the server, and the changelog
+    names it. A statement that takes less than that is never charged more.
+    <a href="/docs/http-access#request-rows">Rows a request examines</a> says
+    how a statement is charged.</li>
 </ul>
 
 <h2 id="changed-before-1-0">Changed on purpose since v0.2.0</h2>

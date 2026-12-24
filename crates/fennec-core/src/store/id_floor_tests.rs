@@ -32,6 +32,8 @@ thread_local! {
     /// The most bytes one allocation of this thread is given: past it the
     /// allocator gives none, as one short of memory does ([`refused_past`]).
     static MOST: Cell<usize> = const { Cell::new(usize::MAX) };
+    /// The most bytes this thread held since [`peak`] began.
+    static PEAK: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether this thread may be given a block of `size` bytes.
@@ -61,7 +63,22 @@ pub(crate) fn refused_past(bytes: usize) -> impl Drop {
 /// a `Cell`, which holds no destructor: reached from the allocator, it
 /// allocates nothing and is never gone, a thread's last frees too.
 fn noted(add: usize, less: usize) {
-    HELD.with(|h| h.set(h.get().wrapping_add(add).wrapping_sub(less)));
+    let now = HELD.with(|h| {
+        h.set(h.get().wrapping_add(add).wrapping_sub(less));
+        h.get()
+    });
+    PEAK.with(|p| p.set(p.get().max(now)));
+}
+
+/// The most bytes `run` held of the allocator at once, on this thread.
+pub(crate) fn peak(run: impl FnOnce()) -> usize {
+    // Counted from half the range up: a thread that let another's blocks go
+    // may hold fewer than none.
+    let before = HELD.with(|h| h.replace(usize::MAX / 2));
+    PEAK.with(|p| p.set(usize::MAX / 2));
+    run();
+    HELD.with(|h| h.set(before.wrapping_add(h.get()).wrapping_sub(usize::MAX / 2)));
+    PEAK.with(Cell::get) - usize::MAX / 2
 }
 
 // SAFETY: each method hands `System` the arguments it was handed, under

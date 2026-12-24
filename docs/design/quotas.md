@@ -704,7 +704,9 @@ thousand floats over a million rows took 2.4 s for a row each. Under a budget th
 values a row's is compared with, up to the one it is, are charged a row for 32
 past the first 32, an evaluated one as eight (`call::compared`; `Test::Singly`,
 bound only where a budget holds the thread, so that no other scan asks anything),
-73 to 164 ns a row (`a_list_compared_a_value_at_a_time_is_charged_them`). A list
+73 to 164 ns a row (`a_list_compared_a_value_at_a_time_is_charged_them`), and what
+each list leaves so uncharged is told of [the row](#a-rows-own-bytes): a thousand
+lists of 63 were none of them past their first 32. A list
 over a `@hash` field reads a bucket a value, and one that repeated a value laid
 its bucket down again each time before the ids were made one: `in ('a', 'a',
 ...)`, 7 KB of a value half a million rows hold, was 4 GB of ids, whoever asked.
@@ -713,16 +715,362 @@ repeated value makes them, each is read once: a thousand times one that 20 000
 rows hold, 247 ms before, is 4
 (`a_value_repeated_in_a_list_reads_its_bucket_once`, by the room the ids took).
 
-*Still by the row alone*: the rest of what a statement writes and a row is asked,
-which leaves minutes inside the default bound (the independent recheck's
-figures, the same on main). An `or` of a thousand equalities, written as a tree 10
-deep, takes 9 us a row, charged one: ten of them over a million rows in one
-`/batch` were answered after 94 s. A thousand aggregates take 22 to 25 us; a
-condition reading a long text parameter takes its length at every term, 69 s for
-one row of a hundred thousand terms over 10 MB; and a dense `near` is charged the
-rows it returns whatever its `ef`, 65 ms for one row at `ef 1000000`. A refusal
-cannot be added in 1.x, so these are to be charged before 1.0, in a change of
-their own.
+<a id="a-rows-weight"></a>*A row is charged by the weight of what it is asked*
+(`engine/weigh.rs`). A row was charged one whatever a statement asked of it, which
+left minutes inside the default bound (an independent recheck's figures): an `or`
+of a thousand equalities took 9 us a row, ten of them over a million rows in one
+`/batch` 94 s; a thousand aggregates 22, a hundred computed columns 6; and a
+condition of a hundred thousand terms reading a 10 MB parameter 69 s for one row.
+So under a budget the expressions a statement evaluates are weighed once a pass,
+before it runs, in units of 3 ns, 32 of them a row's read of 96 (`weigh::ROW`), and
+each row of the pass is charged the rows read in that time. Under 128 units
+(`FREE`) it weighs what it did, one; past them the whole of its units over 32.
+
+| Asked of a row | units | taken |
+|---|---|---|
+| a comparison of a filter, its `or` or `and` with it | 3 | 9 ns, 12 of a text |
+| `~`, `like` | 6, 8 and a third of the pattern's bytes | 24 ns |
+| an operator evaluated; a value or a parameter; a field read by its name | 3; 2; 12 | 70 ns `n + 1 = 0`, 130 `n + m * 2 - 1 = -7` |
+| a function called | 20 | 100 ns `coalesce(n, 1) = -1`, 190 `lower(s) = 'x'` |
+| an aggregate; a `count(distinct ...)`; a group's key | 1; 32; 12 and 4 each | 2 ns; 110 to 270; 40 to 180 |
+| a column of a page, and one read alone, a `lookup` level's | 3; 6 | 20 ns, and 90 |
+| a key of an `order`, a field's; a value held until the answer | 24; 8 | 90 ns |
+| a group's key or aggregate answered | 16 | 100 bytes of memory |
+
+Each pass is weighed for its own rows: a filter for those an index left it, the
+aggregates, computed columns and keys for the rows it kept, `having` and what is
+worked out of aggregates for the groups, a level's list for its children, a
+`set`'s values for the rows it writes. Weighed, the statement of a thousand
+alternatives is charged 65 rows a row, a thousand sums 33, a hundred computed
+columns 51, and `order` by a hundred expressions 32.
+
+*What a charged row takes*, by shape, in process on an M1. Past `FREE`, and past
+what a row's own bytes are left ([below](#a-rows-own-bytes)), 40 to 290 ns: four
+hundred nested functions, ten thousand pairs of a `case`, a thousand lists of 63
+values, a thousand paths behind an equality no row holds, a thousand searches of
+texts of 100 bytes to 40 KB, five hundred joins of a megabyte. Short of both a row
+is charged one, for 0.6 us of a hundred `max(<text>)`, 0.9 of twenty paths, and 1.1
+to 1.6 of a kilobyte searched once, `ilike` the slowest. So ten million rows, the
+bound a request has unless told, are 0.4 to 3 s of a core past the free weight. Just
+within it they are up to 16 s for one clause, and the clauses add up, each left its
+own: 37 s of a filter, an `order` and a computed column
+([charged too little](#charged-too-little)).
+
+*A filter is charged by the part a row reached* (`weigh::weighed`,
+`Test::Weighed`). An `and` stops at the first term a row fails, and an `or` at the
+first it passes. Charged whole before the scan, `n = 7 and <a thousand
+alternatives>` would be 65 rows a row for what one comparison answers, and a call at
+its default bound refused it over 1 500 rows, 30 us of a core. So a filter of 128
+units or more is taken in parts of 64 or a little over, some twenty terms, and each
+charges its rows where a row reaches it, 2 ns beside the part's 200: that
+filter over 100 000 rows is charged 100 419. A narrower one, and every filter no
+budget holds, binds to the tests it did. An expression no filter binds -- `n + 1 =
+0`, a call -- is counted whole, so an `and` inside one counts what it may stop
+short of. `case` alone is told apart, a value looked up in a hundred `when`s being
+how many are written: its first eight pairs are weighed with it, and the rest are
+told of eight at a time as a row reaches them (`query::case_told`). They were
+charged so, each eight with their first row let go of, and eight pairs of `when
+false then 1` are under one: ten thousand of them held a core 160 us for each row
+charged (`what_is_light_alone_is_charged_together`).
+
+*What weighs nothing.* Of the 4 783 statements reading or writing rows that the
+docs, examples and tests held at v0.2.0 (`integrations/fennecql-corpus`) half ask
+three nodes of a row in their filter, 99.9% no more than 22 and the widest 43, in
+their lists no more than 29 and in their keys 7. What weighs one: 42 comparisons,
+a list of any 21 fields, 18 and a value worked out of them, seven of the last,
+three distinct counts beside others, five keys. The one group an ungrouped list
+answers is charged past seven aggregates, ten of them 5 rows in all. At
+`--call-max-rows` as it is unless told, 100 000, what is refused took 1 ms of main's
+time or more, but where a parameter of a megabyte is read again a dozen times, 0.5
+to 0.7
+(`a_statement_of_ordinary_size_weighs_one`,
+`a_wide_filter_is_charged_what_each_row_reached`).
+
+<a id="a-rows-own-bytes"></a>*What a row's own values take is told as they are read*
+(`call::told`). A weight worked out before the rows are read knows how often a text
+is searched, and not how long it is: a thousand `s ~ 'zq'` over texts of 4 KB, a
+statement of 17 KB from a caller who may only read, took 18 us for each row
+charged, and a thousand paths into an object of fifty keys half a millisecond,
+since a filter reads its paths before it asks any test. So under a budget what
+reads a value to its end says so, in the units of the weight, and the row is
+charged those past the first 320 (`call::OWN`): a kilobyte of its texts read,
+folded and searched once. Each pass is left that of each row anew.
+
+| Told of a row | units |
+|---|---|
+| a text searched by `~` | 1 for 4 bytes passed or found the same as the needle's |
+| SQL's `like` | 1 a step, and for 4 bytes passed looking for a letter |
+| a text made the key of a set, or folded for one | 1 for 6 bytes, for 3 |
+| a list looked through | 5 a value |
+| a path into a json field, but one alone in a group or an aggregate | 6, 4 for each member before it, and 1 for 2 bytes of a list or an object among them |
+| a text copied into an expression, joined, or read by a function | 1 for 64 bytes each time |
+| a text marked by `snippet()` or `highlight()` | 2 a byte |
+| two rows' keys compared by an `order` | [as far as they are the same](#what-an-order-compares) |
+| members moved by a `set` of a path to make room for a new one | 1 for 2 |
+| a group's key, a value of `count(distinct ...)`, from half a kilobyte | 1 a byte |
+| the pairs of a `case` past its eighth, a list's values compared one at a time | what they weigh, 1 each |
+
+A text worked out is as long as what it was made of, whatever makes it: `$1 + '' +
+''` was weighed as a sum, a number, and five hundred joins of 4 MB were 2 GB copied
+for each row at the charge of one of them. Now a join is told what it copies. A
+value held until the statement is answered is charged as memory, a row for 128
+bytes from half a kilobyte on and nothing of a row's own left out: a computed
+column, a group's `max` (`call::kept`).
+
+*What the telling costs a row*, 2% of a scan's cycles or thereabouts, is one question
+where the value is ordinary: whether it is long. A text is told of from the length
+on at which the filter's searches of it come to a kilobyte
+(`weigh::telling`): 1 024 bytes for one `~`, less by as many as there are and by how
+often each goes back. A field an expression reads is told from a kilobyte; the steps
+of a `like` as it goes back over the text, not a character at a time; a pass's paths
+together, from half of a row's own on (`call::FEW`). One path alone in a list or an
+`order` is so told, and charged past the first 78 members before it: the last of five
+hundred is 53 rows a row, for 6 us. One alone in a group or an aggregate never is:
+told of, a group by one took 2.7% more cycles, and it takes less than the value it is
+in read whole, which is a row's own read ([charged too little](#charged-too-little)). Telling of every text searched and every
+path read, `like` over names of 16 bytes took 7% more instructions and 6.5% more
+cycles, one path 8 and 2, and an `order` by one up to 10 and 4. Now, over twenty thousand to a
+million rows, against main: a
+scan by `~`, `like`, a list of texts, one path or five takes 0.7% fewer cycles to 2.1%
+more, an aggregate or a group 2.0% fewer to 1.8% more, a page in order from 42% fewer
+to 2.5% more, the most by texts of 4 KB, of which 1.9 with no budget for 0.1% more
+instructions, a computed column 1.2 to 2.4% more, the most by `len` of texts of
+300 bytes. Of three alignments of the code each moved these by up to one.
+
+What no budget holds asks nothing: a filter binds to the tests it did, and an
+expression reads its row by an access of its own (`StoreRow`'s `TOLD`); asked of each
+field read whoever called, `case` took 2% more. Over the same rows it takes from 4.6%
+fewer cycles to 2.4% more where nothing it runs is new, for 0.5% fewer instructions to
+1.7% more. (`a_long_text_is_charged_each_time_it_is_searched`,
+`a_path_is_charged_its_walk`, `a_text_worked_out_is_charged_its_length`,
+`marking_a_text_is_charged_its_length`, `a_set_of_many_paths_is_charged_what_it_moves`).
+
+<a id="a-parameter-read-again"></a>*A parameter is charged its bytes where they are
+read.* Evaluated, it is copied: a unit for 64 bytes of text and one more for a
+function to read them, two for a value of a list and nine for a text's, one for
+four components of a vector. `len($1)` over 1 MB is some thousand rows a row.
+Compared with a field a filter binds it costs a row what the two have in common.
+But a plan copies it for each term that names it, and makes a set of a list for
+each `in`: five hundred terms over one of 10 MB were 5 GB of a server's memory, for
+one row. So before anything is planned a statement is charged a row for each 128
+bytes of the parameters it reads again, the first reading its body's own
+(`weigh::repeated`): none under 128 KB together. A group's columns and its `having`
+read them where they were laid out once for all the groups: copied for each, as
+they were, `n in $1 group by n` over 3 000 ids was 35 ms of copies, and charged them
+570 000 rows (`a_groups_parameters_are_laid_out_once`). What is evaluated once and
+over no row -- the vector of a `near`, a document's value, a call's argument, a
+`set`'s that reads no field -- is charged its weight once (`call::once`)
+(`a_long_parameter_is_charged_each_time_it_is_read`).
+
+*A text's length twice over.* `~` compared its needle at every place of the text,
+the two's lengths multiplied: `$1 ~ $2` of 1 MB of one letter and half as many, 275
+billion comparisons for one row. A needle of 64 bytes or more is now found by the
+standard library's searcher, for every caller, natively, in a filter's test and in
+an expression, by a `nocase` field's folds too: 4 ms. A shorter one, and SQL's
+`like`, whose `_` that searcher does not know, still go back over the text, up to 63
+times its length; under a budget they are charged the steps they take, as they take
+them, however short: a `like` of 59 letters and another over a megabyte of the
+first, 270 ms, was eleven thousand rows and is two million
+(`query::pattern_told`, `found_told`,
+`a_pattern_met_in_part_is_charged_its_steps`).
+
+<a id="a-near-by-its-beam"></a>*A `near` is charged its beam* (`weigh::walk`) before
+its walk, where it was charged the rows it answered: `ef 1000000 limit 1` took 65 ms
+of 300 000 vectors for one. The walk holds no count of what it measured, and one
+kept would be every `near`'s, built or asked; the beam says it as closely, 0.2 to
+0.4 us for each it holds at 32 dimensions and 0.6 to 1.3 at 768, the neighbours
+each brings measured with it. So 2 rows for each of the first 128, which is every
+`near` at the `ef` 100 an index has unless told: 200 rows more than its page, for 40
+to 150 us. Past them one, and one more for each 128 dimensions; no beam is wider
+than its graph; and a page wider than `ef` widens it, a `limit 1000` 2 128 rows at
+32 dimensions where it was 1 000. A charged row takes 150 to 270 ns, 720 at the
+default beam of 768 dimensions. Vectors not linked yet are each measured by every
+`near`, and charged a quarter of the rows that takes, so that a call is not refused
+for the minute its collection is loaded. A filtered `near` whose walk came up short
+finds the rest of its set a row at a time, charged now, and an exact one is charged
+its vectors once more for each 2 048 of their dimensions
+(`a_near_is_charged_its_beam`).
+
+*Beside them.* A count by `bucket` read off an ordered index was charged nothing,
+37 ns an entry: the entries it reads, by what each is told, a third of a row with
+one count (`a_count_off_an_ordered_index_is_charged_its_entries`). The children of a
+key found once are copied for each parent after the first, and charged a row for
+four: a hundred million of them were twenty thousand rows
+(`children_shared_by_many_rows_are_charged_to_each`).
+
+<a id="a-pages-keys"></a>*A page in order holds its own keys* (`order_first`), for
+every caller, natively. `order` by a hundred expressions over a million rows with
+`limit 10` held each key of each row, 3.2 GB, and by two texts of a kilobyte named
+twice 4.3 KB a row. Now four pages of rows and as many reads of 1 024 are held; then
+the page is picked out of them, the rest let go of, and a row that comes after its
+last is let go of as it is read. The rows held stay in the order they came, so the
+answer is the whole order's front, ties by id among them
+(`a_page_is_the_front_of_the_whole_order`). Two such texts over 100 000 rows hold
+9.5 MB where they held 428 (`a_page_in_order_holds_a_run_of_rows`, which counts them).
+
+*Its work is done once* (`a_page_in_order_is_picked_once`, which counts comparisons).
+A page put in order again after each 4 MB of texts, as it first was, was sorted as
+often as the rows had runs: from the page at offset 1 000 on, 11 to 54% more
+instructions than main's, whose every key was held. Now a page is cut to only where
+it pays (`cut_from`), the page counted with its offset, and past that every row's keys
+are held and put in order at once, as they were:
+
+| What is ordered by | The rows are at least |
+|---|---|
+| texts, expressions' values, more than 8 MB of rows | 24 times the page (`PART`); 50 on macOS where no budget holds the statement (`APPLE_PART`) |
+| the same by several keys, whose 32 bytes each are past 8 MB alone | what four pages and four reads are a fourth of (`is_cut`): 17 times the page of 200 000 rows, 16 of a million, 18 of 120 000; 50 on macOS with no budget |
+| numbers, by more than four fields or worked out, past 8 MB | the same, on macOS too |
+| json paths | 24 times the page, 50 on macOS with no budget, and only once 8 MB of what they hold is read |
+| up to four numbers | never |
+
+*macOS is another measure, with no budget,* because there a page cut that deep takes
+longer than one put in order whole. On an M1, over 200 000 texts of a kilobyte (4 KB: 120 000), cycles
+against main's by the rows a page is one of:
+
+| | 1/100 | 1/50 | 1/40 | 1/33 | 1/25 | 1/18 |
+|---|---|---|---|---|---|---|
+| 1 KB | -8.7% | -3.0% | -1.1% | +1.1% | +6.0% | whole |
+| 4 KB | -8.0% | -3.7% | -0.8% | +1.2% | +4.5% | whole |
+| 1 KB, two keys | -4.0% | -0.1% | +1.3% | +3.1% | +6.5% | +8.6% |
+| 1 KB, three keys | -2.8% | +1.1% | +1.9% | +4.1% | +5.7% | +9.6% |
+
+A server that has just started took 14% longer at 1/25. So a fiftieth, one measure for
+all of them, though texts of 300 bytes pay to a twenty-fifth and past: 11% fewer cycles
+there, which macOS leaves. In a Linux container on the same machine a page cut at 1/25
+takes 36% less time by texts of a kilobyte, 41 by 4 KB and 11 by 40 bytes, at 1/50 48,
+46 and 18, at 1/200 59, 65 and 25, and by two to four keys at 1/18 8 to 21% less (the
+120 000 of 4 KB are not cut there, and take main's time to 2%). A budget is
+charged what is held, so under one the page is cut where Linux cuts it, up to some 10%
+more cycles on macOS: with the fiftieth there too, a call at its default bound was
+refused a page a thirtieth deep over 23 500 texts of a kilobyte on a Mac and answered on
+Linux, and a row is counted rather than a time taken so that one statement is refused
+on every machine or on none.
+
+*A json path is long once it is read to be* (`a_path_is_long_once_it_is_read_to_be`).
+Most hold a number or a name, and no schema says which: taken for a long one, a page of
+twenty by a number, the highest written last, was cut for nothing, 5% slower on the M1
+and 9% on Linux. Now every row's are held as they were until 8 MB of what they hold is
+read, and the page cut from then on. By short values an order by one, two or four
+paths takes no more instructions than main's and its cycles to 0.4%, and on Linux its
+time to 1% but for one path early in an object of fifty, 2% more. Under a
+budget, told of a row's paths together from 160 units on, it takes 0.5% fewer
+instructions to 4.6% more, past some 25 members, for up to 3.1% fewer cycles, and on
+Linux 3% less time to 2% more, that by a path behind a list of a hundred numbers. By
+a list of a hundred numbers a page of twenty still takes 24% fewer cycles, 15% less time
+on Linux. A list of the rows held, made whether or not one was let go of, was 1.6 MB
+mapped anew at each order there, 1% of one by a path: it is made once a row is.
+
+Where most rows come before the page's last -- the last
+rows written first -- none is asked of it, and the page is picked again only once 8 MB
+(`ROOM`) are held. On the M1 against main, 120 pages at offsets 0 to
+100 000 by one to four keys, of texts of 40 bytes to 4 KB, a time, a name and two
+numbers: 16% fewer instructions to 0.4% more, and 43% fewer cycles to 1.9% more, the
+1.9 by texts of 4 KB for 0.1% more instructions; under a budget 15% fewer to 2.1% more,
+and 42% fewer to 2.5% more. The first pages are the faster, since a row let go of is
+compared once where picking the page out of all of them takes three. Rejected: a page of
+a tenth of the rows cut so, 4 to 8% more instructions.
+
+*A whole order after others.* On macOS a page put in order whole by long texts takes up
+to 5% longer once the server has answered pages that are cut, for the same instructions
+and not a page fault or a system call's time more: the allocator hands out what those
+pages let go of in the order they did, and the next order's texts lie where that puts
+them. It is not this change's alone. On main, 20 000 texts of a kilobyte took 7.87 ms on
+a fresh server and 8.63 after a `count(distinct ...)` and a `group` by them, and here
+7.87; of 4 KB main's went from 10.8 to 11.1 and these to 13.7. Linux shows none. Left:
+what any statement leaves the allocator is every other's.
+
+<a id="where-a-frame-lies"></a>*One build's sort took half as long again by where its
+frames lay*, no instruction more. On Linux arm64 a page of 200 000 texts of 40 bytes
+that is put in order whole took 38.9 ms by `/query` where main took 26.4, and 104
+against 91 by texts of a kilobyte, for the same 249.7 million instructions
+(callgrind). The same binary took main's time by `/batch` and by a call, whose frames
+above the sort are others, and so did the one before it. With the stack moved 32 bytes
+at a time through 5 KB, the sort takes 27 ms at 156 places and 32 to 36 at four, two
+of them 4 096 bytes apart; on macOS, moved 16, it takes 14.7 ms at 311 of 320 places
+and 18 to 28 at nine, a first page 11.3 and 12 to 21. What picks which order
+runs (`order_ids_of`) had grown in its caller's frame: out of line it leaves that frame
+alone, and each of the three routes takes main's time. `order_ids` stays out of line
+too: taken into the other, its loop took one to four more instructions a row. In the
+build that left, three pages by 40-byte texts or two numbers read 4 to 7% slower than
+main's on the M1 by `/query` and 3 to 8% faster by `/batch`, for the instructions main
+takes. Found, not explained, as [the walk of a sparse `near`](#a-wide-query) was: the
+places are the same where two texts are compared without `cmp_kinds`, whose frame is
+pushed at each, and where the keys are copied beside the sort's frame. A change to any
+frame above can bring it back, so an order that reads slower for no instruction more is
+read by a second route before it is believed.
+
+<a id="what-an-order-compares"></a>*What putting rows in order takes* is told a budget
+as their keys are read (`call::Ordered`): two comparisons a row to pick the page out,
+and for each of the page's the logarithm of its length to put it in order. Two texts
+are read as far as they are the same, a unit for 256 bytes, and by a language's order,
+which reads a letter at a time, for 4; a list or an object 3 a value. So 499 pages by
+`($1 + s) collate tr` over a 2 KB parameter, 222 s in one `/batch` of a megabyte for
+9 980 000 rows charged, are refused after 0.4 s. How far two are the same is found by
+32 of each 1 024 rows put in order, and only where keys as long, the same to their end,
+would pass what is a row's own: names and titles are not sampled. Charged by their
+length whatever they hold, a hundred thousand texts of a kilobyte in a language's
+order, 0.1 s, would be thirteen million rows; compared with the row read before, two
+beginnings a row's number chose would be none. A hundred beginnings of 2 KB are more
+than 32 rows show, and what the keys take held is then the charge: 0.7 us a row of
+it, 7 s in the whole bound.
+The keys held past 8 MB are charged a row for 128 bytes, less two rows for each row
+read: of a page that stops a few rows short of the end as of one that keeps all
+(`an_order_is_charged_what_it_holds_and_compares`).
+
+*What a budget's memory comes to.* Peak bytes a statement allocates, by the row it
+is charged (200 000 rows of a value each, in process), and at 10 000 000 of them:
+
+| | a row charged | the whole bound |
+|---|---|---|
+| `order` by one expression, seven, twenty, no `limit` | 115, 239, 55 | 1.2, 2.4, 0.5 GB |
+| the same, `limit 10`, of a million rows | 14, 12, 2 | 0.1 GB |
+| `order` by five numbers, by five short texts, no `limit` | 175, 266 | 1.8, 2.7 GB |
+| `order` by a text of 1 KB or `upper` of it, no `limit` or a page at the end | 163 | 1.6 GB |
+| `order` by a json value of fifty members | 65 | 0.7 GB |
+| `group` by a unique field, one sum, five, fourteen, forty | 385, 850, 158, 154 | 3.9, 8.5, 1.6, 1.5 GB |
+| `group` by a text of 1 KB | 185 | 1.8 GB |
+| seven computed columns, forty | 291, 64 | 2.9, 0.6 GB |
+| `count(distinct ...)` | 127 | held to 1 000 000 values a statement, 0.1 GB |
+
+The widest is a collection of ten million rows, no two of a group, folded into five
+aggregates each: a statement of ordinary size, which weighs one, at 290 bytes a group
+and 110 an aggregate. Over a million such rows it is a tenth of that, whatever the
+bound. Texts a statement makes out of what it was given are held apart from this, to
+256 MiB over its rows ([crates.md](crates.md#limits)). Every row of the table past
+0.3 GB is more than an answer may be ([charged too little](#charged-too-little)). A server that cannot spare it for a
+token's request lowers `--request-max-rows`, which holds it in proportion.
+
+*Its size*: the static x86-64 binaries that ship, 72 KB of `fennec-server`'s 9 217, 76
+of the shell's 5 703 and 72 of the slim one's 3 199, as CI measured them: the weighing,
+what a row's own values are told by, a page picked out of a part of its rows, names
+looked up, and the charges where rows are examined, which 1.x may add to only [so
+far](#charged-too-little). The browser module, which holds no budget, takes none of it:
+95 bytes fewer than main's 902 259, and 104 fewer in the build without the indexes,
+since a list, a group, a `having` and an `order` look a name up by one loop where each
+held its own.
+
+*Many names are looked up.* Each path a filter or a list names was looked for among
+those before it, and each column's name, by the parser and again by the run, before
+anything was charged: 100 000 paths took 11 s over one row, as many aggregates 11 to
+read and 11 to run, computed columns 50 and 70. A `having` naming each of 100 000
+sums took a minute more, a list of as many group keys 14 s, an `order` by them as
+long. Natively they are looked up once they are more than 32, for every caller, and
+take 40 to 350 ms (`Paths`, `query::Met`, `Named`, `Keys`; `many_paths_are_placed`,
+`many_names_are_looked_up`, `many_names_are_told_apart`). All but as many group keys
+that no aggregate stands beside, which take 7 s over one row and grow with the square
+of the keys still, where one sum beside them takes 0.15
+([charged too little](#charged-too-little)). A `set` of 20 000 paths into
+one json field copied its value out and in for each, 9 s for a row; each is put in
+place now, 0.2 s (`a_member_is_put_in_place_as_the_whole_was`).
+
+*A value `count(distinct ...)` meets is hashed once.* Looked for, put in and moved as
+the map grew, a title met once was hashed three times. It goes in a hash index's own
+map, which keeps the hash beside the key: 17 to 50% fewer instructions, 17 to 54% fewer
+cycles, for every caller, where the values are many, and 1% more of the first where a
+million rows hold a few (`a_new_key_is_hashed_once`). This change had read 30% more
+cycles there for the same instructions on an M1, in three layouts of the code; it was
+where the frame of the loop lay on the stack: the one build, that frame moved 16 bytes
+at a time, took 138 to 228 million cycles.
 
 *What pays nothing new.* A `match` or a `near` of under 32 lists, within what its
 budget leaves uncharged. That is 25 words of an index of words, or 25 dimensions;
@@ -835,10 +1183,43 @@ not. The smaller of a call's budget and the request's inside a call: the
 call runs with its own text's authority under the bound its operator
 chose. Charging in cost units, an index's rows below a scan's (a `@hash`
 count 2-3 ns a row against 43): deferred, one row a unit being
-predictable, and a weight can only loosen later, which 1.x allows.
+predictable. Charging less is open to any 1.x release, where charging more is not
+but for [the exception](#charged-too-little).
 `@hash` probes of an `in` list: 64 ns a value, 6.4 ms for the 100 000 a
 parameter's or an inner `get`'s list holds, and a written one's bounded by its
 text.
+
+<a id="charged-too-little"></a>
+## What is charged too little at 1.0
+
+A charge is an estimate, and a caller who writes a statement for it finds where it is
+short. Were a charge as frozen as the bound it counts against, each such shape would
+stand until 2.0, or hold 1.0 back; so [the contract](compatibility.md#not-frozen)
+leaves the charge out, and says when it may rise: for a statement that holds a core
+for more than ten seconds inside the default bound, or takes more memory than an answer
+may (`--http-max-answer-bytes`, 256 MiB), and never for one that takes less. A pull
+request that raises one names the shape here, its time or its memory before, and the
+release's changelog says it.
+
+Known at 1.0, on one M1, inside the default 10 000 000 rows of a scoped token's
+request, each answered 200:
+
+| Shape | A row charged | The whole bound |
+|---|---|---|
+| a filter, an `order` and a computed column, each just within the weight a clause is left (`FREE`) | 4.1 us | 37 s, ten statements over a million rows in a `/batch` |
+| one clause just within it: a kilobyte searched once by `ilike` | 1.6 us | 16 s |
+| a row's own read, charged one whatever the row holds: a list of fifty texts; a text of 40 KB; one of a megabyte; one path alone in a group or an aggregate, by the members before it, 12 ns each | 2.8 us; 2 us; 0.05 ms; 5 us of five hundred | 28 s; 20 s; 500 s; 50 s |
+| a hundred thousand group keys, no aggregate beside them: 2.7 MB of text, 99 733 rows charged over one row | 71 us, by the square of the keys | 7 s a statement, 3 minutes for the twenty-five a `/batch` of 64 MiB holds |
+| `group` by a field no two rows share, with five aggregates; `order` by five short texts, seven computed columns, no `limit` | 850 B; 266, 291 B | 8.5 GB; 2.7, 2.9 GB, of ten million rows |
+
+*A row's own read*, once a pass, is 96 ns where a row holds what rows mostly do. A
+caller who may write a document of a megabyte can have it read as often as the bound has
+rows. What a row holds is known only as it is read, and a pass that only reads asks its
+budget nothing a row; the longest document of a collection, kept as rows are written and
+opened, would say which collections need asking. It is a change to every write, and one
+of its own. *Sharing one free weight among a row's clauses* would close the first, and
+charge statements of ordinary size, a filter beside an `order` and a list, two rows a
+row: left, by the owner's decision.
 
 ## Retry-After in bodies
 

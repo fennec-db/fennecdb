@@ -288,6 +288,11 @@ impl Registry {
                 args.len()
             )));
         }
+        // Each long text of them read whole, whatever is made of it.
+        #[cfg(feature = "statements")]
+        if crate::engine::is_long(args) {
+            crate::engine::handed(args)?;
+        }
         f.call(args)
     }
 }

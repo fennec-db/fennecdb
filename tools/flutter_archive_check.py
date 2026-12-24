@@ -16,8 +16,10 @@ once is under 25. Held here:
   LIMIT_UNPACKED: the libraries once, with room to grow by about the 5% the
   1.0 plan gives a native library, which they had grown by on 15 December
   (25 998 341 bytes unpacked); raised then by a stream's history (F3, +65 840
-  unpacked, +29 804 packed) and about 1% room. Raising one is a pull request
-  that states the measured cost;
+  unpacked, +29 804 packed) and about 1% room, and on 24 December by what a
+  statement makes and a row's weight (#996 and #997, +562 527 packed, +1 011 892
+  unpacked) and about 1% room again. Raising one
+  is a pull request that states the measured cost;
 - no file of BIG bytes or more holds the same bytes as another, and no
   Mach-O slice is in two files;
 - a Mach-O is under ios/ or macos/ alone, each of its slices built for that
@@ -32,8 +34,8 @@ import struct
 import sys
 import tarfile
 
-LIMIT_PACKED = 14_200_000
-LIMIT_UNPACKED = 26_400_000
+LIMIT_PACKED = 14_900_000
+LIMIT_UNPACKED = 27_700_000
 # A file this big held twice is a library shipped twice; the plugin's own
 # small files may repeat.
 BIG = 64 * 1024

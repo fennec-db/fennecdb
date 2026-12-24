@@ -282,8 +282,10 @@ such levels of 200 took 212 ms and take 0.04 ms. A key whose answer took 64
 tests or fewer is worked out again for each parent that leads to it. In a
 <a href="/docs/fennecql#named-statements">named statement</a> every level's
 children count against <code>--call-max-rows</code>: a kept key's once, any
-other each time it is worked out. 1 000 parents under one key of 100
-children are charged 1 100 rows; under one key of 10 children, 11 000.</p>
+other each time it is worked out, and the children a kept key hands each
+parent after the first a row for four. 1 000 parents under one key of 100
+children a <code>where</code> passes none of are charged 1 100 rows, and
+26 075 where it passes them all; under one key of 10 children, 11 000.</p>
 
 <p><code>lookup</code> combines with neither <code>near</code>,
 <code>match</code> nor <code>rerank</code>: each ranks one collection's

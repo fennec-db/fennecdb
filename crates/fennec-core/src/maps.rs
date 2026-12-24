@@ -275,6 +275,25 @@ impl<K: Hash + Eq, V> Sharded<K, V> {
         self.of_mut(hash).insert(Hashed { hash, key }, value)
     }
 
+    /// Whether `key` was in none: put in now, a copy made of it only then,
+    /// and hashed once for both.
+    #[inline]
+    pub fn added<Q>(&mut self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
+        V: Default,
+    {
+        let hash = self.hash(key);
+        let new = !(self.of(hash)).contains_key(&(hash, key) as &dyn Probe<Q>);
+        if new {
+            self.room();
+            let key = key.to_owned();
+            (self.of_mut(hash)).insert(Hashed { hash, key }, V::default());
+        }
+        new
+    }
+
     #[inline]
     pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
     where
@@ -410,6 +429,20 @@ impl<K: Hash + Eq, V> Sharded<K, V> {
     #[inline]
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         self.one.insert(key, value)
+    }
+
+    #[inline]
+    pub fn added<Q>(&mut self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
+        V: Default,
+    {
+        let new = !self.one.contains_key(key);
+        if new {
+            self.one.insert(key.to_owned(), V::default());
+        }
+        new
     }
 
     #[inline]
@@ -752,6 +785,34 @@ mod tests {
             let mut fx = Fx::default();
             "key".hash(&mut fx);
             assert_eq!(a.hash_one("key"), fx.finish());
+        }
+    }
+
+    /// A key put in where it is new is hashed once, whether it was or not
+    /// and as the table grows and splits: `count(distinct ...)` hashed each
+    /// new value for its look, for its place and at each doubling.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_key_is_hashed_once() {
+        use super::{Hash, Hasher, Sharded, SPLIT_AT};
+        thread_local! {
+            static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        #[derive(Clone, PartialEq, Eq)]
+        struct Key(usize);
+        impl Hash for Key {
+            fn hash<H: Hasher>(&self, h: &mut H) {
+                HASHED.set(HASHED.get() + 1);
+                self.0.hash(h);
+            }
+        }
+        let mut m: Sharded<Key, ()> = Sharded::default();
+        let n = SPLIT_AT + 5_000;
+        for (round, new) in [(1, true), (2, false)] {
+            for i in 0..n {
+                assert_eq!(m.added(&Key(i)), new, "{i}");
+            }
+            assert_eq!((HASHED.get(), m.len()), (round * n, n));
         }
     }
 }

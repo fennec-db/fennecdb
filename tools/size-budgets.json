@@ -10,18 +10,18 @@
   "binaries": {
     "fennec": {
       "build": "cargo build --profile cli --target x86_64-unknown-linux-musl -p fennec-cli",
-      "measured": 5762032,
-      "budget": 5791000
+      "measured": 5839856,
+      "budget": 5870000
     },
     "fennec-server": {
       "build": "cargo build --release --target x86_64-unknown-linux-musl -p fennec-server",
-      "measured": 9331584,
-      "budget": 9379000
+      "measured": 9438096,
+      "budget": 9486000
     },
     "small": {
       "build": "make small TARGET=x86_64-unknown-linux-musl",
-      "measured": 3189448,
-      "budget": 3206000
+      "measured": 3275464,
+      "budget": 3292000
     }
   },
   "browser": {
@@ -334,7 +334,7 @@
       "fennecdb_flutter.tar.gz": {
         "of": "pub.dev's fennecdb_flutter, each platform's library inside once; CI's at 7477c513",
         "measured": 13809812,
-        "ceiling": 14200000,
+        "ceiling": 14900000,
         "held": "tools/flutter_archive_check.py's LIMIT_PACKED"
       }
     }

@@ -525,6 +525,10 @@ impl SortedIndex {
     pub fn each_int(&self, r: &Range, f: &mut dyn FnMut(i64) -> Result<()>) -> Result<bool> {
         match *self {}
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn ints(&self, r: &Range) -> usize {
+        match *self {}
+    }
     pub fn walk(
         &self,
         desc: bool,
