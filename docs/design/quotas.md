@@ -917,14 +917,14 @@ are held and put in order at once, as they were:
 
 | What is ordered by | The rows are at least |
 |---|---|
-| texts, expressions' values, more than 8 MB of rows | 24 times the page; 50 on macOS (`PART`) |
-| the same by several keys, whose 32 bytes each are past 8 MB alone | what four pages and four reads are a fourth of (`is_cut`): 17 times the page of 200 000 rows, 16 of a million, 18 of 120 000; 50 on macOS |
+| texts, expressions' values, more than 8 MB of rows | 24 times the page (`PART`); 50 on macOS where no budget holds the statement (`APPLE_PART`) |
+| the same by several keys, whose 32 bytes each are past 8 MB alone | what four pages and four reads are a fourth of (`is_cut`): 17 times the page of 200 000 rows, 16 of a million, 18 of 120 000; 50 on macOS with no budget |
 | numbers, by more than four fields or worked out, past 8 MB | the same, on macOS too |
-| json paths | 24 times the page, 50 on macOS, and only once 8 MB of what they hold is read |
+| json paths | 24 times the page, 50 on macOS with no budget, and only once 8 MB of what they hold is read |
 | up to four numbers | never |
 
-*macOS is another measure* because there a page cut that deep takes longer than one
-put in order whole. On an M1, over 200 000 texts of a kilobyte (4 KB: 120 000), cycles
+*macOS is another measure, with no budget,* because there a page cut that deep takes
+longer than one put in order whole. On an M1, over 200 000 texts of a kilobyte (4 KB: 120 000), cycles
 against main's by the rows a page is one of:
 
 | | 1/100 | 1/50 | 1/40 | 1/33 | 1/25 | 1/18 |
@@ -940,10 +940,11 @@ there, which macOS leaves. In a Linux container on the same machine a page cut a
 takes 36% less time by texts of a kilobyte, 41 by 4 KB and 11 by 40 bytes, at 1/50 48,
 46 and 18, at 1/200 59, 65 and 25, and by two to four keys at 1/18 8 to 21% less (the
 120 000 of 4 KB are not cut there, and take main's time to 2%). A budget is
-charged what is held, so a page by long texts between the two measures is charged more
-on macOS than on Linux. A call at its default bound is refused one a thirtieth deep over
-23 500 texts of a kilobyte, 4.2 ms of main's time, or 5 450 of 4 KB, 2.1 ms, where Linux
-answers it.
+charged what is held, so under one the page is cut where Linux cuts it, up to some 10%
+more cycles on macOS: with the fiftieth there too, a call at its default bound was
+refused a page a thirtieth deep over 23 500 texts of a kilobyte on a Mac and answered on
+Linux, and a row is counted rather than a time taken so that one statement is refused
+on every machine or on none.
 
 *A json path is long once it is read to be* (`a_path_is_long_once_it_is_read_to_be`).
 Most hold a number or a name, and no schema says which: taken for a long one, a page of

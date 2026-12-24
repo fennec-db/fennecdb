@@ -913,8 +913,8 @@ messages   read,insert  where room in (get members select room where user = $jwt
     few paths; a text <code>snippet()</code> or <code>highlight()</code> marks by
     its length, a row for 16 bytes; and a long text held for every row, by a
     computed column or an <code>order</code> past 8 MB of them, with no
-    <code>limit</code> or with a page deeper than a twenty-fourth of the rows
-    (a fiftieth on macOS), a row for 128 bytes. So a text of half a kilobyte or
+    <code>limit</code> or with a page deeper than a twenty-fourth of the rows,
+    a row for 128 bytes. So a text of half a kilobyte or
     more is charged by its length where it is ordered, grouped or counted
     distinct by: a call, at its 100 000 rows, takes a
     <code>count(distinct body)</code> of some 4 700 texts of a kilobyte. An

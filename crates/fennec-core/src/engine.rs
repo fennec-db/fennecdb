@@ -22685,14 +22685,17 @@ fn few(k: usize) -> usize {
 }
 
 /// The rows a page is one of, at the least, for it to be cut to where its keys
-/// are long. On an M1 a page a twenty-fourth of 200 000 rows by texts of a
-/// kilobyte took 6 to 13% longer cut than whole, and one by three keys more
-/// from a fiftieth on; on Linux it takes a third less time.
+/// are long.
 #[cfg(not(target_arch = "wasm32"))]
-const PART: usize = match cfg!(target_vendor = "apple") {
-    true => 50,
-    false => 24,
-};
+const PART: usize = 24;
+
+/// [`PART`] on Apple's machines where no budget holds the statement. On an M1
+/// a page a twenty-fourth of 200 000 rows by texts of a kilobyte took 6 to
+/// 13% longer cut than whole, and one by three keys more from a fiftieth on;
+/// on Linux it takes a third less time. A budget is charged what is held, and
+/// refuses one statement on every machine or on none.
+#[cfg(not(target_arch = "wasm32"))]
+const APPLE_PART: usize = 50;
 
 /// Where a page of `k` of `rows` rows by `n` keys is put in order with a part
 /// of them held ([`order_first`]): the bytes the keys' values hold beside
@@ -22705,10 +22708,11 @@ const PART: usize = match cfg!(target_vendor = "apple") {
 fn cut_from(rows: usize, n: usize, k: usize, long: Option<usize>) -> Option<usize> {
     let few_paths = n <= 4 && long == Some(ROOM);
     let wide = is_cut(rows, k) && rows.saturating_mul(32 * n) > ROOM && !few_paths;
-    let part = rows / PART > k;
+    let apple = cfg!(target_vendor = "apple") && !call::is_held();
+    let part = rows / if apple { APPLE_PART } else { PART } > k;
     match long {
         None => wide.then_some(0),
-        Some(_) if wide && (part || !cfg!(target_vendor = "apple")) => Some(0),
+        Some(_) if wide && (part || !apple) => Some(0),
         Some(at) => part.then_some(at),
     }
 }
