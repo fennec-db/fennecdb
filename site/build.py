@@ -449,12 +449,12 @@ def headings(body):
 LINK_RE = re.compile(r'(href=")(?!https?:|mailto:|data:|#)([^"#]*?)\.html(#[^"]*)?(")')
 
 
-# The tags that load a file, and one as such a tag names it:
-# `href="./styles.css"`, `src="../images/studio-grid-dark.webp"`. A link a
-# reader follows (`<a>`) loads none: one to the stable `fennec.js` is the
-# module's.
-LOADING = ("link", "script", "img", "source", "video")
-ASSET_RE = re.compile(r'(?P<at><(?:' + "|".join(LOADING) + r')\b(?:[^<>"]|"[^"]*")*?\s(?:href|src|poster)="(?:\.{1,2}/)*)'
+# The tags whose link a reader follows, which load nothing: one to the
+# stable `fennec.js` is the module's. A file any other tag names is loaded:
+# `href="./styles.css"`, `src="../images/studio-grid-dark.webp"`, and from
+# the root on the 404 page, `href="/styles.css"`.
+FOLLOWED = ("a", "area")
+ASSET_RE = re.compile(r'(?P<at><(?!(?:' + "|".join(FOLLOWED) + r')\b)[a-z](?:[^<>"]|"[^"]*")*?\s(?:href|src|poster)="(?:\.{0,2}/)*)'
                       r'(?P<name>[^"?#:]+)"')
 
 
@@ -476,27 +476,35 @@ class Loaded(html.parser.HTMLParser):
         self.names = []
 
     def handle_starttag(self, tag, attrs):
-        if tag in LOADING:
+        if tag not in FOLLOWED:
             for k, v in attrs:
-                if k in ("href", "src", "poster") and v:
+                if v and (k in ("href", "src", "poster") or (tag, k) == ("object", "data")):
                     self.names.append(v)
                 elif k == "srcset" and v:
-                    self.names += [part.split()[0] for part in v.split(",") if part.split()]
+                    # A `data:` URI holds a comma of its own, with no space after.
+                    self.names += [part.split()[0] for part in re.split(r",\s+", v) if part.split()]
 
 
 def missing_files(out, page):
     """The files the built `page` loads that `out` does not hold: a tag
     `hashed_names` passed over keeps the plain name, which no file has, and
-    neither the reader of links nor the page says so."""
+    neither the reader of links nor the page says so. A page is found
+    without its `.html`, as the site serves it, and 404.html answers at any
+    address, so it is judged as if it were at one below the root."""
     loaded = Loaded()
     loaded.feed(open(page, encoding="utf-8").read())
+    here = os.path.relpath(os.path.dirname(page), out)
+    if os.path.relpath(page, out) == "404.html":
+        here = "any/address"
     gone = []
     for name in loaded.names:
         if re.match(r"[a-z][a-z0-9+.-]*:|//", name):
             continue
         path = name.partition("#")[0].partition("?")[0]
-        at = path.lstrip("/") if path.startswith("/") else os.path.join(os.path.relpath(os.path.dirname(page), out), path)
-        if not os.path.isfile(os.path.normpath(os.path.join(out, at))):
+        if not path:
+            continue
+        at = os.path.normpath(os.path.join(out, path.lstrip("/") if path.startswith("/") else os.path.join(here, path)))
+        if not any(os.path.isfile(f) for f in (at, at + ".html", os.path.join(at, "index.html"))):
             gone.append(name)
     return gone
 
@@ -3226,7 +3234,9 @@ def build():
         rel = os.path.relpath(path, os.path.join(ROOT, "content"))
         key = rel[:-5].replace(os.sep, "/")
         depth = key.count("/")
-        base = "../" * depth or "./"
+        # The 404 page answers at any address, docs/nope's too, where a name
+        # relative to the root finds nothing: it was served unstyled there.
+        base = "/" if key == "404" else "../" * depth or "./"
         meta, body = read_page(path)
         body = render_code_blocks(body)
         body, toc = headings(body)
@@ -3315,20 +3325,20 @@ def build():
             if not os.path.exists(os.path.join(OUT, dep[2:])):
                 raise SystemExit(f"  {name} imports {dep}, which the build did not write")
 
-    # And every file a page's own tags load.
-    for dirpath, _, names in os.walk(OUT):
-        for name in names:
-            if name.endswith(".html"):
-                page = os.path.join(dirpath, name)
-                for gone in missing_files(OUT, page):
-                    raise SystemExit(f"  {os.path.relpath(page, OUT)} loads {gone}, which the build did not write")
-
     install_script()
     install_ps1()
 
     brief, full = llms_texts()
     open(os.path.join(OUT, "llms.txt"), "w", encoding="utf-8").write(brief)
     open(os.path.join(OUT, "llms-full.txt"), "w", encoding="utf-8").write(full)
+
+    # And every file a page's own tags load, now that all of them are written.
+    for dirpath, _, names in os.walk(OUT):
+        for name in names:
+            if name.endswith(".html"):
+                page = os.path.join(dirpath, name)
+                for gone in missing_files(OUT, page):
+                    raise SystemExit(f"  {os.path.relpath(page, OUT)} loads {gone}, which the build did not write")
 
     print(f"built {len(pages)} pages -> {os.path.relpath(OUT, REPO)}")
     print(f"  sizes held against web/fennec.wasm; the toolchain here: {rustc_version()}")

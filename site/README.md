@@ -196,7 +196,10 @@ pair revalidates: a stale module under a stable name would silently be the
 wrong engine. A page's text is never rewritten, only the files its tags load
 (`hashed_names`): the site's own `fennec.js`, which draws the mark, took a
 hashed name of its own, and while every place of a page was rewritten each
-`./fennec.js` of a docs sample named the drawing instead of the client.
+`./fennec.js` of a docs sample named the drawing instead of the client. A
+page whose tag loads a file the build did not write is refused by name
+(`missing_files`). The 404 page names its files from the root (`/styles.css`),
+as it answers at any address: with `./` it was served unstyled below the root.
 
 ## Layout
 
