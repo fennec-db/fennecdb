@@ -684,14 +684,16 @@ which says why each has none:
   router's own as a node answers again (A node back), or `POST
   /_shard/replicas`. As the node answers again, the tenants it lost follow
   their new primaries from it, and the replica copies it held are their
-  tenants' again, from the files it has: killed or cut off, it keeps each
-  file's identity, and the router names it. A copy whose tenant was given
-  another elsewhere meanwhile stays on the node, unlisted, and is that
-  tenant's copy again when a repair next needs one there. One is refused,
-  and listed (Files left on nodes), where the file is not the one the
-  router left -- put there by hand, restored -- or its node ran a version
-  from before this as it was killed. A node gone for good: `POST
-  /_shard/replicas` gives them copies on the nodes left.
+  tenants' again, from the files it has: killed or cut off, while a repair
+  was attaching the copy too, it keeps each file's identity, and the router
+  names it. A copy whose tenant was given another elsewhere meanwhile stays
+  on the node, unlisted, and is that tenant's copy again when a repair next
+  needs one there; its tenant deleted, it stays unlisted too (Known gaps).
+  One is refused, and listed (Files left on nodes), where the file is not
+  the one the router left -- put there by hand, restored -- where its node
+  ran a version from before this as it was killed, or where the kill fell in
+  one of the moments that leave a file no identity (Known gaps). A node gone
+  for good: `POST /_shard/replicas` gives them copies on the nodes left.
 - **A replica that did not take**: `tenant `t` has no replica yet: `eu-b`
   answered 503 ...; a repair tries again`, or `did not answer`. The router
   tries again by itself 2, 4, 8 s ... later, up to a minute apart, eight
@@ -1696,6 +1698,23 @@ binary or an image whose `--version` says it.
   So does a move's detached copy whose `DELETE` failed. Noting both under
   the identity the router recorded is proposed (docs/design/tenants.md, *A
   detached copy taken back by its identity*).
+- **A node killed in the moment a file has no identity.** An old primary's
+  file, and a new copy's, has none between two renames as it is first made
+  to follow, a millisecond or less; a move's target, from its file's rename
+  until its directory is synced. The file is listed as left on its node,
+  `carries no identity` in its why, and is an interrupted copy, not a file
+  of another's: where the directory places neither the tenant nor its
+  replica there, remove it (`DELETE /_admin/tenants/<t>` on the node) and
+  ask for a repair. A copy that followed once is at no point without one. A
+  power loss, not a kill, may take an identity written in the seconds before
+  it, which no fsync covers: listed and removed the same way.
+- **A deleted tenant's extra copy.** A copy a failed-over node still holds,
+  its tenant's replica placed elsewhere while it was down, is known to the
+  directory by its identity alone, which a `DELETE` of the tenant forgets:
+  nothing lists or removes the file after, its rows stay on the node, and a
+  create of the name there is answered 409. Before deleting such a tenant,
+  or after, look for the name in each node's `GET /_admin/tenants` and
+  `DELETE /_admin/tenants/<t>` where the directory does not place it.
 - **No scrape-only token.** `/_metrics` takes a node's data or admin token,
   a router's `--token`.
 - **No per-tenant replica lag** on a node's `/_metrics`

@@ -521,9 +521,11 @@ thread_local! {
     static FAILS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     /// What a test does at each step: takes the directory as a node killed
     /// there leaves it.
-    static AT: std::cell::RefCell<Option<Box<dyn Fn(&'static str)>>> =
-        const { std::cell::RefCell::new(None) };
+    static AT: std::cell::RefCell<Option<AtStep>> = const { std::cell::RefCell::new(None) };
 }
+
+#[cfg(test)]
+type AtStep = Box<dyn Fn(&'static str)>;
 
 /// An import's side file as its image is written into it, noting whether
 /// a write failed: the disk's refusal is a 500, the image's a 400.

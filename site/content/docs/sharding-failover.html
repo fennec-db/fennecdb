@@ -271,8 +271,9 @@ and gives a new one when a follow changes it; a promotion ends the file's
 following, and its identity with it, until a move's freeze gives it
 another. The node's own rewrites of the file — a <code>compact</code>, a
 replica taking its primary's image — keep the identity, whenever the node is
-killed, so a replica's node back from a crash has its copy taken up again
-from the file it holds. A router may propose one with the <code>Fennec-Instance</code>
+killed, and a copy killed as it is told to follow carries the old identity
+or the new, both of which its router knows, so a replica's node back from a
+crash has its copy taken up again from the file it holds. A router may propose one with the <code>Fennec-Instance</code>
 header, which is what it notes for a call that went unanswered. A file put
 in place while the node did not hold it — a restore, a hand, an older
 binary making it again — carries none, and so does a standby's copy of a

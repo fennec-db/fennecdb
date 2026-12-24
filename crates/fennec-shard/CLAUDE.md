@@ -99,13 +99,19 @@ repairs a failed attach under the claim;
 `fennec_router_tenants_unreplicated` counts uncopied. A file left is a
 `leftovers` row (`fennec_router_files_left`) with its ids
 (`fennec_http::instance`, bound to the file by its inode and birth time,
-never by a Unix device number, which a restart may change, and to each image
-the node is about to rename over it before it does (`Sink::on_swap`,
-`instance::swapping`), so a kill at any point leaves the file its id); the
-node deletes it, or follows over it at an attach's 409, only
-while it holds the id recorded (`Tenants::reclaim`, `files`), under its
-slot; no id, never. `<t>.instance` of an open tenant is read and written
-under `Tenant::bound`'s lock, which a swap holds without the slot. A row noted under an id is forgotten on its node's
+never by a Unix device number, which a restart may change); the node deletes
+it, or follows over it at an attach's 409, only while it holds the id
+recorded (`Tenants::reclaim`, `files`), under its slot; no id, never. A kill
+leaves a copy's file an id its router knows at every point: each image is
+named beside the file before it is renamed over it (`Sink::on_swap`,
+`instance::swapping`), a follow turns the id in one rename just before
+`.follows`' (`instance::turn`), never put away first, and a create names its
+file before the file has the tenant's name (`stamp_beside`). Left: an old
+primary's, or a copy's not following yet, between those two renames, and an
+install's until its stamp. `<t>.instance` of an open tenant is read and
+written under `Tenant::bound`'s lock, which a swap holds without the slot,
+and of one let go only once `<file>.lock` is had, which a compact beside may
+hold past the tenant. A row noted under an id is forgotten on its node's
 word alone, never on a listing that lacks it (`look_at_leftovers`).
 
 **[A tenant's hook secrets are its file's, relayed by the router and kept
