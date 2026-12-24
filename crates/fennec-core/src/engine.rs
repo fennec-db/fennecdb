@@ -15820,7 +15820,11 @@ impl Database {
         l: &'a Lookup,
         list: Option<&'a [Column]>,
     ) -> Result<Vec<Step<'a>>> {
-        let mut steps: Vec<Step<'a>> = Vec::new();
+        // Room for the chain and no more: a vector's first push makes room
+        // for four, and a step is 576 bytes, so a chain of one asked for
+        // 1 728 it never used, of the 48 126 a page of ten parents allocates.
+        let depth = std::iter::successors(Some(l), |s| s.next.as_deref()).count();
+        let mut steps: Vec<Step<'a>> = Vec::with_capacity(depth);
         let mut above = match list {
             Some(list) => Above::Rows(parent, list),
             None => Above::Docs(parent),
