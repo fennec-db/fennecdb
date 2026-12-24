@@ -515,10 +515,13 @@ nothing reaches a registry before the notes have had a read.
    `image (manifest)`, the job that makes the image's `X.Y.Z`:
    `gh release edit vX.Y.Z --draft=false` (with `--latest=false` where
    `X.Y.Z` is not the newest release: a patch to an older minor, [A
-   security release](#a-security-release)). A candidate is published as a
-   pre-release and never Latest: `gh release edit vX.Y.Z-rc.N --draft=false
-   --prerelease --latest=false` (its draft is a pre-release already; the
-   flags say so again). Published without them a candidate would be
+   security release](#a-security-release)). Until a release or a candidate
+   has gone to npm through them, make npm's four trusted publishers again
+   first, no more than two days before (*Once: the registries' side*, npm).
+   A candidate is published as a pre-release and never Latest: `gh release
+   edit vX.Y.Z-rc.N --draft=false --prerelease --latest=false` (its draft
+   is a pre-release already; the flags say so again). Published without
+   them a candidate would be
    GitHub's Latest, and `install.sh` and `install.ps1`, which read
    `releases/latest/download/SHA256SUMS`, would install it for everyone;
    `packages.yml`'s `github-latest` puts Latest back on the newest X.Y.Z
@@ -1202,11 +1205,14 @@ a page is the candidate's, and a visitor reads:
   names are that release's too. The pull request that writes a release's
   version moves `APP_RELEASE` to it by hand (`make version` does not), or
   the build refuses;
-- on the install page, that its commands install release `1.0.0-rc.N`,
-  where `install.sh` and `install.ps1` install GitHub's Latest, the
-  release before it (step 4), and Homebrew that release too;
-  `FENNEC_VERSION=1.0.0-rc.N`, which both pages name, is what installs
-  the candidate;
+- on the install page, which of its commands give which: the scripts,
+  Homebrew and the package managers GitHub's Latest, the release before the
+  candidate (step 4), and the `.deb`, `.rpm`, tarball and image lines
+  `1.0.0-rc.N`, which `FENNEC_VERSION=1.0.0-rc.N`, named on both pages, has
+  a script install (`{{install_note}}` in `site/build.py`). What the
+  scripts and the programs they install print, in the Quickstart, the
+  download page's scene, the shell page's first step and the home page's SQL
+  session, says that release's number (`{{latest}}`);
 - on the comparison pages, that fennecdb is at version `1.0.0-rc.N`.
 
 The site's build reads those pages at a candidate's version as at a
@@ -1542,10 +1548,9 @@ pasting each when asked (the `.p12` and the `.p8` as base64):
       gh secret set "$s" --env desktop-signing -R fennec-db/fennecdb
     done
 
-A release whose server has `--studio` and `--exit-on-stdin-close` (0.1.12 and
-after) is then signed and its DMG attached with `gh workflow run desktop.yml
---ref main -f release=v0.1.12` (step 5 above), instead of the unsigned DMG
-the same dispatch attaches while the Environment has no secrets. The job's first step reads the Environment's rules back and
+A release after 0.2.0 is then signed and its DMG attached with `gh workflow
+run desktop.yml --ref main -f release=vX.Y.Z` (step 5 above), instead of the
+unsigned DMG the same dispatch attaches while the Environment has no secrets. The job's first step reads the Environment's rules back and
 stops unless they are the above, where GitHub lets its token read them; it
 may not be able to (the Environments API asks for administration rights, which
 a workflow's token is not given), so the order above is what stands behind it.
@@ -1604,8 +1609,16 @@ first version goes out with a token:
    limit it to `main` and `v*` tags with the NuGet section's three
    commands, naming `npm` where they name `nuget`.
 
-Steps 3 to 5 were done for the four packages after 0.2.0, so the release
-after it is the first they take by the workflow's identity alone.
+npm drops a connection through which nothing was published within two days
+of its making: it can then be neither used nor edited, only deleted and made
+again. Steps 3 to 5 were done for the four packages on 2026-11-11, after
+0.2.0, so those four are gone: make each again (step 3) within the two days
+before the next release or candidate is *published* (step 4 of *A release*,
+not its tag), whose packages are the first they take by the workflow's
+identity alone, and which keeps them for good. Where the `npm` job failed
+with `ENEEDAUTH`, make them again, then `gh run rerun <run> --failed -R
+fennec-db/fennecdb`: the other registries have their packages, and it sends
+none twice.
 
 **NuGet.** By trusted publishing: the package is packed and used by a job
 that cannot publish (`nuget-pack`), and pushed by one that holds only
@@ -1834,9 +1847,3 @@ a tag ruleset on `v*` restricting creations and deletions with the
 repository's admins as its bypass, and a second restricting updates with
 none. A tag pushed by mistake is never moved: the owner deletes it, or the
 next version replaces it.
-
-**After the first publish.** The docs install what a registry holds: PyPI's
-`fennecdb` since 0.1.5 (`pip install "fennecdb[langchain]"`). Until
-`@fennecdb/web` is on npm the React example imports `sync` from
-`./fennec.js`; then from `@fennecdb/web`, with `npm install @fennecdb/web
-@fennecdb/react` beside it.

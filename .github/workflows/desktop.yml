@@ -75,7 +75,7 @@ name: desktop
 # between a secret and a job without rules. The job still ends at its next step
 # if a secret is missing.
 #
-# Started by hand with a release's tag (`release: v0.1.12`), the signing job
+# Started by hand with a release's tag (`release: vX.Y.Z`), the signing job
 # bundles that release's server (its SHA-256 checked against the release's
 # SHA256SUMS), builds the app signed and notarized, holds the result to what
 # Gatekeeper would (codesign, spctl, stapler) and to the same hook check the
@@ -668,7 +668,7 @@ jobs:
           set -eu
           re='^v?[0-9]+\.[0-9]+\.[0-9]+$'
           if [ -n "$RELEASE" ] && ! [[ $RELEASE =~ $re ]]; then
-            echo "::error::release is a tag such as v0.1.12"
+            echo "::error::release is a tag such as v0.2.0"
             exit 1
           fi
           echo "version=${RELEASE#v}" >> "$GITHUB_OUTPUT"
@@ -812,7 +812,7 @@ jobs:
         run: |
           set -eu
           re='^v?[0-9]+\.[0-9]+\.[0-9]+$'
-          [[ $RELEASE =~ $re ]] || { echo "::error::release is a tag such as v0.1.12"; exit 1; }
+          [[ $RELEASE =~ $re ]] || { echo "::error::release is a tag such as v0.2.0"; exit 1; }
           version="${RELEASE#v}"
           for dmg in dist/*.dmg; do
             mv "$dmg" "dist/fennec-studio-v$version-$(basename "$dmg")"

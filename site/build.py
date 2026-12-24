@@ -449,6 +449,58 @@ def headings(body):
 LINK_RE = re.compile(r'(href=")(?!https?:|mailto:|data:|#)([^"#]*?)\.html(#[^"]*)?(")')
 
 
+# The tags that load a file, and one as such a tag names it:
+# `href="./styles.css"`, `src="../images/studio-grid-dark.webp"`. A link a
+# reader follows (`<a>`) loads none: one to the stable `fennec.js` is the
+# module's.
+LOADING = ("link", "script", "img", "source", "video")
+ASSET_RE = re.compile(r'(?P<at><(?:' + "|".join(LOADING) + r')\b(?:[^<>"]|"[^"]*")*?\s(?:href|src|poster)="(?:\.{1,2}/)*)'
+                      r'(?P<name>[^"?#:]+)"')
+
+
+def hashed_names(page, assets):
+    """`page` with the files its tags load named by their hash (`assets`,
+    plain name to hashed), and its text as written. The docs are full of
+    those names: `./fennec.js` in an example is the client's module, where
+    the site's own `fennec.js` draws the mark, and while every place of a
+    page was rewritten each sample importing the client named the drawing's
+    file, `fennec.<hash>.js`, which no package holds."""
+    return ASSET_RE.sub(lambda m: f'{m["at"]}{assets.get(m["name"], m["name"])}"', page)
+
+
+class Loaded(html.parser.HTMLParser):
+    """Every file a page's tags load, by the name they give it."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.names = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in LOADING:
+            for k, v in attrs:
+                if k in ("href", "src", "poster") and v:
+                    self.names.append(v)
+                elif k == "srcset" and v:
+                    self.names += [part.split()[0] for part in v.split(",") if part.split()]
+
+
+def missing_files(out, page):
+    """The files the built `page` loads that `out` does not hold: a tag
+    `hashed_names` passed over keeps the plain name, which no file has, and
+    neither the reader of links nor the page says so."""
+    loaded = Loaded()
+    loaded.feed(open(page, encoding="utf-8").read())
+    gone = []
+    for name in loaded.names:
+        if re.match(r"[a-z][a-z0-9+.-]*:|//", name):
+            continue
+        path = name.partition("#")[0].partition("?")[0]
+        at = path.lstrip("/") if path.startswith("/") else os.path.join(os.path.relpath(os.path.dirname(page), out), path)
+        if not os.path.isfile(os.path.normpath(os.path.join(out, at))):
+            gone.append(name)
+    return gone
+
+
 def clean_links(html):
     def sub(m):
         open_, path, frag, close = m.group(1), m.group(2), m.group(3) or "", m.group(4)
@@ -569,8 +621,11 @@ def filled(raw, page=None):
     number wherever the page says `{{version}}`, from the one place
     `make version` writes it (the workspace's Cargo.toml), so a release moves
     the install lines, the image's tag and the sample output with it; the
-    docs index's map of every page; the HTTP endpoint page's tabs of
-    languages; and, for a page that was split (`page` is its NAV key), the
+    docs index's map of every page; `{{latest}}`, the release GitHub calls
+    Latest, which the scripts, Homebrew and a package manager asked for no
+    version give and whose number their programs print -- the workspace's
+    own, or at a candidate the release before it; the HTTP endpoint page's
+    tabs of languages; and, for a page that was split (`page` is its NAV key), the
     script that sends a reader to where a section went (`{{moved_script}}`);
     and a FennecQL example's tabs of the same query in each SDK's builder
     (`{{builder "case" ...}}` over the block, `builder_tabs.py`), each case
@@ -592,7 +647,15 @@ def filled(raw, page=None):
             ) if candidate else ""
     sums = (f" (in release {app}'s, not the candidate's: the first line takes "
             f"<code>https://github.com/fennec-db/fennecdb/releases/download/v{app}/SHA256SUMS</code>)") if candidate else ""
+    v = workspace_version()
+    install = (f"The scripts, Homebrew and a package manager asked for no version install release <b>{app}</b>, "
+               f"GitHub's Latest, and print its number. The .deb, .rpm, tarball and image lines here are "
+               f"<b>{v}</b>'s, a release candidate, which the script installs too: "
+               f"<code>curl -fsSL https://fennecdb.com/install.sh | FENNEC_VERSION={v} sh</code>.") if candidate else (
+               f"The commands here install release <b>{v}</b>, so what they print is what that release prints.")
     return (raw.replace("{{app_note}}", note).replace("{{app_sums}}", sums)
+               .replace("{{install_note}}", install)
+               .replace("{{latest}}", app)
                .replace("{{app_version}}", app)
                .replace("{{version}}", workspace_version())
                .replace("{{docs_map}}", docs_map()))
@@ -3017,9 +3080,9 @@ def build():
     # to import, so they have to keep resolving; the hashed copies are what
     # the site itself loads, and those can be cached forever. Only the hashed
     # pair is minified -- whoever follows a link from the docs gets readable
-    # source. They are deliberately kept out of `assets`: that dict drives a
-    # page-wide replace and the docs are full of `./fennec.js` inside code
-    # examples, which must not be rewritten.
+    # source. They are kept out of `assets`, which names what a page's own
+    # tags load (`hashed_names`): no page loads the engine itself, the
+    # search's and the playground's scripts do, by these names.
     #
     # fennec.js imports builder.js and http.js, and client.js the two of
     # them: each module's hashed copy imports the others' hashed copies,
@@ -3201,8 +3264,7 @@ def build():
         page = page.replace("{{scarp}}", SCARP)
         page = page.replace("{{mark}}", MARK).replace("{{mark_detail}}", MARK_DETAIL)
 
-        for plain, hashed in assets.items():
-            page = page.replace(plain, hashed)
+        page = hashed_names(page, assets)
         page = clean_links(page)
 
         dest = os.path.join(OUT, key + ".html")
@@ -3252,6 +3314,14 @@ def build():
         for dep in re.findall(r"""(?:from\s*|import\s*\(\s*)["'](\./[^"']+)["']""", body):
             if not os.path.exists(os.path.join(OUT, dep[2:])):
                 raise SystemExit(f"  {name} imports {dep}, which the build did not write")
+
+    # And every file a page's own tags load.
+    for dirpath, _, names in os.walk(OUT):
+        for name in names:
+            if name.endswith(".html"):
+                page = os.path.join(dirpath, name)
+                for gone in missing_files(OUT, page):
+                    raise SystemExit(f"  {os.path.relpath(page, OUT)} loads {gone}, which the build did not write")
 
     install_script()
     install_ps1()

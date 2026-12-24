@@ -495,8 +495,12 @@ def main():
     # release's zip, whose checksum swift-binary.yml writes beside it
     # (integrations/swift/set-binary.sh) before the tag is made.
     sub("Package.swift", r'^let release = "[^"]+"', f'let release = "{v}"')
-    # The README the package's users read names the release it was written for.
+    # The READMEs the packages' users read name the release they were
+    # written for. Kotlin's said 0.1.7, which Maven Central never had under
+    # its name, from the rename until 1.0.0-rc.1.
     sub("integrations/swift/README.md", r'(\.package\(url: "https://github\.com/fennec-db/fennecdb", from: )"[^"]+"', rf'\g<1>"{v}"')
+    for artifact in ("fennecdb-android", "fennecdb"):
+        sub("integrations/kotlin/README.md", rf'^(implementation\("com\.fennecdb:{artifact}:)[^"]+"', rf'\g<1>{v}"')
     changelogs(v)
     examples(v)
     print(f"version {v}: Cargo.toml (the workspace and {crates} crates), "

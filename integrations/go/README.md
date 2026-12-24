@@ -11,7 +11,7 @@ published as `github.com/fenecdb/fenec/integrations/go`, before the
 repository became `fenecdb`, and v0.1.12 as
 `github.com/fenecdb/fenecdb/integrations/go`, before fenecdb became
 fennecdb; each declares its path: an app on one of them keeps importing it,
-and moves to the new path with the first release that declares it.
+and moves to the new path with v0.2.0, the first release that declares it.
 
 ```go
 import fennecdb "github.com/fennec-db/fennecdb/integrations/go"

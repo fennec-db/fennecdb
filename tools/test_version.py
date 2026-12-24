@@ -409,6 +409,8 @@ def forms(v, py, peer):
         "integrations/dart/fennecdb_flutter/CHANGELOG.md": notes,
         "Package.swift": [f'\nlet release = "{v}"\n'],
         "integrations/swift/README.md": [f'.package(url: "https://github.com/fennec-db/fennecdb", from: "{v}")'],
+        "integrations/kotlin/README.md": [f'\nimplementation("com.fennecdb:fennecdb-android:{v}")',
+                                          f'\nimplementation("com.fennecdb:fennecdb:{v}")'],
         "examples/web-local/package.json": [f'\n    "@fennecdb/web": "^{v}"'],
         "examples/react/package.json": [f'\n    "@fennecdb/web": "^{v}"', f'\n    "@fennecdb/react": "^{v}"'],
         "examples/node-server/package.json": [f'\n    "@fennecdb/web": "^{v}"'],
@@ -816,8 +818,29 @@ def the_sites_build_takes_a_candidate():
                 assert f"releases/download/v{build.APP_RELEASE}/SHA256SUMS" in page.split("The app</h3>")[1], "the app's sums"
                 assert f"fennec-v{v}-aarch64-apple-darwin.tar.gz" in page, "the server's files name the candidate"
                 assert page.count(f"/v{build.APP_RELEASE}/SHA256SUMS") == 1 and f"v{v}/SHA256SUMS" in page
+                # And which command gives which: the scripts Latest, whose
+                # number they print, the files named here the candidate.
+                assert 'data-scenes="install" data-version="%s"' % build.APP_RELEASE in page
+                ways = build.filled((HERE.parent / "site/content/docs/install.html").read_text(encoding="utf-8"), "docs/install")
+                assert f"install release <b>{build.APP_RELEASE}</b>" in ways and f"<b>{v}</b>'s, a release candidate" in ways
+                assert f"| FENNEC_VERSION={v} sh</code>" in ways and f"fennecdb_{v}-1_amd64.deb" in ways
+                assert f"install release <b>{v}</b>" not in ways, "the scripts give Latest"
+                start = build.filled((HERE.parent / "site/content/docs/quickstart.html").read_text(encoding="utf-8"), "docs/quickstart")
+                last = build.APP_RELEASE
+                for line in (f"Installed fennecdb {last} (", f"(fennec-server {last})", f"fennec-server {last}: notes.fennec ",
+                             f"fennec-http {last} listening on: http://127.0.0.1:8080 ", f"fennec-server:{v} ",
+                             f"fennec-server {v}: /data/notes.fennec ", f"fennec-http {v} listening on: http://0.0.0.0:8080 "):
+                    assert line in start, line
+                assert f"the latest release, v{last}, and picks" in page and f"fennec-server {last} starts" in page
+                assert f'releases/tag/v{last}">release</a>\nby a browser' in ways, "the DMG's release"
+                assert f"releases/download/v{last}/SHA256SUMS" in ways.split('id="checking"')[1], "the app's sums"
+                for doc in ("index", "docs/shell"):
+                    said = build.filled((HERE.parent / f"site/content/{doc}.html").read_text(encoding="utf-8"), doc)
+                    assert f"\nfennecdb {build.APP_RELEASE} " in said.replace(">", "\n") and f"fennecdb {v} " not in said, doc
             else:
                 assert all(a.startswith(f"releases/download/v{v}/fennec-studio-v{v}-") for a in apps) and "fennec studio is from release" not in page, apps
+                ways = build.filled((HERE.parent / "site/content/docs/install.html").read_text(encoding="utf-8"), "docs/install")
+                assert f"The commands here install release <b>{v}</b>" in ways and "a release candidate" not in ways
     finally:
         build.workspace_version = workspace
         build.APP_RELEASE = app_at_start

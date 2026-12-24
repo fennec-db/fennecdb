@@ -98,7 +98,7 @@ A node, its disk or a backup cannot mint a token.
 cargo build --release -p fennec-server -p fennec-shard   # from the repository's root
 cd examples/saas
 npm install
-npm install --no-save ../../web   # this checkout's client: 0.1.10 on npm has no db.batch yet
+npm install --no-save ../../web   # this checkout's client, as its server and router are
 npm run dev      # three nodes and the router over data/dev, Trellis on :3000,
                  # the mock identity provider on :3001, the demo organisation seeded
 ```

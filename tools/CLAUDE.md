@@ -117,7 +117,8 @@ every `fennec-*` crate `[workspace.dependencies]` versions too, read from
 `Cargo.toml`, never a list of names, and no member keeping its own; and
 whatever reads a version back takes both, the claims of the site's build
 too, whose pages name the tree's version, a candidate's as a release's,
-the studio app's files excepted: `APP_RELEASE`, which a release's version PR moves)
+the studio app's files and what the install scripts give and print
+(`{{latest}}`) excepted: `APP_RELEASE`, which a release's version PR moves)
 -- and `packages.yml`'s
 `github-latest` puts Latest back on the newest published X.Y.Z whatever
 was published, a patch to an older minor or a candidate; npm's `latest`

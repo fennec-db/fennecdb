@@ -3424,7 +3424,7 @@ jobs:
   # took 16.7), and `bucket_credentials`, the container's credentials (15.5
   # and 15.1 s where `tz`'s took 18.3 and 17.2: about 10 s here), and `jwt`
   # and `sealed` (17.4 s each of a Mac's CPU), and `sync_stream`, a
-  # replica's stream (27.1 s of a Mac's CPU where `tz`'s took 21.4, both
+  # replica's stream (37.1 s of a Mac's CPU where `tz`'s took 38.0, both
   # beside other builds). So a commit slowing every run alike meets
   # `fennecql`'s cap at 8.2 times that, the twenty 51 minutes at most and
   # the build, inside this timeout.
