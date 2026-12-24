@@ -22536,7 +22536,10 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
 /// past a dropped place, picked once a query at the call. Not inside
 /// `order_ids`: any test or copy beside its loop there -- a loop of its
 /// own, a generic copy, a call out of line -- moved its registers and took
-/// 1 to 11 instructions a row from every other collection's order.
+/// 1 to 11 instructions a row from every other collection's order. Itself out
+/// of line natively: in its caller's frame it moved those of the sort below
+/// to where one Linux build took half as long again at it
+/// (docs/design/quotas.md#where-a-frame-lies).
 #[cfg_attr(target_arch = "wasm32", inline(always))]
 #[cfg_attr(not(target_arch = "wasm32"), inline(never))]
 fn order_ids_of(c: &Collection, ids: &[DocId], keys: &[OrderKey], k: usize) -> Result<Vec<DocId>> {
@@ -22680,7 +22683,7 @@ fn few(k: usize) -> usize {
 /// The rows a page is one of, at the least, for it to be cut to where its keys
 /// are long. On an M1 a page a twenty-fourth of 200 000 rows by texts of a
 /// kilobyte took 6 to 13% longer cut than whole, and one by three keys more
-/// from a fiftieth on; on Linux it takes half as long.
+/// from a fiftieth on; on Linux it takes a third less time.
 #[cfg(not(target_arch = "wasm32"))]
 const PART: usize = match cfg!(target_vendor = "apple") {
     true => 50,
