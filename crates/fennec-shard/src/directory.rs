@@ -1497,19 +1497,6 @@ impl Directory {
             .flatten()
     }
 
-    /// Each node this router placed a file of `tenant` on under an identity
-    /// it learned, and that identity (`files`), by node: the tenant's
-    /// primary, its replica, and where either was before, whether or not
-    /// the file is there still.
-    pub fn placed_files(&self, tenant: &str) -> Result<Vec<(String, u64)>> {
-        let sql = "get files select node, instance where tenant = $1 order node";
-        let of = Value::Text(tenant.into());
-        let found = rows_with(&read(&self.db), "files", sql, &[of])?;
-        Ok((found.iter())
-            .filter_map(|(_, r)| Some((text(&r[0]), fennec_http::instance::parse(&text(&r[1]))?)))
-            .collect())
-    }
-
     /// Records the identity `tenant`'s file on `node` carries, as its node
     /// answered the call that made or changed it -- or forgets it, `None`
     /// -- unsynced: the write at once after it -- a replica's record, a
@@ -3713,14 +3700,8 @@ mod tests {
         for node in ["n1", "n2", "n3"] {
             assert_eq!(d.copy_following("acme", node, "n3"), None, "{node}");
         }
-        let named: Vec<(String, u64)> = [("n1", 0xa1), ("n2", 0xb2), ("n3", 0xc4), ("n4", 0xd4)]
-            .map(|(n, id)| (n.to_string(), id))
-            .into();
-        assert_eq!(d.placed_files("acme").unwrap(), named);
-        d.note_placed("acme", "n2", None, None).unwrap();
-        assert_eq!(d.placed_files("acme").unwrap().len(), 3);
         d.remove_tenant("acme").unwrap();
-        assert_eq!(d.placed_files("acme").unwrap(), []);
+        assert_eq!(d.placed_instance("acme", "n2"), None);
     }
 
     /// A promotion lands whole: its placement, the identity it minted, the

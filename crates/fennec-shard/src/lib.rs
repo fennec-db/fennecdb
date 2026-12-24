@@ -6865,7 +6865,7 @@ impl Router {
                 }
             }
         }
-        let left = self.take_back_placed(tenant, &gone, left)?;
+        let left = self.take_back_placed(tenant, &gone, left);
         self.forget_tenant(tenant, &left)?;
         Ok(Response::empty(204))
     }
@@ -6882,17 +6882,23 @@ impl Router {
         tenant: &str,
         gone: &[&str],
         mut left: Vec<FileLeft>,
-    ) -> Outcome<Vec<FileLeft>> {
-        let placed = self.read_dir().placed_files(tenant).map_err(internal)?;
-        for (node, id) in placed {
-            if gone.contains(&node.as_str()) {
-                continue;
-            }
+    ) -> Vec<FileLeft> {
+        // By node, each by its key: `files` is hashed by no tenant.
+        let placed: Vec<(String, Node, u64)> = {
+            let dir = self.read_dir();
+            (dir.nodes().iter())
+                .filter(|(name, _)| !gone.contains(&name.as_str()))
+                .filter_map(|(name, n)| {
+                    let id = dir.placed_instance(tenant, name)?;
+                    Some((name.clone(), n.clone(), id))
+                })
+                .collect()
+        };
+        for (node, n, id) in placed {
             if let Some(l) = left.iter_mut().find(|l| l.node == node) {
                 l.instances.push(id);
                 continue;
             }
-            let Ok(n) = self.node(&node) else { continue };
             // What a file noted there already carries is named with it.
             let mut instances = self.image_left(tenant, &node, Some(id)).instances;
             // Asked first: a node down holds the delete no longer than that.
@@ -6922,7 +6928,7 @@ impl Router {
                 instances,
             });
         }
-        Ok(left)
+        left
     }
 
     /// `tenant`, deleted, out of the directory, each of its files that

@@ -1040,7 +1040,7 @@ impl Router {
         }
         // And whatever this directory's nodes hold of it, from before it
         // moved to that region.
-        let left = self.take_back_placed(tenant, &[], Vec::new())?;
+        let left = self.take_back_placed(tenant, &[], Vec::new());
         self.forget_tenant(tenant, &left)?;
         Ok(Response::empty(204))
     }

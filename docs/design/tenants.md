@@ -2219,7 +2219,7 @@ another since.
 
 **A delete takes the tenant's file back from every node the directory names
 one on, before it forgets what names it** (`Router::delete`,
-`take_back_placed`, `Directory::placed_files`, `remove_tenant_with`).
+`take_back_placed`, `Directory::remove_tenant_with`).
 *Found by the review of the change that named the swaps.* A tenant on n1 with
 its replica on n2, n2 killed, the replica placed on n3, n2 back with its copy:
 `DELETE /_shard/tenants/<t>` asked n1 and n3, answered 204 and dropped the
@@ -2243,7 +2243,8 @@ they were, a router stopped there forgot the replica's file as well. Rejected:
 every file noted in the block and forgotten as it goes, a synced write more a
 file for every delete, where this one writes what it wrote. A delete costs a
 call for each node the tenant was on once and is not now, none where it never
-moved.
+moved; the rows are read by their keys, a node at a time, as `files` is hashed
+by no tenant.
 
 The global router's delete of a tenant at home in a region keeping its own
 directory asks the global directory's nodes the same, once that region's router
