@@ -2636,7 +2636,7 @@ fn bound_before(r: &Reader, was: &[String]) -> bool {
 
 /// Whether a node's word on a tenant's lineage says its file holds its
 /// primary's history (`"ready"`): `None` from a node that does not say.
-fn ready_in(body: &[u8]) -> Option<bool> {
+pub(crate) fn ready_in(body: &[u8]) -> Option<bool> {
     crate::fields_of(body)
         .into_iter()
         .find_map(|(k, v)| match (k.as_str(), v) {

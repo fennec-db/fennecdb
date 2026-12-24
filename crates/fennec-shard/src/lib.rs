@@ -4979,7 +4979,10 @@ impl Router {
         let why = node.and_then(|n| {
             let target = format!("/_admin/tenants/{tenant}");
             match self.pool.call(&n.addr, "DELETE", &target, &n.token, b"") {
-                Ok((204 | 404, _)) => None,
+                Ok((204 | 404, _)) => {
+                    self.forget_placed(tenant, &on);
+                    None
+                }
                 Ok((status, body)) => Some(format!("`{on}` answered {status}: {}", words(&body))),
                 Err(e) => Some(format!("`{on}` did not answer: {e}")),
             }
@@ -5079,13 +5082,26 @@ impl Router {
             return Reclaimed::Later(wait, said(node, &answer));
         }
         match &answer {
-            Ok((200, _)) => Reclaimed::Gone,
+            Ok((200, _)) => {
+                self.forget_placed(tenant, node);
+                Reclaimed::Gone
+            }
             // The node's judgment, naming what the file carries: another
             // file, or one it cannot vouch for (`null`).
             Ok((409, b)) if fields_of(b).iter().any(|(k, _)| k == "instance") => {
                 Reclaimed::Other(said(node, &answer))
             }
             _ => Reclaimed::Kept(said(node, &answer)),
+        }
+    }
+
+    /// Forgets that the directory names a file of `tenant` on `node`, which
+    /// said it holds none now: its `DELETE` answered 204 or 404, or its
+    /// take-back 200. Named still, a delete of the tenant while that node is
+    /// down waited for it and noted a file that is not there.
+    pub(crate) fn forget_placed(&self, tenant: &str, node: &str) {
+        if let Err(e) = self.write_dir().forget_placed(tenant, node) {
+            fennec_http::log!("tenant `{tenant}`'s file on `{node}`, gone, stays recorded: {e}");
         }
     }
 
@@ -5535,11 +5551,11 @@ impl Router {
     /// copy of the very file the tenant is served from
     /// ([`directory::Directory::copy_following`]), so it holds no write its
     /// primary does not. A copy from before a failover or a move since
-    /// stays, as an old primary's file does; and so does any while the look
-    /// did not find the tenant on its primary's node and on its copy's, one
-    /// of them silent or back from a lost disk. Under the tenant's claim, a
-    /// copy whose node does not take it left to the next repair; one that
-    /// turns out another file is noted for an operator.
+    /// stays, as an old primary's file does; and so does any until the
+    /// tenant's nodes say it is one too many ([`Self::copied`]), asked only
+    /// where the look found the tenant on both. Under the tenant's claim, a
+    /// copy kept, or whose node does not take it, left to the next repair;
+    /// one that turns out another file is noted for an operator.
     fn take_back_copies(&self, holding: &[(String, Vec<String>)]) {
         let held = |node: &str, tenant: &str| {
             let mut found = holding.iter().filter(|(n, _)| n == node);
@@ -5551,10 +5567,11 @@ impl Router {
             if p.state != State::Active || Self::records_file(&dir, tenant, node) {
                 return None;
             }
-            let id = dir.copy_following(tenant, node, &p.node)?;
+            let (id, of) = dir.copy_following(tenant, node, &p.node)?;
             // Noted already, it is the look's at the files left.
             let noted = !matches!(dir.leftover(tenant, node), Ok(None));
-            (!noted && held(&p.node, tenant) && held(copy, tenant)).then_some(id)
+            (!noted && held(&p.node, tenant) && held(copy, tenant))
+                .then(|| (id, (p.node.clone(), of), copy.to_string()))
         };
         for (node, names) in holding {
             for tenant in names {
@@ -5565,18 +5582,19 @@ impl Router {
                     continue;
                 };
                 // Asked again under it: its copy again since.
-                let Some(id) = copy(tenant, node) else {
+                let Some((id, (primary, of), replica)) = copy(tenant, node) else {
                     continue;
                 };
-                match self.reclaim(tenant, node, &[id]) {
+                let taken = match self.copied(tenant, (&primary, of), &replica) {
+                    Ok(()) => self.reclaim(tenant, node, &[id]),
+                    Err(w) => Reclaimed::Kept(w),
+                };
+                match taken {
                     Reclaimed::Gone | Reclaimed::Unnoted => {
                         fennec_http::log!(
                             "tenant `{tenant}`'s copy on `{node}`, its replica elsewhere since, \
                              is taken back"
                         );
-                        // Named still, a delete of the tenant while the node
-                        // is down would note a file that is not there.
-                        let _ = self.write_dir().note_placed(tenant, node, None, None);
                     }
                     Reclaimed::Other(w) => self.left_on(
                         tenant,
@@ -5594,6 +5612,50 @@ impl Router {
                 }
             }
         }
+    }
+
+    /// Whether `tenant` is served from the file `of` still, on `primary`,
+    /// and `copy`, the node its copy is on, holds that file's history: what
+    /// makes any other copy of it one too many. Both nodes say (`GET
+    /// /_admin/tenants/<t>/lineage`), and the first that does not is why
+    /// not. The directory says neither: an attach is recorded as its follow
+    /// is answered, before a byte of the image is sent, and a stream that
+    /// never came up left the copy promoted an empty file, the one whole
+    /// copy taken back and every write gone with the primary's disk; and a
+    /// router promoted behind a failover has the tenant on the old primary,
+    /// by the identity its file had before it followed the new one.
+    fn copied(
+        &self,
+        tenant: &str,
+        (primary, of): (&str, u64),
+        copy: &str,
+    ) -> std::result::Result<(), String> {
+        let says = |node: &str| {
+            let n = self.node(node).map_err(|Fail(_, w)| w)?;
+            let target = format!("/_admin/tenants/{tenant}/lineage");
+            match self.pool.call(&n.addr, "GET", &target, &n.token, b"") {
+                Ok((200, body)) => Ok(body),
+                other => Err(said(node, &other)),
+            }
+        };
+        let theirs = says(copy)?;
+        if readers::ready_in(&theirs) != Some(true) {
+            return Err(format!(
+                "`{copy}`, its replica's, does not hold its primary's history yet"
+            ));
+        }
+        let ours = says(primary)?;
+        if instances_at(&fields_of(&ours)) != [of] {
+            return Err(format!(
+                "`{primary}`, its primary's, does not say it holds the file that copy followed"
+            ));
+        }
+        if lineage_in(&ours) != lineage_in(&theirs) {
+            return Err(format!(
+                "`{copy}`, its replica's, holds a file of another lineage than `{primary}`'s"
+            ));
+        }
+        Ok(())
     }
 
     /// Forgets each file of `leftovers` -- read before the look `holding`
@@ -6871,12 +6933,13 @@ impl Router {
     }
 
     /// Has the nodes take back every file of `tenant`, which is being
-    /// deleted, that this directory names by an identity (`files`) but on
-    /// `gone`: its copy on a node its replica was moved off while that was
-    /// down, an old primary's, whatever writes only it holds. Each node
-    /// judges ([`Self::reclaim`]). `left`, those known to stay, and each
-    /// that does too: under its identity where its node did not answer or
-    /// could not take it, with none where that holds another file there.
+    /// deleted, that this directory names (`files`) but on `gone`: its copy
+    /// on a node its replica was moved off while that was down, an old
+    /// primary's, whatever writes only it holds. Each node judges, by the
+    /// identity named ([`Self::reclaim`]). `left`, those known to stay, and
+    /// each that does too: under its identity where its node did not answer
+    /// or could not take it, with none where that holds another file there,
+    /// or gave the file none to be taken back by.
     fn take_back_placed(
         &self,
         tenant: &str,
@@ -6884,27 +6947,30 @@ impl Router {
         mut left: Vec<FileLeft>,
     ) -> Vec<FileLeft> {
         // By node, each by its key: `files` is hashed by no tenant.
-        let placed: Vec<(String, Node, u64)> = {
+        let placed: Vec<(String, Node, Option<u64>)> = {
             let dir = self.read_dir();
             (dir.nodes().iter())
                 .filter(|(name, _)| !gone.contains(&name.as_str()))
                 .filter_map(|(name, n)| {
-                    let id = dir.placed_instance(tenant, name)?;
+                    let id = dir.placed_file(tenant, name)?;
                     Some((name.clone(), n.clone(), id))
                 })
                 .collect()
         };
         for (node, n, id) in placed {
             if let Some(l) = left.iter_mut().find(|l| l.node == node) {
-                l.instances.push(id);
+                l.instances.extend(id);
                 continue;
             }
             // What a file noted there already carries is named with it.
-            let mut instances = self.image_left(tenant, &node, Some(id)).instances;
+            let mut instances = self.image_left(tenant, &node, id).instances;
+            let got = if instances.is_empty() {
+                Reclaimed::Kept(format!("`{node}` gave it no identity to take it back by"))
             // Asked first: a node down holds the delete no longer than that.
-            let got = match upstream::answers_health(&n.addr, LEFT_ANSWERS) {
-                true => self.reclaim(tenant, &node, &instances),
-                false => Reclaimed::Kept(format!("`{node}` did not answer")),
+            } else if upstream::answers_health(&n.addr, LEFT_ANSWERS) {
+                self.reclaim(tenant, &node, &instances)
+            } else {
+                Reclaimed::Kept(format!("`{node}` did not answer"))
             };
             let why = match got {
                 Reclaimed::Gone | Reclaimed::Unnoted => {
@@ -7240,8 +7306,13 @@ impl Router {
         {
             fennec_http::log!("tenant `{tenant}` has no replica on `{to}` yet: {w}");
         }
-        if let Some(w) = self.on_standby(&from, "DELETE", &base) {
-            fennec_http::log!("tenant `{tenant}`'s replica on `{from}`'s standby stayed: {w}");
+        let paired = self.read_dir().standby(&from).map(str::to_string);
+        match (self.on_standby(&from, "DELETE", &base), paired) {
+            (Some(w), _) => {
+                fennec_http::log!("tenant `{tenant}`'s replica on `{from}`'s standby stayed: {w}")
+            }
+            (None, Some(s)) => self.forget_placed(tenant, &s),
+            (None, None) => {}
         }
 
         // Its replica follows it there: the image carried the history, so
@@ -7301,6 +7372,9 @@ impl Router {
         };
         let left = !matches!(cleanup, Ok((204, _)) | Ok((404, _)));
         metrics::moved(true, started.elapsed());
+        if !left && !placed_there {
+            self.forget_placed(tenant, &from);
+        }
         if !left {
             if let Some(n) = noted {
                 let forgot = self.write_dir().forget_leftover(tenant, &from, Some(n));
@@ -7556,6 +7630,15 @@ impl Router {
         let mut failed = Vec::new();
         for m in left {
             if self.claimed(&m.tenant) {
+                continue;
+            }
+            // Marked by an export that failed, and exported again since: the
+            // source stands frozen for that move's finish, and a node from
+            // before a freeze's name thaws it at any router's word.
+            if m.to.is_none() && self.left_region(&m.tenant, &m.from) {
+                let w = "its move is not undone: a move of it to another region landed, which a \
+                         repair of the global router finishes";
+                failed.push((m.tenant, w.into()));
                 continue;
             }
             if !answers(&m.from) {

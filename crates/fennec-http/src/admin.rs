@@ -408,17 +408,20 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         // places a tenant on which lineage it is of. `ready`: whether the
         // file holds its primary's history -- a copy that has not taken its
         // first image is of a lineage of its own, a new file's, and says
-        // nothing of the tenant it copies.
-        (Method::Get, ["tenants", t, "lineage"]) => tenants.get(t).map(|tenant| {
-            Response::json(
-                200,
-                format!(
-                    "{{\"lineage\":{},\"ready\":{}}}",
-                    lineage_json(&tenant),
-                    tenant.ready()
-                ),
-            )
-        }),
+        // nothing of the tenant it copies. `instance`: which file it is, for
+        // a router about to have another node take back a copy of it, whose
+        // own record of the file may be an older one. Asked once the tenant
+        // is let go: its slot's holder may be waiting for that.
+        (Method::Get, ["tenants", t, "lineage"]) => tenants
+            .get(t)
+            .map(|tenant| (lineage_json(&tenant), tenant.ready()))
+            .map(|(lineage, ready)| {
+                let id = instance::json(tenants.instance(t));
+                Response::json(
+                    200,
+                    format!("{{\"lineage\":{lineage},\"ready\":{ready},\"instance\":{id}}}"),
+                )
+            }),
         // What the tenant holds, summed (`crate::digest`): a router asks a
         // move's source and target before its flip.
         (Method::Get, ["tenants", t, "digest"]) => tenants

@@ -1467,39 +1467,43 @@ impl Directory {
     /// directory -- a standby's following a primary from before it -- keeps
     /// no such record.
     pub fn placed_instance(&self, tenant: &str, node: &str) -> Option<u64> {
-        let g = read(&self.db);
-        g.collection("files").ok()?;
-        let stmt = fennec_ql::parse_one("get files select instance where key = $1").ok()?;
-        match g.query(&stmt, &[Value::Text(format!("{tenant}/{node}"))]) {
-            Ok(Response::Rows(rs)) => rs.rows.into_iter().find_map(|r| match &r.values[0] {
-                Value::Text(t) => fennec_http::instance::parse(t),
-                _ => None,
-            }),
-            _ => None,
-        }
+        self.placed_file(tenant, node)?
+    }
+
+    /// Whether this directory names a file of `tenant` on `node`, and the
+    /// identity it does by ([`Self::placed_instance`]): `Some(None)` for one
+    /// its node, from before identities, answered none of.
+    pub fn placed_file(&self, tenant: &str, node: &str) -> Option<Option<u64>> {
+        let named = self.file_at(tenant, node, "get files select instance where key = $1")?;
+        Some(fennec_http::instance::parse(&named))
+    }
+
+    /// What `sql` selects of `tenant`'s row on `node` in `files`, where it
+    /// has one: empty where the row holds none. A directory from before
+    /// `files`, or before the field, has none.
+    fn file_at(&self, tenant: &str, node: &str, sql: &str) -> Option<String> {
+        let key = Value::Text(format!("{tenant}/{node}"));
+        let found = rows_with(&read(&self.db), "files", sql, &[key]).ok()?;
+        Some(text(&found.first()?.1[0]))
     }
 
     /// The identity `tenant`'s file on `node` carried as this router made
-    /// it a copy of the very file the tenant is served from, on `primary`,
-    /// still. None for an old primary's, nor for a copy made before a
-    /// failover or a move since: either may hold writes that file never
-    /// did, which a copy of it, taking none of its own, cannot.
-    pub fn copy_following(&self, tenant: &str, node: &str, primary: &str) -> Option<u64> {
-        // A directory from before the field, or before `files`, has none.
-        let found = {
-            let sql = "get files select follows where key = $1";
-            let key = Value::Text(format!("{tenant}/{node}"));
-            rows_with(&read(&self.db), "files", sql, &[key]).ok()?
-        };
-        let of = fennec_http::instance::parse(&text(&found.first()?.1[0]))?;
-        (self.placed_instance(tenant, primary) == Some(of))
-            .then(|| self.placed_instance(tenant, node))
-            .flatten()
+    /// it a copy of the file this directory has the tenant served from, on
+    /// `primary`, still, and that file's own. None for an old primary's, nor
+    /// for a copy made before a failover or a move since: either may hold
+    /// writes that file never did, which a copy of it, taking none of its
+    /// own, cannot. The primary's row may be an older file's all the same,
+    /// so its node is asked which it holds (`Router::take_back_copies`).
+    pub fn copy_following(&self, tenant: &str, node: &str, primary: &str) -> Option<(u64, u64)> {
+        let of = self.file_at(tenant, node, "get files select follows where key = $1")?;
+        let of = fennec_http::instance::parse(&of)?;
+        let id = self.placed_instance(tenant, node)?;
+        (self.placed_instance(tenant, primary) == Some(of)).then_some((id, of))
     }
 
     /// Records the identity `tenant`'s file on `node` carries, as its node
-    /// answered the call that made or changed it -- or forgets it, `None`
-    /// -- unsynced: the write at once after it -- a replica's record, a
+    /// answered the call that made or changed it -- `None` where it named
+    /// none -- unsynced: the write at once after it -- a replica's record, a
     /// release's block -- syncs it, and lost, the file is reported, never
     /// followed ([`FILES`]). `follows`, for a copy, is the identity its
     /// primary's file carries ([`Self::copy_following`]). A placement writes
@@ -1529,6 +1533,17 @@ impl Directory {
             put.1.push(Value::Text(fennec_http::instance::text(of)));
         }
         self.write_block_as(&[del, put], false)
+    }
+
+    /// Forgets `tenant`'s file on `node`, whose node said it holds none,
+    /// unsynced: lost, a delete of the tenant asks that node again. Nothing
+    /// is written where no row names it.
+    pub fn forget_placed(&mut self, tenant: &str, node: &str) -> Result<()> {
+        if self.placed_file(tenant, node).is_none() {
+            return Ok(());
+        }
+        let [del, _] = files_rows(tenant, node, None);
+        self.write_block_as(&[del], false)
     }
 
     /// What the directory knows of `tenant`'s webhook secrets: `None` where
@@ -3686,7 +3701,7 @@ mod tests {
         d.note_placed("acme", "n2", Some(0xb2), Some(0xa1)).unwrap();
         d.note_placed("acme", "n3", Some(0xc3), Some(0xa1)).unwrap();
         d.note_placed("beta", "n2", Some(0xe5), None).unwrap();
-        assert_eq!(d.copy_following("acme", "n2", "n1"), Some(0xb2));
+        assert_eq!(d.copy_following("acme", "n2", "n1"), Some((0xb2, 0xa1)));
         assert_eq!(d.copy_following("acme", "n4", "n1"), None);
         assert_eq!(d.copy_following("acme", "n1", "n1"), None);
         assert_eq!(d.copy_following("beta", "n2", "n1"), None);
@@ -3700,8 +3715,17 @@ mod tests {
         for node in ["n1", "n2", "n3"] {
             assert_eq!(d.copy_following("acme", node, "n3"), None, "{node}");
         }
+        // A file its node named none of is a file there all the same, until
+        // the node says there is none.
+        d.note_placed("acme", "n2", None, None).unwrap();
+        assert_eq!(d.placed_file("acme", "n2"), Some(None));
+        d.forget_placed("acme", "n2").unwrap();
+        assert_eq!(d.placed_file("acme", "n2"), None);
+        let at = read(&d.db).change_seq();
+        d.forget_placed("acme", "n2").unwrap();
+        assert_eq!(read(&d.db).change_seq(), at);
         d.remove_tenant("acme").unwrap();
-        assert_eq!(d.placed_instance("acme", "n2"), None);
+        assert_eq!(d.placed_file("acme", "n3"), None);
     }
 
     /// A promotion lands whole: its placement, the identity it minted, the
