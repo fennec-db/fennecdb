@@ -683,16 +683,15 @@ which says why each has none:
   their records: none of them has a copy until a repair places one -- the
   router's own as a node answers again (A node back), or `POST
   /_shard/replicas`. As the node answers again, the tenants it lost follow
-  their new primaries from it; the replica copies it held come back only
-  where no repair placed their tenants' copies elsewhere first. Once one
-  has -- another node back before it, an operator's repair -- each copy it
-  held is a file left on it with no identity to take it back by, which no
-  repair follows over or deletes (Files left on nodes), and its node is no
-  place for that tenant's replica: in a region of three nodes, two failed
-  over in turn, a tenant can be left with no node for a copy until you
-  remove those files and run `POST /_shard/replicas` again (Known gaps). A
-  node gone for good: `POST /_shard/replicas` gives them copies on the
-  nodes left.
+  their new primaries from it, and the replica copies it held are their
+  tenants' again, from the files it has: killed or cut off, it keeps each
+  file's identity, and the router names it. A copy whose tenant was given
+  another elsewhere meanwhile stays on the node, unlisted, and is that
+  tenant's copy again when a repair next needs one there. One is refused,
+  and listed (Files left on nodes), where the file is not the one the
+  router left -- put there by hand, restored -- or its node ran a version
+  from before this as it was killed. A node gone for good: `POST
+  /_shard/replicas` gives them copies on the nodes left.
 - **A replica that did not take**: `tenant `t` has no replica yet: `eu-b`
   answered 503 ...; a repair tries again`, or `did not answer`. The router
   tries again by itself 2, 4, 8 s ... later, up to a minute apart, eight
@@ -738,8 +737,10 @@ create or an install makes the file and replaces when a follow changes it
 install `PUT .../file`, `follow`, `promote` and `freeze`; kept in
 `<t>.instance` beside the file, bound to the file and to whether its
 `<t>.follows` is there). A promotion removes `.follows` and the identity
-goes with it, and mints another, which the router records. A file put in place while the node did not
-hold it -- a restore, a hand, an older binary making it again -- carries
+goes with it, and mints another, which the router records. The node's own
+rewrites of the file -- a `compact`, a replica taking its primary's image --
+keep it, whenever the node is killed. A file put in place while the node did
+not hold it -- a restore, a hand, an older binary making it again -- carries
 none, and so does a standby's copy made with its node. The router notes
 the identity its call learned with each
 file, or the one it proposed (`Fennec-Instance`) where the call went
@@ -1684,20 +1685,17 @@ binary or an image whose `--version` says it.
   back. A process stopped after the second check sends a success whenever
   it runs again.
 
-- **Copies a failed node held, once a repair placed them elsewhere.** A
-  node failed over leaves the replica copies it held behind as files noted
-  with no identity, once a repair has placed their tenants' copies on
-  another node: the router never takes one back or follows over it, and
-  its node is no place for that tenant's replica (Tenants without a
-  replica, Files left on nodes). In a region of three nodes, two failed
-  over in turn, a tenant is left without a copy -- its primary lost, it
-  stays there writing nothing -- until an operator removes the files `POST
-  /_shard/replicas` lists under `left` (`DELETE /_admin/tenants/<t>` on the
-  node, where the directory places neither the tenant nor its replica) and
-  asks for a repair again. `make chaos` does that as an operator would.
-  The fix proposed for 1.0 keeps each replica's identity in the directory,
-  so a repair takes such a copy back or follows over it by itself
-  (docs/design/tenants.md, *A detached copy taken back by its identity*).
+- **An old primary's file, once a repair placed its tenant's copy
+  elsewhere while its node was down.** It is noted with no identity: the
+  router never takes it back or follows over it, and its node is no place
+  for that tenant's replica (Tenants without a replica, Files left on
+  nodes) until an operator, who alone can say whether the writes it took
+  and never sent are wanted, removes it (`DELETE /_admin/tenants/<t>` on
+  the node, where the directory places neither the tenant nor its replica)
+  and asks for a repair again. `make chaos` does that as an operator would.
+  So does a move's detached copy whose `DELETE` failed. Noting both under
+  the identity the router recorded is proposed (docs/design/tenants.md, *A
+  detached copy taken back by its identity*).
 - **No scrape-only token.** `/_metrics` takes a node's data or admin token,
   a router's `--token`.
 - **No per-tenant replica lag** on a node's `/_metrics`

@@ -861,6 +861,47 @@ fn a_replica_whose_node_was_killed_is_its_tenants_copy_again() {
     }
 }
 
+/// In a region of three, two nodes down in turn leave a tenant its copy: the
+/// first one's, killed and its tenant's replica placed on the third while it
+/// was down, is no file for an operator once it is back, and is the
+/// tenant's copy again as the third goes. It carried no identity after the
+/// kill, so its node was no place for the tenant's replica ("no node free to
+/// keep it") until somebody removed the file.
+#[test]
+fn a_copy_replaced_while_its_node_was_down_is_there_for_the_next_failover() {
+    let (n1, n2, n3) = (node("rd1"), node("rd2"), node("rd3"));
+    let (p2, p3) = (Proxy::to(n2.port), Proxy::to(n3.port));
+    let port = router();
+    put_node(port, "n1", &format!("127.0.0.1:{}", n1.port), "rd1", "");
+    put_node(port, "n2", &p2.addr, "rd2", "");
+    put_node(port, "n3", &p3.addr, "rd3", "");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+    // `node` down: silent at a repair's look, its replica off its record.
+    let down = |node: &str, proxy: &Proxy| {
+        proxy.arm("GET /_admin/tenants HTTP", Act::Refuse, usize::MAX);
+        let (status, body) = call(port, "POST", &format!("/_shard/nodes/{node}/failover"), "");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(placed(port, "acme"), ("n1".into(), None));
+    };
+    let n2 = killed(&n2, "rd2");
+    down("n2", &p2);
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme").1.as_deref(), Some("n3"), "{body}");
+    put_node(port, "n2", &format!("127.0.0.1:{}", n2.port), "rd2", "");
+    down("n3", &p3);
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme").1.as_deref(), Some("n2"), "{body}");
+    assert!(body.contains(r#""left":[]"#), "{body}");
+    assert_eq!(files_left(port), 0);
+    let (status, body) = query(port, "/t/acme/query", r#"put notes {title: "two"}"#);
+    assert_eq!(status, 200, "{body}");
+    reads(n2.port, "acme", "get notes select title", "\"two\"");
+}
+
 /// A repair's attach that failed is tried again, as a create's is: it
 /// answered 502 and let the tenant be. The `PUT` is what n2 refuses, so the
 /// try leaves no file there.

@@ -2669,14 +2669,16 @@ without, the drill does every 20 s what the runbook has an operator do
 each file it lists as left removed on its node
 (`DELETE /_admin/tenants/<t>`) where the directory places neither the
 tenant nor its replica, and a repair again, every file removed recorded.
-It is needed: a node failed over leaves its replica copies behind as
-files noted with no identity -- a detached replica that stayed, which the
-router never takes back or follows over by design
-([tenants.md](tenants.md#replicas-tried-again)) -- so a region of three
-nodes, two of them failed over in turn, had no node left to put a
-tenant's replica on, and the first runs stopped there -- a gap an operator
-meets too (RUNBOOK.md, *Known gaps*), whose fix is proposed in
-[tenants.md](tenants.md#a-detached-copy-taken-back-by-its-identity). Then
+It was needed: a node killed lost its replica copies' identities, so the
+router never took one back or followed over it, and a region of three
+nodes, two of them failed over in turn, had no node left to put a tenant's
+replica on -- the first runs stopped there, and seeds 8004 and 8046 of the
+December soak. A kill keeps them now
+([tenants.md](tenants.md#replicas-tried-again), *A swap names its image
+before its rename*); what an operator still removes is an old primary's
+file on a node that was down as its tenant's copy went elsewhere
+(RUNBOOK.md, *Known gaps*;
+[tenants.md](tenants.md#a-detached-copy-taken-back-by-its-identity)). Then
 the clients pause, and each tenant's replica must hold its primary's rows
 -- `regs`, `log` and `wl`, read from each node directly, a SHA-256 of them
 by id -- within 60 s, the placement read again at each try, since a lease
