@@ -52,7 +52,8 @@ that puts the directory on your <code>PATH</code> and leaves that to you.</p>
 <ul>
   <li><b>It downloads the latest release</b> from GitHub over https, with
     <code>curl</code> or a <code>wget</code> that checks certificates;
-    <code>FENNEC_VERSION={{version}}</code> names a release.</li>
+    <code>FENNEC_VERSION={{version}}</code> before <code>sh</code>, not before
+    <code>curl</code>, names a release.</li>
   <li><b>It checks the tarball</b> against the release's
     <code>SHA256SUMS</code> before it unpacks anything. That sum comes from the
     same release as the file, so it catches a damaged or cut-short download, not
@@ -312,6 +313,8 @@ also runs where it is unpacked (<code>bin\launcher.exe</code>,
 
 <pre data-lang="bash">curl -LO https://github.com/fennec-db/fennecdb/releases/download/v{{version}}/SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS    # Linux: sha256sum -c --ignore-missing SHA256SUMS</pre>
+
+<p>The studio app's files are listed there too{{app_sums}}.</p>
 
 <p>On Windows, the zip's sum beside its line in <code>SHA256SUMS</code>:</p>
 

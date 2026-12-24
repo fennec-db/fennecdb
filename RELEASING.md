@@ -1210,8 +1210,9 @@ a page is the candidate's, and a visitor reads:
   candidate (step 4), and the `.deb`, `.rpm`, tarball and image lines
   `1.0.0-rc.N`, which `FENNEC_VERSION=1.0.0-rc.N`, named on both pages, has
   a script install (`{{install_note}}` in `site/build.py`). What the
-  scripts print, in the Quickstart and in the download page's scene, says
-  that release's number (`{{latest}}`);
+  scripts and the programs they install print, in the Quickstart, the
+  download page's scene, the shell page's first step and the home page's SQL
+  session, says that release's number (`{{latest}}`);
 - on the comparison pages, that fennecdb is at version `1.0.0-rc.N`.
 
 The site's build reads those pages at a candidate's version as at a
@@ -1543,10 +1544,9 @@ pasting each when asked (the `.p12` and the `.p8` as base64):
       gh secret set "$s" --env desktop-signing -R fennec-db/fennecdb
     done
 
-A release whose server has `--studio` and `--exit-on-stdin-close` (0.1.12 and
-after) is then signed and its DMG attached with `gh workflow run desktop.yml
---ref main -f release=v0.1.12` (step 5 above), instead of the unsigned DMG
-the same dispatch attaches while the Environment has no secrets. The job's first step reads the Environment's rules back and
+A release after 0.2.0 is then signed and its DMG attached with `gh workflow
+run desktop.yml --ref main -f release=vX.Y.Z` (step 5 above), instead of the
+unsigned DMG the same dispatch attaches while the Environment has no secrets. The job's first step reads the Environment's rules back and
 stops unless they are the above, where GitHub lets its token read them; it
 may not be able to (the Environments API asks for administration rights, which
 a workflow's token is not given), so the order above is what stands behind it.
@@ -1843,9 +1843,3 @@ a tag ruleset on `v*` restricting creations and deletions with the
 repository's admins as its bypass, and a second restricting updates with
 none. A tag pushed by mistake is never moved: the owner deletes it, or the
 next version replaces it.
-
-**After the first publish.** The docs install what a registry holds: PyPI's
-`fennecdb` since 0.1.5 (`pip install "fennecdb[langchain]"`). Until
-`@fennecdb/web` is on npm the React example imports `sync` from
-`./fennec.js`; then from `@fennecdb/web`, with `npm install @fennecdb/web
-@fennecdb/react` beside it.

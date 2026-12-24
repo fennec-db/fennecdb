@@ -606,8 +606,9 @@ documents and their places are only examples.
 `content/download.html`, served at `/download`: the tabs are the language
 tabs (`data-detect` picks macOS, Linux or Windows from the user agent,
 macOS where it says nothing; without script all four systems show), and
-every version in it is `{{version}}`, so the page is right for the release
-the build was made from and says no date. The scene `install` is the
+every version in it is a placeholder, `{{version}}`, the app's
+`{{app_version}}` or the scene's `{{latest}}`, so the page is right for the
+release or the candidate the build was made from and says no date. The scene `install` is the
 install script run: its terminal lines are `install.sh`'s `say` lines for a
 first install on an Apple silicon Mac, the release is the figure's
 `data-version`, and the checksum is a bar the width of 64 hex digits, never

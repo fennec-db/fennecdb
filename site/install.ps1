@@ -24,7 +24,7 @@
 # no PATH, and nothing it downloaded is run.
 #
 # Settings, all optional, as environment variables set before the line
-# above ($env:FENNEC_VERSION = '0.1.13'):
+# above ($env:FENNEC_VERSION = '0.2.0'):
 #
 #   FENNEC_VERSION  X.Y.Z (or vX.Y.Z); the latest release when unset
 #   FENNEC_INSTALL  where it goes: $env:FENNEC_INSTALL\bin; by default
@@ -450,7 +450,7 @@ function Invoke-FennecInstall([object[]] $arguments, [string] $tmp) {
         $version = $env:FENNEC_VERSION
         if ($version.StartsWith('v')) { $version = $version.Substring(1) }
         if ($version -cnotmatch '^[0-9A-Za-z.+-]+$') {
-            throw "FENNEC_VERSION '$($env:FENNEC_VERSION)' is not a version like 0.1.13"
+            throw "FENNEC_VERSION '$($env:FENNEC_VERSION)' is not a version like 0.2.0"
         }
         Write-Host "Looking for fennecdb $version"
         if ($from) {
