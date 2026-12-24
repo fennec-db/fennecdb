@@ -802,7 +802,7 @@ folded and searched once. Each pass is left that of each row anew.
 | SQL's `like` | 1 a step, and for 4 bytes passed looking for a letter |
 | a text made the key of a set, or folded for one | 1 for 6 bytes, for 3 |
 | a list looked through | 5 a value |
-| a path into a json field, but one alone in a list, a group or an aggregate | 6, 4 for each member before it, and 1 for 2 bytes of a list or an object among them |
+| a path into a json field, but one alone in a group or an aggregate | 6, 4 for each member before it, and 1 for 2 bytes of a list or an object among them |
 | a text copied into an expression, joined, or read by a function | 1 for 64 bytes each time |
 | a text marked by `snippet()` or `highlight()` | 2 a byte |
 | two rows' keys compared by an `order` | [as far as they are the same](#what-an-order-compares) |
@@ -823,16 +823,18 @@ on at which the filter's searches of it come to a kilobyte
 (`weigh::telling`): 1 024 bytes for one `~`, less by as many as there are and by how
 often each goes back. A field an expression reads is told from a kilobyte; the steps
 of a `like` as it goes back over the text, not a character at a time; a pass's paths
-together, from half of a row's own on (`call::FEW`), and one alone in a list, a group
-or an aggregate never: told of, a group by one took 2.7% more cycles, and it takes
-less than the value it is in read whole, which is a row's own read
-([charged too little](#charged-too-little)). Telling of every text searched and every
+together, from half of a row's own on (`call::FEW`). One path alone in a list or an
+`order` is so told, and charged past the first 78 members before it: the last of five
+hundred is 53 rows a row, for 6 us. One alone in a group or an aggregate never is:
+told of, a group by one took 2.7% more cycles, and it takes less than the value it is
+in read whole, which is a row's own read ([charged too little](#charged-too-little)). Telling of every text searched and every
 path read, `like` over names of 16 bytes took 7% more instructions and 6.5% more
-cycles, one path 8 and 2. Now, over twenty thousand to a million rows, against main: a
+cycles, one path 8 and 2, and an `order` by one up to 10 and 4. Now, over twenty thousand to a
+million rows, against main: a
 scan by `~`, `like`, a list of texts, one path or five takes 0.7% fewer cycles to 2.1%
-more, an aggregate or a group 2.0% fewer to 1.8% more, a page in order from 36% fewer
-to 2.8% more -- 4.8% by texts of 4 KB, of which 3.0 with no budget and not an
-instruction more -- a computed column 1.2 to 2.4% more, the most by `len` of texts of
+more, an aggregate or a group 2.0% fewer to 1.8% more, a page in order from 42% fewer
+to 2.5% more, the most by texts of 4 KB, of which 1.9 with no budget for 0.1% more
+instructions, a computed column 1.2 to 2.4% more, the most by `len` of texts of
 300 bytes. Of three alignments of the code each moved these by up to one.
 
 What no budget holds asks nothing: a filter binds to the tests it did, and an
@@ -910,15 +912,91 @@ answer is the whole order's front, ties by id among them
 A page put in order again after each 4 MB of texts, as it first was, was sorted as
 often as the rows had runs: from the page at offset 1 000 on, 11 to 54% more
 instructions than main's, whose every key was held. Now a page is cut to only where
-the rows are twenty-four times it, and past that every row's keys are held and put in
-order at once, as they were. Where most rows come before the page's last -- the last
+it pays (`cut_from`), the page counted with its offset, and past that every row's keys
+are held and put in order at once, as they were:
+
+| What is ordered by | The rows are at least |
+|---|---|
+| texts, expressions' values, more than 8 MB of rows | 24 times the page; 50 on macOS (`PART`) |
+| the same by several keys, whose 32 bytes each are past 8 MB alone | what four pages and four reads are a fourth of (`is_cut`): 17 times the page of 200 000 rows, 16 of a million, 18 of 120 000; 50 on macOS |
+| numbers, by more than four fields or worked out, past 8 MB | the same, on macOS too |
+| json paths | 24 times the page, 50 on macOS, and only once 8 MB of what they hold is read |
+| up to four numbers | never |
+
+*macOS is another measure* because there a page cut that deep takes longer than one
+put in order whole. On an M1, over 200 000 texts of a kilobyte (4 KB: 120 000), cycles
+against main's by the rows a page is one of:
+
+| | 1/100 | 1/50 | 1/40 | 1/33 | 1/25 | 1/18 |
+|---|---|---|---|---|---|---|
+| 1 KB | -8.7% | -3.0% | -1.1% | +1.1% | +6.0% | whole |
+| 4 KB | -8.0% | -3.7% | -0.8% | +1.2% | +4.5% | whole |
+| 1 KB, two keys | -4.0% | -0.1% | +1.3% | +3.1% | +6.5% | +8.6% |
+| 1 KB, three keys | -2.8% | +1.1% | +1.9% | +4.1% | +5.7% | +9.6% |
+
+A server that has just started took 14% longer at 1/25. So a fiftieth, one measure for
+all of them, though texts of 300 bytes pay to a twenty-fifth and past: 11% fewer cycles
+there, which macOS leaves. In a Linux container on the same machine a page cut at 1/25
+takes 36% less time by texts of a kilobyte, 41 by 4 KB and 11 by 40 bytes, at 1/50 48,
+46 and 18, at 1/200 59, 65 and 25, and by two to four keys at 1/18 8 to 21% less (the
+120 000 of 4 KB are not cut there, and take main's time to 2%). A budget is
+charged what is held, so a page by long texts between the two measures is charged more
+on macOS than on Linux. A call at its default bound is refused one a thirtieth deep over
+23 500 texts of a kilobyte, 4.2 ms of main's time, or 5 450 of 4 KB, 2.1 ms, where Linux
+answers it.
+
+*A json path is long once it is read to be* (`a_path_is_long_once_it_is_read_to_be`).
+Most hold a number or a name, and no schema says which: taken for a long one, a page of
+twenty by a number, the highest written last, was cut for nothing, 5% slower on the M1
+and 9% on Linux. Now every row's are held as they were until 8 MB of what they hold is
+read, and the page cut from then on. By short values an order by one, two or four
+paths takes no more instructions than main's and its cycles to 0.4%, and on Linux its
+time to 1% but for one path early in an object of fifty, 2% more. Under a
+budget, told of a row's paths together from 160 units on, it takes 0.5% fewer
+instructions to 4.6% more, past some 25 members, for up to 3.1% fewer cycles, and on
+Linux 3% less time to 2% more, that by a path behind a list of a hundred numbers. By
+a list of a hundred numbers a page of twenty still takes 24% fewer cycles, 15% less time
+on Linux. A list of the rows held, made whether or not one was let go of, was 1.6 MB
+mapped anew at each order there, 1% of one by a path: it is made once a row is.
+
+Where most rows come before the page's last -- the last
 rows written first -- none is asked of it, and the page is picked again only once 8 MB
-(`ROOM`) are held. Measured against main at offsets 0 to 500 000, by texts of 16
-bytes to 4 KB, by two texts, `lower` of one, a json path, an expression and seven
-fields: 14% fewer instructions to 0.4% more, and 31% fewer cycles to 4% more, the
-first pages the faster, since a row let go of is compared once where picking the page
-out of all of them takes three. Rejected: a page of a tenth of the rows cut so, 4 to
-8% more instructions.
+(`ROOM`) are held. On the M1 against main, 120 pages at offsets 0 to
+100 000 by one to four keys, of texts of 40 bytes to 4 KB, a time, a name and two
+numbers: 16% fewer instructions to 0.4% more, and 43% fewer cycles to 1.9% more, the
+1.9 by texts of 4 KB for 0.1% more instructions; under a budget 15% fewer to 2.1% more,
+and 42% fewer to 2.5% more. The first pages are the faster, since a row let go of is
+compared once where picking the page out of all of them takes three. Rejected: a page of
+a tenth of the rows cut so, 4 to 8% more instructions.
+
+*A whole order after others.* On macOS a page put in order whole by long texts takes up
+to 5% longer once the server has answered pages that are cut, for the same instructions
+and not a page fault or a system call's time more: the allocator hands out what those
+pages let go of in the order they did, and the next order's texts lie where that puts
+them. It is not this change's alone. On main, 20 000 texts of a kilobyte took 7.87 ms on
+a fresh server and 8.63 after a `count(distinct ...)` and a `group` by them, and here
+7.87; of 4 KB main's went from 10.8 to 11.1 and these to 13.7. Linux shows none. Left:
+what any statement leaves the allocator is every other's.
+
+<a id="where-a-frame-lies"></a>*One build's sort took half as long again by where its
+frames lay*, no instruction more. On Linux arm64 a page of 200 000 texts of 40 bytes
+that is put in order whole took 38.9 ms by `/query` where main took 26.4, and 104
+against 91 by texts of a kilobyte, for the same 249.7 million instructions
+(callgrind). The same binary took main's time by `/batch` and by a call, whose frames
+above the sort are others, and so did the one before it. With the stack moved 32 bytes
+at a time through 5 KB, the sort takes 27 ms at 156 places and 32 to 36 at four, two
+of them 4 096 bytes apart; on macOS, moved 16, it takes 14.7 ms at 311 of 320 places
+and 18 to 28 at nine, a first page 11.3 and 12 to 21. What picks which order
+runs (`order_ids_of`) had grown in its caller's frame: out of line it leaves that frame
+alone, and each of the three routes takes main's time. `order_ids` stays out of line
+too: taken into the other, its loop took one to four more instructions a row. In the
+build that left, three pages by 40-byte texts or two numbers read 4 to 7% slower than
+main's on the M1 by `/query` and 3 to 8% faster by `/batch`, for the instructions main
+takes. Found, not explained, as [the walk of a sparse `near`](#a-wide-query) was: the
+places are the same where two texts are compared without `cmp_kinds`, whose frame is
+pushed at each, and where the keys are copied beside the sort's frame. A change to any
+frame above can bring it back, so an order that reads slower for no instruction more is
+read by a second route before it is believed.
 
 <a id="what-an-order-compares"></a>*What putting rows in order takes* is told a budget
 as their keys are read (`call::Ordered`): two comparisons a row to pick the page out,
@@ -977,7 +1055,10 @@ read and 11 to run, computed columns 50 and 70. A `having` naming each of 100 00
 sums took a minute more, a list of as many group keys 14 s, an `order` by them as
 long. Natively they are looked up once they are more than 32, for every caller, and
 take 40 to 350 ms (`Paths`, `query::Met`, `Named`, `Keys`; `many_paths_are_placed`,
-`many_names_are_looked_up`, `many_names_are_told_apart`). A `set` of 20 000 paths into
+`many_names_are_looked_up`, `many_names_are_told_apart`). All but as many group keys
+that no aggregate stands beside, which take 7 s over one row and grow with the square
+of the keys still, where one sum beside them takes 0.15
+([charged too little](#charged-too-little)). A `set` of 20 000 paths into
 one json field copied its value out and in for each, 9 s for a row; each is put in
 place now, 0.2 s (`a_member_is_put_in_place_as_the_whole_was`).
 
@@ -1101,7 +1182,8 @@ not. The smaller of a call's budget and the request's inside a call: the
 call runs with its own text's authority under the bound its operator
 chose. Charging in cost units, an index's rows below a scan's (a `@hash`
 count 2-3 ns a row against 43): deferred, one row a unit being
-predictable, and a weight can only loosen later, which 1.x allows.
+predictable. Charging less is open to any 1.x release, where charging more is not
+but for [the exception](#charged-too-little).
 `@hash` probes of an `in` list: 64 ns a value, 6.4 ms for the 100 000 a
 parameter's or an inner `get`'s list holds, and a written one's bounded by its
 text.
@@ -1125,7 +1207,8 @@ request, each answered 200:
 |---|---|---|
 | a filter, an `order` and a computed column, each just within the weight a clause is left (`FREE`) | 4.1 us | 37 s, ten statements over a million rows in a `/batch` |
 | one clause just within it: a kilobyte searched once by `ilike` | 1.6 us | 16 s |
-| a row's own read, charged one whatever the row holds: a list of fifty texts; a text of 40 KB; one of a megabyte; one path a list, a group or an aggregate reads, by the members before it, 11 ns each | 2.8 us; 2 us; 0.05 ms; 5 us of five hundred | 28 s; 20 s; 500 s; 50 s |
+| a row's own read, charged one whatever the row holds: a list of fifty texts; a text of 40 KB; one of a megabyte; one path alone in a group or an aggregate, by the members before it, 12 ns each | 2.8 us; 2 us; 0.05 ms; 5 us of five hundred | 28 s; 20 s; 500 s; 50 s |
+| a hundred thousand group keys, no aggregate beside them: 2.7 MB of text, 99 733 rows charged over one row | 71 us, by the square of the keys | 7 s a statement, 3 minutes for the twenty-five a `/batch` of 64 MiB holds |
 | `group` by a field no two rows share, with five aggregates; `order` by five short texts, seven computed columns, no `limit` | 850 B; 266, 291 B | 8.5 GB; 2.7, 2.9 GB, of ten million rows |
 
 *A row's own read*, once a pass, is 96 ns where a row holds what rows mostly do. A
