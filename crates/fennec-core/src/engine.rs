@@ -22503,6 +22503,10 @@ fn rank<const FOR: u8>(keys: &[OrderKey], a: &[Value], b: &[Value]) -> Ordering 
 /// and was measured: 77 ms on the same query. `created` grows with the id,
 /// so under `desc` every row beats the ones kept and the heap sifts on every
 /// row -- and "the latest twenty" is the ordering asked for most.
+///
+/// Out of line natively: taken into [`order_ids_of`] its loop took one to four
+/// more instructions a row.
+#[cfg_attr(not(target_arch = "wasm32"), inline(never))]
 fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Result<Vec<DocId>> {
     if k == 0 {
         return Ok(Vec::new());
