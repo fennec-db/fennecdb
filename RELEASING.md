@@ -1289,26 +1289,26 @@ Before a 1.x tag, check:
 7. `perf-release.yml` ran against the previous release's tag (step 2a),
    green or each workload over the bar named in the notes with the
    owner's `PERF_ACCEPTED` entry, and the notes carry its table.
-8. Every fuzz target has 10 million runs since its code last changed, and
-   no failed fuzz job is open: `python3 tools/fuzz_state.py --rev <the
-   commit to be tagged>` exits 0 (`gh` signed in; it reads every run of
-   `fuzz.yml` and says each target's count, the runs it took it from and
-   each job that failed in its fuzz step). A target it says is short has
-   code that changed after the last run it counted: dispatch `fuzz.yml` on
-   the branch at that commit (`gh workflow run fuzz.yml --ref <branch>`,
-   some four hours, `json` the longest; `-f target=<target>` for the one
-   that is short) and read it again once the run ends. The version's own pull request (step 1) leaves every
-   target at 0, since it changes the workspace's manifest, which each
-   target's code holds: dispatch the run on that pull request's branch,
-   whose commits count once it is merged, and change nothing a target
-   reaches after it. A job it says is OPEN, at any code, is accounted for: a
-   finding's input made at the commit its run tested (`fennec-fuzz
-   reproduce` from the recipe in its log, kept private as SECURITY.md
-   asks) and replayed on the commit to be tagged (`fennec-fuzz replay`),
-   fixed with a regression test in its crate or running clean; a failure
-   saying no finding read in its log. A line of
-   `crates/fennec-fuzz/cleared.txt` then names the job and says how,
-   committed before the tag (docs/design/conventions.md#fuzzing).
+8. Every fuzz target has 10 million runs since its code last changed, and no
+   failed fuzz job is open: `python3 tools/fuzz_state.py --rev <the commit
+   to be tagged>` exits 0 (`gh` signed in; it reads every run of `fuzz.yml`
+   and says each target's count, the runs it took it from and each job that
+   failed in its fuzz step). A target it says is short has code that changed
+   after the last run it counted: dispatch `fuzz.yml` on the branch at that
+   commit (`gh workflow run fuzz.yml --ref <branch>`, some four hours,
+   `json` the longest; `-f target=<target>` for the one that is short) and
+   read it again once the run ends. The version's own pull request (step 1)
+   leaves every target at 0, since it changes the workspace's manifest,
+   which each target's code holds: dispatch the run on that pull request's
+   branch, whose commits count once it is merged, and change nothing a
+   target reaches after it. A job it says is OPEN, at any code, is accounted
+   for: a finding's input made at the commit its run tested (`fennec-fuzz
+   reproduce` from the recipe in its log, kept private as SECURITY.md asks)
+   and replayed on the commit to be tagged (`fennec-fuzz replay`), fixed
+   with a regression test in its crate or running clean; a failure saying no
+   finding read in its log. A line of `crates/fennec-fuzz/cleared.txt` then
+   names the job and says how, committed before the tag
+   (docs/design/conventions.md#fuzzing).
 
 **The first 1.x release's notes.** "1.x opens every file written from
 v0.2.0 on" has four exceptions, all values or types 0.2.0 took that no
