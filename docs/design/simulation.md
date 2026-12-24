@@ -485,9 +485,12 @@ After each event:
   with its message, its file and line, and the run's last 80 lines.
 - **S-step-2, bounded work.** An event hands back at most 64 actions, and
   the queue never holds more than 200 000 events; the watchdog above.
-- **S-step-3, the file is the replica.** Every 25 events, in a seed's first
-  run alone (the second is there for the hash, and the check changes nothing
-  its trace sees), the replica's disk bytes are opened: the same rows as the
+- **S-step-3, the file is the replica.** Every 25 events for each 64 KiB of
+  the file, in a seed's first run alone (the second is there for the hash,
+  and the check changes nothing its trace sees), the replica's disk bytes are
+  opened -- an open reads them all: every 25 events whatever the length, seed
+  1000411's half a million events took 213 s of an M1 where they take 6.7,
+  and were blocked past 645 on GitHub's runner --: the same rows as the
   live replica, and as many writes in `_sync_queue` as `Sync::status` says
   are pending. Its failure in the first run, the second passing, is the
   seed's failure, reported with its tail and its plan shrunk, never two

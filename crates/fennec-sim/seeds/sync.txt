@@ -7,3 +7,4 @@
 245 3000 sim-sync-real-stream: --request-rate refilled by the system's clock, and a setup --sync off lost
 317 3000 stream-run: a server back from a power loss numbered its next writes with changes the app's stream already had, and a resume past them was answered from the ring
 80 3000 sim-model-draw: a refused write's rows reached the next write's undo in a std set's order (H2)
+1000411 6000 sim-cheap-checks: blocked past 645 s, S-step-3 opening a file of megabytes every 25 events
