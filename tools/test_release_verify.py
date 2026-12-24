@@ -876,11 +876,22 @@ class TagsSteps(unittest.TestCase):
                 else:
                     z.writestr(m, "x" * 64)
 
+    def swift(self):
+        """The title swift-binary.yml gives its run for VERSION, and the name
+        of the artifact that run keeps."""
+        doc = wc.read((ROOT / ".github" / "workflows" / "swift-binary.yml").read_text(encoding="utf-8"))
+        kept = next(s for s in wc.steps(doc["jobs"]["build"]) if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+        said = [str(t).replace("${{ inputs.version }}", self.VERSION) for t in (doc["run-name"], kept["with"]["name"])]
+        self.assertNotIn("${{", "".join(said))
+        return said
+
     def apple(self, dynamic=None, release=None, checksum=None):
         """`apple`'s step over the three files swift-binary.yml keeps, the
         members of the dynamic zip those build-xcframework.sh names, or
         `dynamic`'s (`()`: no such zip): what it printed, its exit code and
-        the files it left."""
+        the files it left. `gh` answers the step's own query over a run of
+        that workflow and one of another version, and hands over the files
+        under the artifact's name alone."""
         script = (ROOT / "integrations/swift/build-xcframework.sh").read_text(encoding="utf-8")
         named = re.search(r'if \$dynamic; then members="([^"]+)"; else members="([^"]+)"; fi', script)
         name = "FennecFFI"
@@ -897,16 +908,21 @@ class TagsSteps(unittest.TestCase):
                 self.zipped(d / "kept/FennecFFIDynamic.xcframework.zip", ours if dynamic is None else dynamic)
             (d / "Package.swift").write_text(f'let release = "{release or self.VERSION}"\n'
                                              f'let checksum = "{checksum or sum_}"\n')
+            title, artifact = self.swift()
+            (d / "runs.json").write_text(json.dumps([
+                {"databaseId": 8, "displayTitle": title.replace(self.VERSION, "9.9.9")},
+                {"databaseId": 7, "displayTitle": title}]))
             gh = d / "bin/gh"
             gh.write_text("#!/bin/sh\nset -eu\n"
                           'case "$1 $2" in\n'
-                          '"run list") echo 7 ;;\n'
-                          f'"run download") [ "$3 $4 $5 $6 $7 $8 $9" = "7 -R o/r -n xcframework-v{self.VERSION} -D dist" ]\n'
+                          '"run list") while [ "$1" != -q ]; do shift; done; jq -r "$2" "$RUNS" ;;\n'
+                          '"run download") [ "$3 $4 $5 $6 $7 $8 $9" = "7 -R o/r -n $ARTIFACT -D dist" ]\n'
                           '    cp "$KEPT"/* dist/ ;;\n'
                           "*) exit 2 ;;\nesac\n")
             gh.chmod(0o755)
             env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-            env.update(TAG=f"v{self.VERSION}", KEPT=str(d / "kept"), PATH=f"{d / 'bin'}:{env['PATH']}")
+            env.update(TAG=f"v{self.VERSION}", KEPT=str(d / "kept"), RUNS=str(d / "runs.json"), ARTIFACT=artifact,
+                       PATH=f"{d / 'bin'}:{env['PATH']}")
             run = self.step("apple", "Find the zip Package.swift names").replace("${{ github.repository }}", "o/r")
             self.assertNotIn("${{", run)
             got = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", run], env=env, cwd=d,
@@ -933,9 +949,25 @@ class TagsSteps(unittest.TestCase):
 
     def test_the_bundle_holds_every_file_of_the_npm_package(self):
         # v0.2.0's bundle held no schema.js, which its own README lists.
-        packed = json.loads((ROOT / "web/package.json").read_text(encoding="utf-8"))["files"]
-        copied = set(re.findall(r"\bweb/([\w./-]+)", self.step("wasm", "Build")))
-        self.assertEqual(sorted({f.rstrip("/") for f in packed} - copied), [])
+        packed = {f.rstrip("/") for f in json.loads((ROOT / "web/package.json").read_text(encoding="utf-8"))["files"]}
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            made = {"fennec.wasm", "collate"}  # `make wasm`'s, stood in for
+            for f in (*(f"web/{f}" for f in packed - made), "web/README.md", "LICENSE", "tools/reproducible.py"):
+                (d / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(ROOT / f, d / f)
+            (d / "bin").mkdir()
+            make = d / "bin/make"
+            make.write_text("#!/bin/sh\nmkdir -p web/collate && echo x >web/collate/latin.bin && echo x >web/fennec.wasm\n")
+            make.chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            # The archive's times are a commit's, and this folder is no checkout.
+            env.update(TAG=f"v{self.VERSION}", SOURCE_DATE_EPOCH="1", PATH=f"{d / 'bin'}:{env['PATH']}")
+            got = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", self.step("wasm", "Build")], env=env, cwd=d,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+            self.assertEqual({p.name for p in (d / f"fennec-web-v{self.VERSION}").iterdir()}, packed | {"README.md", "LICENSE"})
+            self.assertTrue((d / f"dist/fennec-web-v{self.VERSION}.tar.gz").is_file())
 
 
 AUDIT = "./.github/workflows/audit.yml"
