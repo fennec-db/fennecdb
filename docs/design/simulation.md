@@ -158,8 +158,15 @@ data file the binary reads (`seeds/<subject>.txt`); the crate's unit tests
 the cfg (`never_blocks`), which the run reports with its file and line; the
 runner kills a run that says nothing for 5 s of real time -- a child says
 how far it is every 1 024 events -- or one past 50 times its expected time,
-as "blocked", with the last line it said; and each run reports its slowest
-step and its kind, so a wait shorter than the watchdog's shows first.
+or one whose simulated clock stands still over 65 536 events, as "blocked",
+with the last line it said; and each run reports its slowest step and its
+kind, so a wait shorter than the watchdog's shows first. What is expected of
+a run is its steps' time or its events' as it says them, whichever is more:
+its settling is bounded in simulated time alone (S-end-1's 48 hours), and
+held to its steps' 40 s, 27 seeds of the first weekly run failed as blocked
+(run 50471825659, 19 December) of which each settles -- seed 1002827 in
+261 097 events and 2.4 simulated hours, its caller held to few requests a
+second, where its 6 000 steps were expected to take 16 000 events.
 
 **Keyed draws and the plan.** A seed first draws its fault set (swarm
 testing: each seed leaves some kinds of fault out, so the others meet more
@@ -660,12 +667,13 @@ ruleset (the owner's decision, 13 December); until then it skips merge
 groups and changes touching no crate.
 It takes no cargo cache: fennec-sim takes nothing from a registry, and a
 checkout's crates build again whatever `target/` holds.
-`.github/workflows/sim.yml` runs weekly: 8 shards of 2 000 seeds of 6 000
+`.github/workflows/sim.yml` runs weekly: 8 shards of 1 000 seeds of 6 000
 events from the run's number times a million, so no two runs repeat, and
 `workflow_dispatch` with `first`; a failing shard uploads its log and each
 failing seed's whole trace -- synthetic data, a public artifact (the owner's
-decision). Its seeds a shard are an estimate, set to about 25 minutes by its
-first runs.
+decision). Its first run's 2 000 seeds a shard took 24 to 45 minutes, and
+with the failing seeds' traces after them past the job's hour, so a shard
+runs half of them.
 
 ## What is left
 

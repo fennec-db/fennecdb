@@ -1,7 +1,7 @@
 # The deterministic simulator (crates/fennec-sim; docs/design/simulation.md)
 # far longer than a pull request runs it: each pull request's `sim` job runs
 # seeds 1 to 500 of 3 000 events of each subject (sync, follow, compare);
-# this runs 8 shards of 2 000 seeds of 6 000 events of each, the whole swarm,
+# this runs 8 shards of 1 000 seeds of 6 000 events of each, the whole swarm,
 # every seed run twice in two processes as on every pull request, and every
 # pinned seed. Each run takes seeds no run took
 # before -- from its run number times 1 000 000, or from `first` by hand --
@@ -13,8 +13,9 @@
 # job that hangs names the seeds it never finished. A failing seed becomes
 # an issue, and its fix pins it in crates/fennec-sim/seeds/<subject>.txt
 # (crates/fennec-sim/CLAUDE.md). Never on a pull request, not a required
-# check; 2 000 seeds a shard is an estimate from a Mac's runs, to be set by
-# this workflow's first runs to about 25 minutes a shard.
+# check; the first run's 2 000 seeds a shard took 24 to 45 minutes, and with
+# the failing seeds' traces after them past the job's hour, so a shard runs
+# half of them.
 name: simulation
 
 on:
@@ -44,7 +45,7 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
-      SIM_SEEDS: 2000
+      SIM_SEEDS: 1000
       SIM_STEPS: 6000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

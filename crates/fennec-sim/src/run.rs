@@ -27,6 +27,9 @@ const SLOWER: u64 = 50;
 const RATE: u64 = 20_000;
 /// A child says how far it is this often, in events.
 pub const PROGRESS: u64 = 1024;
+/// So many progress lines at one simulated instant are a loop that never
+/// lets the clock on, which no bound in simulated time meets.
+const STILL: u32 = 64;
 
 const USAGE: &str = "fennec-sim: a deterministic simulation (docs/design/simulation.md)
   run [--subject sync|follow|compare] [--first F] [--seeds N] [--steps S] [--jobs J] [--pinned FILE] [--plan FILE] [--progress]
@@ -227,6 +230,7 @@ pub(crate) fn pool(jobs: Vec<Job>, parallel: usize, mut done: impl FnMut(usize, 
         began: Instant,
         heard: Instant,
         budget: Duration,
+        far: Far,
         ran: Ran,
         killed: Option<String>,
     }
@@ -272,6 +276,7 @@ pub(crate) fn pool(jobs: Vec<Job>, parallel: usize, mut done: impl FnMut(usize, 
                 began: now,
                 heard: now,
                 budget: job.budget,
+                far: Far::default(),
                 ran: Ran::default(),
                 killed: None,
             });
@@ -282,6 +287,7 @@ pub(crate) fn pool(jobs: Vec<Job>, parallel: usize, mut done: impl FnMut(usize, 
             Ok(Said::Line(at, line)) => {
                 if let Some(r) = running[at].as_mut() {
                     r.heard = Instant::now();
+                    r.far.said(&line);
                     take_line(&mut r.ran, line);
                 }
             }
@@ -313,19 +319,61 @@ pub(crate) fn pool(jobs: Vec<Job>, parallel: usize, mut done: impl FnMut(usize, 
                     "no line for {} s of real time, the last: {last}",
                     STEP.as_secs()
                 ))
-            } else if r.began.elapsed() > r.budget {
-                Some(format!(
-                    "past {} s, {SLOWER} times its expected time, the last line: {last}",
-                    r.budget.as_secs()
-                ))
             } else {
-                None
+                r.far.blocked(r.began.elapsed(), r.budget, &last)
             };
             if let Some(why) = why {
                 let _ = r.child.kill();
                 r.killed = Some(why);
             }
         }
+    }
+}
+
+/// How far a run says it is, by its `progress <events> <simulated ms>`
+/// lines.
+#[derive(Default)]
+struct Far {
+    events: u64,
+    now: u64,
+    still: u32,
+}
+
+impl Far {
+    fn said(&mut self, line: &str) {
+        let mut w = line.split(' ');
+        if w.next() != Some("progress") {
+            return;
+        }
+        let mut n = || w.next().and_then(|n| n.parse().ok());
+        if let (Some(events), Some(now)) = (n(), n()) {
+            self.still = if now == self.now { self.still + 1 } else { 0 };
+            (self.events, self.now) = (events, now);
+        }
+    }
+
+    /// Why the run is blocked, `elapsed` into it, or `None`. What it may
+    /// take is `budget`, or 50 times what the events it said it ran are
+    /// expected at, whichever is more: a run settles by the simulated clock
+    /// (48 hours of it, S-end-1), in as many events as that takes, and a
+    /// seed whose caller is held to few requests a second takes 261 097
+    /// where its 6 000 steps were expected to take 16 000. Held to its
+    /// steps alone, 27 seeds of the first weekly run failed as blocked, each
+    /// of which settles (run 50471825659).
+    fn blocked(&self, elapsed: Duration, budget: Duration, last: &str) -> Option<String> {
+        if self.still >= STILL {
+            return Some(format!(
+                "{} events at one simulated instant, the last line: {last}",
+                u64::from(self.still) * PROGRESS
+            ));
+        }
+        let may = budget.max(Duration::from_millis(self.events * SLOWER * 1000 / RATE));
+        (elapsed > may).then(|| {
+            format!(
+                "past {} s, {SLOWER} times its expected time, the last line: {last}",
+                may.as_secs()
+            )
+        })
     }
 }
 
@@ -659,6 +707,28 @@ mod tests {
             hash: Some(hash),
             ..Ran::default()
         }
+    }
+
+    /// A run is held to the events it says it ran, not to its steps alone,
+    /// and one whose clock stands still is blocked whatever it says.
+    #[test]
+    fn a_long_run_that_goes_on_is_not_blocked_and_one_standing_still_is() {
+        let (secs, budget) = (Duration::from_secs, budget(6000));
+        let mut far = Far::default();
+        assert!(far.blocked(budget, budget, "").is_none());
+        assert!(far.blocked(budget + secs(1), budget, "").is_some());
+        // Seed 1002827's events, 1 024 a line, its clock on at each.
+        for n in 1..=254 {
+            far.said(&format!("progress {} {}", n * PROGRESS, n * 32_000));
+        }
+        assert!(far.blocked(secs(600), budget, "").is_none());
+        assert!(far.blocked(secs(700), budget, "").is_some());
+        let at = far.now;
+        for n in 255..255 + u64::from(STILL) {
+            assert!(far.blocked(secs(1), budget, "").is_none());
+            far.said(&format!("progress {} {at}", n * PROGRESS));
+        }
+        assert!(far.blocked(secs(1), budget, "").is_some());
     }
 
     /// S-step-3 runs in a seed's first run alone, so its failure there
