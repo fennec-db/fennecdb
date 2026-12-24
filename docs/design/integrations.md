@@ -2967,7 +2967,7 @@ What was measured, and where. The ten archives of the binaries are 0.2.0's own (
 | Maven `fennecdb`, the jar | 328 961 | 336 285, scaled | 370 000 |
 | Maven `fennecdb-android`, the AAR | 5 068 169 | 5 331 266 (`library`) | 5 865 000 |
 | pub.dev `fennecdb` | 98 212 | 102 807 | 120 000 |
-| pub.dev `fennecdb_flutter` | 34 514 079 | 13 809 812 | 14 200 000, its own check's |
+| pub.dev `fennecdb_flutter` | 34 514 079 | 13 809 812 | 14 900 000, its own check's |
 
 0.2.0's columns are the release's assets, `packages.yml`'s artifacts of its run (42960475885: the wheel, the sdist, npm's four, the `.nupkg`) and the registries' own answers for the rest (`repo1.maven.org`'s `Content-Length`, pub.dev's archive). The Flutter plugin keeps the one ceiling it had, `tools/flutter_archive_check.py`'s `LIMIT_PACKED`, which CI's Flutter job holds on every change with the archive's layout: its entry names that figure (`ceiling`, `held`), and `tools/test_size_check.py` holds the two to each other, so the plugin has not two ceilings to raise.
 
@@ -3081,6 +3081,12 @@ shape and sent on a resume -- to 13 962 055 and 26 064 821, and the
 ceilings rose to 14.2 MB and 26.4 MB: that and about 1% room, rounded up to
 a hundred thousand bytes, so the next growth is a pull request stating its
 cost again.
+
+On 22 December main's was 14 132 389 bytes and 26 350 453. The bound on what a
+statement makes over its rows (#996) and a row charged by its weight (#997)
+grew each library by about 100 KB, two thirds of it the second's
+([quotas.md](quotas.md#a-rows-weight)): 14 694 916 and 27 362 345, and the
+ceilings are 14.9 MB and 27.7 MB, that and about 1% room.
 
 macOS takes a dylib, the owner's choice over a framework: a framework
 without versions is iOS's layout, which code signing on macOS refuses.
