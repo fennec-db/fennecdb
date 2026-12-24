@@ -1330,7 +1330,7 @@ under AddressSanitizer a fixed count of runs on every pull request
 90 000, `tail` 60 000, `times` 120 000, `tz` 200 000, `collate` 200 000,
 `bucket_answer` 200 000, `bucket_xml` 130 000, `bucket_records` 180 000,
 `bucket_names` 250 000, `bucket_credentials` 200 000, `jwt` 130 000,
-`sealed` 200 000, `sync_stream` 6 000)
+`sealed` 200 000, `sync_stream` 20 000)
 and half an hour each a week and on until 10 million runs (`fuzz.yml`);
 [conventions.md](conventions.md#fuzzing) has how. `certificate` walks the
 certificate a PostgreSQL server shows to the hash its channel binding
@@ -1360,7 +1360,7 @@ archiver goes on; its seeds are files sealed once and kept
 segment are `bucket_records`' (`read::checked`). `sync_stream` starts a
 replica's sync over a database in memory, answers its schemas as the
 server does and opens its stream, then feeds the input as the stream's
-bytes, whole or a few at a time: `sse::Frames`, each event's JSON read
+bytes, whole or the first 64 pieces a few at a time: `sse::Frames`, each event's JSON read
 (`members`, `skip`) and applied as a seed, its parts, a change or an
 error; or, its first byte past 0xFB, the input is the schemas' answer or
 a stream's refusal (401, 429, 503), the core's other readers of the
