@@ -249,6 +249,29 @@ class Pages(unittest.TestCase):
         self.assertIn(f"for fennecdb alone, YCSB's {named} over", text("site/content/docs/vs-postgres.html"))
 
 
+class Names(unittest.TestCase):
+    def test_a_page_loads_hashed_files_and_its_text_keeps_the_names_it_says(self):
+        assets = {"fennec.js": "fennec.0123456789.js", "search.js": "search.0123456789.js",
+                  "site.js": "site.0123456789.js", "styles.css": "styles.0123456789.css",
+                  "fonts/a.woff2": "fonts/a.0123456789.woff2", "images/b.webp": "images/b.0123456789.webp"}
+        page = '''<link rel="preload" href="../fonts/a.woff2" as="font">
+<link rel="stylesheet" href="./styles.css">
+<img alt="b &gt; a" src="../images/b.webp" width="1">
+<a href="https://fennecdb.com/fennec.js">the module</a> <a href="./site.jsx">x</a>
+<p>Copy <code>fennec.js</code>, and <code>api/search.js</code> beside it.</p>
+<pre>import { Fennec } from &#x27;./fennec.js&#x27;;
+&lt;script src=&quot;./site.js&quot;&gt;</pre>
+<script src="./site.js" type="module"></script>'''
+        said = build.hashed_names(page, assets)
+        for loaded in ('href="../fonts/a.0123456789.woff2"', 'href="./styles.0123456789.css"',
+                       'src="../images/b.0123456789.webp"', '<script src="./site.0123456789.js"'):
+            self.assertIn(loaded, said)
+        for written in ("<code>fennec.js</code>", "<code>api/search.js</code>", "from &#x27;./fennec.js&#x27;",
+                        "&lt;script src=&quot;./site.js&quot;&gt;", 'href="https://fennecdb.com/fennec.js"', 'href="./site.jsx"'):
+            self.assertIn(written, said)
+        self.assertEqual(said.count("0123456789"), 4)
+
+
 class Sweep(unittest.TestCase):
     def said(self, body, markdown=False):
         return [body[a:b] for a, b, _ in build.figures_in(body, markdown)]

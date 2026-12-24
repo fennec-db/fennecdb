@@ -50,10 +50,7 @@ The SDK's module path follows the repository's name: v0.1.11 and earlier
 were published as `github.com/fenecdb/fenec/integrations/go`, before the
 repository became `fenecdb`, and v0.1.12 as
 `github.com/fenecdb/fenecdb/integrations/go`, before fenecdb became
-fennecdb, so `go.mod`'s `v0.1.12` of the new path does not resolve. The next release (`make version` writes its number there) is
-the first that does; until then `go mod tidy` cannot fetch the SDK, and the
-example runs on this checkout's, as under "Against this repository's
-build" below.
+fennecdb. The new path resolves from v0.2.0 on.
 
 ## The core
 

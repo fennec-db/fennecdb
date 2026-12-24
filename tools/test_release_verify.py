@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+import zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -849,6 +850,92 @@ class Assets(unittest.TestCase):
             self.assertIn(form, self.text(path))
         self.assertEqual(self.listed("v1.0.0-rc.1"), self.built("1.0.0-rc.1"))
         self.assertEqual(len(self.listed("v1.0.0-rc.1")), 24)
+
+
+class TagsSteps(unittest.TestCase):
+    """Steps of release.yml that no run but a tag's runs, held here over
+    files laid out as their builder lays them out. `apple` asked for the
+    plugin's dylib behind a slash, where no zip holds one: v1.0.0-rc.1 would
+    have stopped there with nothing published and its tag spent."""
+
+    VERSION = "1.0.0-rc.1"
+
+    def job(self, name):
+        text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        return wc.read(text)["jobs"][name]
+
+    def step(self, job, name):
+        return next(str(s["run"]) for s in wc.steps(self.job(job)) if str(s.get("name", "")) == name)
+
+    def zipped(self, path, members):
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for m in members:
+                if m.endswith(".xcframework"):
+                    z.writestr(f"{m}/Info.plist", "<plist/>")
+                    z.writestr(f"{m}/macos-arm64_x86_64/libother.dylib", "x" * 64)
+                else:
+                    z.writestr(m, "x" * 64)
+
+    def apple(self, dynamic=None, release=None, checksum=None):
+        """`apple`'s step over the three files swift-binary.yml keeps, the
+        members of the dynamic zip those build-xcframework.sh names, or
+        `dynamic`'s (`()`: no such zip): what it printed, its exit code and
+        the files it left."""
+        script = (ROOT / "integrations/swift/build-xcframework.sh").read_text(encoding="utf-8")
+        named = re.search(r'if \$dynamic; then members="([^"]+)"; else members="([^"]+)"; fi', script)
+        name = "FennecFFI"
+        ours, static = ([m.replace("$NAME", name) for m in g.split()] for g in named.groups())
+        self.assertIn("libfennec_ffi.dylib", ours)
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "kept").mkdir()
+            (d / "bin").mkdir()
+            self.zipped(d / "kept/FennecFFI.xcframework.zip", static)
+            sum_ = hashlib.sha256((d / "kept/FennecFFI.xcframework.zip").read_bytes()).hexdigest()
+            (d / "kept/FennecFFI.xcframework.zip.checksum").write_text(sum_ + "\n")
+            if dynamic != ():
+                self.zipped(d / "kept/FennecFFIDynamic.xcframework.zip", ours if dynamic is None else dynamic)
+            (d / "Package.swift").write_text(f'let release = "{release or self.VERSION}"\n'
+                                             f'let checksum = "{checksum or sum_}"\n')
+            gh = d / "bin/gh"
+            gh.write_text("#!/bin/sh\nset -eu\n"
+                          'case "$1 $2" in\n'
+                          '"run list") echo 7 ;;\n'
+                          f'"run download") [ "$3 $4 $5 $6 $7 $8 $9" = "7 -R o/r -n xcframework-v{self.VERSION} -D dist" ]\n'
+                          '    cp "$KEPT"/* dist/ ;;\n'
+                          "*) exit 2 ;;\nesac\n")
+            gh.chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(TAG=f"v{self.VERSION}", KEPT=str(d / "kept"), PATH=f"{d / 'bin'}:{env['PATH']}")
+            run = self.step("apple", "Find the zip Package.swift names").replace("${{ github.repository }}", "o/r")
+            self.assertNotIn("${{", run)
+            got = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", run], env=env, cwd=d,
+                                 capture_output=True, text=True, timeout=60)
+            left = sorted(p.name for p in (d / "dist").glob("*")) if (d / "dist").is_dir() else []
+            return got.stdout + got.stderr, got.returncode, left
+
+    def test_apple_takes_the_zips_swift_binary_keeps(self):
+        said, code, left = self.apple()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(left, ["FennecFFI.xcframework.zip", "FennecFFI.xcframework.zip.checksum",
+                                "FennecFFIDynamic.xcframework.zip"])
+
+    def test_apple_refuses_by_name(self):
+        for given, why in (({"dynamic": ["FennecFFI.xcframework"]}, "holds no libfennec_ffi.dylib"),
+                           ({"dynamic": ["FennecFFI.xcframework", "lib/libfennec_ffi.dylib"]}, "holds no libfennec_ffi.dylib"),
+                           ({"dynamic": ()}, "kept no FennecFFIDynamic.xcframework.zip"),
+                           ({"release": "0.2.0"}, "Package.swift names release 0.2.0, not 1.0.0-rc.1"),
+                           ({"checksum": "0" * 64}, f"Package.swift names {'0' * 64}")):
+            with self.subTest(given=given):
+                said, code, _ = self.apple(**given)
+                self.assertEqual(code, 1, said)
+                self.assertIn(why, said)
+
+    def test_the_bundle_holds_every_file_of_the_npm_package(self):
+        # v0.2.0's bundle held no schema.js, which its own README lists.
+        packed = json.loads((ROOT / "web/package.json").read_text(encoding="utf-8"))["files"]
+        copied = set(re.findall(r"\bweb/([\w./-]+)", self.step("wasm", "Build")))
+        self.assertEqual(sorted({f.rstrip("/") for f in packed} - copied), [])
 
 
 AUDIT = "./.github/workflows/audit.yml"

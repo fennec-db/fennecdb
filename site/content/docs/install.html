@@ -11,8 +11,7 @@ server. Pick the way that suits your machine.</p>
 <p>The <a href="../download.html">download page</a> picks the command for your
 machine and shows what the install script does.</p>
 
-<p>The commands here install release <b>{{version}}</b>, so what they print is
-what that release prints. The rest of these docs describe the repository's
+<p>{{install_note}} The rest of these docs describe the repository's
 <code>main</code>, which can be ahead of the release: a flag or a statement they
 show that your install lacks is in the next one, and
 <code>fennec-server --help</code> lists what yours has.</p>
@@ -44,7 +43,8 @@ language does.</p>
 
 <p>It puts <code>fennec-server</code> and <code>fennec</code> in
 <code>~/.fennecdb/bin</code> (<code>FENNEC_INSTALL</code> names another
-directory) with no <code>sudo</code>, and edits no shell file: it prints the line
+directory for <code>~/.fennecdb</code>, the programs in its <code>bin</code>)
+with no <code>sudo</code>, and edits no shell file: it prints the line
 that puts the directory on your <code>PATH</code> and leaves that to you.</p>
 
 <pre data-lang="bash">export PATH="$HOME/.fennecdb/bin:$PATH"   # in ~/.zshrc, ~/.bashrc or ~/.profile to keep it</pre>
@@ -87,14 +87,15 @@ built in: unzipped anywhere, they run from there.</p>
 <ul>
   <li><b>It installs into your profile:</b>
     <code>%LOCALAPPDATA%\fennecdb\bin</code>
-    (<code>$env:FENNEC_INSTALL</code> names another folder), with no
-    administrator. It touches no profile and no <code>PATH</code>: it prints the
+    (<code>$env:FENNEC_INSTALL</code> names another folder for
+    <code>%LOCALAPPDATA%\fennecdb</code>, the programs in its
+    <code>bin</code>), with no administrator. It touches no profile and no <code>PATH</code>: it prints the
     line that puts the folder on this session's <code>PATH</code>, and to keep
     it you add the folder to your user's <code>Path</code> — Start, <i>Edit
     environment variables for your account</i> — not the machine's.</li>
   <li><b>It checks the zip</b> against the release's <code>SHA256SUMS</code>
     before it unpacks anything, as the shell script checks a tarball.
-    <code>$env:FENNEC_VERSION = '0.1.13'</code> before it names a release.</li>
+    <code>$env:FENNEC_VERSION = '{{version}}'</code> before it names a release.</li>
   <li><b>Nothing runs until its last line.</b> The script is functions, and
     <code>Install-Fennec @args</code> on its last line is what starts them, so a
     download cut short runs nothing; PowerShell's own parser holds that, and
@@ -255,7 +256,7 @@ Linux the install script installs it instead of the two programs:</p>
 <code>~/Applications</code>, no <code>sudo</code>. The app is unsigned (no
 Developer ID, not notarized). What <code>curl</code> downloads is not
 quarantined, so the app opens at once; the same DMG downloaded from the <a
-href="https://github.com/fennec-db/fennecdb/releases/tag/v{{version}}">release</a>
+href="https://github.com/fennec-db/fennecdb/releases/tag/v{{app_version}}">release</a>
 by a browser is, and its first open is stopped once: press <b>Done</b> in
 macOS's prompt (Move to Trash deletes the app), then in System Settings,
 Privacy &amp; Security, click <b>Open Anyway</b>. To remove it, delete

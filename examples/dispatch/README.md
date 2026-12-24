@@ -128,7 +128,7 @@ cargo build --release -p fennec-server -p fennec-shard   # from the repository's
 cd examples/dispatch
 npm install
 mkdir -p data && (cd ../../web && npm pack -q --pack-destination ../examples/dispatch/data)
-npm install --no-save ./data/fennecdb-web-*.tgz  # this checkout's client: 0.1.10 on npm has no geo or Fennec-Wait yet
+npm install --no-save ./data/fennecdb-web-*.tgz  # this checkout's client, as its server and router are
 npm run cluster &                 # two nodes and the router over data/dev
 npm run setup                     # the tenants, people, merchants and 14 days of deliveries
 npm run simulate &                # the city moving, six times the clock (PLOVER_SPEED, PLOVER_BUSY)

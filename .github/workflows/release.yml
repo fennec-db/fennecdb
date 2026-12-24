@@ -381,11 +381,14 @@ jobs:
           # match the manifests fails it rather than being written again.
           make wasm CARGO="cargo --locked"
           mkdir -p dist "fennec-web-v${version}"
-          # What a page actually needs: the module, with every index, the
-          # bundle and the types, the collation data the module fetches
-          # beside it, and a note on the files. fennec.js imports builder.js and
-          # http.js; client.js is the two without the engine.
-          cp web/fennec.js web/builder.js web/http.js web/client.js web/fennec.wasm web/fennec.d.ts web/client.d.ts LICENSE "fennec-web-v${version}/"
+          # What a page actually needs, every file of the npm package
+          # (web/package.json's `files`, tools/test_release_verify.py): the
+          # module, with every index, the bundle and the types, the
+          # collation data the module fetches beside it, and a note on the
+          # files. fennec.js imports builder.js and http.js; client.js is the
+          # two without the engine, schema.js a schema declared in code.
+          cp web/fennec.js web/builder.js web/http.js web/client.js web/schema.js web/fennec.wasm \
+            web/fennec.d.ts web/client.d.ts web/schema.d.ts LICENSE "fennec-web-v${version}/"
           cp web/README.md "fennec-web-v${version}/README.md"
           cp -r web/collate "fennec-web-v${version}/"
           if [ -f tools/reproducible.py ]; then
@@ -462,7 +465,9 @@ jobs:
             echo "::error::run $run kept no FennecFFIDynamic.xcframework.zip"
             exit 1
           }
-          unzip -l dist/FennecFFIDynamic.xcframework.zip | grep -q '/libfennec_ffi\.dylib$' || {
+          # At its root, where build-xcframework.sh puts it and prepare.sh
+          # reads it.
+          unzip -tq dist/FennecFFIDynamic.xcframework.zip libfennec_ffi.dylib >/dev/null || {
             echo "::error::run $run's FennecFFIDynamic.xcframework.zip holds no libfennec_ffi.dylib (the Flutter plugin's macOS library)"
             exit 1
           }

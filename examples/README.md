@@ -74,8 +74,11 @@ declares `vector<N>` with that model's `N`.
 
 ## Versions, and this repository's build
 
-Each example depends on the published packages at the release's version
-(`make version` moves them with every other package). CI runs every one on
+Each Notes example depends on the published packages at the release's
+version (`make version` moves them with every other package), so at a
+version npm does not have yet it installs once that is published. The larger
+apps, their lock files committed, name a published one, moved by hand: none
+of npm's is older than 0.2.0, the first under this name. CI runs every one on
 what this checkout builds instead, each its own way: npm packs of `web/`
 and `integrations/react`, `PYTHONPATH`, a Go `replace`, a .NET project
 reference (`-p:FennecLocal`), Cargo paths, SwiftPM's local package
