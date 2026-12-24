@@ -395,9 +395,10 @@ pub struct OwnMove {
     /// Its target, where the image may be: none once the router that began
     /// the move undid it but for its source's thaw.
     pub to: Option<String>,
-    /// Whether this directory is on the history the move was begun on, and
-    /// so holds its flip had it been: a standby router's may be a change
-    /// behind the one it took over from.
+    /// Whether this directory holds the move's flip had it been: it is on
+    /// the history the move was begun on, or its file is, opened again
+    /// after a kill ([`Directory::begun_here`]). A standby router's may be
+    /// a change behind the one it took over from.
     pub ours: bool,
 }
 
@@ -1741,7 +1742,10 @@ impl Directory {
             mark.push_str(to);
         }
         let ((sql, mut params), row) = self.placing(tenant, from, State::Moving);
-        params[4] = Value::Text(mark);
+        // A move is a placed tenant's, so its row is there to mark.
+        if let Some(moving_to) = params.get_mut(4) {
+            *moving_to = Value::Text(mark);
+        }
         self.run(sql, &params)?;
         put_tenant(&mut self.tenants, &mut self.homes, tenant.into(), &row);
         Ok(())
@@ -1764,8 +1768,21 @@ impl Directory {
             from: p.node.clone(),
             id,
             to: parts.next().map(str::to_string),
-            ours: history == read(&self.db).history().current(),
+            ours: self.begun_here(history),
         })
+    }
+
+    /// Whether what was written on `history` was written to this file: its
+    /// current one, or the one an open that found it not stopped clean
+    /// forked from, and nothing since -- a flip is on disk before a request
+    /// goes by it ([`Self::run`]), so a killed router's own file has it.
+    /// Taken for a promotion, a kill left the source frozen for as long as
+    /// the move's target was down too.
+    fn begun_here(&self, history: u64) -> bool {
+        let db = read(&self.db);
+        let now = db.history().current();
+        now == history
+            || (db.forked_on_open() == Some(now) && db.history_found().current() == history)
     }
 
     /// Every [`Self::own_move`], by tenant.
@@ -3673,6 +3690,25 @@ mod tests {
         d.place("acme", "n1", State::Moving).unwrap();
         assert_eq!(d.own_move("acme"), None);
         assert!(d.own_moves().is_empty());
+
+        // The same file opened after a kill, which forks it: not a router
+        // promoted, whose fork is another.
+        let dir = std::env::temp_dir().join(format!("fennec-own-move-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let db = fennec_core::fs::open(path("shard.fennec")).unwrap();
+        let mut d = Directory::load(Arc::new(RwLock::new(db))).unwrap();
+        d.place("acme", "n1", State::Active).unwrap();
+        d.place_moving("acme", "n1", 0xa1, Some("n2")).unwrap();
+        std::fs::copy(path("shard.fennec"), path("killed.fennec")).unwrap();
+        let db = fennec_core::fs::open(path("killed.fennec")).unwrap();
+        assert!(db.forked_on_open().is_some());
+        let killed = Directory::load(Arc::new(RwLock::new(db))).unwrap();
+        assert!(killed.own_move("acme").unwrap().ours);
+        write(&killed.db).fork(8).unwrap();
+        assert!(!killed.own_move("acme").unwrap().ours);
+        drop((d, killed));
+        let _ = std::fs::remove_dir_all(&dir);
 
         // A directory from before the fields, followed until now.
         let mut old = Database::new();

@@ -1147,16 +1147,22 @@ refuses it still, in the same words, until it restarts.
 the one it takes over from. Where that was a move's flip, the mark still
 says moving while the target takes the tenant's writes: thawed, the source
 would take them too, and the target's copy would go as the move's image. So
-a mark made on another history than the directory's -- promoted, or opened
-again after a kill, which forks it too -- is undone only once the target
-answered that it holds no file of the move's image, or a copy with the
+a mark made on another history than the directory's is undone only once the
+target answered that it holds no file of the move's image, or a copy with the
 source's very rows at its change ([above](#a-moves-copies-compared)), which
 took nothing. A target holding more is an operator's: the repair names both
 digests, `deploy/RUNBOOK.md` says what to do, and the source stays frozen.
 It is looked at again by a repair alone, each look walking both copies.
 Rejected: going forward there -- quotas, hook secrets and copies the target
 may not have been sent, for a window of the milliseconds between a flip and
-its standby's hearing of it.
+its standby's hearing of it. A router killed and started again over its own
+file is no such router, though its open forks the history
+([replication.md](replication.md)): the flip was on disk before a request
+went by it, so a mark on the history that open forked from is the file's
+own (`Directory::begun_here`). Taken for a promotion, as first written, a
+router killed in a move whose target went down with it left the tenant
+frozen until the target answered; one killed twice over the same move still
+asks it.
 
 *Held by* `tests/replica_retries.rs`, each failing before:
 `a_source_that_never_heard_its_thaw_is_thawed_as_it_answers`,

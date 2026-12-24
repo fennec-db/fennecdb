@@ -436,11 +436,10 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
 1. **A node does not answer**: bring it back ([A node lost](#a-node-lost)).
    Failed over meanwhile, the tenant goes on where its replica was, and the
    node's file is made its replica again.
-2. **Its target does not answer**: a router promoted from a standby, or
-   started again after it was killed, asks the target before it opens the
-   source, as the router before it may have finished the move. A target gone
-   for good: `DELETE /_shard/nodes/<n>` once nothing is placed on it, and the
-   next look undoes the move.
+2. **Its target does not answer**: a router promoted from a standby asks the
+   target before it opens the source, as the router before it may have
+   finished the move. A target gone for good: `DELETE /_shard/nodes/<n>` once
+   nothing is placed on it, and the next look undoes the move.
 3. **`its move to ... may have been done by the router this one took over
    from`**: the two copies differ, and `why` names both. Where the target's
    is a change ahead, it took writes for the tenant before the routers
