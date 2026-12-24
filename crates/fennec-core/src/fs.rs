@@ -163,6 +163,9 @@ struct Disk {
     /// A failed write or fsync. The kernel may have dropped the pages it
     /// could not write, so nothing is reported durable after one.
     failed: Option<crate::error::Error>,
+    /// Told of each image before its rename ([`Sink::on_swap`]). Here, not
+    /// in the sink, which is held to its size ([`FileSink::origin`]).
+    told: Option<Box<dyn Fn(&Path) + Send>>,
     /// What a sync writes into the sync log rather than fsync the file.
     #[cfg(unix)]
     tail: Tail,
@@ -1071,8 +1074,14 @@ impl FileSink {
             // since is renamed over nothing.
             #[cfg(unix)]
             still_named(&f, from)?;
+            #[cfg(windows)]
+            named?;
             #[cfg(unix)]
             disk.tail.forget(&disk.file)?;
+            // Before the rename, the one place every image goes through.
+            if let Some(told) = &disk.told {
+                told(from);
+            }
             #[cfg(not(windows))]
             std::fs::rename(from, &self.path)?;
             #[cfg(not(windows))]
@@ -1080,8 +1089,6 @@ impl FileSink {
             // On Windows the rename is tried again while another handle
             // refuses it, and the file flushed through the handle opened
             // here before its directory is (docs/design/windows.md).
-            #[cfg(windows)]
-            named?;
             #[cfg(windows)]
             let mut f = windows::swap(from, &self.path)?;
             f.seek(SeekFrom::End(0))?;
@@ -1226,6 +1233,7 @@ impl FileSink {
                 #[cfg(test)]
                 fsyncs: 0,
                 failed: None,
+                told: None,
                 #[cfg(unix)]
                 tail: Tail::new(&path, end),
             })),
@@ -1656,6 +1664,11 @@ impl Sink for FileSink {
     #[cfg(not(target_arch = "wasm32"))]
     fn image_side(&self) -> Option<PathBuf> {
         Some(beside(&self.path, "taking"))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_swap(&mut self, told: Box<dyn Fn(&Path) + Send>) {
+        lock(&self.disk).told = Some(told);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3938,6 +3951,66 @@ mod tests {
             noted(&mut sink, b"after the image", false, "an image adopted");
             drop(sink);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every image is told of before its rename (`Sink::on_swap`): whole at
+    /// the place named, the file before still the database's -- a rewrite's,
+    /// one adopted, and each a database makes, under its lock and beside it.
+    /// What names the file by its inode, a tenant's identity, names both
+    /// then, and a kill on either side of the rename loses nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_sink_tells_of_each_image_before_it_renames_it_in() {
+        let dir = std::env::temp_dir().join(format!("fennecdb-fs-told-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("told.fennec");
+        let ino = |p: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap());
+        // The file at the database's name and the image, as each was told.
+        let told: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+        let telling = || {
+            let (told, path) = (Arc::clone(&told), path.clone());
+            Box::new(move |side: &Path| lock(&told).push((ino(&path), ino(side))))
+        };
+        let swapped = |before: u64, by: &str| {
+            let now = ino(&path);
+            assert_eq!(std::mem::take(&mut *lock(&told)), [(before, now)], "{by}");
+            now
+        };
+        let (mut sink, _) = FileSink::open(&path).unwrap();
+        sink.on_swap(telling());
+        let mut at = ino(&path);
+        sink.append(b"one").unwrap();
+        assert!(lock(&told).is_empty(), "an append renames nothing");
+        sink.rewrite_with(&mut |out| out.write(&[5u8; 17])).unwrap();
+        at = swapped(at, "a rewrite");
+        let side = sink.image_side().unwrap();
+        let image = create_private(&side).unwrap();
+        (&image).write_all(&[6u8; 34]).unwrap();
+        image.sync_all().unwrap();
+        sink.adopt(&side, &image).unwrap();
+        swapped(at, "an image adopted");
+        drop(sink);
+
+        std::fs::remove_file(&path).unwrap();
+        let wrap = |mut sink: Box<dyn Sink>| {
+            sink.on_swap(telling());
+            Ok(sink)
+        };
+        let mut db = open_with(&path, true, Box::new(wrap)).unwrap();
+        db.fork(7).unwrap();
+        db.sync().unwrap();
+        at = ino(&path);
+        db.checkpoint().unwrap();
+        at = swapped(at, "a checkpoint");
+        let compact = crate::query::Statement::Compact(None);
+        db.execute(&compact).unwrap();
+        at = swapped(at, "a compact");
+        let db = std::sync::RwLock::new(db);
+        Database::maintain(&db, &compact).unwrap().unwrap();
+        swapped(at, "a compact beside");
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -84,6 +84,33 @@ fn node_of(tag: &str, follows: Option<u16>) -> Node {
     let dir = std::env::temp_dir().join(format!("fennec-retries-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    serving(tag, dir, follows)
+}
+
+/// `n` killed and started again under `tag`, at another port: a node over
+/// its files as they are at that moment -- the same ones, by a second name
+/// each, since a copy is another file to a tenant's identity -- while the
+/// one killed, which this process cannot kill, writes nothing more, its
+/// followers halted and its router pointed at the new one by the caller.
+/// Nothing of a close's runs, as nothing does at a `kill -9`.
+fn killed(n: &Node, tag: &str) -> Node {
+    for (_, follower) in n.tenants.followers() {
+        follower.halt();
+    }
+    let dir = PathBuf::from(format!("{}-killed", n.dir.display()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&n.dir).unwrap().flatten() {
+        // The lock goes with the process that held it.
+        if !e.path().to_string_lossy().ends_with(".lock") {
+            std::fs::hard_link(e.path(), dir.join(e.file_name())).unwrap();
+        }
+    }
+    serving(tag, dir, None)
+}
+
+/// A node over `dir`, its admin token `tag`'s.
+fn serving(tag: &str, dir: PathBuf, follows: Option<u16>) -> Node {
     let tenants = Arc::new(Tenants::new(&dir).unwrap().with_replication(Replicated {
         token: REPL.into(),
         buffer: 8 << 20,
@@ -792,6 +819,45 @@ fn a_tenant_failed_over_twice_has_its_copy_back_each_time() {
             "get notes select title",
             &format!("\"{title}\""),
         );
+    }
+}
+
+/// A replica whose node was killed is its tenant's copy again once the node
+/// is back, its file the one the router had follow whatever images it took:
+/// the router's repair has it follow over that file, and leaves nothing for
+/// an operator. Every copy takes its primary's image as it is made, a file
+/// renamed over the one its identity named, which a kill left it naming:
+/// the attach met the replica as a file the router had not left (502, "noted
+/// for an operator, never written over"), and two such deaths in a region of
+/// three left a tenant with no copy (`make chaos`, seeds 8004 and 8046).
+#[test]
+fn a_replica_whose_node_was_killed_is_its_tenants_copy_again() {
+    let (n1, n2) = (node("kr1"), node("kr2"));
+    let port = router();
+    put_node(port, "n1", &format!("127.0.0.1:{}", n1.port), "kr1", "");
+    put_node(port, "n2", &format!("127.0.0.1:{}", n2.port), "kr2", "");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+    let mut on = n2;
+    // Twice: the copy taken back takes an image of its own, and is killed.
+    for title in ["two", "three"] {
+        on = killed(&on, "kr2");
+        let (status, body) = call(port, "POST", "/_shard/nodes/n2/failover", "");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(placed(port, "acme"), ("n1".into(), None));
+        put_node(port, "n2", &format!("127.0.0.1:{}", on.port), "kr2", "");
+        let write = format!(r#"put notes {{title: "{title}"}}"#);
+        let (status, body) = query(port, "/t/acme/query", &write);
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = repair(port);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains(r#""left":[]"#), "{body}");
+        let copy = placed(port, "acme");
+        assert_eq!(copy, ("n1".into(), Some("n2".into())), "{body}");
+        let title = format!("\"{title}\"");
+        reads(on.port, "acme", "get notes select title", &title);
+        assert_eq!(files_left(port), 0);
     }
 }
 

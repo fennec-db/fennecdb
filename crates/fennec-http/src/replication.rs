@@ -2057,6 +2057,10 @@ impl Sink for Tee {
         self.feed.replaced();
         Ok(())
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_swap(&mut self, told: Box<dyn Fn(&std::path::Path) + Send>) {
+        self.file.on_swap(told)
+    }
     fn record(&mut self, seq: u64, bytes: &[u8]) -> fennec_core::error::Result<()> {
         self.file.record(seq, bytes)?;
         self.appended(bytes);
@@ -2250,17 +2254,18 @@ pub fn open_serving(
     open_as(path, buffer, mapped, true, None)
 }
 
-/// [`open_serving`] holding `lock`, the file's `<file>.lock`, in the
-/// database's sink (`fennec_abi::lock::Holding`): let go when the database
-/// is, whoever holds it last -- a tenant's follower holds it beside the
-/// registry.
-pub fn open_serving_holding(
+/// [`open_serving`], the file's sink put in `within` before the feed's goes
+/// around it: a tenant's, holding `<file>.lock` (`fennec_abi::lock::Holding`)
+/// -- let go when the database is, whoever holds it last: a tenant's
+/// follower holds it beside the registry -- and telling what names the file
+/// of each image before its rename ([`Sink::on_swap`]).
+pub fn open_serving_within(
     path: &str,
     buffer: usize,
     mapped: bool,
-    lock: fennec_abi::lock::FileLock,
+    within: impl FnOnce(Box<dyn Sink>) -> fennec_core::error::Result<Box<dyn Sink>>,
 ) -> fennec_core::error::Result<(Database, Arc<Feed>)> {
-    open_as(path, buffer, mapped, true, Some(lock))
+    open_as(path, buffer, mapped, true, Some(Box::new(within)))
 }
 
 fn open_as(
@@ -2268,14 +2273,14 @@ fn open_as(
     buffer: usize,
     mapped: bool,
     serving: bool,
-    lock: Option<fennec_abi::lock::FileLock>,
+    within: Option<Box<fennec_core::fs::Wrap<'_>>>,
 ) -> fennec_core::error::Result<(Database, Arc<Feed>)> {
     let feed = Feed::new(buffer);
     let made = Arc::clone(&feed);
     let wrap: Box<fennec_core::fs::Wrap<'_>> = Box::new(move |mut file| {
         file.sync_existing()?;
-        let file = match lock {
-            Some(lock) => fennec_abi::lock::holding(lock)(file)?,
+        let file = match within {
+            Some(within) => within(file)?,
             None => file,
         };
         Ok(Box::new(Tee::new(file, made)) as Box<dyn Sink>)

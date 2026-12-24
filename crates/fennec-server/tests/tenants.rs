@@ -11,7 +11,7 @@ mod support;
 use std::io::Write;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
-use support::{column, count, start, tmp, Http, Server};
+use support::{column, count, start, tmp, Http, Server, SIGKILL};
 
 const ADMIN: &str = "admin-token";
 
@@ -122,6 +122,113 @@ fn a_frozen_tenant_refuses_writes_and_answers_reads() {
     assert_eq!(n.admin("POST", "/_admin/tenants/acme/thaw"), 200);
     run(&mut c, "/t/acme", r#"put notes {title: "after"}"#);
     assert_eq!(count(&run(&mut c, "/t/acme", "get notes count")), 2);
+}
+
+/// A `name`d value of a JSON answer, its text.
+fn text_of(body: &str, name: &str) -> String {
+    let rest = body.split(&format!("\"{name}\":\"")).nth(1);
+    let value = rest.and_then(|r| r.split('"').next());
+    value
+        .unwrap_or_else(|| panic!("no `{name}` in {body}"))
+        .to_string()
+}
+
+/// A tenant's file keeps its identity through a kill, whatever its node
+/// renamed over it: a copy that took its primary's image follows over that
+/// file, named, once its node is back, and so does an old primary its node
+/// had compacted, while a file put at the place by hand is refused and kept
+/// as it is. Bound to the node's renames at a close alone, the identity went
+/// with every kill after one, and a router's replica and an old primary were
+/// each an operator's to remove.
+#[test]
+fn a_tenants_file_keeps_its_identity_through_a_kill() {
+    let repl = "r".repeat(32);
+    let dir = |name: &str| {
+        let dir = tmp("tenants", name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+    let (one, two) = (dir("killed-1"), dir("killed-2"));
+    let serve = |dir: &std::path::Path| {
+        let dir = dir.to_str().unwrap();
+        let token = ["--replication-token", &repl];
+        start(&["--admin-token", ADMIN, "--dir", dir, token[0], token[1]])
+    };
+    let ask = |s: &Server, method: &str, path: &str, body: &str| {
+        s.http().with_token(ADMIN).ask(method, path, body)
+    };
+    // What the router's attach asks: a follow of the node at `from`, over
+    // the file carrying `id` alone.
+    let follow = |s: &Server, from: &Server, id: &str| {
+        let body = format!(
+            r#"{{"from":"http://127.0.0.1:{}","instances":["{id}"]}}"#,
+            from.port
+        );
+        ask(s, "POST", "/_admin/tenants/acme/follow", &body)
+    };
+    let title = "get notes select title";
+    let reads = |s: &Server, want: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let got = s.http().query_at("/t/acme", title);
+            if got.as_ref().is_ok_and(|b| b.contains(want)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "never read {want}: {got:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let (primary, copy) = (serve(&one), serve(&two));
+    let made = ask(&primary, "PUT", "/_admin/tenants/acme", "");
+    assert_eq!(made.status, 201, "{}", made.body);
+    let first = text_of(&made.body, "instance");
+    let mut c = primary.http();
+    run(&mut c, "/t/acme", "create collection notes (title text)");
+    run(&mut c, "/t/acme", r#"put notes {title: "one"}"#);
+    let made = ask(&copy, "PUT", "/_admin/tenants/acme", "");
+    assert_eq!(made.status, 201, "{}", made.body);
+    let told = follow(&copy, &primary, &text_of(&made.body, "instance"));
+    assert_eq!(told.status, 200, "{}", told.body);
+    let id = text_of(&told.body, "instance");
+    // Its rows are in the image, renamed over the file the create made.
+    reads(&copy, "one");
+
+    copy.signal(SIGKILL);
+    let copy = serve(&two);
+    let told = follow(&copy, &primary, &id);
+    assert_eq!(told.status, 200, "the copy killed: {}", told.body);
+    run(&mut c, "/t/acme", r#"put notes {title: "two"}"#);
+    reads(&copy, "two");
+
+    // The primary's, compacted, its node killed and the copy promoted.
+    run(&mut c, "/t/acme", "compact");
+    primary.signal(SIGKILL);
+    let promoted = ask(&copy, "POST", "/_admin/tenants/acme/promote", "");
+    assert_eq!(promoted.status, 200, "{}", promoted.body);
+    run(&mut copy.http(), "/t/acme", r#"put notes {title: "three"}"#);
+    let primary = serve(&one);
+    let told = follow(&primary, &copy, &first);
+    assert_eq!(told.status, 200, "the old primary killed: {}", told.body);
+    let id = text_of(&told.body, "instance");
+    reads(&primary, "three");
+
+    // Another file put at the place by hand, the sidecar kept.
+    primary.signal(SIGKILL);
+    let file = one.join("acme.fennec");
+    std::fs::copy(&file, one.join("by-hand")).unwrap();
+    std::fs::rename(one.join("by-hand"), &file).unwrap();
+    let held = std::fs::read(&file).unwrap();
+    let primary = serve(&one);
+    let told = follow(&primary, &copy, &id);
+    assert_eq!(told.status, 409, "a file by hand: {}", told.body);
+    assert!(told.body.contains(r#""instance":null"#), "{}", told.body);
+    let kept = std::fs::read(&file).unwrap();
+    assert!(kept.starts_with(&held), "the file put by hand, kept");
+    drop((primary, copy));
+    for dir in [one, two] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// A client that stops reading a large answer does not hold its tenant:

@@ -28,7 +28,7 @@ use crate::node_stream::NodeStreams;
 use crate::quota::{self, Held as QuotaHeld, Kind, Quota, Set};
 use crate::replication::{fresh_id, Follower, Replication, Said};
 use crate::sse::Hub;
-use fennec_core::engine::PinnedImage;
+use fennec_core::engine::{PinnedImage, Sink};
 use fennec_core::history::History;
 use fennec_core::prelude::*;
 use std::collections::HashMap;
@@ -165,10 +165,13 @@ pub struct Tenant {
     /// it: a refusal deletes the copy only while that open still holds the
     /// slot ([`Tenants::delete_refused`]).
     opened: u64,
-    /// The file as this open took it, or as a stamp since bound its
-    /// identity to it ([`crate::instance`]): the file its identity names
-    /// while this process holds it. Changed under the slot alone.
-    bound: Mutex<Option<instance::Binding>>,
+    /// The file as this open took it, or as a stamp or a swap since bound
+    /// its identity to it ([`crate::instance`]): the file its identity
+    /// names while this process holds it, held through every read and write
+    /// of `<name>.instance` meanwhile. Shared with the file's sink, which
+    /// notes each image it renames in under the database's lock: nothing
+    /// asks for that lock, or the slot's, with this one held.
+    bound: Arc<Mutex<instance::Bound>>,
     /// The compacts of its file its hook secrets were last carried past
     /// ([`Tenants::rebind_hooks`]).
     hooks_compactions: AtomicU64,
@@ -189,8 +192,8 @@ pub struct Tenant {
 }
 
 impl Tenant {
-    fn bound(&self) -> Option<instance::Binding> {
-        *self.bound.lock().unwrap_or_else(|e| e.into_inner())
+    fn bound(&self) -> MutexGuard<'_, instance::Bound> {
+        self.bound.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Its follower, to promote or to start again ([`Self::steering`]).
@@ -1743,7 +1746,11 @@ impl Tenants {
                     // would mark heard a copy that heard nothing since.
                     // Renewed all the same: a copy a router left following
                     // this node and adopts is its replica from here.
+                    // Held off the file's swaps, whose note of the identity
+                    // it had would bring it back.
+                    let bound = t.bound();
                     self.put_away(name)?;
+                    drop(bound);
                     let follower = t.repl.as_ref().and_then(|r| r.follower());
                     if let Some(f) = follower {
                         f.halt();
@@ -1886,7 +1893,10 @@ impl Tenants {
     /// either, only in the role it has ([`instance::carried`]).
     fn carried(&self, name: &str, held: &Held) -> Option<u64> {
         match held {
-            Held::Open(t) => instance::held(&self.dir, name, t.bound()),
+            Held::Open(t) => {
+                let bound = t.bound();
+                instance::held(&self.dir, name, bound.file)
+            }
             Held::Closed => instance::carried(&self.dir, name, &self.path(name)),
         }
     }
@@ -1899,13 +1909,12 @@ impl Tenants {
     #[inline(never)]
     fn stamp(&self, name: &str, proposed: Option<u64>, held: &Held) -> Option<u64> {
         let id = proposed.unwrap_or_else(fresh_id);
-        match instance::stamp(&self.dir, name, &self.path(name), id) {
-            Ok(bound) => {
-                if let Held::Open(t) = held {
-                    *t.bound.lock().unwrap_or_else(|e| e.into_inner()) = Some(bound);
-                }
-                Some(id)
-            }
+        let mut bound = match held {
+            Held::Open(t) => Some(t.bound()),
+            Held::Closed => None,
+        };
+        match instance::stamp(&self.dir, name, &self.path(name), id, bound.as_deref_mut()) {
+            Ok(()) => Some(id),
             Err(e) => {
                 crate::log!(
                     "tenant `{name}`'s file was given no identity, and a file a router \
@@ -2033,7 +2042,21 @@ impl Tenants {
         // rename it: its identity is the sidecar's only where the sidecar
         // names this file ([`instance::held`]). None for a file the open
         // makes, which its stamp binds.
-        let bound = instance::binding(path).ok();
+        let taken = instance::binding(path).ok();
+        // Told of each image the file's sink is to rename over it, a
+        // compact's or its primary's, before it does: a kill after the
+        // rename and before the close leaves the file its identity.
+        let bound = Arc::new(Mutex::new(instance::Bound::taken(taken)));
+        let within = {
+            let (bound, file) = (Arc::clone(&bound), path.to_path_buf());
+            move |mut sink: Box<dyn Sink>| {
+                sink.on_swap(Box::new(move |side| {
+                    let mut bound = bound.lock().unwrap_or_else(|e| e.into_inner());
+                    instance::swapping(&mut bound, &file, side);
+                }));
+                fennec_abi::lock::holding(lock)(sink)
+            }
+        };
         // Made by this open where it is missing or empty: written the magic
         // alone (`fs::open`), with no fsync.
         let file = fennec_core::fs::resolved(path);
@@ -2046,14 +2069,13 @@ impl Tenants {
         };
         let (mut db, feed) = match &self.repl {
             None => {
-                let wrap = fennec_abi::lock::holding(lock);
-                let db = fennec_core::fs::open_serving(path, self.mapped, Box::new(wrap));
+                let db = fennec_core::fs::open_serving(path, self.mapped, Box::new(within));
                 (db.map_err(failed)?, None)
             }
             Some(r) => {
                 let file = path.to_string_lossy().into_owned();
                 let (db, feed) =
-                    crate::replication::open_serving_holding(&file, r.buffer, self.mapped, lock)
+                    crate::replication::open_serving_within(&file, r.buffer, self.mapped, within)
                         .map_err(failed)?;
                 (db, Some(feed))
             }
@@ -2147,7 +2169,7 @@ impl Tenants {
         // name the file it took, put away where they name another, which a
         // restore put in its place under the running node -- and a
         // statement taking a hook the tenant holds none for is said.
-        self.hooks.opened(name, bound, opened);
+        self.hooks.opened(name, taken, opened);
         db.allow_hooks();
         // The listings' `armed`: whether the tenant's set holds a hook that
         // takes its events as a listing is written -- not one kept with
@@ -2303,7 +2325,7 @@ impl Tenants {
             quota: held,
             ready,
             opened,
-            bound: Mutex::new(bound),
+            bound,
             hooks_compactions: AtomicU64::new(0),
             syncing: AtomicBool::new(false),
             kept_to_exit: AtomicBool::new(false),
@@ -2601,7 +2623,7 @@ impl Tenants {
                 .insert(t.name.clone(), place);
             streams.detach(&t.name, feed);
         }
-        let (name, bound, opened) = (t.name.clone(), t.bound(), t.opened);
+        let (name, bound, opened) = (t.name.clone(), t.bound().file, t.opened);
         *held = Held::Closed;
         // Held from its open: a compact's or a checkpoint's rename is this
         // process's own, and the file keeps its identity across it.
@@ -3152,7 +3174,7 @@ impl Tenants {
             }
             if let Held::Open(t) = &*held {
                 self.release(t, name)?;
-                let bound = t.bound();
+                let bound = t.bound().file;
                 *held = Held::Closed;
                 // Held from its open to here: what its own renames made of
                 // the file is still the file it was.
@@ -3477,7 +3499,7 @@ impl Tenants {
                     }
                 }
                 // Its last rewrite this process's, as a close's is.
-                instance::closing(&self.dir, &t.name, t.bound(), &self.path(&t.name));
+                instance::closing(&self.dir, &t.name, t.bound().file, &self.path(&t.name));
                 self.hooks.rebind(&t.name, t.opened);
                 // The file synced and its sync log removed, as the close the
                 // lock kept below never runs would (`Database::close_log`).

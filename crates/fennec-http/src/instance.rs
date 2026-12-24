@@ -47,14 +47,27 @@
 //! sidecar there added 15-20 us to an empty tenant's 67); a close forgets an
 //! identity naming another file than the one opened, and binds it to what
 //! this process's own renames made of that one (a `compact`, a checkpoint, a
-//! follower taking its primary's image). And it names whether the file was
-//! told to follow, its `.follows` there: an identity holds only while that
-//! stays so. A promotion removes `.follows`, synced, so the identity of the
-//! follow goes with it -- put away by an unlink before it, synced, it took a
-//! pair's failover from 4.0 ms a tenant to 5.2 (`fennec-shard`'s
-//! `overhead`) -- and then stamps a fresh one, unsynced, which the promote
-//! answers and the promoting router records: lost to a crash, the file
-//! carries none, reported and never followed.
+//! follower taking its primary's image).
+//!
+//! A kill comes before the close, so each such rename is noted before it is
+//! made, under a second line naming the image about to take the file's
+//! place ([`swapping`], told by the file's sink): the file there after, on
+//! either side of the rename, is one of the two the sidecar names. Bound at
+//! the close alone, the first image a copy took -- every copy takes one as
+//! it is made -- left its sidecar naming the empty file before, so a node
+//! killed and started again carried none of its replicas' identities: the
+//! router met each as a file it had not left, noted it for an operator and
+//! gave the tenant no replica there, and two nodes down in turn left a
+//! tenant with none (`make chaos`'s seeds 8004 and 8046, 2026-12-19).
+//!
+//! And the sidecar names whether the file was told to follow, its
+//! `.follows` there: an identity holds only while that stays so. A
+//! promotion removes `.follows`, synced, so the identity of the follow goes
+//! with it -- put away by an unlink before it, synced, it took a pair's
+//! failover from 4.0 ms a tenant to 5.2 (`fennec-shard`'s `overhead`) --
+//! and then stamps a fresh one, unsynced, which the promote answers and the
+//! promoting router records: lost to a crash, the file carries none,
+//! reported and never followed.
 //! A follow puts the identity away before it writes `.follows`, its sync
 //! covering the unlink, so no identity it had comes back with a later one.
 //! A file whose binding or role does not hold carries no identity, and none
@@ -62,7 +75,9 @@
 //!
 //! The first line is `1 <id> <device> <inode> <birth ns> <n|f>`: a later
 //! layout raises the number, which this one reads as no identity, never as
-//! one.
+//! one. The second, where a swap wrote one, `next <device> <inode>
+//! <birth ns>`: a binary from before reads the first line alone, and finds
+//! no identity where the swap was made, as it did.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -73,6 +88,9 @@ pub const HEADER: &str = "Fennec-Instance";
 
 /// The sidecar's layout.
 const LAYOUT: &str = "1";
+
+/// What its second line begins with ([`swapping`]).
+const NEXT: &str = "next ";
 
 /// An identity as it is written: 16 hex digits.
 pub fn text(id: u64) -> String {
@@ -199,60 +217,102 @@ fn follows(dir: &Path, name: &str) -> bool {
     dir.join(format!("{name}.follows")).exists()
 }
 
-/// The sidecar as written: its identity, the file it names and whether
-/// that file was told to follow.
-fn read(dir: &Path, name: &str) -> Option<(u64, Binding, bool)> {
+/// The sidecar as written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Sidecar {
+    id: u64,
+    /// The file it was written for.
+    file: Binding,
+    /// The image this process was about to rename over that file
+    /// ([`swapping`]): the same tenant's file, once it had.
+    next: Option<Binding>,
+    /// Whether the file was told to follow.
+    following: bool,
+}
+
+impl Sidecar {
+    fn names(&self, file: Binding) -> bool {
+        same(self.file, file) || self.next.is_some_and(|n| same(n, file))
+    }
+}
+
+fn read(dir: &Path, name: &str) -> Option<Sidecar> {
+    fn binding<'a>(f: &mut impl Iterator<Item = &'a str>) -> Option<Binding> {
+        let mut n = || f.next()?.parse::<Word>().ok();
+        // Neither an inode nor a birth time names every file ([`binding`]).
+        Some((n()?, n()?, n()?)).filter(|b| b.1 != 0 || b.2 != 0)
+    }
     let text = std::fs::read_to_string(path(dir, name)).ok()?;
-    let mut f = text.lines().next()?.split(' ');
+    let mut lines = text.lines();
+    let mut f = lines.next()?.split(' ');
     if f.next()? != LAYOUT {
         return None;
     }
     let id = parse(f.next()?)?;
-    let mut n = || f.next()?.parse::<Word>().ok();
-    // Neither an inode nor a birth time names every file ([`binding`]).
-    let bound = Some((n()?, n()?, n()?)).filter(|b| b.1 != 0 || b.2 != 0)?;
+    let file = binding(&mut f)?;
     let following = match f.next()? {
         "f" => true,
         "n" => false,
         _ => return None,
     };
-    Some((id, bound, following))
+    let next = lines.next().and_then(|l| l.strip_prefix(NEXT));
+    Some(Sidecar {
+        id,
+        file,
+        next: next.and_then(|l| binding(&mut l.split(' '))),
+        following,
+    })
 }
 
 /// Writes the sidecar in place, syncing nothing: lost or cut short by a
 /// power loss, the line does not read, or names the file or the role
 /// before, and either is no identity -- a file kept, never one taken. Read
-/// and written under the tenant's slot alone, so no reader meets it half
+/// and written under the tenant's slot, an open tenant's with its [`Bound`]
+/// held besides, which a swap holds alone, so no reader meets it half
 /// written; what must not come back is put away first ([`put_away`]).
 /// Beside and renamed, a create took 150 us more in process, against 80 so.
-fn write(dir: &Path, name: &str, id: u64, bound: Binding, following: bool) -> io::Result<()> {
-    let line = format!(
+///
+/// One write over what is there, cut after it where that was longer, never
+/// truncated first: a kill between the two then left a sidecar holding
+/// nothing beside a file about to be renamed over. A kill before the cut
+/// leaves the end of the line that was second, which either starts with
+/// [`NEXT`] and is whole or does not read.
+fn write(dir: &Path, name: &str, s: Sidecar) -> io::Result<()> {
+    let mut line = format!(
         "{LAYOUT} {} {} {} {} {}\n",
-        text(id),
-        bound.0,
-        bound.1,
-        bound.2,
-        if following { "f" } else { "n" }
+        text(s.id),
+        s.file.0,
+        s.file.1,
+        s.file.2,
+        if s.following { "f" } else { "n" }
     );
+    if let Some(n) = s.next {
+        line.push_str(&format!("{NEXT}{} {} {}\n", n.0, n.1, n.2));
+    }
     // Made its owner's alone, as its tenant's file is; one there keeps its
-    // mode. Opened only where it is no link (`private_beside`): truncated
-    // and written through one, the line went into whatever file a writer
-    // of the directory had it name.
+    // mode. Opened only where it is no link (`private_beside`): written
+    // through one, the line went into whatever file a writer of the
+    // directory had it name.
     let mut file = fennec_core::fs::private_beside(
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)
-            .truncate(true),
+            .truncate(false),
     )
     .open(path(dir, name))?;
-    std::io::Write::write_all(&mut file, line.as_bytes())
+    let was = file.metadata()?.len();
+    std::io::Write::write_all(&mut file, line.as_bytes())?;
+    match was > line.len() as u64 {
+        true => file.set_len(line.len() as u64),
+        false => Ok(()),
+    }
 }
 
 /// The identity `file` carries: the sidecar's, where it names this file in
 /// the role it has.
 pub(crate) fn carried(dir: &Path, name: &str, file: &Path) -> Option<u64> {
-    let (id, bound, following) = read(dir, name)?;
-    (same(bound, binding(file).ok()?) && follows(dir, name) == following).then_some(id)
+    let s = read(dir, name)?;
+    (s.names(binding(file).ok()?) && follows(dir, name) == s.following).then_some(s.id)
 }
 
 /// The identity of a file this process holds open: the sidecar's, where it
@@ -261,15 +321,87 @@ pub(crate) fn carried(dir: &Path, name: &str, file: &Path) -> Option<u64> {
 /// renames since are this process's, which the close binds the identity to
 /// ([`closing`]).
 pub(crate) fn held(dir: &Path, name: &str, held: Option<Binding>) -> Option<u64> {
-    let (id, bound, following) = read(dir, name)?;
-    (held.is_some_and(|h| same(bound, h)) && follows(dir, name) == following).then_some(id)
+    let s = read(dir, name)?;
+    (held.is_some_and(|h| s.names(h)) && follows(dir, name) == s.following).then_some(s.id)
 }
 
-/// Gives `file` the identity `id`, bound to it and its role as they stand:
-/// the binding written.
-pub(crate) fn stamp(dir: &Path, name: &str, file: &Path, id: u64) -> io::Result<Binding> {
-    let bound = binding(file)?;
-    write(dir, name, id, bound, follows(dir, name)).map(|_| bound)
+/// What an open knows its tenant's file as. Its lock is held through every
+/// read and write of the sidecar while the tenant is open: a swap comes
+/// from whatever thread compacts the file or lands an image on it, under
+/// the database's lock and not the slot's, and would have written back an
+/// identity a follow put away between the swap's look and its write.
+#[derive(Clone, Copy)]
+pub(crate) struct Bound {
+    /// The file as the open took it, or as a stamp or a swap since found it.
+    pub(crate) file: Option<Binding>,
+    /// The image a swap was about to rename over it.
+    next: Option<Binding>,
+}
+
+impl Bound {
+    /// `file` as an open takes it.
+    pub(crate) fn taken(file: Option<Binding>) -> Bound {
+        Bound { file, next: None }
+    }
+}
+
+/// Before this process renames `side`, whole there, over `file`, the
+/// tenant's it holds open: both noted, and the sidecar, where it names that
+/// file, made to name both, so a kill on either side of the rename leaves
+/// the file there named ([`fennec_core::engine::Sink::on_swap`]).
+///
+/// Noted where there is no sidecar too: a copy made to follow may take its
+/// primary's image between its identity put away and the new one's stamp,
+/// which then names the image as well. A file another put in the place of
+/// the one held, by hand, is not named: the rename is about to replace it.
+pub(crate) fn swapping(held: &mut Bound, file: &Path, side: &Path) {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_stem().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let took = held.file;
+    let ours = |b: &Binding| {
+        [held.file, held.next]
+            .iter()
+            .flatten()
+            .any(|h| same(*h, *b))
+    };
+    let now = binding(file).ok().filter(ours).or(took);
+    *held = Bound {
+        file: now,
+        next: binding(side).ok(),
+    };
+    let named = read(dir, name).filter(|s| took.is_some_and(|t| s.names(t)));
+    if let (Some(s), Some(file)) = (named, now) {
+        let next = held.next;
+        if let Err(e) = write(dir, name, Sidecar { file, next, ..s }) {
+            crate::log!("tenant `{name}`'s identity was not bound to its file's next image: {e}");
+        }
+    }
+}
+
+/// Gives `file` the identity `id`, bound to it and its role as they stand
+/// -- and, `held` by an open, to the image a swap under way is about to put
+/// in its place.
+pub(crate) fn stamp(
+    dir: &Path,
+    name: &str,
+    file: &Path,
+    id: u64,
+    held: Option<&mut Bound>,
+) -> io::Result<()> {
+    let now = binding(file)?;
+    let next = held.as_ref().and_then(|h| h.next);
+    let s = Sidecar {
+        id,
+        file: now,
+        next: next.filter(|n| !same(*n, now)),
+        following: follows(dir, name),
+    };
+    write(dir, name, s)?;
+    if let Some(held) = held {
+        held.file = Some(now);
+    }
+    Ok(())
 }
 
 /// Puts the identity away before the file is made to follow, removed or
@@ -311,7 +443,7 @@ pub fn put_away_beside(file: &Path) -> io::Result<()> {
 /// the file is not -- a file kept, never one taken.
 pub(crate) fn closing(dir: &Path, name: &str, held: Option<Binding>, file: &Path) {
     let p = path(dir, name);
-    let Some((id, bound, following)) = read(dir, name) else {
+    let Some(s) = read(dir, name) else {
         // Cut short, or a layout this binary does not read: no identity,
         // said so by leaving none.
         if p.exists() {
@@ -319,15 +451,18 @@ pub(crate) fn closing(dir: &Path, name: &str, held: Option<Binding>, file: &Path
         }
         return;
     };
-    if !held.is_some_and(|h| same(bound, h)) {
+    if !held.is_some_and(|h| s.names(h)) {
         if let Err(e) = std::fs::remove_file(&p) {
             crate::log!("tenant `{name}`'s identity names another file, and stays: {e}");
         }
         return;
     }
     match binding(file) {
-        Ok(now) if !same(bound, now) => {
-            if let Err(e) = write(dir, name, id, now, following) {
+        // A swap's line goes with the file it was before it, or with an
+        // image that never took its place.
+        Ok(file) if s.next.is_some() || !same(s.file, file) => {
+            let next = None;
+            if let Err(e) = write(dir, name, Sidecar { file, next, ..s }) {
                 crate::log!("tenant `{name}`'s identity was not bound to its file again: {e}");
             }
         }
@@ -374,6 +509,26 @@ mod tests {
         /// This test thread's files bound as on a file system keeping no
         /// birth time.
         pub(super) static NO_BIRTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The sidecar written with no swap noted, the file it then names.
+    fn stamp(dir: &Path, name: &str, file: &Path, id: u64) -> io::Result<Binding> {
+        super::stamp(dir, name, file, id, None)?;
+        binding(file)
+    }
+
+    fn write(dir: &Path, name: &str, id: u64, file: Binding, following: bool) -> io::Result<()> {
+        let next = None;
+        super::write(
+            dir,
+            name,
+            Sidecar {
+                id,
+                file,
+                next,
+                following,
+            },
+        )
     }
 
     fn scratch(tag: &str) -> PathBuf {
@@ -456,6 +611,85 @@ mod tests {
         put_away(&dir, "acme").unwrap();
         put_away(&dir, "acme").unwrap();
         assert_eq!(carried(&dir, "acme", &file), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file killed at any point of a swap keeps its identity: before the
+    /// rename and after it the file at the place is one of the two its
+    /// sidecar names, however many swaps came before, and the next open and
+    /// close leave it named alone. Bound at the close alone, one kill after
+    /// a copy's first image lost it.
+    #[test]
+    fn a_file_keeps_its_identity_whenever_a_swap_is_killed() {
+        let dir = scratch("swap");
+        let (file, side) = (dir.join("acme.fennec"), dir.join("acme.fennec.taking"));
+        std::fs::write(dir.join("acme.follows"), b"http://n1").unwrap();
+        std::fs::write(&file, b"empty").unwrap();
+        let mut open = Bound::taken(binding(&file).ok());
+        super::stamp(&dir, "acme", &file, 7, Some(&mut open)).unwrap();
+        for _ in 0..4 {
+            let before = binding(&file).unwrap();
+            std::fs::write(&side, b"an image").unwrap();
+            swapping(&mut open, &file, &side);
+            assert_eq!(carried(&dir, "acme", &file), Some(7), "killed before it");
+            // As a binary from before reads it: the first line, whole.
+            let text = std::fs::read_to_string(path(&dir, "acme")).unwrap();
+            let (d, i, b) = before;
+            let first = format!("1 {} {d} {i} {b} f", super::text(7));
+            assert_eq!(text.lines().next(), Some(first.as_str()));
+            std::fs::rename(&side, &file).unwrap();
+            assert!(!same(before, binding(&file).unwrap()));
+            assert_eq!(carried(&dir, "acme", &file), Some(7), "killed after it");
+            assert_eq!(held(&dir, "acme", open.file), Some(7), "and held on");
+        }
+        // Killed, and opened again: the file's, and bound to it alone.
+        let open = Bound::taken(binding(&file).ok());
+        assert_eq!(held(&dir, "acme", open.file), Some(7));
+        closing(&dir, "acme", open.file, &file);
+        let kept = read(&dir, "acme").unwrap();
+        assert_eq!((Some(kept.file), kept.next), (open.file, None));
+        assert_eq!(carried(&dir, "acme", &file), Some(7));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A swap names no file but the one it was told of and the one this
+    /// process held: not one put at the place by hand, before the swap or
+    /// after a kill, and an identity put away is written back by no swap
+    /// after, whose image the next stamp names.
+    #[test]
+    fn a_swap_names_no_other_file_and_brings_no_identity_back() {
+        let dir = scratch("swap-other");
+        let (file, side) = (dir.join("acme.fennec"), dir.join("acme.fennec.beside"));
+        let by_hand = || {
+            let other = dir.join("other");
+            std::fs::write(&other, b"another's").unwrap();
+            std::fs::rename(&other, &file).unwrap();
+        };
+        std::fs::write(&file, b"one").unwrap();
+        // Its inode kept, or a file system keeping no birth time may give it
+        // to the hand's: the edge the operator removes the sidecar for.
+        std::fs::hard_link(&file, dir.join("kept")).unwrap();
+        let mut open = Bound::taken(None);
+        super::stamp(&dir, "acme", &file, 7, Some(&mut open)).unwrap();
+        by_hand();
+        std::fs::write(&side, b"compacted").unwrap();
+        swapping(&mut open, &file, &side);
+        assert_eq!(carried(&dir, "acme", &file), None, "the hand's file");
+        std::fs::rename(&side, &file).unwrap();
+        assert_eq!(carried(&dir, "acme", &file), Some(7), "the node's own");
+        by_hand();
+        assert_eq!(carried(&dir, "acme", &file), None, "put there after a kill");
+        // Put away, a follow's: a swap meanwhile brings nothing back, and
+        // the stamp after it names the image it puts there.
+        put_away(&dir, "acme").unwrap();
+        let mut open = Bound::taken(binding(&file).ok());
+        std::fs::write(&side, b"its primary's image").unwrap();
+        swapping(&mut open, &file, &side);
+        assert!(!path(&dir, "acme").exists());
+        super::stamp(&dir, "acme", &file, 9, Some(&mut open)).unwrap();
+        assert_eq!(carried(&dir, "acme", &file), Some(9));
+        std::fs::rename(&side, &file).unwrap();
+        assert_eq!(carried(&dir, "acme", &file), Some(9));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -663,8 +897,8 @@ mod tests {
             assert_eq!(carried(&dir, "acme", &file), Some(5));
             assert_eq!(held(&dir, "acme", Some(now)), Some(5));
             closing(&dir, "acme", Some(now), &file);
-            let kept = read(&dir, "acme");
-            assert_eq!(kept, Some((5, renumbered, false)), "left as written");
+            let kept = read(&dir, "acme").unwrap();
+            assert_eq!((kept.id, kept.file), (5, renumbered), "left as written");
         }
         #[cfg(windows)]
         assert_eq!(carried(&dir, "acme", &file), None);
