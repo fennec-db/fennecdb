@@ -33,10 +33,15 @@ footer: the two stylesheets name the same classes and tokens (`.top`,
 `.btn`, `--sun`), and a frame keeps each to its own. `_headers` lets the
 site alone frame `/studio/*`, where every other page is `DENY`.
 
-Five placeholders are written into a page as it is read (`filled`): `{{version}}`
+Placeholders are written into a page as it is read (`filled`): `{{version}}`
 is the release's number, from the workspace's `Cargo.toml` -- the one place
 `make version` writes -- so an install line, an image's tag or a sample's
-banner moves with a release instead of being found and edited;
+banner moves with a release instead of being found and edited; `{{latest}}`
+is GitHub's Latest, which the scripts, Homebrew and the package managers
+give: the same number, but at a release candidate the release before it
+(`APP_RELEASE`, whose app the `{{app_...}}` ones name), so what a script
+prints is shown as it prints it, and `{{install_note}}` says on the install
+page which command gives which;
 `{{docs_map}}` is every page of `NAV` by group, for the docs index;
 `{{language_tabs}}` is the first example of each HTTP language's tab on
 `languages.html` as the tabs of the HTTP endpoint page, so the two cannot say
@@ -188,9 +193,10 @@ the two largest files on the page.
 Both also ship under their plain names, because `./fennec.js` is what the docs
 tell people to import and those links have to keep resolving. Only the plain
 pair revalidates: a stale module under a stable name would silently be the
-wrong engine. They are deliberately not run through the page-wide asset rename
-either, or the `./fennec.js` inside every docs code sample would be rewritten
-into a hashed name that means nothing to a reader.
+wrong engine. A page's text is never rewritten, only the files its tags load
+(`hashed_names`): the site's own `fennec.js`, which draws the mark, took a
+hashed name of its own, and while every place of a page was rewritten each
+`./fennec.js` of a docs sample named the drawing instead of the client.
 
 ## Layout
 

@@ -26,10 +26,10 @@ href="quickstart-browser.html">Quickstart: in the browser</a>.</p>
 the next block runs it. Add the line to <code>~/.zshrc</code> or
 <code>~/.bashrc</code> to keep it.</p>
 <details class="deep"><summary>What the install script prints</summary>
-<pre data-lang="text" data-label="its last lines, on an Apple silicon Mac">Installed fennecdb {{version}} (aarch64-apple-darwin) in /Users/you/.fennecdb/bin:
+<pre data-lang="text" data-label="its last lines, on an Apple silicon Mac">Installed fennecdb {{latest}} (aarch64-apple-darwin) in /Users/you/.fennecdb/bin:
   fennec         the shell:  fennec scratch.fennec
   fennec-server  the server: fennec-server --file notes.fennec
-  (fennec-server {{version}})
+  (fennec-server {{latest}})
 
 /Users/you/.fennecdb/bin is not on your PATH. Add it for this shell:
 
@@ -43,8 +43,8 @@ A first query: https://fennecdb.com/docs/quickstart</pre>
 <pre data-lang="bash">export PATH="$HOME/.fennecdb/bin:$PATH"
 fennec-server --file notes.fennec --studio</pre>
 <pre data-lang="text" data-label="prints">opened: notes.fennec
-fennec-server {{version}}: notes.fennec  [sync=250 ms]
-fennec-http {{version}} listening on: http://127.0.0.1:8080  [no auth]</pre>
+fennec-server {{latest}}: notes.fennec  [sync=250 ms]
+fennec-http {{latest}} listening on: http://127.0.0.1:8080  [no auth]</pre>
 </div>
 
 <div class="lang" data-name="Docker">
