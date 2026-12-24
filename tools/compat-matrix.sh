@@ -25,7 +25,11 @@
 #       put on the write it is at, never on a later one; there the write
 #       must be one of UNKNOWN_TO_OLD (by its text) and the stop's words its
 #       entry's, the kind or tag named where the old binary names one; its
-#       reads and its file, opened by the old binary, the primary's then;
+#       reads and its file, opened by the old binary, the primary's then. The
+#       primary was opened again without `<file>.times`, as a backup's file
+#       is, so the first HALF writes come in one image (`images` 1);
+#   a2b a2 with `<file>.times` kept: the primary opened again sends the
+#       first HALF as the records its file holds, no image (`images` 0);
 #   a3  an old primary's `[[json]]` row nested 66 levels deep, which this
 #       tree refuses where it reads it (crates.md, "How deep a value
 #       nests"): a new replica takes an image and holds it, a new server
@@ -814,13 +818,28 @@ unknown_entry() {
     return 1
 }
 
-case_a2() {
+# a2_followed PART IMAGES: case a2, its replica taking IMAGES images: 1, the
+# reopened primary's file without its times (`<file>.times`), so that it has
+# no record to send with a time; or 0, its times kept, so that it sends the
+# records the file holds (docs/design/replication.md, "A reopened primary's
+# records"). Written before a stop kept the records of a file holding a
+# graph (#898), a2 alone took the image and failed from then on.
+a2_followed() {
+    local part=$1 want=$2 how
     server primary "$NEW" --file "$C/p.fennec" --http-token t --replication-token r
     local P=$ADDR n=${#HISTORY[@]} i
     SNAP[0]=$(state "$P")
     PSEQ[0]=$(seq_of "$P")
     history "$P" 0 "$HALF" "$P"
     stop "$PID"
+    [ -s "$C/p.fennec.times" ] ||
+        fail "the primary stopped without the times of its writes ($C/p.fennec.times)"
+    if [ "$want" = 1 ]; then
+        rm "$C/p.fennec.times"
+        how="the first $HALF in its one image, the primary's file opened again without its times"
+    else
+        how="the first $HALF as the records the primary's file held as it was opened again, no image taken"
+    fi
     server primary-again "$NEW" --file "$C/p.fennec" --http-token t --replication-token r
     P=$ADDR
     server replica "$OLD" --file "$C/r.fennec" --http-token t --replication-token r --replica-of "$P"
@@ -870,19 +889,22 @@ case_a2() {
     else
         local images
         images=$(status "$R" | jq -r .images)
-        [ "$images" = 1 ] ||
-            fail "the old replica says it took $images images, not the one holding the first $HALF writes: $(status "$R")"
+        [ "$images" = "$want" ] ||
+            fail "the old replica says it took $images images, not $want ($how): $(status "$R")"
     fi
     stop "$RPID"
     opened reopened "$OLD" "$(copy_of "$C/r.fennec")" --promote
     [ "$OPENED" = "$got" ] ||
         fail "the old replica's file, opened by $OLD_SAYS, is not what it answered: $(first_difference "$got" "$OPENED")"
     if [ "$k" -lt "$n" ]; then
-        held a2 "the old replica stopped in UNKNOWN_TO_OLD's words at write $((k + 1)), \`${HISTORY[$k]}\` (${stopped}), its counter the primary's after write $k; its reads and its file, opened by the old binary, the primary's then"
+        held "$part" "the old replica stopped in UNKNOWN_TO_OLD's words at write $((k + 1)), \`${HISTORY[$k]}\` (${stopped}), its counter the primary's after write $k; its reads and its file, opened by the old binary, the primary's then"
     else
-        held a2 "the old replica followed all ${n} writes of the new primary, the first $HALF in its one image, to the primary's counter (${PSEQ[$n]}); every kind, tag and op FORMAT names is one $OLD_SAYS reads; its reads -- describe, statements, nocase, match, near among them -- and its file, opened by the old binary, the primary's"
+        held "$part" "the old replica followed all ${n} writes of the new primary, $how (\`images\` $want), to the primary's counter (${PSEQ[$n]}); every kind, tag and op FORMAT names is one $OLD_SAYS reads; its reads -- describe, statements, nocase, match, near among them -- and its file, opened by the old binary, the primary's"
     fi
 }
+
+case_a2() { a2_followed a2 1; }
+case_a2b() { a2_followed a2b 0; }
 
 # The answer this tree gives a read of a row nested past 64 levels, and a
 # write that would decode it: compatibility.md's exception (i).
@@ -2601,6 +2623,7 @@ case_j() {
 CASES=(
     "a1:a1"
     "a2:a2"
+    "a2b:a2b"
     "a3:a3"
     "a3b:a3b"
     "a4:a4"
