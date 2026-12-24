@@ -262,12 +262,14 @@ impl Sidecar {
     }
 }
 
+/// The binding a line's next three words are, where they name a file.
+pub(crate) fn words<'a>(f: &mut impl Iterator<Item = &'a str>) -> Option<Binding> {
+    let mut n = || f.next()?.parse::<Word>().ok();
+    // Neither an inode nor a birth time names every file ([`binding`]).
+    Some((n()?, n()?, n()?)).filter(|b| b.1 != 0 || b.2 != 0)
+}
+
 fn read(dir: &Path, name: &str) -> Option<Sidecar> {
-    fn binding<'a>(f: &mut impl Iterator<Item = &'a str>) -> Option<Binding> {
-        let mut n = || f.next()?.parse::<Word>().ok();
-        // Neither an inode nor a birth time names every file ([`binding`]).
-        Some((n()?, n()?, n()?)).filter(|b| b.1 != 0 || b.2 != 0)
-    }
     let text = std::fs::read_to_string(path(dir, name)).ok()?;
     let mut lines = text.lines();
     let mut f = lines.next()?.split(' ');
@@ -275,7 +277,7 @@ fn read(dir: &Path, name: &str) -> Option<Sidecar> {
         return None;
     }
     let id = parse(f.next()?)?;
-    let file = binding(&mut f)?;
+    let file = words(&mut f)?;
     let following = match f.next()? {
         "f" => true,
         "n" => false,
@@ -285,7 +287,7 @@ fn read(dir: &Path, name: &str) -> Option<Sidecar> {
     Some(Sidecar {
         id,
         file,
-        next: next.and_then(|l| binding(&mut l.split(' '))),
+        next: next.and_then(|l| words(&mut l.split(' '))),
         following,
     })
 }
@@ -354,13 +356,17 @@ pub(crate) struct Bound {
     /// The file as the open took it, or as a stamp or a swap since found it.
     pub(crate) file: Option<Binding>,
     /// The image a swap was about to rename over it.
-    next: Option<Binding>,
+    pub(crate) next: Option<Binding>,
+    /// Which open it is, 0 for none: whose the tenant's hook secrets are
+    /// ([`crate::tenant_hooks`]).
+    pub(crate) open: u64,
 }
 
 impl Bound {
-    /// `file` as an open takes it.
-    pub(crate) fn taken(file: Option<Binding>) -> Bound {
-        Bound { file, next: None }
+    /// `file` as open `open` takes it.
+    pub(crate) fn taken(file: Option<Binding>, open: u64) -> Bound {
+        let next = None;
+        Bound { file, next, open }
     }
 }
 
@@ -388,6 +394,7 @@ pub(crate) fn swapping(held: &mut Bound, file: &Path, side: &Path) {
     *held = Bound {
         file: now,
         next: binding(side).ok().map(renamed),
+        ..*held
     };
     let named = read(dir, name).filter(|s| took.is_some_and(|t| s.names(t)));
     if let (Some(s), Some(file)) = (named, now) {
@@ -697,7 +704,7 @@ mod tests {
         let (file, side) = (dir.join("acme.fennec"), dir.join("acme.fennec.taking"));
         std::fs::write(dir.join("acme.follows"), b"http://n1").unwrap();
         std::fs::write(&file, b"empty").unwrap();
-        let mut open = Bound::taken(binding(&file).ok());
+        let mut open = Bound::taken(binding(&file).ok(), 1);
         super::stamp(&dir, "acme", &file, 7, Some(&mut open)).unwrap();
         for _ in 0..4 {
             let before = binding(&file).unwrap();
@@ -715,7 +722,7 @@ mod tests {
             assert_eq!(held(&dir, "acme", open.file), Some(7), "and held on");
         }
         // Killed, and opened again: the file's, and bound to it alone.
-        let open = Bound::taken(binding(&file).ok());
+        let open = Bound::taken(binding(&file).ok(), 1);
         assert_eq!(held(&dir, "acme", open.file), Some(7));
         closing(&dir, "acme", open.file, &file);
         let kept = read(&dir, "acme").unwrap();
@@ -741,7 +748,7 @@ mod tests {
         // Its inode kept, or a file system keeping no birth time may give it
         // to the hand's: the edge the operator removes the sidecar for.
         std::fs::hard_link(&file, dir.join("kept")).unwrap();
-        let mut open = Bound::taken(None);
+        let mut open = Bound::taken(None, 1);
         super::stamp(&dir, "acme", &file, 7, Some(&mut open)).unwrap();
         by_hand();
         std::fs::write(&side, b"compacted").unwrap();
@@ -754,7 +761,7 @@ mod tests {
         // Put away, a follow's: a swap meanwhile brings nothing back, and
         // the stamp after it names the image it puts there.
         put_away(&dir, "acme").unwrap();
-        let mut open = Bound::taken(binding(&file).ok());
+        let mut open = Bound::taken(binding(&file).ok(), 1);
         std::fs::write(&side, b"its primary's image").unwrap();
         swapping(&mut open, &file, &side);
         assert!(!path(&dir, "acme").exists());

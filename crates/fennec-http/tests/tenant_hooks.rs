@@ -594,9 +594,10 @@ fn a_set_left_behind_never_arms_a_later_tenant_of_the_name() {
     drop(n);
 }
 
-/// A compact of the node's own makes another file of the tenant's, and the
-/// node's tick carries the set to it: a crash before the tenant's close
-/// leaves the set bound to the file it is, which the next start keeps.
+/// A compact of the node's own makes another file of the tenant's, which
+/// the set names before it is renamed in -- a crash at any moment after
+/// leaves the set the tenant's, which the next start keeps -- and the
+/// node's tick has the set name that file alone.
 #[test]
 fn a_compact_of_the_nodes_own_carries_the_set_to_the_file_it_made() {
     let n = node("compact", false);
@@ -611,6 +612,9 @@ fn a_compact_of_the_nodes_own_carries_the_set_to_the_file_it_made() {
     assert_eq!(bound(&std::fs::read_to_string(&sidecar).unwrap()), before);
     let r = query(n.port, "acme", "compact");
     assert_eq!(r.status, 200, "{}", r.body);
+    // A start over the directory, as after a crash before the tick.
+    let again = Tenants::new(&n.dir).unwrap();
+    assert_eq!(again.hooks().version("acme"), held, "before the tick");
     n.tenants.rebind_hooks();
     let after = bound(&std::fs::read_to_string(&sidecar).unwrap());
     assert_ne!(after, before, "bound to the file the compact made");

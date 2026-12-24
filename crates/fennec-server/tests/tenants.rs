@@ -8,8 +8,9 @@
 #[path = "support.rs"]
 mod support;
 
+use fennec_http::crypto::hmac_sha256;
 use std::io::Write;
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 use support::{column, count, start, tmp, Http, Server, SIGKILL};
 
@@ -226,6 +227,134 @@ fn a_tenants_file_keeps_its_identity_through_a_kill() {
     let kept = std::fs::read(&file).unwrap();
     assert!(kept.starts_with(&held), "the file put by hand, kept");
     drop((primary, copy));
+    for dir in [one, two] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A tenant's hook secrets are its file's through a kill, whatever its node
+/// renamed over that file: a signed event is taken by the node started
+/// again after a compact, and by a copy sent its set before its primary's
+/// image came, killed once it held the image, and promoted. One whose file
+/// was replaced by hand while the node was down is still armed by none.
+/// Carried to the new file at the node's tick alone, or its stream's hello,
+/// a kill in between had the set set aside and every event answered 401.
+#[test]
+fn a_tenants_hook_secrets_are_its_files_through_a_kill() {
+    const SECRET: &str = "whsec_of_a_tenant_whose_node_is_killed";
+    let repl = "r".repeat(32);
+    let dir = |name: &str| {
+        let dir = tmp("tenants", name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    };
+    let (one, two) = (dir("hooks-killed-1"), dir("hooks-killed-2"));
+    let serve = |dir: &std::path::Path, sync: &str| {
+        let dir = dir.to_str().unwrap();
+        let args = ["--dir", dir, "--replication-token", &repl, "--sync", sync];
+        start(&[&["--admin-token", ADMIN], &args[..]].concat())
+    };
+    // No tick within the test: what carries the set is the swap alone.
+    let never = "600000";
+    let ask = |s: &Server, method: &str, path: &str, body: &str| {
+        let path = format!("/_admin/tenants/acme{path}");
+        let r = s.http().with_token(ADMIN).ask(method, &path, body);
+        assert!(matches!(r.status, 200 | 201), "{path}: {}", r.body);
+        r.body
+    };
+    let event = |s: &Server, id: &str| {
+        let body = format!(r#"{{"id":"{id}","order":"o-1"}}"#);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let t = now.unwrap().as_secs();
+        let mac = hmac_sha256(SECRET.as_bytes(), format!("{t}.{body}").as_bytes());
+        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+        let sig = format!("t={t},v1={hex}");
+        let headers = [("Content-Type", "application/json")];
+        let headers = [&headers[..], &[("Stripe-Signature", sig.as_str())]].concat();
+        let path = "/t/acme/_hooks/stripe";
+        s.http().ask_with("POST", path, &body, &headers)
+    };
+    let killed = |s: Server| {
+        let (_, log) = s.signal(SIGKILL);
+        assert!(!log.contains(SECRET), "a secret logged: {log}");
+    };
+
+    let node = serve(&one, never);
+    ask(&node, "PUT", "", "");
+    for q in [
+        "create collection orders (ref text @hash, status text)",
+        "put orders {ref: 'o-1', status: 'open'}",
+        "create statement paid($order text from event.order) on hook stripe as set orders \
+         {status: 'paid'} where ref = $order require 1",
+    ] {
+        run(&mut node.http(), "/t/acme", q);
+    }
+    let hook = format!(r#"{{"scheme":"stripe","secrets":["{SECRET}"]}}"#);
+    ask(&node, "PUT", "/hooks/stripe", &hook);
+    run(&mut node.http(), "/t/acme", "compact");
+    killed(node);
+    let primary = serve(&one, "250");
+    let taken = event(&primary, "evt_1");
+    assert_eq!(taken.status, 200, "after a compact: {}", taken.body);
+
+    // The copy's stream is let through once the copy holds its set: the
+    // image is renamed over the file the set was sent for.
+    let copy = serve(&two, never);
+    ask(&copy, "PUT", "", "");
+    let gate = TcpListener::bind("127.0.0.1:0").unwrap();
+    let from = format!(
+        r#"{{"from":"http://127.0.0.1:{}"}}"#,
+        gate.local_addr().unwrap().port()
+    );
+    ask(&copy, "POST", "/follow", &from);
+    let set = ask(&primary, "GET", "/hook-secrets", "");
+    ask(&copy, "PUT", "/hook-secrets", &set);
+    let to = primary.port;
+    std::thread::spawn(move || {
+        for theirs in gate.incoming().flatten() {
+            let Ok(ours) = TcpStream::connect(("127.0.0.1", to)) else {
+                return;
+            };
+            let halves = [
+                (theirs.try_clone().unwrap(), ours.try_clone().unwrap()),
+                (ours, theirs),
+            ];
+            for (mut from, mut to) in halves {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(Shutdown::Write);
+                });
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let got = (copy.http()).query_at("/t/acme", "get orders select status");
+        if got.as_ref().is_ok_and(|b| b.contains("paid")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never took its image: {got:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    killed(copy);
+    let copy = serve(&two, never);
+    ask(&copy, "POST", "/promote", "");
+    let taken = event(&copy, "evt_2");
+    assert_eq!(taken.status, 200, "after its image: {}", taken.body);
+
+    // Compacted and killed again, and another file put at the place.
+    run(&mut copy.http(), "/t/acme", "compact");
+    killed(copy);
+    let file = two.join("acme.fennec");
+    std::fs::copy(&file, two.join("by-hand")).unwrap();
+    std::fs::rename(two.join("by-hand"), &file).unwrap();
+    let copy = serve(&two, never);
+    let refused = event(&copy, "evt_3");
+    assert_eq!(refused.status, 401, "a file by hand: {}", refused.body);
+    let aside = std::fs::read_to_string(two.join("acme.hooks.unread")).unwrap();
+    assert!(aside.contains(SECRET), "set aside whole");
+    killed(primary);
+    killed(copy);
     for dir in [one, two] {
         let _ = std::fs::remove_dir_all(&dir);
     }

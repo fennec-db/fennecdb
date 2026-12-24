@@ -2123,14 +2123,18 @@ impl Tenants {
         let taken = instance::binding(path).ok();
         // Told of each image the file's sink is to rename over it, a
         // compact's or its primary's, before it does: a kill after the
-        // rename and before the close leaves the file its identity.
-        let bound = Arc::new(Mutex::new(instance::Bound::taken(taken)));
+        // rename and before the close leaves the file its identity, and its
+        // hook secrets.
+        let opened = OPENS.fetch_add(1, Ordering::Relaxed);
+        let bound = Arc::new(Mutex::new(instance::Bound::taken(taken, opened)));
         let within = {
             let (bound, file) = (Arc::clone(&bound), path.to_path_buf());
+            let hooks = Arc::clone(&self.hooks);
             move |mut sink: Box<dyn Sink>| {
                 sink.on_swap(Box::new(move |side| {
                     let mut bound = bound.lock().unwrap_or_else(|e| e.into_inner());
                     instance::swapping(&mut bound, &file, side);
+                    hooks.swapping(&file, &bound);
                 }));
                 fennec_abi::lock::holding(lock)(sink)
             }
@@ -2242,7 +2246,6 @@ impl Tenants {
         if let Some(setup) = &self.setup {
             setup(&mut db).map_err(|e| Refused(500, e.to_string()))?;
         }
-        let opened = OPENS.fetch_add(1, Ordering::Relaxed);
         // Its events are taken at `/t/<tenant>/_hooks/<name>`, verified by
         // the secrets the node keeps beside it -- this open's where they
         // name the file it took, put away where they name another, which a
@@ -2357,7 +2360,7 @@ impl Tenants {
                     Said::Taken => {
                         mark_heard(&dir, &who);
                         // Its image in place: the set the router sent it
-                        // bound to the file the image made.
+                        // names the file the image made alone.
                         if let Some(tenants) = me.as_ref().and_then(|m| m.upgrade()) {
                             tenants.hooks.rebind(&who, opened);
                         }
@@ -2412,14 +2415,14 @@ impl Tenants {
         }))
     }
 
-    /// Carries each open tenant's hook secrets to its file as a compact of
-    /// this process's left it -- beside the queries, or a `compact` -- at
-    /// the node's tick ([`crate::tenant_hooks`]). The close carries them
-    /// too, but a crash between a compact's rename and the close left the
-    /// set naming the file before, which the next start puts away as
-    /// another file's: the tenant's hooks answered 401 until set again,
-    /// and a tenant busy enough to stay open runs for hours between the
-    /// two. Asked by the compacts' count, so a tick costs a tenant holding
+    /// Has each open tenant's hook secrets name its file as a compact of
+    /// this process's left it -- beside the queries, or a `compact` -- and
+    /// the file before no more, at the node's tick
+    /// ([`crate::tenant_hooks`]). They name both from before the compact's
+    /// rename, so a crash costs nothing; but the file before is gone, its
+    /// inode free for a file put at the place by hand, and a tenant busy
+    /// enough to stay open runs for hours to the close that names it no
+    /// more too. Asked by the compacts' count, so a tick costs a tenant holding
     /// a set one look under a read lock it does not wait for, a `stat`
     /// only where its file was compacted since; a node holding no set asks
     /// one map.
@@ -2458,19 +2461,27 @@ impl Tenants {
         &self,
         name: &str,
         changes: bool,
-        f: &mut dyn FnMut(&crate::tenant_hooks::Store, u64) -> std::result::Result<String, Refused>,
+        f: &mut dyn FnMut(
+            &crate::tenant_hooks::Store,
+            &instance::Bound,
+        ) -> std::result::Result<String, Refused>,
     ) -> std::result::Result<String, Refused> {
         check_name(name)?;
         self.with_slot(name, |held| {
             if !self.path(name).exists() {
                 return Err(Refused(404, format!("no tenant `{name}` on this node")));
             }
+            // Held through `f`, as through every write of `.instance`: a
+            // swap is told of before a change, which then names its image
+            // too, or once it is written ([`crate::tenant_hooks`]).
             let open = match &*held {
                 Held::Open(t) if changes && t.is_frozen() => return Err(frozen(name)),
-                Held::Open(t) => t.opened,
-                Held::Closed => 0,
+                Held::Open(t) => Some(t.bound()),
+                Held::Closed => None,
             };
-            self.hooks.settle(name, open);
+            let closed = instance::Bound::taken(None, 0);
+            let open = open.as_deref().unwrap_or(&closed);
+            self.hooks.settle(name, open.open);
             f(&self.hooks, open)
         })
     }
@@ -5134,6 +5145,52 @@ mod tests {
         drop(db);
         assert!(matches!(taking.join().unwrap(), Ok(true)));
         assert!(!path.exists() && !dir.join("t.instance").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hook set while an image is about to be renamed over the tenant's
+    /// file is the file's on either side of the rename: the set names the
+    /// image the swap was told of though it told no set of it, there being
+    /// none, and the swap waits for a change under way. Bound to the file
+    /// as it stood alone, a node killed after the rename lost the set its
+    /// `PUT` had answered for.
+    #[test]
+    fn a_hook_set_beside_a_swap_is_the_files_after_it() {
+        let dir = scratch("hook-swap");
+        let reg = Tenants::new(&dir).unwrap();
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection n (i int)");
+        t.db.write().unwrap().sync().unwrap();
+        let path = reg.path("t");
+        let image = fennec_core::fs::beside(&path, "beside");
+        std::fs::copy(&path, &image).unwrap();
+        instance::swapping(&mut t.bound(), &path, &image);
+        let put = |hook: &str| {
+            let body = br#"{"scheme":"stripe","secrets":["whsec_beside_a_swap_of_its_own"]}"#;
+            reg.with_hooks("t", true, &mut |s, open| {
+                assert!(t.bound.try_lock().is_err(), "a swap waits for it");
+                s.put_hook("t", hook, body, open).map(|v| v.to_string())
+            })
+            .unwrap();
+            reg.hooks().version("t")
+        };
+        let set = put("stripe");
+        let started = || {
+            let sidecar = dir.join("t.hooks");
+            let was = std::fs::read(&sidecar).unwrap();
+            let held = crate::tenant_hooks::Store::open(&dir).unwrap().version("t");
+            std::fs::write(&sidecar, was).unwrap();
+            held
+        };
+        assert_eq!(started(), set, "killed before the rename");
+        std::fs::rename(&image, &path).unwrap();
+        assert_eq!(started(), set, "killed after it");
+        // One set after it names the file it left alone.
+        let set = put("orders");
+        let text = std::fs::read_to_string(dir.join("t.hooks")).unwrap();
+        assert_eq!(text.lines().next().unwrap().split(' ').count(), 4, "{text}");
+        assert_eq!(started(), set);
+        drop(t);
         let _ = std::fs::remove_dir_all(dir);
     }
 

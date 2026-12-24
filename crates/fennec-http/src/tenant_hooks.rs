@@ -26,14 +26,16 @@
 //! aside, never removed, a set a binding judged wrongly keeps its secrets
 //! for its operator, of which no router keeps a copy -- its line asking
 //! that they be set again from it only onto a file that is the tenant's
-//! own, which the node cannot tell from another owner's. The node's own
-//! renames -- a `compact`, a checkpoint, a follower taking its primary's
-//! image -- carry the binding to the file they made, from the binding the
-//! open found alone: at the tenant's close and the node's shutdown, as
-//! `.instance`'s, at a follower's hello, which comes once its image is in
-//! place, and at the tick after a compact ([`Store::rebind`]). A promotion
-//! keeps it; a follow drops it, and the router sends the set again once the
-//! copy follows.
+//! own, which the node cannot tell from another owner's. Each image the
+//! node's own renames put in the file's place -- a `compact`'s, a
+//! checkpoint's, one a follower took of its primary -- is named beside the
+//! file before the rename, as `.instance` names it, synced
+//! ([`Store::swapping`]), so a node dying at any moment of one leaves a set
+//! naming the file there; and the file before is named no more from the
+//! tick after a compact, a follower's hello, which comes once its image is
+//! in place, the tenant's close or the next start ([`Store::rebind`]). A
+//! promotion keeps the set; a follow drops it, and the router sends it
+//! again once the copy follows.
 //!
 //! **Set by the node's admin token alone.** `PUT
 //! /_admin/tenants/<t>/hooks/<name>` (`{scheme, secrets, keep, tolerance,
@@ -51,9 +53,11 @@
 //! [`MOST_BYTES`] at most, so a set always fits the head a move across
 //! regions carries it in.
 //!
-//! The sidecar: `1 <device> <inode> <birth ns>`, `version <16 hex>`, then
-//! the set as `hook-secrets` answers it, which [`Store::install`]'s reader
-//! reads. A later layout raises the number, which this one reads as no
+//! The sidecar: `1 <device> <inode> <birth ns>` and, where a swap wrote it,
+//! ` next <device> <inode> <birth ns>` on that line, which 0.2.0 reads the
+//! first three numbers of; `version <16 hex>`, then the set as
+//! `hook-secrets` answers it, which [`Store::install`]'s reader reads. A
+//! later layout raises the number, which this one reads as no
 //! set. One that does not read -- that layout, a file cut short or changed
 //! by hand, a rule another binary reads otherwise -- one naming another
 //! file than the tenant's or none, and one whose tenant's file could not be
@@ -66,7 +70,7 @@
 use crate::crypto::{wipe_text, HmacKey, Secret};
 use crate::hooks::{self, Check, Hook, Scheme, CEILING};
 use crate::http::Request;
-use crate::instance::{self, Binding};
+use crate::instance::{self, Binding, Bound};
 use crate::tenants::Refused;
 use fennec_core::prelude::Value;
 use std::collections::HashMap;
@@ -77,6 +81,18 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 /// The sidecar's layout.
 const LAYOUT: &str = "1";
+
+/// What its first line says before the image a swap was about to rename
+/// over the file it names ([`Store::swapping`]).
+const NEXT: &str = "next";
+
+/// What a sidecar names: the file it was written for, and the image a swap
+/// was about to rename over that file, the same tenant's once it had.
+type Named = (Binding, Option<Binding>);
+
+fn names((bound, next): Named, file: Binding) -> bool {
+    instance::same(bound, file) || next.is_some_and(|n| instance::same(n, file))
+}
 
 /// The hooks a tenant holds at most.
 pub const MOST_HOOKS: usize = 64;
@@ -134,8 +150,7 @@ enum Unread {
     /// nothing says it is not the tenant's set.
     Unread(&'static str),
     /// It names another file than the tenant's, or none: the tenant's own
-    /// file restored or copied by hand, or a compact a power loss kept
-    /// from rebinding -- or another owner's file of the name, made after
+    /// file restored or copied by hand -- or another owner's file of the name, made after
     /// the tenant went, into which the set's secrets, set again, would
     /// verify the first owner's deliveries. The node cannot tell which;
     /// its log line asks the operator to ([`ASKED`]).
@@ -153,11 +168,11 @@ const ASKED: &str = "set them again from it only if the file there is the tenant
 
 struct Entry {
     set: Arc<Set>,
-    /// The file the sidecar names.
-    bound: Binding,
+    /// What the sidecar names.
+    bound: Named,
     /// The open of the tenant's file that found it bound to that file, or
     /// that set it while open ([`Store::opened`]): only that open's own
-    /// renames carry it ([`Store::rebind`]). 0 for none.
+    /// renames carry it ([`Store::swapping`]). 0 for none.
     held: u64,
 }
 
@@ -240,6 +255,9 @@ impl Store {
                     store.widen(&entry.set);
                     refusing(name, &entry.set);
                     store.write_map().insert(name.to_string(), entry);
+                    // One a kill left naming a swap's two files, its
+                    // tenant's alone from here ([`Self::read`]).
+                    store.rebind(name, 0);
                 }
                 Err(why) => store.set_aside(&store.changing(), name, why),
             }
@@ -359,11 +377,11 @@ impl Store {
         if first.next() != Some(LAYOUT) {
             return Err(Unread::Unread("are of a layout this node does not read"));
         }
-        let mut n = || first.next()?.parse::<instance::Word>().ok();
-        let (Some(dev), Some(ino), Some(born)) = (n(), n(), n()) else {
+        let Some(bound) = instance::words(&mut first) else {
             return Err(Unread::Unread("name no file it can read"));
         };
-        let bound = (dev, ino, born);
+        let next = first.next().filter(|w| *w == NEXT);
+        let next = next.and_then(|_| instance::words(&mut first));
         // A set naming another file than the one at the tenant's place, or
         // none, is no longer the tenant's as far as this node can tell; an
         // error but `NotFound` -- a directory on the way the node may not
@@ -374,20 +392,22 @@ impl Store {
         // #730's review found it -- unlinked the only copy. On Windows the
         // binding is read through an open asking no access, which no other
         // handle's sharing refuses (`fennec_abi::lock::file_id`).
-        match instance::binding(&self.file(name)) {
-            Ok(now) if instance::same(bound, now) => {}
+        let now = match instance::binding(&self.file(name)) {
+            Ok(now) if names((bound, next), now) => now,
             Ok(_) => return Err(Unread::Bound("name another file than the tenant's")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(Unread::Bound("lie beside no file of the tenant"))
             }
             Err(_) => return Err(Unread::Unread("name a file the node could not look at")),
-        }
+        };
         // The version line is a reader's: the set holds its own.
         let set = lines.nth(1).unwrap_or("");
         match self.set_of(set.as_bytes(), usize::MAX) {
             Ok(Some(set)) => Ok(Entry {
                 set: Arc::new(set),
-                bound,
+                // Of a swap's two files, the one it left is the tenant's:
+                // the next [`Self::rebind`] names it alone.
+                bound: (bound, next.map(|_| now)),
                 held: 0,
             }),
             Ok(None) => Err(Unread::Unread("hold no hook")),
@@ -399,26 +419,26 @@ impl Store {
     /// to `bound`: every secret of the set, wiped as it is let go, made in
     /// one block with room for all of it -- a `format!`'s grew, each block
     /// it left freed with what it held.
-    fn text(bound: Binding, version: u64, json: &str) -> Secret {
+    fn text((bound, next): Named, version: u64, json: &str) -> Secret {
         use std::fmt::Write;
-        // The head: three numbers of 39 digits at the most (a Windows
-        // binding's), the version's 16 and the words between.
-        let mut text = String::with_capacity(LAYOUT.len() + 160 + json.len());
-        let _ = write!(
-            text,
-            "{LAYOUT} {} {} {}\nversion {version:016x}\n",
-            bound.0, bound.1, bound.2
-        );
+        // The head: six numbers of 39 digits at the most (Windows
+        // bindings'), the version's 16 and the words between.
+        let mut text = String::with_capacity(LAYOUT.len() + 288 + json.len());
+        let _ = write!(text, "{LAYOUT} {} {} {}", bound.0, bound.1, bound.2);
+        if let Some(n) = next {
+            let _ = write!(text, " {NEXT} {} {} {}", n.0, n.1, n.2);
+        }
+        let _ = write!(text, "\nversion {version:016x}\n");
         text.push_str(json);
         text.push('\n');
         text.into()
     }
 
     /// Writes `name`'s sidecar beside and renames it into place, synced: a
-    /// set a router was told is held must survive a power loss, and a
-    /// binding carried past a rename of the node's own lost to one would
-    /// name the file before, which the next start sets aside. Readable
-    /// by the node's user alone.
+    /// set a router was told is held must survive a power loss, and an
+    /// image named before a rename of the node's own that one kept must be
+    /// too, or the next start sets the set aside. Readable by the node's
+    /// user alone.
     fn write(&self, name: &str, text: &str) -> io::Result<()> {
         let path = self.path(name);
         let tmp = self.writing(name);
@@ -542,7 +562,7 @@ impl Store {
             let Some(e) = map.get_mut(name) else {
                 return;
             };
-            if at.is_some_and(|at| instance::same(e.bound, at)) {
+            if at.is_some_and(|at| names(e.bound, at)) {
                 e.held = open;
                 return;
             }
@@ -564,7 +584,7 @@ impl Store {
             return;
         };
         let mine = match open {
-            0 => (instance::binding(&self.file(name))).is_ok_and(|now| instance::same(bound, now)),
+            0 => instance::binding(&self.file(name)).is_ok_and(|now| names(bound, now)),
             open => held == open,
         };
         if !mine {
@@ -576,16 +596,57 @@ impl Store {
         }
     }
 
-    /// Carries `name`'s set to its file as it stands now, where the node's
-    /// own rename -- a compact, a checkpoint, an image a follower took --
-    /// made another of it: at a close, a shutdown, a follower's hello and
-    /// the tick after a compact ([`crate::tenants::Tenants::rebind_hooks`]),
-    /// each for `open`, the open of the file whose renames these are. A set
-    /// that open did not find bound to its file, or set, is not carried; nor
-    /// one replaced between the `stat` and the write -- a delete, a create,
-    /// a `PUT` -- which its own writing bound. Synced: a binding lost to a
-    /// power loss names the file before, which the next start sets aside. A
-    /// tenant holding no set pays a map's look.
+    /// Before the sink of `file`, the tenant's `held`'s open holds, renames
+    /// an image over it -- a compact's, a checkpoint's, one a follower took
+    /// -- its set made to name both, `held` as [`instance::swapping`] just
+    /// left it ([`fennec_core::engine::Sink::on_swap`]): the file a kill or
+    /// a power loss leaves there is one of the two. Carried at the tick or
+    /// the hello after alone, a node killed in between found a set naming
+    /// the file before, and answered every event of the tenant's senders 401
+    /// until an operator set it again. Synced before the rename, under the
+    /// database's lock: no router keeps a secret, so what a lost identity
+    /// costs, a file reported, is not what this one does. A set the open
+    /// did not find bound to its file, or set, is not named; a tenant
+    /// holding none pays a map's look.
+    pub(crate) fn swapping(&self, file: &Path, held: &Bound) {
+        let name = file.file_stem().and_then(|n| n.to_str()).unwrap_or("");
+        if !self.holds(name) {
+            return;
+        }
+        let _changing = self.changing();
+        let set = {
+            let mut map = self.write_map();
+            let e = map.get_mut(name).filter(|e| e.held == held.open);
+            let (Some(e), Some(file)) = (e, held.file) else {
+                return;
+            };
+            // In memory whatever the write does: the tick writes it then.
+            e.bound = (file, held.next);
+            (Arc::clone(&e.set), e.bound)
+        };
+        if let Err(e) = self.bind(name, &set.0, set.1) {
+            crate::log!(
+                "tenant `{name}`'s hook secrets were not bound to its file's next image: {e}"
+            );
+        }
+    }
+
+    /// Writes `name`'s sidecar again, `set` as it is, naming `bound`.
+    fn bind(&self, name: &str, set: &Set, bound: Named) -> io::Result<()> {
+        let json: Secret = exported(set).into();
+        self.write(name, &Self::text(bound, set.version, &json))
+    }
+
+    /// `name`'s set made to name its file alone again once the image it
+    /// was told of ([`Self::swapping`]) has taken the file's place: at a
+    /// close, a shutdown, a follower's hello and the tick after a compact
+    /// ([`crate::tenants::Tenants::rebind_hooks`]), each for `open`, the open
+    /// of the file whose renames these are, and as a node starts over what a
+    /// kill left (0). The file before is gone, and its inode a later file's
+    /// to be given, which where no birth time is read the set would name.
+    /// An image not in its place yet, or never, and a file put there by hand
+    /// leave the set as it is. Synced, and a tenant holding no set pays a
+    /// map's look.
     pub(crate) fn rebind(&self, name: &str, open: u64) {
         if !self.holds(name) {
             return;
@@ -596,21 +657,17 @@ impl Store {
         let entry = (self.read_map().get(name))
             .filter(|e| e.held == open)
             .map(|e| (Arc::clone(&e.set), e.bound));
-        let Some((set, bound)) = entry else {
+        let Some((set, (_, Some(next)))) = entry else {
             return;
         };
-        let Ok(now) = instance::binding(&self.file(name)) else {
-            return;
+        let now = match instance::binding(&self.file(name)) {
+            Ok(now) if instance::same(next, now) => now,
+            _ => return,
         };
-        if instance::same(bound, now) {
-            return;
-        }
-        let json: Secret = exported(&set).into();
-        let text = Self::text(now, set.version, &json);
-        match self.write(name, &text) {
+        match self.bind(name, &set, (now, None)) {
             Ok(()) => {
                 if let Some(e) = self.write_map().get_mut(name) {
-                    e.bound = now;
+                    e.bound = (now, None);
                 }
             }
             Err(e) => {
@@ -621,8 +678,9 @@ impl Store {
 
     /// Replaces `name`'s set with `set` -- none, every hook taken away --
     /// bound to its file, durably: the sidecar first, then memory. Asked
-    /// under the tenant's slot, its file there, `open` its open (0, none).
-    fn replace(&self, name: &str, set: Option<Set>, open: u64) -> Result<Option<u64>, Refused> {
+    /// under the tenant's slot, its file there, `held` what its open knows
+    /// the file as, locked: an image a swap was told of is named too.
+    fn replace(&self, name: &str, set: Option<Set>, held: &Bound) -> Result<Option<u64>, Refused> {
         let failed = |e: io::Error| {
             Refused(
                 500,
@@ -654,7 +712,8 @@ impl Store {
                 ),
             ));
         }
-        let bound = instance::binding(&self.file(name)).map_err(failed)?;
+        let file = instance::binding(&self.file(name)).map_err(failed)?;
+        let bound = (file, held.next.filter(|n| !instance::same(*n, file)));
         let _changing = self.changing();
         self.write(name, &Self::text(bound, set.version, &json))
             .map_err(failed)?;
@@ -666,7 +725,7 @@ impl Store {
             Entry {
                 set: Arc::new(set),
                 bound,
-                held: open,
+                held: held.open,
             },
         );
         Ok(Some(version))
@@ -697,7 +756,7 @@ impl Store {
         name: &str,
         hook: &str,
         body: &[u8],
-        open: u64,
+        held: &Bound,
     ) -> Result<u64, Refused> {
         let given = self.given(hook, &object(body)?.0, false)?;
         let (mut hooks, mut kept) = self.others(name, hook);
@@ -711,7 +770,7 @@ impl Store {
             hooks,
             kept,
         };
-        let version = self.replace(name, Some(set), open)?;
+        let version = self.replace(name, Some(set), held)?;
         if short {
             said_short(name, hook);
         }
@@ -724,7 +783,7 @@ impl Store {
         &self,
         name: &str,
         hook: &str,
-        open: u64,
+        held: &Bound,
     ) -> Result<Option<u64>, Refused> {
         // A hook kept with `key delivery` is not armed, but is held: taken
         // away as any is.
@@ -740,7 +799,7 @@ impl Store {
             hooks,
             kept,
         });
-        self.replace(name, set, open)
+        self.replace(name, set, held)
     }
 
     /// `PUT /_admin/tenants/<t>/hook-secrets`: a set installed whole, its
@@ -749,14 +808,14 @@ impl Store {
         &self,
         name: &str,
         body: &[u8],
-        open: u64,
+        held: &Bound,
     ) -> Result<Option<u64>, Refused> {
         let set = self.set_of(body, self.max_body.load(Ordering::Relaxed))?;
         let short: Vec<String> = (set.iter().flat_map(|s| &s.hooks))
             .filter(|h| h.short)
             .map(|h| h.name.clone())
             .collect();
-        let version = self.replace(name, set, open)?;
+        let version = self.replace(name, set, held)?;
         for hook in &short {
             said_short(name, hook);
         }
@@ -1197,23 +1256,139 @@ mod tests {
     /// no warning is said of it.
     const SECRET: &str = "the orders hook's secret, as GitHub shows it";
 
-    /// No block of bytes a node lets go holds a tenant hook's secret: not
-    /// the sidecar's text a hook's `PUT` writes, nor the one a set bound
-    /// to its tenant's file again writes, nor the JSON a set is read from
-    /// at a node's start, nor what a set leaves as the node lets it go --
-    /// each wiped as what holds it drops. Every block of bytes freed while
-    /// each step runs is read ([`freed::holding`]); the sidecar is read
-    /// here between them.
-    #[test]
-    fn no_block_a_node_lets_go_holds_a_hooks_secret() {
+    /// A hook of the tests beside that one, whose secret is not [`SECRET`]:
+    /// it counts blocks let go on any thread.
+    const HOOK: &[u8] =
+        br#"{"scheme":"github","secrets":["a secret of 32 bytes or more, sought by none"]}"#;
+
+    /// A directory of a test's own, and tenant `acme`'s file in it.
+    fn scratch(tag: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "fennec-tenant-hooks-freed-{}-{}",
+            "fennec-tenant-hooks-{tag}-{}-{}",
             std::process::id(),
             std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("acme.fennec");
         std::fs::write(&file, b"a tenant's file").unwrap();
+        (dir, file)
+    }
+
+    /// The set `acme` is found with by a node started over `dir` as it
+    /// stands, a kill's, and the sidecar's first line that start leaves:
+    /// put back as it was after, for the next step.
+    fn started(dir: &Path) -> (Option<u64>, String) {
+        let sidecar = dir.join("acme.hooks");
+        let was = std::fs::read(&sidecar).unwrap();
+        let version = Store::open(dir).unwrap().version("acme");
+        let left = std::fs::read_to_string(&sidecar).unwrap_or_default();
+        let _ = std::fs::remove_file(dir.join("acme.hooks.unread"));
+        std::fs::write(&sidecar, was).unwrap();
+        (version, left.lines().next().unwrap_or("").to_string())
+    }
+
+    /// A tenant's set is its file's whenever a swap is killed: before the
+    /// rename and after it the file at the place is one the sidecar names,
+    /// however many swaps came before, and the start after names it alone.
+    /// A binary from before finds the file before the swap named, the set
+    /// after it as it reads one. Carried at the tick alone, a kill between a
+    /// compact's rename and the tick had the set set aside.
+    #[test]
+    fn a_set_is_its_files_whenever_a_swap_is_killed() {
+        let (dir, file) = scratch("swap");
+        let side = dir.join("acme.fennec.compacting");
+        let line = |f: &Path| {
+            let (d, i, b) = instance::binding(f).unwrap();
+            format!("{LAYOUT} {d} {i} {b}")
+        };
+        let text = || std::fs::read_to_string(dir.join("acme.hooks")).unwrap();
+        let mut open = Bound::taken(instance::binding(&file).ok(), 1);
+        let store = Store::open(&dir).unwrap();
+        let put = store.put_hook("acme", "orders", HOOK, &open);
+        let set = Some(put.unwrap());
+        for swap in 0..4 {
+            let before = text();
+            std::fs::write(&side, b"an image").unwrap();
+            instance::swapping(&mut open, &file, &side);
+            store.swapping(&file, &open);
+            let told = text();
+            // As 0.2.0 reads it: a layout, three numbers, and past the
+            // first line what was there before.
+            let words: Vec<&str> = told.split([' ', '\n']).take(4).collect();
+            assert_eq!(words.join(" "), line(&file));
+            let rest = |t: &str| t.split_once('\n').unwrap().1.to_string();
+            assert_eq!(rest(&told), rest(&before));
+            assert_eq!(started(&dir), (set, line(&file)), "killed before it");
+            // Nothing carried to a file not there yet.
+            store.rebind("acme", 1);
+            assert_eq!(text(), told);
+            std::fs::rename(&side, &file).unwrap();
+            assert_eq!(started(&dir), (set, line(&file)), "killed after it");
+            // Two swaps with no tick between, and the tick after two.
+            if swap % 2 == 1 {
+                store.rebind("acme", 1);
+                assert_eq!(text().lines().next(), Some(line(&file).as_str()));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A swap arms no file but the one the tenant's open holds and the one
+    /// it was told of: one put at the place by hand meanwhile is another's,
+    /// its set set aside at the next start, whether it came before the
+    /// swap, after it or with none, the tenant open and closed over it. A
+    /// swap of an open the set is not of writes nothing, nor one of a
+    /// tenant holding none.
+    #[test]
+    fn a_swap_arms_no_other_file() {
+        let (dir, file) = scratch("swap-other");
+        let side = dir.join("acme.fennec.taking");
+        let sidecar = dir.join("acme.hooks");
+        let by_hand = || {
+            let other = dir.join("other");
+            std::fs::write(&other, b"another owner's").unwrap();
+            std::fs::rename(&other, &file).unwrap();
+        };
+        // Its inode kept, or a file system keeping no birth time may give
+        // it to the hand's: the edge the operator removes the sidecar for.
+        std::fs::hard_link(&file, dir.join("kept")).unwrap();
+        let store = Store::open(&dir).unwrap();
+        let mut open = Bound::taken(instance::binding(&file).ok(), 1);
+        std::fs::write(&side, b"an image").unwrap();
+        let mut none = open;
+        instance::swapping(&mut none, &file, &side);
+        store.swapping(&file, &none);
+        assert!(!sidecar.exists(), "a tenant holding no set");
+        let put = store.put_hook("acme", "orders", HOOK, &open);
+        let set = Some(put.unwrap());
+        let written = std::fs::read(&sidecar).unwrap();
+        store.swapping(&file, &Bound { open: 2, ..none });
+        assert_eq!(std::fs::read(&sidecar).unwrap(), written, "another open's");
+
+        by_hand();
+        store.rebind("acme", 1);
+        assert_eq!(started(&dir).0, None, "closed over the hand's file");
+        instance::swapping(&mut open, &file, &side);
+        store.swapping(&file, &open);
+        assert_eq!(started(&dir).0, None, "the hand's, before the rename");
+        std::fs::rename(&side, &file).unwrap();
+        assert_eq!(started(&dir).0, set, "the node's own");
+        by_hand();
+        store.rebind("acme", 1);
+        assert_eq!(started(&dir).0, None, "put there after the swap");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No block of bytes a node lets go holds a tenant hook's secret: not
+    /// the sidecar's text a hook's `PUT` writes, nor those a set writes as
+    /// its tenant's file is swapped, before and after, nor the JSON a set is read from
+    /// at a node's start, nor what a set leaves as the node lets it go --
+    /// each wiped as what holds it drops. Every block of bytes freed while
+    /// each step runs is read ([`freed::holding`]); the sidecar is read
+    /// here between them.
+    #[test]
+    fn no_block_a_node_lets_go_holds_a_hooks_secret() {
+        let (dir, file) = scratch("freed");
         let body =
             |hook: &str| format!("{{\"scheme\":\"github\",\"secrets\":[\"{SECRET} of {hook}\"]}}");
         let (orders, refunds) = (body("orders"), body("refunds"));
@@ -1224,24 +1399,29 @@ mod tests {
         let held = |f: &dyn Fn()| freed::holding(SECRET.as_bytes(), f);
 
         let store = Store::open(&dir).unwrap();
+        let mut open = Bound::taken(instance::binding(&file).ok(), 1);
         let mut found = held(&|| {
             store
-                .put_hook("acme", "orders", orders.as_bytes(), 1)
+                .put_hook("acme", "orders", orders.as_bytes(), &open)
                 .unwrap();
             // A second hook: the set before it let go, the first hook's
             // secret copied into the set after.
             store
-                .put_hook("acme", "refunds", refunds.as_bytes(), 1)
+                .put_hook("acme", "refunds", refunds.as_bytes(), &open)
                 .unwrap();
         });
-        // The tenant's file is another now, as an image taken makes it: the
-        // set is bound to it again, its sidecar written anew.
+        // The tenant's file made another, as an image taken makes it: the
+        // sidecar is written anew before the rename and after it.
         let before = bound();
         let new = dir.join("acme.fennec.new");
         std::fs::write(&new, b"another file").unwrap();
+        instance::swapping(&mut open, &file, &new);
+        found += held(&|| store.swapping(&file, &open));
+        let told = bound();
+        assert!(told.starts_with(&before) && told != before, "{told}");
         std::fs::rename(&new, &file).unwrap();
         found += held(&|| store.rebind("acme", 1));
-        assert_ne!(bound(), before, "the sidecar was written again");
+        assert!(!told.starts_with(&bound()), "the sidecar was written again");
         found += freed::holding(SECRET.as_bytes(), move || drop(store));
         // A node's start: the sidecar read.
         found += held(&|| {
