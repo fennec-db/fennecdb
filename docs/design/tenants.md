@@ -1217,8 +1217,59 @@ the target's file, with what it took after the flip, goes as the image.
 `a_freeze_of_another_is_said_and_thawed_by_hand`; a
 move under way kept by `a_move_under_way_is_not_undone`, and an exported
 source left to the global router in `tests/region_leases.rs`'s moves out of a
-region. Not covered: an export whose own failure thaws its source
-(`export_held`) still drops an unheard thaw, as this one did.
+region.
+
+**An export that failed is undone by the router that made it**
+(`Router::export_held`). A move across regions has its source frozen by the
+router keeping the source's directory -- the region's, or the global one for
+a region it keeps -- which marks nothing: the source is
+[the note's](regions.md#region-directories) to thaw. Where that export
+failed, the router sent the thaw, dropped its answer and recorded the tenant
+active, and the global router, told of the refusal, dropped its note: a
+source cut off at that moment stayed frozen for good, as the source above,
+with nothing to ask again. (An export *unanswered* keeps the note, and the
+finish asks for the thaw.) So a thaw unheard leaves the mark a move leaves,
+with no target, and the look above thaws the source once it answers.
+
+The mark is written only once the export failed: its image went nowhere, so
+no note of that move says it landed. Rejected: written before the freeze, as
+a move's is, and cleared as the image is answered. A standby router promoted
+with the mark and not its clearing would thaw a source whose tenant another
+region had taken by then, and no node of this one could tell it so. The
+export names its freeze, as a move does, so a freeze landing late freezes
+nothing, and a mark a standby kept past the next export thaws none of it --
+on a node that reads the name. A node of 0.2.0 reads none and thaws whatever
+froze the tenant, so the look leaves such a mark, a tenant's with no target,
+while a move of the tenant out of this region is noted landed (`left_region`),
+and a repair says so. What is left open: a standby promoted with the mark over
+nodes of 0.2.0, whose copy of the global directory has not the landing yet.
+
+An export of a tenant whose move landed -- asked by hand, as the global router
+asks none -- is refused (409) by the same test: failing, it thawed the source
+beside the copy already taken for it (`Landed`, read from the region's copy of
+the global directory). Only a move *out of* the region the tenant is placed in
+leaves its source frozen there. A note of the tenant's arrival, landed, stands
+in that copy for as long as the region is cut off from the global router, which
+finished the move and dropped it; read as well, it refused every move of a
+tenant at home and taking writes, asking for a repair that had nothing to
+finish. A tenant that left and came back within one cut is refused still, until
+the cut ends: nothing in the directory tells that note from a landing not
+finished, and the refusal loses nothing.
+
+Left to a repair: a move that failed past its export, its source's thaw
+unheard, keeps its note, and the global router asks again at its start and
+at each repair, not by itself in between.
+
+*Held by* `an_export_that_failed_has_its_source_thawed_as_it_answers`,
+`an_exports_freeze_landing_after_its_thaw_freezes_nothing`,
+`an_export_beside_a_move_that_landed_thaws_nothing` and
+`a_failed_exports_mark_beside_a_move_that_landed_thaws_nothing`
+(`tests/replica_retries.rs`), and through both routers
+`a_source_of_a_failed_export_is_thawed_by_the_router_that_froze_it` and
+`an_arrival_noted_landed_in_a_stale_copy_refuses_no_export`
+(`tests/region_leases.rs`), each failing before;
+`a_noted_moves_source_that_never_heard_its_thaw_is_thawed_by_a_repair` holds
+the note's own way, as it was.
 
 ## Replicas tried again
 
@@ -1351,7 +1402,7 @@ under the identity its freeze answered, and forgotten once its node's
 it would not go; a replica whose attach failed once its `PUT` was answered, made
 there (201), or a file it found there that neither `files` nor a row
 names (409); a copy a repair's look found that neither names; a replica
-detached, or a deleted tenant's replica or standby copy, that would not
+detached, or a deleted tenant's file, that would not
 come off; and an old primary's file on a node that did not answer the
 repair's look, the node a failover took the tenant off (`failed_from`),
 where the tenant's replica went elsewhere -- answering, the node would
@@ -1767,7 +1818,9 @@ anything; and `fennec-server` 6.4 KB of code (`__text` 5 808 852 to
 over an earlier one, no longer truncated first, takes 25 us where it took
 57. Rejected: *bound again after the
 rename* -- at a follower's hello and at the tick after a compact, as
-`<t>.hooks` is -- which leaves the kill between the two, a directory's fsync
+`<t>.hooks` was until the same announcement named it
+([named-statements.md](named-statements.md#where-the-secret-lives), *A swap
+names its image in the set too*) -- which leaves the kill between the two, a directory's fsync
 wide at an image and a second at a compact, and a drill that kills a node
 as it catches up kills it there; *the sidecar synced before the rename*, an
 fsync more under the database's write lock at each, for a power loss that
@@ -1973,9 +2026,11 @@ source (the freeze's identity) and a copy a failed attach made (the
 `PUT`'s, which the follow that landed kept) are each taken back by the repair after, `left`
 empty and the count 0, the create's file by its node's judgment and no
 second `DELETE`, the name made there after. Still reported and kept: a
-deleted tenant's replica and standby copy, a detached replica, an old
+deleted tenant's standby copy, a detached replica, an old
 primary, a file on a silent node -- none named by an identity -- and the
-file put by hand an attach found, which carries its own. The review's two
+file put by hand an attach found, which carries its own (a deleted tenant's
+replica was among them until its delete noted its identity, *A deleted
+tenant's files*, below). The review's two
 losses run as they did, the tenant whole at the end, and now prove the
 judgment: the move back has n2 take back the copy the move undone left
 (one reclaim, one `DELETE` in all), the standby's repair asks n2 and is
@@ -2177,10 +2232,109 @@ fix for both is the row noted under the identity `files` holds, so the next
 look has the node take the file back, the node judging, 409 where it carries
 another since.
 
-And a copy still held where `files` alone names it -- its node down as its
-tenant was given another -- is forgotten as the tenant is deleted, the
-`DELETE` dropping those rows with the tenant's others (`remove_tenant`) and
-asking the nodes of its primary, standby and replicas alone: nothing
-lists the file after, and a create of the name on that node is answered 409.
-As it was before the swaps were named; its fix is the delete's own, each
-node `files` names noted under its identity (RUNBOOK.md, *Known gaps*).
+### A deleted tenant's files
+
+**A delete takes the tenant's file back from every node the directory names
+one on, before it forgets what names it** (`Router::delete`,
+`take_back_placed`, `Directory::remove_tenant_with`).
+*Found by the review of the change that named the swaps.* A tenant on n1 with
+its replica on n2, n2 killed, the replica placed on n3, n2 back with its copy:
+`DELETE /_shard/tenants/<t>` asked n1 and n3, answered 204 and dropped the
+rows of `files`, the one record of n2's copy. The deleted tenant's rows stayed
+there, no repair listed them, and a create of the name on n2 was answered 409.
+Now each node `files` names is asked to take its file back by the identity
+recorded, the node judging, an old primary's with the writes only it holds
+among them: all of the tenant goes, which is what was asked. One that does not
+answer -- asked its health first, two seconds at most -- or cannot take it is
+noted under that identity, and a repair takes it back; one holding another
+file there is noted with none, for an operator, and so is a file whose node,
+from before identities, gave it none to name. The replica the directory
+places, and the pair's standby copy, are deleted as they were, whatever they
+carry, and the replica that stayed is noted under its identity now, where it
+was an operator's to remove.
+
+The nodes are asked before the block that forgets the tenant, and what stayed
+is noted in it. The primary's file goes first, as it did, so a router stopped
+in between has the tenant still placed with every row, and the delete asked
+again finishes; the block written first and the copies deleted after it, as
+they were, a router stopped there forgot the replica's file as well. Rejected:
+every file noted in the block and forgotten as it goes, a synced write more a
+file for every delete, where this one writes what it wrote. The rows are read
+by their keys, a node at a time, as `files` is hashed by no tenant.
+
+A row goes as its node says the file is gone (`forget_placed`): a move's source
+or a detached replica whose `DELETE` answered 204 or 404, a file taken back. Kept,
+the row of a tenant drained off a node was the delete's to ask after: the node
+stopped for its maintenance since, the delete waited for it and noted a file
+nobody holds, which `FennecFilesLeftOnNodes` told an operator of. So a delete
+costs a call for each node that may hold a file of the tenant still, and none
+where every move took its source. A row 0.2.0's router wrote of a source that
+went is asked after once, and the next repair the node answers forgets it.
+
+The global router's delete of a tenant at home in a region keeping its own
+directory asks the global directory's nodes the same, once that region's router
+deleted it: the global `files` keeps its rows as a tenant leaves for such a
+region.
+
+**A copy its tenant's replica was moved off is taken back while the tenant
+lives, where the router can say it holds nothing of its own**
+(`take_back_copies`, `Directory::copy_following`, `files.follows`). n2's copy
+above follows the primary again as its node is back, unrecorded, its disk and a
+stream spent on it. `files` names it by its identity, and names an old
+primary's file the same way, whose last writes may be on no other node. So an
+attach records beside a copy's identity the one its primary's file carries, and
+a repair has a node take a copy back only while that is still the file the
+tenant is served from: a follower takes no write of its own, and is sent none
+its primary has not on disk.
+
+The directory's word is not enough for either half, and both nodes are asked
+under the tenant's claim before a copy goes (`copied`, `GET
+/_admin/tenants/<t>/lineage`). The replica's says it is `ready`, of the
+primary's lineage. An attach is recorded as its follow is answered, before a
+byte of the image is sent: taken back on that record, n2's copy was the one
+whole copy beside the primary while n3 loaded the image, or while a stream that
+never came up left n3's file empty, and the primary lost then took every
+acknowledged write. The node failed over answering again is what sets that
+repair off, so the window is the ordinary one. And the primary's says which file
+it holds (`instance`): the row may be of an older one. The global directory
+keeps a tenant's rows as it goes to a region keeping its own, and the move
+bringing it back recorded none, so a copy from before it left was read as one of
+the file it came back as (`flip_across` and `import_held` record the identity
+their install answered now, as a move within a region does; a finish, which
+knows it no more, records none). And a router promoted behind a failover has the
+tenant on the old primary, by the identity that file had before it followed the
+new one. A node that does not say -- one of 0.2.0 names no `instance` there -- keeps
+the copy where it is, as before. A copy kept waits for the next repair, as a file
+left does; none is scheduled for it.
+
+A failover gives the tenant another file, and the
+copies of the one before stay, unlisted, as they did -- one ahead of the copy
+promoted may hold acknowledged writes that one was never sent -- and so does an
+old primary's, until an attach follows over them or the tenant is deleted. A
+move does the same, which carries every write and could be told from a
+failover, for one rule in place of two. Neither node is asked where the
+repair's look did not find the tenant on it: one back from a lost disk lists
+none, and this one may be the last. A tenant without a copy keeps it too, as
+the attach that comes next takes it. No row is noted for one whose node does
+not take it; `files` names it at the next repair still. Not covered: a copy
+recorded by a router from before the field, which stays, and a copy left in a
+region its tenant is moved out of, whose release drops the rows and notes the
+source, the replica and the standby's copy alone.
+
+*Held by* `tests/replica_retries.rs`: `a_deleted_tenants_extra_copy_goes_with_it`,
+`a_deleted_tenants_extra_copy_on_a_node_down_is_taken_back_once_it_answers`,
+`a_file_put_where_a_deleted_tenants_copy_was_is_an_operators`,
+`a_router_killed_in_a_delete_forgets_no_file_a_node_holds`,
+`a_deleted_tenants_replica_that_stayed_is_taken_back`,
+`a_deleted_tenants_copy_of_no_identity_is_an_operators`,
+`a_file_its_node_deleted_is_not_noted_as_left`,
+`a_standbys_copy_its_node_deleted_is_not_noted_as_left` and
+`a_copy_its_tenants_replica_was_moved_off_is_taken_back`, each failing before;
+what must not go, by `a_copy_from_before_a_failover_and_an_old_primary_stay`,
+`a_copy_from_before_a_failover_the_router_knows_nothing_of_stays`,
+`an_extra_copy_stays_until_the_replica_took_the_tenants_image`,
+`an_extra_copy_stays_while_the_replica_is_an_older_one_not_caught_up` and
+`an_extra_copy_stays_while_the_replicas_node_holds_another_file`; and in
+`tests/region_leases.rs` `a_copy_from_before_a_move_across_regions_stays`,
+`a_move_across_regions_records_the_file_it_made` and
+`a_homed_tenant_deleted_goes_from_the_global_directorys_nodes_too`.

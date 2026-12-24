@@ -44,11 +44,14 @@ until the source says it is thawed (a 404 too, but where its target holds
 the image: the only copy, or the live primary), its image then taken back
 by its identity, an older file's noted there kept beside it (`image_left`).
 A move across regions marks none (`place` clears it): its source is that
-move's to thaw. A freeze and a thaw name their move
-(`Fennec-Instance`, its image's identity; `freeze_as`, `thaw_as`), so one
-landing late ends or makes no other's. A mark on another history -- its
-router promoted since, maybe behind the flip -- is undone only where the
-target holds none of the image or the source's very rows
+move's to thaw. One refused at its export keeps no note, so there a thaw
+unheard is marked, with no target, by the router that froze the source, once
+the export failed and never before (`export_held`); beside a move noted landed
+out of this region (`left_region`) an export is refused and such a mark left. A
+freeze and a thaw name their move (`Fennec-Instance`, its image's identity;
+`freeze_as`, `thaw_as`), so one landing late ends or makes no other's. A mark
+on another history -- its router promoted since, maybe behind the flip -- is
+undone only where the target holds none of the image or the source's very rows
 (`never_flipped`), an operator's otherwise: never two copies taking writes,
 nor the image, failed over off its source, noted by its identity, the live
 file's own. A move is an operator's on its nodes' answers alone (`JUDGED`),
@@ -58,8 +61,11 @@ file's identity, lineage, quota and hook set -- a promotion's too
 (`place_promoted`), a create dropping what its name kept -- and a tenant
 forgotten with all of them (`Directory::place_with`, `remove_tenant`),
 never a statement synced apart, after which a crash or a refusal leaves a
-placement without its records or a name with another's. A create or an
-install answers once the file and its name in the directory are durable
+placement without its records or a name with another's. A delete has every
+node `files` names take its file back by the identity there, an old
+primary's too, before that block, which notes each that stayed
+(`take_back_placed`): the row dropped with it is all that names the file.
+A create or an install answers once the file and its name in the directory are durable
 (`made_durable`, `fs::sync_dir`); either failing is a 500 that takes the
 file back under `<file>.lock` (`take_back_made`), never one its open took
 in (`Swept::taken`): a create, an install and a promotion meet a name gone
@@ -131,7 +137,14 @@ install's until its stamp. `<t>.instance` of an open tenant is read and
 written under `Tenant::bound`'s lock, which a swap holds without the slot,
 and of one let go only once `<file>.lock` is had, which a compact beside may
 hold past the tenant. A row noted under an id is forgotten on its node's
-word alone, never on a listing that lacks it (`look_at_leftovers`).
+word alone, never on a listing that lacks it (`look_at_leftovers`), and a
+`files` row as its node says the file is gone (`forget_placed`). Its
+tenant living, a copy its replica was moved off goes at a repair only while
+the primary's file is the one it was made to follow (`files.follows`,
+`take_back_copies`), and never on the directory's word: the primary's node
+says it holds that file, the replica's that it holds its history (`copied`).
+An old primary's, or a copy from before a failover or a move, may hold writes
+no other file does, and stays.
 
 **[A tenant's hook secrets are its file's, relayed by the router and kept
 by none of its records.](../../docs/design/named-statements.md#where-the-secret-lives)**
@@ -143,16 +156,24 @@ reads none), and on a Unix never its device, a boot's number
 follow, delete, reclaim and restore (`Tenants::put_away`,
 `put_away_beside`), never adopted by another file -- an open sets aside one
 naming another than it opened, and an event verified against a set no
-longer the tenant's is the one 401 (`Store::opened`, `is_current`) --
-carried by its open's own renames alone (`rebind`) and kept by a
-promotion. One that does not read, names another file or none, or whose
-file an error hides, is set aside (`Store::set_aside`, `<t>.hooks.unread`),
-never removed nor written over: no router keeps a secret; one naming
-another file or none is logged as set again only onto a file that is the
-tenant's own (`ASKED`), which no node can tell from another owner's of
-the name, and the runbook and `webhooks.html` say so. A set 0.2.0 kept with `key delivery` reads, written back as kept
-(`Hook::delivery`), so a move carries it. `hook-secrets` answers a set to the node's admin token alone,
-never logged or traced. The router's `PUT` is refused (409) while the
+longer the tenant's is the one 401 (`Store::opened`, `is_current`) -- and
+kept by a promotion. Its open's own renames alone carry it, and a node
+dying at any moment of one loses none: each image is named beside the
+file, synced, before it is renamed over it (`Store::swapping`, told as
+`.instance` is), one that could not be written then at the first tick that
+can (`rebind_swapped`), and the file before is named no more once the image
+has its place (`rebind`). A change of an open tenant's set holds
+`Tenant::bound`'s lock, as a swap does to tell of its image, and binds it
+to the file the open holds, never another put there (`replace`). One that
+does not read, names another file or none, or whose file an error hides, is
+set aside (`Store::set_aside`, `<t>.hooks.unread`), never removed nor
+written over: no router keeps a secret; one naming another file or none is
+logged as set again only onto a file that is the tenant's own (`ASKED`),
+which no node can tell from another owner's of the name, and the runbook
+and `webhooks.html` say so. A set 0.2.0 kept with `key delivery` reads,
+written back as kept (`Hook::delivery`), so a move carries it.
+`hook-secrets` answers a set to the node's admin token alone, never logged
+or traced. The router's `PUT` is refused (409) while the
 tenant moves -- its claim, its moving mark (`unmoving`), the frozen source
 -- as a quota's is, and is answered once the primary and every copy a
 failover could promote hold its version, a copy behind named and counted
@@ -193,7 +214,8 @@ regions is noted in the global directory before its source is frozen
 (`move_landed`), and undoes each step before the release where the next
 fails (`move_across`): the note unlanded first (`move_unlanded`) -- or
 nothing touched -- then the copy deleted, or noted left (`take_back`), and
-the source thawed, the note dropped once both are done. A source takes
+the source thawed, the note dropped once both are done -- at once where the
+export was refused, its source that router's own to thaw. A source takes
 writes again only under no note or an unlanded one. The release is the one
 step not undone, one whose answer was lost too (`Unmet::MayHaveRun`, 503),
 and the global router finishes a move it finds noted at its start and at

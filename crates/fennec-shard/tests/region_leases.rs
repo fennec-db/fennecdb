@@ -2055,3 +2055,259 @@ fn a_move_held_between_its_release_and_its_flip_is_noted_there_and_counted_by_no
     assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
     assert!(write_one(&w, "acme").contains(r#""count":3"#));
 }
+
+/// A move across regions whose export failed as its source was cut off --
+/// its image asked for and its thaw both unanswered -- has the source thawed
+/// by the router that froze it once the node answers, with nobody asking:
+/// the global router where the tenant leaves eu, whose directory is its own,
+/// and us's where it leaves us. The global router keeps no note of a move
+/// refused at its export, so its repair asked for no thaw: the tenant was
+/// active in the directory, its node answering every write 503, for good.
+/// The same move goes then.
+#[test]
+fn a_source_of_a_failed_export_is_thawed_by_the_router_that_froze_it() {
+    let w = World::new("exportcut");
+    made_in_eu(&w, "acme");
+    let (_eu2, eu_gate) = eu2_gated(&w);
+    let us3 = node("exportcut-us3");
+    let us_gate = crate::gate::Gate::to(&format!("127.0.0.1:{}", us3.port));
+    let body = format!(
+        r#"{{"addr":"{}","token":"adm-exportcut-us3","region":"us","zone":"us-c"}}"#,
+        us_gate.addr
+    );
+    let (status, answer) = shard(w.global, "PUT", "/_shard/nodes/us3", &body);
+    assert_eq!(status, 201, "{answer}");
+    let moved = |to: &str| shard(w.global, "POST", "/_shard/tenants/acme/move", to);
+    let (status, body) = moved(r#"{"to":"eu2"}"#);
+    assert_eq!(status, 200, "{body}");
+    for (gate, home, to) in [
+        (&eu_gate, "eu2", r#"{"region":"us","to":"us3"}"#),
+        (&us_gate, "@us", r#"{"region":"eu","to":"eu2"}"#),
+    ] {
+        gate.cut("GET /_admin/tenants/acme/file ");
+        gate.cut("POST /_admin/tenants/acme/thaw ");
+        let (status, body) = moved(to);
+        assert_eq!(status, 502, "{body}");
+        assert_eq!(w.globally("acme"), (Some(home.into()), false));
+        let write = r#"put notes {title: "after"}"#;
+        let (status, body) = query(w.global, "acme", write);
+        assert_eq!(status, 503, "{body}");
+        gate.open();
+        until("acme takes writes again", || {
+            query(w.global, "acme", write).0 == 200
+        });
+        until("the same move goes", || {
+            // Its claim held by the look that thawed it, for a moment.
+            let (status, body) = moved(to);
+            assert!(status == 200 || status == 409, "{body}");
+            status == 200
+        });
+    }
+}
+
+/// A move across regions that failed after its export, its source's thaw
+/// unanswered, keeps its note, and a repair of the global router thaws the
+/// source and drops it: that router asks again by itself.
+#[test]
+fn a_noted_moves_source_that_never_heard_its_thaw_is_thawed_by_a_repair() {
+    let w = World::new("notedthaw");
+    made_in_eu(&w, "acme");
+    let (_eu2, gate) = eu2_gated(&w);
+    let (status, body) = shard(
+        w.global,
+        "POST",
+        "/_shard/tenants/acme/move",
+        r#"{"to":"eu2"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    let refusing = crate::refusing::refuse(&w.us_db, "tenants");
+    gate.cut("POST /_admin/tenants/acme/thaw ");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu2".into()), true));
+    refusing.store(false, Ordering::SeqCst);
+    gate.open();
+    until("a repair finishes undoing the move", || {
+        let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
+        assert!(status == 200 || status == 502, "{body}");
+        !w.globally("acme").1
+    });
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+}
+
+/// A tenant at home in a region keeping its own directory, deleted, goes
+/// from the global directory's nodes too, where that directory names a file
+/// of it from before it moved there: the region's router knows of none, and
+/// the name given back forgot it.
+#[test]
+fn a_homed_tenant_deleted_goes_from_the_global_directorys_nodes_too() {
+    let w = World::new("homeddelete");
+    made_in_eu(&w, "acme");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    w.replicated("acme");
+    // A copy on eu1, down as the tenant left: the directory's own word of it.
+    let token = "adm-homeddelete-eu1";
+    let target = "/_admin/tenants/acme";
+    let (status, made) = call(w.eu1.port, "PUT", target, "", Some(token));
+    assert_eq!(status, 201, "{made}");
+    let id = made.split("\"instance\":\"").nth(1).unwrap();
+    let id = fennec_http::instance::parse(&id[..16]).unwrap();
+    let mut d = Directory::load(Arc::clone(&w.global_db)).unwrap();
+    d.note_placed("acme", "eu1", Some(id), None).unwrap();
+    assert_eq!(w.files_of("acme"), [true, true, true]);
+    let (status, body) = shard(w.global, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    assert_eq!(w.files_of("acme"), [false, false, false]);
+}
+
+/// The identity the node at `port` says its file of `tenant` carries.
+fn carried(port: u16, token: &str, tenant: &str) -> Option<u64> {
+    let target = format!("/_admin/tenants/{tenant}/lineage");
+    let (status, body) = call(port, "GET", &target, "", Some(token));
+    assert_eq!(status, 200, "{body}");
+    let id = body.split("\"instance\":\"").nth(1)?;
+    fennec_http::instance::parse(&id[..16])
+}
+
+/// A move across regions records the file it made by the identity its
+/// install answered, in whichever directory places the tenant, as a create
+/// and a move within a region do -- and forgets the one its source's node
+/// deleted. Left out, the global directory named the file the tenant left eu
+/// from as the one it came back to, and us's named none.
+#[test]
+fn a_move_across_regions_records_the_file_it_made() {
+    let w = World::new("recorded");
+    made_in_eu(&w, "acme");
+    let in_eu = || {
+        let d = Directory::load(Arc::clone(&w.global_db)).unwrap();
+        d.placed_file("acme", "eu1")
+    };
+    let eu1 = || carried(w.eu1.port, "adm-recorded-eu1", "acme");
+    let made = eu1();
+    assert!(made.is_some());
+    assert_eq!(in_eu(), Some(made));
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(in_eu(), None);
+    let p = w.replicated("acme");
+    let name = format!("us{}", p + 1);
+    let d = Directory::load(Arc::clone(&w.us_db)).unwrap();
+    let theirs = carried(w.us_nodes[p].port, &format!("adm-recorded-{name}"), "acme");
+    assert!(theirs.is_some());
+    assert_eq!(d.placed_file("acme", &name), Some(theirs));
+    until("the move back goes", || {
+        // Its claim held by a repair, for a moment.
+        let (status, body) = move_to(&w, "acme", "eu");
+        assert!(status == 200 || status == 409, "{body}");
+        status == 200
+    });
+    let back = eu1();
+    assert!(back.is_some() && back != made);
+    assert_eq!(in_eu(), Some(back));
+}
+
+/// A copy from before its tenant went to another region and came back stays
+/// on its node, onto the node it left too: it followed the file that went,
+/// not the one that came. The global directory's row of that node named the
+/// first still, and the repair took the copy back as one of the second --
+/// where a failover in between had promoted a copy behind it, with the last
+/// of the writes that one was never sent.
+#[test]
+fn a_copy_from_before_a_move_across_regions_stays() {
+    let w = World::new("rowback");
+    made_in_eu(&w, "acme");
+    let (eu2, gate) = eu2_gated(&w);
+    let on = |copy: &str| {
+        let _ = shard(w.global, "POST", "/_shard/replicas", "");
+        let (_, shown) = shard(w.global, "GET", "/_shard/tenants/acme", "");
+        shown.contains(r#""node":"eu1""#) && shown.contains(&format!(r#""replica":"{copy}""#))
+    };
+    until("eu2 holds the replica", || on("eu2"));
+    until("eu2 reads it", || {
+        query(eu2.port, "acme", "get notes select title")
+            .1
+            .contains("made")
+    });
+    // eu2 cut off from the router, in eu1's zone now, so that eu3, of
+    // another, is the replica's place from here.
+    let put = |name: &str, addr: &str, zone: &str| {
+        let body = format!(
+            r#"{{"addr":"{addr}","token":"adm-rowback-{name}","region":"eu","zone":"{zone}"}}"#
+        );
+        let (status, answer) = shard(w.global, "PUT", &format!("/_shard/nodes/{name}"), &body);
+        assert!(status == 200 || status == 201, "{answer}");
+    };
+    put("eu2", &gate.addr, "eu-a");
+    gate.cut(" /_admin");
+    gate.cut(" /health");
+    let eu3 = node("rowback-eu3");
+    put("eu3", &format!("127.0.0.1:{}", eu3.port), "eu-c");
+    until("eu3 holds the replica", || {
+        let _ = shard(w.global, "POST", "/_shard/nodes/eu2/failover", "");
+        on("eu3")
+    });
+    let moved = |to: &str| {
+        until("the move goes", || {
+            // Its claim held by a repair, for a moment.
+            let (status, body) = shard(w.global, "POST", "/_shard/tenants/acme/move", to);
+            assert!(status == 200 || status == 409, "{body}");
+            status == 200
+        })
+    };
+    moved(r#"{"region":"us"}"#);
+    // The copies the move deleted are named no more, the one cut off is.
+    let named = |node: &str| {
+        let d = Directory::load(Arc::clone(&w.global_db)).unwrap();
+        d.placed_file("acme", node).is_some()
+    };
+    assert_eq!(["eu1", "eu2", "eu3"].map(named), [false, true, false]);
+    w.replicated("acme");
+    moved(r#"{"region":"eu","to":"eu1"}"#);
+    until("eu3 holds the replica again", || on("eu3"));
+    until("eu3 says it is ready", || {
+        let target = "/_admin/tenants/acme/lineage";
+        let (_, body) = call(eu3.port, "GET", target, "", Some("adm-rowback-eu3"));
+        body.contains("\"ready\":true")
+    });
+    let copy = eu2.dir.join("acme.fennec");
+    assert!(copy.exists());
+    gate.open();
+    for _ in 0..3 {
+        let (_, body) = shard(w.global, "POST", "/_shard/replicas", "");
+        assert!(copy.exists(), "taken back: {body}");
+    }
+}
+
+/// A tenant that arrived in us by a move leaves it again while us is cut off
+/// from the global router, whose note of that arrival, landed, stands in
+/// us's copy of its directory. Read as a move of the tenant's out of us that
+/// waits for its finish, it had us's router refuse each export, 409, asking
+/// for a repair that had nothing to finish, for as long as the cut.
+#[test]
+fn an_arrival_noted_landed_in_a_stale_copy_refuses_no_export() {
+    let mut w = World::new("stalenote");
+    made_in_eu(&w, "acme");
+    w.global_router.stop_moves_at("landed");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert!(body.contains("after `landed`"), "{status} {body}");
+    // A change after the note, in us's copy once it shows there.
+    let mut d = Directory::load(Arc::clone(&w.global_db)).unwrap();
+    d.set_region("later", Some(&["http://127.0.0.1:9".to_string()]))
+        .unwrap();
+    until("us's copy of the global directory has the note", || {
+        let (_, listed) = shard(w.us, "GET", "/_shard/regions", "");
+        listed.contains(r#""name":"later""#)
+    });
+    w.to_global.cut();
+    w.restart_global();
+    until("the move is finished", || w.move_finished("acme"));
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+    until("the move back goes", || {
+        // Its claim held by a repair of us's, for a moment.
+        let (status, body) = move_to(&w, "acme", "eu");
+        assert!(!body.contains("a repair"), "{status} {body}");
+        status == 200
+    });
+    assert!(write_one(&w, "acme").contains(r#""count":3"#));
+}

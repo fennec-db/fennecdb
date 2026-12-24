@@ -233,7 +233,10 @@ only then its home moved in the global directory, in one write with the
 records that go with it and the note dropped, which routes it to its new
 region. Each step before the region it leaves lets it go is undone where
 the next fails: a region not reached leaves the tenant where it was, taking
-writes again, and the move is answered <code>503</code>. A move between a
+writes again, and the move is answered <code>503</code>. Where the image could
+not be taken and the source's node was cut off before it heard to take writes
+again, the router that froze it asks again every 10 seconds, until the node
+answers. A move between a
 region keeping its own directory and one the global directory keeps works
 the same way, the global router doing that region's part itself; from a
 region the global directory keeps, a global directory that cannot record

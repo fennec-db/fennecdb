@@ -296,8 +296,12 @@ frozen for a move.</p>
 <p>A tenant's set belongs to its file. Its <code>&lt;tenant&gt;.hooks</code>
 goes with the file at a delete, and a create, a follow or a restore of the
 tenant puts away a set left beside the place, so a set never arms a later
-tenant of the name. The set names its file by its inode, and by its birth
-time where the node that wrote the set and the node reading it both read
+tenant of the name. The node's own rewrites of the file — a
+<code>compact</code>, a replica taking its primary's image — keep the set,
+whenever the node is killed or loses its power; where a full disk kept the
+set from being written beside one, the node logs it and tries again until
+it can, and killed before that sets the set aside. The set names its file
+by its inode, and by its birth time where the node that wrote the set and the node reading it both read
 one: a node moved between a release's Linux binary, which reads none, and
 a build of your own keeps its tenants' sets, and so does a node started
 again with its volume under another device number, as a volume attached

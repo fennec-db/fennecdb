@@ -24,7 +24,7 @@ struct Gating {
     hold: Option<String>,
     held: bool,
     /// What a request line holds to have its connection ended unsent.
-    cut: Option<String>,
+    cut: Vec<String>,
 }
 
 impl Gate {
@@ -82,7 +82,7 @@ impl Gate {
             let first = text.lines().next().unwrap_or("").to_string();
             let (lock, wake) = state;
             let mut g = lock.lock().unwrap();
-            if g.cut.as_deref().is_some_and(|p| first.contains(p)) {
+            if g.cut.iter().any(|p| first.contains(p)) {
                 let _ = server.shutdown(Shutdown::Both);
                 return Ok(());
             }
@@ -105,9 +105,10 @@ impl Gate {
         self.state.0.lock().unwrap().hold = Some(part.to_string());
     }
 
-    /// Ends unsent every request whose line holds `part` from now.
+    /// Ends unsent every request whose line holds `part` from now, beside
+    /// those cut already.
     pub(crate) fn cut(&self, part: &str) {
-        self.state.0.lock().unwrap().cut = Some(part.to_string());
+        self.state.0.lock().unwrap().cut.push(part.to_string());
     }
 
     /// Waits until a request the gate holds is there: bounded, as only
@@ -126,7 +127,7 @@ impl Gate {
     pub(crate) fn open(&self) {
         let (lock, wake) = &*self.state;
         let mut g = lock.lock().unwrap();
-        (g.hold, g.cut) = (None, None);
+        (g.hold, g.cut) = (None, Vec::new());
         wake.notify_all();
     }
 }

@@ -260,7 +260,8 @@ tried again: add a node, then <code>POST /_shard/replicas</code>.</p>
 placement names — a create taken back (its schema, quota or placement
 refused, say) whose <code>DELETE</code> the node did not take, a create
 whose <code>PUT</code> went unanswered, a move undone whose target kept the
-copy, the image of a move its router stopped in, a move's source that would not go, a copy a failed replica attach
+copy, the image of a move its router stopped in, a move's source that would not go, a deleted
+tenant's file on a node that was down, a copy a failed replica attach
 made or found — is noted in the directory with why, and with the identity
 of the file. Each file on a node has one: 64 random bits, written as 16 hex
 digits and answered as <code>"instance"</code> by a create, an install, a
@@ -308,6 +309,16 @@ answers 409. A file taken back is forgotten, and
 asks for one, after a failover and as a replica is tried again. None is
 scheduled for a note alone.</p>
 
+<p>A repair also has a node take back a copy it holds of a tenant whose
+replica went to another node while it was down, once it is back. It does so
+only while the tenant is served from the very file that copy followed, which
+holds every write the copy does, and once the replica the tenant has now holds
+its primary's history: the router asks both nodes first. While the replica is
+still taking its image the copy stays, for a later repair to take. A copy from before a failover or a move, and
+an old primary's file, may hold writes no other file does: they stay on their
+node until a replica is placed there again, or the tenant is deleted, which
+takes the tenant's file back from every node the router placed one on.</p>
+
 <p>What stays is an operator's, and is reported: every repair lists it under
 <code>left</code> (<code>{"tenant","node","why"}</code>),
 <code>fennec_router_files_left</code> counts it, and
@@ -315,7 +326,7 @@ scheduled for a note alone.</p>
 stay:</p>
 
 <ul>
-  <li>a file noted with no identity: a deleted tenant's replica or standby
+  <li>a file noted with no identity: a deleted tenant's standby
     copy that stayed, a standby's copy a move across regions left, a
     detached replica that stayed, a copy a repair found that the router
     neither placed nor noted;</li>
