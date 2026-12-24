@@ -398,7 +398,8 @@ pub struct OwnMove {
     /// Whether this directory holds the move's flip had it been: it is on
     /// the history the move was begun on, or its file is, opened again
     /// after a kill ([`Directory::begun_here`]). A standby router's may be
-    /// a change behind the one it took over from.
+    /// a change behind the one it took over from. A copy of the file reads
+    /// as the file, so a source gone since is judged by its target's word.
     pub ours: bool,
 }
 
@@ -1777,7 +1778,10 @@ impl Directory {
     /// forked from, and nothing since -- a flip is on disk before a request
     /// goes by it ([`Self::run`]), so a killed router's own file has it.
     /// Taken for a promotion, a kill left the source frozen for as long as
-    /// the move's target was down too.
+    /// the move's target was down too. A copy of the file taken while the
+    /// move was under way, opened in its place, forks as that file does and
+    /// is not told from it here: the move may have been done after it, its
+    /// source then deleted (`Router::thaw_source`).
     fn begun_here(&self, history: u64) -> bool {
         let db = read(&self.db);
         let now = db.history().current();

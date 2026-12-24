@@ -49,7 +49,7 @@ use fennec_http::crypto::ct_eq;
 use fennec_http::http::{self, Method, Request, Response};
 use fennec_http::replication::{self, Replication};
 use metrics::Route;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -340,9 +340,10 @@ pub struct Router {
     /// not place them at the last look (`fennec_router_tenants_unhomed`,
     /// [`Router::look_at_homes`]).
     unhomed: AtomicUsize,
-    /// The tenants whose move left in its middle an operator is to judge,
-    /// as the last look at each found ([`Router::undo_moves`]).
-    judged: Mutex<HashSet<String>>,
+    /// The moves left in their middle an operator is to judge, each by its
+    /// tenant and its own id, as the last look at each found
+    /// ([`Router::undo_moves`]).
+    judged: Mutex<HashMap<String, u64>>,
     /// The step of a move a test has this router stop at, and whether it
     /// stopped there: as a router killed there, nothing after it done and
     /// nothing undone, its leasing and repairs ended ([`Router::stop_moves_at`]).
@@ -501,19 +502,9 @@ impl Retries {
     }
 }
 
-/// The image of the move `id` that may be on `node`, its target, as the
-/// tenant's placement goes on without it: noted as left there under the
-/// identity it was proposed, which its node takes it back by.
-fn image_left<'a>(node: &'a str, id: &'a u64) -> directory::Left<'a> {
-    directory::Left {
-        node,
-        why: "a move's image, its router stopped before the move was done",
-        instances: std::slice::from_ref(id),
-    }
-}
-
 /// What a move left for an operator to judge is refused with
-/// ([`Router::never_flipped`]).
+/// ([`Router::never_flipped`], [`Router::thaw_source`]): its nodes answered,
+/// and nothing another look would find is to be waited for.
 const JUDGED: u16 = 409;
 
 /// How long a node is waited for as a move left in its middle is looked at
@@ -947,7 +938,7 @@ impl Router {
             arrived,
             copy_waiting: AtomicUsize::new(0),
             unhomed: AtomicUsize::new(0),
-            judged: Mutex::new(HashSet::new()),
+            judged: Mutex::new(HashMap::new()),
             stop: Default::default(),
             cfg,
         })
@@ -5847,10 +5838,14 @@ impl Router {
                 self.promoted(tenant, to, left, &body)
                     .map_err(|e| message(&e))?;
                 // Failed over off a move's source, the image it may have
-                // made is placed by nothing now.
-                if let Some((node, id)) = moving.and_then(|m| Some((m.to?, m.id))) {
-                    let image = image_left(&node, &id);
-                    self.left_on(tenant, &node, image.why, image.instances);
+                // made is placed by nothing now: the router's to take back
+                // where the move is its own, an operator's otherwise.
+                if let Some(m) = moving {
+                    let own = m.ours && self.judged().get(tenant) != Some(&m.id);
+                    if let Some(node) = &m.to {
+                        let i = self.image_left(tenant, node, own.then_some(m.id));
+                        self.left_on(tenant, node, i.why, &i.instances);
+                    }
                 }
                 // Placed on `to` now: what is out to the node it left is
                 // answered from here rather than wait for that node. A
@@ -6758,13 +6753,12 @@ impl Router {
             return Ok(relayed(status, &body));
         }
         let standby = self.read_dir().standby(&placement.node).map(str::to_string);
-        // The image of a move left in its middle goes with it.
+        // The image of a move left in its middle goes with it, whatever it
+        // took since: all of the tenant does.
         let moving = self.read_dir().own_move(tenant);
-        let image = moving
-            .as_ref()
-            .and_then(|m| Some((m.to.as_deref()?, &m.id)));
+        let image = moving.and_then(|m| Some(self.image_left(tenant, &m.to?, Some(m.id))));
         self.write_dir()
-            .remove_tenant_with(tenant, image.map(|(node, id)| image_left(node, id)))
+            .remove_tenant_with(tenant, image.as_ref().map(ImageLeft::noted))
             .map_err(internal)?;
         // What stays of its copies is noted as left on their nodes, for an
         // operator: a create of the name placed there meets it as 409.
@@ -6993,7 +6987,12 @@ impl Router {
         // The two copies compared before anything points at the target: the
         // install took its image whole, record by record, and still says
         // nothing of the rows it reads from it.
-        let compared = match self.compared(tenant, (from.as_str(), &src), (to, &dst), bytes) {
+        let compared = match self
+            .compared(tenant, (from.as_str(), &src), (to, &dst), bytes)
+            .and_then(|c| match c {
+                Compared::Differ(why) => Err(Fail(502, why)),
+                c => Ok(matches!(c, Compared::Same)),
+            }) {
             Ok(compared) => compared,
             Err(why) => {
                 self.take_back(
@@ -7208,23 +7207,47 @@ impl Router {
     /// again, and records the tenant active there -- `image`, the node the
     /// move's image may be on, noted beside it as holding a file left.
     /// Refused where the node did not say so: its thaw unheard, or another
-    /// move's freeze standing there, the placement left as it is. A 404 is
-    /// done: the node holds nothing to thaw.
+    /// freeze standing there, the placement left as it is.
+    ///
+    /// A 404 is done, the node holding nothing to thaw -- but where its
+    /// target holds the image all the same: the source's disk was lost, or
+    /// the move was done and this directory is a copy taken before it was.
+    /// The image is the tenant's only copy, or its live primary, and noted
+    /// to be taken back it was deleted within seconds: an operator's.
     fn thaw_source(&self, tenant: &str, from: &str, id: u64, image: Option<&str>) -> Outcome<()> {
         let n = self.node(from)?;
         let target = format!("/_admin/tenants/{tenant}/thaw");
         let answer = self.as_holder(&n, "POST", &target, Some(id), b"");
-        let thawed = match &answer {
-            Ok((200, body)) => !region::contains(body, b"\"frozen\":true"),
-            Ok((404, _)) => true,
-            _ => false,
+        let image = match &answer {
+            Ok((200, body)) if region::contains(body, b"\"frozen\":true") => {
+                return Err(Fail(
+                    502,
+                    format!(
+                        "its source was not thawed: `{from}` holds it frozen, and not by this move"
+                    ),
+                ))
+            }
+            Ok((200, _)) => image,
+            Ok((404, _)) => match image {
+                Some(to) if self.holds_image(tenant, id, to)? => {
+                    return Err(Fail(
+                        JUDGED,
+                        format!(
+                            "its source `{from}` holds no file of it, and `{to}` the move's image, \
+                             the only copy of it or its primary since, for an operator"
+                        ),
+                    ))
+                }
+                _ => None,
+            },
+            _ => {
+                let w = said(from, &answer);
+                return Err(Fail(502, format!("its source was not thawed: {w}")));
+            }
         };
-        if !thawed {
-            let w = said(from, &answer);
-            return Err(Fail(502, format!("its source was not thawed: {w}")));
-        }
+        let image = image.map(|node| self.image_left(tenant, node, Some(id)));
         let beside = directory::Beside {
-            left: image.map(|node| image_left(node, &id)),
+            left: image.as_ref().map(ImageLeft::noted),
             ..directory::Beside::default()
         };
         self.write_dir()
@@ -7236,6 +7259,37 @@ impl Router {
             self.try_again();
         }
         Ok(())
+    }
+
+    /// How `tenant`'s image left on `node` by a move is noted there, as its
+    /// placement goes on without it: why, and the identities its node takes
+    /// the file back by -- the one the move `id` proposed for it, and those
+    /// a file already noted there carries, which a move stopped before it
+    /// cleared its target left in place: noted under the new one alone, that
+    /// file was an operator's from then on, and every move onto the node
+    /// refused. With no `id`, the image is one the router this one took over
+    /// from may have pointed the tenant at, holding writes no other copy
+    /// does: an operator's.
+    fn image_left(&self, tenant: &str, node: &str, id: Option<u64>) -> ImageLeft {
+        let noted = self.read_dir().leftover(tenant, node).ok().flatten();
+        let mut instances = noted.map_or(Vec::new(), |l| l.instances);
+        instances.extend(id.filter(|id| !instances.contains(id)));
+        ImageLeft {
+            node: node.into(),
+            why: match id {
+                Some(_) => "a move's image, its router stopped before the move was done",
+                None => {
+                    "a move's image, the tenant's primary for a while where the router before \
+                     this one ended the move: it may hold writes no other copy does"
+                }
+            },
+            instances,
+        }
+    }
+
+    /// The moves an operator is to judge ([`Router::undo_moves`]).
+    fn judged(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+        self.judged.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Undoes `tenant`'s move inside this directory where one was left in
@@ -7262,47 +7316,60 @@ impl Router {
         Ok(())
     }
 
+    /// Whether `to` holds the image of `tenant`'s move `id`: asked to take
+    /// back a file of an identity none has, a node takes nothing and says
+    /// what the file there carries. One it cannot vouch for may be the
+    /// image; a node this directory no longer has holds none an operator
+    /// kept.
+    fn holds_image(&self, tenant: &str, id: u64, to: &str) -> Outcome<bool> {
+        let Ok(dst) = self.node(to) else {
+            return Ok(false);
+        };
+        let none = fennec_http::instance::text(fennec_http::replication::fresh_id());
+        let target = format!("/_admin/tenants/{tenant}/reclaim");
+        let body = format!("{{\"instances\":[{}]}}", quote(&none));
+        let answer = self.as_holder(&dst, "POST", &target, None, body.as_bytes());
+        match &answer {
+            Ok((200, _)) => Ok(false),
+            Ok((409, b)) if fields_of(b).iter().any(|(k, _)| k == "instance") => {
+                let carried = instances_at(&fields_of(b));
+                Ok(carried.is_empty() || carried.contains(&id))
+            }
+            _ => Err(Fail(
+                502,
+                format!(
+                    "whether its move to `{to}` was done is not known: {}",
+                    said(to, &answer)
+                ),
+            )),
+        }
+    }
+
     /// Refuses to undo the move `m`, begun on another history than this
     /// directory's, unless its target says it was never flipped. A router
     /// promoted behind the one it took over from may not hold the flip:
     /// the target then took writes its source, thawed, would be served in
     /// place of. Its target holding none of the move's image, or the very
-    /// rows its frozen source does at one change, took none; a node this
-    /// directory no longer has holds nothing an operator kept.
+    /// rows its frozen source does at one change, took none.
+    ///
+    /// An operator's ([`JUDGED`]) only on what the two nodes answered: a
+    /// digest unanswered -- its call cut, its node restarting -- is a 502
+    /// the next look asks again. Taken for two copies that differ, one lost
+    /// answer left the source frozen for good.
     fn never_flipped(&self, m: &directory::OwnMove, to: &str) -> Outcome<()> {
-        let Ok(dst) = self.node(to) else {
+        if !self.holds_image(&m.tenant, m.id, to)? {
             return Ok(());
-        };
-        // A reclaim naming an identity no file has takes nothing, and says
-        // what the file there carries.
-        let none = fennec_http::instance::text(fennec_http::replication::fresh_id());
-        let target = format!("/_admin/tenants/{}/reclaim", m.tenant);
-        let body = format!("{{\"instances\":[{}]}}", quote(&none));
-        let answer = self.as_holder(&dst, "POST", &target, None, body.as_bytes());
-        match &answer {
-            Ok((200, _)) => return Ok(()),
-            Ok((409, b)) if fields_of(b).iter().any(|(k, _)| k == "instance") => {
-                if !instances_at(&fields_of(b)).contains(&m.id) {
-                    return Ok(());
-                }
-            }
-            _ => {
-                return Err(Fail(
-                    502,
-                    format!(
-                        "whether its move to `{to}` was done is not known: {}",
-                        said(to, &answer)
-                    ),
-                ))
-            }
         }
-        let src = self.node(&m.from)?;
+        let (src, dst) = (self.node(&m.from)?, self.node(to)?);
         // Waited for as an image of the most an install takes is.
-        let same = self.compared(&m.tenant, (&m.from, &src), (to, &dst), 1 << 30);
-        let why = match same {
-            Ok(true) => return Ok(()),
-            Ok(false) => "the two copies cannot be compared".to_string(),
-            Err(Fail(_, w)) => w,
+        let why = match self.compared(&m.tenant, (&m.from, &src), (to, &dst), 1 << 30) {
+            Ok(Compared::Same) => return Ok(()),
+            Ok(Compared::Differ(w)) => w,
+            Ok(Compared::Unknown) => "the two copies cannot be compared".to_string(),
+            // One of them gone: the source, where the target still has it.
+            Err(Fail(404, w)) if self.holds_image(&m.tenant, m.id, to)? => w,
+            Err(Fail(404, _)) => return Ok(()),
+            Err(unanswered) => return Err(unanswered),
         };
         Err(Fail(
             JUDGED,
@@ -7323,17 +7390,19 @@ impl Router {
     ///
     /// The nodes are asked for before the claim is taken: held through
     /// every call to a source cut off, it kept a failover from the tenant.
-    /// One an operator is to judge ([`Self::never_flipped`]) is looked at
+    /// One an operator is to judge ([`JUDGED`]) is said once and looked at
     /// again only where a repair `asked`: its two copies were walked whole
-    /// at every look.
+    /// at every look. By its own id: kept by its tenant's name, a move
+    /// judged once and ended by an operator had every later one of the
+    /// tenant passed over.
     pub(crate) fn undo_moves(&self, asked: bool) -> Vec<(String, String)> {
         if self.read_dir().following() || self.stopped() {
             return Vec::new();
         }
         let mut left = self.read_dir().own_moves();
         if !asked {
-            let judged = self.judged.lock().unwrap_or_else(|e| e.into_inner());
-            left.retain(|m| !judged.contains(&m.tenant));
+            let judged = self.judged();
+            left.retain(|m| judged.get(&m.tenant) != Some(&m.id));
         }
         let mut nodes = std::collections::BTreeMap::new();
         let mut answers = |node: &str| {
@@ -7362,15 +7431,16 @@ impl Router {
             let Ok(_claim) = self.claim(&m.tenant) else {
                 continue;
             };
-            let undone = self.undo_move(&m.tenant, there);
-            let mut judged = self.judged.lock().unwrap_or_else(|e| e.into_inner());
-            match undone {
-                Ok(()) => drop(judged.remove(&m.tenant)),
+            match self.undo_move(&m.tenant, there) {
+                Ok(()) => drop(self.judged().remove(&m.tenant)),
                 Err(Fail(status, w)) => {
-                    if status == JUDGED {
-                        judged.insert(m.tenant.clone());
+                    let w = format!("its move is not undone: {w}");
+                    if status == JUDGED
+                        && self.judged().insert(m.tenant.clone(), m.id) != Some(m.id)
+                    {
+                        fennec_http::log!("tenant `{}`: {w}", m.tenant);
                     }
-                    failed.push((m.tenant, format!("its move is not undone: {w}")));
+                    failed.push((m.tenant, w));
                 }
             }
         }
@@ -7380,10 +7450,10 @@ impl Router {
     /// A move's two copies compared before its flip: the source, frozen, and
     /// the target its install made, each asked what it holds
     /// (`GET /_admin/tenants/<t>/digest`, `fennec_http::digest`), both at
-    /// once. `true` where they hold the same rows at the same change, of
+    /// once. The same where they hold the same rows at the same change, of
     /// the source's lineage where it has one -- an image of none takes a
     /// lineage of its own at its open on a node keeping replicas, which
-    /// says nothing of its rows. `false`, the move going on as it went
+    /// says nothing of its rows. Not known, the move going on as it went
     /// before the route, where either node predates it (404, `no such
     /// admin endpoint`, as 0.2.0 answers a path it does not know) or the
     /// two hash a row two ways (`version`): routers upgrade before nodes,
@@ -7399,7 +7469,7 @@ impl Router {
         from: (&str, &Node),
         to: (&str, &Node),
         image: u64,
-    ) -> Outcome<bool> {
+    ) -> Outcome<Compared> {
         let path = format!("/_admin/tenants/{tenant}/digest");
         let held = digest_wait(image);
         let ask = |n: &Node| -> std::io::Result<(u16, Vec<u8>)> {
@@ -7433,7 +7503,7 @@ impl Router {
                 from.0,
                 to.0
             );
-            return Ok(false);
+            return Ok(Compared::Unknown);
         };
         if source.version != target.version {
             fennec_http::log!(
@@ -7444,7 +7514,7 @@ impl Router {
                 source.version,
                 target.version
             );
-            return Ok(false);
+            return Ok(Compared::Unknown);
         }
         let mut differ = Vec::new();
         if source.lineage.is_some() && source.lineage != target.lineage {
@@ -7489,7 +7559,7 @@ impl Router {
                 source.seq,
                 started.elapsed().as_millis()
             );
-            return Ok(true);
+            return Ok(Compared::Same);
         }
         let why = format!(
             "tenant `{tenant}`'s copy on `{}` does not hold what its source on `{}` does: {}",
@@ -7498,8 +7568,35 @@ impl Router {
             differ.join("; ")
         );
         fennec_http::log!("{why}");
-        Err(Fail(502, why))
+        Ok(Compared::Differ(why))
     }
+}
+
+/// A move's image as it is noted on its target ([`Router::image_left`]).
+struct ImageLeft {
+    node: String,
+    why: &'static str,
+    instances: Vec<u64>,
+}
+
+impl ImageLeft {
+    fn noted(&self) -> directory::Left<'_> {
+        directory::Left {
+            node: &self.node,
+            why: self.why,
+            instances: &self.instances,
+        }
+    }
+}
+
+/// What a move's two copies were found to hold ([`Router::compared`]).
+#[derive(Debug, PartialEq)]
+enum Compared {
+    Same,
+    /// What each holds, both named.
+    Differ(String),
+    /// Not compared: a node of the two cannot say, or not in one tongue.
+    Unknown,
 }
 
 /// The rate a copy's digest is waited for at the least, in bytes of the
@@ -8887,11 +8984,11 @@ mod tests {
         assert_eq!(digest_wait(image), Duration::from_secs(20));
         assert_eq!(digest_wait(DIGEST_WALKED + 1), Duration::from_secs(2));
         let ok = r.compared("acme", ("n1", &n1), ("n2", &n2), image);
-        assert_eq!(ok.map_err(|Fail(s, w)| (s, w)), Ok(true));
+        assert_eq!(ok.map_err(|Fail(s, w)| (s, w)), Ok(Compared::Same));
         match r.compared("acme", ("n1", &n1), ("n2", &n2), 0) {
             Err(Fail(502, why)) => assert!(why.contains("did not answer"), "{why}"),
             Err(Fail(s, why)) => panic!("{s}: {why}"),
-            Ok(c) => panic!("answered past the timeout: {c}"),
+            Ok(c) => panic!("answered past the timeout: {c:?}"),
         }
     }
 
