@@ -30,7 +30,7 @@ use fennec_shard::directory::Directory;
 use fennec_shard::{Config, Router};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -84,6 +84,33 @@ fn node_of(tag: &str, follows: Option<u16>) -> Node {
     let dir = std::env::temp_dir().join(format!("fennec-retries-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    serving(tag, dir, follows)
+}
+
+/// `n` killed and started again under `tag`, at another port: a node over
+/// its files as they are at that moment -- the same ones, by a second name
+/// each, since a copy is another file to a tenant's identity -- while the
+/// one killed, which this process cannot kill, writes nothing more, its
+/// followers halted and its router pointed at the new one by the caller.
+/// Nothing of a close's runs, as nothing does at a `kill -9`.
+fn killed(n: &Node, tag: &str) -> Node {
+    for (_, follower) in n.tenants.followers() {
+        follower.halt();
+    }
+    let dir = PathBuf::from(format!("{}-killed", n.dir.display()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&n.dir).unwrap().flatten() {
+        // The lock goes with the process that held it.
+        if !e.path().to_string_lossy().ends_with(".lock") {
+            std::fs::hard_link(e.path(), dir.join(e.file_name())).unwrap();
+        }
+    }
+    serving(tag, dir, None)
+}
+
+/// A node over `dir`, its admin token `tag`'s.
+fn serving(tag: &str, dir: PathBuf, follows: Option<u16>) -> Node {
     let tenants = Arc::new(Tenants::new(&dir).unwrap().with_replication(Replicated {
         token: REPL.into(),
         buffer: 8 << 20,
@@ -121,6 +148,12 @@ enum Act {
     /// it go, then sends the rest: an install the node takes its time over,
     /// whose answer the router never hears.
     Stall,
+    /// Ends the connection with nothing said, the node never told: a cut.
+    Cut,
+    /// [`Act::Cut`], the request sent on once the test lets it go and its
+    /// answer kept ([`Proxy::late`]): what a connection sends again to a
+    /// node it reaches at last, its router's end long closed.
+    Late,
 }
 
 struct Rule {
@@ -135,6 +168,8 @@ struct Rules {
     list: Vec<Rule>,
     /// Every request line it read.
     seen: Vec<String>,
+    /// The status lines a node answered what came to it late with.
+    late: Vec<String>,
     /// The answers swallowed and held until released.
     holding: usize,
     released: bool,
@@ -187,6 +222,17 @@ impl Proxy {
     fn seen(&self, what: &str) -> usize {
         let r = self.rules.0.lock().unwrap();
         r.seen.iter().filter(|l| l.contains(what)).count()
+    }
+
+    /// The status line the node answered the request held for it with
+    /// ([`Act::Late`]), let go here.
+    fn late(&self) -> String {
+        self.release();
+        let answered = || self.rules.0.lock().unwrap().late.first().cloned();
+        until("the request held never reached the node", || {
+            answered().is_some()
+        });
+        answered().unwrap()
     }
 
     /// Waits until an answer is swallowed and held.
@@ -290,6 +336,17 @@ fn serve(mut client: TcpStream, target: &str, rules: &Shared) {
                 let _ = server.write_all(&sent[half..]);
                 let _ = server.read_to_end(&mut Vec::new());
             }
+        }
+        Some(Act::Cut) => {}
+        Some(Act::Late) => {
+            let _ = client.shutdown(Shutdown::Both);
+            held_until_released(rules);
+            let answer = asked_of(target, &bytes).unwrap_or_default();
+            let line = String::from_utf8_lossy(&answer)
+                .lines()
+                .next()
+                .map(str::to_string);
+            rules.0.lock().unwrap().late.push(line.unwrap_or_default());
         }
         // Carried on as it comes, so a stream -- a replica following the
         // node through it -- flows; the node asked to close after, so no
@@ -665,7 +722,7 @@ fn a_follow_and_a_promotion_change_a_files_identity() {
     assert_eq!(n2.tenants.close_idle(std::time::Duration::ZERO), 1);
     assert_eq!(n2.tenants.instance("acme"), Some(promoted));
     // A freeze, a move's, answers the one it carries.
-    let frozen = n2.tenants.freeze_as("acme").unwrap();
+    let frozen = n2.tenants.freeze_as("acme", None).unwrap();
     n2.tenants.thaw("acme").unwrap();
     assert_eq!(frozen, Some(promoted));
     reads(n2.port, "acme", "get notes select title", "\"one\"");
@@ -793,6 +850,86 @@ fn a_tenant_failed_over_twice_has_its_copy_back_each_time() {
             &format!("\"{title}\""),
         );
     }
+}
+
+/// A replica whose node was killed is its tenant's copy again once the node
+/// is back, its file the one the router had follow whatever images it took:
+/// the router's repair has it follow over that file, and leaves nothing for
+/// an operator. Every copy takes its primary's image as it is made, a file
+/// renamed over the one its identity named, which a kill left it naming:
+/// the attach met the replica as a file the router had not left (502, "noted
+/// for an operator, never written over"), and two such deaths in a region of
+/// three left a tenant with no copy (`make chaos`, seeds 8004 and 8046).
+#[test]
+fn a_replica_whose_node_was_killed_is_its_tenants_copy_again() {
+    let (n1, n2) = (node("kr1"), node("kr2"));
+    let port = router();
+    put_node(port, "n1", &format!("127.0.0.1:{}", n1.port), "kr1", "");
+    put_node(port, "n2", &format!("127.0.0.1:{}", n2.port), "kr2", "");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+    let mut on = n2;
+    // Twice: the copy taken back takes an image of its own, and is killed.
+    for title in ["two", "three"] {
+        on = killed(&on, "kr2");
+        let (status, body) = call(port, "POST", "/_shard/nodes/n2/failover", "");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(placed(port, "acme"), ("n1".into(), None));
+        put_node(port, "n2", &format!("127.0.0.1:{}", on.port), "kr2", "");
+        let write = format!(r#"put notes {{title: "{title}"}}"#);
+        let (status, body) = query(port, "/t/acme/query", &write);
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = repair(port);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains(r#""left":[]"#), "{body}");
+        let copy = placed(port, "acme");
+        assert_eq!(copy, ("n1".into(), Some("n2".into())), "{body}");
+        let title = format!("\"{title}\"");
+        reads(on.port, "acme", "get notes select title", &title);
+        assert_eq!(files_left(port), 0);
+    }
+}
+
+/// In a region of three, two nodes down in turn leave a tenant its copy: the
+/// first one's, killed and its tenant's replica placed on the third while it
+/// was down, is no file for an operator once it is back, and is the
+/// tenant's copy again as the third goes. It carried no identity after the
+/// kill, so its node was no place for the tenant's replica ("no node free to
+/// keep it") until somebody removed the file.
+#[test]
+fn a_copy_replaced_while_its_node_was_down_is_there_for_the_next_failover() {
+    let (n1, n2, n3) = (node("rd1"), node("rd2"), node("rd3"));
+    let (p2, p3) = (Proxy::to(n2.port), Proxy::to(n3.port));
+    let port = router();
+    put_node(port, "n1", &format!("127.0.0.1:{}", n1.port), "rd1", "");
+    put_node(port, "n2", &p2.addr, "rd2", "");
+    put_node(port, "n3", &p3.addr, "rd3", "");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+    // `node` down: silent at a repair's look, its replica off its record.
+    let down = |node: &str, proxy: &Proxy| {
+        proxy.arm("GET /_admin/tenants HTTP", Act::Refuse, usize::MAX);
+        let (status, body) = call(port, "POST", &format!("/_shard/nodes/{node}/failover"), "");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(placed(port, "acme"), ("n1".into(), None));
+    };
+    let n2 = killed(&n2, "rd2");
+    down("n2", &p2);
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme").1.as_deref(), Some("n3"), "{body}");
+    put_node(port, "n2", &format!("127.0.0.1:{}", n2.port), "rd2", "");
+    down("n3", &p3);
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme").1.as_deref(), Some("n2"), "{body}");
+    assert!(body.contains(r#""left":[]"#), "{body}");
+    assert_eq!(files_left(port), 0);
+    let (status, body) = query(port, "/t/acme/query", r#"put notes {title: "two"}"#);
+    assert_eq!(status, 200, "{body}");
+    reads(n2.port, "acme", "get notes select title", "\"two\"");
 }
 
 /// A repair's attach that failed is tried again, as a create's is: it
@@ -1756,4 +1893,681 @@ fn a_deleted_tenants_standby_copy_that_stayed_is_reported() {
         "{body}"
     );
     assert!(n2.holds("acme"), "the repair took the copy off");
+}
+
+/// Whether `acme`'s file on `nd` is frozen.
+fn frozen(nd: &Node) -> bool {
+    nd.tenants.get("acme").is_ok_and(|t| t.is_frozen())
+}
+
+/// `acme` asked to move to `to`: the status and the answer.
+fn move_acme(port: u16, to: &str) -> (u16, String) {
+    let body = format!(r#"{{"to":"{to}"}}"#);
+    call(port, "POST", "/_shard/tenants/acme/move", &body)
+}
+
+/// A write to `acme` through the router at `port`.
+fn write_acme(port: u16, title: &str) -> (u16, String) {
+    let sql = format!(r#"put notes {{title: "{title}"}}"#);
+    query(port, "/t/acme/query", &sql)
+}
+
+/// A node's admin call by an operator's hand, its bodies bytes: the status
+/// and the answer's.
+fn by_hand(port: u16, method: &str, target: &str, tag: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(WITHIN)).unwrap();
+    let head = format!(
+        "{method} {target} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer adm-{tag}\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    s.write_all(&[head.as_bytes(), body].concat()).unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let status = std::str::from_utf8(&out[9..12]).unwrap().parse().unwrap();
+    (status, out.split_off(end))
+}
+
+/// Waits until `acme` takes the write of `title` through the router at
+/// `port`, which nobody asks anything of its moves.
+fn until_written(port: u16, title: &str) {
+    let mut last = String::new();
+    until("acme took no write again", || {
+        let (status, body) = write_acme(port, title);
+        if last != body {
+            eprintln!("a write of {title}: {status} {body}");
+            last = body;
+        }
+        status == 200
+    });
+}
+
+/// A move that failed as its source was cut off, its thaw never heard: the
+/// source stays frozen, and the router thaws it once it answers, with
+/// nobody asking. The directory said the tenant was active there, and its
+/// node answered every write 503, for good. The replica the move took off
+/// its target first is given again.
+#[test]
+fn a_source_that_never_heard_its_thaw_is_thawed_as_it_answers() {
+    let (n1, n2) = (node("th1"), node("th2"));
+    let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
+    let port = router();
+    put_node(port, "n1", &p1.addr, "th1", "");
+    put_node(port, "n2", &p2.addr, "th2", "");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    p2.arm("PUT /_admin/tenants/acme/file ", Act::Refuse, 1);
+    p1.arm("/acme/thaw ", Act::Cut, usize::MAX);
+    let (status, body) = move_acme(port, "n2");
+    assert_eq!(status, 502, "{body}");
+    assert!(frozen(&n1));
+    assert_eq!(write_acme(port, "refused").0, 503);
+    p1.disarm("/acme/thaw ");
+    until_written(port, "two");
+    assert!(!frozen(&n1));
+    let (_, shown) = call(port, "GET", "/_shard/tenants/acme", "");
+    assert!(shown.contains(r#""state":"active""#), "{shown}");
+    until("acme was given no replica again", || {
+        placed(port, "acme") == ("n1".into(), Some("n2".into()))
+    });
+    reads(n2.port, "acme", "get notes select title", "\"two\"");
+    assert_eq!(files_left(port), 0);
+}
+
+/// A move whose freeze its source answered nothing to, delivered once the
+/// move was undone -- a connection sends its bytes again for minutes to a
+/// node cut off, closed at the router or not -- freezes nothing: the thaw
+/// named the move. Landing after it, it froze the tenant with no move under
+/// way, and no router knew.
+#[test]
+fn a_freeze_landing_after_its_moves_thaw_freezes_nothing() {
+    let (n1, n2) = (node("fz1"), node("fz2"));
+    let p1 = Proxy::to(n1.port);
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "fz1", "");
+    put_node(port, "n2", &format!("127.0.0.1:{}", n2.port), "fz2", "");
+    create_acme(port);
+    p1.arm("/acme/freeze ", Act::Late, 1);
+    let (status, body) = move_acme(port, "n2");
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(write_acme(port, "two").0, 200);
+    let answered = p1.late();
+    assert!(!frozen(&n1), "the late freeze landed: {answered}");
+    assert_eq!(write_acme(port, "three").0, 200);
+    assert!(answered.contains(" 409 "), "{answered}");
+    // The next move of it is another, which freezes its source as ever.
+    let (status, body) = move_acme(port, "n2");
+    assert_eq!(status, 200, "{body}");
+    reads(n2.port, "acme", "get notes select title", "\"three\"");
+}
+
+/// A source cut off as its move failed, failed over, and back: its file,
+/// frozen since, follows the tenant's new primary as any old primary's
+/// does, by the identity the router recorded for it. Refused as frozen, a
+/// move under way that no router was making, every repair met the same 409
+/// and the tenant had no replica until an operator came.
+#[test]
+fn a_source_left_frozen_and_failed_over_is_its_tenants_replica_again() {
+    let (n1, n2, n3) = (node("ff1"), node("ff2"), node("ff3"));
+    let (p1, p3) = (Proxy::to(n1.port), Proxy::to(n3.port));
+    let port = router();
+    put_node(port, "n1", &p1.addr, "ff1", "");
+    put_node(port, "n2", &format!("127.0.0.1:{}", n2.port), "ff2", "");
+    put_node(port, "n3", &p3.addr, "ff3", "");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+    // The third node holds a file of it, no place for its replica.
+    n3.tenants.create("acme").unwrap();
+    p1.arm("/acme/thaw ", Act::Cut, usize::MAX);
+    let (status, body) = move_acme(port, "n3");
+    assert_eq!(status, 409, "{body}");
+    assert!(frozen(&n1));
+    let (status, body) = call(port, "POST", "/_shard/nodes/n1/failover", "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme"), ("n2".into(), None));
+    assert_eq!(write_acme(port, "two").0, 200);
+    p1.disarm("/acme/thaw ");
+    let (_, body) = repair(port);
+    assert_eq!(
+        placed(port, "acme"),
+        ("n2".into(), Some("n1".into())),
+        "{body}"
+    );
+    reads(n1.port, "acme", "get notes select title", "\"two\"");
+    assert_eq!(p1.seen("/acme/thaw "), 1, "thawed where it is not placed");
+}
+
+/// A router stopped in the middle of a move inside its directory -- its
+/// source frozen, its image installed or not -- and started again: the
+/// router started undoes the move at its start, with nobody asking. The
+/// source takes writes, the target's image is gone, and the same move goes.
+/// Left to an operator, who was told to move the tenant again, that move
+/// met the image the first one left, unnoted, and failed.
+#[test]
+fn a_move_its_router_stopped_in_is_undone_by_the_router_started_after() {
+    let (n1, n2) = (node("sm1"), node("sm2"));
+    for (step, title) in [("frozen", "two"), ("installed", "three")] {
+        let dir = Directory::in_memory();
+        let db = Arc::clone(dir.db());
+        let (before, stopped) = router_over(dir, false);
+        put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), "sm1", "");
+        put_node(before, "n2", &format!("127.0.0.1:{}", n2.port), "sm2", "");
+        create_acme(before);
+        stopped.stop_moves_at(step);
+        let (status, body) = move_acme(before, "n2");
+        assert_eq!(status, 500, "{body}");
+        assert!(body.contains(&format!("after `{step}`")), "{body}");
+        assert!(frozen(&n1), "{step}");
+        assert_eq!(n2.holds("acme"), step == "installed");
+
+        let (after, router) = router_over(Directory::load(db).unwrap(), false);
+        until_written(after, title);
+        until("the move never ended", || !router.claimed("acme"));
+        assert!(!n2.holds("acme"), "{step}: the target kept the image");
+        assert_eq!(files_left(after), 0, "{step}");
+        let (status, body) = move_acme(after, "n2");
+        assert_eq!(status, 200, "{step}: {body}");
+        reads(n2.port, "acme", "get notes select title", title);
+        assert!(!n1.holds("acme"), "{step}");
+        let (status, body) = call(after, "DELETE", "/_shard/tenants/acme", "");
+        assert_eq!(status, 204, "{step}: {body}");
+    }
+}
+
+/// A move under way is never undone under it: a repair as its image is
+/// going across names no move left and thaws nothing, and the move goes.
+#[test]
+fn a_move_under_way_is_not_undone() {
+    let (n1, n2) = (node("uw1"), node("uw2"));
+    let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "uw1", "");
+    put_node(port, "n2", &p2.addr, "uw2", "");
+    create_acme(port);
+    p2.arm("PUT /_admin/tenants/acme/file ", Act::Hold, 1);
+    let moved = std::thread::spawn(move || move_acme(port, "n2"));
+    p2.wait_holding();
+    let (_, body) = repair(port);
+    assert!(!body.contains("its move is not undone"), "{body}");
+    assert_eq!(p1.seen("/acme/thaw "), 0, "thawed under its move");
+    assert!(frozen(&n1));
+    p2.release();
+    let (status, body) = moved.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme").0, "n2");
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+}
+
+/// A router whose directory is a file beside `n`'s tenants, as
+/// [`router_over`]: with the file.
+fn router_on_disk(n: &Node, replicas: bool) -> (u16, Arc<Router>, PathBuf) {
+    let path = n.dir.join("router").join("shard.fennec");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = fennec_core::fs::open(path.to_str().unwrap()).unwrap();
+    let dir = Directory::load(Arc::new(std::sync::RwLock::new(db))).unwrap();
+    let (port, router) = router_over(dir, replicas);
+    (port, router, path)
+}
+
+/// `acme` moved to n2, `p2`, by the router at `before`, which stops at
+/// `step`: its directory's file as it stood once the image was installed,
+/// copied off at `path` -- the flip, where the router got to it, not in it.
+fn taken_mid_move(
+    (before, router, path): &(u16, Arc<Router>, PathBuf),
+    p2: &Proxy,
+    step: &'static str,
+) -> PathBuf {
+    let before = *before;
+    p2.arm("/acme/digest ", Act::Hold, 1);
+    router.stop_moves_at(step);
+    let moved = std::thread::spawn(move || move_acme(before, "n2"));
+    p2.wait_holding();
+    let taken = path.with_file_name("taken.fennec");
+    std::fs::copy(path, &taken).unwrap();
+    p2.release();
+    let (status, body) = moved.join().unwrap();
+    assert!(body.contains(&format!("after `{step}`")), "{status} {body}");
+    taken
+}
+
+/// The directory's file `taken` opened as a router started over it opens
+/// one its router was killed over; `promoted`, as the standby router that
+/// had it leads from it, on a history of its own.
+fn opened(taken: &Path, promoted: bool) -> Directory {
+    let mut db = fennec_core::fs::open(taken.to_str().unwrap()).unwrap();
+    if promoted {
+        db.fork(0xa2).unwrap();
+    }
+    Directory::load(Arc::new(std::sync::RwLock::new(db))).unwrap()
+}
+
+/// What an operator does with a move the router leaves to one
+/// (`deploy/RUNBOOK.md`, *A move left in its middle*): the target's copy of
+/// `acme`, with its hook secrets, in the source's place, its quota set again
+/// once the tenant takes writes.
+fn target_in_the_sources_place(after: u16, (n1, t1): (&Node, &str), (n2, t2): (&Node, &str)) {
+    let of = "/_admin/tenants/acme";
+    let read = |what: &str| {
+        let (status, body) = by_hand(n2.port, "GET", &format!("{of}/{what}"), t2, b"");
+        assert_eq!(status, 200, "{what}");
+        body
+    };
+    let (image, hooks, quota) = (read("file"), read("hook-secrets"), read("quota"));
+    let gone = by_hand(n1.port, "DELETE", of, t1, b"").0;
+    assert!(matches!(gone, 204 | 404), "{gone}");
+    let put =
+        |what: &str, body: &[u8]| by_hand(n1.port, "PUT", &format!("{of}/{what}"), t1, body).0;
+    assert_eq!(put("file", &image), 201);
+    assert_eq!(put("hook-secrets", &hooks), 200);
+    assert_eq!(by_hand(n2.port, "DELETE", of, t2, b"").0, 204);
+    repair(after);
+    until_written(after, "by hand");
+    let quota = String::from_utf8(quota).unwrap();
+    let set = quota.split_once("\"set\":").unwrap().1;
+    let set = &set[..=set.find('}').unwrap()];
+    let (status, body) = call(after, "PUT", "/_shard/tenants/acme/quota", set);
+    assert_eq!(status, 200, "{body}");
+}
+
+/// A standby router promoted behind a move's flip -- its directory taken
+/// while the move was under way, the router it takes over from stopped once
+/// it had pointed the tenant at the target -- opens no write on the source
+/// while the target holds rows the source does not: it says so, for an
+/// operator, and undoes the move once the target's copy is gone. Where the
+/// target took none, or the move never got there, it undoes it by itself.
+#[test]
+fn a_router_promoted_behind_a_moves_flip_opens_no_second_primary() {
+    for (tag, written, gone) in [
+        ("pb", true, false),
+        ("pn", false, false),
+        ("pg", false, true),
+    ] {
+        let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
+        let (n1, n2) = (node(&t1), node(&t2));
+        let p2 = Proxy::to(n2.port);
+        let over = router_on_disk(&n1, false);
+        let before = over.0;
+        put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), &t1, "");
+        put_node(before, "n2", &p2.addr, &t2, "");
+        create_acme(before);
+        let of = "/_shard/tenants/acme";
+        let (quota, hook) = (r#"{"rows":77}"#, format!("{of}/hooks/stripe"));
+        let secret = r#"{"scheme":"stripe","secrets":["whsec_kept"]}"#;
+        for (target, body) in [(format!("{of}/quota"), quota), (hook, secret)] {
+            assert_eq!(call(before, "PUT", &target, body).0, 200, "{target}");
+        }
+        let taken = taken_mid_move(&over, &p2, "flipped");
+        if written {
+            assert_eq!(write_acme(before, "two").0, 200);
+        }
+
+        let mut dir = opened(&taken, true);
+        assert_eq!(dir.placement("acme").unwrap().node, "n1");
+        if gone {
+            // Nothing answers there again.
+            let mut n = dir.node("n2").unwrap().clone();
+            n.addr = "127.0.0.1:1".into();
+            dir.set_node("n2", n).unwrap();
+        }
+        let (after, _) = router_over(dir, false);
+        if written {
+            // Passed over while the router's own look holds the tenant.
+            until("the move left was never named", || {
+                let (_, body) = repair(after);
+                assert!(frozen(&n1), "a second primary opened: {body}");
+                body.contains("its move to `n2` may have been done")
+            });
+            assert_eq!(move_acme(after, "n2").0, 409);
+            assert!(frozen(&n1), "a second primary opened by a move");
+            reads(n2.port, "acme", "get notes select title", "\"two\"");
+            target_in_the_sources_place(after, (&n1, &t1), (&n2, &t2));
+        } else if gone {
+            until("the target was never named", || {
+                let (_, body) = repair(after);
+                assert!(frozen(&n1), "opened with its target unasked: {body}");
+                body.contains("its target `n2` does not answer")
+            });
+            let (status, body) = call(after, "DELETE", "/_shard/nodes/n2", "");
+            assert!(status < 300, "{status} {body}");
+        } else {
+            until("n2 kept the image", || !n2.holds("acme"));
+        }
+        until_written(after, "three");
+        let (_, rows) = query(after, "/t/acme/query", "get notes count");
+        // The operator's write beside the one the target took.
+        let held = format!(r#""count":{}"#, 2 + 2 * usize::from(written));
+        assert!(rows.contains(&held), "{rows}");
+        // What goes beside the file is there whoever undid the move.
+        let beside = |what: &str| {
+            let target = format!("/_admin/tenants/acme/{what}");
+            let (status, body) = by_hand(n1.port, "GET", &target, &t1, b"");
+            assert_eq!(status, 200, "{what}");
+            String::from_utf8(body).unwrap()
+        };
+        assert!(beside("hook-secrets").contains("whsec_kept"));
+        assert!(beside("quota").contains(r#""rows":77"#));
+    }
+}
+
+/// A promoted router's look whose digest of the target went unanswered --
+/// its connection cut, once -- knows nothing of the two copies, and asks
+/// again at its next. Taken for two that differ, an operator's, no look
+/// asked again, and the source stayed frozen with both nodes answering.
+#[test]
+fn a_digest_unanswered_once_is_asked_again() {
+    let (n1, n2) = (node("du1"), node("du2"));
+    let p2 = Proxy::to(n2.port);
+    let over = router_on_disk(&n1, false);
+    put_node(over.0, "n1", &format!("127.0.0.1:{}", n1.port), "du1", "");
+    put_node(over.0, "n2", &p2.addr, "du2", "");
+    create_acme(over.0);
+    let taken = taken_mid_move(&over, &p2, "installed");
+    assert_eq!(p2.seen("/acme/digest "), 1);
+    p2.arm("/acme/digest ", Act::Cut, 1);
+    let (after, _) = router_over(opened(&taken, true), false);
+    until_written(after, "two");
+    assert_eq!(p2.seen("/acme/digest "), 3);
+    until("n2 kept the image", || !n2.holds("acme"));
+}
+
+/// A tenant failed over off the source of a move the router before this one
+/// may have ended: the target's file, its primary for a while, is an
+/// operator's, never noted to be taken back. Noted under the move's id, the
+/// very identity it carries, the next repair had the target delete it, and
+/// the write it had acknowledged was on no node. So where the directory is
+/// a copy of the file taken before the flip, its look having found the
+/// source gone.
+#[test]
+fn a_failover_behind_a_moves_flip_keeps_the_targets_writes() {
+    for (tag, promoted) in [("fp", true), ("fc", false)] {
+        let tags = [1, 2, 3].map(|n| format!("{tag}{n}"));
+        let [n1, n2, n3] = [0, 1, 2].map(|n| node(&tags[n]));
+        let p2 = Proxy::to(n2.port);
+        let over = router_on_disk(&n1, true);
+        let before = over.0;
+        put_node(
+            before,
+            "n1",
+            &format!("127.0.0.1:{}", n1.port),
+            &tags[0],
+            "",
+        );
+        put_node(
+            before,
+            "n3",
+            &format!("127.0.0.1:{}", n3.port),
+            &tags[2],
+            "",
+        );
+        create_acme(before);
+        assert_eq!(placed(before, "acme").1.as_deref(), Some("n3"));
+        reads(n3.port, "acme", "get notes select title", "\"one\"");
+        put_node(before, "n2", &p2.addr, &tags[1], "");
+        let taken = taken_mid_move(&over, &p2, "flipped");
+        assert_eq!(write_acme(before, "acknowledged").0, 200);
+        if !promoted {
+            let of = "/_admin/tenants/acme";
+            assert_eq!(by_hand(n1.port, "DELETE", of, &tags[0], b"").0, 204);
+        }
+        let (after, _) = router_over(opened(&taken, promoted), true);
+        if !promoted {
+            until("the move left was never named", || {
+                repair(after).1.contains("holds no file of it")
+            });
+        }
+        // 409 while the router looks at the move.
+        until("n1 was never failed over", || {
+            call(after, "POST", "/_shard/nodes/n1/failover", "").0 == 200
+        });
+        assert_eq!(placed(after, "acme").0, "n3");
+        let mut body = String::new();
+        until("the target's file was not left to an operator", || {
+            body = repair(after).1;
+            !n2.holds("acme")
+                || reports(&body, "acme", "n2", "it may hold writes no other copy does")
+        });
+        assert!(n2.holds("acme"), "the live primary was deleted: {body}");
+        reads(n2.port, "acme", "get notes select title", "acknowledged");
+        assert_eq!(files_left(after), 1, "{body}");
+    }
+}
+
+/// A source that holds no file of the tenant as its move is undone -- its
+/// disk lost since, or the move done and the source deleted, the directory
+/// a copy of the router's file taken before it was -- leaves the target's
+/// image alone: the only copy, or the live primary. Its 404 taken for a
+/// thaw, the image was deleted by its identity within seconds of the
+/// router's start, and no node held the tenant.
+#[test]
+fn an_image_its_source_holds_nothing_beside_is_an_operators() {
+    for (tag, step) in [("hl", "installed"), ("hc", "flipped")] {
+        let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
+        let (n1, n2) = (node(&t1), node(&t2));
+        let p2 = Proxy::to(n2.port);
+        let over = router_on_disk(&n1, false);
+        let before = over.0;
+        put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), &t1, "");
+        put_node(before, "n2", &p2.addr, &t2, "");
+        create_acme(before);
+        let taken = taken_mid_move(&over, &p2, step);
+        let done = step == "flipped";
+        if done {
+            assert_eq!(write_acme(before, "two").0, 200);
+        }
+        let of = "/_admin/tenants/acme";
+        assert_eq!(by_hand(n1.port, "DELETE", of, &t1, b"").0, 204);
+        let (after, _) = router_over(opened(&taken, false), false);
+        until("the move left was never named", || {
+            let (_, body) = repair(after);
+            assert!(n2.holds("acme"), "{step}: no node holds acme: {body}");
+            body.contains("its source `n1` holds no file of it")
+        });
+        assert_eq!(move_acme(after, "n2").0, 409, "{step}");
+        assert_eq!(files_left(after), 0, "{step}");
+        target_in_the_sources_place(after, (&n1, &t1), (&n2, &t2));
+        let (_, rows) = query(after, "/t/acme/query", "get notes count");
+        let held = format!(r#""count":{}"#, 2 + usize::from(done));
+        assert!(rows.contains(&held), "{step}: {rows}");
+    }
+}
+
+/// A move stopped before it cleared its target of a file an earlier one
+/// left there is undone with that file still the router's to take back:
+/// its image is noted beside the file's identity, not over it. Noted over,
+/// the file was an operator's, and every later move onto the node refused.
+#[test]
+fn an_older_files_note_outlives_a_move_undone() {
+    let (n1, n2) = (node("on1"), node("on2"));
+    let p2 = Proxy::to(n2.port);
+    let dir = Directory::in_memory();
+    let db = Arc::clone(dir.db());
+    let (before, stopped) = router_over(dir, false);
+    put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), "on1", "");
+    put_node(before, "n2", &p2.addr, "on2", "");
+    create_acme(before);
+    p2.arm("PUT /_admin/tenants/acme/file ", Act::Swallow, 1);
+    p2.release();
+    let (status, body) = move_acme(before, "n2");
+    assert_eq!(status, 502, "{body}");
+    assert!(n2.holds("acme"));
+    assert_eq!(files_left(before), 1);
+    stopped.stop_moves_at("frozen");
+    let (status, body) = move_acme(before, "n2");
+    assert_eq!(status, 500, "{body}");
+
+    let (after, router) = router_over(Directory::load(db).unwrap(), false);
+    until_written(after, "two");
+    until("the move never ended", || !router.claimed("acme"));
+    assert!(!n2.holds("acme"), "n2 kept the older file");
+    assert_eq!(files_left(after), 0);
+    let (status, body) = move_acme(after, "n2");
+    assert_eq!(status, 200, "{body}");
+}
+
+/// A tenant with a move an operator had to judge is looked at as any is at
+/// its next: what is not looked at again is that move, not the tenant. Kept
+/// by its name, a later move whose source never heard its thaw left the
+/// tenant frozen for good, on a router no repair was due at.
+#[test]
+fn a_tenant_judged_once_is_looked_at_at_its_next_move() {
+    let (n1, n2) = (node("jo1"), node("jo2"));
+    let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
+    let over = router_on_disk(&n1, false);
+    put_node(over.0, "n1", &p1.addr, "jo1", "");
+    put_node(over.0, "n2", &p2.addr, "jo2", "");
+    create_acme(over.0);
+    let taken = taken_mid_move(&over, &p2, "flipped");
+    assert_eq!(write_acme(over.0, "two").0, 200);
+    let (after, router) = router_over(opened(&taken, true), false);
+    // Judged by the router's own look, under the tenant's claim: a repair
+    // asked for here would have others come, each looking at every move.
+    until("the two copies were never compared", || {
+        p2.seen("/acme/digest ") == 2
+    });
+    until("the look never ended", || !router.claimed("acme"));
+    assert!(frozen(&n1));
+    // The operator keeps the source's copy, and asks the move again.
+    let of = "/_admin/tenants/acme";
+    assert_eq!(by_hand(n2.port, "DELETE", of, "jo2", b"").0, 204);
+    let (status, body) = move_acme(after, "n2");
+    assert_eq!(status, 200, "{body}");
+    // A move whose source is cut off as it fails.
+    p1.arm("PUT /_admin/tenants/acme/file ", Act::Refuse, 1);
+    p2.arm("/acme/thaw ", Act::Cut, usize::MAX);
+    let (status, body) = move_acme(after, "n1");
+    assert_eq!(status, 502, "{body}");
+    assert!(frozen(&n2));
+    p2.disarm("/acme/thaw ");
+    until_written(after, "three");
+}
+
+/// A thaw a global router asks of a region's -- a move across regions it
+/// finds noted and never exported -- undoes the region's own move the tenant
+/// was left in, by that move's rule: refused where the router before this
+/// one may have ended it, and its image taken back where none did. Sent
+/// past it, the thaw opened the source beside a target holding writes, or
+/// left the image on its node with nothing to name it.
+#[test]
+fn a_global_routers_thaw_undoes_the_regions_own_move_by_its_rule() {
+    for (tag, step) in [("gf", "flipped"), ("gi", "installed")] {
+        let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
+        let (n1, n2) = (node(&t1), node(&t2));
+        let p2 = Proxy::to(n2.port);
+        let over = router_on_disk(&n1, false);
+        put_node(over.0, "n1", &format!("127.0.0.1:{}", n1.port), &t1, "");
+        put_node(over.0, "n2", &p2.addr, &t2, "");
+        create_acme(over.0);
+        let taken = taken_mid_move(&over, &p2, step);
+        let done = step == "flipped";
+        if done {
+            assert_eq!(write_acme(over.0, "two").0, 200);
+        }
+        let (after, _) = router_over(opened(&taken, true), false);
+        let mut answer = String::new();
+        until("the thaw was never taken", || {
+            let mut s = TcpStream::connect(("127.0.0.1", after)).unwrap();
+            s.set_read_timeout(Some(WITHIN)).unwrap();
+            write!(
+                s,
+                "POST /_shard/tenants/acme/thaw HTTP/1.1\r\nHost: localhost\r\n\
+                 Fennec-Global: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            answer.clear();
+            s.read_to_string(&mut answer).unwrap();
+            // The router's own look holds the tenant meanwhile.
+            !answer.contains("another operation")
+        });
+        assert_eq!(frozen(&n1), done, "{step}: {answer}");
+        assert_eq!(n2.holds("acme"), done, "{step}: {answer}");
+        let status = if done { " 409 " } else { " 200 " };
+        assert!(answer.lines().next().unwrap().contains(status), "{answer}");
+        assert_eq!(write_acme(after, "three").0, if done { 503 } else { 200 });
+        assert_eq!(files_left(after), 0, "{step}");
+    }
+}
+
+/// A source frozen by other than the move left there -- an operator's hand,
+/// or a router of 0.2.0 that moved the tenant meanwhile, whose freezes name
+/// no move -- is not thawed by the router, which cannot tell it from an
+/// export's: a repair says so, and once it is thawed by hand, naming none
+/// (`deploy/RUNBOOK.md`), the move is undone.
+#[test]
+fn a_freeze_of_another_is_said_and_thawed_by_hand() {
+    let (n1, n2) = (node("fo1"), node("fo2"));
+    let dir = Directory::in_memory();
+    let db = Arc::clone(dir.db());
+    let (before, stopped) = router_over(dir, false);
+    put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), "fo1", "");
+    put_node(before, "n2", &format!("127.0.0.1:{}", n2.port), "fo2", "");
+    create_acme(before);
+    stopped.stop_moves_at("installed");
+    assert_eq!(move_acme(before, "n2").0, 500);
+    let hand = |what: &str| {
+        let target = format!("/_admin/tenants/acme/{what}");
+        assert_eq!(by_hand(n1.port, "POST", &target, "fo1", b"").0, 200);
+    };
+    hand("freeze");
+    let (after, _) = router_over(Directory::load(db).unwrap(), false);
+    until("the other freeze was never named", || {
+        let (_, body) = repair(after);
+        assert!(frozen(&n1), "{body}");
+        body.contains("`n1` holds it frozen, and not by this move")
+    });
+    assert!(n2.holds("acme"));
+    hand("thaw");
+    until_written(after, "two");
+    // Gone, or the replica a repair asked for: not the image.
+    until("n2 kept the image", || {
+        let shown = call(after, "GET", "/_shard/tenants/acme", "").1;
+        shown.contains(r#""state":"active""#) && files_left(after) == 0
+    });
+}
+
+/// A tenant a stopped router left in the middle of a move, deleted or
+/// failed over before the move is undone, leaves the move's image noted
+/// under the identity it was proposed, which a repair has its node take
+/// back. Unnoted, it was a file nobody knew of, no place for the tenant's
+/// replica nor for the name made again.
+#[test]
+fn a_tenant_gone_from_a_stopped_move_leaves_its_image_to_be_taken_back() {
+    let (n1, n2, n3) = (node("gm1"), node("gm2"), node("gm3"));
+    let p1 = Proxy::to(n1.port);
+    for (gone, what) in [
+        ("/_shard/tenants/acme", "DELETE"),
+        ("/_shard/nodes/n1/failover", "POST"),
+    ] {
+        let dir = Directory::in_memory();
+        let db = Arc::clone(dir.db());
+        let (before, stopped) = router_over(dir, true);
+        put_node(before, "n1", &p1.addr, "gm1", "");
+        put_node(before, "n3", &format!("127.0.0.1:{}", n3.port), "gm3", "");
+        create_acme(before);
+        assert_eq!(placed(before, "acme").1.as_deref(), Some("n3"));
+        reads(n3.port, "acme", "get notes select title", "\"one\"");
+        put_node(before, "n2", &format!("127.0.0.1:{}", n2.port), "gm2", "");
+        stopped.stop_moves_at("installed");
+        let (status, body) = move_acme(before, "n2");
+        assert_eq!(status, 500, "{body}");
+        p1.arm("/acme/thaw ", Act::Cut, usize::MAX);
+        let (after, _) = router_over(Directory::load(db).unwrap(), true);
+        // 409 while the router looks at the move.
+        until("acme never went", || {
+            matches!(call(after, what, gone, "").0, 200 | 204)
+        });
+        assert!(n2.holds("acme"));
+        assert_eq!(files_left(after), 1, "{what}");
+        until("n2 kept the image", || {
+            repair(after);
+            files_left(after) == 0
+        });
+        p1.disarm("/acme/thaw ");
+        match what {
+            "DELETE" => assert!(!n2.holds("acme")),
+            _ => assert_eq!(placed(after, "acme").0, "n3"),
+        }
+    }
 }

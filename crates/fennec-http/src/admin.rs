@@ -20,8 +20,11 @@
 //!                                      /query answers it, any write refused
 //!                                      (403): a router's query across tenants
 //! POST   /_admin/tenants/<t>/freeze    refuse writes, wait for the ones in
-//!                                      flight: {frozen, instance}
-//! POST   /_admin/tenants/<t>/thaw
+//!                                      flight: {frozen, instance}; the
+//!                                      move `Fennec-Instance` names, 409
+//!                                      once a thaw named it
+//! POST   /_admin/tenants/<t>/thaw      {frozen}: true, another move's
+//!                                      freeze left, where it names one
 //! GET    /_admin/tenants/<t>/digest    {version, lineage, seq, collections:
 //!                                      {<c>: {rows, digest}}}: what the
 //!                                      tenant holds, summed ([`crate::digest`])
@@ -385,15 +388,19 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 .get(t)
                 .map(|tenant| crate::admin_query(&tenant, cfg, req))
         }
-        (Method::Post, ["tenants", t, "freeze"]) => tenants.freeze_as(t).map(|id| {
-            Response::json(
-                200,
-                format!("{{\"frozen\":true,\"instance\":{}}}", instance::json(id)),
-            )
-        }),
-        (Method::Post, ["tenants", t, "thaw"]) => tenants
-            .thaw(t)
-            .map(|_| Response::json(200, "{\"frozen\":false}")),
+        // Each its move's, where the router names it (`Fennec-Instance`):
+        // `"frozen": true` from a thaw is another move's freeze, left.
+        (Method::Post, ["tenants", t, "freeze"]) => proposed(req)
+            .and_then(|of| tenants.freeze_as(t, of))
+            .map(|id| {
+                Response::json(
+                    200,
+                    format!("{{\"frozen\":true,\"instance\":{}}}", instance::json(id)),
+                )
+            }),
+        (Method::Post, ["tenants", t, "thaw"]) => proposed(req)
+            .and_then(|of| tenants.thaw_as(t, of))
+            .map(|frozen| Response::json(200, format!("{{\"frozen\":{frozen}}}"))),
         // `GET tenants/<t>/file` is answered by `export`, its image written
         // out as it is read.
         // A router recording the lineage of a tenant made before it kept
@@ -506,7 +513,8 @@ pub fn schema_description(fennecql: &str) -> Result<String, String> {
 }
 
 /// The identity a router proposes for the file its call makes or changes
-/// (`Fennec-Instance`), which it notes where the answer does not reach it.
+/// (`Fennec-Instance`), which it notes where the answer does not reach it;
+/// a freeze's and a thaw's, its move's image's, which names the move.
 fn proposed(req: &Request) -> Result<Option<u64>, Refused> {
     match req.header(instance::HEADER) {
         None => Ok(None),

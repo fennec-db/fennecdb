@@ -16,7 +16,7 @@
 //! of a network file system that keeps no locks, each take the lock of the
 //! same file.
 
-use fennec_core::engine::{Durability, ImageOut, Sink};
+use fennec_core::engine::{Durability, ImageOut, Sink, Told};
 use fennec_core::error::Result as CoreResult;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -125,6 +125,9 @@ impl Sink for Holding {
     }
     fn adopt(&mut self, side: &std::path::Path, written: &File) -> CoreResult<()> {
         self.sink.adopt(side, written)
+    }
+    fn on_swap(&mut self, told: Told) {
+        self.sink.on_swap(told)
     }
     fn sync_existing(&mut self) -> CoreResult<()> {
         self.sink.sync_existing()
@@ -1374,6 +1377,9 @@ mod tests {
             fn adopt(&mut self, _: &std::path::Path, _: &File) -> CoreResult<()> {
                 self.ok("adopt")
             }
+            fn on_swap(&mut self, _: Told) {
+                self.note("on_swap");
+            }
             fn sync_existing(&mut self) -> CoreResult<()> {
                 self.ok("sync_existing")
             }
@@ -1419,6 +1425,7 @@ mod tests {
             &File::open(lock_path(&p)).unwrap(),
         )
         .unwrap();
+        s.on_swap(Box::new(|_| ()));
         s.sync_existing().unwrap();
         s.write_out().unwrap();
         s.write_behind(true);
@@ -1440,6 +1447,7 @@ mod tests {
             "free_bytes",
             "image_side",
             "adopt",
+            "on_swap",
             "sync_existing",
             "write_out",
             "write_behind",

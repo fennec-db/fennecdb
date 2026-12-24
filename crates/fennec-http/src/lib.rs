@@ -6692,7 +6692,7 @@ mod tests {
         ));
         let tenants = Tenants::new(&dir).unwrap();
         let t = tenants.create("acme").unwrap();
-        tenants.freeze_as("acme").unwrap();
+        tenants.freeze("acme").unwrap();
         let req = rest_post("/batch", String::new());
         let stop = |completed| {
             let why = "denied: not this token's to write".to_string();

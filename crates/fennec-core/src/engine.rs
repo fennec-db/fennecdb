@@ -3521,6 +3521,10 @@ impl ImageOut for Vec<u8> {
     }
 }
 
+/// What a file's sink calls with the place of each image it is about to
+/// rename over its file ([`Sink::on_swap`]).
+pub type Told = Box<dyn Fn(&std::path::Path) + Send>;
+
 /// The persistence layer. The engine only says "append these bytes"; where
 /// they are written (file, IndexedDB, OPFS, S3) is this layer's problem.
 pub trait Sink: Send {
@@ -3662,6 +3666,18 @@ pub trait Sink: Send {
             "{} has no file to take the place of",
             side.display()
         )))
+    }
+    /// Has `told` called with the place of every image about to be renamed
+    /// over the file -- a compact's, a checkpoint's, one adopted -- whole
+    /// there, the file before still in its place: for what names the file
+    /// by its inode (a tenant's identity, `fennec_http::instance`) to name
+    /// both before the rename makes the one the other. Told after it, a
+    /// kill between the two left the name on a file gone. Called under the
+    /// database's write lock and the sink's own, so it asks neither. Only a
+    /// file's sink renames anything.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_swap(&mut self, told: Told) {
+        let _ = told;
     }
     /// Pushes to disk what an earlier process wrote and never synced: a
     /// primary calls it before it tells a replica those bytes exist.

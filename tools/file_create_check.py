@@ -145,7 +145,11 @@ ALLOWED = {
         "fs::rename(": (1, "a sidecar no key reads moved aside, its inode and its mode with it"),
     },
     "crates/fennec-http/src/tenants.rs": {
-        "fs::rename(": (1, "a tenant's install, refused (409) where a file has the name: made by create_private, no mode to keep"),
+        "fs::rename(": (
+            2,
+            "a tenant's install and its create, each refused (409) where a file has the name: made by "
+            "create_private, no mode to keep",
+        ),
     },
 }
 

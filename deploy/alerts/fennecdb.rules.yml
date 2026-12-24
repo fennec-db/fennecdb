@@ -232,7 +232,7 @@ groups:
           severity: warning
         annotations:
           summary: "A move on {{ $labels.instance }} has not recorded done in 15 minutes"
-          runbook: deploy/RUNBOOK.md#placing-and-moving-a-tenant
+          runbook: deploy/RUNBOOK.md#a-move-left-in-its-middle
       # A tenant the global directory homes in a region whose router does
       # not place it, or whose move across regions a router stopped at could
       # not be finished: every request for one homed nowhere is answered 503

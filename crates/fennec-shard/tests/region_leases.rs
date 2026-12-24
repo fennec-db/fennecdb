@@ -1593,6 +1593,15 @@ fn a_global_router_killed_at_each_step_of_a_move_out_of_a_region_finishes_it_sta
         let (status, body) = move_to(&w, "acme", "eu");
         assert_eq!(status, 500, "{step}: {body}");
         assert!(body.contains(&format!("after `{step}`")), "{step}: {body}");
+        // The source us exported is the global router's to thaw: eu1 may
+        // hold its image, which us's own router looks at no move of its
+        // own for.
+        if matches!(step, "exported" | "landed") {
+            let (status, body) = shard(w.us, "POST", "/_shard/replicas", "");
+            assert_eq!(status, 200, "{step}: {body}");
+            let (status, body) = query(w.us, "acme", r#"put notes {title: "early"}"#);
+            assert_eq!(status, 503, "{step}: {body}");
+        }
         w.restart_global();
         until("the router started finishes the move", || {
             w.move_finished("acme")

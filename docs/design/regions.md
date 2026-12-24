@@ -119,7 +119,11 @@ otherwise, its copy there
 deleted (204 or 404 taken as gone), the source thawed and the note
 dropped. Each under the tenant's claim, by the router leading the global
 directory; one whose claim is held is passed over, the move under way its
-own. A move across regions of a tenant whose noted move never landed takes
+own. The source a region's router exported is marked moving in its
+directory with nothing to undo it by, so that router's look at its own
+moves left in their middle ([tenants.md](tenants.md#a-move-left-in-its-middle))
+passes it by: whether it takes writes again is the note's to say. A move
+across regions of a tenant whose noted move never landed takes
 that one back first, as a repair would, under its own claim -- so a client
 asking again once a region cut off answers finishes what the first try
 left -- and any other move or a delete of a tenant whose move is noted is

@@ -2388,6 +2388,8 @@ impl Router {
         std::thread::Builder::new()
             .name("fennec-readers-check".into())
             .spawn(move || loop {
+                // First: a tenant a move left frozen takes no write.
+                checker.undo_moves(false);
                 checker.check_copies();
                 checker.backfill_lineages();
                 std::thread::sleep(CHECK_EVERY);

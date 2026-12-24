@@ -412,10 +412,89 @@ A tenant made naming no region goes to the global router's
 `--default-region` (`FENNEC_GLOBAL_FLAGS`). Writes during a move are answered
 503 with `Retry-After`; reads go on. A move across regions, a create and a
 delete need every region they touch and are refused, changing nothing,
-while one is out of reach. A move that does not record done
-(`FennecTenantsMoving`) left the tenant served where it was: move it again.
-A move across regions a global router stopped in the middle of is its
-successor's to finish ([below](#a-move-across-regions-not-finished)).
+while one is out of reach. A move across regions a global router stopped in
+the middle of is its successor's to finish
+([below](#a-move-across-regions-not-finished)).
+
+### A move left in its middle
+
+`FennecTenantsMoving`: for fifteen minutes a tenant has been marked moving
+(`fennec_router_tenants_moving`). It is served from where it was, its writes
+answered 503 while its node holds it frozen. A router that stopped in the
+middle of a move, or whose source was cut off as the move failed, undoes the
+move itself once the nodes answer: it looks at its start, every ten seconds
+and at each repair, has the source take writes again and the target take
+back the image, and logs `tenant ... is undone: it takes writes there`. So
+the alert means a node that has not answered since, or a move it will not
+undo. A repair says which, under `failed`:
+
+```sh
+curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $ROOT"
+# {"replicated":[],"left":[],"failed":[{"tenant":"acme","why":"its move is not undone: `eu-a` does not answer"}]}
+```
+
+1. **A node does not answer**: bring it back ([A node lost](#a-node-lost)).
+   Failed over meanwhile, the tenant goes on where its replica was, and the
+   node's file is made its replica again.
+2. **Its target does not answer**: a router promoted from a standby asks the
+   target before it opens the source, as the router before it may have
+   finished the move. A target gone for good: `DELETE /_shard/nodes/<n>` once
+   nothing is placed on it, and the next look undoes the move.
+3. **`its move to ... may have been done by the router this one took over
+   from`**: the two copies differ, and `why` names both. Where the target's
+   is a change ahead, it took writes for the tenant before the routers
+   changed over: put it in the source's place. `eu-a` is the source, `eu-b`
+   the target, `$NODE_ADMIN` each node's admin token. A node's delete takes
+   the tenant's quota and its hook secrets with the file, and an image
+   carries neither, so each is read first:
+
+   ```sh
+   umask 077   # the hook secrets go through a file
+   curl -f -o acme.image http://eu-b:8080/_admin/tenants/acme/file -H "Authorization: Bearer $NODE_ADMIN"
+   curl -f -o acme.hooks http://eu-b:8080/_admin/tenants/acme/hook-secrets -H "Authorization: Bearer $NODE_ADMIN"
+   curl -f -o acme.quota http://eu-b:8080/_admin/tenants/acme/quota -H "Authorization: Bearer $NODE_ADMIN"
+   # none of the three failed: go on
+   curl -X DELETE http://eu-a:8080/_admin/tenants/acme -H "Authorization: Bearer $NODE_ADMIN"
+   curl -T acme.image http://eu-a:8080/_admin/tenants/acme/file -H "Authorization: Bearer $NODE_ADMIN"
+   curl -T acme.hooks http://eu-a:8080/_admin/tenants/acme/hook-secrets -H "Authorization: Bearer $NODE_ADMIN"
+   curl -X DELETE http://eu-b:8080/_admin/tenants/acme -H "Authorization: Bearer $NODE_ADMIN"
+   curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $ROOT"
+   ```
+
+   The repair finds the target holding nothing of it, and the tenant takes
+   writes on the source. Then set its quota again, the `set` that
+   `acme.quota` shows (`{}`: it had none of its own); until the tenant takes
+   writes this is refused, 409:
+
+   ```sh
+   curl -X PUT http://10.1.0.21:8090/_shard/tenants/acme/quota -H "Authorization: Bearer $ROOT" -d '{"bytes":1073741824}'
+   rm acme.hooks
+   ```
+
+   Keep `acme.image` until then. Where the source's copy is the one to keep,
+   delete the target's alone, then repair.
+4. **`its source ... holds no file of it, and ... the move's image`**: the
+   target's file is the only copy, and the router deletes it on no account.
+   Either the source lost its disk, or the router's own file was put back
+   from a copy taken in the middle of the move, which was done after it: the
+   target is then the tenant's primary. A volume the source started without
+   is mounted and its node started again, then a repair. Otherwise the steps
+   of 3, the source's `DELETE` answering 404.
+5. **`... holds it frozen, and not by this move`**: frozen by hand, or by a
+   router of 0.2.0 that moved the tenant while it ran over this directory.
+   The router leaves it, as a move across regions freezes its source so.
+   Ask the global router, where there is one, that the tenant is at home here
+   (`GET /_shard/tenants/acme`), then thaw it, and the next look undoes the
+   move:
+
+   ```sh
+   curl -X POST http://eu-a:8080/_admin/tenants/acme/thaw -H "Authorization: Bearer $NODE_ADMIN"
+   ```
+6. **A router of 0.2.0** left it so, which the log says at the router's start
+   (`moving it again clears the state`): move it again. A node of 0.2.0 takes
+   a thaw as any; one of its files frozen as its tenant was failed over is a
+   replica again only once the node has restarted (`is frozen: a move is
+   under way`).
 
 ## A move across regions not finished
 
@@ -683,16 +762,17 @@ which says why each has none:
   their records: none of them has a copy until a repair places one -- the
   router's own as a node answers again (A node back), or `POST
   /_shard/replicas`. As the node answers again, the tenants it lost follow
-  their new primaries from it; the replica copies it held come back only
-  where no repair placed their tenants' copies elsewhere first. Once one
-  has -- another node back before it, an operator's repair -- each copy it
-  held is a file left on it with no identity to take it back by, which no
-  repair follows over or deletes (Files left on nodes), and its node is no
-  place for that tenant's replica: in a region of three nodes, two failed
-  over in turn, a tenant can be left with no node for a copy until you
-  remove those files and run `POST /_shard/replicas` again (Known gaps). A
-  node gone for good: `POST /_shard/replicas` gives them copies on the
-  nodes left.
+  their new primaries from it, and the replica copies it held are their
+  tenants' again, from the files it has: killed or cut off, while a repair
+  was attaching the copy too, it keeps each file's identity, and the router
+  names it. A copy whose tenant was given another elsewhere meanwhile stays
+  on the node, unlisted, and is that tenant's copy again when a repair next
+  needs one there; its tenant deleted, it stays unlisted too (Known gaps).
+  One is refused, and listed (Files left on nodes), where the file is not
+  the one the router left -- put there by hand, restored -- where its node
+  ran a version from before this as it was killed, or where the kill fell in
+  one of the moments that leave a file no identity (Known gaps). A node gone
+  for good: `POST /_shard/replicas` gives them copies on the nodes left.
 - **A replica that did not take**: `tenant `t` has no replica yet: `eu-b`
   answered 503 ...; a repair tries again`, or `did not answer`. The router
   tries again by itself 2, 4, 8 s ... later, up to a minute apart, eight
@@ -711,8 +791,9 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
 # {"replicated":[{"tenant":"acme","replica":"eu-b"}],"left":[],"failed":[]}
 ```
 
-A repair answers what it did, and why it did not, tenant by tenant; only a
-tenant left without its replica makes it 502. It also has each node take
+A repair answers what it did, and why it did not, tenant by tenant; a
+tenant left without its replica makes it 502, as a move it could not undo or
+finish does. It also has each node take
 back the files the router left on it that it can tell are those, and lists
 the ones that stay in `left` (Files left on nodes).
 
@@ -723,7 +804,8 @@ has counted files it may have left on nodes, placed by nothing
 (`fennec_router_files_left`). Each is a tenant's file the router made, or
 meant to take off, and did not: a create taken back (its schema, quota or
 placement refused) whose `DELETE` the node did not take, a create whose
-`PUT` went unanswered, a move undone whose target kept the copy, a move's
+`PUT` went unanswered, a move undone whose target kept the copy, the image
+of a move its router stopped in, a move's
 source that would not go, a copy a failed try at a replica made or found, a
 deleted or detached tenant's copy that stayed, a copy a repair found that
 the router neither placed nor noted, or an old primary on a node silent as
@@ -738,8 +820,10 @@ create or an install makes the file and replaces when a follow changes it
 install `PUT .../file`, `follow`, `promote` and `freeze`; kept in
 `<t>.instance` beside the file, bound to the file and to whether its
 `<t>.follows` is there). A promotion removes `.follows` and the identity
-goes with it, and mints another, which the router records. A file put in place while the node did not
-hold it -- a restore, a hand, an older binary making it again -- carries
+goes with it, and mints another, which the router records. The node's own
+rewrites of the file -- a `compact`, a replica taking its primary's image --
+keep it, whenever the node is killed. A file put in place while the node did
+not hold it -- a restore, a hand, an older binary making it again -- carries
 none, and so does a standby's copy made with its node. The router notes
 the identity its call learned with each
 file, or the one it proposed (`Fennec-Instance`) where the call went
@@ -783,6 +867,11 @@ not. Read the end of its `why`:
   that file back (the router runs one of its own 2 s after a replica's
   attach fails); the next repair tries again, or finds the file gone.
 - `did not answer this repair's look` -- the node was silent; below.
+- `it may hold writes no other copy does` -- a tenant failed over off the
+  source of a move that the router before this one may have finished: the
+  file may have been the tenant's primary, and what it acknowledged then is
+  on no other node. Read it as below, and put the rows it alone holds back
+  into the tenant before you remove it.
 
 A move whose target already holds a file of the tenant (the install
 answered 409) takes it back only if it is one this router noted with an
@@ -1545,7 +1634,7 @@ names of the rules' scrape config (`fennecdb-node`, `fennecdb-router`,
 | `FennecFilesLeftOnNodes` | warning | files the router may have left on nodes, placed by nothing, for half an hour: files left that a repair could not take back | Files left on nodes |
 | `FennecSameZoneCopies` | warning | copies in their primary's zone | Adding a node |
 | `FennecReadReplicasGivenUp` | warning | read replicas no longer made again | Read replicas |
-| `FennecTenantsMoving` | warning | a move did not record done | Placing and moving a tenant |
+| `FennecTenantsMoving` | warning | a move left in its middle is not undone: a node of it does not answer, or an operator is to judge it | A move left in its middle |
 | `FennecTenantsUnhomed` | critical | tenants homed in a region that does not place them, or whose move across regions is not finished: every request for them answered 503 | A move across regions not finished |
 | `FennecNodeUnreachable` | warning | a router cannot reach a node | Errors and refusals |
 | `FennecRouter5xx` | warning | tenants' requests failing | Errors and refusals |
@@ -1684,20 +1773,34 @@ binary or an image whose `--version` says it.
   back. A process stopped after the second check sends a success whenever
   it runs again.
 
-- **Copies a failed node held, once a repair placed them elsewhere.** A
-  node failed over leaves the replica copies it held behind as files noted
-  with no identity, once a repair has placed their tenants' copies on
-  another node: the router never takes one back or follows over it, and
-  its node is no place for that tenant's replica (Tenants without a
-  replica, Files left on nodes). In a region of three nodes, two failed
-  over in turn, a tenant is left without a copy -- its primary lost, it
-  stays there writing nothing -- until an operator removes the files `POST
-  /_shard/replicas` lists under `left` (`DELETE /_admin/tenants/<t>` on the
-  node, where the directory places neither the tenant nor its replica) and
-  asks for a repair again. `make chaos` does that as an operator would.
-  The fix proposed for 1.0 keeps each replica's identity in the directory,
-  so a repair takes such a copy back or follows over it by itself
-  (docs/design/tenants.md, *A detached copy taken back by its identity*).
+- **An old primary's file, once a repair placed its tenant's copy
+  elsewhere while its node was down.** It is noted with no identity: the
+  router never takes it back or follows over it, and its node is no place
+  for that tenant's replica (Tenants without a replica, Files left on
+  nodes) until an operator, who alone can say whether the writes it took
+  and never sent are wanted, removes it (`DELETE /_admin/tenants/<t>` on
+  the node, where the directory places neither the tenant nor its replica)
+  and asks for a repair again. `make chaos` does that as an operator would.
+  So does a move's detached copy whose `DELETE` failed. Noting both under
+  the identity the router recorded is proposed (docs/design/tenants.md, *A
+  detached copy taken back by its identity*).
+- **A node killed in the moment a file has no identity.** An old primary's
+  file, and a new copy's, has none between two renames as it is first made
+  to follow, a millisecond or less; a move's target, from its file's rename
+  until its directory is synced. The file is listed as left on its node,
+  `carries no identity` in its why, and is an interrupted copy, not a file
+  of another's: where the directory places neither the tenant nor its
+  replica there, remove it (`DELETE /_admin/tenants/<t>` on the node) and
+  ask for a repair. A copy that followed once is at no point without one. A
+  power loss, not a kill, may take an identity written in the seconds before
+  it, which no fsync covers: listed and removed the same way.
+- **A deleted tenant's extra copy.** A copy a failed-over node still holds,
+  its tenant's replica placed elsewhere while it was down, is known to the
+  directory by its identity alone, which a `DELETE` of the tenant forgets:
+  nothing lists or removes the file after, its rows stay on the node, and a
+  create of the name there is answered 409. Before deleting such a tenant,
+  or after, look for the name in each node's `GET /_admin/tenants` and
+  `DELETE /_admin/tenants/<t>` where the directory does not place it.
 - **No scrape-only token.** `/_metrics` takes a node's data or admin token,
   a router's `--token`.
 - **No per-tenant replica lag** on a node's `/_metrics`
