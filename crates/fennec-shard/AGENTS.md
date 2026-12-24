@@ -51,8 +51,7 @@ out of this region (`left_region`) an export is refused and such a mark left. A
 freeze and a thaw name their move (`Fennec-Instance`, its image's identity;
 `freeze_as`, `thaw_as`), so one landing late ends or makes no other's. A mark
 on another history -- its router promoted since, maybe behind the flip -- is
-undone only where the
-target holds none of the image or the source's very rows
+undone only where the target holds none of the image or the source's very rows
 (`never_flipped`), an operator's otherwise: never two copies taking writes,
 nor the image, failed over off its source, noted by its identity, the live
 file's own. A move is an operator's on its nodes' answers alone (`JUDGED`),
