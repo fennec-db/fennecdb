@@ -225,8 +225,8 @@ test gave up after 30 s and the rebuild placed its graph as it did (run
 50498927387, 19 December 2026; the one failure of the test in two weeks
 of CI, the stop begun mid-build winning the race on every other run).
 A follow now lets go before it looks and takes the word back where the
-tenant stays open, following that node already or frozen -- a rebuild
-told meanwhile gives up and is begun again at the next look, as at a
+tenant stays open, following that node already, or frozen where the follow
+names no identity (below) -- a rebuild told meanwhile gives up and is begun again at the next look, as at a
 release refused (`a_follow_that_keeps_its_tenant_open_takes_its_let_go_back`).
 A copy's delete for refusing a primary of another lineage
 (`delete_refused`) read whether the copy still followed the same way,
@@ -1058,6 +1058,117 @@ router (`/_shard/tenants/<t>/export`), the image in the router's memory,
 and its target is installed by another router again where `into` keeps
 its own directory: comparing needs those routes to carry each side's
 digest, which is for a change of its own.
+
+### A move left in its middle
+
+**A move inside a directory left before its flip is undone by the router
+that keeps the directory, with nobody asking** (`Router::undo_moves`,
+`undo_move`, `directory::OwnMove`). *Found by the chaos drill* (run
+50463722477, 19 December 2026, seeds 8001, 8006 and 8011). A move froze its
+source, its install was refused, and the thaw went to a source cut off a
+moment before: the router dropped the answer it never got and recorded the
+tenant active where it was. A freeze has no end of its own, and a frozen
+tenant is never closed as idle. Healed before its lease lapsed, the node
+answered every write of the tenant 503, for good, the directory naming
+nothing wrong. Failed over, it came back and refused the follow that would
+have made its file the tenant's replica (409, `a move is under way`) at
+every repair; with the third node holding a file of its own, the tenant had
+no copy until an operator came. A router stopped in the middle of a move
+said at its next start that moving the tenant again cleared the state, and
+that move failed on the image the first had left on its target, which no
+row named.
+
+**What is recorded.** A move inside a directory marks its tenant's placement
+moving in one statement before it freezes anything, as before, and names
+beside it, in `moving_to`, what undoes it: the identity proposed for its
+image, which is the move's name, the history the directory stood on, and
+its target. The mark stays until the source said it takes writes -- 200, or
+404, a node holding nothing to thaw -- and a move the router undid whose
+thaw went unheard is marked again with no target, the target seen to
+already. Every other placement clears the field, an export's `moving` for a
+move across regions among them, so what the mark names is this router's own
+to thaw and what it does not is [region.rs's](regions.md#region-directories),
+under its note's rule. `state` reads `moving` as it always did: a router of
+0.2.0 over the file serves the tenant from its source, gives it no replica
+and leaves it for an operator to move again, as its own moves left so, and
+its placements leave the field standing, read only beside `moving`. A row a
+router from before the field left moving names nothing, and is said at the
+start as before. Rejected: a state of its own -- a router from before reads
+one it does not know as active -- and a collection beside `moves`, a row
+more in every placement's block for what one field in its statement says.
+
+**When.** The thread that checks the read replicas looks at its start, so at
+the router's, and every `CHECK_EVERY` (10 s) after, and so does each repair,
+which names what it could not undo under `failed`. A standby router leads
+from its promotion and its next look finds the moves of the router it took
+over from. Each node is asked its health before the tenant's claim is taken:
+held through a call to a node cut off, the claim would keep a failover from
+the tenant. A claim held is a move under way, passed over. A move, or an
+export, of a tenant left so undoes it first; a delete and a failover, which
+leave no source to thaw, note the image as left on its target in its place.
+Rejected: a repair scheduled for it, which on a router without `--replicas`
+gives every tenant in no pair a replica nobody asked for (below), and
+gives up after eight tries. A move that takes the tenant's replica off its
+target first and is then undone has a repair give it another, under
+`--replicas`: before, the tenant was left with none and nothing due.
+
+**The source first, then the image.** The block that records the tenant
+active notes the image as a file left on the target under the identity it
+was proposed, and the target takes it back at once where it answered, at a
+repair where it did not: a target cut off keeps no tenant from its writes.
+
+**A freeze and a thaw are their move's** (`Tenants::freeze_as`,
+`thaw_as`; the move named in `Fennec-Instance`). A request a node cut off
+did not answer is not gone: its connection sends the bytes again for a
+minute or two, closed at the router or not. A freeze left unanswered so may
+land after the thaw that undid its move -- a look comes within ten seconds
+of the heal, the bytes up to as long again as the cut lasted -- and froze
+the tenant with no move under way; a thaw landing so in the
+tenant's next move had its source take writes its image held none of, lost
+at the flip. A thaw now ends the freeze of the move it names, answering
+`"frozen": true` where another's stands, and the node refuses (409) a
+freeze of one of the last 1 024 moves so ended. One naming none, a hand's or
+an export's, freezes and thaws whatever stands, as before; a node of 0.2.0
+reads neither name, and there a late one still lands. Rejected: a deadline
+on the freeze, which would end it under a move still copying, and the two
+clocks a router and a node would have to agree on.
+
+**A frozen file follows by its identity.** The old primary above is taken
+back as any is ([below](#replicas-tried-again)): the follow names the
+identity the router recorded for the file, the node judges it under the
+slot, and what is frozen no longer refuses it -- the router names it only
+as the tenant's copy, never while a move of its own holds the claim, and a
+live primary another router placed carries another. It is never thawed first,
+which would open its writes beside the tenant's primary. A node from before
+refuses it still, in the same words, until it restarts.
+
+**A router promoted behind the flip opens no second primary**
+(`never_flipped`). A standby router's directory may lack the last changes of
+the one it takes over from. Where that was a move's flip, the mark still
+says moving while the target takes the tenant's writes: thawed, the source
+would take them too, and the target's copy would go as the move's image. So
+a mark made on another history than the directory's -- promoted, or opened
+again after a kill, which forks it too -- is undone only once the target
+answered that it holds no file of the move's image, or a copy with the
+source's very rows at its change ([above](#a-moves-copies-compared)), which
+took nothing. A target holding more is an operator's: the repair names both
+digests, `deploy/RUNBOOK.md` says what to do, and the source stays frozen.
+It is looked at again by a repair alone, each look walking both copies.
+Rejected: going forward there -- quotas, hook secrets and copies the target
+may not have been sent, for a window of the milliseconds between a flip and
+its standby's hearing of it.
+
+*Held by* `tests/replica_retries.rs`, each failing before:
+`a_source_that_never_heard_its_thaw_is_thawed_as_it_answers`,
+`a_source_left_frozen_and_failed_over_is_its_tenants_replica_again`,
+`a_move_its_router_stopped_in_is_undone_by_the_router_started_after`,
+`a_freeze_landing_after_its_moves_thaw_freezes_nothing`,
+`a_router_promoted_behind_a_moves_flip_opens_no_second_primary` and
+`a_tenant_gone_from_a_stopped_move_leaves_its_image_to_be_taken_back`; a
+move under way kept by `a_move_under_way_is_not_undone`, and an exported
+source left to the global router in `tests/region_leases.rs`'s moves out of a
+region. Not covered: an export whose own failure thaws its source
+(`export_held`) still drops an unheard thaw, as this one did.
 
 ## Replicas tried again
 

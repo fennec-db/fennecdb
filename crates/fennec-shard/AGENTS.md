@@ -34,7 +34,20 @@ node predating the route not compared, the move going on), the flip --
 one block with the target's identity, the hook set it holds and the frozen
 source noted as a file left on its node (`Beside::left`), forgotten once
 its `DELETE` answers 204 or 404 -- the source deleted once the standbys
-were sent it (`standbys_sent`). A
+were sent it (`standbys_sent`). A move left before its flip -- its router
+stopped, its source never hearing its thaw -- is undone by the router
+leading the directory, never left to an operator, as its nodes answer
+(`undo_moves`: at its start, every `CHECK_EVERY`, each repair), under the
+tenant's claim, so never one under way: the placement stays marked moving,
+`moving_to` naming the move and its target (`place_moving`, `OwnMove`),
+until the source says it is thawed (a 404 too), its image then taken back
+by its identity. A move across regions marks none (`place` clears it): its
+source is that move's to thaw. A freeze and a thaw name their move
+(`Fennec-Instance`, its image's identity; `freeze_as`, `thaw_as`), so one
+landing late ends or makes no other's. A mark on another history -- its
+router promoted since, maybe behind the flip -- is undone only where the
+target holds none of the image or the source's very rows
+(`never_flipped`), an operator's otherwise: never two copies taking writes. A
 directory change is one block: a placement with what goes beside it, its
 file's identity, lineage, quota and hook set -- a promotion's too
 (`place_promoted`), a create dropping what its name kept -- and a tenant
@@ -101,7 +114,7 @@ repairs a failed attach under the claim;
 (`fennec_http::instance`, bound to the file by its inode and birth time,
 never by a Unix device number, which a restart may change); the node deletes it, or follows over it at an attach's 409, only
 while it holds the id recorded (`Tenants::reclaim`, `files`), under its
-slot; no id, never. A row noted under an id is forgotten on its node's
+slot, a follow by its id over a frozen file too; no id, never. A row noted under an id is forgotten on its node's
 word alone, never on a listing that lacks it (`look_at_leftovers`).
 
 **[A tenant's hook secrets are its file's, relayed by the router and kept

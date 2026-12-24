@@ -260,7 +260,7 @@ tried again: add a node, then <code>POST /_shard/replicas</code>.</p>
 placement names — a create taken back (its schema, quota or placement
 refused, say) whose <code>DELETE</code> the node did not take, a create
 whose <code>PUT</code> went unanswered, a move undone whose target kept the
-copy, a move's source that would not go, a copy a failed replica attach
+copy, the image of a move its router stopped in, a move's source that would not go, a copy a failed replica attach
 made or found — is noted in the directory with why, and with the identity
 of the file. Each file on a node has one: 64 random bits, written as 16 hex
 digits and answered as <code>"instance"</code> by a create, an install, a
@@ -328,8 +328,9 @@ stay:</p>
 a repair takes the file back or it is removed. A repair's look forgets a
 file it finds gone, or one the directory now places, so an operator removes
 the rest by hand after looking at it, then runs a repair
-(<code>deploy/RUNBOOK.md</code>, <i>Files left on nodes</i>). Only a tenant left without its replica makes a
-repair answer 502. Tenants left without a copy are counted by
+(<code>deploy/RUNBOOK.md</code>, <i>Files left on nodes</i>). A tenant left without its replica makes a
+repair answer 502, and so does a move it could not undo; a file left does
+not. Tenants left without a copy are counted by
 <code>fennec_router_tenants_unreplicated{region}</code>, which
 <code>FennecTenantsWithoutReplica</code> in <code>deploy/alerts/</code>
 reads.</p>
@@ -345,7 +346,8 @@ and so does its take-back meanwhile: the move waits and asks again, the
 source frozen, for up to <code>--upstream-timeout</code>, and a repair
 keeps the note until the node says the file is gone. A replica's attach that finds a file (409) has it follow only if the
 node finds it still carrying the identity the router recorded for it, such
-as an old primary back from a failover; any other file is judged the same
+as an old primary back from a failover, frozen by a move it was cut off in
+or not; any other file is judged the same
 way as a move's. A node holding a file the router cannot judge is skipped
 when that tenant's replica is placed.</p>
 

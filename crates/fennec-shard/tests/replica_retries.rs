@@ -1805,6 +1805,24 @@ fn write_acme(port: u16, title: &str) -> (u16, String) {
     query(port, "/t/acme/query", &sql)
 }
 
+/// A node's admin call by an operator's hand, its bodies bytes: the status
+/// and the answer's.
+fn by_hand(port: u16, method: &str, target: &str, tag: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(WITHIN)).unwrap();
+    let head = format!(
+        "{method} {target} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer adm-{tag}\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    s.write_all(&[head.as_bytes(), body].concat()).unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let status = std::str::from_utf8(&out[9..12]).unwrap().parse().unwrap();
+    (status, out.split_off(end))
+}
+
 /// Waits until `acme` takes the write of `title` through the router at
 /// `port`, which nobody asks anything of its moves.
 fn until_written(port: u16, title: &str) {
@@ -2024,13 +2042,23 @@ fn a_router_promoted_behind_a_moves_flip_opens_no_second_primary() {
             assert_eq!(move_acme(after, "n2").0, 409);
             assert!(frozen(&n1), "a second primary opened by a move");
             reads(n2.port, "acme", "get notes select title", "\"two\"");
-            // What an operator does, having kept what it wants of it.
-            n2.tenants.delete("acme").unwrap();
+            // What an operator does (`deploy/RUNBOOK.md`, *A move left in
+            // its middle*): the target's copy, ahead, in the source's place.
+            let of = "/_admin/tenants/acme";
+            let file = "/_admin/tenants/acme/file";
+            let (status, image) = by_hand(n2.port, "GET", file, &t2, b"");
+            assert_eq!(status, 200);
+            assert_eq!(by_hand(n1.port, "DELETE", of, &t1, b"").0, 204);
+            assert_eq!(by_hand(n1.port, "PUT", file, &t1, &image).0, 201);
+            assert_eq!(by_hand(n2.port, "DELETE", of, &t2, b"").0, 204);
             repair(after);
         } else {
             until("n2 kept the image", || !n2.holds("acme"));
         }
         until_written(after, "three");
+        let (_, rows) = query(after, "/t/acme/query", "get notes count");
+        let held = format!(r#""count":{}"#, 2 + usize::from(written));
+        assert!(rows.contains(&held), "{rows}");
     }
 }
 
