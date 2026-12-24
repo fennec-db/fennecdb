@@ -51,7 +51,8 @@ fennec-http {{latest}} listening on: http://127.0.0.1:8080  [no auth]</pre>
 <pre data-lang="bash">docker run --rm --name quickstart -v quickstart:/data -p 127.0.0.1:8080:8080 \
   ghcr.io/fennec-db/fennec-server:{{version}} \
   --http 0.0.0.0:8080 --file /data/notes.fennec --studio --insecure</pre>
-<pre data-lang="text" data-label="prints">opened: /data/notes.fennec
+<pre data-lang="text" data-label="prints">running as 65534:65534, started as root (FENNEC_USER)
+opened: /data/notes.fennec
 fennec-server {{version}}: /data/notes.fennec  [sync=250 ms]
 fennec-http {{version}} listening on: http://0.0.0.0:8080  [no auth]</pre>
 <p>A container listens beyond localhost, which the server allows only with a
