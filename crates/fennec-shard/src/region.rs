@@ -1038,7 +1038,10 @@ impl Router {
         if resp.status != 204 && resp.status != 404 {
             return Ok(resp);
         }
-        self.write_dir().remove_tenant(tenant).map_err(internal)?;
+        // And whatever this directory's nodes hold of it, from before it
+        // moved to that region.
+        let left = self.take_back_placed(tenant, &[], Vec::new())?;
+        self.forget_tenant(tenant, &left)?;
         Ok(Response::empty(204))
     }
 
@@ -1339,7 +1342,7 @@ impl Router {
         // is. Unsynced, as every identity is: the release reads it before
         // its block drops it.
         if let Some(id) = crate::instances_at(&crate::fields_of(&frozen)).first() {
-            if let Err(e) = self.write_dir().note_placed(tenant, &from, Some(*id)) {
+            if let Err(e) = self.write_dir().note_placed(tenant, &from, Some(*id), None) {
                 fennec_http::log!("tenant `{tenant}`'s frozen file went unnoted: {e}");
             }
         }
@@ -1519,7 +1522,7 @@ impl Router {
             instances: &copies.source,
         };
         self.write_dir()
-            .remove_tenant_with(tenant, Some(source))
+            .remove_tenant_with(tenant, &[source])
             .map_err(internal)?;
         self.lease_now(&copies.from);
         Ok(self.remove_copies(tenant, &copies))

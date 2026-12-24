@@ -2134,3 +2134,29 @@ fn a_noted_moves_source_that_never_heard_its_thaw_is_thawed_by_a_repair() {
     });
     assert!(write_one(&w, "acme").contains(r#""count":2"#));
 }
+
+/// A tenant at home in a region keeping its own directory, deleted, goes
+/// from the global directory's nodes too, where that directory names a file
+/// of it from before it moved there: the region's router knows of none, and
+/// the name given back forgot it.
+#[test]
+fn a_homed_tenant_deleted_goes_from_the_global_directorys_nodes_too() {
+    let w = World::new("homeddelete");
+    made_in_eu(&w, "acme");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 200, "{body}");
+    w.replicated("acme");
+    // A copy on eu1, down as the tenant left: the directory's own word of it.
+    let token = "adm-homeddelete-eu1";
+    let target = "/_admin/tenants/acme";
+    let (status, made) = call(w.eu1.port, "PUT", target, "", Some(token));
+    assert_eq!(status, 201, "{made}");
+    let id = made.split("\"instance\":\"").nth(1).unwrap();
+    let id = fennec_http::instance::parse(&id[..16]).unwrap();
+    let mut d = Directory::load(Arc::clone(&w.global_db)).unwrap();
+    d.note_placed("acme", "eu1", Some(id), None).unwrap();
+    assert_eq!(w.files_of("acme"), [true, true, true]);
+    let (status, body) = shard(w.global, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    assert_eq!(w.files_of("acme"), [false, false, false]);
+}
