@@ -2002,7 +2002,11 @@ fn a_move_under_way_is_not_undone() {
 /// target took none, or the move never got there, it undoes it by itself.
 #[test]
 fn a_router_promoted_behind_a_moves_flip_opens_no_second_primary() {
-    for (tag, written) in [("pb", true), ("pn", false)] {
+    for (tag, written, gone) in [
+        ("pb", true, false),
+        ("pn", false, false),
+        ("pg", false, true),
+    ] {
         let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
         let (n1, n2) = (node(&t1), node(&t2));
         let p2 = Proxy::to(n2.port);
@@ -2029,8 +2033,14 @@ fn a_router_promoted_behind_a_moves_flip_opens_no_second_primary() {
         let mut taken = fennec_core::prelude::Database::new();
         taken.load(&image).unwrap();
         taken.fork(0xa2).unwrap();
-        let dir = Directory::load(Arc::new(std::sync::RwLock::new(taken))).unwrap();
+        let mut dir = Directory::load(Arc::new(std::sync::RwLock::new(taken))).unwrap();
         assert_eq!(dir.placement("acme").unwrap().node, "n1");
+        if gone {
+            // Nothing answers there again.
+            let mut n = dir.node("n2").unwrap().clone();
+            n.addr = "127.0.0.1:1".into();
+            dir.set_node("n2", n).unwrap();
+        }
         let (after, _) = router_over(dir, false);
         if written {
             // Passed over while the router's own look holds the tenant.
@@ -2052,6 +2062,14 @@ fn a_router_promoted_behind_a_moves_flip_opens_no_second_primary() {
             assert_eq!(by_hand(n1.port, "PUT", file, &t1, &image).0, 201);
             assert_eq!(by_hand(n2.port, "DELETE", of, &t2, b"").0, 204);
             repair(after);
+        } else if gone {
+            until("the target was never named", || {
+                let (_, body) = repair(after);
+                assert!(frozen(&n1), "opened with its target unasked: {body}");
+                body.contains("its target `n2` does not answer")
+            });
+            let (status, body) = call(after, "DELETE", "/_shard/nodes/n2", "");
+            assert!(status < 300, "{status} {body}");
         } else {
             until("n2 kept the image", || !n2.holds("acme"));
         }
