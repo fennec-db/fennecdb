@@ -2055,3 +2055,82 @@ fn a_move_held_between_its_release_and_its_flip_is_noted_there_and_counted_by_no
     assert_eq!(w.globally("acme"), (Some("eu1".into()), false));
     assert!(write_one(&w, "acme").contains(r#""count":3"#));
 }
+
+/// A move across regions whose export failed as its source was cut off --
+/// its image asked for and its thaw both unanswered -- has the source thawed
+/// by the router that froze it once the node answers, with nobody asking:
+/// the global router where the tenant leaves eu, whose directory is its own,
+/// and us's where it leaves us. The global router keeps no note of a move
+/// refused at its export, so its repair asked for no thaw: the tenant was
+/// active in the directory, its node answering every write 503, for good.
+/// The same move goes then.
+#[test]
+fn a_source_of_a_failed_export_is_thawed_by_the_router_that_froze_it() {
+    let w = World::new("exportcut");
+    made_in_eu(&w, "acme");
+    let (_eu2, eu_gate) = eu2_gated(&w);
+    let us3 = node("exportcut-us3");
+    let us_gate = crate::gate::Gate::to(&format!("127.0.0.1:{}", us3.port));
+    let body = format!(
+        r#"{{"addr":"{}","token":"adm-exportcut-us3","region":"us","zone":"us-c"}}"#,
+        us_gate.addr
+    );
+    let (status, answer) = shard(w.global, "PUT", "/_shard/nodes/us3", &body);
+    assert_eq!(status, 201, "{answer}");
+    let moved = |to: &str| shard(w.global, "POST", "/_shard/tenants/acme/move", to);
+    let (status, body) = moved(r#"{"to":"eu2"}"#);
+    assert_eq!(status, 200, "{body}");
+    for (gate, home, to) in [
+        (&eu_gate, "eu2", r#"{"region":"us","to":"us3"}"#),
+        (&us_gate, "@us", r#"{"region":"eu","to":"eu2"}"#),
+    ] {
+        gate.cut("GET /_admin/tenants/acme/file ");
+        gate.cut("POST /_admin/tenants/acme/thaw ");
+        let (status, body) = moved(to);
+        assert_eq!(status, 502, "{body}");
+        assert_eq!(w.globally("acme"), (Some(home.into()), false));
+        let write = r#"put notes {title: "after"}"#;
+        let (status, body) = query(w.global, "acme", write);
+        assert_eq!(status, 503, "{body}");
+        gate.open();
+        until("acme takes writes again", || {
+            query(w.global, "acme", write).0 == 200
+        });
+        until("the same move goes", || {
+            // Its claim held by the look that thawed it, for a moment.
+            let (status, body) = moved(to);
+            assert!(status == 200 || status == 409, "{body}");
+            status == 200
+        });
+    }
+}
+
+/// A move across regions that failed after its export, its source's thaw
+/// unanswered, keeps its note, and a repair of the global router thaws the
+/// source and drops it: that router asks again by itself.
+#[test]
+fn a_noted_moves_source_that_never_heard_its_thaw_is_thawed_by_a_repair() {
+    let w = World::new("notedthaw");
+    made_in_eu(&w, "acme");
+    let (_eu2, gate) = eu2_gated(&w);
+    let (status, body) = shard(
+        w.global,
+        "POST",
+        "/_shard/tenants/acme/move",
+        r#"{"to":"eu2"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    let refusing = crate::refusing::refuse(&w.us_db, "tenants");
+    gate.cut("POST /_admin/tenants/acme/thaw ");
+    let (status, body) = move_to(&w, "acme", "us");
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(w.globally("acme"), (Some("eu2".into()), true));
+    refusing.store(false, Ordering::SeqCst);
+    gate.open();
+    until("a repair finishes undoing the move", || {
+        let (status, body) = shard(w.global, "POST", "/_shard/replicas", "");
+        assert!(status == 200 || status == 502, "{body}");
+        !w.globally("acme").1
+    });
+    assert!(write_one(&w, "acme").contains(r#""count":2"#));
+}

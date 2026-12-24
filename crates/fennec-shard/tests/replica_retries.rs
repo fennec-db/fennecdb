@@ -2003,6 +2003,101 @@ fn a_freeze_landing_after_its_moves_thaw_freezes_nothing() {
     reads(n2.port, "acme", "get notes select title", "\"three\"");
 }
 
+/// What the global router asks of a region's to move `acme` across regions
+/// -- its export, or its thaw: the answer's status line.
+fn asked_across(port: u16, what: &str) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(WITHIN)).unwrap();
+    write!(
+        s,
+        "POST /_shard/tenants/acme/{what} HTTP/1.1\r\nHost: localhost\r\nFennec-Global: 1\r\n\
+         Content-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let out = String::from_utf8_lossy(&out);
+    out.lines().next().unwrap_or("").to_string()
+}
+
+/// An export for a move across regions that failed as its source was cut
+/// off, its thaw never heard: the router that froze the source thaws it once
+/// it answers, with nobody asking -- the global router, told of the refusal,
+/// keeps no note of the move. The directory said the tenant was active, and
+/// its node answered every write 503, for good. An export that succeeded
+/// leaves its source frozen for that move to thaw, as before.
+#[test]
+fn an_export_that_failed_has_its_source_thawed_as_it_answers() {
+    let n1 = node("xt1");
+    let p1 = Proxy::to(n1.port);
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "xt1", "");
+    create_acme(port);
+    p1.arm("GET /_admin/tenants/acme/file ", Act::Refuse, 1);
+    p1.arm("/acme/thaw ", Act::Cut, usize::MAX);
+    let answer = asked_across(port, "export");
+    assert!(answer.contains(" 502 "), "{answer}");
+    assert!(frozen(&n1));
+    assert_eq!(write_acme(port, "refused").0, 503);
+    p1.disarm("/acme/thaw ");
+    until_written(port, "two");
+    let (_, shown) = call(port, "GET", "/_shard/tenants/acme", "");
+    assert!(shown.contains(r#""state":"active""#), "{shown}");
+
+    let answer = asked_across(port, "export");
+    assert!(answer.contains(" 200 "), "{answer}");
+    let (status, body) = repair(port);
+    assert_eq!(status, 200, "{body}");
+    assert!(frozen(&n1), "thawed under its move");
+    let answer = asked_across(port, "thaw");
+    assert!(answer.contains(" 200 "), "{answer}");
+    assert_eq!(write_acme(port, "three").0, 200);
+}
+
+/// An export whose freeze its source answered nothing to, delivered once
+/// the export was undone, freezes nothing, as a move's does: the thaw named
+/// it. Landing after it, it froze the tenant for good.
+#[test]
+fn an_exports_freeze_landing_after_its_thaw_freezes_nothing() {
+    let n1 = node("xz1");
+    let p1 = Proxy::to(n1.port);
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "xz1", "");
+    create_acme(port);
+    p1.arm("/acme/freeze ", Act::Late, 1);
+    let answer = asked_across(port, "export");
+    assert!(answer.contains(" 502 "), "{answer}");
+    let answered = p1.late();
+    assert!(!frozen(&n1), "the late freeze landed: {answered}");
+    assert_eq!(write_acme(port, "two").0, 200);
+}
+
+/// An export of a tenant whose move across regions landed is refused, its
+/// source left frozen for that move's finish, which goes forward: failing,
+/// it thawed the source, whose writes the finish then lost.
+#[test]
+fn an_export_beside_a_move_that_landed_thaws_nothing() {
+    let n1 = node("xn1");
+    let p1 = Proxy::to(n1.port);
+    let mut dir = Directory::in_memory();
+    let noted = fennec_shard::directory::Move {
+        tenant: "acme".into(),
+        source: "eu".into(),
+        region: "us".into(),
+        ..Default::default()
+    };
+    dir.note_move(&noted).unwrap();
+    dir.move_landed("acme", &Default::default()).unwrap();
+    let (port, _) = router_over(dir, false);
+    put_node(port, "n1", &p1.addr, "xn1", "");
+    create_acme(port);
+    n1.tenants.freeze("acme").unwrap();
+    p1.arm("GET /_admin/tenants/acme/file ", Act::Refuse, 1);
+    let answer = asked_across(port, "export");
+    assert!(frozen(&n1), "{answer}");
+    assert!(answer.contains(" 409 "), "{answer}");
+}
+
 /// A source cut off as its move failed, failed over, and back: its file,
 /// frozen since, follows the tenant's new primary as any old primary's
 /// does, by the identity the router recorded for it. Refused as frozen, a

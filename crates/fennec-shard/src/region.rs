@@ -1287,8 +1287,20 @@ impl Router {
 
     /// Freezes `tenant` on its node and takes its image, marked moving
     /// here: the image, its quota, its node and its hook secrets, whole,
-    /// where it holds any. Thawed again where it fails.
+    /// where it holds any.
+    ///
+    /// Thawed again where it fails, and where the source does not hear it,
+    /// marked with what this router thaws it by once it answers
+    /// ([`Router::undo_moves`]): the global router drops its note of a move
+    /// whose export was refused, so nothing else asks again. Its image went
+    /// nowhere, so no note of this move says it landed; and one that landed
+    /// before it, whose source stands frozen until its finish, is refused
+    /// here, or its failing would thaw that source.
     fn export_held(&self, tenant: &str) -> Outcome<Exported> {
+        let landed = |d: &Directory| d.move_of(tenant).is_some_and(|m| m.landed.is_some());
+        if landed(&self.read_dir()) || self.global.as_ref().is_some_and(|g| landed(&read(g))) {
+            return Err(unfinished(tenant));
+        }
         // A move inside this directory left in its middle is undone first,
         // its mark replaced by this one's.
         self.undo_move(tenant, true)?;
@@ -1302,20 +1314,24 @@ impl Router {
         self.write_dir()
             .place(tenant, &from, State::Moving)
             .map_err(internal)?;
+        // The freeze is this export's, as a move's is its own
+        // (`Tenants::freeze_as`): thawed by it, a freeze still on its way
+        // to a node cut off lands on nothing.
+        let id = fennec_http::replication::fresh_id();
         let thaw = |why: Fail| -> Fail {
-            let _ = self
-                .pool
-                .call(&src.addr, "POST", &format!("{base}/thaw"), &src.token, b"");
-            let _ = self.write_dir().place(tenant, &from, State::Active);
+            if let Err(Fail(_, w)) = self.thaw_source(tenant, &from, id, None) {
+                let marked = self.write_dir().place_moving(tenant, &from, id, None);
+                let then = match marked {
+                    Ok(()) => format!("thawed once `{from}` answers"),
+                    Err(e) => format!("thaw it there by hand, as that was not recorded: {e}"),
+                };
+                fennec_http::log!(
+                    "tenant `{tenant}`'s export is undone but for its source: {w}; {then}"
+                );
+            }
             why
         };
-        let freeze = self.pool.call(
-            &src.addr,
-            "POST",
-            &format!("{base}/freeze"),
-            &src.token,
-            b"",
-        );
+        let freeze = self.as_holder(&src, "POST", &format!("{base}/freeze"), Some(id), b"");
         let frozen = expect(freeze, 200, &from).map_err(thaw)?;
         // The identity the source carries frozen, where its node names one:
         // what its file is noted by where it will not go once the tenant has
@@ -1743,7 +1759,8 @@ impl Router {
         };
         let (image, quota, source, hooks) = match exported {
             Ok(exported) => exported,
-            // Thawed where it failed ([`Self::export_held`]).
+            // Thawed where it failed, by the router that froze it
+            // ([`Self::export_held`]), heard or not.
             Err(Unmet::Refused(f)) => {
                 forget();
                 return Err(f);
