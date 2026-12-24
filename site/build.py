@@ -449,6 +449,21 @@ def headings(body):
 LINK_RE = re.compile(r'(href=")(?!https?:|mailto:|data:|#)([^"#]*?)\.html(#[^"]*)?(")')
 
 
+# A file a page loads, as a tag names it: `href="./styles.css"`,
+# `src="../images/studio-grid-dark.webp"`.
+ASSET_RE = re.compile(r'(?P<at><[a-z][^<>]*?\s(?:href|src)="(?:\.{1,2}/)*)(?P<name>[^"?#:]+)"')
+
+
+def hashed_names(page, assets):
+    """`page` with the files its tags load named by their hash (`assets`,
+    plain name to hashed), and its text as written. The docs are full of
+    those names: `./fennec.js` in an example is the client's module, where
+    the site's own `fennec.js` draws the mark, and while every place of a
+    page was rewritten each sample importing the client named the drawing's
+    file, `fennec.<hash>.js`, which no package holds."""
+    return ASSET_RE.sub(lambda m: f'{m["at"]}{assets.get(m["name"], m["name"])}"', page)
+
+
 def clean_links(html):
     def sub(m):
         open_, path, frag, close = m.group(1), m.group(2), m.group(3) or "", m.group(4)
@@ -569,8 +584,11 @@ def filled(raw, page=None):
     number wherever the page says `{{version}}`, from the one place
     `make version` writes it (the workspace's Cargo.toml), so a release moves
     the install lines, the image's tag and the sample output with it; the
-    docs index's map of every page; the HTTP endpoint page's tabs of
-    languages; and, for a page that was split (`page` is its NAV key), the
+    docs index's map of every page; `{{latest}}`, the release GitHub calls
+    Latest, which the scripts, Homebrew and a package manager asked for no
+    version give and whose number their programs print -- the workspace's
+    own, or at a candidate the release before it; the HTTP endpoint page's
+    tabs of languages; and, for a page that was split (`page` is its NAV key), the
     script that sends a reader to where a section went (`{{moved_script}}`);
     and a FennecQL example's tabs of the same query in each SDK's builder
     (`{{builder "case" ...}}` over the block, `builder_tabs.py`), each case
@@ -592,7 +610,15 @@ def filled(raw, page=None):
             ) if candidate else ""
     sums = (f" (in release {app}'s, not the candidate's: the first line takes "
             f"<code>https://github.com/fennec-db/fennecdb/releases/download/v{app}/SHA256SUMS</code>)") if candidate else ""
+    v = workspace_version()
+    install = (f"The scripts, Homebrew and a package manager asked for no version install release <b>{app}</b>, "
+               f"GitHub's Latest, and print its number. The .deb, .rpm, tarball and image lines here are "
+               f"<b>{v}</b>'s, a release candidate, which the scripts install too with "
+               f"<code>FENNEC_VERSION={v}</code>.") if candidate else (
+               f"The commands here install release <b>{v}</b>, so what they print is what that release prints.")
     return (raw.replace("{{app_note}}", note).replace("{{app_sums}}", sums)
+               .replace("{{install_note}}", install)
+               .replace("{{latest}}", app)
                .replace("{{app_version}}", app)
                .replace("{{version}}", workspace_version())
                .replace("{{docs_map}}", docs_map()))
@@ -3017,9 +3043,9 @@ def build():
     # to import, so they have to keep resolving; the hashed copies are what
     # the site itself loads, and those can be cached forever. Only the hashed
     # pair is minified -- whoever follows a link from the docs gets readable
-    # source. They are deliberately kept out of `assets`: that dict drives a
-    # page-wide replace and the docs are full of `./fennec.js` inside code
-    # examples, which must not be rewritten.
+    # source. They are kept out of `assets`, which names what a page's own
+    # tags load (`hashed_names`): the playground's script takes the engine
+    # by its hashed name, and a link to the stable module stays one.
     #
     # fennec.js imports builder.js and http.js, and client.js the two of
     # them: each module's hashed copy imports the others' hashed copies,
@@ -3201,8 +3227,7 @@ def build():
         page = page.replace("{{scarp}}", SCARP)
         page = page.replace("{{mark}}", MARK).replace("{{mark_detail}}", MARK_DETAIL)
 
-        for plain, hashed in assets.items():
-            page = page.replace(plain, hashed)
+        page = hashed_names(page, assets)
         page = clean_links(page)
 
         dest = os.path.join(OUT, key + ".html")
