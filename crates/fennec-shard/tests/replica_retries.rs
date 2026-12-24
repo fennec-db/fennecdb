@@ -121,6 +121,12 @@ enum Act {
     /// it go, then sends the rest: an install the node takes its time over,
     /// whose answer the router never hears.
     Stall,
+    /// Ends the connection with nothing said, the node never told: a cut.
+    Cut,
+    /// [`Act::Cut`], the request sent on once the test lets it go and its
+    /// answer kept ([`Proxy::late`]): what a connection sends again to a
+    /// node it reaches at last, its router's end long closed.
+    Late,
 }
 
 struct Rule {
@@ -135,6 +141,8 @@ struct Rules {
     list: Vec<Rule>,
     /// Every request line it read.
     seen: Vec<String>,
+    /// The status lines a node answered what came to it late with.
+    late: Vec<String>,
     /// The answers swallowed and held until released.
     holding: usize,
     released: bool,
@@ -187,6 +195,17 @@ impl Proxy {
     fn seen(&self, what: &str) -> usize {
         let r = self.rules.0.lock().unwrap();
         r.seen.iter().filter(|l| l.contains(what)).count()
+    }
+
+    /// The status line the node answered the request held for it with
+    /// ([`Act::Late`]), let go here.
+    fn late(&self) -> String {
+        self.release();
+        let answered = || self.rules.0.lock().unwrap().late.first().cloned();
+        until("the request held never reached the node", || {
+            answered().is_some()
+        });
+        answered().unwrap()
     }
 
     /// Waits until an answer is swallowed and held.
@@ -290,6 +309,17 @@ fn serve(mut client: TcpStream, target: &str, rules: &Shared) {
                 let _ = server.write_all(&sent[half..]);
                 let _ = server.read_to_end(&mut Vec::new());
             }
+        }
+        Some(Act::Cut) => {}
+        Some(Act::Late) => {
+            let _ = client.shutdown(Shutdown::Both);
+            held_until_released(rules);
+            let answer = asked_of(target, &bytes).unwrap_or_default();
+            let line = String::from_utf8_lossy(&answer)
+                .lines()
+                .next()
+                .map(str::to_string);
+            rules.0.lock().unwrap().late.push(line.unwrap_or_default());
         }
         // Carried on as it comes, so a stream -- a replica following the
         // node through it -- flows; the node asked to close after, so no
@@ -665,7 +695,7 @@ fn a_follow_and_a_promotion_change_a_files_identity() {
     assert_eq!(n2.tenants.close_idle(std::time::Duration::ZERO), 1);
     assert_eq!(n2.tenants.instance("acme"), Some(promoted));
     // A freeze, a move's, answers the one it carries.
-    let frozen = n2.tenants.freeze_as("acme").unwrap();
+    let frozen = n2.tenants.freeze_as("acme", None).unwrap();
     n2.tenants.thaw("acme").unwrap();
     assert_eq!(frozen, Some(promoted));
     reads(n2.port, "acme", "get notes select title", "\"one\"");
@@ -1756,4 +1786,295 @@ fn a_deleted_tenants_standby_copy_that_stayed_is_reported() {
         "{body}"
     );
     assert!(n2.holds("acme"), "the repair took the copy off");
+}
+
+/// Whether `acme`'s file on `nd` is frozen.
+fn frozen(nd: &Node) -> bool {
+    nd.tenants.get("acme").is_ok_and(|t| t.is_frozen())
+}
+
+/// `acme` asked to move to `to`: the status and the answer.
+fn move_acme(port: u16, to: &str) -> (u16, String) {
+    let body = format!(r#"{{"to":"{to}"}}"#);
+    call(port, "POST", "/_shard/tenants/acme/move", &body)
+}
+
+/// A write to `acme` through the router at `port`.
+fn write_acme(port: u16, title: &str) -> (u16, String) {
+    let sql = format!(r#"put notes {{title: "{title}"}}"#);
+    query(port, "/t/acme/query", &sql)
+}
+
+/// Waits until `acme` takes the write of `title` through the router at
+/// `port`, which nobody asks anything of its moves.
+fn until_written(port: u16, title: &str) {
+    let mut last = String::new();
+    until("acme took no write again", || {
+        let (status, body) = write_acme(port, title);
+        if last != body {
+            eprintln!("a write of {title}: {status} {body}");
+            last = body;
+        }
+        status == 200
+    });
+}
+
+/// A move that failed as its source was cut off, its thaw never heard: the
+/// source stays frozen, and the router thaws it once it answers, with
+/// nobody asking. The directory said the tenant was active there, and its
+/// node answered every write 503, for good. The replica the move took off
+/// its target first is given again.
+#[test]
+fn a_source_that_never_heard_its_thaw_is_thawed_as_it_answers() {
+    let (n1, n2) = (node("th1"), node("th2"));
+    let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
+    let port = router();
+    put_node(port, "n1", &p1.addr, "th1", "");
+    put_node(port, "n2", &p2.addr, "th2", "");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    p2.arm("PUT /_admin/tenants/acme/file ", Act::Refuse, 1);
+    p1.arm("/acme/thaw ", Act::Cut, usize::MAX);
+    let (status, body) = move_acme(port, "n2");
+    assert_eq!(status, 502, "{body}");
+    assert!(frozen(&n1));
+    assert_eq!(write_acme(port, "refused").0, 503);
+    p1.disarm("/acme/thaw ");
+    until_written(port, "two");
+    assert!(!frozen(&n1));
+    let (_, shown) = call(port, "GET", "/_shard/tenants/acme", "");
+    assert!(shown.contains(r#""state":"active""#), "{shown}");
+    until("acme was given no replica again", || {
+        placed(port, "acme") == ("n1".into(), Some("n2".into()))
+    });
+    reads(n2.port, "acme", "get notes select title", "\"two\"");
+    assert_eq!(files_left(port), 0);
+}
+
+/// A move whose freeze its source answered nothing to, delivered once the
+/// move was undone -- a connection sends its bytes again for minutes to a
+/// node cut off, closed at the router or not -- freezes nothing: the thaw
+/// named the move. Landing after it, it froze the tenant with no move under
+/// way, and no router knew.
+#[test]
+fn a_freeze_landing_after_its_moves_thaw_freezes_nothing() {
+    let (n1, n2) = (node("fz1"), node("fz2"));
+    let p1 = Proxy::to(n1.port);
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "fz1", "");
+    put_node(port, "n2", &format!("127.0.0.1:{}", n2.port), "fz2", "");
+    create_acme(port);
+    p1.arm("/acme/freeze ", Act::Late, 1);
+    let (status, body) = move_acme(port, "n2");
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(write_acme(port, "two").0, 200);
+    let answered = p1.late();
+    assert!(!frozen(&n1), "the late freeze landed: {answered}");
+    assert_eq!(write_acme(port, "three").0, 200);
+    assert!(answered.contains(" 409 "), "{answered}");
+    // The next move of it is another, which freezes its source as ever.
+    let (status, body) = move_acme(port, "n2");
+    assert_eq!(status, 200, "{body}");
+    reads(n2.port, "acme", "get notes select title", "\"three\"");
+}
+
+/// A source cut off as its move failed, failed over, and back: its file,
+/// frozen since, follows the tenant's new primary as any old primary's
+/// does, by the identity the router recorded for it. Refused as frozen, a
+/// move under way that no router was making, every repair met the same 409
+/// and the tenant had no replica until an operator came.
+#[test]
+fn a_source_left_frozen_and_failed_over_is_its_tenants_replica_again() {
+    let (n1, n2, n3) = (node("ff1"), node("ff2"), node("ff3"));
+    let (p1, p3) = (Proxy::to(n1.port), Proxy::to(n3.port));
+    let port = router();
+    put_node(port, "n1", &p1.addr, "ff1", "");
+    put_node(port, "n2", &format!("127.0.0.1:{}", n2.port), "ff2", "");
+    put_node(port, "n3", &p3.addr, "ff3", "");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+    // The third node holds a file of it, no place for its replica.
+    n3.tenants.create("acme").unwrap();
+    p1.arm("/acme/thaw ", Act::Cut, usize::MAX);
+    let (status, body) = move_acme(port, "n3");
+    assert_eq!(status, 409, "{body}");
+    assert!(frozen(&n1));
+    let (status, body) = call(port, "POST", "/_shard/nodes/n1/failover", "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme"), ("n2".into(), None));
+    assert_eq!(write_acme(port, "two").0, 200);
+    p1.disarm("/acme/thaw ");
+    let (_, body) = repair(port);
+    assert_eq!(
+        placed(port, "acme"),
+        ("n2".into(), Some("n1".into())),
+        "{body}"
+    );
+    reads(n1.port, "acme", "get notes select title", "\"two\"");
+    assert_eq!(p1.seen("/acme/thaw "), 1, "thawed where it is not placed");
+}
+
+/// A router stopped in the middle of a move inside its directory -- its
+/// source frozen, its image installed or not -- and started again: the
+/// router started undoes the move at its start, with nobody asking. The
+/// source takes writes, the target's image is gone, and the same move goes.
+/// Left to an operator, who was told to move the tenant again, that move
+/// met the image the first one left, unnoted, and failed.
+#[test]
+fn a_move_its_router_stopped_in_is_undone_by_the_router_started_after() {
+    let (n1, n2) = (node("sm1"), node("sm2"));
+    for (step, title) in [("frozen", "two"), ("installed", "three")] {
+        let dir = Directory::in_memory();
+        let db = Arc::clone(dir.db());
+        let (before, stopped) = router_over(dir, false);
+        put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), "sm1", "");
+        put_node(before, "n2", &format!("127.0.0.1:{}", n2.port), "sm2", "");
+        create_acme(before);
+        stopped.stop_moves_at(step);
+        let (status, body) = move_acme(before, "n2");
+        assert_eq!(status, 500, "{body}");
+        assert!(body.contains(&format!("after `{step}`")), "{body}");
+        assert!(frozen(&n1), "{step}");
+        assert_eq!(n2.holds("acme"), step == "installed");
+
+        let (after, router) = router_over(Directory::load(db).unwrap(), false);
+        until_written(after, title);
+        until("the move never ended", || !router.claimed("acme"));
+        assert!(!n2.holds("acme"), "{step}: the target kept the image");
+        assert_eq!(files_left(after), 0, "{step}");
+        let (status, body) = move_acme(after, "n2");
+        assert_eq!(status, 200, "{step}: {body}");
+        reads(n2.port, "acme", "get notes select title", title);
+        assert!(!n1.holds("acme"), "{step}");
+        let (status, body) = call(after, "DELETE", "/_shard/tenants/acme", "");
+        assert_eq!(status, 204, "{step}: {body}");
+    }
+}
+
+/// A move under way is never undone under it: a repair as its image is
+/// going across names no move left and thaws nothing, and the move goes.
+#[test]
+fn a_move_under_way_is_not_undone() {
+    let (n1, n2) = (node("uw1"), node("uw2"));
+    let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "uw1", "");
+    put_node(port, "n2", &p2.addr, "uw2", "");
+    create_acme(port);
+    p2.arm("PUT /_admin/tenants/acme/file ", Act::Hold, 1);
+    let moved = std::thread::spawn(move || move_acme(port, "n2"));
+    p2.wait_holding();
+    let (_, body) = repair(port);
+    assert!(!body.contains("its move is not undone"), "{body}");
+    assert_eq!(p1.seen("/acme/thaw "), 0, "thawed under its move");
+    assert!(frozen(&n1));
+    p2.release();
+    let (status, body) = moved.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme").0, "n2");
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+}
+
+/// A standby router promoted behind a move's flip -- its directory taken
+/// while the move was under way, the router it takes over from stopped once
+/// it had pointed the tenant at the target -- opens no write on the source
+/// while the target holds rows the source does not: it says so, for an
+/// operator, and undoes the move once the target's copy is gone. Where the
+/// target took none, or the move never got there, it undoes it by itself.
+#[test]
+fn a_router_promoted_behind_a_moves_flip_opens_no_second_primary() {
+    for (tag, written) in [("pb", true), ("pn", false)] {
+        let (t1, t2) = (format!("{tag}1"), format!("{tag}2"));
+        let (n1, n2) = (node(&t1), node(&t2));
+        let p2 = Proxy::to(n2.port);
+        let dir = Directory::in_memory();
+        let db = Arc::clone(dir.db());
+        // A primary router's directory is on a history of its own.
+        db.write().unwrap().fork(0xa1).unwrap();
+        let (before, stopped) = router_over(dir, false);
+        put_node(before, "n1", &format!("127.0.0.1:{}", n1.port), &t1, "");
+        put_node(before, "n2", &p2.addr, &t2, "");
+        create_acme(before);
+        p2.arm("/acme/digest ", Act::Hold, 1);
+        stopped.stop_moves_at("flipped");
+        let moved = std::thread::spawn(move || move_acme(before, "n2"));
+        p2.wait_holding();
+        let image = db.read().unwrap().snapshot();
+        p2.release();
+        let (status, body) = moved.join().unwrap();
+        assert!(body.contains("after `flipped`"), "{status} {body}");
+        if written {
+            assert_eq!(write_acme(before, "two").0, 200);
+        }
+
+        let mut taken = fennec_core::prelude::Database::new();
+        taken.load(&image).unwrap();
+        taken.fork(0xa2).unwrap();
+        let dir = Directory::load(Arc::new(std::sync::RwLock::new(taken))).unwrap();
+        assert_eq!(dir.placement("acme").unwrap().node, "n1");
+        let (after, _) = router_over(dir, false);
+        if written {
+            // Passed over while the router's own look holds the tenant.
+            until("the move left was never named", || {
+                let (_, body) = repair(after);
+                assert!(frozen(&n1), "a second primary opened: {body}");
+                body.contains("its move to `n2` may have been done")
+            });
+            assert_eq!(move_acme(after, "n2").0, 409);
+            assert!(frozen(&n1), "a second primary opened by a move");
+            reads(n2.port, "acme", "get notes select title", "\"two\"");
+            // What an operator does, having kept what it wants of it.
+            n2.tenants.delete("acme").unwrap();
+            repair(after);
+        } else {
+            until("n2 kept the image", || !n2.holds("acme"));
+        }
+        until_written(after, "three");
+    }
+}
+
+/// A tenant a stopped router left in the middle of a move, deleted or
+/// failed over before the move is undone, leaves the move's image noted
+/// under the identity it was proposed, which a repair has its node take
+/// back. Unnoted, it was a file nobody knew of, no place for the tenant's
+/// replica nor for the name made again.
+#[test]
+fn a_tenant_gone_from_a_stopped_move_leaves_its_image_to_be_taken_back() {
+    let (n1, n2, n3) = (node("gm1"), node("gm2"), node("gm3"));
+    let p1 = Proxy::to(n1.port);
+    for (gone, what) in [
+        ("/_shard/tenants/acme", "DELETE"),
+        ("/_shard/nodes/n1/failover", "POST"),
+    ] {
+        let dir = Directory::in_memory();
+        let db = Arc::clone(dir.db());
+        let (before, stopped) = router_over(dir, true);
+        put_node(before, "n1", &p1.addr, "gm1", "");
+        put_node(before, "n3", &format!("127.0.0.1:{}", n3.port), "gm3", "");
+        create_acme(before);
+        assert_eq!(placed(before, "acme").1.as_deref(), Some("n3"));
+        reads(n3.port, "acme", "get notes select title", "\"one\"");
+        put_node(before, "n2", &format!("127.0.0.1:{}", n2.port), "gm2", "");
+        stopped.stop_moves_at("installed");
+        let (status, body) = move_acme(before, "n2");
+        assert_eq!(status, 500, "{body}");
+        p1.arm("/acme/thaw ", Act::Cut, usize::MAX);
+        let (after, _) = router_over(Directory::load(db).unwrap(), true);
+        // 409 while the router looks at the move.
+        until("acme never went", || {
+            matches!(call(after, what, gone, "").0, 200 | 204)
+        });
+        assert!(n2.holds("acme"));
+        assert_eq!(files_left(after), 1, "{what}");
+        until("n2 kept the image", || {
+            repair(after);
+            files_left(after) == 0
+        });
+        p1.disarm("/acme/thaw ");
+        match what {
+            "DELETE" => assert!(!n2.holds("acme")),
+            _ => assert_eq!(placed(after, "acme").0, "n3"),
+        }
+    }
 }

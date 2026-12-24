@@ -31,7 +31,7 @@ use crate::sse::Hub;
 use fennec_core::engine::PinnedImage;
 use fennec_core::history::History;
 use fennec_core::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -122,7 +122,15 @@ impl From<Refused> for Kept {
 pub(crate) struct Fence {
     gate: RwLock<()>,
     frozen: AtomicBool,
+    /// The move whose freeze stands, 0 for one naming none
+    /// ([`Tenants::freeze_as`]).
+    by: AtomicU64,
 }
+
+/// How many moves undone a node remembers by name ([`Tenants::thaw_as`]):
+/// a freeze comes late by as long as its connection's bytes are sent again
+/// for, minutes, and a router makes one move of a tenant at a time.
+const UNDONE_KEPT: usize = 1024;
 
 impl Fence {
     /// Holds the tenant against `freeze` while a write is under way.
@@ -773,6 +781,9 @@ pub struct Tenants {
     /// never left waiting on the holder's `<file>.lock` nor answered as if
     /// the file it may yet put in place were gone.
     claims: Mutex<Vec<(String, &'static str)>>,
+    /// The moves a thaw ended here, the last [`UNDONE_KEPT`]: a freeze of
+    /// one landing after its thaw is refused ([`Tenants::freeze_as`]).
+    undone: Mutex<VecDeque<u64>>,
 }
 
 /// A tenant's `last_used` where no request has used it since it opened:
@@ -898,6 +909,7 @@ impl Tenants {
             hooks,
             syncs: syncs::Syncs::default(),
             claims: Mutex::new(Vec::new()),
+            undone: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -1650,7 +1662,11 @@ impl Tenants {
     /// -- an old primary back from a failover -- follow the tenant's new
     /// primary: an identity goes with every change of what the file is (a
     /// follow puts the old one away, a promotion voids it), so one a router
-    /// recorded never names a live primary another placed since.
+    /// recorded never names a live primary another placed since. So it is
+    /// made over a frozen file too, a follow naming none refused there: a
+    /// move's source its router could not thaw -- cut off, then failed over
+    /// -- is the tenant's old primary as any is, and refused as frozen it
+    /// was no copy again until its node restarted.
     ///
     /// `reader` marks the copy a read replica's, kept in `.follows`: its
     /// stream says so, and no hook's answer at its primary waits for it.
@@ -1724,7 +1740,7 @@ impl Tenants {
                 // its follower running and its `.follows` recorded.
                 let steering = t.steer();
                 let again = t.read().history().following && self.upstream_of(name) == wanted;
-                let is_frozen = !again && t.is_frozen();
+                let is_frozen = !again && named.is_none() && t.is_frozen();
                 if again || is_frozen {
                     crate::held::taken_back(&t.db);
                 }
@@ -2772,7 +2788,7 @@ impl Tenants {
     /// Stops writes to a tenant and waits for the ones in flight: once it
     /// returns, the database will not change until `thaw`.
     pub fn freeze(&self, name: &str) -> std::result::Result<(), Refused> {
-        self.freeze_as(name).map(|_| ())
+        self.freeze_as(name, None).map(|_| ())
     }
 
     /// [`Self::freeze`], answering the file's identity: what a router
@@ -2780,16 +2796,61 @@ impl Tenants {
     /// once the move is done. One is minted where the file has none -- made
     /// before identities -- as nothing but this answer names it: a move
     /// thawed leaves it known to no router.
-    pub fn freeze_as(&self, name: &str) -> std::result::Result<Option<u64>, Refused> {
+    ///
+    /// The freeze is its move's, `of`, the identity its router proposes for
+    /// the move's image: refused once a thaw named that move
+    /// ([`Self::thaw_as`]). A request a node cut off never answered is sent
+    /// again by its connection for minutes, the router's end closed or not:
+    /// landing after the thaw that undid its move, it froze the tenant with
+    /// no move under way and no router to say so.
+    pub fn freeze_as(
+        &self,
+        name: &str,
+        of: Option<u64>,
+    ) -> std::result::Result<Option<u64>, Refused> {
         let t = self.get(name)?;
-        t.fence.frozen.store(true, Ordering::SeqCst);
+        {
+            // One step with a thaw's.
+            let undone = self.undone.lock().unwrap_or_else(|e| e.into_inner());
+            if of.is_some_and(|id| undone.contains(&id)) {
+                return Err(Refused(
+                    409,
+                    format!("tenant `{name}` is not frozen: its move was undone before this came"),
+                ));
+            }
+            t.fence.by.store(of.unwrap_or(0), Ordering::SeqCst);
+            t.fence.frozen.store(true, Ordering::SeqCst);
+        }
         drop(t.fence.gate.write().unwrap_or_else(|e| e.into_inner()));
         Ok(self.identity(name, true))
     }
 
+    /// Has the tenant take writes again, whoever froze it.
     pub fn thaw(&self, name: &str) -> std::result::Result<(), Refused> {
+        self.thaw_as(name, None).map(|_| ())
+    }
+
+    /// [`Self::thaw`], ending the freeze of the move `of` alone where it
+    /// names one, and any of it that comes after ([`Self::freeze_as`]):
+    /// whether another's stands. One a router sent for a move it undid may
+    /// land as late as a freeze, in the middle of the tenant's next move,
+    /// whose source then took writes its image held none of, lost at the
+    /// flip.
+    pub fn thaw_as(&self, name: &str, of: Option<u64>) -> std::result::Result<bool, Refused> {
         let t = self.get(name)?;
-        t.fence.frozen.store(false, Ordering::SeqCst);
+        {
+            let mut undone = self.undone.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(id) = of {
+                if undone.len() >= UNDONE_KEPT {
+                    undone.pop_front();
+                }
+                undone.push_back(id);
+                if t.is_frozen() && t.fence.by.load(Ordering::SeqCst) != id {
+                    return Ok(true);
+                }
+            }
+            t.fence.frozen.store(false, Ordering::SeqCst);
+        }
         // A move undone leaves the source to run the slot it passed over
         // while frozen: looked at now, not a minute on -- and named in the
         // hint again where a delete refused had it leave.
@@ -2797,7 +2858,7 @@ impl Tenants {
             let held = usize::from(t.read().holds_schedules());
             node.woken(name, held);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// One sweep of `name`'s rows past their time, now: the sweeper's a
