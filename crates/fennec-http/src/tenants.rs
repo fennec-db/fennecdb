@@ -450,7 +450,7 @@ fn finished(file: &Path, named: &Path, refused: &mut Vec<PathBuf>) -> bool {
 
 /// [`Tenants::half_swapped`] under the tenant's lock its caller holds:
 /// an install's, which holds it from before its image is taken until its
-/// rename.
+/// rename, and a create's, until its open's end.
 fn half_swapped_held(
     name: &str,
     path: &Path,
@@ -1659,10 +1659,10 @@ impl Tenants {
     /// to follow, which it answers with (its old one gone and the new one
     /// there in one rename, just before `.follows` says so,
     /// [`instance::turn`]): before then it may have been a file a router
-    /// left, and noted under the identity it had. One the follow gave up on
-    /// once `.follows` was in place -- its open failed -- is left none, as a
-    /// reclaim naming the follow's would take it with whatever keeps it from
-    /// opening. One minted where none is `proposed`; a proposal is
+    /// left, and noted under the identity it had. A file whose open then
+    /// fails is left none: what keeps it from opening is an operator's to
+    /// see, and a reclaim naming the follow's identity would take it. One is
+    /// minted where none is `proposed`; a proposal is
     /// the identity of the file the router's own `PUT` made, kept only where
     /// the file carried it as the follow began, and none given otherwise.
     /// A follow the router gave up on and noted under it may land late,
@@ -1823,17 +1823,16 @@ impl Tenants {
             }
             // Its file's lock before anything of it changes, as a delete
             // takes it, and kept through the open: a compact beside may hold
-            // the database, and its sink, past the release, and its swap
-            // wrote back the identity turned here meanwhile. And one another
-            // process has open is refused as it was, its identity kept.
+            // the database, and its sink, past the release, its swap writing
+            // the identity it read before the turn back after it. And a file
+            // another process has open is refused as it was, identity and
+            // all.
             let lock = hold_tenant(name, &path)?;
             self.put_away_hooks(name)?;
             record(None)?;
-            let t = self
-                .open_as(name, &path, lock, true, None)
-                .inspect_err(|_| {
-                    let _ = instance::put_away(&self.dir, name);
-                })?;
+            let t = self.open_as(name, &path, lock, true).inspect_err(|_| {
+                let _ = instance::put_away(&self.dir, name);
+            })?;
             *held = Held::Open(t);
             Ok(give(held))
         });
@@ -1868,23 +1867,36 @@ impl Tenants {
             // every request for the name with it, then answered 500.
             let _claim = self.claim(name, "made")?;
             self.refuse_if_shutting_down()?;
+            // Its lock from here to its open's end, which holds it on.
+            let lock = hold_tenant(name, &path)?;
+            // A tenant a power cut left half swapped, its name gone and its
+            // swap's image beside it, is met first ([`half_swapped_held`]):
+            // taken by the create's open, it answered as a new tenant with
+            // the old one's rows, its identity put away before it.
+            if half_swapped_held(name, &path, "create")?.is_some() {
+                return Err(finished_there(name));
+            }
             // An identity a file of the name left -- a binary from before
             // this one deleting it -- names another file, and goes before
             // this one is made, where a file system that keeps no birth
             // time could give it that one's inode ([`instance`]).
-            // A tenant a power cut left half swapped, its name gone and its
-            // swap's image beside it, is met first ([`Self::half_swapped`]):
-            // taken by the create's open, it answered as a new tenant with
-            // the old one's rows, this put away before it.
-            if self.half_swapped(name, &path, "create")?.is_some() {
-                return Err(finished_there(name));
-            }
             self.put_away(name)?;
-            let id = (!self.standby()).then(|| proposed.unwrap_or_else(fresh_id));
-            let lock = hold_tenant(name, &path)?;
-            let t = self.open_as(name, &path, lock, false, id)?;
+            // Made beside, empty, as the open would make it, and given its
+            // identity before it has the name ([`instance::stamp_beside`]);
+            // where an install writes, whose leftovers a start sweeps.
+            let unmade =
+                |e: std::io::Error| Refused(500, format!("could not make tenant `{name}`: {e}"));
+            let file = fennec_core::fs::resolved(&path);
+            let beside = fennec_core::fs::beside(&file, "importing");
+            drop(fennec_core::fs::create_private(&beside).map_err(unmade)?);
+            let id = proposed.unwrap_or_else(fresh_id);
+            let id = (!self.standby())
+                .then(|| instance::stamp_beside(&self.dir, name, &beside, id))
+                .and_then(|given| self.given(name, id, given));
+            std::fs::rename(&beside, &file).map_err(unmade)?;
+            let t = self.open_as(name, &path, lock, false)?;
             *held = Held::Open(Arc::clone(&t));
-            Ok((t, self.carried(name, held)))
+            Ok((t, id))
         })?;
         self.make_room(name, false);
         self.touch(name);
@@ -1939,19 +1951,23 @@ impl Tenants {
     /// Gives a file the slot holds, just made or changed, its identity:
     /// `proposed`, or one minted, bound to the file as it stands -- which an
     /// open tenant then holds it as. None where the sidecar was not written.
+    /// Out of line: inlined into its five callers, it was 7 KB of the
+    /// server.
+    #[inline(never)]
     fn stamp(&self, name: &str, proposed: Option<u64>, held: &Held) -> Option<u64> {
         let id = proposed.unwrap_or_else(fresh_id);
-        match held {
-            Held::Open(t) => self.stamp_as(name, id, Some(&mut t.bound())),
-            Held::Closed => self.stamp_as(name, id, None),
-        }
+        let mut bound = match held {
+            Held::Open(t) => Some(t.bound()),
+            Held::Closed => None,
+        };
+        let given = instance::stamp(&self.dir, name, &self.path(name), id, bound.as_deref_mut());
+        self.given(name, id, given)
     }
 
-    /// [`Self::stamp`] of `id`, the file held as `bound`. Out of line:
-    /// inlined into its five callers, it was 7 KB of the server.
-    #[inline(never)]
-    fn stamp_as(&self, name: &str, id: u64, bound: Option<&mut instance::Bound>) -> Option<u64> {
-        match instance::stamp(&self.dir, name, &self.path(name), id, bound) {
+    /// `id`, where the sidecar giving it was written; else none, said, and
+    /// nothing left of it.
+    fn given(&self, name: &str, id: u64, given: std::io::Result<()>) -> Option<u64> {
+        match given {
             Ok(()) => Some(id),
             Err(e) => {
                 crate::log!(
@@ -2005,10 +2021,11 @@ impl Tenants {
     /// tenant there ([`finished_there`]), which a router takes as the tenant
     /// placed, and a promotion promotes it; or what an open refuses, kept
     /// for a person to decide, 500 with the open's words
-    /// ([`fennec_core::fs::finish_swap`]). Each pays its lock taken once
-    /// more and a `lstat` of each side name; a promotion asks the `lstat`s
-    /// first with no lock, and takes it only where something is beside
-    /// the name ([`fennec_core::fs::anything_beside`]).
+    /// ([`fennec_core::fs::finish_swap`]). Each pays a `lstat` of each side
+    /// name, under the lock it holds ([`half_swapped_held`]); a promotion,
+    /// which takes it here, asks the `lstat`s first with none, and takes it
+    /// only where something is beside the name
+    /// ([`fennec_core::fs::anything_beside`]).
     fn half_swapped(
         &self,
         name: &str,
@@ -2061,19 +2078,17 @@ impl Tenants {
     }
 
     fn open_file(&self, name: &str, path: &Path) -> std::result::Result<Arc<Tenant>, Refused> {
-        self.open_as(name, path, hold_tenant(name, path)?, false, None)
+        self.open_as(name, path, hold_tenant(name, path)?, false)
     }
 
     /// Opens a tenant's file under its `lock` ([`hold_tenant`]); `demote`
-    /// makes a primary's file follow, and a file the open makes is given the
-    /// identity `id`.
+    /// makes a primary's file follow.
     fn open_as(
         &self,
         name: &str,
         path: &Path,
         lock: fennec_abi::lock::FileLock,
         demote: bool,
-        id: Option<u64>,
     ) -> std::result::Result<Arc<Tenant>, Refused> {
         let failed = |e: fennec_core::error::Error| {
             Refused(500, format!("could not open tenant `{name}`: {e}"))
@@ -2086,7 +2101,7 @@ impl Tenants {
         // The file as this process takes it, before anything here can
         // rename it: its identity is the sidecar's only where the sidecar
         // names this file ([`instance::held`]). None for a file the open
-        // makes, which its stamp binds.
+        // makes.
         let taken = instance::binding(path).ok();
         // Told of each image the file's sink is to rename over it, a
         // compact's or its primary's, before it does: a kill after the
@@ -2148,14 +2163,8 @@ impl Tenants {
         // (`Disk::inherited`), and its name by its directory's fsync.
         // Answered with neither, a create a power loss took back left the
         // router placing a tenant on a node that had no file. Not durable,
-        // the file goes, the create undone. Its identity first, so a node
-        // killed in those fsyncs leaves the file the router proposed it for:
-        // given after them, the file carried none and was an operator's.
+        // the file goes, the create undone.
         if made {
-            if let Some(id) = id {
-                let mut bound = bound.lock().unwrap_or_else(|e| e.into_inner());
-                self.stamp_as(name, id, Some(&mut bound));
-            }
             if let Err(e) = made_durable(&mut db, &file) {
                 drop((db, feed));
                 self.take_back_made(name, path, &file);
