@@ -1414,13 +1414,14 @@ What is left open:
 **What it costs** is the syncs, on routes a move alone asks. On an M1, whose
 sync is a flush of the drive (4.5 to 5 ms), a freeze by name went from 0.2 to
 9-15 ms, the tenant's writes refused that much longer, a thaw from 0.1 to 5,
-and a move of two rows through the router from 29-33 to 44-48; a create and a
-delete, whose one more unlink finds nothing, stayed at 13-16 and 0.6 (release
-builds, four turns a side at loads of 2.5 to 3.7, medians of 60 and 40). A
-tenant's open pays a map's look, and a request nothing: its fence is asked as
-before. `fennec-server`'s release binary grew 16 544 bytes (7 954.5 -> 7 971.1
-KB, aarch64-apple-darwin), its code 20.0 KB; `fennec-shard`'s 16 bytes, its
-code 4.2 KB. The browser module and the native library hold none of it.
+and a move of two rows through the router from 29-33 to 44-51; a create and a
+delete, whose one more unlink finds nothing, stayed at 13-17 and 0.6 (release
+builds, three runs of four turns a side at loads of 2.5 to 4.8, medians of 60
+and 40, the last run's two noisy turns left out). A tenant's open pays a map's
+look, and a request nothing: its fence is asked as before. `fennec-server`'s
+release binary grew 16 544 bytes (7 954.5 -> 7 971.1 KB,
+aarch64-apple-darwin), its code 20.0 KB; `fennec-shard`'s 16 bytes, its code
+4.2 KB. The browser module and the native library hold none of it.
 
 *Held by* `tenants/frozen.rs`'s tests, a node killed at each step of a freeze,
 a thaw and a delete, the note over a stop with a graph, a compact, a file put
