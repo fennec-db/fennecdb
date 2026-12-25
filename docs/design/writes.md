@@ -25,7 +25,9 @@ holds (outside the shapes, or not synced yet) is the server's 409, a
 refusal like any other 4xx, the optimistic rows put back. The native sync
 core already rendered and applied `insert` (`render_put`'s `insert`);
 `integrations/sync-scenarios.json` holds both runners to it with the
-write `insert_new`.
+write `insert_new`. `.insert()`'s `if absent` goes from a replica too, and
+takes back the row it showed for a document the server alone passed over
+([js-client.md](js-client.md#an-insert-if-absent-on-a-replica)).
 
 A `put` writing one row twice -- an id it names twice, or one it hands out
 and then names -- leaves the row the last document's, its vector or none;
@@ -158,8 +160,9 @@ over the native library, after the boundary's own 11-13; `unmet` in each
 SDK's errors, and `{ require: n }` in every builder, held to the golden
 file. A replica's sync sends it with the write and holds it locally too,
 and refuses one that would reach a row of an unanswered insert
-(`REQUIRE_UNANSWERED`): that row is reached on the server by a second line,
-its key, which would split the count. `tests/require.rs` (both crates)
+(`REQUIRE_UNANSWERED`): the insert may yet be refused, and the guard behind it
+then for a reason of its own; and named by its temporary id the row is reached
+on the server by a second line, its key, which would split the count. `tests/require.rs` (both crates)
 moves money between few accounts from eight threads in process and eight
 HTTP clients as `/batch`es, a credit in eight to an account that is not
 there: the sum stays and no balance goes below zero. The browser module

@@ -91,6 +91,12 @@ the object's single thread is the single writer.
   vector written since -- 157 ms against 175 for the first `near` over
   50 000 rows of 128 dimensions -- and reads the image's rows alone.
 
+The options are an object, and one set may go to every call: each passes
+over the ones another reads. A name none of them reads (`{ name: 'b' }`),
+the key as a text, or a `piece` that is no whole number of bytes from 1 is
+refused before anything is stored: passed over, the database went under the
+default key, over the one kept there.
+
 ## Where it is kept
 
 A SQLite-backed object -- the only kind a new account can make -- has

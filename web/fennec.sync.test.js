@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { readFile, access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Fennec, sync, connect, inc, restore, putState, unpersist, FennecError } from './fennec.js';
+import { Fennec, sync, connect, from, inc, raw, restore, putState, unpersist, FennecError } from './fennec.js';
 import { fennecTable, text, integer, index, rename } from './schema.js';
 import { installIndexedDB } from './idb.fake.js';
 import * as client from './client.js';
@@ -689,6 +689,51 @@ test("a shape's like is a pattern and its contains a part of a text", opts, asyn
       [{ not: { like: '%l%' } }, ['5*', '55', 'C:\\x', 'C:x', 'OLD']],
     ]) assert.deepEqual(await followed(s.url, title), want, JSON.stringify(title));
   } finally {
+    s.close();
+  }
+});
+
+// What a shape says is whose rows a device gets: a query was read for its
+// collection alone, a `were` passed over and an empty condition no
+// condition, and each synced every row there is.
+test('a shape is read whole or refused, before anything is asked of the server', opts, async () => {
+  let asked = 0;
+  const refused = (shape, message) =>
+    assert.rejects(open('http://127.0.0.1:0', { shapes: [shape], fetch: async () => (asked++, new Response('{}')) }), (e) => {
+      assert.ok(e instanceof FennecError, String(e.stack));
+      assert.equal(e.message, message);
+      return true;
+    });
+  const query = 'a shape must be `{ collection, where?, select?, key? }`, not a query';
+  await refused(from('tasks').where('status', 'open'), query);
+  await refused(from('tasks'), query);
+  const takes = 'a shape takes `collection`, `where`, `select` and `key`, not';
+  await refused({ collection: 'tasks', were: { status: 'open' } }, `${takes} \`were\` -- did you mean \`where\`?`);
+  await refused({ collection: 'tasks', limit: 100 }, `${takes} \`limit\``);
+  await refused({ collection: 'tasks', where: { status: {} } }, 'empty condition object (field: status)');
+  await refused({ collection: 'tasks', where: { status: 'open', key: new Map([['eq', 'a']]) } }, 'empty condition object (field: key)');
+  const fields = "expected an object of fields as a shape's condition, not a";
+  await refused({ collection: 'tasks', where: Promise.resolve({ status: 'open' }) }, `${fields} Promise: await it first`);
+  await refused({ collection: 'tasks', where: new URLSearchParams('status=open') }, `${fields} URLSearchParams`);
+  await refused({ collection: 'tasks', where: { status: () => 'open' } }, 'status is a function -- did you mean to call it?');
+  await refused({ collection: 'tasks', where: { priority: { gt: NaN } } }, "priority is NaN, a number JSON cannot carry -- did you mean 'null'?");
+  for (const select of ['title', [], { title: true }, '', 0, false]) await refused({ collection: 'tasks', select }, "a shape's `select` is a list of the fields it takes, one at least");
+  await refused({ collection: 'tasks', key: '' }, 'invalid field name: ""');
+  // Named by a symbol, as Sequelize names its operators, it was every row.
+  const Op = { or: Symbol.for('or'), gte: Symbol.for('gte') };
+  await refused({ collection: 'tasks', where: { [Op.or]: [{ status: 'open' }] } }, "expected an object of fields as a shape's condition: Symbol(or) is no field's name");
+  await refused({ collection: 'tasks', where: { priority: { lt: 5, [Op.gte]: 1 } } }, 'unknown operator `Symbol(gte)` in shape (field: priority)');
+  assert.equal(asked, 0);
+  // Every row, said so.
+  const s = await server();
+  const db = await open(s.url, { shapes: [{ collection: 'tasks', where: {}, select: ['title'], key: undefined, limit: undefined }] });
+  try {
+    await db.ready();
+    assert.deepEqual(await db.from('tasks').select('title', 'status').rows(), [
+      { title: 'one', status: null }, { title: 'two', status: null }, { title: 'three', status: null },
+    ]);
+  } finally {
+    db.close();
     s.close();
   }
 });
@@ -1428,6 +1473,62 @@ test("an update of an unanswered insert reaches the server's copy by its key", o
   }
 });
 
+// Sent by its key beside every write, one that names no id reached the row
+// twice: `inc(1)` offline left the server 2 up, the replica 1.
+test('a write behind an unanswered insert reaches its row once, by the id it was shown under or as it is written', opts, async () => {
+  const s = await server();
+  await s.run('create collection hits (key text @unique, page text, n int)');
+  const sent = [];
+  const db = await open(s.url, {
+    shapes: [{ collection: 'hits', key: 'key' }],
+    fetch: (u, init) => (init?.method === 'POST' && sent.push(init.body.split('\n').length), fetch(u, init)),
+  });
+  try {
+    await db.ready();
+    const hits = db.from('hits');
+    // By the temporary id, in every way it can be named; and by the rest,
+    // which reach the server's copy as they stand.
+    const ways = {
+      eq: [2, (r) => ['id', r.id]],
+      list: [2, (r) => ['id', 'in', [1, r.id]]],
+      from: [2, () => ['id', '>=', 2 ** 52]],
+      raw: [2, (r) => [raw('id in ?', [r.id])]],
+      text: [2, (r) => [raw(`page = 'text' and id = ${r.id}`)]],
+      key: [1, (r) => ['key', r.key]],
+      page: [1, (r) => ['page', r.page]],
+      other: [1, () => [{ id: { ne: 5 }, page: 'other' }]],
+    };
+    for (const [page, [lines, where]] of Object.entries(ways)) {
+      db.setOnline(false);
+      hits.insert({ page, n: 1 });
+      const row = await hits.where('page', page).first();
+      const p = hits.where(...where(row)).update({ n: inc(1) });
+      assert.equal((await hits.where('page', page).first()).n, 2, page);
+      db.setOnline(true);
+      await p;
+      assert.equal(sent.at(-1), lines, page);
+      assert.deepEqual(await s.run('get hits where page = $1 select n', [page]), [{ n: 2 }], page);
+      await until(async () => (await hits.rows()).every((r) => r.id < 2 ** 52), "the server's copy in its place");
+      assert.equal((await hits.where('page', page).first()).n, 2, page);
+    }
+    // In the batch that made it, where the write was lost.
+    await db.batch(async (t) => {
+      await t.from('hits').insert({ page: 'batch', n: 1 });
+      const row = await t.from('hits').where('page', 'batch').first();
+      await t.from('hits').where('id', row.id).update({ n: inc(1) });
+      // One block with its insert, the row is there for a `require` to
+      // count, but by the id the page alone knows it by.
+      await assert.rejects(t.from('hits').where('id', row.id).update({ n: inc(1) }, { require: 1 }), /cannot reach a row whose insert the server has not answered yet/);
+      await t.from('hits').where('page', 'batch').update({ n: inc(1) }, { require: 1 });
+    });
+    assert.equal(sent.at(-1), 4);
+    assert.deepEqual(await s.run('get hits where page = "batch" select n'), [{ n: 3 }]);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
 test('writes made offline survive a reload of the page, and go once it is back', opts, async () => {
   installIndexedDB();
   const s = await server();
@@ -1457,6 +1558,350 @@ test('writes made offline survive a reload of the page, and go once it is back',
     second.close();
     s.close();
     delete globalThis.indexedDB;
+  }
+});
+
+/** The locks a server holds and a replica of those `owner` holds, its rows made under `name`. */
+async function locksOf(owner, over = {}) {
+  const s = await server();
+  await s.run('create collection locks (name text @unique, owner text @hash)');
+  await s.run('put locks [{id: 1, name: "nightly", owner: "w1"}, {id: 2, name: "hourly", owner: "w2"}]');
+  const sent = [];
+  const net = { on: true };
+  const db = await open(s.url, {
+    shapes: [{ collection: 'locks', where: { owner }, key: 'name' }],
+    ...over,
+    fetch: async (u, init) => {
+      if (init?.method !== 'POST') return fetch(u, init);
+      if (!net.on) throw new TypeError('fetch failed');
+      sent.push([new URL(u).pathname, init.body.split('\n').map((l) => JSON.parse(l).query)]);
+      return fetch(u, init);
+    },
+  });
+  await db.ready();
+  return { s, db, sent, net, locks: db.from('locks'), held: () => s.run('get locks select id, name, owner order id') };
+}
+const w1 = { id: 1, name: 'nightly', owner: 'w1' };
+const w2 = { id: 2, name: 'hourly', owner: 'w2' };
+
+// The option was dropped on a replica: the line went out a bare `put`, and
+// another's lock was written over, on the server and on the device.
+test('an insert if absent on a replica writes over no row, and answers what the server wrote', opts, async () => {
+  const { s, db, sent, locks, held } = await locksOf('w2');
+  try {
+    // A row the server alone holds, by its id: shown until the server
+    // answers, then taken back, and never the server's row touched.
+    let p = locks.insert({ id: 1, name: 'nightly', owner: 'w2' }, { ifAbsent: true });
+    assert.equal((await locks.where('id', 1).first()).owner, 'w2');
+    assert.equal(await p, 0);
+    assert.deepEqual(sent.pop(), ['/query', ['put locks {id: $1, name: $2, owner: $3} if absent']]);
+    assert.equal(await locks.where('id', 1).first(), null);
+    // By its key, under a temporary id or an id of its own.
+    assert.equal(await locks.insert({ name: 'nightly', owner: 'w2' }, { ifAbsent: true }), 0);
+    assert.equal(await locks.insert({ id: 9, name: 'nightly', owner: 'w2' }, { ifAbsent: true }), 0);
+    assert.equal(db.local.rows('get _sync_temps count')[0].count, 0);
+    // One the replica holds, by id or by key: passed over here at once.
+    for (const doc of [{ id: 2, name: 'x' }, { name: 'hourly' }, { id: 7, name: 'hourly' }]) {
+      p = locks.insert({ ...doc, owner: 'mine' }, { ifAbsent: true });
+      assert.deepEqual(await locks.rows(), [w2]);
+      assert.equal(await p, 0);
+    }
+    assert.deepEqual(await held(), [w1, w2]);
+    // One no one holds is written, there and here.
+    assert.equal(await locks.insert({ id: 5, name: 'weekly', owner: 'w2' }, { ifAbsent: true }), 1);
+    assert.equal(await locks.insert({ name: 'daily', owner: 'w2' }, { ifAbsent: true }), 1);
+    await until(async () => (await locks.rows()).every((r) => r.id < 2 ** 52), "the server's copy in its place");
+    assert.deepEqual((await locks.order('name').rows()).map((r) => r.name), ['daily', 'hourly', 'weekly']);
+    // `false` is the plain insert, which writes over.
+    assert.equal(await locks.insert({ id: 2, name: 'hourly', owner: 'w2' }, { ifAbsent: false }), 1);
+    assert.deepEqual(sent.pop(), ['/query', ['put locks {id: $1, name: $2, owner: $3}']]);
+    await assert.rejects(locks.insert({ id: 2 }, { ifAbsent: 'yes' }), { message: 'ifAbsent is true or false: "yes"' });
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+// Which of several the server passed over, a count of them all does not
+// say: each goes as a line of its own, in one block under one key.
+test('an insert if absent of several documents takes back each one the server passed over', opts, async () => {
+  const { s, db, sent, locks, held } = await locksOf('w2');
+  try {
+    const owner = 'w2';
+    const p = locks.insert(
+      [{ name: 'daily', owner }, { id: 1, name: 'nightly', owner }, { id: 2, owner }, { name: 'nightly', owner }, { id: 6, name: 'weekly', owner }, { id: 6, name: 'again', owner }],
+      { ifAbsent: true },
+    );
+    assert.deepEqual((await locks.order('name').rows()).map((r) => r.name), ['daily', 'hourly', 'nightly', 'weekly']);
+    assert.equal(await p, 2);
+    const [path, lines] = sent.pop();
+    assert.equal(path, '/batch');
+    assert.deepEqual([lines.length, lines.every((l) => l.endsWith(' if absent'))], [6, true]);
+    assert.deepEqual((await locks.order('name').rows()).map((r) => r.name), ['daily', 'hourly', 'weekly']);
+    assert.deepEqual((await held()).map((r) => `${r.name} ${r.owner}`), ['nightly w1', 'hourly w2', 'daily w2', 'weekly w2']);
+    // A `require` over several asks for all of them, or none.
+    const both = [{ name: 'a', owner }, { name: 'b', owner }];
+    assert.equal(await locks.insert(both, { ifAbsent: true, require: 2 }), 2);
+    assert.equal(await locks.insert(both, { ifAbsent: true, require: 0 }), 0);
+    await assert.rejects(locks.insert([{ name: 'c', owner }, { name: 'nightly', owner }], { ifAbsent: true, require: 2, reason: 'taken' }), (e) => e.status === 412 && e.reason === 'taken');
+    assert.equal(await locks.where('name', 'in', ['c', 'nightly']).count(), 0, 'both put back');
+    sent.length = 0;
+    await assert.rejects(locks.insert([{ name: 'c', owner }, { name: 'd', owner }], { ifAbsent: true, require: 1 }), {
+      message: 'a synced insert of 2 documents with ifAbsent requires all of them, or 0 (got 1)',
+    });
+    // One the replica holds is refused here, before anything is sent.
+    await assert.rejects(locks.insert({ name: 'hourly', owner }, { ifAbsent: true, require: 1, reason: 'taken' }), (e) => e.reason === 'taken');
+    assert.deepEqual(sent, []);
+    assert.equal(db.status()[0].pending, 0);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+test('an insert if absent in a batch, of no key, and of a row sent meanwhile lands as the server has it', opts, async () => {
+  const { s, db, sent, locks, held } = await locksOf('w2');
+  try {
+    // Two lines come before the one passed over.
+    const n = await db.batch(async (t) => {
+      const rows = t.from('locks');
+      await rows.insert([{ name: 'daily', owner: 'w2' }, { name: 'weekly', owner: 'w2' }], { ifAbsent: true });
+      await rows.where('name', 'hourly').update({ owner: 'w2' });
+      await rows.insert({ name: 'nightly', owner: 'w2' }, { ifAbsent: true });
+    });
+    assert.equal(n, 3);
+    assert.equal(sent.pop()[1].length, 4);
+    await until(async () => (await locks.order('name').rows()).map((r) => r.name).join() === 'daily,hourly,weekly', 'the one taken back');
+    // The server's own row came while the write waited: it stays.
+    db.setOnline(false);
+    const p = locks.insert({ id: 50, name: 'monthly', owner: 'w2' }, { ifAbsent: true });
+    await s.run('put locks {id: 50, name: "yearly", owner: "w2"}');
+    db.setOnline(true);
+    assert.equal(await p, 0);
+    await until(async () => (await locks.where('id', 50).first())?.name === 'yearly', "the server's row 50");
+    assert.equal((await held()).length, 5);
+  } finally {
+    db.close();
+    s.close();
+  }
+  // With nothing to match it by, it waits for the server, and answers it.
+  const t = await locksOf('w2', { shapes: [{ collection: 'locks', where: { owner: 'w2' } }] });
+  try {
+    const p = t.locks.insert([{ name: 'nightly', owner: 'w2' }, { name: 'daily', owner: 'w2' }], { ifAbsent: true });
+    assert.equal(await t.locks.count(), 1);
+    assert.equal(await p, 1);
+    await until(async () => (await t.locks.count()) === 2, 'the row it made');
+  } finally {
+    t.db.close();
+    t.s.close();
+  }
+});
+
+// By the name the replica's row had, each write behind the lock reached the
+// row of whoever holds it: a delete of `owner = 'w2'` took w1's.
+test("a write behind a lock not taken leaves alone the row of whoever holds it", opts, async () => {
+  const { s, db, locks, held } = await locksOf('w2');
+  const nightly = { name: 'nightly', owner: 'w2' };
+  try {
+    const takes = [
+      () => locks.insert(nightly, { ifAbsent: true }).then((n) => assert.equal(n, 0)),
+      () => assert.rejects(locks.insertNew(nightly), { status: 409 }),
+      () => assert.rejects(locks.insert(nightly), { status: 409 }),
+    ];
+    for (const take of takes) {
+      for (const act of [(l) => l.update({ owner: 'w3' }), (l) => l.delete()]) {
+        const taking = take();
+        await act(locks.where({ owner: 'w2', name: { ne: 'hourly' } }));
+        await taking;
+        assert.deepEqual(await held(), [w1, w2]);
+        assert.deepEqual(await locks.rows(), [w2]);
+      }
+    }
+    // One that requires the row is told at once that the server has not said
+    // whether it holds it, whatever names it: queued, it came back refused
+    // for a reason of its own.
+    const taking = locks.insert({ name: 'daily', owner: 'w2' }, { ifAbsent: true });
+    const { id } = await locks.where('name', 'daily').first();
+    for (const by of [{ id }, { name: 'daily' }, { owner: 'w2', name: { ne: 'hourly' } }]) {
+      await assert.rejects(locks.where(by).delete({ require: 1, reason: 'not held' }), { message: 'a write with `require` cannot reach a row whose insert the server has not answered yet' });
+    }
+    assert.equal(await taking, 1);
+    await until(async () => (await locks.where('name', 'daily').first())?.id < 2 ** 52, "the server's copy in its place");
+    assert.equal(await locks.where({ name: 'daily', owner: 'w2' }).delete({ require: 1 }), 1);
+    assert.deepEqual(await held(), [w1, w2]);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+// Each had no test: taken back without the undo of the write behind it told,
+// the row came back with that write's refusal; and a second insert offline
+// took the first one's temporary id, and its place on the page.
+test('a lock taken back stays back when the write behind it is refused, and two in a row are two rows', opts, async () => {
+  const { s, db, locks, held } = await locksOf('w2');
+  try {
+    db.setOnline(false);
+    const taking = locks.insert({ id: 7, name: 'nightly', owner: 'w2' }, { ifAbsent: true });
+    const renamed = locks.where('id', 7).update({ name: 'mine' }, { require: 1 });
+    assert.equal((await locks.where('id', 7).first()).name, 'mine');
+    db.setOnline(true);
+    assert.equal(await taking, 0);
+    await assert.rejects(renamed, { status: 412 });
+    assert.deepEqual(await locks.rows(), [w2]);
+    db.setOnline(false);
+    const two = ['daily', 'weekly'].map((name) => locks.insert({ name, owner: 'w2' }, { ifAbsent: true }));
+    const names = async () => (await locks.order('name').rows()).map((r) => r.name);
+    assert.deepEqual(await names(), ['daily', 'hourly', 'weekly']);
+    db.setOnline(true);
+    assert.deepEqual(await Promise.all(two), [1, 1]);
+    assert.deepEqual(await names(), ['daily', 'hourly', 'weekly']);
+    assert.equal((await held()).length, 4);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+// 1.0.0-rc.1's leader relays an answer without its body: its follower took
+// the lock for taken, and kept a row the server never had.
+test('a lock whose answer a leader relays without its body is no lock taken', opts, async () => {
+  const locks = fakeLocks();
+  const Channel = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = class extends Channel {
+    postMessage({ body: _, ...m }) {
+      super.postMessage(m);
+    }
+  };
+  let a, b;
+  try {
+    a = await locksOf('w2', { leader: 'auto', locks });
+    globalThis.BroadcastChannel = Channel;
+    b = await open(a.s.url, { shapes: [{ collection: 'locks', where: { owner: 'w2' }, key: 'name' }], leader: 'auto', locks });
+    await b.ready();
+    const rows = b.from('locks');
+    const unsaid = { message: 'the server answered, and the tab that leads, of an earlier version, did not say whether it wrote: load that tab again' };
+    for (const doc of [{ id: 9, name: 'nightly' }, { name: 'nightly' }]) {
+      await assert.rejects(rows.insert({ ...doc, owner: 'w2' }, { ifAbsent: true }), unsaid);
+      assert.deepEqual(await rows.rows(), [w2]);
+    }
+    // One the server wrote comes by the stream, the leader's.
+    await assert.rejects(rows.insert({ name: 'daily', owner: 'w2' }, { ifAbsent: true }), unsaid);
+    await until(async () => (await rows.where('name', 'daily').first())?.id < 2 ** 52, "the server's row");
+    // Every other write is answered as it was.
+    assert.equal(await rows.insert({ name: 'weekly', owner: 'w2' }), 1);
+    assert.equal(a.sent.length, 4, 'the leader sent them');
+    assert.equal((await a.held()).length, 4);
+    assert.equal(b.status()[0].pending, 0);
+  } finally {
+    globalThis.BroadcastChannel = Channel;
+    b?.close();
+    a?.db.close();
+    a?.s.close();
+  }
+});
+
+test("a lock not taken is taken back in a tab that follows, and after a reload", opts, async () => {
+  const idb = installIndexedDB();
+  const locks = fakeLocks();
+  const a = await locksOf('w2', { leader: 'auto', locks });
+  const b = await open(a.s.url, { shapes: [{ collection: 'locks', where: { owner: 'w2' }, key: 'name' }], leader: 'auto', locks });
+  let c;
+  try {
+    await b.ready();
+    const rows = b.from('locks');
+    const p = rows.insert({ name: 'nightly', owner: 'w2' }, { ifAbsent: true });
+    assert.ok(await rows.where('name', 'nightly').first());
+    assert.equal(await p, 0);
+    assert.equal(await rows.where('name', 'nightly').first(), null);
+    assert.equal(await rows.insert({ name: 'daily', owner: 'w2' }, { ifAbsent: true }), 1);
+    assert.equal(a.sent.length, 2, 'the leader sent both');
+    // The answer comes to a page opened again, which holds the undo alone.
+    c = await locksOf('w2', { persist: 'locks' });
+    c.net.on = false;
+    c.locks.insert({ name: 'nightly', owner: 'w2' }, { ifAbsent: true }).catch(() => {});
+    await c.db.stored();
+    c.db.close();
+    const again = await open(c.s.url, { shapes: [{ collection: 'locks', where: { owner: 'w2' }, key: 'name' }], persist: 'locks' });
+    try {
+      assert.ok(await again.from('locks').where('name', 'nightly').first(), 'shown until it is answered');
+      await again.pushed();
+      assert.deepEqual(await again.from('locks').rows(), [w2]);
+      assert.deepEqual(await c.held(), [w1, w2]);
+    } finally {
+      again.close();
+    }
+  } finally {
+    a.db.close();
+    b.close();
+    a.s.close();
+    c?.db.close();
+    c?.s.close();
+    delete globalThis.indexedDB;
+    idb.records.clear();
+  }
+});
+
+// A replica sends each write under a key of its own and queues it: one
+// given a key was made again by a second call, and a wait held nothing.
+test('a replica refuses an idempotency key and a wait on every write, and an option it does not know', opts, async () => {
+  const { s, db, sent, locks } = await locksOf('w2');
+  try {
+    const writes = [
+      (o) => locks.insert({ name: 'daily', owner: 'w2' }, o),
+      (o) => locks.insertNew({ name: 'daily', owner: 'w2' }, o),
+      (o) => locks.upsert({ name: 'hourly', owner: 'w2' }, { owner: 'w9' }, o),
+      (o) => locks.where('name', 'hourly').update({ owner: 'w9' }, o),
+      (o) => locks.where('name', 'hourly').delete(o),
+    ];
+    for (const write of writes) {
+      await assert.rejects(write({ idempotencyKey: 'k' }), /^Error: an idempotency key is kept by a server: .* a replica sends each write under one of its own$/);
+      await assert.rejects(write({ wait: 100 }), /^Error: wait holds a write at a server/);
+      await assert.rejects(write({ requires: 1 }), /not `requires` -- did you mean `require`\?$/);
+    }
+    await assert.rejects(locks.insert({ name: 'daily' }, { ifabsent: true }), /did you mean `ifAbsent`\?$/);
+    // A batch given a key was its writes twice at the second call.
+    const all = (o) => db.batch(async (t) => void (await t.from('locks').insert({ name: 'daily', owner: 'w2' })), o);
+    await assert.rejects(all({ idempotencyKey: 'k' }), /^Error: an idempotency key is kept by a server: .* a replica sends each write under one of its own$/);
+    await assert.rejects(all({ wait: 100 }), /^Error: wait holds a write at a server/);
+    for (const [o, what] of [[{ require: 1 }, '`require`'], [{ read: true }, '`read`'], ['k', 'a string']]) {
+      await assert.rejects(all(o), { message: `a replica's batch takes no options, not ${what}` });
+    }
+    // Given up before it is made, a write is not queued.
+    for (const write of [...writes, all]) await assert.rejects(write({ signal: AbortSignal.abort() }), { name: 'AbortError' });
+    assert.deepEqual(await locks.rows(), [w2]);
+    assert.deepEqual(sent, []);
+    assert.equal(db.status()[0].pending, 0);
+  } finally {
+    db.close();
+    s.close();
+  }
+});
+
+// Copied field by field, each of these shows none: with the key made for it,
+// a row of nothing else was written, here and on the server.
+test('a document that is none is refused on a replica, never a row of its key alone', opts, async () => {
+  const { s, db, sent, locks, held } = await locksOf('w2');
+  try {
+    const before = await held();
+    const none = 'expected a document object';
+    const fields = 'expected an object of fields as a document, not a';
+    for (const [doc, message] of [
+      [undefined, none], [null, none], ['daily', none], [[[{ name: 'daily' }]], none],
+      [Promise.resolve({ name: 'daily' }), `${fields} Promise: await it first`],
+      [new Map([['name', 'daily']]), `${fields} Map`],
+    ]) {
+      await assert.rejects(locks.insert(doc), { message });
+      await assert.rejects(locks.insertNew([{ name: 'weekly', owner: 'w2' }, doc].flat()), { message });
+    }
+    assert.deepEqual(sent, []);
+    assert.deepEqual([await locks.rows(), await held()], [[w2], before]);
+    // One plainly empty is a new row, its key made for it.
+    assert.equal(await locks.insert({}), 1);
+    assert.equal((await held()).length, before.length + 1);
+  } finally {
+    db.close();
+    s.close();
   }
 });
 

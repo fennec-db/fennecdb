@@ -500,6 +500,158 @@ test('a whole number from 2^53 to 2^63 goes out as every digit of it, anything e
   }
 });
 
+/** A client whose requests are noted and answered as a write's are. */
+function noted(opts = {}) {
+  const sent = [];
+  const fetch = async (url, init) => {
+    init.signal?.throwIfAborted();
+    sent.push({ path: new URL(url).pathname, headers: init.headers, body: init.body });
+    return new Response('{"affected":1}', { headers: { 'fennec-seq': '7' } });
+  };
+  return { db: client.connect('http://db.test', { fetch, retry: false, ...opts }), sent };
+}
+
+// The types gave a builder's write an `idempotencyKey` which no request
+// carried: sent again after a lost answer, it was made twice. And an insert
+// went out though its signal had given it up.
+test("a builder's write goes under its key, its signal and its wait", async () => {
+  const { db, sent } = noted();
+  const docs = db.from('docs');
+  const writes = [
+    (o) => docs.insert({ n: 1 }, o),
+    (o) => docs.insertNew({ n: 1 }, o),
+    (o) => docs.upsert({ id: 1, n: 1 }, { n: 2 }, o),
+    (o) => docs.where('id', 1).update({ n: 2 }, o),
+    (o) => docs.where('id', 1).delete(o),
+  ];
+  for (const write of writes) {
+    assert.equal(await write({ idempotencyKey: 'k7' }), 1);
+    assert.equal(sent.pop().headers['idempotency-key'], 'k7');
+    // Its own before the client's; none given, the client's, or none.
+    for (const none of [undefined, {}, { idempotencyKey: undefined }, { idempotencyKey: null }]) {
+      await write(none);
+      assert.ok(!('idempotency-key' in sent.pop().headers));
+    }
+    await assert.rejects(write({ signal: AbortSignal.abort() }), { name: 'AbortError' });
+    await assert.rejects(write({ idempotencyKey: '' }), { message: 'an Idempotency-Key is 1 to 255 bytes' });
+    assert.deepEqual(sent, []);
+  }
+  const under = db.withIdempotencyKey('all').from('docs');
+  await under.insert({ n: 1 }, { idempotencyKey: 'one' });
+  await under.insert({ n: 1 });
+  assert.deepEqual(sent.splice(0).map((r) => r.headers['idempotency-key']), ['one', 'all']);
+  for (const write of writes.slice(3)) {
+    await write({ wait: 250 });
+    assert.equal(sent.pop().headers['fennec-wait'], '250');
+  }
+});
+
+// `{ require: 1 }` beside a text was passed over, and two rows deleted where
+// one was to be; the types took it, two interfaces of one name being one.
+test('run, batch and call are held to how a statement is sent', async () => {
+  const { db, sent } = noted();
+  const text = 'del docs where x = 9 limit 2';
+  const takes = '`idempotencyKey`, `signal`, `wait`, `read` and `after`';
+  const says = ': the statement itself says it, `... require 1`';
+  for (const name of ['require', 'reason', 'returning', 'all', 'ifAbsent']) {
+    await assert.rejects(db.run(text, [], { [name]: 1 }), { message: `run takes ${takes}, not \`${name}\`${says}` });
+    await assert.rejects(db.batch([text], { [name]: 5 }), { message: `batch takes ${takes}, not \`${name}\`${says}` });
+  }
+  for (const name of ['timeout', 'headers']) await assert.rejects(db.run(text, [], { [name]: 1 }), { message: `run takes ${takes}, not \`${name}\`` });
+  for (const name of ['idempotencykey', 'key']) await assert.rejects(db.run(text, [], { [name]: 'k' }), { message: `run takes ${takes}, not \`${name}\` -- did you mean \`idempotencyKey\`?` });
+  await assert.rejects(db.call('stamp', {}, { claim: { sub: 'a' } }), /call takes .* and `claims`, not `claim` -- did you mean `claims`\?$/);
+  await assert.rejects(db.run(text, [], 'k'), { message: 'run takes its options as an object, { idempotencyKey, signal, wait, read, after }, not a string' });
+  // What a caller sends as raw parameters, by the way its values go.
+  await assert.rejects(db.run('del docs where owner != $1', [() => 'ada']), { message: 'value is a function -- did you mean to call it?' });
+  await assert.rejects(db.run('put docs $1', [[{ id: 1, price: NaN }]]), { message: "price is NaN, a number JSON cannot carry -- did you mean 'null'?" });
+  await assert.rejects(db.batch([['put docs {v: $1}', [Float32Array.of(1, Infinity)]]]), { message: 'value[1] is Infinity, a number JSON cannot carry' });
+  await assert.rejects(db.run('put docs {j: $1}', [[1, , 2]]), { message: 'value[1] is undefined' });
+  await assert.rejects(db.run('put docs {j: $1, k: $2}', [, 2]), { message: "value is undefined -- did you mean 'null'?" });
+  for (const [v, what] of [['ada', 'a string'], [{ 0: 'ada' }, 'an Object'], [null, 'null']]) {
+    await assert.rejects(db.run('get docs where owner = $1', v), { message: `the parameters are a list, $1 first, not ${what}` });
+  }
+  assert.deepEqual(sent, []);
+  // One that says how it is written goes as that (dinero.js's money).
+  await db.run('put docs $1', [[{ id: 1, price: { getAmount: () => 5, toJSON: () => ({ amount: 5, wide: 2 ** 60 }) } }]]);
+  assert.equal(sent.pop().body, '{"query":"put docs $1","params":[[{"id":1,"price":{"amount":5,"wide":1152921504606846976}}]]}');
+  const signal = new AbortController().signal;
+  await db.run(text, [], { idempotencyKey: 'k', signal, wait: 100, read: false, after: { seq: 1, history: null } });
+  await db.batch([text], { idempotencyKey: 'k', wait: undefined });
+  await db.call('stamp', {}, { claims: { sub: 'a' }, idempotencyKey: 'k' });
+  await db.run(text, [], null);
+  assert.deepEqual(sent.map((r) => r.headers['idempotency-key']), ['k', 'k', 'k', undefined]);
+});
+
+// An id not filled in left the write unprotected, sent under no key at all.
+test('an empty idempotency key is refused before anything is sent', async () => {
+  const words = { message: 'an Idempotency-Key is 1 to 255 bytes' };
+  const { db, sent } = noted();
+  await assert.rejects(db.run('put docs {n: 1}', [], { idempotencyKey: '' }), words);
+  await assert.rejects(db.batch(['put docs {n: 1}'], { idempotencyKey: '' }), words);
+  await assert.rejects(db.call('stamp', {}, { idempotencyKey: '' }), words);
+  const all = noted({ idempotencyKey: '' });
+  await assert.rejects(all.db.from('docs').insert({ n: 1 }), words);
+  // `cond && key`, a NaN and an object went under no key, or as their text.
+  for (const [v, what] of [[false, 'a boolean'], [true, 'a boolean'], [NaN, 'NaN'], [Infinity, 'Infinity'], [{}, 'an Object'], [() => 'k', 'a function'], [Promise.resolve('k'), 'a Promise']]) {
+    const not = { message: `an Idempotency-Key is 1 to 255 bytes, not ${what}` };
+    await assert.rejects(db.run('put docs {n: 1}', [], { idempotencyKey: v }), not);
+    await assert.rejects(db.batch(['put docs {n: 1}'], { idempotencyKey: v }), not);
+    await assert.rejects(db.from('docs').insert({ n: 1 }, { idempotencyKey: v }), not);
+  }
+  assert.deepEqual([...sent, ...all.sent], []);
+  // An order's number is its key, the first one's too.
+  for (const v of [0, 7, 10n]) {
+    await db.run('put docs {n: 1}', [], { idempotencyKey: v });
+    assert.equal(sent.pop().headers['idempotency-key'], String(v));
+  }
+});
+
+// `owner=eq.ada,eq.bo` was one equality with a text no row holds, a stream
+// that says nothing; and a URLSearchParams showed no field, every row's.
+test('subscribe takes one condition a field, and a plain object of them', () => {
+  const server = scripted(() => []);
+  const db = client.connect('http://db.test', { fetch: server.fetch });
+  const words = (f, message) => assert.throws(f, (e) => e instanceof client.FennecError && (assert.equal(e.message, message), true));
+  words(() => db.subscribe('docs', { owner: ['eq.ada', 'eq.bo'] }, () => {}), "subscribe: owner takes one condition; a list is select's");
+  const not = (what) => `expected an object of fields as the shape of a subscription, not a ${what}`;
+  for (const [v, what] of [
+    [new URLSearchParams('owner=eq.ada'), 'URLSearchParams'],
+    [new Map([['owner', 'eq.ada']]), 'Map'],
+    [Promise.resolve({ owner: 'eq.ada' }), 'Promise: await it first'],
+    ['owner=eq.ada', 'string'],
+    [['owner=eq.ada'], 'list'],
+  ]) words(() => db.subscribe('docs', v, () => {}), not(what));
+  words(() => db.subscribe('docs', { [Symbol('owner')]: 'eq.ada' }, () => {}), "expected an object of fields as the shape of a subscription: Symbol(owner) is no field's name");
+  // Written as its text, each was a wrong filter: the row whose owner is
+  // '[object Object]', 'undefined' or 'null'.
+  for (const [v, what] of [[{ eq: 'ada' }, 'an Object'], [undefined, 'undefined'], [null, 'null'], [() => 'eq.ada', 'a function'], [Promise.resolve('eq.ada'), 'a Promise'], [new Date(0), 'a Date']]) {
+    words(() => db.subscribe('docs', { owner: v }, () => {}), `subscribe: owner is a text, { owner: 'eq.ada' }, not ${what}`);
+  }
+  assert.equal(server.streams.length, 0);
+  const stops = [undefined, null, {}, { owner: 'in.(ada,bo)', select: ['id', 'owner'] }, { where: false, select: 'id' }].map((v) => db.subscribe('docs', v, () => {}));
+  assert.deepEqual(server.streams.map((s) => decodeURIComponent(s.search)), ['', '', '', '?owner=in.(ada,bo)&select=id,owner', '?where=false&select=id']);
+  for (const stop of stops) stop();
+});
+
+// `migrate: process.env.MIGRATE` is a text, and `'false'` applied the code's
+// schema to the server; given no schema, nothing was checked, in silence.
+test("connect applies a schema at migrate's true alone, and takes neither without one", async () => {
+  const paths = [];
+  const fetch = async (url) => {
+    paths.push(new URL(url).pathname + new URL(url).search);
+    return new Response('{"applied":false,"refusals":[]}');
+  };
+  const schema = 'create collection docs (n int)';
+  const words = (f, message) => assert.throws(f, (e) => e instanceof client.FennecError && (assert.equal(e.message, message), true));
+  for (const v of ['false', 'true', 1, 0]) words(() => client.connect('http://db.test', { fetch, schema, migrate: v }), `migrate is true or false: ${JSON.stringify(v)}`);
+  words(() => client.connect('http://db.test', { fetch, migrate: true }), '{ migrate } goes with a schema: { schema, migrate }');
+  words(() => client.connect('http://db.test', { fetch, Schema: schema, migrate: true, migrations: [{}] }), '{ migrations } goes with a schema: { schema, migrations }');
+  assert.deepEqual(paths, []);
+  for (const migrate of [undefined, null, false, true]) await client.connect('http://db.test', { fetch, schema, migrate });
+  assert.deepEqual(paths, ['/_schema/plan?mode=follow', '/_schema/plan?mode=follow', '/_schema/plan?mode=follow', '/_schema/apply']);
+  assert.ok(client.connect('http://db.test', { fetch, migrate: false }) instanceof client.FennecHttp);
+});
+
 test('a text says what it reads, or a live query over HTTP is refused', () => {
   const db = client.connect('http://db.test', { fetch: scripted(() => []).fetch });
   assert.throws(() => db.live('get docs', () => {}), /name the collections a text reads/);

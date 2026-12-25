@@ -160,6 +160,15 @@ BREAKS = [
     {"surface": "cli", "symbol": "fennec exit 0", "change": "exit code meaning changed",
      "before": "a2027ce966f8", "after": "af9b103ac087", "release": "1.0",
      "reason": "freeze-copies (script-failures-exit-0): the same change's other half, 0 for a script every statement and `.` command of which did what it was asked. A session typed at a terminal ends 0 as it did, and so does -c: a caller of either changes nothing"},
+    {"surface": "fennec.d.ts", "symbol": "WriteOptions", "change": "head changed",
+     "before": "edb2407828a7", "after": "219ba807ae05", "release": "1.0",
+     "reason": "freeze-web: two interfaces had this name and TypeScript made them one -- how a statement is sent (idempotencyKey, wait, signal), what run and batch take, and the builder's update and delete options. The first is SendOptions now; this one keeps every member the two had, so a builder's write changes nothing, and a variable of run's options typed WriteOptions is typed SendOptions or RunOptions"},
+    {"surface": "fennec.d.ts", "symbol": "RunOptions", "change": "head changed",
+     "before": "abee576c3369", "after": "8f5c084df785", "release": "1.0",
+     "reason": "freeze-web: run and batch take SendOptions beside read and after, and no longer the builder's require, reason, returning and all, which the merged WriteOptions let through and the client passed over: { require: 1 } beside a text deleted two rows. A caller writes them in the statement, `... require 1`; the client refuses them there"},
+    {"surface": "fennec.d.ts", "symbol": "Exec", "change": "declaration changed",
+     "before": "bd109ba8c7ec", "after": "8a0c82fffa51", "release": "1.0",
+     "reason": "freeze-web: a builder's write hands an executor its idempotencyKey beside its wait and its signal, SendOptions: over HTTP the key was typed and never sent. A member added to what an executor is handed: one written for the two type-checks and is called as before, and a caller changes nothing"},
 ]
 
 
