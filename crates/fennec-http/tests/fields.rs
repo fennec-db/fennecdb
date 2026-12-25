@@ -361,6 +361,76 @@ fn what_ranks_groups_or_counts_by_a_hidden_field_is_refused() {
     n.refused(&c, "get orders where courier = $1 order dropoff", "\"c2\"");
 }
 
+/// A `where` holding a rule's filter as the policy writes it reaches that
+/// rule's rows, an order in it by a value held to the value's kind as the
+/// rule's is: the rows a field the rule shows is ordered, counted or keyed
+/// by, at every level and in a write. A value of another kind, a bool below
+/// every number, is no row of the rule's, and is left out rather than told
+/// by where it goes.
+#[test]
+fn a_where_holding_a_rule_s_order_reads_that_rule_s_rows() {
+    let n = start_with(
+        "jobs read(id, level, open)\n\
+         jobs read(id, level, open, door) where level <= 5\n\
+         jobs update(note) where level <= 5\n\
+         logs read(id, level)\n\
+         logs read(id, level, door) where level <= $jwt.top\n\
+         bans read(id, level)\n\
+         bans read(id, level, door) where not (level > 5)\n",
+        &[
+            "create collection jobs (level json, open bool, door text, note text)",
+            "create collection logs (level int, door text)",
+            "create collection bans (level int, door text)",
+            r#"put jobs [{level: 1, open: true, door: "d3"}, {level: 5, open: true, door: "d1"},
+                         {level: 9, open: true, door: "d0"}, {level: true, open: true, door: "d2"}]"#,
+            r#"put logs [{level: 1, door: "b"}, {level: 5, door: "a"}, {level: 9, door: "c"}]"#,
+            r#"put bans [{level: 1, door: "b"}, {level: 5, door: "a"}, {level: 9, door: "c"}]"#,
+        ],
+        false,
+    );
+    let t = n.token(r#"{"sub":"u","top":5}"#);
+    let read = |sql: &str, params: &str| ids(&n.rows(&t, sql, params));
+    // As the server's token has them: `true` ranks below every number.
+    assert_eq!(read("get jobs where level <= 5 order id", ""), [1, 2, 4]);
+    // Ordered by the door, the rows whose door the token sees.
+    assert_eq!(read("get jobs where level <= 5 order door", ""), [2, 1]);
+    assert_eq!(
+        read("get jobs where level <= $1 and open order door", "5"),
+        [2, 1]
+    );
+    assert_eq!(read("get logs where level <= 5 order door", ""), [2, 1]);
+    assert_eq!(
+        read("get bans where not (level > 5) order door", ""),
+        [2, 1]
+    );
+    // And counted, and keyed by, a `lookup`'s level as the first.
+    let rows = n.rows(
+        &t,
+        "get jobs select max(door) as m, count() as k where level <= 5",
+        "",
+    );
+    assert_eq!(get(&rows[0], "m"), &Value::Text("d3".into()));
+    assert_eq!(get(&rows[0], "k"), &Value::Int(2));
+    let rows = n.rows(
+        &t,
+        "get logs where level <= 5 order door lookup jobs on id = id where level <= 5 order door",
+        "",
+    );
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let (status, body) = n.query(&t, "set jobs {note: door} where level <= 5", "");
+    assert_eq!((status, body.as_str()), (200, r#"{"affected":2}"#));
+    // One that is not the rule's is refused as before.
+    for sql in [
+        "get jobs where level <= 6 order door",
+        "get jobs where level < 5 order door",
+        "get jobs where open order door",
+        "get logs where level <= 4 order door",
+        "get jobs order door",
+    ] {
+        n.refused(&t, sql, "");
+    }
+}
+
 /// A field no read rule grants is not there for the token: `select *`
 /// leaves it out, `\d`, `/collections` and `/_schema` do not list it, and
 /// naming it is refused as naming a field the collection lacks is.

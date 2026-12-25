@@ -39,8 +39,10 @@
 //!   no filter or one whose `and` terms are each an `and` term of the
 //!   statement's own `where`, its parameters bound -- the courier's `get
 //!   orders ... where courier = $1 order delivered_at desc`, `$1` their
-//!   `sub`, reaches the orders the second rule above admits alone. Nothing
-//!   finer is proved, and nothing guessed.
+//!   `sub`, reaches the orders the second rule above admits alone. The
+//!   terms are the policy's: what the server put beside an order in one, to
+//!   hold it to its value's kind, the statement is held to in its turn
+//!   ([`Reach::taken_as`]). Nothing finer is proved, and nothing guessed.
 //! - A computed column reading `f` is `case when showing_f then <it> end`,
 //!   null where the row does not show it and never worked out there.
 //! - An inner `get`'s column of `f` is made of the rows showing `f`: its
@@ -76,7 +78,10 @@
 
 use super::{denied, order_of, Bound, Scope, READ};
 use fennec_core::prelude::*;
-use fennec_core::query::{eval, too_deep, truthy, EvalCtx, Pick, RowAccess, MAX_EXPR_DEPTH};
+use fennec_core::query::{
+    eval, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess, MAX_EXPR_DEPTH,
+};
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 /// What an answer must not show a token whose rules name fields: a level
@@ -180,6 +185,8 @@ fn all_of(mut terms: Vec<Expr>) -> Option<Expr> {
 /// rule's terms are matched one by one.
 struct Reach {
     terms: Vec<Expr>,
+    /// What the level is held to beside its `where` ([`Reach::narrow`]).
+    held: RefCell<Vec<Expr>>,
 }
 
 impl Reach {
@@ -213,7 +220,10 @@ impl Reach {
                 t
             })
             .collect();
-        Reach { terms }
+        Reach {
+            terms,
+            held: RefCell::default(),
+        }
     }
 
     /// Whether every row reached passes `filter`: each of its `and` terms
@@ -222,6 +232,40 @@ impl Reach {
         let mut terms = Vec::new();
         and_terms(filter, &mut terms);
         terms.iter().all(|t| self.terms.iter().any(|w| w == *t))
+    }
+
+    /// Whether the `where` holds `filter`, a rule's, as the policy writes
+    /// it, and the level then is held to the rest of it: what the server put
+    /// beside an order in it, to hold it to its value's kind
+    /// ([`super::kind_held`]), which no caller knows to write. The rows left
+    /// are the rule's -- over a field declared of that kind the rows the
+    /// `where` finds, over a json one none of another kind, whose place in
+    /// an `order` would tell what the rule does not show of them.
+    fn taken_as(&self, filter: &Expr) -> bool {
+        if !self.implies(&super::as_written(filter, true)) {
+            return false;
+        }
+        let mut terms = Vec::new();
+        and_terms(filter, &mut terms);
+        let mut held = self.held.borrow_mut();
+        for t in terms {
+            if !self.terms.contains(t) && !held.contains(t) {
+                held.push(t.clone());
+            }
+        }
+        true
+    }
+
+    /// `filter`, the level's own, held to what [`Self::taken_as`] took it
+    /// for.
+    fn narrow(self, filter: &mut Option<Expr>) -> Result<()> {
+        if let Some(held) = all_of(self.held.into_inner()) {
+            *filter = Some(deep_held(match filter.take() {
+                Some(f) => Expr::And(Box::new(held), Box::new(f)),
+                None => held,
+            })?);
+        }
+        Ok(())
     }
 }
 
@@ -289,7 +333,7 @@ impl<'a> View<'a> {
     fn open(&self, f: &str, reach: &Reach) -> bool {
         self.everywhere(f)
             || self.rules.iter().any(|r| {
-                Self::grants(r, f) && r.filter.as_ref().is_none_or(|flt| reach.implies(flt))
+                Self::grants(r, f) && r.filter.as_deref().is_none_or(|flt| reach.implies(flt))
             })
     }
 
@@ -298,7 +342,7 @@ impl<'a> View<'a> {
     fn showing(&self, f: &str) -> Option<Expr> {
         let mut either: Option<Expr> = None;
         for r in self.rules.iter().filter(|r| Self::grants(r, f)) {
-            let flt = r.filter.as_ref()?;
+            let flt = r.filter.as_deref()?;
             either = Some(match either {
                 None => flt.clone(),
                 Some(o) => Expr::Or(Box::new(o), Box::new(flt.clone())),
@@ -329,7 +373,8 @@ impl<'a> View<'a> {
         if !self.granted(f) {
             return Err(self.unread(f));
         }
-        if self.open(f, reach) {
+        let taken = |r: &&Bound| r.filter.as_deref().is_some_and(|flt| reach.taken_as(flt));
+        if self.open(f, reach) || self.rules.iter().any(|r| Self::grants(r, f) && taken(r)) {
             return Ok(());
         }
         Err(denied(format!(
@@ -571,20 +616,13 @@ pub(super) fn hold(
     if let Some(f) = top.as_ref().and_then(View::shown_fields) {
         shown.push((0, f));
     }
-    let (mut above, mut above_reach, mut above_folds) = (top, reach, folds);
+    keyed(top.as_ref(), folds, sel.lookup.as_ref(), &reach)?;
+    reach.narrow(&mut sel.filter)?;
     let mut depth = 0;
     let mut level = sel.lookup.as_mut();
     while let Some(l) = level {
         let v = View::of(scope, &l.collection);
         let reach = Reach::of(l.filter.as_ref(), params);
-        // Which children a key attaches tells the parent's value and the
-        // child's: shown on every row of either side, or refused. Over
-        // groups the parent's names are its list's columns, checked there.
-        if let (Some(a), false) = (&above, above_folds) {
-            for p in &l.parent {
-                a.reached(p, &above_reach, "a `lookup` keyed by it")?;
-            }
-        }
         let folds = !l.aggregate.is_empty();
         if let Some(v) = &v {
             for k in &l.on {
@@ -619,7 +657,8 @@ pub(super) fn hold(
         if let Some(f) = v.as_ref().and_then(View::shown_fields) {
             shown.push((depth, f));
         }
-        (above, above_reach, above_folds) = (v, reach, folds);
+        keyed(v.as_ref(), folds, l.next.as_deref(), &reach)?;
+        reach.narrow(&mut l.filter)?;
         level = l.next.as_deref_mut();
     }
     if let Some(f) = &mut sel.flat {
@@ -640,6 +679,20 @@ pub(super) fn hold(
         }
     }
     Ok(levels.iter().any(|l| !l.idle).then_some(Mask { levels }))
+}
+
+/// The key `next` attaches its rows to a level's by, asked of the level.
+/// Which children a key attaches tells the parent's value and the child's:
+/// shown on every row of either side, or refused. Over groups (`folds`) the
+/// parent's names are its list's columns, checked there.
+fn keyed(v: Option<&View>, folds: bool, next: Option<&Lookup>, reach: &Reach) -> Result<()> {
+    match (v, next) {
+        (Some(v), Some(l)) if !folds => l
+            .parent
+            .iter()
+            .try_for_each(|p| v.reached(p, reach, "a `lookup` keyed by it")),
+        _ => Ok(()),
+    }
 }
 
 /// A write as a token whose rules name fields may make it: its `where`
@@ -676,6 +729,7 @@ pub(super) fn write(
     if let Some(f) = filter.take() {
         *filter = Some(deep_held(v.guard(f, &reach)?)?);
     }
+    reach.narrow(filter)?;
     let Some(Some(returning)) = pick.as_deref_mut().map(|p| &mut p.returning) else {
         return Ok(None);
     };
