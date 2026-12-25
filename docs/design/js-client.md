@@ -1377,8 +1377,9 @@ reset for having taken 30 s of CPU goes once: it would take them again.
 *Two requests between two awaits.* A Durable Object takes the next request in
 while one waits, so three rules keep them apart. A request runs on the module,
 and what it wrote is drained, in one task (`#run`): drained a task later, the
-flush took another's writes, and one's failure was told to the other. A
-database is found open, held and handed to a request in one task too
+first of two writes took the second's along in its flush, and where that flush
+failed past its commit the second was a 503 though it was stored, for its
+client to make twice. A database is found open, held and handed to a request in one task too
 (`#with`): given back to the caller first, a trap came in between, and the
 requests beside it each ran on a module that had stopped, told that they had
 stopped it. And a database let go of (`#retire`) -- its writes not stored, its

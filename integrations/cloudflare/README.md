@@ -155,9 +155,9 @@ read. The object's alarm sweeps and keeps the database as
 What else a server does is refused in words (501), never passed over: the
 paths of the REST API and `/_call` (a `call` is a statement, sent to
 `/query`), change streams (`live(query, cb, { poll: 1000 })` asks again
-instead), a write held until it can be made (`Fennec-Wait`), and the headers of
-a server with replicas (`Fennec-After`, `Fennec-Read`), of which an object has
-none.
+instead) and with them a replica in a page or an app that syncs, a write held
+until it can be made (`Fennec-Wait`), and the headers of a server with read
+replicas (`Fennec-After`, `Fennec-Read`), of which an object has none.
 
 ### Who may ask
 

@@ -72,8 +72,9 @@ interface Env {
 export class Tenant extends FennecObject&lt;Env&gt; {}
 
 export default front&lt;Env&gt;({
-  object: 'TENANT',                        // the class's binding, below
-  token: (env) =&gt; env.FENNEC_HTTP_TOKEN,   // may do everything: 32 bytes at least
+  object: 'TENANT',   // the class's binding, below
+  // May do everything: a secret of 32 bytes at least.
+  token: (env) =&gt; env.FENNEC_HTTP_TOKEN,
 });</pre>
   </li>
   <li>
@@ -107,7 +108,8 @@ const found = await db.rows('get notes match title "note"');</pre>
     <p>Deploy it, then give it its token: until it has one it lets nobody
     in.</p>
 <pre data-lang="bash">npx wrangler deploy
-TOKEN=$(openssl rand -hex 32)     # keep it: wrangler never shows a secret again
+# Keep the token: wrangler never shows a secret again.
+TOKEN=$(openssl rand -hex 32)
 echo "$TOKEN" | npx wrangler secret put FENNEC_HTTP_TOKEN</pre>
   </li>
 </ol>
@@ -133,7 +135,9 @@ interface Env {
 
 export class Tenant extends FennecObject&lt;Env&gt; {}
 
-const keys = createRemoteJWKSet(new URL('https://auth.example.com/.well-known/jwks.json'));
+const keys = createRemoteJWKSet(
+  new URL('https://auth.example.com/.well-known/jwks.json'),
+);
 
 export default front&lt;Env&gt;({
   object: 'TENANT',
@@ -147,7 +151,7 @@ export default front&lt;Env&gt;({
     // Of this tenant, or nobody here: the signature says who, not where.
     return payload.org_id === name ? payload : null;
   },
-  origins: ['https://app.example.com'],    // the pages that may call
+  origins: ['https://app.example.com'],   // the pages that may call
 });</pre>
 
 <pre data-lang="ts">// Once, with the database's own token:
@@ -155,7 +159,9 @@ await db.run(`create statement my_notes($n int = 20) claims (sub text)
   as get notes select id, body where owner = $jwt.sub order by id limit $n`);
 
 // In the page, with the user's:
-const page = connect('https://my-fennec.example.workers.dev/t/acme', { token: session.token });
+const page = connect('https://my-fennec.example.workers.dev/t/acme', {
+  token: session.token,
+});
 const { rows } = await page.call('my_notes', { n: 10 });</pre>
 
 <p><b>A user may call every named statement the database holds.</b> An object
@@ -184,11 +190,13 @@ binding.</p>
 </div>
 
 <pre data-lang="ts">export class Tenant extends FennecObject&lt;Env&gt; {
-  static limits = { data: 40_000_000, memory: 100 &lt;&lt; 20 };   // undefined is no limit
+  // One set to undefined is no limit.
+  static limits = { data: 40_000_000, memory: 100 &lt;&lt; 20 };
 }</pre>
 
 <p>What only a server does is refused in words (501), never passed over: the
-paths of the REST API, change streams, read replicas, a write held until it
+paths of the REST API, change streams and with them a <a
+href="/docs/sync">replica that syncs</a>, read replicas, a write held until it
 can be made. A live query over an object asks again, <code>live(query, cb, {
 poll: 1000 })</code>.</p>
 
@@ -233,7 +241,9 @@ a request's alone.</p>
 <pre data-lang="ts">export class Tenant extends FennecObject&lt;Env&gt; {
   /** From a Worker: `env.TENANT.getByName('acme').signup(email)`. */
   signup(email: string) {
-    return this.use((db) =&gt; db.run('insert users {email: $1} returning id', [email]));
+    return this.use((db) =&gt;
+      db.run('insert users {email: $1} returning id', [email]),
+    );
   }
 }</pre>
 
