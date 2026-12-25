@@ -274,7 +274,14 @@ which a list alone takes, for a JOIN to say which table's columns it is.
 
 A stored definition's text reads as it did when it was defined, refusals and
 the three changed readings alike (`crate::stored`): [the section
-above](#written-once) says why. The corpus holds an entry for each text of
+above](#written-once) says why. One defined since reads as any text does now,
+and both are records of epoch 4. The digest a record holds, its tree's as it
+was defined, tells them apart: its text is read as a stored one, and where that
+is another tree, afresh (`fennec_ql::recorded_definition`). With the first
+reading for every record, a definition holding a `\u00e9`, a `get`'s `order by
+1` or a page's `distinct` in a subquery was broken as it was made: the server
+said `defined`, each call was 409, and a bound one's collection took no write.
+The corpus holds an entry for each text of
 the repository's that was read and is refused now: `tests/meant.rs`'s own,
 Rust templates such as `get t where {}`, and two tests' that v0.2.0's frozen
 one holds, `EVERY 1M` and a default `$n int = 1e300`. The three changed
@@ -283,7 +290,8 @@ readings it does not show, no text of the repository's writing a `\u00e9`, a
 would move a digest read afresh, which [its rule](#the-corpus) takes only with
 the grammar epoch raised. The epoch stays 4, since what it guards, a stored
 statement's reading, does not move; `tests/meant.rs` holds both readings,
-afresh and stored.
+afresh and stored, and fennec-core's
+`a_record_is_read_back_by_the_reading_its_digest_is_of` a record of each.
 
 *What it costs.* `ql-parse` counts 0.27% more instructions than before the
 change (150 694 198 to 151 104 309 for 200 rounds of its texts, callgrind,
