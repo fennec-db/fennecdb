@@ -1184,9 +1184,15 @@ where true` among them, and each text 1.0 refuses would have brought that to a
 definition v0.2.0 took. The words outside strings, brackets and comments say
 where the body ends, with no token made, since the lexer may be what refused
 it; an `end` in doubt, a `case`'s or a field's of that name, is none: at worst
-the lines to the input's end go with it, and the shell says so. A head refused
+the lines to the input's end go with it, and the shell says so. Inside a
+`begin` only a line with an `end` is read again (`Refusal::goes_on`): at each
+line, the 4 000 after a definition with no `end` took a debug build 178 s of
+its processor, and take 0.2 now. A head refused
 before its `as`, with a statement on the next line, has no body, and the
-statement runs. A text the lexer refuses is read up to that
+statement runs. SQL's functions, procedures, triggers and events are read so
+too, each refused at its name, where a pasted one deleted what its body does.
+PostgreSQL's `$$` is no quote to the gate, so the statements of a `do $$`
+block still run. A text the lexer refuses is read up to that
 token (`unlexed`): what stands whole before it is run, and the statement the
 token is in, or may go on with, is refused with it, where one date with no
 quotes took the statement waiting before it along. The text refused ends
@@ -1198,7 +1204,8 @@ on one line runs at Enter, and a write or a read over lines waits for the
 next line: an empty one runs it, a `.` command leaves it waiting, as
 `psql`'s meta-commands leave its buffer, and `.quit` or Ctrl-D leaves it
 unrun; with no next line to ask, a refusal stands where `limit 1` after
-it leaves it standing (`stands_alone`). A paste is read as a pipe, its
+it leaves it standing (`stands_alone`), a definition's once its body has
+ended. A paste is read as a pipe, its
 next line waiting already (`pending`, a `poll` of 40 ms: iTerm2 paces a
 paste about 15 ms apart), an empty line waiting as the line before was
 judged is white space (`waiting`), and in a script or a paste a `.`

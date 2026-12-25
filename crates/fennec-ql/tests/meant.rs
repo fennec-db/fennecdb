@@ -372,17 +372,28 @@ fn a_refused_definition_goes_on_to_its_end() {
         "create or replace statement s($a int) clams (sub text)\n  check $a > 0",
         "create statement s after\n  insert t\n  where a",
         "create trigger g after insert,\n  update on t",
+        "create trigger g instead of\n  delete on t",
+        "create trigger g on t for\n  insert\nas",
+        "create event e on schedule every 1 hour do",
+        "create function f() returns int as $$\ndeclare n int;",
+        "create function f() returns int as $$\ndeclare n int;\nbegin\n  delete from t;",
+        "create procedure p() begin\n  begin\n    delete from t;\n  end;\n  delete from t;",
+        "create statement s() as claims (sub text) as",
+        "create statement s() as claims (sub text) as begin\n  del t where a = 1;",
         "create statement s after insert t",
         "create statement s()\nbegin\n  del t where a = 1;",
         "create statement call() as begin\n  del t where a = 1;",
         "create procedure p()\nas",
         "create trigger g before\n  insert on t\n  begin delete from t;",
-        // The word misspelt is the one it begins with.
+        // The word misspelt is the one it begins with, or its `begin`.
         "creat statement s() as begin\n  del t where a = 1;",
+        "statement s() as",
+        "create statement s() as bgein\n  del t where a = 1;",
+        "create statement s insert t where a = 1 as begin\n  del t where a = 1;",
         "get t;\ndel t\ncreat statement s() as begin\n  del t where a = 1;",
         head,
     ] {
-        assert_eq!(body(text), Body::Open, "{text}");
+        assert!(body(text).is_open(), "{text}");
     }
     // What is no `end` of the body: a `case`'s, a field's, and in a string,
     // a bracket or a comment.
@@ -400,11 +411,14 @@ fn a_refused_definition_goes_on_to_its_end() {
         "insert t {start: 1,\n  end: 2\n};",
         "get end;",
         "insert t {b: 'one\nend;\n'};",
+        "get t select start, -- and\n  end;",
+        "delete from t; end if;",
         "del t where true; -- end;",
+        "del t where true; #end;",
         "del t where true # and it is the\n -- end;\n",
     ] {
         let text = format!("{head}  {more}");
-        assert_eq!(body(&text), Body::Open, "{text}");
+        assert_eq!(body(&text), Body::Begun, "{text}");
         for end in [
             "end",
             "end;",
@@ -425,17 +439,27 @@ fn a_refused_definition_goes_on_to_its_end() {
         "create statement s() as begin del t wher a = 'x' end",
         "create statement s() as begin get t wher a = 1 count end",
         "create statement s() as begin wher end",
+        "create statement s() as begin end",
         // One statement is its whole body, whatever follows it.
         "create statement s() as del t wher a = 1",
+        "create statement begin() as del t wher a = 1",
         "create statement s() as dle t",
         "create statement s() as (get t)",
-        "create statement s() as\n'del t'",
         "create statement s() as\ndel t wher a = 1",
         "create statement s() del t",
+        "create statement s() az del t",
         "create statement s()\ndel t",
+        "statement s() as\ndel t where true",
         "create statement s after insert t\nset t {a: 1}",
         "create procedure p()\nas\ndelete from t",
         "create trigger g after insert on t for each row\ndelete from t",
+        "create trigger g after insert on t for each row delete from t",
+        "create event e on schedule every 1 hour do\n  delete from t;",
+        "create or replace procedure p is\nbegin\n  delete from t;\nend p;",
+        "create function f() returns int as $f$\nbegin\n  delete from t;\nend\n$f$ language plpgsql;",
+        "create statement s() as nto begin\n  del t;\nend",
+        "create procedure p() begin\n  case a when 1 then delete from t; end case;\nend;",
+        "create function f() returns int as $$\nbegin\n  delete from t;\nend $$ language plpgsql;",
         // And no definition goes on.
         "del t wher a = 1",
         "create collection t (a int) begin",
@@ -447,24 +471,54 @@ fn a_refused_definition_goes_on_to_its_end() {
     for (at, end) in [("2026-01-01", ""), ("?", "\nend"), ("'\\d'", "\nend;")] {
         let text =
             format!("create statement s() as begin\n  del t where at < {at};\n  del t;{end}");
-        let open = body(&text) == Body::Open;
+        let open = body(&text) == Body::Begun;
         assert_eq!(open, end.is_empty(), "{text}");
     }
     // A head refused before its `as`, and then another statement.
     let broken = "create statement s on hook h where event.\"k";
-    for text in [broken, "create statement s($a int) clams (sub text)"] {
+    for text in [
+        broken,
+        "create statement s($a int) clams (sub text)",
+        "create trigger g after insert on t for each row execute function f();",
+        "create function f() returns int as 'delete from t' language sql;",
+    ] {
         let text = format!("{text}\n");
         assert_eq!(body(&text), Body::Open, "{text}");
         let next = format!("{text}get t\n");
         assert_eq!(body(&next), Body::Missing, "{text}");
         assert!(refusal(&text).stands(&refusal(&next)), "{text}");
         assert_eq!(body(&format!("{text}as get t\n")), Body::Whole, "{text}");
-        assert_eq!(body(&format!("{text}as begin\nget t;\n")), Body::Open);
+        let begun = format!("{text}as begin\nget t;\n");
+        assert_eq!(body(&begun), Body::Begun, "{begun}");
     }
     // It stands once its end is read, and one with none never does.
     let line = |text: &str| refusal(text).stands(&refusal(&format!("{text}\ndel t;\n")));
     assert!(!line(head) && !line("create statement s()"));
-    assert!(line(&format!("{head}end;")) && line("create statement s()\ndel t"));
+    for text in [
+        &format!("{head}end;"),
+        "create statement s()\ndel t",
+        "create statement s() as dle t",
+        "create trigger g after insert on t for each row delete from t",
+        "create trigger g after insert on t for each row execute function f();",
+    ] {
+        assert!(line(text), "{text}");
+        // Typed, with no next line to ask, its body is waited for too.
+        let whole = body(text) == Body::Whole;
+        assert_eq!(refusal(text).stands_alone(text), whole, "{text}");
+    }
+    assert!(!refusal(head).stands_alone(head));
+    // Inside its `begin`, a line with no `end` of its own is not read.
+    for (text, more, on) in [
+        (head, "  del t where true;\n", true),
+        (head, "  insert t {start: 1, end: 2}; -- end;\n", true),
+        (head, "  get t order end;\n", false),
+        (head, "End;\n", false),
+        ("create statement s()", "  clams (sub text)\n", false),
+        ("create statement s() as dle", "  t\n", false),
+        ("create statement s() az del t", "  where a = 1\n", false),
+    ] {
+        assert_eq!(refusal(text).goes_on(more), on, "{text}{more}");
+    }
 }
 
 /// `#` begins a comment, and PostgreSQL's `#>`, `#>>` and `#-` began one too:
