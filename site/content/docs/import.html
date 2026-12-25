@@ -377,6 +377,13 @@ sources.</p>
   <li><b>It is one condition.</b> A second <code>--where</code> is refused, as
     is anything after the condition — a <code>match</code>, a
     <code>limit</code>: join conditions with <code>and</code>.</li>
+  <li><b>It keeps the rows a <code>get</code> finds.</b> Each value is read as
+    its field will hold it: a time stored as text or as a number, or cast to
+    one, is a time (<code>created &gt; '2024-01-01'</code>), and a column
+    compared without case is compared so. A text that names no time, such as
+    <code>''</code> or PostgreSQL's <code>infinity</code>, is read as it is,
+    so <code>created != ''</code> leaves its row out; the import stops at a
+    row it keeps with one.</li>
   <li><b><code>--source-where</code></b> (PostgreSQL only) filters on the
     server in SQL, so skipped rows never travel; a second one is refused as a
     second <code>--where</code> is.</li>
