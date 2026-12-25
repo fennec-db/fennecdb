@@ -3181,7 +3181,7 @@ fn miskinded(
     };
     let gives = match stands {
         // Beside values of the field's own kind in a list, which find theirs.
-        _ if !values.iter().all(|v| apart(v)) => match stands.is_none_or(|s| s.here) {
+        _ if !values.iter().all(apart) => match stands.is_none_or(|s| s.here) {
             true => "no row is found by it".to_string(),
             false => "no row is kept out by it".into(),
         },
