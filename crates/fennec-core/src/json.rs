@@ -1152,13 +1152,8 @@ pub fn exact_params(src: &str, list: Option<&str>, at: &[usize]) -> Result<Vec<(
         None => 0,
     };
     skip_ws(s, &mut i);
+    // Anything but a list was refused as it was first read ([`params`]).
     if b.get(i) != Some(&b'[') {
-        // A single value is the one parameter.
-        if at.first() == Some(&0) && list.is_none() {
-            #[cfg(not(target_arch = "wasm32"))]
-            crate::engine::charge(1)?;
-            out.push((0, parse_exact_at(s, &mut i, 0)?));
-        }
         return Ok(out);
     }
     // Past the `[` found at `i`.
@@ -2074,11 +2069,15 @@ mod tests {
                 }
             }
         }
+        // What is no list holds none, and is refused where it is read first.
         let one = r#"{"a": [0.1, 2]}"#;
-        assert_eq!(
-            exact_params(one, None, &[0]).unwrap(),
-            [(0, parse_params_exact(one).unwrap().remove(0))]
-        );
+        assert_eq!(exact_params(one, None, &[0]).unwrap(), []);
+        for read in [parse_params, parse_params_exact] {
+            assert_eq!(
+                read(one).unwrap_err().to_string(),
+                "query error: `params` is a list: [2024, \"rust\"]"
+            );
+        }
         assert_eq!(
             exact_params(r#"{"query": "x"}"#, Some("params"), &[0]).unwrap(),
             []

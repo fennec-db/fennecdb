@@ -588,7 +588,7 @@ pub fn parse(src: &str) -> Result<Vec<Statement>> {
 
 /// [`parse`], and the highest `$n` the text names, which a list handed over
 /// with it is held to (`query::none_spare`): off its tokens, a word each,
-/// where the walk of its trees (`Statement::max_param`) was 2.7 KB of the
+/// where the walk of its trees (`Statement::max_param`) was 2.6 KB of the
 /// browser module.
 pub fn parse_naming(src: &str) -> Result<(Vec<Statement>, usize)> {
     let toks = tokenize(src)?;
