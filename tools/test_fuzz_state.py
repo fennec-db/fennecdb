@@ -253,6 +253,10 @@ class Reach(unittest.TestCase):
         with open(os.path.join(os.path.dirname(HERE), ".github/workflows/fuzz.yml")) as f:
             text = f.read()
         self.assertIn(f"--min-runs {fs.NEED}\"", text)
+        # Its jobs' names: read by their target, but for one not asked for.
+        name = re.search(r"\n    name: >-\n(.*?)\n    runs-on:", text, re.S).group(1)
+        said = re.findall(r"format\('([^']*)'", name)
+        self.assertEqual([bool(fs.JOB_NAME.match(s.replace("{0}", "json"))) for s in said], [False, True], said)
         self.assertRegex(text, r"\n      - name: " + re.escape(fs.FUZZ_STEP) + r"\$\{\{ matrix\.target \}\}")
 
 

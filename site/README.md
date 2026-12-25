@@ -196,7 +196,10 @@ pair revalidates: a stale module under a stable name would silently be the
 wrong engine. A page's text is never rewritten, only the files its tags load
 (`hashed_names`): the site's own `fennec.js`, which draws the mark, took a
 hashed name of its own, and while every place of a page was rewritten each
-`./fennec.js` of a docs sample named the drawing instead of the client.
+`./fennec.js` of a docs sample named the drawing instead of the client. A
+page whose tag loads a file the build did not write is refused by name
+(`missing_files`). The 404 page names its files from the root (`/styles.css`),
+as it answers at any address: with `./` it was served unstyled below the root.
 
 ## Layout
 
@@ -606,8 +609,9 @@ documents and their places are only examples.
 `content/download.html`, served at `/download`: the tabs are the language
 tabs (`data-detect` picks macOS, Linux or Windows from the user agent,
 macOS where it says nothing; without script all four systems show), and
-every version in it is `{{version}}`, so the page is right for the release
-the build was made from and says no date. The scene `install` is the
+every version in it is a placeholder, `{{version}}`, the app's
+`{{app_version}}` or the scene's `{{latest}}`, so the page is right for the
+release or the candidate the build was made from and says no date. The scene `install` is the
 install script run: its terminal lines are `install.sh`'s `say` lines for a
 first install on an Apple silicon Mac, the release is the figure's
 `data-version`, and the checksum is a bar the width of 64 hex digits, never

@@ -543,7 +543,7 @@ main() {
     if [ -n "${FENNEC_VERSION:-}" ]; then
         version=${FENNEC_VERSION#v}
         case $version in
-            *[!0-9A-Za-z.+-]* | "") die "FENNEC_VERSION '$FENNEC_VERSION' is not a version like 0.1.11" ;;
+            *[!0-9A-Za-z.+-]* | "") die "FENNEC_VERSION '$FENNEC_VERSION' is not a version like 0.2.0" ;;
         esac
         say "Looking for fennecdb $version"
         fetch "$base/download/v$version/SHA256SUMS" "$sums" ||

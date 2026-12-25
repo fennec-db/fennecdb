@@ -447,7 +447,9 @@ function escapeHtml(s) {
    goes through the languages on its own, each fading into the next, and a
    click on a mark picks one and stays there. Without script the list under
    it is the section. */
-const sessions = document.getElementById('sessions');
+// By its class: a docs page's heading may have the id (redis.html's Sessions
+// did, and the script ended here, before the copy buttons and the tabs).
+const sessions = document.querySelector('.sessions');
 if (sessions) {
   const marks = sessions.querySelector('.session-marks');
   const out = sessions.querySelector('.session-out');

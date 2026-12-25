@@ -442,12 +442,31 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
    finished the move. A target gone for good: `DELETE /_shard/nodes/<n>` once
    nothing is placed on it, and the next look undoes the move.
 3. **`its move to ... may have been done by the router this one took over
-   from`**: the two copies differ, and `why` names both. Where the target's
-   is a change ahead, it took writes for the tenant before the routers
-   changed over: put it in the source's place. `eu-a` is the source, `eu-b`
-   the target, `$NODE_ADMIN` each node's admin token. A node's delete takes
-   the tenant's quota and its hook secrets with the file, and an image
-   carries neither, so each is read first:
+   from`**: the two copies differ, and `why` names both. Restart neither
+   node before this is settled, for an upgrade or otherwise. `eu-a` is the
+   source, `eu-b` the target, `$NODE_ADMIN` each node's admin token.
+
+   First ask the source whether it is frozen still:
+
+   ```sh
+   curl http://eu-a:8080/_admin/open -H "Authorization: Bearer $NODE_ADMIN"
+   # [{"name":"acme","memory":90112,"frozen":true}, ...]
+   ```
+
+   The freeze is in its node's memory. A source whose node was started
+   again says `false`, or does not list the tenant: it takes writes once
+   more, and each copy may hold rows the other lacks. Take both images
+   (`GET .../acme/file`, as below) before anything is deleted, and put back by
+   hand the rows only the copy you delete holds.
+
+   Frozen still, one copy alone can have gone on, and the one a change
+   ahead is the tenant's. Where that is the target's, it took writes for the
+   tenant before the routers changed over: put it in the source's place.
+   Where `why` says the two copies cannot be compared, one of the nodes is
+   still of 0.2.0, which has no digest: the higher `seq` of the two nodes'
+   `/t/acme/_replication/status` (with the replication token) is the change
+   ahead. A node's delete takes the tenant's quota and its hook secrets with
+   the file, and an image carries neither, so each is read first:
 
    ```sh
    umask 077   # the hook secrets go through a file
@@ -491,11 +510,29 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
    ```sh
    curl -X POST http://eu-a:8080/_admin/tenants/acme/thaw -H "Authorization: Bearer $NODE_ADMIN"
    ```
-6. **A router of 0.2.0** left it so, which the log says at the router's start
-   (`moving it again clears the state`): move it again. A node of 0.2.0 takes
-   a thaw as any; one of its files frozen as its tenant was failed over is a
-   replica again only once the node has restarted (`is frozen: a move is
-   under way`).
+6. **A router of 0.2.0** left it so: `GET /_shard/tenants/acme` says
+   `"state":"moving"`, a repair names no such move, and the log says it at
+   the router's start alone (`moving it again clears the state`), not as a
+   standby is promoted over that directory. Its record names no target, and
+   a standby may not have heard that the move was done, so before anything
+   else ask, as in 3, whether the source is frozen still, and read the
+   tenant's `seq` on every node of the region but its `replica`. A node
+   whose `seq` is above the source's, or any that has the tenant where the
+   source answers 404, holds its primary: do the steps of 3 with that node
+   as the target, the source's `DELETE` answering 404 where it holds
+   nothing, then move the tenant again. With none, move it again; where that
+   is refused, 409, as its target holds a file of it, remove that file first
+   ([Files left on nodes](#files-left-on-nodes)). Moved before any of this,
+   the source is thawed and serves the tenant without the writes that node
+   took.
+
+A node of 0.2.0 takes a thaw as any. It takes a freeze that reaches it late
+too, after its move was given up: every write to the tenant answers 503
+(`the tenant is being moved`) where the router says `active` and a repair
+names nothing. Thaw it as in 5, or move it again; the node's restart, its
+upgrade's among them, ends it as well. One of its files frozen as its tenant
+was failed over is a replica again only once the node has restarted (`is
+frozen: a move is under way`).
 
 ## A move across regions not finished
 

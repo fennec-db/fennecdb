@@ -200,7 +200,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "sync_stream",
-        about: "fennec_abi::sync: a replica's stream from the server it syncs with -- sse::Frames, then each event's JSON read (members, skip) and applied as a seed, its parts, a change or an error -- fed whole or a few bytes at a time to a sync started over a database in memory, its schemas answered and its stream opened; or, past a first byte of 0xFB, the schemas' answer or a refused stream's body (Sync::response, Sync::opened, said)",
+        about: "fennec_abi::sync: a replica's stream from the server it syncs with -- sse::Frames, then each event's JSON read (members, skip) and applied as a seed, its parts, a change or an error -- fed whole, or its first 64 pieces a few bytes each, to a sync started over a database in memory, its schemas answered and its stream opened; or, past a first byte of 0xFB, the schemas' answer or a refused stream's body (Sync::response, Sync::opened, said)",
         max_len: 64 << 10,
         smoke: SYNC_STREAM_SMOKE,
         seeds: sync_stream_seeds,
@@ -523,9 +523,8 @@ fn json_seeds() -> Vec<Vec<u8>> {
 fn json(data: &[u8]) {
     use fennec_core::json;
     let text = String::from_utf8_lossy(data);
+    // The other readers are read below, under a budget and with none.
     let _ = json::parse(&text);
-    let _ = json::parse_documents(&text);
-    let _ = json::parse_params(&text);
     let _ = json::parse_object(&text);
     // Under a server's budget of values (`Config::max_values`), small here,
     // a reader reads what it reads with none, or refuses as it refuses
@@ -553,6 +552,7 @@ fn json(data: &[u8]) {
             })
         }),
     ];
+    let mut whole = None;
     for (top, read) in readers {
         let budgeted = {
             let _b = fennec_core::engine::Values::budget(16);
@@ -565,9 +565,10 @@ fn json(data: &[u8]) {
                 "{text:?} read into {n} values under a budget of 16"
             );
         }
-        match (budgeted, read(&text)) {
+        let plain = read(&text);
+        match (&budgeted, &plain) {
             (Ok(a), Ok(b)) => assert!(
-                a.cmp_value(&b) == std::cmp::Ordering::Equal,
+                a.cmp_value(b) == std::cmp::Ordering::Equal,
                 "{text:?} read as {a:?} under a budget, {b:?} without"
             ),
             (Err(fennec_core::error::Error::Query(m)), _)
@@ -575,13 +576,18 @@ fn json(data: &[u8]) {
             (Err(a), Err(b)) => assert_eq!(a, b, "{text:?}"),
             (a, b) => panic!("{text:?} read as {a:?} under a budget, {b:?} without"),
         }
+        // `parse_json`'s, written back below: read once, each reader of a
+        // long text being most of what a run costs.
+        if top == 1 {
+            whole = plain.ok();
+        }
     }
     // What is read is written back and read as itself, as `=` compares,
     // every number among it: one past a double's range, which JSON cannot
     // say back, is refused by the reader (`num::past_range`), where it
     // read `1e400` as an infinity written back as `null`, and the round
     // trip was held to finite values alone.
-    if let Ok(v) = json::parse_json(&text) {
+    if let Some(v) = whole {
         let out = json::to_string(&v);
         let again =
             json::parse_json(&out).unwrap_or_else(|e| panic!("{out:?} written, then refused: {e}"));
@@ -4022,11 +4028,17 @@ fn sealed(data: &[u8]) {
 // ----------------------------------------------------------- sync_stream
 
 /// A run starts a sync over a fresh database, its own collections and the
-/// server's made: some 300 a second under ASan on a Mac, where `tz` runs
-/// 9 000. 6 000 took 27.1 s of the Mac's CPU, reaching 7 229 edges, where
-/// `tz`'s 200 000 took 21.4 beside the same builds; 60 000 took 199 s and
-/// reached 7 649.
-const SYNC_STREAM_SMOKE: u64 = 6_000;
+/// server's made: some 1 000 a second under ASan on a Mac, where `tz` runs
+/// 9 000. 20 000 took 37.1 s of the Mac's CPU, reaching 7 755 edges, where
+/// `tz`'s 200 000 took 38.0 beside the same builds.
+const SYNC_STREAM_SMOKE: u64 = 20_000;
+
+/// The pieces a run cuts its stream into, a few bytes each, before what is
+/// left goes whole. Cut to its end, an input of some KiB was thousands of
+/// calls, each asked for its actions, and a run 4.5 ms: 221 a second beside
+/// 999, so that a week's run would have made its 10 million in 12 hours
+/// where a job has six, and reached fewer edges in the same time.
+const SYNC_STREAM_PIECES: usize = 64;
 
 /// The replica's config and the server's collections, as the scenario
 /// file's (integrations/sync-scenarios.json): one shape over `tasks`, keyed
@@ -4155,9 +4167,10 @@ fn sync_stream(data: &[u8]) {
 
 /// A sync started over a database in memory, its schemas answered as the
 /// server answers them and its stream opened 200: the input is what the
-/// stream sends, fed whole or a few bytes at a time as a binding feeds what
-/// its platform's client hands it, the actions read after each piece. The
-/// replica, where the sync got as far as its stream.
+/// stream sends, fed whole, or [`SYNC_STREAM_PIECES`] of a few bytes and
+/// the rest, as a binding feeds what its platform's client hands it, the
+/// actions read after each piece. The replica, where the sync got as far
+/// as its stream.
 ///
 /// From 0xFC the first byte makes the rest an answer instead, which the
 /// core reads too (`Sync::response`, `Sync::opened`, `said`): the schemas'
@@ -4192,7 +4205,8 @@ fn synced(data: &[u8]) -> Option<Database> {
         0 => bytes.len().max(1),
         n => 1 + (how as usize / 3) % 7 * n as usize,
     };
-    for piece in bytes.chunks(step) {
+    let (front, rest) = bytes.split_at(bytes.len().min(step.saturating_mul(SYNC_STREAM_PIECES)));
+    for piece in front.chunks(step).chain([rest]) {
         sync.bytes(&mut db, stream, piece);
         let _ = sync.actions();
     }

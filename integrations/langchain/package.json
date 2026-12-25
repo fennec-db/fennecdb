@@ -1,6 +1,6 @@
 {
   "name": "@fennecdb/langchain",
-  "version": "0.2.0",
+  "version": "1.0.0-rc.1",
   "description": "A LangChain.js vector store over fennecdb: the database in the page, or behind fennec-server's HTTP endpoint",
   "license": "Apache-2.0",
   "type": "module",
@@ -8,7 +8,7 @@
   "files": ["index.js", "README.md"],
   "peerDependencies": {
     "@langchain/core": ">=1.0.0",
-    "@fennecdb/web": ">=0.1.5"
+    "@fennecdb/web": ">=0.1.5 || >=1.0.0-rc.1"
   },
   "peerDependenciesMeta": {
     "@fennecdb/web": { "optional": true }

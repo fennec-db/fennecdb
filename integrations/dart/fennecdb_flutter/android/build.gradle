@@ -3,7 +3,7 @@
 // from integrations/kotlin's NDK build. Nothing to compile: the Dart side
 // opens the library itself.
 group 'com.fennecdb.flutter'
-version '0.2.0'
+version '1.0.0-rc.1'
 
 buildscript {
     repositories {

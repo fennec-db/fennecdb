@@ -89,7 +89,7 @@ test("a server that refuses the app's flags says the app and its server are out 
 	const n = outOfStepNotice("a.fennec", "unknown option: --exit-on-stdin-close\n\nusage: fennec-server ...");
 	assert.match(n.title, /out of step/);
 	assert.match(n.hint ?? "", /--exit-on-stdin-close/);
-	assert.match(n.hint ?? "", /0\.1\.12/);
+	assert.match(n.hint ?? "", /0\.2\.0/);
 	assert.match(n.detail ?? "", /unknown option/);
 	assert.equal(n.actions, undefined, "trying again would not help");
 });

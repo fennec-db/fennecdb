@@ -16,15 +16,20 @@ name: fuzz
 # 3.45, json 3.58, fennecql 3.73, sqlite 4.19, codec 4.34, bucket_xml 7.83),
 # and their code changes every week, so a week's runs are all a target has:
 # `--min-runs` holds each run past its half hour until its count, by the
-# count, never a guess of its speed. At the rates of those runs' last five
-# minutes the eight take 40 (bucket_xml) to 137 minutes (image), 191 at two
-# thirds of that rate; the other nine stay at half an hour. About 1 000
-# runner minutes a week where half an hour each was 540, inside a job's six
-# hours with the timeout below to spare. Of the account's 20 job slots it
-# holds 17 for the first half hour, then the eight, freed from minute 40 to
-# 137 (191), on a Sunday afternoon or evening UTC (its five runs began at
-# 11:13 to 18:01, the cron's 03:23 queued), beside the merge queue; a
-# release's dispatch holds as many.
+# count, never a guess of its speed. A target's runs are kept cheap enough
+# for its count to fit a job. In the dispatch of 24 December (run
+# 51630367430) json had made 9.7 of its 10 million after four hours and
+# twenty minutes, 624 a second, a run reading its text eleven times, and
+# sync_stream 2.8 at 181 a second, cutting its stream to the last byte,
+# which is fifteen hours of them. json reads a text eight times since, and
+# sync_stream cuts the first 64 pieces (`SYNC_STREAM_PIECES`): the next (run
+# 51670403293) was done in three hours and eleven minutes (sync_stream, 881
+# a second), json's in 147 minutes, sqlite's in 152, ten targets' in their
+# half hour. About 1 400 runner minutes a week. Of the account's 20 job
+# slots it holds them all for the first half hour, then the ten, on a
+# Sunday afternoon or evening UTC (its five runs began at 11:13 to 18:01,
+# the cron's 03:23 queued), beside the merge queue; a release's dispatch
+# holds as many, or one where it asks for one target (`-f target=json`).
 #
 # The repository is public, and so are a run's log and its artifacts, for
 # 90 days: a finding keeps no input and says neither its message nor its
@@ -39,6 +44,10 @@ on:
   schedule:
     - cron: '23 3 * * 0'
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'One target alone (empty: every target)'
+        default: ''
 
 # Every job reads: none writes to the repository, its packages or a registry.
 permissions:
@@ -49,19 +58,26 @@ env:
 
 jobs:
   fuzz:
-    name: fuzz (${{ matrix.target }}, 30 min and 10 million runs under ASan)
+    # `fuzz (<target>, ...` is the name `tools/fuzz_state.py` reads a target's
+    # jobs by: a target a dispatch did not ask for takes another, and no step.
+    name: >-
+      ${{ (inputs.target || matrix.target) != matrix.target && format('{0}: not asked for', matrix.target)
+      || format('fuzz ({0}, 30 min and 10 million runs under ASan)', matrix.target) }}
     runs-on: ubuntu-latest
-    # image's 137 minutes at its last rate, past half as long again; under
-    # the six hours a hosted runner gives a job.
-    timeout-minutes: 300
+    # As long as a hosted runner gives a job, six hours, less what says that
+    # it ran out here and not there: sync_stream, the longest, took 191.
+    timeout-minutes: 350
     permissions:
       contents: read
+    env:
+      ASKED: ${{ (inputs.target || matrix.target) == matrix.target }}
     strategy:
       fail-fast: false
       matrix:
         target: [http, json, fennecql, codec, image, sqlite, certificate, stream, tail, times, tz, collate, bucket_answer, bucket_xml, bucket_records, bucket_names, bucket_credentials, jwt, sealed, sync_stream]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.ASKED == 'true'
         with:
           persist-credentials: false
 
@@ -69,9 +85,11 @@ jobs:
       # is a nightly flag, and only this and ci.yml's fuzz-smoke, sanitize
       # and miri take one.
       - name: Install the fuzzer's nightly, pinned to a date
+        if: env.ASKED == 'true'
         run: make fuzz-toolchain
 
       - name: Fuzz ${{ matrix.target }} for 30 minutes and 10 million runs
+        if: env.ASKED == 'true'
         env:
           ASAN_OPTIONS: log_path=${{ runner.temp }}/asan
         run: >-

@@ -13,7 +13,7 @@ let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending
 let fennec: Package.Dependency =
     local
     ? .package(path: root.path)
-    : .package(url: "https://github.com/fennec-db/fennecdb", from: "0.2.0")
+    : .package(url: "https://github.com/fennec-db/fennecdb", from: "1.0.0-rc.1")
 let fennecPackage = local ? root.lastPathComponent : "fennecdb"
 
 let package = Package(

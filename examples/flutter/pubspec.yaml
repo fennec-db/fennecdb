@@ -1,7 +1,7 @@
 name: fennecdb_notes
 description: Notes kept in a fennecdb file on the device -- full-text and toy vector search, filters, a live list.
 publish_to: none
-version: 0.2.0
+version: 1.0.0-rc.1
 
 environment:
   sdk: ^3.13.0
@@ -11,8 +11,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  fennecdb: ^0.2.0
-  fennecdb_flutter: ^0.2.0
+  fennecdb: ^1.0.0-rc.1
+  fennecdb_flutter: ^1.0.0-rc.1
   material_ui: ^1.11.0
   path_provider: ^2.1.0
 

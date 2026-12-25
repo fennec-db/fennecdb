@@ -17,7 +17,7 @@ let local = "integrations/swift/build/FennecFFI.xcframework"
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let built = FileManager.default.fileExists(atPath: here.appendingPathComponent(local).path)
 
-let release = "0.2.0"
+let release = "1.0.0-rc.1"
 let checksum = "bfdb8464a657c8ad9dafcfcb152d196ef90731abd22eadbf200c638b8d51b232"
 
 let ffi: Target =

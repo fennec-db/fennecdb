@@ -7,8 +7,8 @@ in step.
 
 ```kotlin
 // build.gradle.kts
-implementation("com.fennecdb:fennecdb-android:0.2.0") // Android: the AAR, the library for each ABI inside
-implementation("com.fennecdb:fennecdb:0.2.0")         // the JVM: bring libfennec_ffi for the platform (Linux: the release's fennec-ffi tarball)
+implementation("com.fennecdb:fennecdb-android:1.0.0-rc.1") // Android: the AAR, the library for each ABI inside
+implementation("com.fennecdb:fennecdb:1.0.0-rc.1")         // the JVM: bring libfennec_ffi for the platform (Linux: the release's fennec-ffi tarball)
 ```
 
 ```kotlin

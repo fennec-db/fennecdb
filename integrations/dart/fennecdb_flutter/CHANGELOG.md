@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0-rc.1
+
+The release notes: https://github.com/fennec-db/fennecdb/releases/tag/v1.0.0-rc.1
+
 ## 0.2.0
 
 The release notes: https://github.com/fennec-db/fennecdb/releases/tag/v0.2.0

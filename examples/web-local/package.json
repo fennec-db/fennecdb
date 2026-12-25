@@ -9,7 +9,7 @@
     "smoke": "tsx test/smoke.ts"
   },
   "dependencies": {
-    "@fennecdb/web": "^0.2.0"
+    "@fennecdb/web": "^1.0.0-rc.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",

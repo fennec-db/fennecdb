@@ -7,7 +7,7 @@
 #   scripts/get-server.sh           build them from this checkout
 #                                   (cargo build --release -p fennec-server,
 #                                   cargo build --profile cli -p fennec-cli)
-#   scripts/get-server.sh 0.1.12    download release v0.1.12's asset for this
+#   scripts/get-server.sh 0.2.0     download release v0.2.0's asset for this
 #                                   machine, which holds both, and check its
 #                                   SHA-256 against the release's own SHA256SUMS
 #
@@ -55,7 +55,7 @@ triple=
 if [ -n "$version" ]; then
   # The version goes into a URL and a file name: only what a release is called.
   case "$version" in
-    *[!0-9A-Za-z.-]* | "" | .* | -*) die "\"$version\" is not a release version (0.1.12, or v0.1.12)" ;;
+    *[!0-9A-Za-z.-]* | "" | .* | -*) die "\"$version\" is not a release version (0.2.0, or v0.2.0)" ;;
   esac
   triple=${TARGET_TRIPLE:-}
   if [ -z "$triple" ]; then
