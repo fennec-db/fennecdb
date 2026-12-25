@@ -4029,15 +4029,16 @@ fn sealed(data: &[u8]) {
 
 /// A run starts a sync over a fresh database, its own collections and the
 /// server's made: some 1 000 a second under ASan on a Mac, where `tz` runs
-/// 9 000. 20 000 took 37.1 s of the Mac's CPU, reaching 7 755 edges, where
-/// `tz`'s 200 000 took 38.0 beside the same builds.
+/// 9 000. 20 000 took 37.1 s of the Mac's CPU, where `tz`'s 200 000 took
+/// 38.0 beside the same builds; on CI they reach 7 800 edges.
 const SYNC_STREAM_SMOKE: u64 = 20_000;
 
 /// The pieces a run cuts its stream into, a few bytes each, before what is
 /// left goes whole. Cut to its end, an input of some KiB was thousands of
-/// calls, each asked for its actions, and a run 4.5 ms: 221 a second beside
-/// 999, so that a week's run would have made its 10 million in 12 hours
-/// where a job has six, and reached fewer edges in the same time.
+/// calls, each asked for its actions: 181 runs a second on the week's runner,
+/// 15 hours for its 10 million where a job has six. Cut so, 881 a second, in
+/// 191 minutes (runs 51630367430 and 51670403293); side by side on an M1, 2.3
+/// to 2.8 times as many.
 const SYNC_STREAM_PIECES: usize = 64;
 
 /// The replica's config and the server's collections, as the scenario

@@ -22,7 +22,11 @@
 //! POST   /_admin/tenants/<t>/freeze    refuse writes, wait for the ones in
 //!                                      flight: {frozen, instance}; the
 //!                                      move `Fennec-Instance` names, 409
-//!                                      once a thaw named it
+//!                                      once a thaw named it, and kept
+//!                                      beside its file until one does: a
+//!                                      restart ends one naming none. Sent
+//!                                      {"hold": true}, another's freeze is
+//!                                      left as it is
 //! POST   /_admin/tenants/<t>/thaw      {frozen}: true, another move's
 //!                                      freeze left, where it names one
 //! GET    /_admin/tenants/<t>/digest    {version, lineage, seq, collections:
@@ -355,12 +359,15 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         // The node's admin token, which the router holds, rather than its
         // data token, which reaches every tenant: an app creating tenants
         // needs the router's token alone.
-        // Asked of the lease again as it is answered, as a tenant's write is.
+        // Asked of the lease again as it is answered, as a tenant's write is,
+        // and refused as one is while a move holds the tenant frozen: asked
+        // of the lease alone, it landed on the move's source after its
+        // export, lost at the flip.
         (Method::Post, ["tenants", t, "schema"]) => tenants.get(t).map(|tenant| {
             let _held = tenant.enter();
-            match tenant.writable() {
-                Err(why) => Response::retry_after(503, &why, 1),
-                Ok(()) => {
+            match crate::refusal(&tenant) {
+                Some(why) => Response::retry_after(503, &why, 1),
+                None => {
                     let body = String::from_utf8_lossy(&req.body);
                     let applied = crate::apply_schema(&tenant.db, cfg, &body);
                     // The policy's lines naming a statement the tenant still
@@ -389,9 +396,15 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 .map(|tenant| crate::admin_query(&tenant, cfg, req))
         }
         // Each its move's, where the router names it (`Fennec-Instance`):
-        // `"frozen": true` from a thaw is another move's freeze, left.
-        (Method::Post, ["tenants", t, "freeze"]) => proposed(req)
-            .and_then(|of| tenants.freeze_as(t, of))
+        // `"frozen": true` from a thaw is another move's freeze, left. A
+        // superseded router's freeze is refused: kept past this process, it
+        // would hold the tenant for a move that router's directory alone has.
+        (Method::Post, ["tenants", t, "freeze"]) => superseded(tenants, req)
+            .and_then(|_| proposed(req))
+            .and_then(|of| match holds(&req.body) {
+                true => tenants.hold_as(t, of),
+                false => tenants.freeze_as(t, of),
+            })
             .map(|id| {
                 Response::json(
                     200,
@@ -527,6 +540,15 @@ fn proposed(req: &Request) -> Result<Option<u64>, Refused> {
     }
 }
 
+/// Whether a freeze's body asks it to leave another's freeze as it is
+/// (`"hold": true`, [`Tenants::hold_as`]). A body was read by none before
+/// and is refused by none: whatever it says, a freeze is one.
+fn holds(body: &[u8]) -> bool {
+    let fields = fennec_core::json::parse_object(&String::from_utf8_lossy(body));
+    let held = |(k, v)| k == "hold" && v == fennec_core::prelude::Value::Bool(true);
+    fields.is_ok_and(|f| f.into_iter().any(held))
+}
+
 /// A reclaim's or a follow's refusal: the node's judgment that the file is
 /// not the one named, answered 409 with what it carries (`null`, none) --
 /// which a router tells from any other refusal by that field -- or the
@@ -645,13 +667,13 @@ fn lineage_json(tenant: &crate::tenants::Tenant) -> String {
     }
 }
 
-/// A promotion or a follow from a router a newer term superseded, on a
-/// node it leases: refused, so that a router promoted over one that is not
-/// gone keeps the old one from forking or re-pointing the copies it leases
-/// now -- the old one's lease round fails over a node it no longer
-/// reaches, promoting a replica the new one keeps following its primary. A
-/// call naming no holder -- an operator's, a router's from before terms --
-/// is let through.
+/// A promotion, a follow, a reclaim or a freeze from a router a newer term
+/// superseded, on a node it leases: refused, so that a router promoted over
+/// one that is not gone keeps the old one from forking, re-pointing or
+/// holding the copies it leases now -- the old one's lease round fails over
+/// a node it no longer reaches, promoting a replica the new one keeps
+/// following its primary. A call naming no holder -- an operator's, a
+/// router's from before terms -- is let through.
 fn superseded(tenants: &Tenants, req: &Request) -> Result<(), Refused> {
     let Some(lease) = tenants.lease() else {
         return Ok(());

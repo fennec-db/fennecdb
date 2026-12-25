@@ -1330,6 +1330,7 @@ impl Router {
                 fennec_http::log!(
                     "tenant `{tenant}`'s export is undone but for its source: {w}; {then}"
                 );
+                self.look_soon();
             }
             why
         };

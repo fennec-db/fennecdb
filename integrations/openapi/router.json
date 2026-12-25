@@ -3423,6 +3423,16 @@
      }
     }
    },
+   "Freeze": {
+    "type": "object",
+    "description": "Left out, a freeze whatever stands.",
+    "properties": {
+     "hold": {
+      "type": "boolean",
+      "description": "Leave a freeze that stands and is not the named move's as it is."
+     }
+    }
+   },
    "Promote": {
     "type": "object",
     "description": "What the router knows of the tenant, which the copy is held to (409 where it differs); left out, nothing is said.",

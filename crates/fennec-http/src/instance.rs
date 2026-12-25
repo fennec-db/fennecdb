@@ -343,6 +343,42 @@ pub(crate) fn held(dir: &Path, name: &str, held: Option<Binding>) -> Option<u64>
     (held.is_some_and(|h| s.names(h)) && follows(dir, name) == s.following).then_some(s.id)
 }
 
+/// Whose a file is by its sidecar ([`whose`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Whose {
+    /// The sidecar names it: the identity it carries, in whatever role.
+    Its(u64),
+    /// The sidecar names another file: this one was put in its place by a
+    /// hand, or by a binary from before.
+    Another,
+    /// No sidecar, or none that reads: what a delete cut short leaves
+    /// beside the file it had not removed yet.
+    Untold,
+}
+
+/// Whose the file bound as `file` is by `name`'s sidecar: what a note kept
+/// beside the file and meant for it alone is judged by, a freeze's
+/// (`crate::tenants`' `frozen`). [`carried`] answers one of another
+/// identity and one of none alike.
+pub(crate) fn whose(dir: &Path, name: &str, file: Binding) -> Whose {
+    match read(dir, name) {
+        Some(s) if s.names(file) => Whose::Its(s.id),
+        Some(_) => Whose::Another,
+        None => Whose::Untold,
+    }
+}
+
+/// Puts the sidecar on disk as it stands, its name with the directory's
+/// next sync: [`write`] syncs nothing, an identity a power loss takes
+/// leaving a file kept and never one taken -- but a freeze kept for a file
+/// by its identity would be lost with it. Opened to write, which Windows
+/// asks of a handle it flushes, and through no link.
+pub(crate) fn sync(dir: &Path, name: &str) -> io::Result<()> {
+    fennec_core::fs::private_beside(std::fs::OpenOptions::new().write(true))
+        .open(path(dir, name))?
+        .sync_all()
+}
+
 /// What an open knows its tenant's file as. Its lock is held through every
 /// read and write of the sidecar while the tenant is open: a swap comes
 /// from whatever thread compacts the file or lands an image on it, under
@@ -499,14 +535,38 @@ pub(crate) fn put_away(dir: &Path, name: &str) -> io::Result<()> {
 /// [`put_away`] for a database file a way other than its node renames
 /// over -- `fennec restore`, `fennec backup --force`: `<tenant>.instance`
 /// beside `<tenant>.fennec`, and through a link the one beside the file it
-/// leads to as well.
+/// leads to as well. The freeze kept for that file stands until another is
+/// in its place ([`replaced_beside`]), its note naming the file as it is
+/// now: put away here too, one whose rename then failed left a move's source
+/// to take writes at its node's next start.
 pub fn put_away_beside(file: &Path) -> io::Result<()> {
+    each_beside(file, |dir, name, f| {
+        crate::tenants::rebind_freeze(dir, name, f)?;
+        put_away(dir, name)
+    })
+}
+
+/// After the rename [`put_away_beside`] came before, durable: the freeze kept
+/// for the file replaced goes. One that stays holds none, a node letting go
+/// of another file's as it starts (`crate::tenants`' `frozen`).
+pub fn replaced_beside(file: &Path) {
+    let _ = each_beside(file, |dir, name, _| {
+        crate::tenants::unlink_freeze(dir, name).map(|_| ())
+    });
+}
+
+/// `what` of the directory and the tenant's name of the database `file` and,
+/// through a link, of the one it leads to.
+fn each_beside(
+    file: &Path,
+    mut what: impl FnMut(&Path, &str, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     for f in [file.to_path_buf(), fennec_core::fs::resolved(file)] {
         let name = f.file_stem().and_then(|n| n.to_str());
         if let (Some(dir), Some(name), true) =
             (f.parent(), name, f.extension() == Some("fennec".as_ref()))
         {
-            put_away(dir, name)?;
+            what(dir, name, &f)?;
         }
     }
     Ok(())

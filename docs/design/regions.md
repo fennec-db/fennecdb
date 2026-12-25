@@ -122,7 +122,12 @@ directory; one whose claim is held is passed over, the move under way its
 own. The source a region's router exported is marked moving in its
 directory with nothing to undo it by, so that router's look at its own
 moves left in their middle ([tenants.md](tenants.md#a-move-left-in-its-middle))
-passes it by: whether it takes writes again is the note's to say. An export
+passes it by: whether it takes writes again is the note's to say. It stands
+frozen until then over its node's restarts, its export's freeze naming itself
+([tenants.md](tenants.md#a-freeze-kept)): requests route to it until the flip,
+and the finish goes forward comparing nothing, so what a source started again
+took in the meantime was gone with it
+(`a_source_started_again_takes_no_write_the_finish_of_its_move_would_drop`). An export
 that failed is the exception: refused, it drops the note, and the router that
 froze the source thaws it itself, marked with what undoes it where the thaw
 went unheard ([tenants.md](tenants.md#a-move-left-in-its-middle)). A move
