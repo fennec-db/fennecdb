@@ -18,7 +18,8 @@
 //! names, so the freeze holds none of them. A delete puts the identity away
 //! before the file: cut short between the two, or refused the file, it
 //! leaves the source with no identity, and there the note holds the file by
-//! its inode and birth time, as the identity is held.
+//! its inode and birth time, as the identity is held -- the file's as the
+//! delete found it, whatever was compacted since ([`Freezes::rebind`]).
 //!
 //! **And by the change it was frozen at.** Nothing writes a frozen tenant, so
 //! a file further on was written by a server that keeps no freeze: a node
@@ -227,20 +228,8 @@ impl Freezes {
             }
             notes.insert(name.to_string(), Some(note))
         };
-        let (at, tmp) = (path(&self.dir, name), writing(&self.dir, name));
-        let kept = instance::sync(&self.dir, name)
-            .and_then(|_| fennec_core::fs::create_like(&tmp, &at))
-            .and_then(|mut f| {
-                f.write_all(note.text().as_bytes())?;
-                f.sync_all()
-            })
-            .and_then(|_| step("freeze written"))
-            .and_then(|_| std::fs::rename(&tmp, &at))
-            .and_then(|_| step("freeze renamed"))
-            .and_then(|_| dir_synced(&at))
-            .and_then(|_| step("freeze kept"));
+        let kept = instance::sync(&self.dir, name).and_then(|_| self.write(name, &note));
         if kept.is_err() {
-            let _ = std::fs::remove_file(&tmp);
             // As it was: asked again, it is written again. A thaw unlinks
             // what is there, told of here or not.
             let mut notes = self.notes();
@@ -250,6 +239,52 @@ impl Freezes {
             };
         }
         kept
+    }
+
+    /// Writes `note` as `name`'s, on disk before it returns.
+    fn write(&self, name: &str, note: &Note) -> io::Result<()> {
+        let (at, tmp) = (path(&self.dir, name), writing(&self.dir, name));
+        fennec_core::fs::create_like(&tmp, &at)
+            .and_then(|mut f| {
+                f.write_all(note.text().as_bytes())?;
+                f.sync_all()
+            })
+            .and_then(|_| step("freeze written"))
+            .and_then(|_| std::fs::rename(&tmp, &at))
+            .and_then(|_| step("freeze renamed"))
+            .and_then(|_| dir_synced(&at))
+            .and_then(|_| step("freeze kept"))
+            .inspect_err(|_| drop(std::fs::remove_file(&tmp)))
+    }
+
+    /// Has the note of `name`'s closed file, at `path`, name it as it stands
+    /// before a delete puts its identity away, where a compact renamed an
+    /// image over it while it was frozen: the note's inode is then all that
+    /// says whose freeze it is. The delete goes on where that failed, as only
+    /// one cut short right after would tell.
+    pub(super) fn rebind(&self, name: &str, path: &Path) {
+        let Some(Some(note)) = self.notes().get(name).copied() else {
+            return;
+        };
+        let Ok(file) = instance::binding(path) else {
+            return;
+        };
+        if instance::same(note.file, file) {
+            return;
+        }
+        let note = Note { file, ..note };
+        if self.write(name, &note).is_ok() {
+            self.notes().insert(name.to_string(), Some(note));
+        }
+    }
+
+    /// Forgets the freeze of `name`'s file, gone by now: its note unlinked
+    /// and nothing synced, since one a power loss brings back is beside no
+    /// file, and goes at the next start ([`Self::open`]).
+    pub(super) fn forget(&self, name: &str) -> io::Result<()> {
+        unlink(&self.dir, name)?;
+        self.notes().remove(name);
+        Ok(())
     }
 
     /// Keeps no freeze for `name` from here on, on disk before it returns.
@@ -425,13 +460,11 @@ mod tests {
         assert_eq!(thawed, ended);
         assert_eq!(freeze(0xc3), kept);
         let deleted = cut(&|| reg.delete("t").unwrap());
-        let gone = [
-            ("identity put away", FROZEN),
-            ("file removed", GONE),
-            ("freeze unlinked", GONE),
-            ("freeze ended", GONE),
-        ];
-        assert_eq!(deleted, gone);
+        assert_eq!(
+            deleted,
+            [("identity put away", FROZEN), ("file removed", GONE)]
+        );
+        assert!(!dir.join("t.frozen").exists());
         // Its move went with it: the file made there next is none of its.
         reg.create("t").unwrap();
         let late = reg.freeze_as("t", Some(0xc3));
@@ -570,7 +603,8 @@ mod tests {
 
     /// A compact runs beside a frozen tenant as beside any, and the image it
     /// renames over the file is the file: frozen on either side of the
-    /// rename, and after another in the next process.
+    /// rename, and after another in the next process; and so where a delete
+    /// stops with the identity put away, the note then naming the image.
     #[test]
     fn a_frozen_file_compacted_is_frozen_after_a_kill() {
         let (dir, reg) = made("frozen-swap");
@@ -589,6 +623,12 @@ mod tests {
             assert_ne!(ino(&path), was, "the same file");
             assert_eq!(restarted(&dir), FROZEN, "after it");
         }
+        FAILS.with(|f| f.set(Some("identity put away")));
+        let refused = reg.delete("t");
+        FAILS.with(|f| f.set(None));
+        assert!(matches!(refused, Err(Refused(500, _))), "{refused:?}");
+        assert!(reg.instance("t").is_none(), "an identity kept");
+        assert_eq!(restarted(&dir), FROZEN, "its delete stopped");
         drop(reg);
         let _ = std::fs::remove_dir_all(dir);
     }

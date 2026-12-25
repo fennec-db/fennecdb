@@ -3584,6 +3584,7 @@ impl Tenants {
         // naming a file gone -- by its inode alone where the file system
         // keeps no birth time, which the next file there may be given.
         // Kept, the delete is refused.
+        self.freezes.rebind(name, &path);
         self.put_away(name)?;
         // Let go of in steps once its database and every mapping of it
         // are gone (`fennec_core::fs::release`): on a disk mounted with
@@ -3597,7 +3598,7 @@ impl Tenants {
         // was cut short between the two left a move's source to take writes
         // its target, the tenant's primary by then, held none of. One that
         // stays names a file gone, and holds none after it.
-        if let Err(e) = self.freezes.end(name) {
+        if let Err(e) = self.freezes.forget(name) {
             crate::log!("tenant `{name}` is deleted, and {name}.frozen was not removed: {e}");
         }
         // Its move ended with it: a router that looks after the move goes on
