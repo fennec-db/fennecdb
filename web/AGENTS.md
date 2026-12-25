@@ -24,14 +24,30 @@ writes it drained beside the image due, and appends them to the generation
 stored where it is refused, at its first chunk or a later one (`imageOf`,
 `b.refused`), as `persist`'s fold in a page does -- but for a state's first image and the one a torn write owes,
 which nothing stored can be followed by
-(`integrations/cloudflare/test.js`). The example opens and restores inside
+(`integrations/cloudflare/test.js`). A row's `id` is where its bytes end, so
+an opening reads each row once, and an image row's `image` one more than the
+vectors its graphs hold (`insert`); a table of an earlier version, its rows
+numbered and `image` 1, is summed (`keptRows`) and always opens. A stored row
+is never read as records, which it may begin inside (`indexes` reads whole
+drains alone). `copyTo` puts the rows in R2 as they are, a `.fennec` file;
+`takeFrom` takes one into an empty object alone, every other call refused
+meanwhile, and gives it a history of its own in each image until it is opened
+from one (`withFork`). The example opens and restores inside
 `blockConcurrencyWhile`.
 
 **[An object's alarm keeps its
 database.](../docs/design/js-client.md#alarms)** `schedule` sets one only when
 something is due; `maintain` returns a failure as `error`, never a
 rejection; every database let go goes through `#retire`, a released one
-refusing `restore`.
+refusing `restore`. An image is owed for its price once an opening paid it in
+rows of writes read and vectors linked (`worth`), a minute after the last at
+the soonest and never for writes no opening read: an image stops the database
+for 25 ms a megabyte. A vector index made over rows already there has its
+image in the flush that makes it (`folds`). A graph worn by vectors written
+over is built again only after an image is stored, never because an opening
+finds it worn (`s.worn`): cut off as it links, the object opens owing nothing.
+A change to when an image is written runs `node rows.mjs prices` before and
+after (`ROWS_LIB`).
 
 **[A live query learns what changed from the change
 ring.](../docs/design/js-client.md#live-queries)** `Query.reads` names each

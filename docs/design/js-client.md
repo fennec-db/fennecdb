@@ -1208,12 +1208,15 @@ indices; `wrangler dev` never showed it in a burst of 128),
 and keeps its database from its alarm (below); `checkpoint` writes nothing
 until the writes since reach `{min}` (64 KiB), and then a new image: a restore takes the graphs in it, where the
 vectors written after the last image are linked one after another in the
-browser module's one thread -- which no longer costs a start much: the
-first `near` over 10 000 x 128 after a restart 39 ms as written, 47 after
-a checkpoint, 50 000 175 and 157, where it was 792 and 1 455 against 36
-and 84 when first measured (`make cloudflare-bench`, under `wrangler dev`,
-which runs from the example Worker's own `--config`: below the repository
-it took the site's `wrangler.jsonc`). A restore copies each row or value
+browser module's one thread, 0.5 to 0.7 ms each of 128 dimensions on
+Cloudflare: the first `near` over 15 000 of them took 4.1 s with 5 500
+written after the image, 0.15 with all in it. (The docs said linking no
+longer cost a start much, 39 ms over 10 000 as written and 47 after a
+checkpoint, 50 000 175 and 157: `make cloudflare-bench`, whose generator
+went round after 14 470 numbers, so that the vectors after the image were in
+its graph already, and a vector written again is linked once. It runs under
+`wrangler dev` from the example Worker's own `--config`: below the repository
+it took the site's `wrangler.jsonc`.) A restore copies each row or value
 into the allocation the module keeps the image in as it reads it
 (`Fennec.loadParts`, JS only): read whole into a `Map`, joined, and copied
 in, a 27.6 MB image held 60 MB of JavaScript beside the module's 42 at
@@ -1230,9 +1233,72 @@ own bytes held rather than copied (`ImageOut::write_kept`, `Kept`: the
 image a load kept, and each segment -- an `Arc` in the module too now,
 copied by a write while an image holds it, so the image is the database
 as it stood when begun): 83 MB, and a checkpoint of 10 000 x 768 holds no
-more than the rows, for 0.6 KB brotli; puts and the image as fast. About
-60 000 rows of 128 dimensions or 12 000 of 768 fit, 97 and 102 MB at the
-most; `wrangler dev` does not hold a Worker to it.
+more than the rows, for 0.6 KB brotli; puts and the image as fast.
+`wrangler dev` does not hold a Worker to the 128 MB; [Cloudflare
+does](#what-an-object-holds).
+
+### An opening reads each row once
+
+An object is billed by the row read as well, $0.001 a million, and an opening
+asked the rows for the sums of their lengths before it read them: `loadParts`
+is told how much there is to load first, so that the module takes the image's
+memory once. 6 822 rows stored were 13 646 read on Cloudflare (the test night
+of 24 December), twice the rows and two of `sqlite_master`. A row's `id`,
+which numbered them 1, 2, 3, is where its bytes end now (`insert`): the last
+one is the length, checked against the row before it (`keptRows`), and by
+workerd's `rowsRead` a database of 105 rows is opened with 109 read for 212,
+one of 4 005 with 4 009 for 8 012. In Node 4 000 one-row writes after an image
+of 9 MB opened in 56 ms for 66. The table's shape is the one it was. A table
+of a version before, or one it wrote on after this, fails the check and is
+summed as it was, until its next image; an older version reads one of this
+one's, and appends to it, as its `id`s are only ordered.
+
+An image row's `image` was 1 and is one more than the vectors its graphs hold,
+the values' record saying the number beside the image's pieces and bytes. The
+difference from what the indexes hold once opened is what this opening linked,
+which the [rule for images](#what-an-image-is-worth) asks. Read off the stored
+records instead, by a walk of their heads, a row that began inside a record --
+a flush past 2 MB is cut wherever that falls -- was read as heads: 2 MB of
+tabs were blocks in blocks and overflowed the stack, so the opening failed,
+and a length of 2^28 kept it for six seconds. Neither had landed. The walk
+(`indexes`) reads the module's own drains alone, whole records, one level
+deep and never past the bytes there are.
+
+Rows stay at 2 MB (`ROW`) though Cloudflare takes 8 since: an image of 10 MB
+would be two rows for six, $0.000004 less, for a buffer four times the size as
+a row is cut and as it is read back.
+
+### Copies in R2
+
+The rows are, end to end, a `.fennec` file: an image, then its journal's
+records. `copyTo` puts them as one R2 object, which `fennec` and
+`fennec-server` open. It reads a row at a time by its `id`, each once the
+bucket took the one before, through a `FixedLengthStream` (R2 takes a stream
+only of a length it was told): a cursor left open across an `await` reads what
+a later write left there, and an image that lands meanwhile drops the table
+under it, so the copy begins again from the new one, four times at most. The
+bucket holds the object before it until the whole copy is in. 9.1 MB went in
+0.3 s under `wrangler dev`, writes and images landing.
+
+`takeFrom` loads a copy into an empty object and stores it as an image. Into an
+empty one alone, since it replaces what is there; every other call on the
+database is refused meanwhile, a write that ran would be replaced, and an
+object holds every other event back as for `restore`. A rejection thrown out
+of `blockConcurrencyWhile` resets the object, so the caller catches it in
+there.
+
+One copy may be taken into two objects, or into one while the object it was
+made of writes on, and both would give their next writes the same change
+numbers: the database is given a history of its own, as `fennec restore` gives
+a backup ([replication.md](replication.md)). The module has no call for that
+(its bytes are not this package's to change), so the image's history record is
+written over in JavaScript, by `History::fork_id`'s rule and with its checksum
+(`withFork`), in every image until the database is opened from one. A
+replica's file says it follows a primary and takes no write, so such a one is
+opened again from the image just stored, which says it follows none. Held to
+the native shell and to every file of the compatibility set
+(`crates/fennec-core/tests/compat/`): a server's, a replica's, a promoted
+one's, one cut short.
 
 ## Alarms
 
@@ -1315,9 +1381,9 @@ giving it `cloudflare:workers` and the compiled `.wasm`), holding a flush
 at `sync` to put the alarm between two requests' writes; it fails on the
 code before, and with the wait for the holders taken out. A `compact` in the module rebuilds every
 graph holding tombstones and builds its image whole, and gives nothing back.
-A restore reads its generation's sums to their end: left at the first row,
-the statement held the table and a new image's `DROP TABLE` was refused
-under node:sqlite. The first `near` after a restart, a lone write's p50
+A restore reads each of its statements to its end: left at the first row,
+one held the table and a new image's `DROP TABLE` was refused under
+node:sqlite. The first `near` after a restart, a lone write's p50
 (2.00-2.07 ms against 1.96-2.35) and a restore's memory moved by noise
 alone. `make cloudflare-test` holds the rules to the fakes -- storage
 failing after every operation of a sweep's flush and of its image included
@@ -1330,6 +1396,144 @@ the escapes besides -- under FORCE_COLOR the address sat between them,
 and the harness waited for good -- a start that ends before the line
 fails, and an `after` hook ends any wrangler a test cut short by its
 timeout left, which held the test process open.
+
+### What an image is worth
+
+An image was written once the writes since outgrew half of the last, whatever
+they cost to read. An object that sleeps between its writes -- after ten
+seconds without a request, on Cloudflare -- opens its database for each, and
+a database of 10 MB took 5 000 updates of a kilobyte to reach half, read again
+at every opening: the reads were four fifths of its bill.
+
+The contract this was written to asks for an image once the rows of writes
+cost more to read at one opening than an image to write. A row written costs a
+thousand read, so that is 4 000 to 9 000 rows, which half the image mostly
+comes before. The openings add up, though: with a write each, they have read
+n²/2 rows by the n-th, and the least bill is an image where that is the
+image's own price, at n = sqrt(2 x 1000 x P), P its rows, two for its table and
+one for the alarm that writes it (`worth`): 89, 110 and 134 rows at 1, 5 and
+10 MB. By then an image and the reads cost the same, a tenth of a row written
+for each write between them.
+
+What counts is what this object's opening paid (`s.paid`), not what is
+stored: awake all day, a database's rows are read by nobody, and an image for
+them would stop it for 25 ms a megabyte and save nothing. It needs no count
+kept in storage, which would be a row written to save reads. Several writes an
+opening bring the image sooner than the least bill asks, by the square root of
+their number, for at most 6 % of what the writes cost.
+
+`node rows.mjs prices` runs the library over the stand-in, which counts rows as
+workerd does, a month of updates of a kilobyte, in dollars, before and now:
+
+| updates a day | 10 | 100 | 1 000 | 10 000 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MB, asleep between them | 0.00045 -> 0.00033 | 0.0045 -> 0.0033 | 0.045 -> 0.033 | 0.447 -> 0.328 |
+| 5 MB | 0.00099 -> 0.00033 | 0.0099 -> 0.0033 | 0.099 -> 0.033 | 0.991 -> 0.333 |
+| 10 MB | 0.00164 -> 0.00034 | 0.0164 -> 0.0034 | 0.164 -> 0.034 | 1.635 -> 0.339 |
+| 1 MB, awake all day | 0.00031 -> 0.00031 | 0.0030 -> 0.0031 | 0.030 -> 0.030 | 0.303 -> 0.303 |
+| 10 MB, awake all day | 0.00031 -> 0.00032 | 0.0031 -> 0.0031 | 0.030 -> 0.030 | 0.301 -> 0.301 |
+
+The updates' own rows are 0.0003, 0.003, 0.03 and 0.30 of each. The images are
+2.3 to 3.3 a month at 10 updates a day and 75 to 108 a day at 10 000, which stop
+a database of 1 MB for 3 s of the day and one of 10 for 19, in the alarm; awake
+all day and opened once each morning, one a day at most is owed so.
+
+A vector written after the image is linked into its graph again at each
+opening, 0.5 to 0.7 ms of 128 dimensions on Cloudflare: 880 added 0.45 s to a
+start, 5 500 3.9 and 9 900 6.9, in 6, 28 and 51 rows, which a rule counting rows
+never saw. The object's memory for that long, at $12.50 a million GB-seconds,
+costs about a row read, and a vector counts for one. How many an opening
+linked is the difference from the image's graphs, or, for vectors written over
+ones there, how many documents of the collection the writes' bytes could be;
+those linked since it opened count too, as the next opening would link them.
+
+An index made over rows already there is worse: no graph of it is stored, so
+every opening links every vector, 4.3 s for 10 000 and 16 for 20 000 on
+Cloudflare, 0.3 once an image was written. The flush that makes one (`folds`,
+by the record among its writes) is an image, whoever keeps the object's
+alarm: one reset before it rang would take as long to find out.
+
+Where an image is owed for its price alone, it waits until `every` (60 s) after
+the last, and one the module refuses is asked for again only by the next
+opening. An object calls `schedule` once after `restore` for all this: one
+only read never flushes, and paid for its writes at every opening for good.
+
+### A graph worn by rewrites
+
+A vector written over stays in its index's graph, retired, and an image holds
+the graph with it ([hnsw.md](hnsw.md#worn-graphs)). A server builds such a
+graph again on a thread, the browser module at a `compact` alone, and nothing
+in an object ever asked for one. 10 000 vectors of 128 dimensions, 4 000 of
+them written over before each new image and opening, in Node: the image grew
+from 6 MB to 24.5 after 32 000, the module opened from it from 14.5 to 54, and
+it held 112 as an image was made. The reload `maintain` asks for gives back
+dead records, not these.
+
+So `maintain` compacts a collection whose graph holds three quarters as many
+retired vectors as live, a thousand at least, and asks for a reload: 57 to 61
+MB at most, 14.5 after. A graph is judged as an image is taken, and built again
+once that image is stored, never because an opening found it worn: an object
+cut off as it links -- an alarm has 30 s of CPU -- is opened from an image that
+owes nothing, and tries again only at its next. It links every live vector at
+once, no more than a third more of them than were written over, and the object
+answers nothing meanwhile, 4.3 s for 10 000 of 128 dimensions by the test
+night's index of as many. By CPU time in Node, 5 000 of 768 take as long as
+10 000 of 128 and 3 000 of 1 536 the same, so `rebuild` counts a vector for
+(512 + its dimensions) / 640, and stops at 12 000. The arena's bytes over a
+vector's give the number retired (`stats()`), but by `quant=bit`, whose graph
+is left as it is.
+
+Judged at half as many instead, the peaks were 62 and 58 MB for the same, 84
+for 76 at 3 000 of 768, and 106 for 122 at 5 000 of 768, with twice the pauses.
+Compacting without the image before it came to 108 MB for 106 at 5 000 of 768,
+as the image leaves the room the new graph takes.
+
+### What an object holds
+
+The docs said about 60 000 rows of 128 dimensions an object, or 12 000 of 768,
+from what the module held in Node once written, 97 and 102 MB. Cloudflare
+refuted it on 24 December. Objects of one class share an isolate, 2.4 on
+average of 1 000 awake and nine at most, 7.6 and 24 of 4 000, and where it
+overflows every database in it is opened again. And a database is written
+over, not only written: 20 000 rows of 128 came to 138 MB of module in four
+minutes of updates, 60 000 of a kilobyte to 156, and 30 000 of a kilobyte, 31
+MB stored, to 91. Isolates past 128 MB answered on, so the limit is not
+sharp, and nothing may be planned past it.
+
+The bench misled as well. Its generator multiplied past 2^53 and went round
+after 14 470 numbers, so its 10 000 vectors, and its 50 000, were 5 265, and
+the index keeps a vector written again once
+([hnsw.md](hnsw.md)): figures of memory.mjs above this section are of those.
+It wrote 1 000 rows a request, which for 768 dimensions are 9 MB of JSON the
+module holds beside the rows. `held` draws every vector anew and writes 100 a
+request, then opens the database again and writes every row over, 50 a request
+and one a quarter of a second by the object's clock, an alarm rung whenever
+it is due. In MB:
+
+| rows | the image | restored | written | then a checkpoint | written over once, the most |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10 000 x 128 | 6 | 14 | 31 | 33 | 46 |
+| 20 000 x 128 | 12 | 32 | 43 | 55 | 83 |
+| 30 000 x 128 | 18 | 44 | 55 | 73 |  |
+| 50 000 x 128 | 30 | 70 | 113 | 113 |  |
+| 60 000 x 128 | 36 | 83 | 113 | 134 |  |
+| 3 000 x 768 | 9 | 25 | 39 | 43 | 86 |
+| 5 000 x 768 | 16 | 37 | 54 | 63 | 103 |
+| 10 000 x 768 | 32 | 70 | 107 | 111 | 187 |
+| 12 000 x 768 | 38 | 83 | 107 | 134 | 208 |
+| 10 000 of a kilobyte | 10 | 16 | 32 | 32 | 38 |
+| 30 000 of a kilobyte | 30 | 37 | 58 | 77 | 90 |
+| 60 000 of an application's, four indexes | 6 | 19 | 34 | 39 | 48 |
+
+So the docs say 10 MB: 10 000 of 128, whose most over 20 000 updates is 57 to
+61 MB, 3 000 of 768, 76 to 86, and 60 000 of an application's rows. That
+leaves room for a neighbour, for the JavaScript and for an answer, which the
+module makes whole: a table of 20 MB read by one statement took it from 28 to
+118 MB. Most of what an image adds to vectors is their graph's record, made
+whole with the retired ones in it. Past 20 000 vectors the last column is not
+taken: a graph of more than 12 000, or 6 000 of 768, is not built again by
+itself, and grows with every vector written over. The application's text draws
+on twenty words; one of 5 000 opened at 38 MB with its indexes read for 30.
 
 ## Live queries
 

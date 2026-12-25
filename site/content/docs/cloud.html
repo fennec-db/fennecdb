@@ -799,7 +799,7 @@ tokens a server takes, and R2 where files and archives go.</p>
 <tbody>
 <tr><td>where the data is</td><td>the object's storage, kept by <code>@fennecdb/cloudflare</code></td><td>a file a tenant, on nodes you run in regions of two zones or more</td></tr>
 <tr><td>what you run</td><td>a Worker</td><td>nodes, each region's router and its standby, a global router; the entry Worker and a tunnel a router in front</td></tr>
-<tr><td>a database's size</td><td>about 60 000 rows of 128 dimensions, or 12 000 of 768 (<a href="/docs/serverless#limits">Limits</a>)</td><td>the node's disk, the file mapped</td></tr>
+<tr><td>a database's size</td><td>about 10 MB: 10 000 rows of 128 dimensions, 3 000 of 768 (<a href="/docs/serverless#limits">Limits</a>)</td><td>the node's disk, the file mapped</td></tr>
 <tr><td>writers</td><td>one an object</td><td>one a tenant, many tenants a node</td></tr>
 <tr><td>a client far away</td><td>an object lives where it was first asked for</td><td>writes go to the tenant's home region; reads may stay in the client's, from a read replica</td></tr>
 <tr><td>a machine lost</td><td>Cloudflare's to handle</td><td>the region's router fails its node over to a replica in another zone, cut off from every other region</td></tr>
