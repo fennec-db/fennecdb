@@ -1,0 +1,76 @@
+// What the runner's speed asks of Lighthouse's simulated throttling.
+//
+// Lighthouse's mobile profile slows the CPU by `cpuSlowdownMultiplier` 4,
+// calibrated on a host of a typical speed, and its own `benchmarkIndex`
+// (a loop it times in the page, reported in every result's `environment`)
+// says how fast the host was: it warns when that is below 1 000 and leaves
+// the multiplier to whoever runs it. The slowdown is added to the host's
+// own, so a runner six times slower than usual reads six times the TBT of
+// the same page: site-lighthouse.yml failed once in some 200 runs that way
+// (a build step of 9 minutes for 1.5, TBT 220 to 3 130 ms where 0 to 38 on
+// every other run, performance 0.64 to 0.97), and a job that fails and
+// passes on a rerun is a bug (docs/design/conventions.md, "Reruns"). So the
+// index is measured first and the multiplier scaled by it, against the
+// index the budgets were measured at (REFERENCE_INDEX):
+//
+//   multiplier = min(4, 4 * index / reference)
+//
+// never above 4 (a faster runner is not held to a harder test than the
+// budgets' own) and never below 1: under 1 the simulation cannot make up
+// for the host, and the timed budgets (performance, LCP, TBT) are not
+// judged, said by name, while everything that does not depend on speed
+// (accessibility, best practices, SEO, bytes, CLS) still is. A page that
+// really blocks fails at any multiplier: its TBT is its own, scaled.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// The benchmarkIndex of the runner the budgets were measured on, 0 while it
+// is not known: scaling is off then (multiplier 4, every budget judged) and
+// the index is only printed. Not read off any run's log or report, which
+// hold none; set it from the index this job prints in its next green runs
+// on `ubuntu-latest` (their median), `LHCI_REFERENCE_INDEX` overriding it
+// to try one.
+export const REFERENCE_INDEX = 0;
+export const DEFAULT_MULTIPLIER = 4;
+
+export function plan(index, reference = Number(process.env.LHCI_REFERENCE_INDEX || REFERENCE_INDEX)) {
+  if (!(index > 0)) return { index, reference, multiplier: DEFAULT_MULTIPLIER, judgeTime: true, note: 'no index measured: not scaled' };
+  if (!(reference > 0)) return { index, reference: 0, multiplier: DEFAULT_MULTIPLIER, judgeTime: true, note: 'no reference index set: not scaled' };
+  const raw = (DEFAULT_MULTIPLIER * index) / reference;
+  if (raw < 1) {
+    return {
+      index,
+      reference,
+      multiplier: 1,
+      judgeTime: false,
+      note: `this runner is too slow (benchmarkIndex ${index} against ${reference}: ${(reference / index).toFixed(1)}x slower, more than a multiplier of 1 makes up for): performance, LCP and TBT are not judged, the rest is`,
+    };
+  }
+  const multiplier = Math.min(DEFAULT_MULTIPLIER, Math.round(raw * 100) / 100);
+  return { index, reference, multiplier, judgeTime: true, note: `cpuSlowdownMultiplier ${multiplier} (${DEFAULT_MULTIPLIER} x ${index} / ${reference}, at most ${DEFAULT_MULTIPLIER})` };
+}
+
+// Lighthouse's own benchmark, taken in the page by a run of it (the median
+// of three, one Chrome launch each); NaN when it gave none.
+// Async: the caller serves the pages from its own event loop.
+export async function measure(url, runs = 3) {
+  const dir = mkdtempSync(join(tmpdir(), 'lh-bench-'));
+  const xs = [];
+  try {
+    for (let i = 0; i < runs; i++) {
+      const out = join(dir, `${i}.json`);
+      await new Promise((ok) =>
+        spawn('npx', ['lighthouse', url, '--only-audits=viewport', '--output=json', `--output-path=${out}`, '--quiet', '--chrome-flags=--headless=new --no-sandbox'], { stdio: 'ignore', timeout: 120_000 }).on('exit', ok),
+      );
+      try {
+        xs.push(JSON.parse(readFileSync(out, 'utf8')).environment.benchmarkIndex);
+      } catch {}
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  xs.sort((a, b) => a - b);
+  return xs.length ? xs[Math.floor(xs.length / 2)] : NaN;
+}

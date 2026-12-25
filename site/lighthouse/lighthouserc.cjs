@@ -28,6 +28,9 @@ const site = (process.env.SITE_URL || 'http://localhost:8788').replace(/\/$/, ''
 // directory, the bytes from .lighthouseci/lhr-*.json) and raise it in the
 // same pull request, saying why the page grew; never raise one blind.
 const kib = (n) => n * 1024;
+// A runner too slow for any CPU slowdown to make up for (speed.mjs) judges
+// what does not depend on speed alone: the timed budgets are left out.
+const timed = process.env.LHCI_JUDGE_TIME !== '0';
 // [URL pattern, total KiB, script KiB, stylesheet KiB]; the port varies, so
 // a pattern anchors on the path.
 const budgets = [
@@ -46,6 +49,9 @@ module.exports = {
       settings: {
         chromeFlags: '--headless=new --no-sandbox',
         onlyCategories: ['performance', 'seo', 'accessibility', 'best-practices'],
+        // run.mjs's: Lighthouse's 4 scaled by the runner's own speed
+        // (speed.mjs), so the page is judged and not the runner.
+        throttling: { cpuSlowdownMultiplier: Number(process.env.LHCI_CPU_SLOWDOWN || 4) },
       },
     },
     // assertMatrix, not assertions beside per-page ones: Lighthouse CI
@@ -55,13 +61,13 @@ module.exports = {
       assertMatrix: [
         {
           assertions: {
-            'categories:performance': ['error', { minScore: 0.9, aggregationMethod: 'median-run' }],
+            ...(timed && { 'categories:performance': ['error', { minScore: 0.9, aggregationMethod: 'median-run' }] }),
             'categories:accessibility': ['error', { minScore: 1, aggregationMethod: 'median-run' }],
             'categories:best-practices': ['error', { minScore: 1, aggregationMethod: 'median-run' }],
             'categories:seo': ['error', { minScore: 1, aggregationMethod: 'median-run' }],
-            'largest-contentful-paint': ['error', { maxNumericValue: 2000, aggregationMethod: 'median' }],
+            ...(timed && { 'largest-contentful-paint': ['error', { maxNumericValue: 2000, aggregationMethod: 'median' }] }),
             'cumulative-layout-shift': ['error', { maxNumericValue: 0.05, aggregationMethod: 'median' }],
-            'total-blocking-time': ['error', { maxNumericValue: 150, aggregationMethod: 'median' }],
+            ...(timed && { 'total-blocking-time': ['error', { maxNumericValue: 150, aggregationMethod: 'median' }] }),
           },
         },
         ...budgets.map(([matchingUrlPattern, total, script, style]) => ({

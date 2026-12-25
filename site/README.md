@@ -689,6 +689,16 @@ four categories. Accessibility, best practices and SEO are held at 100,
 the same on every run; performance and the timings, measured on a shared
 runner, a little under. A floor is raised, never lowered to pass.
 
+The runner is judged by its own speed first (`speed.mjs`): Lighthouse's
+`benchmarkIndex` is measured before the audit and `cpuSlowdownMultiplier`
+(4) scaled by it against `REFERENCE_INDEX`, the index the budgets were
+measured at, never above 4 nor below 1; where the runner is slower than a
+multiplier of 1 makes up for, the job says so by name and judges only what
+does not depend on speed (accessibility, best practices, SEO, bytes, CLS).
+The budgets themselves do not move, and the index is in the summary's
+table. `REFERENCE_INDEX` is 0 (no scaling) until it is set from the median
+index of the job's own green runs on `ubuntu-latest`.
+
 Each page also has a byte budget: `total-byte-weight` and the script and
 stylesheet transfer sizes, 10% above what Lighthouse measured, as the
 local server sends them (brotli, the edge's encoding), so the same on every
