@@ -807,6 +807,72 @@ fn a_rule_ordering_by_a_value_of_another_kind_gives_no_row() {
     }
 }
 
+/// Denied by a claim of another kind, a rule gives none of the rows it was
+/// to deny among, but those with no value, which it gives written out:
+/// `level != $jwt.c`, the claim `"3"`, let every row through, the 3s among
+/// them. In a `!=`, in an `=` under a `not` and of a list's values. A value
+/// the rule writes itself is compared as it is written, which the start logs
+/// (fennec-server's `tests/calls.rs`).
+#[test]
+fn a_rule_denying_by_a_claim_of_another_kind_gives_no_value() {
+    let rows = "[{level: 1, at: \"2020-05-01\", tier: \"a\", gone: false, meta: {level: 1}}, \
+                {level: 3, at: \"2021-01-01\", tier: \"3\", gone: true, meta: {level: 3}}, \
+                {meta: {level: \"x\"}}]";
+    let one = "{level: 2, at: \"2020-01-01\", tier: \"c\", gone: false, meta: {level: 2}}";
+    // Each: the rule, a value for its `@`, how many of the rows it gives,
+    // the one with no `level` among them, and whether it lets `one` in.
+    let rules = [
+        ("level != @", "\"3\"", 1, false),
+        ("level != @", "3", 2, true),
+        ("@ != level", "\"3\"", 1, false),
+        ("not (level = @)", "\"3\"", 1, false),
+        ("not (level = @)", "3", 2, true),
+        ("level not in [@, 4]", "\"3\"", 1, false),
+        ("level not in [@, 4]", "3", 2, true),
+        ("gone != @", "1", 1, false),
+        ("gone != @", "true", 2, true),
+        ("at != @", "\"2021\"", 1, false),
+        ("at != @", "\"2021-01-01\"", 2, true),
+        ("tier != @", "3", 1, false),
+        ("tier != @", "\"3\"", 2, true),
+        ("meta.level != @", "\"3\"", 1, false),
+        ("meta.level != @", "3", 1, true),
+        ("meta.level not in [@]", "3", 1, true),
+    ];
+    let (mut policy, mut setup, mut claims) = (String::new(), Vec::new(), Vec::new());
+    for (i, (rule, value, ..)) in rules.iter().enumerate() {
+        let claimed = format!("$jwt.c{i}");
+        claims.push(format!("\"c{i}\":{value}"));
+        for (c, value) in [("w", *value), ("c", &claimed)] {
+            let rule = rule.replace('@', value);
+            policy.push_str(&format!("{c}{i} read,insert,delete where {rule}\n"));
+            let fields = "level int, at timestamp, tier text, gone bool, meta json";
+            setup.push(format!("create collection {c}{i} ({fields})"));
+            setup.push(format!("put {c}{i} {rows}"));
+        }
+    }
+    let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
+    let n = start(&policy, &setup);
+    let t = n.token(&format!("{{{}}}", claims.join(",")));
+    let counted = |token: &str, sql: &str| n.query(token, sql).1;
+    for (i, (rule, value, given, lets_in)) in rules.into_iter().enumerate() {
+        let said = format!("{rule} {value}");
+        let written = rule.replace('@', value);
+        assert_eq!(
+            counted(&t, &format!("get w{i} count")),
+            counted(ROOT, &format!("get w{i} where {written} count")),
+            "{said}"
+        );
+        let count = counted(&t, &format!("get c{i} count"));
+        assert_eq!(count, format!(r#"[{{"count":{given}}}]"#), "{said}");
+        let (status, body) = n.query(&t, &format!("del c{i} where id > 0"));
+        let gone = format!(r#"{{"affected":{given}}}"#);
+        assert_eq!((status, body), (200, gone), "{said}");
+        let (status, body) = n.query(&t, &format!("insert c{i} {one}"));
+        assert_eq!(status, if lets_in { 200 } else { 403 }, "{said}: {body}");
+    }
+}
+
 /// A rule's list of numbers is read as written, as a statement's is over a
 /// point, a list and a json field: read into a vector's `f32`s, the server
 /// started and refused every read and write held to the rule, 0.2.0 too.

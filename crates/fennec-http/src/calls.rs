@@ -190,8 +190,8 @@ pub fn wait_ms_of(message: &str) -> u64 {
 /// bound to writes or run by the clock, which no call of a token's runs,
 /// each `wake` line naming one it does not hold, or holds callable or
 /// scheduled, which no write wakes, each `append-only` line naming a
-/// collection it does not hold, and each rule ordering a field by a value
-/// of another kind ([`Access::misordered`]): as the server starts, as a
+/// collection it does not hold, and each rule comparing a field with a value
+/// of another kind ([`Access::miskinded`]): as the server starts, as a
 /// tenant (`tenant`) opens -- but one its open made, empty, which says so
 /// once its schema landed (`POST /_admin/tenants/<t>/schema`) -- and after a
 /// `drop` took a statement away. A typo in the policy grants nothing, or
@@ -258,7 +258,7 @@ pub fn log_unheld(access: Option<&Access>, db: &Database, tenant: Option<&str>) 
             ));
         }
     }
-    for (line, why) in access.misordered(db) {
+    for (line, why) in access.miskinded(db) {
         lines.push(format!("policy line {line}: {why}"));
     }
     match tenant {

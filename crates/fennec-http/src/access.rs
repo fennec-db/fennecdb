@@ -1062,17 +1062,21 @@ impl Access {
         self.append_lines.iter().copied().zip(names)
     }
 
-    /// What the server logs of each order a rule puts between a field `db`
-    /// declares and a value the rule writes of another kind, with the
-    /// rule's line: `level <= '3'` over an int holds of no row
-    /// ([`kind_held`]), and the rule that says it shows nothing, or less
-    /// than it was written to.
-    pub fn misordered(&self, db: &Database) -> Vec<(usize, String)> {
+    /// What the server logs of each comparison a rule makes between a field
+    /// `db` declares and a value the rule writes of another kind, with the
+    /// rule's line and the rows its condition lets through: `level <= '3'`
+    /// over an int none ([`kind_held`]), and `level != '3'` every one, the 3s
+    /// it was written to keep out among them.
+    pub fn miskinded(&self, db: &Database) -> Vec<(usize, String)> {
         let (mut out, names) = (Vec::new(), db.collection_names());
         for r in &self.rules {
             let Some(f) = &r.filter else { continue };
             for name in names.iter().filter(|c| r.covers(c)) {
-                misordered(f, true, db, name, &mut |why| {
+                let top = Stands {
+                    pass: true,
+                    here: true,
+                };
+                miskinded(f, Some(top), db, name, &mut |why| {
                     // One inner `get`, met from each collection of a `*`.
                     if !out.contains(&(r.line, why.clone())) {
                         out.push((r.line, why));
@@ -2640,16 +2644,17 @@ fn bind(e: &Expr, values: &[Value]) -> Expr {
 }
 
 /// [`bind`] of `e` standing under an even number of `not`s (`pass`) or an
-/// odd one: an ordered comparison with a claim is held to the claim's kind
-/// ([`kind_held`]) as `cmp and held` under the first, and as `cmp or (not
-/// held and other is not null)` under the second, which the `not` above
-/// turns into `not cmp and (held or other is null)` -- so a value of another
-/// kind passes neither the comparison nor its negation, and a row with no
-/// value passes the negation as it passes `not cmp` alone. ANDed in under a
-/// `not` alone, the guard became an `or` there, and `not (score >
-/// $jwt.max)` admitted every text and list; negated whole, it held out the
-/// rows with no `level` that `not (level > $jwt.c)` admitted on main, and
-/// the server token's `not (level > 5)` admits.
+/// odd one: a comparison with a claim that would let a value of another kind
+/// through where it stands is held to the claim's kind ([`kind_held`]), as
+/// `cmp and held` under the first and as `cmp or <of another kind>` under
+/// the second, which the `not` above turns into `not cmp and not <of
+/// another kind>` -- so a value of another kind passes neither the
+/// comparison nor its negation, and a row with no value what the rule
+/// written out says of it. ANDed in under a `not` alone, the guard became an
+/// `or` there, and `not (score > $jwt.max)` admitted every text and list;
+/// negated whole, it held out the rows with no `level` that `not (level >
+/// $jwt.c)` admitted on main, and the server token's `not (level > 5)`
+/// admits.
 /// An inner `get`'s filter stands where its `in` does: under `not ... in`,
 /// a row of another kind is in its list and so held out. The `not`s are
 /// all that negate it: a rule's inner `get` stands under `and`, `or` and
@@ -2657,6 +2662,7 @@ fn bind(e: &Expr, values: &[Value]) -> Expr {
 /// deny list bound as an allow list.
 fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
     let b = |x: &Expr| Box::new(bind_held(x, values, pass));
+    let claims = |e: &Expr| matches!(e, Expr::Param(_));
     match e {
         Expr::Param(i) => Expr::Lit(values[*i].clone()),
         Expr::Field(_) | Expr::Lit(_) => e.clone(),
@@ -2674,7 +2680,14 @@ fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
             with_held(Expr::Cmp(*op, left, right), held, pass)
         }
         Expr::Like(x, y) => Expr::Like(b(x), b(y)),
-        Expr::Has(x, y) => Expr::Has(b(x), b(y)),
+        Expr::Has(x, y) => {
+            let has = Expr::Has(b(x), b(y));
+            let held = match claims(x) || claims(y) {
+                true => listed_held(&has, pass),
+                false => None,
+            };
+            with_held(has, held, pass)
+        }
         Expr::Arith(op, x, y) => Expr::Arith(*op, b(x), b(y)),
         // A list claim in an `in` list is its values: `room in [$1]`, the
         // claim `["r1", "r2"]`, is `room in ["r1", "r2"]`.
@@ -2689,7 +2702,12 @@ fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
                     i => out.push(bind_held(i, values, pass)),
                 }
             }
-            Expr::In(b(x), out)
+            let listed = Expr::In(b(x), out);
+            let held = match claims(x) || items.iter().any(claims) {
+                true => listed_held(&listed, pass),
+                false => None,
+            };
+            with_held(listed, held, pass)
         }
         // An inner `get` holds its claims in its `where` alone ([`rule`]).
         Expr::InSelect(x, sel) => {
@@ -2719,11 +2737,17 @@ fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
 /// read every int, and `at < '2021'`, a year alone, every time. Once, as the
 /// policy is read: every request binds every rule its token has.
 ///
+/// `level != '3'`, which denies nothing, is left as it is written, where a
+/// claim's is held: its kind is the policy's own, which the start tells
+/// beside the field's declared one ([`miskinded`]), and a hold is a dozen
+/// allocations more a request over every rule that says `status !=
+/// 'draft'`. A claim's kind comes with each token, and nothing tells of it.
+///
 /// Inside a value -- `(level <= '3') = false`, a `case`'s condition -- no
 /// `not` says which way a comparison lets a row through, and a guard could
 /// let in the rows it keeps out: no claim is ordered there ([`claims_held`]),
-/// and the rule's own order stands as it is written, as one beside a claim
-/// is left to the claim's kind.
+/// and the rule's own order stands as it is written, as one with a claim is
+/// left to the claim's kind.
 fn hold_written(e: Expr, pass: bool) -> Expr {
     let under = |x: Box<Expr>, pass: bool| Box::new(hold_written(*x, pass));
     match e {
@@ -2735,29 +2759,36 @@ fn hold_written(e: Expr, pass: bool) -> Expr {
             Expr::InSelect(x, sel)
         }
         cmp => {
-            let held = held_beside(&cmp, pass);
+            let held = match &cmp {
+                Expr::Cmp(CmpOp::Eq | CmpOp::Ne, ..) => None,
+                Expr::Cmp(_, x, y) if ![x, y].iter().any(|x| matches!(***x, Expr::Param(_))) => {
+                    held_beside(&cmp, pass)
+                }
+                _ => None,
+            };
             with_held(cmp, held, pass)
         }
     }
 }
 
-/// What holds `e` where it is an order beside a value it writes
-/// ([`kind_held`]): `None` for any other, for two values, whose order is no
-/// row's, and beside a number what is one whatever the row holds
-/// ([`measured`]).
+/// What holds `e`, bound, where it is a comparison with a value
+/// ([`kind_held`]) or a list of them ([`listed_held`]). `None` for any
+/// other, and for two values, whose comparison is no row's.
 fn held_beside(e: &Expr, pass: bool) -> Option<Expr> {
-    let Expr::Cmp(op, x, y) = e else { return None };
-    match (&**x, &**y) {
-        (Expr::Lit(_) | Expr::Param(_), Expr::Lit(_) | Expr::Param(_)) => None,
-        (o, Expr::Lit(v)) if !measured(o, v) => kind_held(*op, o, v, true, pass),
-        (Expr::Lit(v), o) if !measured(o, v) => kind_held(*op, o, v, false, pass),
-        _ => None,
+    match e {
+        Expr::Cmp(op, x, y) => match (&**x, &**y) {
+            (Expr::Lit(_), Expr::Lit(_)) => None,
+            (o, Expr::Lit(v)) => kind_held(*op, o, v, true, pass),
+            (Expr::Lit(v), o) => kind_held(*op, o, v, false, pass),
+            _ => None,
+        },
+        e => listed_held(e, pass),
     }
 }
 
-/// `e`, a bound rule's filter, as the policy writes it: each order without
-/// what holds it to its value's kind, which a statement's `where` holding
-/// the rule's filter does not write ([`fields::hold`]).
+/// `e`, a bound rule's filter, as the policy writes it: each comparison
+/// without what holds it to its value's kind, which a statement's `where`
+/// holding the rule's filter does not write ([`fields::hold`]).
 fn as_written(e: &Expr, pass: bool) -> Expr {
     let under = |x: &Expr, pass: bool| Box::new(as_written(x, pass));
     match e {
@@ -2770,100 +2801,231 @@ fn as_written(e: &Expr, pass: bool) -> Expr {
     }
 }
 
-/// `cmp`, an order, and what [`kind_held`] holds it with, where it stands.
+/// `cmp`, a comparison, and what [`kind_held`] holds it with, where it
+/// stands: `and` it under an even number of `not`s, `or` it under an odd one.
 fn with_held(cmp: Expr, held: Option<Expr>, pass: bool) -> Expr {
     match held {
         Some(held) if pass => Expr::And(Box::new(cmp), Box::new(held)),
-        Some(unheld) => Expr::Or(Box::new(cmp), Box::new(unheld)),
+        Some(other) => Expr::Or(Box::new(cmp), Box::new(other)),
         None => cmp,
     }
 }
 
-/// The lower edge of a text claim that reads as a time for a time, itself
-/// a time `time::parse` reads -- the first day of year 0 -- so that a time
-/// field orders against such a claim (`at <= $jwt.until`,
+/// The lower edge of a text that reads as a time for a time, itself a time
+/// `time::parse` reads -- the first day of year 0 -- so that a time field
+/// orders against such a claim (`at <= $jwt.until`,
 /// `"2026-07-01T00:00:00Z"`) by time.
 const EARLIEST: &str = "0000-01-01";
 
-/// What holds `other`, on the `left` of an `op` that orders (`<`, `<=`, `>`,
-/// `>=`) or on its right, to the kind of `claim` on its other side, a
-/// claim's value or one the rule writes: `None` where `op` does not order.
-/// A filter orders two values of other kinds by
-/// kind (`cmp_value`) -- every bool below every number, every number below
-/// every text -- so `level <= $jwt.clearance` given the text `"top"`
-/// admitted every row of an `int` field, and `name >= $jwt.from` given `5`
-/// every row of a `text` one. Here a value of another kind is neither below
-/// the claim nor above it: the other side is held to the edges of the
-/// claim's kind, past which the other kinds rank -- `> true` and `< ""` for
-/// a number, `<= true` (and `>= false`) for a bool, `>= ""` and `<` the
-/// byte `0xFF` for a text: above every text, whose UTF-8 never holds that
-/// byte, and below every kind ranked above texts, bytes ranking with them
-/// (a vector literal, the next kind, is refused beside a json field). A
-/// list of numbers from 0 to 255 is bytes beside that byte, and passes it.
+/// A kind of value a rule compares with. Values of two kinds order by kind
+/// (`cmp_value`) -- every bool below every number, every number below every
+/// text -- and are never equal, so each kind has its edges, past which the
+/// others rank: `true` and `""` for a number; `""` and the byte `0xFF` for a
+/// text, above every text, whose UTF-8 never holds that byte, and below
+/// every kind ranked above texts, bytes ranking with them (a vector literal,
+/// the next kind, is refused beside a json field); `true` alone for a bool,
+/// below which only `null` ranks. A list of numbers from 0 to 255 is bytes
+/// beside that byte, and passes for a text.
 ///
-/// A text claim that reads as a time is a time's kind as well, as
-/// `cmp_read` compares a time with a text by reading it: its lower edge
-/// is `>= ""` for a text and [`EARLIEST`] for a time, `other >= "" or
-/// other >= "0000-01-01"`. A time and an int order alike against every
-/// value but such a text, so no edge ANDed in says both: `>= "0000-01-01"`
+/// `Time` is a text that reads as one, which a time compares with as the
+/// time it names (`cmp_read`) and a text as the text it is. A time and an
+/// int order alike against every value but such a text, so no one edge says
+/// both: `""` alone let no time past `at <= "2026-01-01"`, and [`EARLIEST`]
 /// alone held a text field's `""`, `"-1"` and `"0.9"` out of `day <=
-/// "2026-01-01"`. The engine folds the `or` to the side the field's
-/// declared type reads (`fennec_core::engine`'s `fold_kinds`), so an
-/// ordered index still says it as a key.
+/// "2026-01-01"`. The engine reads the one the field's declared type does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Bool,
+    Number,
+    Text,
+    Time,
+}
+
+impl Kind {
+    /// `None` for what no edge tells from the others: a `null`, a list, an
+    /// object.
+    fn of(v: &Value) -> Option<Kind> {
+        // A time begins with its year: a text that does not -- most ids --
+        // is told so without the refusal `parse` writes, a claim's list
+        // holding a thousand.
+        let year = |t: &str| {
+            let month = t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '+');
+            month.len() < t.len() && month.starts_with('-')
+        };
+        Some(match v {
+            Value::Bool(_) => Kind::Bool,
+            Value::Int(_) | Value::Float(_) => Kind::Number,
+            Value::Text(t) if year(t.trim_start()) && fennec_core::time::parse(t).is_ok() => {
+                Kind::Time
+            }
+            Value::Text(_) => Kind::Text,
+            _ => return None,
+        })
+    }
+
+    /// Whether values of the two compare by what they are.
+    fn beside(self, other: Kind) -> bool {
+        let text = |k| matches!(k, Kind::Text | Kind::Time);
+        self == other || (text(self) && text(other))
+    }
+
+    /// The kind's lower edge, for a comparison that asks `x` to be below a
+    /// value of it: no value of a kind below it. `None` where a `null` alone
+    /// ranks there, which no order lets through.
+    fn floor(self, x: &Expr) -> Option<Expr> {
+        let blank = || edge(x, CmpOp::Ge, Value::Text(String::new()));
+        Some(match self {
+            Kind::Bool => return None,
+            Kind::Number => edge(x, CmpOp::Gt, Value::Bool(true)),
+            Kind::Text => blank(),
+            Kind::Time => Expr::Or(
+                Box::new(blank()),
+                Box::new(edge(x, CmpOp::Ge, Value::Text(EARLIEST.into()))),
+            ),
+        })
+    }
+
+    /// The kind's upper edge, for one that asks `x` to be above.
+    fn ceiling(self, x: &Expr) -> Expr {
+        match self {
+            Kind::Bool => edge(x, CmpOp::Le, Value::Bool(true)),
+            Kind::Number => edge(x, CmpOp::Lt, Value::Text(String::new())),
+            Kind::Text | Kind::Time => edge(x, CmpOp::Lt, Value::Bytes(vec![0xFF])),
+        }
+    }
+
+    /// Whether `x` is of a kind below this one, which a `null` is not.
+    fn under(self, x: &Expr) -> Option<Expr> {
+        let blank = || edge(x, CmpOp::Lt, Value::Text(String::new()));
+        Some(match self {
+            Kind::Bool => return None,
+            Kind::Number => edge(x, CmpOp::Le, Value::Bool(true)),
+            Kind::Text => blank(),
+            Kind::Time => Expr::And(
+                Box::new(blank()),
+                Box::new(edge(x, CmpOp::Lt, Value::Text(EARLIEST.into()))),
+            ),
+        })
+    }
+
+    /// Whether `x` is of a kind above this one.
+    fn over(self, x: &Expr) -> Expr {
+        match self {
+            Kind::Bool => edge(x, CmpOp::Gt, Value::Bool(true)),
+            Kind::Number => edge(x, CmpOp::Ge, Value::Text(String::new())),
+            Kind::Text | Kind::Time => edge(x, CmpOp::Ge, Value::Bytes(vec![0xFF])),
+        }
+    }
+}
+
+/// `x` against an edge of a kind.
+fn edge(x: &Expr, op: CmpOp, v: Value) -> Expr {
+    Expr::Cmp(op, Box::new(x.clone()), Box::new(Expr::Lit(v)))
+}
+
+/// What holds `other`, on the `left` of `op` or on its right, to the kind of
+/// `v` on its other side, a claim's value or one the rule writes: `None`
+/// where a value of another kind is not let through where the comparison
+/// stands, under an even number of `not`s (`pass`) or an odd one.
 ///
-/// Under an even number of `not`s (`held`) the edge on the side the
-/// comparison leaves open is enough, and this is it; under an odd one
-/// this is `not (both edges) and other is not null`, for the comparison
-/// to be ORed with ([`bind_held`]). A typed field's edges are true or false
-/// of every row, which `@sorted`'s range and an index over several fields
-/// take as no bound or none (`fennec_core::sorted::by_kind`), so the range
-/// stays exact. `=`, `!=` and `in` never take one kind for another
-/// (`cmp_value` is not `Equal` across kinds) and ask nothing more.
-fn kind_held(op: CmpOp, other: &Expr, claim: &Value, left: bool, held: bool) -> Option<Expr> {
-    // `other op claim`, or `claim op other` turned around: `below` where
-    // the other side is asked to be below the claim.
+/// `level <= $jwt.clearance` given the text `"top"` admitted every row of an
+/// `int` field, `name >= $jwt.from` given `5` every row of a `text` one, and
+/// `level != '3'` every row there is, the 3s among them. A value of another
+/// kind is neither below the value nor above it here, nor another one than
+/// it: a rule denying by a value of the wrong kind denied nothing.
+///
+/// An order lets the kinds on one side through, and is held on that side
+/// alone: ANDed under an even number of `not`s with an edge an ordered index
+/// says as a key, and under an odd one ORed with what ranks past it
+/// ([`with_held`]). A `!=`, and under a `not` an `=`, lets both sides
+/// through and is held on both. A `null` is of no kind, and passes each as
+/// it passes the rule written out. `!=` is held over a field or a path
+/// alone: over a call -- `lower(state) != 'done'` -- the call would be
+/// worked out three times a row. A call that is a number whatever the row
+/// holds is held to none ([`measured`]).
+///
+/// A typed field's edges are true of every row or of none, and are not asked
+/// of one: the engine reads them away where it binds and plans a filter
+/// (`fennec_core`'s `engine::kinds`). A json field's are asked of each.
+fn kind_held(op: CmpOp, other: &Expr, v: &Value, left: bool, pass: bool) -> Option<Expr> {
+    let kind = Kind::of(v).filter(|_| !measured(other, v))?;
+    // A claim beside a value the rule writes: told now, of no row.
+    if let Expr::Lit(o) = other {
+        return Kind::of(o)
+            .is_some_and(|k| !k.beside(kind))
+            .then_some(Expr::Lit(Value::Bool(!pass)));
+    }
+    // `other op v`, or `v op other` turned around: `below` where the other
+    // side is asked to be below the value.
     let below = match op {
         CmpOp::Lt | CmpOp::Le => left,
         CmpOp::Gt | CmpOp::Ge => !left,
-        CmpOp::Eq | CmpOp::Ne => return None,
-    };
-    let blank = || Value::Text(String::new());
-    let (lo, hi) = match claim {
-        Value::Int(_) | Value::Float(_) => ((CmpOp::Gt, Value::Bool(true)), (CmpOp::Lt, blank())),
-        Value::Text(_) => ((CmpOp::Ge, blank()), (CmpOp::Lt, Value::Bytes(vec![0xFF]))),
-        Value::Bool(_) => (
-            (CmpOp::Ge, Value::Bool(false)),
-            (CmpOp::Le, Value::Bool(true)),
-        ),
-        _ => return None,
-    };
-    let bound = || Box::new(other.clone());
-    let edge = |(op, v): (CmpOp, Value)| Expr::Cmp(op, bound(), Box::new(Expr::Lit(v)));
-    let low = || {
-        let first = edge(lo.clone());
-        match claim {
-            Value::Text(t) if fennec_core::time::parse(t).is_ok() => {
-                let time = edge((CmpOp::Ge, Value::Text(EARLIEST.into())));
-                Expr::Or(Box::new(first), Box::new(time))
-            }
-            _ => first,
+        CmpOp::Eq | CmpOp::Ne => {
+            let through = (op == CmpOp::Ne) == pass && matches!(other, Expr::Field(_));
+            return through.then(|| match pass {
+                true => Expr::Not(Box::new(of_another(&[kind], other))),
+                false => of_another(&[kind], other),
+            });
         }
     };
-    match (held, below, claim) {
-        (false, ..) => {
-            let both = Expr::And(Box::new(low()), Box::new(edge(hi)));
-            let present = Expr::Not(Box::new(Expr::IsNull(bound())));
-            Some(Expr::And(
-                Box::new(Expr::Not(Box::new(both))),
-                Box::new(present),
-            ))
-        }
-        // Nothing ranks below a bool but `null`, which orders against
-        // nothing.
-        (true, true, Value::Bool(_)) => None,
-        (true, true, _) => Some(low()),
-        (true, false, _) => Some(edge(hi)),
+    match (pass, below) {
+        (true, true) => kind.floor(other),
+        (true, false) => Some(kind.ceiling(other)),
+        (false, true) => Some(kind.over(other)),
+        (false, false) => kind.under(other),
     }
+}
+
+/// What holds `e`, a field's or a claim's `in` a list -- or the list's `has`
+/// it -- to the kinds of the values it writes ([`kind_held`]), under a
+/// `not`: `level not in ('3', '4')` is `level != '3' and level != '4'`, each
+/// held to its own value's.
+fn listed_held(e: &Expr, pass: bool) -> Option<Expr> {
+    if pass {
+        return None;
+    }
+    let (x, values) = in_list(e)?;
+    let mut kinds: Vec<Kind> = Vec::new();
+    for v in values {
+        kinds.extend(Kind::of(v).filter(|k| !kinds.contains(k)));
+    }
+    match x {
+        _ if kinds.is_empty() => None,
+        Expr::Field(_) => Some(of_another(&kinds, x)),
+        Expr::Lit(v) => Kind::of(v)
+            .is_some_and(|k| !kinds.iter().all(|of| k.beside(*of)))
+            .then_some(Expr::Lit(Value::Bool(true))),
+        _ => None,
+    }
+}
+
+/// The side of `e` a list written out is asked for, and the values it
+/// writes: of `x in ('a', 'b')`, and of `['a', 'b'] has x`.
+fn in_list(e: &Expr) -> Option<(&Expr, Vec<&Value>)> {
+    match e {
+        Expr::In(x, items) => {
+            let values = items.iter().filter_map(|i| match i {
+                Expr::Lit(v) => Some(v),
+                _ => None,
+            });
+            Some((x, values.collect()))
+        }
+        Expr::Has(l, x) => match &**l {
+            Expr::Lit(Value::List(l)) => Some((x, l.iter().collect())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `x` is of another kind than one of `kinds`, which a `null` is
+/// not.
+fn of_another(kinds: &[Kind], x: &Expr) -> Expr {
+    let past = kinds.iter().flat_map(|k| [k.under(x), Some(k.over(x))]);
+    let any = past
+        .flatten()
+        .reduce(|a, b| Expr::Or(Box::new(a), Box::new(b)));
+    any.expect("another kind ranks above each")
 }
 
 /// Whether `e` is a number whatever a row holds, `v` another: `distance(loc,
@@ -2875,11 +3037,11 @@ fn measured(e: &Expr, v: &Value) -> bool {
         && matches!(v, Value::Int(_) | Value::Float(_))
 }
 
-/// Whether the values of a field declared `ty` order against `v`, one a
-/// rule writes, by what they are rather than by their kinds: where they do
-/// not, [`kind_held`] lets none of them through. A json field's are of
-/// every kind, told apart row by row.
-fn ordered_alike(ty: &DataType, v: &Value) -> bool {
+/// Whether the values of a field declared `ty` compare with `v`, one a rule
+/// writes, by what they are rather than by their kinds: where they do not,
+/// [`kind_held`] lets none of them through. A json field's are of every
+/// kind, told apart row by row.
+fn alike(ty: &DataType, v: &Value) -> bool {
     use DataType::{Bool, Bytes, Float, Int, Json, Text, Timestamp};
     match v {
         Value::Int(_) | Value::Float(_) => matches!(ty, Int | Float | Timestamp | Json),
@@ -2890,61 +3052,126 @@ fn ordered_alike(ty: &DataType, v: &Value) -> bool {
     }
 }
 
-/// Says of each order `e`, a filter over `collection`, puts between a field
-/// and a value it writes of another kind what comes of it: no row as a
-/// condition (`cond`), and inside a value, where nothing holds it
-/// ([`hold_written`]), the same of every row.
-fn misordered(e: &Expr, cond: bool, db: &Database, collection: &str, say: &mut dyn FnMut(String)) {
-    let mut under = |x: &Expr, cond: bool| misordered(x, cond, db, collection, say);
+/// Where a comparison of a rule stands: in the rule's filter or an inner
+/// `get`'s, under so many `not`s.
+#[derive(Clone, Copy)]
+struct Stands {
+    /// Under an even number of `not`s from the top of the rule, which its
+    /// value is held by ([`bind_held`]).
+    pass: bool,
+    /// And from the top of the filter it is in.
+    here: bool,
+}
+
+/// Says of each comparison `e`, a filter over `collection`, makes between a
+/// field declared there and a value it writes of another kind which rows the
+/// condition it is lets through where it `stands`. `None`: inside a value,
+/// where nothing holds it ([`hold_written`]).
+fn miskinded(
+    e: &Expr,
+    stands: Option<Stands>,
+    db: &Database,
+    collection: &str,
+    say: &mut dyn FnMut(String),
+) {
+    let mut under = |x: &Expr, stands| miskinded(x, stands, db, collection, say);
     match e {
         Expr::And(a, b) | Expr::Or(a, b) => {
-            under(a, cond);
-            under(b, cond);
+            under(a, stands);
+            return under(b, stands);
         }
-        Expr::Not(a) => under(a, cond),
+        Expr::Not(a) => {
+            let turned = stands.map(|s| Stands {
+                pass: !s.pass,
+                here: !s.here,
+            });
+            return under(a, turned);
+        }
         Expr::InSelect(x, sel) => {
-            under(x, false);
+            under(x, None);
             if let Some(f) = &sel.filter {
-                misordered(f, true, db, &sel.collection, say);
+                let inner = stands.map(|s| Stands { here: true, ..s });
+                miskinded(f, inner, db, &sel.collection, say);
+            }
+            return;
+        }
+        _ => {}
+    }
+    // The field, the values beside it, and what the two are compared by: a
+    // list's `in`, a list's or a pattern's `has` and `like` find what is
+    // equal, and nothing by a value of another kind.
+    let (field, values, op) = match (e, in_list(e)) {
+        (_, Some((Expr::Field(f), values))) => (f, values, CmpOp::Eq),
+        (Expr::Cmp(op, x, y), _) => match (&**x, &**y) {
+            (Expr::Field(f), Expr::Lit(v)) | (Expr::Lit(v), Expr::Field(f)) => (f, vec![v], *op),
+            _ => return e.each_child(&mut |x| under(x, None)),
+        },
+        (Expr::Has(x, y) | Expr::Like(x, y), _) => match (&**x, &**y) {
+            (Expr::Field(f), Expr::Lit(v)) => (f, vec![v], CmpOp::Eq),
+            _ => return e.each_child(&mut |x| under(x, None)),
+        },
+        _ => return e.each_child(&mut |x| under(x, None)),
+    };
+    let name = field.strip_prefix(NEW).unwrap_or(field);
+    let declared = db.collection(collection).ok().and_then(|c| match name {
+        "id" => Some(DataType::Int),
+        name => c.schema.field(name).map(|f| f.ty.clone()),
+    });
+    let Some(ty) = declared else { return };
+    // What a value is beside: an element of the list for `has`.
+    let beside = match (e, &ty) {
+        (Expr::Has(x, _), DataType::List(of)) if matches!(**x, Expr::Field(_)) => &**of,
+        (Expr::Has(x, _), _) if matches!(**x, Expr::Field(_)) => return,
+        _ => &ty,
+    };
+    let apart = |v: &&Value| !v.is_null() && !alike(beside, v);
+    let Some(v) = values.iter().copied().find(|v| apart(v)) else {
+        return;
+    };
+    let mut written = String::new();
+    fennec_core::json::value_into(&mut written, v);
+    let a = |kind: &str| match kind {
+        "int" => "an int".to_string(),
+        kind => format!("a {kind}"),
+    };
+    let is = match (beside, v) {
+        (DataType::Timestamp, Value::Text(_)) => "a text no time is written as".into(),
+        _ => a(v.type_name()),
+    };
+    let gives = match stands {
+        // Beside values of the field's own kind in a list, which find theirs.
+        _ if !values.iter().all(|v| apart(v)) => match stands.is_none_or(|s| s.here) {
+            true => "no row is found by it".to_string(),
+            false => "no row is kept out by it".into(),
+        },
+        None => format!("the comparison says the same of every row that has `{name}`"),
+        Some(s) => {
+            // Whether the condition lets a row without the field through,
+            // for which the comparison is what is written out, and a row
+            // with it: the same but for an order, `!pass` of every value of
+            // another kind ([`kind_held`]). The `not`s of the filter it is
+            // in turn both.
+            let without = (op == CmpOp::Ne) == s.here;
+            let with = match op {
+                CmpOp::Eq | CmpOp::Ne => without,
+                _ => s.pass != s.here,
+            };
+            match (with, without && name != "id") {
+                (false, false) => "the condition lets no row through".into(),
+                (false, true) => {
+                    format!("the condition lets through only the rows without `{name}`")
+                }
+                (true, false) if name != "id" => {
+                    format!("the condition lets through every row that has `{name}`")
+                }
+                _ => "the condition lets every row through".into(),
             }
         }
-        Expr::Cmp(op, x, y) => {
-            under(x, false);
-            under(y, false);
-            let (field, v) = match (&**x, &**y) {
-                _ if matches!(op, CmpOp::Eq | CmpOp::Ne) => return,
-                (Expr::Field(f), Expr::Lit(v)) | (Expr::Lit(v), Expr::Field(f)) => (f, v),
-                _ => return,
-            };
-            let name = field.strip_prefix(NEW).unwrap_or(field);
-            let declared = db.collection(collection).ok().map(|c| match name {
-                "id" => Some(DataType::Int),
-                name => c.schema.field(name).map(|f| f.ty.clone()),
-            });
-            let Some(ty) = declared.flatten().filter(|ty| !ordered_alike(ty, v)) else {
-                return;
-            };
-            let mut written = String::new();
-            fennec_core::json::value_into(&mut written, v);
-            let a = |kind: &str| match kind {
-                "int" => "an int".to_string(),
-                kind => format!("a {kind}"),
-            };
-            let is = match (&ty, v) {
-                (DataType::Timestamp, Value::Text(_)) => "a text no time is written as".into(),
-                _ => a(v.type_name()),
-            };
-            say(format!(
-                "`{name}` of `{collection}` is {} and {written} is {is}: the comparison {}",
-                a(&ty.name()),
-                match cond {
-                    true => "holds for no row",
-                    false => "says the same of every row",
-                }
-            ));
-        }
-        e => e.each_child(&mut |x| under(x, false)),
-    }
+    };
+    say(format!(
+        "`{name}` of `{collection}` is {} and {written} is {is}: {gives}",
+        a(&ty.name()),
+    ));
 }
 
 /// A list of texts as JSON, `null` for none.
@@ -6812,17 +7039,19 @@ mod tests {
     }
 
     /// An ordered comparison with a claim holds the other side to the
-    /// claim's kind: under an even number of `not`s on the side the
-    /// comparison leaves open, under an odd one -- `cmp or (not held and
-    /// other is not null)` -- by both edges. A text that reads as a time
-    /// takes a text's lower edge or a time's; `=` asks nothing more.
+    /// claim's kind on the side the comparison leaves open: under an even
+    /// number of `not`s by the edge beside it, under an odd one by what
+    /// ranks past the other. A text that reads as a time takes a text's
+    /// lower edge or a time's; `=` asks nothing more, and a `!=` both.
     #[test]
     fn an_ordered_claim_is_held_to_its_kind() {
         let a = access(
             "files read where level <= $jwt.c\n\
              people read where $jwt.c < name\n\
              notes read where owner = $jwt.c\n\
-             negated read where not (level > $jwt.c)\n",
+             negated read where not (level > $jwt.c)\n\
+             other read where level != $jwt.c\n\
+             listed read where level not in [$jwt.c]\n",
         );
         let filter = |c: &str, collection: &str| {
             let s = a
@@ -6865,39 +7094,47 @@ mod tests {
             Some(name(CmpOp::Le, Value::Bool(true)))
         );
         assert_eq!(held(filter("5", "notes")), None);
-        // Under a `not`: both edges, negated beside the comparison.
-        let Expr::Not(inner) = filter("5", "negated") else {
-            panic!("a not");
+        // Under a `not`: what ranks below the claim's kind, beside the
+        // comparison it does not pass.
+        let not = |c: &str, collection: &str| match filter(c, collection) {
+            Expr::Not(inner) => *inner,
+            e => panic!("{e:?}"),
         };
-        let both = Expr::And(
-            Box::new(edge(CmpOp::Gt, Value::Bool(true))),
-            Box::new(edge(CmpOp::Lt, blank())),
-        );
-        let cmp = Expr::Cmp(
-            CmpOp::Gt,
-            Box::new(Expr::Field("level".into())),
-            lit(Value::Int(5)),
-        );
-        let present = Expr::Not(Box::new(Expr::IsNull(Box::new(Expr::Field(
-            "level".into(),
-        )))));
+        let or = |a, b| Expr::Or(Box::new(a), Box::new(b));
+        let below = || edge(CmpOp::Le, Value::Bool(true));
         assert_eq!(
-            *inner,
-            Expr::Or(
-                Box::new(cmp),
-                Box::new(Expr::And(
-                    Box::new(Expr::Not(Box::new(both))),
-                    Box::new(present)
-                ))
+            not("5", "negated"),
+            or(edge(CmpOp::Gt, Value::Int(5)), below())
+        );
+        assert_eq!(not("true", "negated"), edge(CmpOp::Gt, Value::Bool(true)));
+        // Another value than the claim is one of its kind: past neither edge.
+        let neither = |a, b| Some(Expr::Not(Box::new(or(a, b))));
+        assert_eq!(
+            held(filter("5", "other")),
+            neither(below(), edge(CmpOp::Ge, blank()))
+        );
+        assert_eq!(
+            held(filter("\"top\"", "other")),
+            neither(
+                edge(CmpOp::Lt, blank()),
+                edge(CmpOp::Ge, Value::Bytes(vec![0xFF]))
             )
         );
+        // Of a list, each value's, a kind once.
+        let Expr::Or(listed, past) = not("[5,6]", "listed") else {
+            panic!("an or");
+        };
+        assert!(matches!(&*listed, Expr::In(_, items) if items.len() == 2));
+        assert_eq!(*past, or(below(), edge(CmpOp::Ge, blank())));
     }
 
-    /// A value the rule writes is held as a claim of its kind is, on
-    /// either side and under a `not`, and what the start says of a declared
-    /// field ([`ordered_alike`]) is what comes of every value it holds: no
-    /// row where the kinds differ, the plain comparison's rows where they do
-    /// not. Inside a value the comparison stands as written.
+    /// A value the rule writes is held as a claim of its kind is where it is
+    /// ordered by, on either side and under a `not`, and what the start says
+    /// of a declared field ([`alike`]) is what comes of every value it holds:
+    /// no row where the kinds differ, the plain comparison's rows where they
+    /// do not. A claim is held in a `!=`, an `=` and a list too, where the
+    /// rule's own value stands as it is written. A `null` answers as the
+    /// rule written out, and inside a value the comparison is left alone.
     #[test]
     fn a_rule_s_own_value_is_held_as_a_claim_is() {
         let registry = Registry::default();
@@ -6955,47 +7192,133 @@ mod tests {
             "false",
         ];
         let one = |text: &str| rule(&format!("c read where {text}"), 1).unwrap();
-        // What a token's read is held to, and what it is under a `not`.
-        let held = |text: &str| bind(&one(text).held[0].clone().unwrap(), &[]);
-        let under = |text: &str| bind_held(&one(text).held[1].clone().unwrap(), &[], false);
+        // What a token's read is held to, and what it is under a `not`: a
+        // claim of the value as the value.
+        let held = |text: &str, claims: &[Value]| bind(&one(text).held[0].clone().unwrap(), claims);
+        let under = |text: &str, claims: &[Value]| {
+            bind_held(&one(text).held[1].clone().unwrap(), claims, false)
+        };
+        // The comparisons a row of a field of type `ty` is asked, as the
+        // engine binds them.
+        fn left(e: &Expr, schema: &Schema) -> usize {
+            match fennec_core::engine::seen(schema, e) {
+                Expr::And(a, b) | Expr::Or(a, b) => left(a, schema) + left(b, schema),
+                Expr::Not(a) => left(a, schema),
+                _ => 1,
+            }
+        }
+        let null = Value::Null;
         for (ty, values) in &samples {
+            let schema = Schema::new("c", vec![Field::new("x", ty.clone())]).unwrap();
+            // What the type answers: every edge, but the one below a time,
+            // which one before the year 0 is under.
+            let answered = !matches!(ty, DataType::Bytes | DataType::Vector(..));
+            let time = |v: &Value| *ty == DataType::Timestamp && matches!(v, Value::Text(_));
             for lit in written {
-                for op in ["<", "<=", ">", ">="] {
+                for op in ["<", "<=", ">", ">=", "=", "!="] {
                     let plain = one(&format!("x {op} {lit}")).filter.unwrap();
                     let Expr::Cmp(_, _, v) = &plain else {
                         panic!("{plain:?}")
                     };
                     let Expr::Lit(v) = &**v else { panic!("{v:?}") };
-                    let alike = ordered_alike(ty, v);
+                    let alike = alike(ty, v);
+                    if alike && answered {
+                        for text in [format!("x {op} $jwt.c"), format!("not (x {op} $jwt.c)")] {
+                            let e = held(&text, std::slice::from_ref(v));
+                            let asked = left(&e, &schema);
+                            assert!(asked <= 1 + time(v) as usize, "{ty:?} {text} {lit}: {e:?}");
+                        }
+                    }
                     let turned = match op {
                         "<" => ">",
                         "<=" => ">=",
                         ">" => "<",
-                        _ => "<=",
+                        ">=" => "<=",
+                        op => op,
                     };
-                    for value in values {
+                    let claim = std::slice::from_ref(v);
+                    for value in values.iter().chain([&null]) {
                         let as_written = holds(&plain, value);
-                        for text in [format!("x {op} {lit}"), format!("{lit} {turned} x")] {
-                            let given = holds(&held(&text), value);
-                            assert_eq!(given, alike && as_written, "{ty:?} {text}");
-                            let not = holds(&held(&format!("not ({text})")), value);
-                            assert_eq!(not, alike && !as_written, "{ty:?} not {text}");
-                            assert_eq!(!holds(&under(&text), value), not, "{ty:?} {text}");
+                        for (text, claims) in [
+                            (format!("x {op} {lit}"), &[][..]),
+                            (format!("{lit} {turned} x"), &[]),
+                            (format!("x {op} $jwt.c"), claim),
+                            (format!("$jwt.c {turned} x"), claim),
+                        ] {
+                            let own = claims.is_empty() && matches!(op, "=" | "!=");
+                            let (yes, no) = match own || value.is_null() || alike {
+                                true => (as_written, !as_written),
+                                false => (false, false),
+                            };
+                            let given = holds(&held(&text, claims), value);
+                            assert_eq!(given, yes, "{ty:?} {text} {value:?}");
+                            let not = holds(&held(&format!("not ({text})"), claims), value);
+                            assert_eq!(not, no, "{ty:?} not {text} {value:?}");
+                            let turned = !holds(&under(&text, claims), value);
+                            assert_eq!(turned, no, "{ty:?} {text} {value:?}");
                         }
                     }
                 }
             }
+            // One of a list is found where it is, and is none of it where it
+            // is another than each: of each one's kind.
+            for list in [
+                "3",
+                "'3'",
+                "'3', 'z'",
+                "3, '3'",
+                "true, 'z', null",
+                "'2021-01-01', 'b'",
+                "'2021', 2.5",
+            ] {
+                let plain = one(&format!("x in ({list})")).filter.unwrap();
+                let Expr::In(_, items) = &plain else {
+                    panic!("{plain:?}")
+                };
+                let mut of = Vec::new();
+                for i in items {
+                    let Expr::Lit(v) = i else { panic!("{i:?}") };
+                    of.push(v.clone());
+                }
+                let every = (of.iter()).all(|v| v.is_null() || alike(ty, v));
+                let claim = [Value::List(of)];
+                for value in values.iter().chain([&null]) {
+                    let found = holds(&plain, value);
+                    for (text, claims) in [
+                        (format!("x in ({list})"), &[][..]),
+                        (format!("[{list}] has x"), &[]),
+                        ("x in [$jwt.c]".into(), &claim[..]),
+                        ("$jwt.c has x".into(), &claim[..]),
+                    ] {
+                        let no = !found && (claims.is_empty() || every || value.is_null());
+                        let given = holds(&held(&text, claims), value);
+                        assert_eq!(given, found, "{ty:?} {text} {value:?}");
+                        let not = holds(&held(&format!("not ({text})"), claims), value);
+                        assert_eq!(not, no, "{ty:?} not {text} {list} {value:?}");
+                        let turned = !holds(&under(&text, claims), value);
+                        assert_eq!(turned, no, "{ty:?} {text} {list} {value:?}");
+                    }
+                }
+            }
         }
-        // Left as written: an order inside a value, a distance, a number
-        // whatever the row holds, two values, and one beside a claim, which
-        // is held to the claim's kind as it is bound.
+        // Left as written: a comparison inside a value, a distance, a number
+        // whatever the row holds, two values, what is told apart by a value
+        // of the rule's own, and one beside a claim, which is held to the
+        // claim's kind as it is bound.
         for text in [
             "(x <= '3') = true",
+            "x != '3'",
+            "not (x = '3')",
+            "x not in ('3', 'z')",
             "case when x > 3 then 1 else 0 end = 1",
             "distance(at, [1, 2]) < 500",
             "3 <= '3'",
             "$jwt.c <= 5",
+            "$jwt.c != 'a'",
             "x <= $jwt.c",
+            "x != $jwt.c",
+            "not (x in [$jwt.c, 'a'])",
+            "not (['a'] has $jwt.c)",
         ] {
             let r = one(text);
             let as_written = |h: &Option<Arc<Expr>>| h.as_deref() == r.filter.as_ref();
