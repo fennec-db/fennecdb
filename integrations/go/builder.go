@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/bits"
 	"reflect"
 	"regexp"
 	"slices"
@@ -41,7 +42,8 @@ import (
 
 // QueryError is a statement the builder refused before sending anything:
 // a name that is not one, an operator it does not know, clauses that do
-// not go together. Message is the JS builder's, word for word.
+// not go together. Message is the JS builder's, word for word, but where it
+// names an Opt, which is Go's own.
 type QueryError struct{ Message string }
 
 func (e *QueryError) Error() string { return "fennecdb: " + e.Message }
@@ -61,7 +63,9 @@ var ops = map[string]string{
 	"<=": "<=", "lte": "<=", "le": "<=",
 	">": ">", "gt": ">",
 	">=": ">=", "gte": ">=", "ge": ">=",
-	"~": "~", "like": "~", "contains": "~",
+	// like is SQL's pattern, % and _, as FennecQL reads the word; contains
+	// finds the text anywhere, whatever the case.
+	"~": "~", "contains": "~", "like": "like",
 	"has": "has",
 	"in":  "in",
 }
@@ -506,8 +510,15 @@ type OpMap struct {
 // would lose the order, and the order is the text's.
 func Ops(pairs ...any) OpMap { return OpMap{pairs: pairs} }
 
-// Or joins conditions with or.
-func Or(conds ...Cond) Cond { return junction("or", conds) }
+// Or joins conditions with or: one at least. Of none, or is false -- left
+// out as an empty condition is, the list of teams of a user who has none
+// answered every row.
+func Or(conds ...Cond) Cond {
+	if len(conds) == 0 {
+		return Cond{err: refuse("`or` takes at least one condition")}
+	}
+	return junction("or", conds)
+}
 
 // And joins conditions with and: Where already ands, so this is only
 // needed inside Or.
@@ -541,7 +552,8 @@ func Not(c Cond) Cond {
 }
 
 // Raw is everything the builder cannot express (a function call): each ?
-// is bound to the next parameter -- a literal ? goes in as one too.
+// is bound to the next parameter -- a literal ? goes in as one too. It is
+// one condition, in parentheses beside another, and never a clause.
 //
 //	q.WhereCond(fennecdb.Raw("cosine(embed, ?) > ?", vec, 0.5))
 func Raw(sql string, params ...any) Cond {
@@ -689,7 +701,7 @@ func distanceCond(field string, spec any) Cond {
 			continue
 		}
 		op, ok := ops[k]
-		if !ok || op == "in" || op == "has" || op == "~" || !isNumber(valueOf(v)) {
+		if !ok || op == "in" || op == "has" || op == "~" || op == "like" || !isNumber(valueOf(v)) {
 			return Cond{err: refuse("distance compares metres with lt, lte, gt, gte, eq or ne: %s (field: %s)", k, field)}
 		}
 		items = append(items, &node{t: "dist", field: field, op: op, value: v, values: []any{from}})
@@ -738,7 +750,8 @@ func inCond(field string, values any) Cond {
 	return Cond{n: &node{t: "in", field: field, values: list}}
 }
 
-// = null is never true in FennecQL; what is meant is is null.
+// = null and is null find the same rows in FennecQL; SQL's = null finds
+// none, so the text says the one both read alike.
 func cmp(field, op string, value any) Cond {
 	if value == nil {
 		switch op {
@@ -891,21 +904,94 @@ func render(c *node, b *binder, parent string) (string, error) {
 		return "", refuse("raw(): too many parameters given")
 	}
 	out.WriteString(pieces[len(pieces)-1])
+	// Beside another condition it is one of its own: an or in it, bare,
+	// took the rows the other had left out -- `del docs where owner = $1 and
+	// x = $2 or x = $3` was every owner's -- and a clause or a comment in it
+	// ends at the parenthesis.
+	if parent != "" {
+		return "(" + out.String() + ")", nil
+	}
 	return out.String(), nil
 }
 
 // --------------------------------------------------------------- options
 
-// Opt is an option of a builder step: Ef and Exact for Near, K and
-// Candidates for Fuse and Rerank, Collate for Order and Sort, All for
-// Update and Delete, Pre, Post (or Tags) and Ellipsis for Highlight and
-// Snippet, Top for Facet, Reason for Require, and On, ParentKey, Select,
-// Where, Required, Sort, Limit and Offset for Lookup. A step reads the
-// ones it has and passes over the rest, as the JS builder's option objects
-// do.
+// Opt is an option of a builder step: Ef and Exact for Near, Fuzzy and
+// Prefix for Match, K and Candidates for Fuse, Candidates for Rerank,
+// Collate for Order and Sort, All for Update and Delete, IfAbsent for
+// Insert, Require, Reason and Returning for every write, Pre, Post (or
+// Tags) for Highlight, and Ellipsis beside them for Snippet, Top, Ranges
+// and Disjunctive for Facet, Reason for Require, and On, ParentKey, Select,
+// Group, Where, Required, Sort, Limit and Offset for Lookup. A step refuses
+// one it does not take: Where or Limit among a Delete's or a Near's reads as
+// if it chose the rows.
 type Opt func(*opts)
 
+// option is an Opt by its name, a bit each: a step's is the set it takes.
+type option uint32
+
+const (
+	optEf option = 1 << iota
+	optExact
+	optFuzzy
+	optPrefix
+	optK
+	optCandidates
+	optPre
+	optPost
+	optTags
+	optEllipsis
+	optTop
+	optRanges
+	optDisjunctive
+	optOn
+	optParentKey
+	optSelect
+	optGroup
+	optWhere
+	optRequired
+	optSort
+	optCollate
+	optLimit
+	optOffset
+	optIfAbsent
+	optAll
+	optRequire
+	optReason
+	optReturning
+)
+
+// optionNames are the options' names, in their bits' order.
+var optionNames = [...]string{
+	"Ef", "Exact", "Fuzzy", "Prefix", "K", "Candidates", "Pre", "Post", "Tags", "Ellipsis",
+	"Top", "Ranges", "Disjunctive", "On", "ParentKey", "Select", "Group", "Where", "Required",
+	"Sort", "Collate", "Limit", "Offset", "IfAbsent", "All", "Require", "Reason", "Returning",
+}
+
+// names are the options of a set, "Ef and Exact".
+func (s option) names() string {
+	var list []string
+	for i, n := range optionNames {
+		if s&(1<<i) != 0 {
+			list = append(list, n)
+		}
+	}
+	if len(list) == 1 {
+		return list[0] + " alone"
+	}
+	return strings.Join(list[:len(list)-1], ", ") + " and " + list[len(list)-1]
+}
+
+// chained are the options that are steps of the chain too, and the step
+// each is there.
+var chained = map[option]string{
+	optWhere: "Where or WhereCond", optSort: "Order", optLimit: "Limit", optOffset: "Offset",
+	optSelect: "Select", optGroup: "Group", optRequire: "Require",
+}
+
 type opts struct {
+	given                            option // the options given
+	err                              error  // the first of them refused by one of its own
 	ef, k, candidates, limit, offset *int
 	exact, required, all, ifAbsent   bool
 	fuzzy                            []int // Fuzzy's edits, none for the default
@@ -936,14 +1022,34 @@ type sortOpt struct {
 	collate    *string
 }
 
-func gather(list []Opt) opts {
+// gather reads a step's options, held to those it takes. One Opt type
+// serves every step, so the compiler takes any of them anywhere, and what
+// went by was a filter: Delete(All(), Where(...)) deleted every row, and a
+// Where among Near's options answered every owner's.
+func gather(step string, takes option, list []Opt) (opts, error) {
 	var o opts
 	for _, f := range list {
 		if f != nil {
 			f(&o)
 		}
 	}
-	return o
+	if stray := o.given &^ takes; stray != 0 {
+		stray &= -stray // the first of them
+		hint := ""
+		if at, ok := chained[stray]; ok {
+			hint = ": it is a step of the chain, " + at
+		}
+		return o, refuse("%s takes %s, not %s%s", step, takes.names(), optionNames[bits.TrailingZeros32(uint32(stray))], hint)
+	}
+	return o, o.err
+}
+
+// opt is an Opt that sets what it sets, and that it was given.
+func opt(name option, set func(*opts)) Opt {
+	return func(o *opts) {
+		o.given |= name
+		set(o)
+	}
 }
 
 func intp(n int) *int { return &n }
@@ -951,16 +1057,16 @@ func intp(n int) *int { return &n }
 // The options, each named for the clause word it writes or the JS
 // builder's option of that name.
 func strp(s string) *string   { return &s }
-func Ef(n int) Opt            { return func(o *opts) { o.ef = intp(n) } }
-func Exact() Opt              { return func(o *opts) { o.exact = true } }
-func K(n int) Opt             { return func(o *opts) { o.k = intp(n) } }
-func Candidates(n int) Opt    { return func(o *opts) { o.candidates = intp(n) } }
-func Collate(name string) Opt { return func(o *opts) { o.collate = strp(name) } }
-func All() Opt                { return func(o *opts) { o.all = true } }
-func Required() Opt           { return func(o *opts) { o.required = true } }
-func Limit(n int) Opt         { return func(o *opts) { o.limit = intp(n) } }
-func Offset(n int) Opt        { return func(o *opts) { o.offset = intp(n) } }
-func Top(n int) Opt           { return func(o *opts) { o.top = intp(n) } }
+func Ef(n int) Opt            { return opt(optEf, func(o *opts) { o.ef = intp(n) }) }
+func Exact() Opt              { return opt(optExact, func(o *opts) { o.exact = true }) }
+func K(n int) Opt             { return opt(optK, func(o *opts) { o.k = intp(n) }) }
+func Candidates(n int) Opt    { return opt(optCandidates, func(o *opts) { o.candidates = intp(n) }) }
+func Collate(name string) Opt { return opt(optCollate, func(o *opts) { o.collate = strp(name) }) }
+func All() Opt                { return opt(optAll, func(o *opts) { o.all = true }) }
+func Required() Opt           { return opt(optRequired, func(o *opts) { o.required = true }) }
+func Limit(n int) Opt         { return opt(optLimit, func(o *opts) { o.limit = intp(n) }) }
+func Offset(n int) Opt        { return opt(optOffset, func(o *opts) { o.offset = intp(n) }) }
+func Top(n int) Opt           { return opt(optTop, func(o *opts) { o.top = intp(n) }) }
 
 // Fuzzy is a Match's `fuzzy`: each word within the edits its length
 // allows -- none under 5 characters, one up to 8, two from 9. Fuzzy() is
@@ -968,46 +1074,48 @@ func Top(n int) Opt           { return func(o *opts) { o.top = intp(n) } }
 // `fuzzy n`, n edits at most, 0 to 2. Variadic for the default: Go has no
 // optional argument, and more than one number is refused, never dropped.
 func Fuzzy(edits ...int) Opt {
-	return func(o *opts) { o.fuzzy, o.fuzzySet = edits, true }
+	return opt(optFuzzy, func(o *opts) { o.fuzzy, o.fuzzySet = edits, true })
 }
 
 // Prefix is a Match's `prefix`: the last word matches the words it begins.
-func Prefix() Opt { return func(o *opts) { o.prefix = true } }
+func Prefix() Opt { return opt(optPrefix, func(o *opts) { o.prefix = true }) }
 
 // On names a Lookup's child field, or one for each part of a key over
 // several fields: On("org", "order").
-func On(fields ...string) Opt { return func(o *opts) { o.on = fields } }
+func On(fields ...string) Opt { return opt(optOn, func(o *opts) { o.on = fields }) }
 
 // ParentKey names the parent's field a Lookup's child field equals, id
 // unless given, or one for each of On's: ParentKey("org", "id").
 func ParentKey(fields ...string) Opt {
-	return func(o *opts) { o.parentKey, o.parentSet = fields, true }
+	return opt(optParentKey, func(o *opts) { o.parentKey, o.parentSet = fields, true })
 }
 
 // Ranges makes a Facet count the rows in each range of numbers from one
 // bound up to the next, every range in order, its value [from, to].
 func Ranges(bounds ...float64) Opt {
-	return func(o *opts) { o.ranges, o.rangesSet = bounds, true }
+	return opt(optRanges, func(o *opts) { o.ranges, o.rangesSet = bounds, true })
 }
 
 // Disjunctive makes a Facet count as if the filter's own conditions on its
 // field were not there, so the other values a shopper could add are
 // counted too.
-func Disjunctive() Opt { return func(o *opts) { o.disjunctive = true } }
+func Disjunctive() Opt { return opt(optDisjunctive, func(o *opts) { o.disjunctive = true }) }
 
 // Pre and Post are what Highlight and Snippet put before and after each
 // mark, both or neither: given, the field answers as the marked text
 // rather than the marks' offsets. Text, bound as a parameter.
-func Pre(text any) Opt  { return func(o *opts) { o.pre, o.preSet = text, true } }
-func Post(text any) Opt { return func(o *opts) { o.post, o.postSet = text, true } }
+func Pre(text any) Opt  { return opt(optPre, func(o *opts) { o.pre, o.preSet = text, true }) }
+func Post(text any) Opt { return opt(optPost, func(o *opts) { o.post, o.postSet = text, true }) }
 
 // Tags is Pre and Post at once.
 func Tags(pre, post string) Opt {
-	return func(o *opts) { o.pre, o.preSet, o.post, o.postSet = pre, true, post, true }
+	return opt(optTags, func(o *opts) { o.pre, o.preSet, o.post, o.postSet = pre, true, post, true })
 }
 
 // Ellipsis is what Snippet writes where its window leaves text out.
-func Ellipsis(text any) Opt { return func(o *opts) { o.ellipsis, o.ellipsisSet = text, true } }
+func Ellipsis(text any) Opt {
+	return opt(optEllipsis, func(o *opts) { o.ellipsis, o.ellipsisSet = text, true })
+}
 
 // Select names a lookup's fields; "*" or none is every field. It may
 // aggregate, as the query's own list does -- Select("count(*)",
@@ -1015,22 +1123,37 @@ func Ellipsis(text any) Opt { return func(o *opts) { o.ellipsis, o.ellipsisSet =
 // one row a parent, or with Group one a group, ordered and paged a parent
 // at a time; ungrouped, Sort, Limit and Offset pick the children folded.
 func Select(cols ...any) Opt {
-	return func(o *opts) { o.sel, o.selSet = cols, true }
+	return opt(optSelect, func(o *opts) { o.sel, o.selSet = cols, true })
 }
 
 // Group is a lookup's `group`, over an aggregating Select: a row a group
 // of each parent's children.
 func Group(keys ...any) Opt {
-	return func(o *opts) { o.group, o.groupSet = keys, true }
+	return opt(optGroup, func(o *opts) { o.group, o.groupSet = keys, true })
 }
 
-// Where is a lookup's filter, over the looked-up collection.
-func Where(c Cond) Opt { return func(o *opts) { o.where = &c } }
+// Where is a lookup's filter, over the looked-up collection; given again,
+// it joins the one before with and, as the chain's Where does.
+func Where(c Cond) Opt {
+	return opt(optWhere, func(o *opts) {
+		w := c
+		if o.where != nil {
+			w = And(*o.where, c)
+		}
+		o.where = &w
+	})
+}
 
 // Sort adds a key to a lookup's order, as Order does to the query's.
 func Sort(field, dir string, options ...Opt) Opt {
-	c := gather(options).collate
-	return func(o *opts) { o.sort = append(o.sort, sortOpt{field, dir, c}) }
+	own, err := gather("sort", optCollate, options)
+	key := sortOpt{field, dir, own.collate}
+	return opt(optSort, func(o *opts) {
+		if o.err == nil {
+			o.err = err
+		}
+		o.sort = append(o.sort, key)
+	})
 }
 
 // ---------------------------------------------------------------- the query
@@ -1209,7 +1332,11 @@ func (b *Builder) Highlight(field string, options ...Opt) *Builder {
 		if m.field, err = ident(field, "field"); err != nil {
 			return err
 		}
-		if err := tags(&m, gather(options), "highlight"); err != nil {
+		o, err := gather("highlight", optPre|optPost|optTags, options)
+		if err != nil {
+			return err
+		}
+		if err := tags(&m, o, "highlight"); err != nil {
 			return err
 		}
 		return d.mark(m)
@@ -1230,7 +1357,10 @@ func (b *Builder) Snippet(field string, words int, options ...Opt) *Builder {
 		if m.words, err = whole(words, "snippet words"); err != nil {
 			return err
 		}
-		o := gather(options)
+		o, err := gather("snippet", optPre|optPost|optTags|optEllipsis, options)
+		if err != nil {
+			return err
+		}
 		if err := tags(&m, o, "snippet"); err != nil {
 			return err
 		}
@@ -1303,7 +1433,10 @@ func (b *Builder) Facet(field string, options ...Opt) *Builder {
 		if f.field, err = fieldPath(field); err != nil {
 			return err
 		}
-		o := gather(options)
+		o, err := gather("facet", optTop|optRanges|optDisjunctive, options)
+		if err != nil {
+			return err
+		}
 		if o.top != nil {
 			if f.top, err = whole(*o.top, "facet top"); err != nil {
 				return err
@@ -1351,8 +1484,9 @@ func (b *Builder) Group(keys ...any) *Builder {
 
 // Where adds `field op value`; successive conditions join with and. The op
 // is a symbol or its word: =, !=, <, <=, >, >=, ~, has, in (a slice, or an
-// inner query selecting one column), or eq, ne, lt, gte, like, contains ...
-// A nil value with = or != is is null and is not null.
+// inner query selecting one column), or eq, ne, lt, gte, contains (~, the
+// text anywhere whatever its case), like (SQL's pattern, % and _) ... A nil
+// value with = or != is is null and is not null.
 //
 //	db.From("orders").Where("customer", "in", db.From("customers").Select("id").Where("country", "=", "TR"))
 //	// get orders where customer in (get customers select id where country = $1)
@@ -1399,7 +1533,10 @@ func (b *Builder) Near(field string, vector any, options ...Opt) *Builder {
 		if err != nil {
 			return err
 		}
-		o := gather(options)
+		o, err := gather("near", optEf|optExact, options)
+		if err != nil {
+			return err
+		}
 		v := &vectorClause{field: f, vector: vector, n: -1, exact: o.exact}
 		if o.ef != nil {
 			if v.n, err = whole(*o.ef, "ef"); err != nil {
@@ -1443,7 +1580,10 @@ func (b *Builder) Match(field string, query any, options ...Opt) *Builder {
 		if _, ok := valueOf(query).(string); !ok {
 			return refuse("match takes its words as text: %s", jsJSON(valueOf(query)))
 		}
-		o := gather(options)
+		o, err := gather("match", optFuzzy|optPrefix, options)
+		if err != nil {
+			return err
+		}
 		m := &matchClause{field: f, query: query, fuzzy: -1, prefix: o.prefix}
 		if o.fuzzySet {
 			switch len(o.fuzzy) {
@@ -1472,8 +1612,11 @@ func (b *Builder) Match(field string, query any, options ...Opt) *Builder {
 // were first called: Match(...).Near(...).Fuse() is match ... near ... fuse.
 func (b *Builder) Fuse(options ...Opt) *Builder {
 	return b.step(func(d *Builder) error {
-		o, f := gather(options), [2]int{-1, -1}
-		var err error
+		o, err := gather("fuse", optK|optCandidates, options)
+		if err != nil {
+			return err
+		}
+		f := [2]int{-1, -1}
 		if o.k != nil {
 			if f[0], err = whole(*o.k, "k"); err != nil {
 				return err
@@ -1497,7 +1640,10 @@ func (b *Builder) Rerank(field string, vector any, options ...Opt) *Builder {
 		if err != nil {
 			return err
 		}
-		o := gather(options)
+		o, err := gather("rerank", optCandidates, options)
+		if err != nil {
+			return err
+		}
 		v := &vectorClause{field: f, vector: vector, n: -1}
 		if o.candidates != nil {
 			if v.n, err = whole(*o.candidates, "candidates"); err != nil {
@@ -1518,7 +1664,10 @@ func (b *Builder) Rerank(field string, vector any, options ...Opt) *Builder {
 // chains onto the collection the call before named.
 func (b *Builder) Lookup(name string, options ...Opt) *Builder {
 	return b.step(func(d *Builder) (err error) {
-		o := gather(options)
+		o, err := gather("lookup", optOn|optParentKey|optSelect|optGroup|optWhere|optRequired|optSort|optLimit|optOffset, options)
+		if err != nil {
+			return err
+		}
 		if len(o.on) == 0 || o.on[0] == "" {
 			return refuse("lookup needs `on`: the child field holding the key")
 		}
@@ -1661,7 +1810,11 @@ func orderExpr(c Computed) (*Computed, error) {
 // root order.
 func (b *Builder) Order(field any, dir string, options ...Opt) *Builder {
 	return b.step(func(d *Builder) error {
-		k, err := sortKeyOf(field, dir, gather(options).collate, true)
+		o, err := gather("order", optCollate, options)
+		if err != nil {
+			return err
+		}
+		k, err := sortKeyOf(field, dir, o.collate, true)
 		d.order = append(d.order, k)
 		return err
 	})
@@ -1692,7 +1845,10 @@ func (b *Builder) Offset(n int) *Builder {
 // From("accounts").Where("id", "=", id).Require(1, Reason("no such account")).
 func (b *Builder) Require(n int, options ...Opt) *Builder {
 	return b.step(func(d *Builder) (err error) {
-		o := gather(options)
+		o, err := gather("require", optReason, options)
+		if err != nil {
+			return err
+		}
 		o.require = &n
 		d.require, err = requireClause(o)
 		return err
@@ -2073,12 +2229,12 @@ func (b *Builder) assertPlain(verb string) error {
 
 // An update or delete of every row is too easy to do by accident and
 // cannot be undone: it has to be asked for, with All.
-func (b *Builder) requireFilter(verb string, options []Opt, bind *binder) (string, error) {
+func (b *Builder) requireFilter(verb string, o opts, bind *binder) (string, error) {
 	where, err := whereOf(b.cond, bind)
 	if err != nil || where != "" {
 		return " where " + where, err
 	}
-	if gather(options).all || b.hasLimit {
+	if o.all || b.hasLimit {
 		return "", nil
 	}
 	return "", refuse("an unfiltered %s covers the whole collection; if you mean it, %s({ all: true })", verb, verb)
@@ -2190,13 +2346,35 @@ func docOf(doc any) (Doc, error) {
 }
 
 // structDoc reads a struct as encoding/json writes it -- its tags, its
-// omitempty -- keeping the order, and the numbers as written.
+// omitempty -- keeping the order, and the numbers as written; a []byte in
+// it is the list of its numbers.
 func structDoc(v any) (Doc, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
-	return docFromJSON(raw)
+	return docOfStruct(raw, v)
+}
+
+// docOfStruct is structDoc's Doc of what encoding/json wrote of v.
+func docOfStruct(raw []byte, v any) (Doc, error) {
+	d, err := docFromJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer {
+		rv = rv.Elem()
+	}
+	if s := shapeOf(rv.Type()); s.may && !s.itself && !(s.target && rv.CanAddr()) {
+		held := new(unpacker).members(rv, s)
+		for i, f := range d {
+			if x, ok := held[f.Name]; ok {
+				d[i].Value = x
+			}
+		}
+	}
+	return d, nil
 }
 
 // docFromJSON reads a JSON object into a Doc, its keys in the order
@@ -2419,12 +2597,12 @@ func renderDoc(doc any, bind *binder, write string) (string, error) {
 // IfAbsent, among an insert's documents, is put ... if absent: a document
 // whose id or @unique value a row holds is passed over and not counted,
 // so a lock taken answers 1 and one held 0.
-func IfAbsent() Opt { return func(o *opts) { o.ifAbsent = true } }
+func IfAbsent() Opt { return opt(optIfAbsent, func(o *opts) { o.ifAbsent = true }) }
 
 // Require, on any write (among an insert's documents, or Update's and
 // Delete's options), is ... require n: unless the write wrote exactly n
 // rows it is refused (412, CodeUnmet) and its batch put back.
-func Require(n int) Opt { return func(o *opts) { o.require = intp(n) } }
+func Require(n int) Opt { return opt(optRequire, func(o *opts) { o.require = intp(n) }) }
 
 // Reason, beside Require on a write or among a read's Require options, is
 // require n else '<reason>': the refusal says it, the *Error's Reason --
@@ -2432,7 +2610,7 @@ func Require(n int) Opt { return func(o *opts) { o.require = intp(n) } }
 // from "no such account" where a Batch's At moves with every statement
 // added in front. Written into the text, never a parameter, as the count
 // is not; 1 to 200 bytes of UTF-8.
-func Reason(text string) Opt { return func(o *opts) { o.reason = strp(text) } }
+func Reason(text string) Opt { return opt(optReason, func(o *opts) { o.reason = strp(text) }) }
 
 // Returning, among Update's and Delete's options -- and an insert's
 // documents, and Upsert's -- is ... returning: the rows written answered
@@ -2445,7 +2623,7 @@ func Reason(text string) Opt { return func(o *opts) { o.reason = strp(text) } }
 //		Limit(10).Update(ctx, D("owner", me, "run_at", Expr("now() + ?", 30000),
 //		"attempts", Inc(1)), Returning("*"))
 func Returning(fields ...string) Opt {
-	return func(o *opts) { o.returning, o.returningSet = fields, true }
+	return opt(optReturning, func(o *opts) { o.returning, o.returningSet = fields, true })
 }
 
 // requireClause is " require n" for Require: a whole number from 0 written
@@ -2499,7 +2677,11 @@ func (b *Builder) ToInsert(docs ...any) (string, []any, error) {
 		return "", nil, err
 	}
 	list, options := docsAndOpts(docs)
-	return b.put("put", list, gather(options))
+	o, err := gather("insert", optIfAbsent|optRequire|optReason|optReturning, options)
+	if err != nil {
+		return "", nil, err
+	}
+	return b.put("put", list, o)
 }
 
 // ToInsertNew is the insert of the documents, not sent: a document naming
@@ -2512,9 +2694,12 @@ func (b *Builder) ToInsertNew(docs ...any) (string, []any, error) {
 		return "", nil, b.err
 	}
 	list, options := docsAndOpts(docs)
-	o := gather(options)
+	o, err := gather("insertNew", optRequire|optReason|optReturning, options)
 	if o.ifAbsent {
 		return "", nil, refuse("insertNew refuses a held id; to pass over one, insert(docs, { ifAbsent: true })")
+	}
+	if err != nil {
+		return "", nil, err
 	}
 	if err := b.assertPlain("insert"); err != nil {
 		return "", nil, err
@@ -2577,16 +2762,19 @@ func (b *Builder) ToUpdate(patch any, options ...Opt) (string, []any, error) {
 	if err := b.assertPlain("update"); err != nil {
 		return "", nil, err
 	}
+	o, err := gather("update", optAll|optRequire|optReason|optReturning, options)
+	if err != nil {
+		return "", nil, err
+	}
 	bind := newBinder()
 	body, err := renderDoc(patch, bind, "update")
 	if err != nil {
 		return "", nil, err
 	}
-	where, err := b.requireFilter("update", options, bind)
+	where, err := b.requireFilter("update", o, bind)
 	if err != nil {
 		return "", nil, err
 	}
-	o := gather(options)
 	pick, err := b.pick(o, bind)
 	if err != nil {
 		return "", nil, err
@@ -2611,6 +2799,10 @@ func (b *Builder) ToUpsert(docs []any, patch any, options ...Opt) (string, []any
 	if len(docs) == 0 {
 		return "", nil, refuse("cannot write an empty document list")
 	}
+	o, err := gather("upsert", optRequire|optReason|optReturning, options)
+	if err != nil {
+		return "", nil, err
+	}
 	bind := newBinder()
 	parts := make([]string, len(docs))
 	for i, d := range docs {
@@ -2628,7 +2820,6 @@ func (b *Builder) ToUpsert(docs []any, patch any, options ...Opt) (string, []any
 	if err != nil {
 		return "", nil, err
 	}
-	o := gather(options)
 	returning, err := returningClause(o)
 	if err != nil {
 		return "", nil, err
@@ -2648,12 +2839,15 @@ func (b *Builder) ToDelete(options ...Opt) (string, []any, error) {
 	if err := b.assertPlain("delete"); err != nil {
 		return "", nil, err
 	}
-	bind := newBinder()
-	where, err := b.requireFilter("delete", options, bind)
+	o, err := gather("delete", optAll|optRequire|optReason|optReturning, options)
 	if err != nil {
 		return "", nil, err
 	}
-	o := gather(options)
+	bind := newBinder()
+	where, err := b.requireFilter("delete", o, bind)
+	if err != nil {
+		return "", nil, err
+	}
 	pick, err := b.pick(o, bind)
 	if err != nil {
 		return "", nil, err
@@ -2724,9 +2918,16 @@ func RowsAs[T any](ctx context.Context, b *Builder) ([]T, error) {
 	return rowsAs[T](raw)
 }
 
-// First runs the query with Limit(1) and hands back its row, or nil.
+// First runs the query with Limit(1) and hands back its row, or nil. An
+// ungrouped aggregate answers one row as it is, and a limit over it picks
+// the rows folded -- Select("count(*)").First counted one -- so it is asked
+// without.
 func (b *Builder) First(ctx context.Context) (Row, error) {
-	rows, err := b.Limit(1).Rows(ctx)
+	one := b
+	if !b.aggregate || len(b.group) > 0 {
+		one = b.Limit(1)
+	}
+	rows, err := one.Rows(ctx)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -2978,7 +3179,7 @@ func callObject(v any, what string) (map[string]any, error) {
 			if raw = bytes.TrimSpace(raw); len(raw) == 0 || raw[0] != '{' {
 				return nil, refused
 			}
-			doc, err := docFromJSON(raw)
+			doc, err := docOfStruct(raw, rv.Interface())
 			if err != nil {
 				return nil, err
 			}

@@ -876,6 +876,96 @@ func TestAReasonNotUTF8IsRefused(t *testing.T) {
 	}
 }
 
+// One Opt type serves every step, so the compiler takes any option
+// anywhere. One a step does not read is refused by its name, and by the
+// step of the chain it is where it is one.
+func TestAStepRefusesAnOptionItDoesNotTake(t *testing.T) {
+	type o = fennecdb.Opt
+	q, doc, v := fennecdb.From("docs"), fennecdb.D("x", 9), []float32{1}
+	where := fennecdb.Where(fennecdb.Cmp("owner", "=", "ada"))
+	on := fennecdb.On("doc")
+	const chain = ": it is a step of the chain, "
+	for _, c := range []struct {
+		made  func() (string, []any, error)
+		words string
+	}{
+		{func() (string, []any, error) { return q.ToDelete(fennecdb.All(), where) },
+			"delete takes All, Require, Reason and Returning, not Where" + chain + "Where or WhereCond"},
+		{func() (string, []any, error) { return q.ToDelete(where) },
+			"delete takes All, Require, Reason and Returning, not Where" + chain + "Where or WhereCond"},
+		{func() (string, []any, error) { return q.Where("owner", "=", "ada").ToUpdate(doc, fennecdb.Limit(1)) },
+			"update takes All, Require, Reason and Returning, not Limit" + chain + "Limit"},
+		{func() (string, []any, error) { return q.ToInsert(doc, fennecdb.All()) },
+			"insert takes IfAbsent, Require, Reason and Returning, not All"},
+		{func() (string, []any, error) { return q.ToInsertNew(doc, where) },
+			"insertNew takes Require, Reason and Returning, not Where" + chain + "Where or WhereCond"},
+		{func() (string, []any, error) { return q.ToUpsert([]any{doc}, doc, fennecdb.IfAbsent()) },
+			"upsert takes Require, Reason and Returning, not IfAbsent"},
+		{q.Near("e", v, where, fennecdb.Limit(1)).ToFennecQL,
+			"near takes Ef and Exact, not Where" + chain + "Where or WhereCond"},
+		{q.Match("body", "red", fennecdb.Limit(1)).ToFennecQL,
+			"match takes Fuzzy and Prefix, not Limit" + chain + "Limit"},
+		{q.Match("body", "red").Rerank("e", v, fennecdb.Ef(9)).ToFennecQL, "rerank takes Candidates alone, not Ef"},
+		{q.Lookup("reviews", on, fennecdb.Exact(), fennecdb.Top(2)).ToFennecQL,
+			"lookup takes On, ParentKey, Select, Group, Where, Required, Sort, Limit and Offset, not Exact"},
+		{q.Lookup("reviews", on, fennecdb.Sort("stars", "desc", fennecdb.Limit(1))).ToFennecQL,
+			"sort takes Collate alone, not Limit" + chain + "Limit"},
+		{q.Highlight("body", fennecdb.Ellipsis("...")).ToFennecQL, "highlight takes Pre, Post and Tags, not Ellipsis"},
+		{q.Snippet("body", 9, fennecdb.Top(2)).ToFennecQL, "snippet takes Pre, Post, Tags and Ellipsis, not Top"},
+		{q.Facet("brand", fennecdb.Limit(2)).ToFennecQL,
+			"facet takes Top, Ranges and Disjunctive, not Limit" + chain + "Limit"},
+		{q.Fuse(fennecdb.Ef(9)).ToFennecQL, "fuse takes K and Candidates, not Ef"},
+		{q.Require(1, fennecdb.Returning("*")).ToFennecQL, "require takes Reason alone, not Returning"},
+	} {
+		text, _, err := c.made()
+		var e *fennecdb.QueryError
+		if !errors.As(err, &e) || e.Message != c.words {
+			t.Fatalf("%q %v; want %q", text, err, c.words)
+		}
+	}
+	// Each option says its own name, and the step it is where it is one.
+	for name, opt := range map[string]o{
+		"Ef": fennecdb.Ef(1), "Exact": fennecdb.Exact(), "Fuzzy": fennecdb.Fuzzy(), "Prefix": fennecdb.Prefix(),
+		"K": fennecdb.K(1), "Candidates": fennecdb.Candidates(1), "Pre": fennecdb.Pre("a"), "Post": fennecdb.Post("a"),
+		"Tags": fennecdb.Tags("a", "b"), "Ellipsis": fennecdb.Ellipsis("a"), "Top": fennecdb.Top(1),
+		"Ranges": fennecdb.Ranges(1, 2), "Disjunctive": fennecdb.Disjunctive(), "On": on,
+		"ParentKey": fennecdb.ParentKey("a"), "Select" + chain + "Select": fennecdb.Select("a"),
+		"Group" + chain + "Group": fennecdb.Group("a"), "Where" + chain + "Where or WhereCond": where,
+		"Required": fennecdb.Required(), "Sort" + chain + "Order": fennecdb.Sort("a", "asc"),
+		"Limit" + chain + "Limit": fennecdb.Limit(1), "Offset" + chain + "Offset": fennecdb.Offset(1),
+		"IfAbsent": fennecdb.IfAbsent(), "All": fennecdb.All(), "Require" + chain + "Require": fennecdb.Require(1),
+		"Reason": fennecdb.Reason("a"), "Returning": fennecdb.Returning("*"),
+	} {
+		if err := q.Order("a", "asc", opt).Err(); err == nil || err.Error() != "fennecdb: order takes Collate alone, not "+name {
+			t.Fatalf("%v; want %q", err, name)
+		}
+	}
+	if err := q.Order("a", "asc", fennecdb.Collate("tr"), nil).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Near("e", v, fennecdb.Collate("tr")).Err(); err == nil || !strings.HasSuffix(err.Error(), "not Collate") {
+		t.Fatal(err)
+	}
+}
+
+// Two Where of a lookup join with and, as the chain's do: the last alone
+// was kept, and showed the children the first was to hide.
+func TestALookupsWheresJoin(t *testing.T) {
+	ok, stars := fennecdb.Where(fennecdb.Cmp("ok", "=", true)), fennecdb.Where(fennecdb.Cmp("stars", ">", 3))
+	const want = "get docs lookup reviews on doc where ok = $1 and stars > $2"
+	for range 2 {
+		// Twice over the same options: neither keeps the other's.
+		text, params, err := fennecdb.From("docs").Lookup("reviews", fennecdb.On("doc"), ok, stars).ToFennecQL()
+		if err != nil || text != want || !reflect.DeepEqual(params, []any{true, 3}) {
+			t.Fatalf("%q %v %v", text, params, err)
+		}
+	}
+	refused := fennecdb.Where(fennecdb.Cmp("stars", "between", 3))
+	if err := fennecdb.From("docs").Lookup("reviews", fennecdb.On("doc"), refused, ok).Err(); err == nil || !strings.Contains(err.Error(), "unknown operator") {
+		t.Fatal(err)
+	}
+}
+
 func TestBuilderTakesMapsAndStructs(t *testing.T) {
 	type note struct {
 		Title string    `json:"title"`
@@ -1089,6 +1179,47 @@ func TestBuilderAnswersAreTheTextsAnswers(t *testing.T) {
 	}
 	if plan := must(shelf.Near("embed", v).Limit(1).Explain(ctx)).of(t); len(plan) == 0 {
 		t.Fatal("no plan")
+	}
+	// Bare, the or of the Raw took the English rows with the Turkish one.
+	tr := shelf.Where("lang", "=", "tr").WhereCond(fennecdb.Raw("year = ? or year = ?", 2023, 2021))
+	if n := must(tr.Count(ctx)).of(t); n != 1 {
+		t.Fatalf("a raw beside a condition counted %d", n)
+	}
+	// D% is what begins with a D; contains finds the text anywhere.
+	for _, c := range []struct {
+		op, text string
+		n        int64
+	}{{"like", "D%", 1}, {"like", "d%", 0}, {"contains", "D%", 0}, {"contains", "D", 1}, {"~", "u", 2}} {
+		if n := must(shelf.Where("title", c.op, c.text).Count(ctx)).of(t); n != c.n {
+			t.Fatalf("%s %s counted %d", c.op, c.text, n)
+		}
+	}
+	// A limit picks the rows an ungrouped aggregate folds, so the one First
+	// added counted one row of three; one the caller wrote stays theirs.
+	folded := shelf.Select("count(*)", "sum(year)")
+	if r := must(folded.First(ctx)).of(t); r["count"] != 3.0 || r["sum(year)"] != 6068.0 {
+		t.Fatalf("first over an aggregate %v", r)
+	}
+	if r := must(folded.Order("year", "desc").Limit(2).First(ctx)).of(t); r["count"] != 2.0 {
+		t.Fatalf("first over a limited aggregate %v", r)
+	}
+	if r := must(shelf.Select("lang", "count(*)").Group("lang").Order("lang", "asc").First(ctx)).of(t); r["lang"] != "en" || r["count"] != 2.0 {
+		t.Fatalf("first over groups %v", r)
+	}
+	// Refused, and every row still there.
+	ada := fennecdb.Where(fennecdb.Cmp("lang", "=", "en"))
+	for _, err := range []error{
+		must(shelf.Delete(ctx, fennecdb.All(), ada)).err,
+		must(shelf.Update(ctx, fennecdb.D("year", 1), fennecdb.All(), fennecdb.Limit(1))).err,
+		must(shelf.Insert(ctx, fennecdb.D("year", 1), ada)).err,
+	} {
+		var e *fennecdb.QueryError
+		if !errors.As(err, &e) {
+			t.Fatalf("an option a write does not take: %v", err)
+		}
+	}
+	if r := must(folded.First(ctx)).of(t); r["count"] != 3.0 || r["sum(year)"] != 6068.0 {
+		t.Fatalf("a refused write wrote: %v", r)
 	}
 
 	if u := must(shelf.Where("lang", "=", "tr").Update(ctx, map[string]any{"year": 2025})).of(t); u.Affected != 1 {

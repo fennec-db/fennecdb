@@ -2,10 +2,14 @@ package fennecdb
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"math"
+	"net"
+	"net/netip"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -103,6 +107,140 @@ func TestAWholeFloatFrom2To53GoesAsEveryDigit(t *testing.T) {
 	plain := map[string]any{"a": 1.5, "b": []any{2.5}}
 	if reflect.ValueOf(exactly(plain)).Pointer() != reflect.ValueOf(plain).Pointer() {
 		t.Fatal("a map holding no such number was copied")
+	}
+}
+
+type blob []byte
+
+type inner struct {
+	Data []byte `json:"data"`
+	Kept int
+}
+
+type file struct {
+	Name  string `json:"name"`
+	Body  []byte `json:"body"`
+	None  []byte `json:"none"`
+	Left  []byte `json:"left,omitempty"`
+	Not   []byte `json:"-"`
+	Blob  *blob
+	Parts [][]byte `json:"parts"`
+	By    map[string][]byte
+	Any   any `json:"any"`
+	Raw   json.RawMessage
+	IP    net.IP
+	Hash  [3]byte
+	inner
+	*outer
+	Under inner `json:"under"`
+	In    *inner
+	Data  blob // Go's Data, where inner's is JSON's data
+}
+
+type outer struct {
+	inner // less near than file's own
+	Far   []byte
+	*outer
+}
+
+// A []byte is the list of its bytes wherever a value goes, as a bytes field
+// holds it: encoding/json writes base64, whose letters the field held. What
+// writes itself -- a json.RawMessage, a net.IP -- stays as it writes.
+func TestBytesGoAsTheirNumbers(t *testing.T) {
+	hello := []byte("hi!")
+	const list = "[104,105,33]"
+	b := blob(hello)
+	whole := file{Name: "a", Body: hello, Not: hello, Blob: &b, Parts: [][]byte{hello, nil}, By: map[string][]byte{"k": hello},
+		Any: map[string]any{"deep": []any{hello}, "n": 1 << 40}, Raw: json.RawMessage(`{"x": 1}`), IP: net.IPv4(10, 0, 0, 1), Hash: [3]byte{1, 2, 3},
+		inner: inner{hello, 1}, outer: &outer{inner: inner{[]byte("far"), 4}, Far: hello}, Under: inner{hello, 2}, In: &inner{hello, 3}, Data: b}
+	member := `"name":"a","body":` + list + `,"none":null,"Blob":` + list + `,"parts":[` + list + `,null],"By":{"k":` + list + `},` +
+		`"any":{"deep":[` + list + `],"n":1099511627776},"Raw":{"x":1},"IP":"10.0.0.1","Hash":[1,2,3],"Kept":1,"data":` + list +
+		`,"Far":` + list + `,"under":{"data":` + list + `,"Kept":2},"In":{"data":` + list + `,"Kept":3},"Data":` + list
+	for _, c := range []struct {
+		what string
+		v    any
+		want string
+	}{
+		{"alone", hello, list},
+		{"none", []byte(nil), "null"},
+		{"of no length", []byte{}, "[]"},
+		{"of a named type", b, list},
+		{"in a list and an object", []any{hello, map[string]any{"a": hello, "b": []any{hello}}}, "[" + list + `,{"a":` + list + `,"b":[` + list + "]}]"},
+		{"in documents", []map[string]any{{"a": hello}, {"a": 1}}, `[{"a":` + list + `},{"a":1}]`},
+		{"in a slice of them", [][]byte{hello, nil}, "[" + list + ",null]"},
+		{"in a map by number", map[int][]byte{7: hello}, `{"7":` + list + "}"},
+		{"in a map by a number with a name", map[time.Month]inner{1: {hello, 0}}, `{"1":{"data":` + list + `,"Kept":0}}`},
+		{"in a map by a type that writes itself", map[netip.Addr][]byte{netip.IPv6Loopback(): hello}, `{"::1":` + list + "}"},
+		{"in a struct", whole, "{" + member + "}"},
+		{"in a struct pointed to", []*file{&whole}, "[{" + member + "}]"},
+		{"as JSON", json.RawMessage("[1]"), "[1]"},
+		{"as an address", net.IPv4(10, 0, 0, 1), `"10.0.0.1"`},
+	} {
+		var buf bytes.Buffer
+		if err := writeBody(&buf, "q", []any{c.v}); err != nil {
+			t.Fatalf("%s: %v", c.what, err)
+		}
+		if got := sorted(t, buf.String()); got != sorted(t, `{"query":"q","params":[`+c.want+`]}`) {
+			t.Fatalf("%s:\n got %s\nwant %s", c.what, got, c.want)
+		}
+	}
+	// A document's fields keep a struct's order, a call's arguments are the
+	// same values, and one refused by encoding/json is refused still.
+	text, params, err := From("files").ToInsert(&whole)
+	if err != nil || !strings.HasPrefix(text, "put files {name: $1, body: $2, none: $3, Blob: $4, parts: $5, By: $6, any: $7") {
+		t.Fatalf("%q %v", text, err)
+	}
+	var buf bytes.Buffer
+	if err := writeBody(&buf, "q", params); err != nil || !strings.HasPrefix(buf.String(), `{"query":"q","params":["a",`+list+`,null,`+list+`,[`+list+`,null]`) {
+		t.Fatalf("%s %v", buf.String(), err)
+	}
+	_, params, err = NewCall("keep", &inner{hello, 1}).ToCall()
+	buf.Reset()
+	if err2 := writeBody(&buf, "q", params); err != nil || err2 != nil || buf.String() != `{"query":"q","params":[{"Kept":1,"data":`+list+`}]}` {
+		t.Fatalf("%s %v %v", buf.String(), err, err2)
+	}
+	type loop struct {
+		Data []byte
+		Next *loop
+	}
+	round := &loop{Data: hello}
+	round.Next = round
+	if err := writeBody(&buf, "q", []any{round}); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("a cycle: %v", err)
+	}
+}
+
+// sorted is a JSON text with every object's keys in order.
+func sorted(t *testing.T, raw string) string {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		t.Fatalf("%s: %v", raw, err)
+	}
+	out, _ := json.Marshal(v)
+	return string(out)
+}
+
+// A struct with no []byte in it, and one that might hold one and holds
+// none, go as encoding/json writes them, to the byte.
+func TestAValueOfNoBytesGoesAsItIs(t *testing.T) {
+	type plain struct {
+		B int     `json:"b"`
+		A string  `json:"a,omitempty"`
+		F float64 `json:"f"`
+	}
+	type open struct {
+		Z any `json:"z"`
+		M map[string]any
+	}
+	for _, v := range []any{plain{1, "<x>", 0.1}, open{1.5, map[string]any{"b": 1, "a": nil}}, &open{}, []open{{}}, []string{"b", "a"}, map[string]int{"b": 1}, (*open)(nil)} {
+		want, _ := json.Marshal(v)
+		var buf bytes.Buffer
+		if err := writeBody(&buf, "q", []any{v}); err != nil || buf.String() != `{"query":"q","params":[`+string(want)+"]}" {
+			t.Fatalf("%s %v; want %s", buf.String(), err, want)
+		}
 	}
 }
 
