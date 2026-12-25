@@ -51,8 +51,9 @@ fn one_definition(stmt: Statement) -> Result<fennec_core::named::Definition> {
 /// every list of numbers in it as written, as [`parse_exact`] reads it --
 /// and the digest of [`definition`]'s tree, which its record holds: what
 /// every definition, open, adoption and replica's apply in a process that
-/// [`install`]ed it reads a statement's record with, the digest then held
-/// to the stored one. Read the quick way, a body's `[0.5, 2]` was a
+/// [`install`]ed it reads a statement's record with
+/// ([`recorded_definition`]), the digest then held to the stored one. Read
+/// the quick way, a body's `[0.5, 2]` was a
 /// vector's `f32`s, which a list of numbers or a json field it was handed
 /// refused at every call, a binding's at every write it woke; read as
 /// written, a vector field takes the list's `f32`s and `near` and a filter
@@ -70,16 +71,60 @@ fn one_definition(stmt: Statement) -> Result<fennec_core::named::Definition> {
 /// whose last stood ([`stored`]).
 #[cfg(feature = "statements")]
 pub fn stored_definition(text: &str) -> Result<(u64, fennec_core::named::Definition)> {
-    /// What the thread's reading was, set back as this one ends, a panic's
-    /// unwinding too: a text read afresh after it is refused again, and one
-    /// it was read inside of reads on as it did.
-    struct Reading(bool);
-    impl Drop for Reading {
-        fn drop(&mut self) {
-            STORED.with(|s| s.set(self.0));
-        }
+    read_back(text, true)
+}
+
+/// A record's `text` by the reading its `digest` is of: as a definition
+/// stored before 1.0's last look at the language reads
+/// ([`stored_definition`]), or, where that is another tree, as one defined
+/// since does. The two part where a text says something else now -- JSON's
+/// `\u00e9`, a `get`'s `order by 1`, a subquery's `distinct` beside a page
+/// -- and one reading for both marked every definition made with one broken
+/// as it was made, its calls refused and, bound, its collection's writes. A
+/// record of neither is what it was, broken in the first reading's words.
+#[cfg(feature = "statements")]
+pub fn recorded_definition(
+    text: &str,
+    digest: u64,
+) -> Result<(u64, fennec_core::named::Definition)> {
+    let held = |r: &Result<(u64, fennec_core::named::Definition)>| matches!(r, Ok((read, _)) if *read == digest);
+    let before = read_back(text, true);
+    if held(&before) {
+        return before;
     }
-    let _reading = Reading(STORED.with(|s| s.replace(true)));
+    let since = read_back(text, false);
+    match held(&since) {
+        true => since,
+        false => before,
+    }
+}
+
+/// This thread's texts read as a stored definition's ([`stored`]) while it is
+/// held, or afresh. What the thread's reading was is set back as it is let
+/// go, a panic's unwinding too: a text read afresh after it is refused again,
+/// and one it was read inside of reads on as it did.
+#[cfg(feature = "statements")]
+struct StoredReading(bool);
+
+#[cfg(feature = "statements")]
+impl StoredReading {
+    fn begin(before: bool) -> StoredReading {
+        StoredReading(STORED.with(|s| s.replace(before)))
+    }
+}
+
+#[cfg(feature = "statements")]
+impl Drop for StoredReading {
+    fn drop(&mut self) {
+        STORED.with(|s| s.set(self.0));
+    }
+}
+
+/// `text` read as [`stored_definition`] reads it, or, not `before`, as a
+/// text is read afresh.
+#[cfg(feature = "statements")]
+fn read_back(text: &str, before: bool) -> Result<(u64, fennec_core::named::Definition)> {
+    let _reading = StoredReading::begin(before);
     // The database's own text, read again at an open, an adoption or a
     // definition: never charged to a request it is read inside of, so no
     // read refuses what a write took (`fennec_core::engine::Values`).
@@ -143,13 +188,13 @@ pub(crate) fn stored_float(text: &str, why: fennec_core::num::Unread) -> Option<
     None
 }
 
-/// Installs [`stored_definition`] as the process's reader of stored named
+/// Installs [`recorded_definition`] as the process's reader of stored named
 /// statements (`fennec_core::named::read_with`): a server's, the shell's
 /// and the native library's first call. Without named statements it does
 /// nothing, so every binary calls it alike.
 pub fn install() {
     #[cfg(feature = "statements")]
-    fennec_core::named::read_with(stored_definition);
+    fennec_core::named::read_with(recorded_definition);
 }
 
 use fennec_core::error::Result;

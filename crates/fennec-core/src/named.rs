@@ -98,12 +98,20 @@ pub enum What {
 /// or a document's field written twice, whose last stood for both, but a
 /// stored text reads either as it did (`fennec_ql::stored_definition`), so
 /// none reads as another tree.
+///
+/// And still 4 where a text reads otherwise afresh -- JSON's escapes in a
+/// text, a `get`'s `order by 1`, a page's `distinct` in a subquery: a
+/// record made before holds the digest of what its text said then, one made
+/// since of what it says now, and each is read back by the reading its
+/// digest is of ([`Reader`]), so neither is marked broken.
 pub const GRAMMAR_EPOCH: u32 = 4;
 
 /// What reads a named statement's stored text back into the tree it runs
 /// as, and the digest its record is held to: the parser's
-/// (`fennec_ql::stored_definition`), which this crate does not hold.
-pub type Reader = fn(&str) -> Result<(u64, Definition)>;
+/// (`fennec_ql::recorded_definition`), which this crate does not hold. It
+/// is handed the record's digest, which says which of the text's readings,
+/// before 1.0's last look at the language or since, the record holds.
+pub type Reader = fn(&str, u64) -> Result<(u64, Definition)>;
 
 static READER: std::sync::OnceLock<Reader> = std::sync::OnceLock::new();
 

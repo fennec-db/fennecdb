@@ -1681,6 +1681,105 @@ fn a_hidden_rounding_epoch_4_marks_a_stored_definition_broken() {
     assert_eq!(got, [fs(&[1.0, 2.0]), fs(&[1.00000001, 2.0])]);
 }
 
+/// A text that says something else than it did before 1.0's last look at the
+/// language -- JSON's `\u00e9`, a `get`'s `order by 1`, a subquery's
+/// `distinct` beside a page -- is read back by the reading its record's
+/// digest is of (`fennec_ql::recorded_definition`). A definition made now
+/// runs as it reads now, at its call and after an open, where it was marked
+/// broken as it was made, and a bound one refused every write of its
+/// collection; one made before runs as it read then, until it is defined
+/// again.
+#[test]
+fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
+    // Each, what it answers as it reads now and as it read before.
+    let texts = [
+        (
+            "by1",
+            "create statement by1() scans as get t select a order by 1 desc",
+            r#"[{"a":3},{"a":2},{"a":1}]"#,
+            r#"[{"a":1},{"a":2},{"a":3}]"#,
+        ),
+        (
+            "esc",
+            r"create statement esc() scans as get t where b = 'caf\u00e9' select a",
+            r#"[{"a":2}]"#,
+            r#"[{"a":3}]"#,
+        ),
+        (
+            "dis",
+            "create statement dis() scans as get t where a in (select distinct n from u limit 2) \
+             select a",
+            r#"[{"a":1},{"a":2}]"#,
+            r#"[{"a":1}]"#,
+        ),
+        (
+            "com",
+            r"create statement com() scans comment 'caf\u00e9' as get t where a = 1 select a",
+            r#"[{"a":1}]"#,
+            r#"[{"a":1}]"#,
+        ),
+    ];
+    let bound =
+        r"create statement b1 after insert t where new.b = 'caf\u00e9' as insert log {n: new.a}";
+    let tap = Tap::default();
+    let mut db = tap.database();
+    run(
+        &mut db,
+        "create collection t (a int, b text); create collection u (n int);
+         create collection log (n int);
+         insert t {a: 1, b: 'x'}, {a: 2, b: 'café'}, {a: 3, b: 'cafu00e9'};
+         insert u {n: 1}, {n: 1}, {n: 2}",
+    )
+    .unwrap();
+    let mut file = db.snapshot();
+    let answers = |db: &mut Database, text: &str| {
+        let r = fennec_core::json::response_to_string(&run(db, text).unwrap());
+        let rows = r
+            .split_once("\"rows\":")
+            .and_then(|r| r.1.strip_suffix("}}"));
+        rows.unwrap_or_else(|| panic!("{r}")).to_string()
+    };
+    // Made now, each says what it says now, and so does its file opened.
+    for (_, text, ..) in texts {
+        run(&mut db, text).unwrap();
+    }
+    run(&mut db, bound).unwrap();
+    let mut again = opened(&tap.bytes());
+    for db in [&mut db, &mut again] {
+        for (name, text, now, _) in texts {
+            let s = db.statements().get(name).unwrap();
+            assert_eq!((&s.broken, s.digest), (&None, digest(text)), "{name}");
+            assert_eq!(answers(db, &format!("call {name}")), now, "{name}");
+        }
+        let tree = db.statements().get("com").unwrap().tree.clone().unwrap();
+        assert_eq!(tree.comment.as_deref(), Some("café"));
+        run(db, "insert t {a: 4, b: 'café'}, {a: 5, b: 'cafu00e9'}").unwrap();
+        assert_eq!(answers(db, "get log select n"), r#"[{"n":4}]"#);
+    }
+    // Made before: a record whose digest is of what its text said then.
+    let before = |text: &str| fennec_ql::stored_definition(text).unwrap().0;
+    let seq = opened(&file).change_seq();
+    for (i, (name, text, ..)) in texts.iter().enumerate() {
+        assert_ne!(before(text), digest(text), "{name}");
+        let mut body = vec![1u8];
+        put_uvarint(&mut body, 0);
+        put_uvarint(&mut body, seq + 1 + i as u64);
+        put_uvarint(&mut body, GRAMMAR_EPOCH as u64);
+        body.extend_from_slice(&before(text).to_le_bytes());
+        encode_str(&mut body, name);
+        put_uvarint(&mut body, 1);
+        encode_str(&mut body, "t");
+        encode_str(&mut body, text);
+        file.extend(fennec_core::engine::record(13, 0, &body));
+    }
+    let mut db = opened(&file);
+    for (name, text, now, was) in texts {
+        assert_eq!(answers(&mut db, &format!("call {name}")), was, "{name}");
+        run(&mut db, &text.replace("statement", "or replace statement")).unwrap();
+        assert_eq!(answers(&mut db, &format!("call {name}")), now, "{name}");
+    }
+}
+
 /// A definition runs as its text read as written, held to the digest of
 /// the tree it reads to the quick way (`fennec_ql::stored_definition`): a
 /// body's `[0.1, 2]` handed a list of numbers or a json field is the

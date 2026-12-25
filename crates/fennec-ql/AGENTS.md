@@ -136,7 +136,9 @@ text's authority.](../../docs/design/named-statements.md#what-is-built)**
 A definition is record kind 13 (`engine/stored.rs`), one write `writes_in`
 counts, alone or in a block (`Undo::Statements`), kept by every image,
 `Beside` and build, applied by a replica and passed over by `/_changes`.
-With the feature an open reads its text back (`fennec_ql::install`) and
+With the feature an open reads its text back (`fennec_ql::install`) by the
+reading its digest is of, as a text stored before 1.0's last look or as any
+now (`recorded_definition`), and
 holds its digest, the quick read's, running the text read as written
 (`stored_definition`), a float past its range read as it was stored, an
 infinity or 0, where every other text refuses it: every reader of a number
