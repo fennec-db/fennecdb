@@ -40,7 +40,8 @@ A release's DMG is unsigned, signed ad hoc and not notarized
 
 A release carries the app as `fennec-studio-v<version>-macos-arm64.dmg`
 (24.2 MB), listed in its `SHA256SUMS`, once a maintainer has run
-`desktop.yml` for it (RELEASING.md). Two ways to install it:
+`desktop.yml` for it (RELEASING.md), a candidate's from `v1.0.0-rc.2` on. Two
+ways to install it:
 
 * **The one-liner**, which needs no click in System Settings:
 
@@ -48,8 +49,9 @@ A release carries the app as `fennec-studio-v<version>-macos-arm64.dmg`
   curl -fsSL https://fennecdb.com/install.sh | sh -s -- --app
   ```
 
-  It downloads the latest release's DMG (`FENNEC_VERSION=X.Y.Z` names
-  another), checks it against the release's `SHA256SUMS` before it attaches
+  It downloads the latest release's DMG (`FENNEC_VERSION=X.Y.Z` before `sh`
+  names another, `X.Y.Z-rc.N` a candidate), checks it against the release's
+  `SHA256SUMS` before it attaches
   it, read-only and out of Finder's sight, copies the app into
   `~/Applications` (made if missing; no `sudo`), lets the image go, checks the
   copy's signature and only then renames it over the one there. A file `curl`
@@ -963,7 +965,8 @@ GitHub's to say (the Environments API asks for administration rights, which a
 workflow token is not given as far as the permissions go): where it may not, the
 step warns and goes on, and the order above is what stands behind it. Without
 the secrets the job ends at its second step with a notice. With them,
-Actions, desktop, Run workflow, with a release's tag (`vX.Y.Z`): the job
+Actions, desktop, Run workflow, with a release's tag (`vX.Y.Z`, or
+`vX.Y.Z-rc.N` for a candidate): the job
 bundles that release's server (SHA-256 checked), signs and notarizes with the
 certificate in a keychain of its own that only `codesign` and `security` may
 use (and no cache restored in it), holds the result to the same hook check the
@@ -973,8 +976,9 @@ validate` (app and DMG), and uploads the DMG. A separate job, which has the
 workflow's write permission and none of the secrets, then attaches it to
 the release. Where the Environment holds no secrets, the unsigned DMG
 ([Download](#download)) is attached instead, by a job of the same kind; a
-signed one wins, and a signing job that fails attaches nothing. The release's name is checked
-(`^v?N.N.N$`) before it reaches `make`, which expands what it is given.
+signed one wins, and a signing job that fails attaches nothing. The tag is
+held to that form, the one `release.yml` takes, before it reaches `make`, which
+expands what it is given.
 
 **Not exercised (this repository had no Developer ID certificate when this
 was written), to look at with the first signed build:** that the bundled
