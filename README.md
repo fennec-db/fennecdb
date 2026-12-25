@@ -9,7 +9,7 @@ and sharing their disk syncs, a server that usually needs no cache in front of i
 a file per tenant in every region, and search built in --
 BM25 over text with typos, highlights and facets, and vectors for meaning.
 Written in Rust with no dependencies but TLS's (rustls, in the server, the
-router and the shell), it runs inside a web page as 368 KB of
+router and the shell), it runs inside a web page as 371 KB of
 gzipped WebAssembly, in an iOS, Android or Flutter app as a file on the
 device, in a Rust process, or as a server any language reaches over HTTP,
 and it has its own query language (**FennecQL**).

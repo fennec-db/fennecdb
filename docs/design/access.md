@@ -1545,7 +1545,9 @@ claim in double quotes (`$jwt."cognito:groups"`,
 `$jwt."https://example.com/roles"`, `claim_name`), a `.`, `:`, `/` or `#`
 inside part of the name: comments are cut at the first `#` outside quotes
 (`uncommented`), where the first `#` anywhere cut `$jwt."https://example.com/#user"`
-and a filter's `'#general'`. `$jwt.<name>` takes letters, digits and `_` as
+and a filter's `'#general'` -- but not at PostgreSQL's `#>`, left for the
+filter's parser to [refuse](fennecql.md#read-as-it-says): cut there, `where
+meta #>> '{owner}' = $jwt.sub` was `where meta`. `$jwt.<name>` takes letters, digits and `_` as
 it did, and one running into `-` or `:` (`$jwt.x-hasura-user-id`) is
 refused saying to quote it: it parsed as the claim `x` minus fields, a
 filter no one wrote. A path into a nested object (`$jwt.app_metadata.role`)

@@ -982,3 +982,14 @@ pub(crate) fn correlate(
 pub(crate) fn sort_is_distance(s: &Sort) -> bool {
     matches!(&s.expr, Some(Expr::Call(name, _)) if name.starts_with('<'))
 }
+
+/// Whether `sel`'s rows come best first: a `near`, by its clause or SQL's
+/// distance, or a `match` no `order` makes a filter of.
+#[inline(never)]
+pub(crate) fn ranked(sel: &Select) -> bool {
+    sel.near.is_some()
+        || match sel.order.first() {
+            Some(first) => sort_is_distance(first),
+            None => sel.matcher.is_some(),
+        }
+}

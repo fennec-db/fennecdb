@@ -546,9 +546,31 @@ fn select_from_query(db: &Database, schema: &Schema, req: &Request) -> Result<Se
         }
     }
     sel.check()?;
+    let one_row = !sel.aggregate.is_empty() && sel.group.is_empty();
+    one_row_unpaged(one_row && sel.order.is_empty(), &sel.limit, &sel.offset)?;
     // Before `scoped()` ANDs a token's rules in, as the parser does.
     sel.split_facets()?;
     Ok(sel)
+}
+
+/// An aggregate with no group answers one row, and a page beside it picks the
+/// rows it folds: `?select=count(*)&limit=1`, written by habit, was a count of
+/// one. Refused as `count` beside `limit` is, and as SQL's list is
+/// (`Parser::get_clauses`), of the query and of a `lookup` level alike; an
+/// `order` says which rows it is of (`one_row`: neither is there).
+fn one_row_unpaged(one_row: bool, limit: &Option<Count>, offset: &Count) -> Result<()> {
+    let paged = match limit {
+        Some(_) => "limit",
+        None if !offset.is_zero() => "offset",
+        None => return Ok(()),
+    };
+    match one_row {
+        true => Err(Error::Query(format!(
+            "an aggregate with no `group` answers one row, and cannot be used together with \
+             `{paged}` unless an `order` picks the rows it folds"
+        ))),
+        false => Ok(()),
+    }
 }
 
 /// `?lookup=reviews&reviews.on=product_id&reviews.limit=3&reviews.stars=gte.4`
@@ -716,6 +738,8 @@ fn lookup_level(
     }
     (l.on, l.parent) = (on, above);
     l.filter = parts.done();
+    let one_row = !l.aggregate.is_empty() && l.group.is_empty();
+    one_row_unpaged(one_row && l.order.is_empty(), &l.limit, &l.offset)?;
     Ok(l)
 }
 
@@ -1356,12 +1380,20 @@ fn field<'a>(schema: &'a Schema, name: &str) -> Result<&'a DataType> {
     }
     // A path into a json field: `?meta.lang=tr`.
     if let Ok(Some(_)) = schema.path_of(name) {
+        no_star(name)?;
         return Ok(&DataType::Json);
     }
     schema
         .field(name)
         .map(|f| &f.ty)
         .ok_or_else(|| Error::NotFound(format!("field `{name}` in collection `{}`", schema.name)))
+}
+
+/// `?select=meta.*`, `?meta.*=is.null`, `{"meta.*": 5}`: refused in the
+/// words a text's is, where `*` was read as the name of one key -- a column
+/// of nulls, a filter every row passed, a member no one named.
+fn no_star(path: &str) -> Result<()> {
+    fennec_ql::no_column(path).map_or(Ok(()), |why| Err(Error::Query(why)))
 }
 
 // --------------------------------------------------------------- writing
@@ -1431,6 +1463,7 @@ fn check_fields(schema: &Schema, doc: Vec<(String, Value)>) -> Result<Vec<(Strin
                 )));
             }
             paths = true;
+            no_star(&k)?;
         }
         out.push((k, Expr::Lit(v)));
     }

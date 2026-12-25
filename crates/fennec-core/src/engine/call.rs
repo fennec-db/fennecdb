@@ -1345,15 +1345,7 @@ fn arguments(def: &Definition, args: &Args, ctx: &EvalCtx) -> Result<Vec<Value>>
             out.push(Value::Null);
             continue;
         }
-        let found = v.type_name();
-        out.push(v.coerce(&p.ty).map_err(|e| {
-            refused(match e {
-                Error::Type(m) if !m.starts_with("expected") => {
-                    format!("the argument `{}`, {}: {m}", p.name, p.ty)
-                }
-                _ => format!("the argument `{}` is {}, found {found}", p.name, p.ty),
-            })
-        })?);
+        out.push(p.read("the argument", v).map_err(refused)?);
     }
     Ok(out)
 }

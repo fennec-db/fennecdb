@@ -417,6 +417,26 @@ fn aggregates_over_the_query_string() {
     );
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.body.trim(), "[{\"count\":1,\"max(stars)\":5}]");
+    // With no order to pick them by, a page beside the one row is refused,
+    // as it is beside `count`: `limit=1`, written by habit, counted one.
+    for (page, named) in [
+        ("limit=1", "limit"),
+        ("offset=1", "offset"),
+        ("limit=5&offset=1", "limit"),
+    ] {
+        for list in ["count(*)", "max(stars)", "sum(stars)%20as%20n"] {
+            let r = get(h.port, &format!("/remarks?select={list}&{page}"));
+            assert_eq!(r.status, 400, "{list} {page}: {}", r.body);
+            let says = format!("cannot be used together with `{named}`");
+            assert!(r.body.contains(&says), "{list} {page}: {}", r.body);
+        }
+    }
+    // Groups are paged.
+    let r = get(
+        h.port,
+        "/remarks?select=article_id,count(*)&group=article_id&limit=1&offset=1",
+    );
+    assert_eq!(r.body.trim(), "[{\"article_id\":3,\"count\":1}]");
     // Expressions: a column worked out, keys of several, a distinct count
     // and `first`, each the list's FennecQL.
     let r = get(
@@ -2950,6 +2970,19 @@ fn a_level_that_folds_from_the_query_string() {
     );
     assert_eq!(r.status, 400, "{}", r.body);
     assert!(r.body.contains("not a column"), "{}", r.body);
+    // A page beside a level's one row, as beside the query's own.
+    let level = "/shops?select=name&lookup=orders&orders.on=shop&orders.select=sum(total)";
+    let r = get(h.port, &format!("{level}&orders.limit=1"));
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains("together with `limit`"), "{}", r.body);
+    let r = get(
+        h.port,
+        &format!("{level}&orders.order=total.desc&orders.limit=1&name=eq.Merkez"),
+    );
+    assert_eq!(
+        r.body,
+        r#"[{"name":"Merkez","orders":[{"sum(total)":10}]}]"#
+    );
 }
 
 /// Every way of getting it wrong, with the status the shape implies.
@@ -3233,6 +3266,32 @@ fn a_json_field_is_native_over_http() {
     // A key twice in an object is refused.
     let r = call(h.port, "POST", "/docs", Some(r#"{"meta":{"a":1,"a":2}}"#));
     assert_eq!(r.status, 400, "{}", r.body);
+
+    // `meta.*` was the key `*`, which no row held: a column of nulls, and a
+    // filter that deleted every row.
+    let all = get(h.port, "/docs").body;
+    let says = "`meta.*` is no column: every one is `*`, a json field's `meta.k`";
+    for (method, target, body) in [
+        ("GET", "/docs?select=meta.*", None),
+        ("GET", "/docs?select=title,meta.source.*", None),
+        ("GET", "/docs?order=meta.*.desc", None),
+        ("GET", "/docs?meta.*=eq.1", None),
+        ("GET", "/docs?where=meta.*%20is%20null", None),
+        ("DELETE", "/docs?meta.*=is.null", None),
+        ("PATCH", "/docs?meta.*=is.null", Some(r#"{"title":"z"}"#)),
+        ("PATCH", "/docs?title=eq.a", Some(r#"{"meta.*":1}"#)),
+        ("POST", "/docs", Some(r#"{"title":"z","meta.*":1}"#)),
+        ("POST", "/docs?returning=meta.*", Some(r#"{"title":"z"}"#)),
+    ] {
+        let r = call(h.port, method, target, body);
+        assert_eq!(r.status, 400, "{method} {target}: {}", r.body);
+        let says = match target.contains("source") {
+            true => says.replace("meta.", "meta.source."),
+            false => says.to_string(),
+        };
+        assert!(r.body.contains(&says), "{method} {target}: {}", r.body);
+    }
+    assert_eq!(get(h.port, "/docs").body, all, "nothing was written");
 
     // A list of numbers is kept as written, in the statement's text and as
     // a parameter, alone and in a batch, and a path compared with one

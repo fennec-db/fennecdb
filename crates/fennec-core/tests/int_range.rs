@@ -303,8 +303,7 @@ fn a_calls_argument_and_a_default_past_it_are_refused() {
     let mut db = db();
     run(
         &mut db,
-        "create statement put_n($n int) public as insert t {n: $n};
-         create statement put_far($n int = 1e300) public as insert t {n: $n}",
+        "create statement put_n($n int) public as insert t {n: $n}",
     )
     .unwrap();
     for n in ["1e300", "-1e300"] {
@@ -321,7 +320,14 @@ fn a_calls_argument_and_a_default_past_it_are_refused() {
         let args = format!(r#"[{{"n": {n}}}]"#);
         past(with(&mut db, "call put_n $1", &args), "the argument `n`");
     }
-    past(run(&mut db, "call put_far"), "the argument `n`");
+    // A default is held to its type where it is written, by the same check.
+    past(
+        run(
+            &mut db,
+            "create statement put_far($n int = 1e300) public as insert t {n: $n}",
+        ),
+        "the default of `n`",
+    );
     assert_eq!(column(&db, "n"), []);
     for (n, want) in EDGES {
         with(&mut db, "call put_n $1", &format!(r#"[{{"n": {n}}}]"#)).unwrap();

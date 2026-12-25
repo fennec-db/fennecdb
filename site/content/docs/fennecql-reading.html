@@ -58,6 +58,37 @@ own: <a href="fennecql-lookup.html">Lookup and subqueries</a>,
 <a href="fennecql-aggregates.html">Aggregates and grouping</a> and
 <a href="fennecql-search.html">Text search</a>.</p>
 
+<h2 id="conditions">What a condition is</h2>
+
+<p>A <code>where</code> takes a test — a comparison, <code>in</code>,
+<code>has</code>, <code>is null</code>, a function that answers one — or
+several joined by <code>and</code>, <code>or</code> and <code>not</code>,
+as do a <code>having</code>, a <code>case when</code>, a <code>filter
+(where …)</code>, a <code>--policy</code>'s rule and a named statement's
+<code>check</code>.</p>
+
+<pre data-lang="fennecql">get orders where status = "open" or status = "held"
+get orders where status in ["open", "held"] and paid
+get orders where $1 = true or owner = $2
+</pre>
+
+<ul>
+  <li><b>A field alone is a test:</b> <code>paid</code>, <code>not
+    paid</code>. It holds unless the field is <code>null</code>,
+    <code>false</code>, 0 or empty — <code>""</code>, <code>[]</code>,
+    <code>{}</code> — whatever its type.</li>
+  <li><b>A value alone is none, and is refused:</b> a text, a number, a
+    list, a sum, a parameter. <code>status = "open" or "held"</code> held
+    for every row — <code>"held"</code> is no empty text — so a
+    <code>del</code> of two states was every row's; each side of an
+    <code>or</code> is a test of its own.</li>
+  <li><b>A parameter that is a flag is compared:</b> <code>$1 =
+    true</code>. A value a request binds may be the text <code>"0"</code>,
+    which is not empty. In a <a href="fennecql.html#named-statements">named
+    statement</a> one declared <code>bool</code> stands alone, as a claim
+    declared so does.</li>
+</ul>
+
 <h2 id="paging">Pages by parameters</h2>
 
 <p><code>limit</code>, <code>offset</code> and a facet's <code>top</code>
@@ -97,10 +128,10 @@ set jobs {owner: $1} where run_at &lt;= now() order run_at asc limit $2 returnin
 
 <details class="deep"><summary>How a limit or offset parameter is read</summary>
 <p>The statement keeps the parameter, so what reads a statement by its
-shape reads <code>limit $2</code> as a limit: <code>count</code> and an
-aggregate without <code>group</code> refuse <code>offset $1</code> as they
-refuse <code>offset 5</code>, and a sync replica refuses a synced
-<code>set … limit $1</code> as it refuses <code>limit 1</code>. What reads
+shape reads <code>limit $2</code> as a limit: <code>count</code> refuses
+<code>offset $1</code> as it refuses <code>offset 5</code>, and a sync
+replica refuses a synced <code>set … limit $1</code> as it refuses
+<code>limit 1</code>. What reads
 it by its number reads the number it is handed: a long read is <a
 href="/docs/concepts#single-writer">pinned</a> or not by the page it asks
 for, as a number written is. <code>/_stats/statements</code> counted a page size
@@ -239,7 +270,8 @@ get orders select id, case when total is null then 0 when total &lt; 0 then -1 e
     <code>s</code>, <code>m</code>, <code>h</code> and <code>d</code> count
     from the epoch, <code>w</code> from a Monday as ISO's weeks begin, and
     <code>mo</code> and <code>y</code> by the calendar —
-    <code>bucket(at, 3mo)</code> is a quarter. The interval is written as a
+    <code>bucket(at, 3mo)</code> is a quarter. A capital <code>M</code> is
+    refused, a minute here and a month elsewhere. The interval is written as a
     duration, <code>15m</code>, or passed as a parameter holding one as
     text or a number of milliseconds. An <code>int</code> of epoch
     milliseconds gives an <code>int</code>.</li>

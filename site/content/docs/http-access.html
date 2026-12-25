@@ -592,6 +592,14 @@ end
         <code>/_whoami</code> lists what a token may wake as
         <code>wakes</code>.</li>
     </ul></li>
+  <li><b>A claim is compared.</b> A claim that says a truth is
+    <code>$jwt.admin = true</code>. Alone, <code>where owner = $jwt.sub or
+    $jwt.admin</code>, it would hold for every token carrying it, one whose
+    <code>admin</code> is the text <code>"false"</code> too, so a policy
+    with such a rule stops the server at startup, as one with a text alone
+    does, <code>state = "open" or "held"</code> (<a
+    href="/docs/fennecql-reading#conditions">What a condition is</a>). A
+    field alone, <code>where public</code>, is the row's own answer.</li>
   <li><b>List claims.</b> A claim that is a JSON array goes after
     <code>in</code>: <code>room in $jwt.rooms</code> matches the rooms it
     lists, <code>room in [$jwt.rooms, "lobby"]</code> those and one more,
@@ -625,7 +633,9 @@ posts  write  where author = $jwt."https://example.com/user_id"
     (<code>app_metadata</code>), and a path into the wrong one would let a
     user write their own grant; have the provider put the claim a rule
     reads at the top of the token, where it was told to sign it. A
-    <code>#</code> outside quotes starts a comment.</li>
+    <code>#</code> outside quotes starts a comment, but PostgreSQL's
+    <code>#&gt;</code> and <code>#&gt;&gt;</code>, which a filter refuses: a
+    json field's member is <code>meta.owner</code>.</li>
   <li><b>Rules that read another collection.</b> A rule's filter takes
     <code>in (get …)</code>, its claims bound inside as anywhere else:
 <pre data-lang="text"># a customer follows the courier carrying their order

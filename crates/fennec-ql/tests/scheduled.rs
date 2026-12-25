@@ -459,7 +459,7 @@ fn slot_is_a_scheduled_body_s_alone() {
 fn a_schedule_is_in_the_canonical_tree() {
     let digest = |t: &str| definition(t).digest().unwrap();
     let base = digest(LAPSE);
-    let spelled = "CREATE OR REPLACE STATEMENT lapse_holds EVERY 1M -- each minute
+    let spelled = "CREATE OR REPLACE STATEMENT lapse_holds EVERY 1m -- each minute
   COMMENT \"Lapses each hold whose time is up, a thousand a minute\"
 AS BEGIN UPDATE holds SET state = 'lapsed', lapsed_at = now()
    WHERE (state = 'held') AND until < now() ORDER BY until LIMIT 1000; END";

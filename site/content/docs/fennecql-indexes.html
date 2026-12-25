@@ -153,7 +153,8 @@ none is missed and it is 0.87.</p>
 
 <div class="note">
   <p><b><code>prefix=N</code> indexes each word's prefixes alongside it</b>
-  (3..N by default; <code>prefix_min</code> moves the lower bound). It is a
+  (3..N by default; <code>prefix_min</code> moves the lower bound, and an
+  <code>N</code> under it, which would index none, is refused). It is a
   stemmer that needs no dictionary and no language setting, and it is off
   unless asked for because it is a trade the corpus decides. Word-boundary
   matching suits English; it does not suit a language that inflects by gluing
@@ -513,7 +514,8 @@ while.</p>
     (<a href="#reaper">below</a>).</li>
   <li><b>Durations</b> are whole <code>ms</code>, <code>s</code>,
     <code>m</code>, <code>h</code> or <code>d</code>: <code>@ttl(45s)</code>,
-    <code>@ttl(12h)</code>, <code>@ttl(7d)</code>.</li>
+    <code>@ttl(12h)</code>, <code>@ttl(7d)</code>. A capital <code>M</code>
+    is refused, a month to whoever writes one and never a minute.</li>
 </ul>
 
 <details class="deep"><summary>The reaper, and what @ttl costs, measured</summary>

@@ -2342,14 +2342,20 @@ function listed(texts) {
  * a unique index over several fields an ordered one.
  */
 function schemaDDL(schema) {
+  // An older server's `@text` may list what no text may write now, written as it acts: a `b`
+  // past 1 is 1, and a `prefix` under its `prefix_min` indexes none.
+  const settled = (ix) =>
+    ix
+      .replace(/\bb=(?:[2-9]|1[\d.])[\d.]*/, 'b=1')
+      .replace(/, prefix=(\d+)(?:, prefix_min=(\d+))?/, (all, most, least = 3) => (+most < +least ? '' : all));
   const fields = schema.fields.map(
     (f) =>
       `${ident(f.name)} ${f.type}` +
       (f.collate ? ` collate ${collation(f.collate)}` : '') +
       (f.nocase ? ' nocase' : '') +
       (f.required ? ' required' : '') +
-      (f.index ? ` @${f.index === 'unique' ? 'hash' : f.index}` : '') +
-      (f.also ? ` @${f.also}` : ''),
+      (f.index ? ` @${f.index === 'unique' ? 'hash' : settled(f.index)}` : '') +
+      (f.also ? ` @${settled(f.also)}` : ''),
   );
   for (const ix of schema.indexes ?? []) fields.push(`@${ix.replace(/^unique\(/, 'sorted(')}`);
   return `create collection if not exists ${ident(schema.name, 'collection')} (${fields.join(', ')})`;

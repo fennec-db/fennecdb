@@ -365,6 +365,138 @@ fn a_word_that_begins_no_statement_holds_back_the_one_before() {
     assert_eq!(count(&f, ""), 6);
 }
 
+/// A statement refused at its line's end for what it found there -- the
+/// end, and with the next line read that line's first word -- is refused
+/// alone, and the statements before and after it run. Held to be another
+/// refusal each time, it took the next line for a part of itself, and the
+/// statement there was dropped and named nowhere; and what the lexer
+/// refuses, a date with no quotes, took the statement before it along.
+#[test]
+fn the_statements_beside_a_refused_one_run() {
+    let d = Dir::new("beside-refused");
+    let f = d.notes();
+    for (refused, says) in [
+        ("del notes where 'topic = 1'", "a value alone is no test"),
+        ("get notes where topic = 1 or 2", "a value alone is no test"),
+        (
+            "del notes order by 'topic' limit 1",
+            "a value alone is no key",
+        ),
+        ("get notes order by 'topic'", "a value alone is no key"),
+        (
+            "select count(*) from notes limit 1",
+            "`limit` beside an aggregate",
+        ),
+        ("insert into notes", "an insert names its fields"),
+        ("create collection extra", "expected `(`"),
+        ("put notes {posted: 2026-01-01}", "is a subtraction here"),
+        ("put notes {body: 'C:\\Users'}", "unknown escape `\\U`"),
+        ("get notes where topic = ?", "unexpected character `?`"),
+    ] {
+        let out = piped(
+            &f,
+            &format!(
+                "put notes {{body: \"before\"}}\n{refused}\nput notes {{body: \"after\"}}\n\
+                 put notes {{body: \"last\"}}\n"
+            ),
+        );
+        let said = text(&out.stderr);
+        assert!(said.contains(says), "{refused}: {said}");
+        let errors = said.lines().filter(|l| l.starts_with("error:"));
+        assert_eq!(errors.count(), 1, "{refused}: {said}");
+        for body in ["before", "after", "last"] {
+            let made = count(&f, &format!("where body = \"{body}\""));
+            assert_eq!(made, 1, "{refused}: {body}");
+        }
+        c(&f, "del notes where body in ['before', 'after', 'last']");
+        assert_eq!(count(&f, ""), 5, "{refused}");
+    }
+    // What it refused begins no statement: the one before it, which it may
+    // go on with, is not run either, and named.
+    let out = piped(&f, "del notes\n? id = 3\nget notes count\n");
+    let said = text(&out.stderr);
+    assert!(said.contains("unexpected character `?`"), "{said}");
+    assert!(said.contains("not run either, since `?` may go on with it: del notes"));
+    assert_eq!(tables(&text(&out.stdout)), [["5"]]);
+}
+
+/// A definition refused takes its body with it, to its `end`: read as
+/// statements of their own, the lines under the one refused ran on the rows,
+/// and so did the whole body of a definition whose `as` was forgotten.
+#[test]
+fn the_body_of_a_refused_definition_is_not_run() {
+    let d = Dir::new("refused-body");
+    let f = d.notes();
+    let rest = ";\n  del notes where true;\n  set notes {topic: 9} where true;\nend";
+    let begun = "create or replace statement tidy($t int) public as begin\n  ";
+    for (script, says) in [
+        ("create statement tidy()\ndel notes".to_string(), "follows `as`"),
+        (
+            "create statement tidy()\nbegin\n  del notes;\n  del notes;\nend;".into(),
+            "follows `as`",
+        ),
+        (
+            "create statement tidy after insert notes\ndel notes where true;".into(),
+            "a bound statement's body follows",
+        ),
+        (
+            format!("{begun}del notes wher topic = $t{rest}"),
+            "found `wher`",
+        ),
+        (
+            format!("{begun}del notes where topic = $t\n  del notes where true{rest}"),
+            "are cut by `;`",
+        ),
+        (
+            format!("{begun}del notes where 'topic = 1'{rest};"),
+            "a value alone is no test",
+        ),
+        (
+            format!("{begun}put notes {{posted: 2026-01-01}}{rest}"),
+            "is a subtraction here",
+        ),
+        (
+            format!("create statement tidy($t text) public\n  check $t = 'a' or 'b'\n  as begin\n  del notes where true{rest}"),
+            "a value alone is no test",
+        ),
+        (
+            format!("create trigger tidy after insert on notes\nbegin\n  delete from notes{rest};"),
+            "trigger",
+        ),
+        (
+            "create procedure tidy()\nas\ndelete from notes;".into(),
+            "a routine here is a named statement",
+        ),
+    ] {
+        let out = piped(
+            &f,
+            &format!("put notes {{body: \"before\"}}\n{script}\nput notes {{body: \"after\"}}\n"),
+        );
+        let said = text(&out.stderr);
+        assert!(said.contains(says), "{script}: {said}");
+        let errors = said.lines().filter(|l| l.starts_with("error:"));
+        assert_eq!(errors.count(), 1, "{script}: {said}");
+        for body in ["before", "after"] {
+            let made = count(&f, &format!("where body = \"{body}\""));
+            assert_eq!(made, 1, "{script}: {body}");
+        }
+        c(&f, "del notes where body in ['before', 'after']");
+        assert_eq!(count(&f, "where topic != 9"), 5, "{script}");
+        assert!(!said.contains("not run either"), "{script}: {said}");
+    }
+    // With no `end` the rest of the script may be its body's, and is said
+    // not to have run.
+    let out = piped(
+        &f,
+        &format!("{begun}del notes wher topic = $t;\n  del notes where true;\nput notes {{body: \"after\"}}\n"),
+    );
+    let said = text(&out.stderr);
+    assert!(said.contains("found `wher`"), "{said}");
+    let rest = "not run either: the lines after it, since no `end` closes its body";
+    assert!(said.contains(rest), "{said}");
+    assert_eq!(count(&f, ""), 5);
+}
+
 /// After a refused statement, a statement whose string runs over lines is
 /// read whole: the refusal ended where its own text did, and the lines read
 /// inside the string were dropped with it, the last run alone as `del
@@ -482,9 +614,36 @@ fn a_script_piped_writes_what_minus_c_writes() {
         let (mut piped_text, mut whole_text) = (String::new(), String::new());
         for _ in 0..1 + rnd(6) {
             let refused = rnd(5) == 0;
-            let words: Vec<String> = match (refused, rnd(5)) {
-                (true, 0..=2) => ["get", "notes", "limit", "\"x\""].map(String::from).into(),
-                (true, _) => ["set", "notes", "{topic: 1}", "where", "id", "=", "=", "2"]
+            let words: Vec<String> = match (refused, rnd(5 + usize::from(refused))) {
+                (true, 0) => ["get", "notes", "limit", "\"x\""].map(String::from).into(),
+                (true, 1) => ["set", "notes", "{topic: 1}", "where", "id", "=", "=", "2"]
+                    .map(String::from)
+                    .into(),
+                // Refused for what the text's end, or the next statement's
+                // first word, does not go on with; and by the lexer.
+                (true, 2) => ["del", "notes", "where", "id", "=", "1", "or", "'x'"]
+                    .map(String::from)
+                    .into(),
+                (true, 3) => ["insert", "into", "notes"].map(String::from).into(),
+                // A definition, whose body's statements are none of the
+                // script's: a word misspelt in it, a `;` or its `as` left
+                // out, and an `end` that is a `case`'s.
+                (true, 4) => {
+                    let body = "begin del notes WHER topic = 1; set notes {topic: 7} where true; \
+                                del notes where topic = case when true then 7 end; del notes end";
+                    let slip = rnd(4);
+                    let body = match slip {
+                        0 => body.replace("WHER", "wher"),
+                        1 => body.replace("WHER", "where").replacen(';', "", 1),
+                        2 => body.replace("WHER", "where"),
+                        _ => "del notes".into(),
+                    };
+                    let mut words = vec!["create", "statement", "s()", "public"];
+                    words.extend((slip < 2).then_some("as"));
+                    words.extend(body.split_whitespace());
+                    words.into_iter().map(String::from).collect()
+                }
+                (true, _) => ["put", "notes", "{body: \"n\", posted: 2026-01-01}"]
                     .map(String::from)
                     .into(),
                 (false, 0) => {
@@ -756,6 +915,39 @@ fn typed_a_read_answers_at_enter_and_a_write_waits_for_its_next_line() {
         "{out}"
     );
     assert_eq!(count(&f, ""), 4);
+}
+
+/// Typed, a value alone at a line's end waits for the next line, whose
+/// comparison makes a test of it; and a line the lexer refuses runs the
+/// write that waited before it, or says that it was not run.
+#[cfg(unix)]
+#[test]
+fn typed_a_value_waits_for_its_comparison_and_a_refused_line_for_none() {
+    let d = Dir::new("typed-value");
+    let f = d.notes();
+    let mut t = pty::Shell::start(&f);
+    t.typed("get notes where 3\n");
+    t.typed("  = id count\n");
+    t.typed("\n");
+    t.wait_for("(1 rows", 1);
+    t.typed("put notes {body: \"z\"}\n");
+    t.typed("put notes {posted: 2026-01-01}\n");
+    t.wait_for("is a subtraction here", 1);
+    t.typed("get notes count\n");
+    t.wait_for("(1 rows", 2);
+    t.typed("del notes\n");
+    t.typed("  where posted < 2026-01-01\n");
+    t.wait_for("is a subtraction here", 2);
+    t.typed("get notes count\n");
+    t.wait_for("(1 rows", 3);
+    t.typed(".quit\n");
+    let out = t.end();
+    let counts: Vec<Vec<String>> = tables(&out)
+        .into_iter()
+        .filter(|t| t.len() == 1 && t[0].parse::<i64>().is_ok())
+        .collect();
+    assert_eq!(counts, [["1"], ["6"], ["6"]], "{out}");
+    assert_eq!(count(&f, "where body = \"z\""), 1);
 }
 
 /// Pasted, the lines come at once: a statement over several lines is read

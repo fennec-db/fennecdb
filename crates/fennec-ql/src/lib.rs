@@ -17,8 +17,9 @@ pub mod parser;
 pub mod sqltypes;
 
 pub use parser::{
-    parse, parse_exact, parse_facet_list, parse_for, parse_group_list, parse_one, parse_one_for,
-    parse_select_list, reading, spans, Reading, Refusal, Rest, SelectList, MAX_EXPR_DEPTH,
+    no_column, parse, parse_exact, parse_facet_list, parse_for, parse_group_list, parse_one,
+    parse_one_for, parse_select_list, reading, spans, Body, Reading, Refusal, Rest, SelectList,
+    MAX_EXPR_DEPTH,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use parser::{parse_one_listing, read_listed, Listing};
@@ -51,8 +52,9 @@ fn one_definition(stmt: Statement) -> Result<fennec_core::named::Definition> {
 /// every list of numbers in it as written, as [`parse_exact`] reads it --
 /// and the digest of [`definition`]'s tree, which its record holds: what
 /// every definition, open, adoption and replica's apply in a process that
-/// [`install`]ed it reads a statement's record with, the digest then held
-/// to the stored one. Read the quick way, a body's `[0.5, 2]` was a
+/// [`install`]ed it reads a statement's record with
+/// ([`recorded_definition`]), the digest then held to the stored one. Read
+/// the quick way, a body's `[0.5, 2]` was a
 /// vector's `f32`s, which a list of numbers or a json field it was handed
 /// refused at every call, a binding's at every write it woke; read as
 /// written, a vector field takes the list's `f32`s and `near` and a filter
@@ -70,16 +72,73 @@ fn one_definition(stmt: Statement) -> Result<fennec_core::named::Definition> {
 /// whose last stood ([`stored`]).
 #[cfg(feature = "statements")]
 pub fn stored_definition(text: &str) -> Result<(u64, fennec_core::named::Definition)> {
-    /// What the thread's reading was, set back as this one ends, a panic's
-    /// unwinding too: a text read afresh after it is refused again, and one
-    /// it was read inside of reads on as it did.
-    struct Reading(bool);
-    impl Drop for Reading {
-        fn drop(&mut self) {
-            STORED.with(|s| s.set(self.0));
-        }
+    read_back(text, true)
+}
+
+/// A record's `text` by the reading its `digest` is of: as a definition
+/// stored before 1.0's last look at the language reads
+/// ([`stored_definition`]), or, where that is another tree, as one defined
+/// since does. The two part where a text says something else now -- JSON's
+/// `\u00e9`, a `get`'s `order by 1`, a subquery's `distinct` beside a page
+/// -- and one reading for both marked every definition made with one broken
+/// as it was made, its calls refused and, bound, its collection's writes. A
+/// record of neither is what it was, broken in the first reading's words.
+#[cfg(feature = "statements")]
+pub fn recorded_definition(
+    text: &str,
+    digest: u64,
+) -> Result<(u64, fennec_core::named::Definition)> {
+    let held = |r: &Result<(u64, fennec_core::named::Definition)>| matches!(r, Ok((read, _)) if *read == digest);
+    let before = read_back(text, true);
+    if held(&before) {
+        return before;
     }
-    let _reading = Reading(STORED.with(|s| s.replace(true)));
+    let since = read_back(text, false);
+    match held(&since) {
+        true => since,
+        false => before,
+    }
+}
+
+/// The one statement of `text`, a collection's `create` made of a server's
+/// listing: read as it reads in a definition stored before ([`stored`]),
+/// since an older server lists settings no text may write now -- an
+/// `@text`'s `b` past 1 -- and a replica is upgraded before its primary. The
+/// schema holds them as they act (`TextIndexSpec::resolved`). The page's
+/// replica, whose module has no such reading, writes them so
+/// (`web/fennec.js`, `settled`).
+#[cfg(feature = "statements")]
+pub fn parse_listed(text: &str) -> Result<Statement> {
+    let _reading = StoredReading::begin(true);
+    parse_one(text)
+}
+
+/// This thread's texts read as a stored definition's ([`stored`]) while it is
+/// held, or afresh. What the thread's reading was is set back as it is let
+/// go, a panic's unwinding too: a text read afresh after it is refused again,
+/// and one it was read inside of reads on as it did.
+#[cfg(feature = "statements")]
+struct StoredReading(bool);
+
+#[cfg(feature = "statements")]
+impl StoredReading {
+    fn begin(before: bool) -> StoredReading {
+        StoredReading(STORED.with(|s| s.replace(before)))
+    }
+}
+
+#[cfg(feature = "statements")]
+impl Drop for StoredReading {
+    fn drop(&mut self) {
+        STORED.with(|s| s.set(self.0));
+    }
+}
+
+/// `text` read as [`stored_definition`] reads it, or, not `before`, as a
+/// text is read afresh.
+#[cfg(feature = "statements")]
+fn read_back(text: &str, before: bool) -> Result<(u64, fennec_core::named::Definition)> {
+    let _reading = StoredReading::begin(before);
     // The database's own text, read again at an open, an adoption or a
     // definition: never charged to a request it is read inside of, so no
     // read refuses what a write took (`fennec_core::engine::Values`).
@@ -143,13 +202,13 @@ pub(crate) fn stored_float(text: &str, why: fennec_core::num::Unread) -> Option<
     None
 }
 
-/// Installs [`stored_definition`] as the process's reader of stored named
+/// Installs [`recorded_definition`] as the process's reader of stored named
 /// statements (`fennec_core::named::read_with`): a server's, the shell's
 /// and the native library's first call. Without named statements it does
 /// nothing, so every binary calls it alike.
 pub fn install() {
     #[cfg(feature = "statements")]
-    fennec_core::named::read_with(stored_definition);
+    fennec_core::named::read_with(recorded_definition);
 }
 
 use fennec_core::error::Result;
@@ -974,10 +1033,10 @@ mod tests {
     }
 
     /// `level(b) = "(" + level(b - 1) + ")" + op * b` from `from` to 511,
-    /// `level(from - 1) = "1"`: parentheses around a chain around
+    /// `level(from - 1)` the text `first`: parentheses around a chain around
     /// parentheses, as the reader of #780 built them.
-    fn staircase(from: usize, ops: &[&str]) -> String {
-        let mut s = String::from("1");
+    fn staircase(first: &str, from: usize, ops: &[&str]) -> String {
+        let mut s = String::from(first);
         for b in from..=511 {
             let mut n = format!("({s})");
             for op in ops {
@@ -1070,24 +1129,25 @@ mod tests {
             assert!(refusal(&using(513)).ends_with(TOO_DEEP));
             let reads = [
                 // 27 933 bytes: read, and `Database::query` aborted.
-                format!("get a where {} = 1", staircase(484, &["+1"])),
+                format!("get a where {} = 1", staircase("1", 484, &["+1"])),
                 // 16 187 bytes, an inner `get` beside it: the same.
                 format!(
                     "get a where {} = 1 and n in (get a select n)",
-                    staircase(496, &["+1"])
+                    staircase("1", 496, &["+1"])
                 ),
                 // 114 861 bytes: the parser aborted inside the `having`.
                 format!(
                     "get a select n, count(*) group n having {} = 1",
-                    staircase(384, &["+1"])
+                    staircase("1", 384, &["+1"])
                 ),
                 // 196 921 bytes: inside a join's `where`.
                 format!(
                     "select x.n from a x join b y on x.id = y.id where x.n = {}",
-                    staircase(256, &["+1"])
+                    staircase("1", 256, &["+1"])
                 ),
-                // 916 747 bytes: read, and its tree's drop aborted.
-                format!("get a where {}", staircase(1, &["+1", " or 1"])),
+                // 916 747 bytes: read, and its tree's drop aborted. Of `+1`
+                // and ` or 1` then, which is no test since.
+                format!("get a where {}", staircase("n", 1, &[" and n", " or n"])),
                 // 300 036 bytes: `using`'s chain, dropped as the refusal
                 // after it went out.
                 format!(
@@ -1203,7 +1263,7 @@ mod tests {
             db.execute(&parse_one("create collection a (n int)").unwrap())
                 .unwrap();
             // 3 000 levels from 505, then the 262 KB of 130 816.
-            for deep in [staircase(505, &["+1"]), staircase(1, &["+1"])] {
+            for deep in [staircase("1", 505, &["+1"]), staircase("1", 1, &["+1"])] {
                 for text in [
                     format!("create statement s($n int) check {deep} = 1 as get a select n"),
                     format!("create statement s() as get a select n where {deep} = 1"),

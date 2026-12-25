@@ -286,6 +286,21 @@ impl std::fmt::Debug for TextIndexSpec {
 }
 
 impl TextIndexSpec {
+    /// The settings as they act: `b`, a share, 1 at most, and a `prefix`
+    /// under its `prefix_min`, which indexes no prefix, none. No text may
+    /// write either now, and a file an older version wrote them in opens
+    /// with what they do -- so its listing says it, and is a schema again
+    /// ([`Self::args`]): a page's replica of a collection listed `b=4` was
+    /// refused its own `create collection` at every start.
+    pub fn resolved(mut self) -> TextIndexSpec {
+        self.b_pct = self.b_pct.min(100);
+        if self.prefix_max < self.prefix_min {
+            let none = TextIndexSpec::default();
+            (self.prefix_max, self.prefix_min) = (none.prefix_max, none.prefix_min);
+        }
+        self
+    }
+
     pub fn k1(&self) -> f32 {
         self.k1_pct as f32 / 100.0
     }
@@ -381,10 +396,16 @@ impl IndexKind {
     }
 
     /// The kind with a vector index's `ef_search` settled
-    /// ([`VectorIndexSpec::resolved`]).
+    /// ([`VectorIndexSpec::resolved`]), and a text index's settings
+    /// ([`TextIndexSpec::resolved`]).
     pub fn resolved(&self) -> IndexKind {
         match self {
             IndexKind::Vector(spec) => IndexKind::Vector(spec.resolved()),
+            // A schema built by hand, of which the browser module has none:
+            // each of its own is a text's, which takes no such setting, or is
+            // read off the bytes, settled there.
+            #[cfg(not(target_arch = "wasm32"))]
+            IndexKind::Text(spec) => IndexKind::Text(spec.resolved()),
             other => other.clone(),
         }
     }
@@ -1017,10 +1038,16 @@ pub fn place(dropped: &[usize], pos: usize) -> usize {
 }
 
 impl Schema {
-    /// A collection's schema as a `create` declares it: no more fields
-    /// than [`MAX_PLACES`], each checked as [`Schema::checked`] checks it.
+    /// A collection's schema as a `create` declares it: a name, which every
+    /// route and policy finds it by, and no more fields than
+    /// [`MAX_PLACES`], each checked as [`Schema::checked`] checks it. A file
+    /// holding one with none opens: `decode` asks neither.
     pub fn new(name: impl Into<String>, fields: Vec<Field>) -> Result<Schema> {
-        Schema::checked(name.into(), fields, true)
+        let name = name.into();
+        if name.is_empty() {
+            return Err(Error::Query("a collection has a name".into()));
+        }
+        Schema::checked(name, fields, true)
     }
 
     /// Each field's name, type, collation and index checked, no two of one
@@ -1040,6 +1067,10 @@ impl Schema {
         }
         for f in &mut fields {
             f.index = f.index.resolved();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                f.beside = f.beside.map(TextIndexSpec::resolved);
+            }
         }
         // The names met so far. Natively in a set: each against every one
         // before it was 5.4e8 comparisons for the 32 767 fields an import of
@@ -1837,14 +1868,15 @@ fn decode_index(buf: &[u8], pos: &mut usize) -> Result<IndexKind> {
                 }
                 _ => 0,
             };
-            IndexKind::Text(TextIndexSpec {
+            let spec = TextIndexSpec {
                 k1_pct: get_uvarint(buf, pos)? as u16,
                 b_pct: get_uvarint(buf, pos)? as u16,
                 prefix_max: get_uvarint(buf, pos)? as u8,
                 prefix_min: get_uvarint(buf, pos)? as u8,
                 chars: flags & TEXT_CHARS != 0,
                 accents: flags & TEXT_ACCENTS != 0,
-            })
+            };
+            IndexKind::Text(spec.resolved())
         }
         4 => IndexKind::SORTED,
         9 => IndexKind::Sorted {

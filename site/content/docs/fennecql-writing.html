@@ -227,7 +227,8 @@ get coupons where code = $1 and uses &lt; max_uses limit 1 require 1 else 'coupo
 <ul>
   <li><b>A text written in the statement.</b> Either quote, <code>'it''s
     gone'</code> (a quote doubled inside) or <code>"it's gone"</code>, and a
-    backslash escapes as in any FennecQL text. It is never a parameter, as the
+    backslash escapes as in <a href="fennecql.html#escapes">any FennecQL
+    text</a>. It is never a parameter, as the
     count is never one: it is the statement's contract, not a request's
     data.</li>
   <li><b>Refused, never cut:</b> a parameter (<code>else $1</code>), an empty

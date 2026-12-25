@@ -52,7 +52,7 @@ alone.
 ## Language features
 
 **The rest of the language is features too, and the smallest module is
-203 KB brotli.** `language` is what a page may go without past the
+206 KB brotli.** `language` is what a page may go without past the
 indexes: `geo` (`distance`, `within`, `near` over a point and `@geo`,
 which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 (which marks what `match` found, so needs `text`) and `analytics` (the
@@ -121,7 +121,7 @@ plugin is an extra one kind of app needs: geo, sparse vectors, a
 language's collation, `bucket` and the HLL sketches. Held to that rule
 the core is about 285 KB brotli and the extras about 20 together (`geo`
 5.6, `collate` 8.0, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
-the full module's 304: too little to pay for modules built ahead
+the full module's 307: too little to pay for modules built ahead
 for sets of features and a choice of one per page, let alone a module a
 plugin loaded beside the engine, which would carry its own copy of the
 standard library's allocator and panic machinery and reach into the write

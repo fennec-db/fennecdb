@@ -6,7 +6,8 @@ description: Collections and types in FennecQL: json fields and paths, points, t
 <h1>Collections and types</h1>
 <p class="kicker">What a collection declares and what a field holds: json and paths, points, time, collation and case.</p>
 
-<p>A collection declares its fields and their types, and the type decides
+<p>A collection has a name, which <code>""</code> is not, and declares its
+fields and their types, and the type decides
 what a field holds, how it compares and which indexes it takes:
 <code>bool</code>, <code>int</code>, <code>float</code>, <code>text</code>,
 <code>bytes</code>, <code>timestamp</code>, lists such as <code>[text]</code>,
@@ -169,6 +170,8 @@ create index on docs (meta.source.rank) @sorted
   <li><b>A path that leads nowhere is <code>null</code></b>: a key a
     document does not have, or a value on the way that is not an
     object.</li>
+  <li><b>A path names its key</b>: <code>meta.*</code> is none and is
+    refused. <code>select meta</code> answers the whole object.</li>
   <li><b>A path takes <code>@hash</code>, <code>@unique</code> and
     <code>@sorted</code></b>, and they answer what the scan would, row for
     row.</li>
@@ -310,6 +313,18 @@ milliseconds, and always comes back as ISO-8601 in UTC.</p>
 put events {name: "logout", t: 1758285296000}        -- epoch ms
 get events where t >= "2026-01-01" and t < now()
 </pre>
+
+<p>A time is written as a date, <code>2026-09-19</code>, or a date and a
+time with a <code>T</code> or a space between, the seconds and their
+fraction left out or not, and <code>Z</code>, an offset — <code>+03:00</code>,
+<code>+0300</code>, <code>+03</code> — or nothing, which is UTC. Digits past
+the milliseconds are passed over, and so is a zone's name after the offset, as
+Go (<code>+0300 MSK</code>), Java and JavaScript's <code>Temporal</code>
+(<code>+03:00[Europe/Istanbul]</code>) write one. Any other text is refused —
+a zone's name with no offset, an offset past
+23:59, a year of two digits — never read as the nearest time to it, and a
+date is written in quotes: with none, <code>2026-01-01</code> is two
+subtractions, and is refused.</p>
 
 <p>A comparison reads a text beside a time as the time it names, whichever
 side either is on: a literal or a parameter, <code>t &gt;= "2026-01-01"</code>,

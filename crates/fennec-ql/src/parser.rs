@@ -371,10 +371,11 @@ const FROM_FORMS: &str = "`from` names what of the event a parameter reads: a pa
                           `event.metadata.\"order-id\"`, the whole body, `from event`, or the \
                           hook's `hook.id`, `hook.at` and `hook.event`";
 
-/// What PostgreSQL's `->>` is answered with, and `json_extract()` by the
-/// engine in its words.
-const JSON_PATH: &str = "a json field's member is read by a path: `meta.source`, not \
-                         `meta->>'source'`";
+/// What PostgreSQL's `->>` is answered with, its `#>>` by the lexer, and
+/// `json_extract()` by the engine in its words.
+pub(crate) const JSON_PATH: &str =
+    "a json field's member is read by a path: `meta.source`, not `meta->>'source'` or \
+     `meta#>>'{source}'`";
 
 /// What full text in a filter is answered with: SQL's `match(...)`,
 /// PostgreSQL's `@@`.
@@ -542,6 +543,10 @@ impl Noting {
 struct Names {
     params: Vec<String>,
     claims: Vec<String>,
+    /// Whether each of the two, in that order, is declared `bool`: a test
+    /// where it stands alone ([`Parser::tested`]).
+    #[cfg(feature = "statements")]
+    tests: Vec<bool>,
     /// A bound statement's condition or body: where `new.` and `old.`
     /// read the row a write wrote, and no `$` names anything.
     #[cfg(feature = "statements")]
@@ -553,6 +558,22 @@ struct Names {
     /// A webhook consumer's condition or its `check` and body.
     #[cfg(feature = "statements")]
     hooked: Hooked,
+}
+
+#[cfg(feature = "statements")]
+impl Names {
+    /// A signature's: no row's, no slot's and no event's.
+    fn of(params: &[fennec_core::named::Param], claims: &[fennec_core::named::Claim]) -> Names {
+        let params_and_claims = (params.iter().map(|p| &p.ty)).chain(claims.iter().map(|c| &c.ty));
+        Names {
+            params: params.iter().map(|p| p.name.clone()).collect(),
+            claims: claims.iter().map(|c| c.name.clone()).collect(),
+            tests: params_and_claims.map(|t| *t == DataType::Bool).collect(),
+            bound: None,
+            scheduled: false,
+            hooked: Hooked::No,
+        }
+    }
 }
 
 /// Where a webhook consumer is being read, if one is.
@@ -799,9 +820,27 @@ pub struct Refusal {
     /// error's `position` names, which a reader that lets go of the text
     /// before `at` moves with the rest, as the error's words cannot be.
     pub place: usize,
+    /// How many tokens from `at` on the parser had stepped past by there.
+    pub read: usize,
     pub error: Error,
     /// Refused at the end of the text: what comes after may make it read.
     pub end: bool,
+    /// How much of its body the text holds, where a definition is refused.
+    pub body: Body,
+}
+
+/// How much of a refused definition's body a text holds ([`body_of`]), which
+/// is what the lines after the text are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Body {
+    /// All of it; or what was refused defines nothing.
+    Whole,
+    /// Its body has not begun, or its `begin` has no `end` yet: the lines to
+    /// come are its own.
+    Open,
+    /// None of it: another statement begins on a line of its own before its
+    /// `as` does.
+    Missing,
 }
 
 impl Refusal {
@@ -816,9 +855,30 @@ impl Refusal {
     /// `topic + 2` until `as b`, each line a refusal of the same words. A
     /// refusal at the end of `later` never stands, since a line more may
     /// go on with it.
+    ///
+    /// One that says what it found there found the end, and the later one
+    /// the first word after it: `expected `(`, found end of input` and then
+    /// `` found `insert` `` are one refusal, where `later` refused that very
+    /// token, still before it or just past it. Held to be two, the refusal
+    /// never stood, and the statement on the next line was taken for a part
+    /// of the refused one and dropped without a word.
+    ///
+    /// A definition's stands once its body has ended, whatever it was
+    /// refused for: the lines of the body are no statements to run.
     pub fn stands(&self, later: &Refusal) -> bool {
+        let next = later.read.wrapping_sub(self.read) <= 1;
+        let whole = self.body != Body::Open || later.body == Body::Missing;
+        whole && self.again(later, self.end && next)
+    }
+
+    /// Whether `later` is this refusal again, not at its end; `found`: what
+    /// each says it found aside.
+    fn again(&self, later: &Refusal, found: bool) -> bool {
         let same = match (&self.error, &later.error) {
-            (Error::Query(a), Error::Query(b)) => unplaced(a) == unplaced(b),
+            (Error::Query(a), Error::Query(b)) => {
+                let (a, b) = (unplaced(a), unplaced(b));
+                a == b || found && unfound(a) == unfound(b)
+            }
             (a, b) => a == b,
         };
         same && !later.end
@@ -836,13 +896,14 @@ impl Refusal {
     /// of what was read, placed past it at the end, does not (`limit "x"`,
     /// `@foo`). A check a next line could satisfy and `limit` cannot -- an
     /// item with no `as` yet, `select a, b` before its `from` -- stands, as
-    /// it did when the shell ran each line.
+    /// it did when the shell ran each line. What the end was found for is
+    /// the next line's to give: `get t where 1` waits for its `= a`.
     pub fn stands_alone(&self, src: &str) -> bool {
         if !self.end {
             return true;
         }
         match reading(&format!("{src}\nlimit 1")).rest {
-            Rest::Refused(later) => self.stands(&later),
+            Rest::Refused(later) => self.again(&later, false),
             _ => false,
         }
     }
@@ -862,28 +923,241 @@ fn unplaced(m: &str) -> &str {
     }
 }
 
+/// An error's words before what they say was found, which they end with:
+/// `; found end of input`, `` , found `insert` ``.
+fn unfound(m: &str) -> &str {
+    let found = m.as_bytes().windows(6).rposition(|w| w == b"found ");
+    found.and_then(|i| m.get(..i)).unwrap_or(m)
+}
+
+/// The byte of `src` an error's `position N: ` names, a character's count.
+fn placed(src: &str, error: &Error) -> Option<usize> {
+    let Error::Query(m) = error else { return None };
+    let n = m.strip_prefix("position ")?.split(':').next()?;
+    let n = usize::try_from(fennec_core::num::parse_i64(n)?).ok()?;
+    let at = src.char_indices().nth(n);
+    Some(at.map_or(src.len(), |(i, _)| i))
+}
+
 /// What [`Reading`] finds `src` to be.
 pub fn reading(src: &str) -> Reading {
-    let toks = match tokenize(src) {
-        Ok(t) => t,
-        // Refused whole: a text the lexer refuses has no statements to
-        // tell apart. Only an open string is cut short by its end.
-        Err(error) => {
-            let end = matches!(&error, Error::Query(m) if m.ends_with(crate::lexer::UNTERMINATED));
-            let r = Refusal {
-                at: 0,
-                begins: None,
-                place: 0,
-                error,
-                end,
-            };
-            return Reading {
-                whole: Vec::new(),
-                rest: Rest::Refused(r),
-                open: false,
-            };
+    let mut r = match tokenize(src) {
+        Ok(toks) => read_tokens(src, toks),
+        Err(error) => unlexed(src, error),
+    };
+    if let Rest::Refused(f) = &mut r.rest {
+        let place = f.place.saturating_sub(f.at);
+        f.body = body_of(src.get(f.at..).unwrap_or_default(), place);
+    }
+    r
+}
+
+/// The words a field's name may follow, `end` among them: `order end`.
+#[cfg(feature = "statements")]
+const NAMING: [&str; 20] = [
+    "where",
+    "order",
+    "by",
+    "group",
+    "having",
+    "near",
+    "match",
+    "rerank",
+    "facet",
+    "lookup",
+    "returning",
+    "and",
+    "or",
+    "not",
+    "on",
+    "from",
+    "into",
+    "then",
+    "else",
+    "as",
+];
+
+/// How much of its body `text` holds, where a definition that it begins with
+/// is refused at byte `place`. The lines after an open one are its own,
+/// whatever it was refused for. Read as statements they ran on the rows
+/// themselves: `del b where true`, two lines under a misspelt `where`, and
+/// the whole body of a definition whose `as` was forgotten, where the parser
+/// stands at the body's first word. A routine or a trigger of SQL's, refused
+/// at its name, has a body too.
+///
+/// Its words are read with no token made, since the lexer may be what
+/// refused it: those outside strings, brackets and comments, and each `;`.
+/// Which `end` is the body's the words about it say -- a `case` ends with
+/// one, and a field may be named so -- and one in doubt is taken for none:
+/// taken for the body's, it left the lines after it to run.
+#[cfg(feature = "statements")]
+fn body_of(text: &str, place: usize) -> Body {
+    /// A word, a `;`, or `(` for what a string or a bracket holds.
+    struct Word<'a> {
+        at: usize,
+        is: &'a str,
+        /// The first of its line.
+        leads: bool,
+        /// After an operator, a comma or a `$`, whose word it is.
+        joined: bool,
+    }
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut words: Vec<Word> = Vec::new();
+    let mut gate = crate::lexer::Unclosed::default();
+    let (mut at, mut leads, mut joined) = (0usize, true, false);
+    // A word and the character after it at a time.
+    for piece in text.split_inclusive(|c| !part(c)) {
+        let outside = gate.is_outside();
+        gate.feed(piece);
+        let is = piece.trim_end_matches(|c| !part(c));
+        let mark = match piece.chars().next_back() {
+            Some(';') if gate.is_outside() => ";",
+            _ if gate.is_open() => "(",
+            _ => "",
+        };
+        for is in [is, mark] {
+            if outside && !is.is_empty() {
+                words.push(Word {
+                    at,
+                    is,
+                    leads,
+                    joined,
+                });
+                (leads, joined) = (false, false);
+            }
+        }
+        at = at.saturating_add(piece.len());
+        match piece.chars().next_back() {
+            // Inside a comment, a string or a bracket, which what follows
+            // it is not joined to.
+            _ if !gate.is_outside() => joined = false,
+            Some('\n') => leads = true,
+            Some(c) => joined |= outside && !part(c) && !c.is_whitespace() && c != ';',
+            None => {}
+        }
+    }
+    let is = |w: Option<&Word>, what: &str| w.is_some_and(|w| w.is.eq_ignore_ascii_case(what));
+    let named = match is(words.get(1), "or") {
+        true => 3,
+        false => 1,
+    };
+    let routine = |w: &Word| among(w.is, &["function", "procedure", "trigger"]);
+    let sql = words.get(named).is_some_and(routine);
+    let defines = is(words.first(), "create") && (sql || is(words.get(named), "statement"));
+    // Past its name, which may be any word.
+    let head = match defines {
+        true => named.saturating_add(2),
+        false => 0,
+    };
+    // Inside `begin`, the `case`s with no `end` yet.
+    let mut body: Option<usize> = None;
+    for (i, w) in words.iter().enumerate().skip(head) {
+        let before = i.checked_sub(1).and_then(|i| words.get(i));
+        let Some(cases) = &mut body else {
+            // A head may name a write on a line of its own: `after` over
+            // `insert notes`.
+            let listed = w.joined || ["after", "before", "or"].iter().any(|h| is(before, h));
+            let begins = w.leads && !listed && is_command(w.is);
+            if is(Some(w), "begin") && (defines || is(before, "as")) {
+                body = Some(0);
+            } else if !defines {
+                continue;
+            } else if is(before, "as") || begins && sql || w.at == place && is_command(w.is) {
+                // The one statement it is.
+                return Body::Whole;
+            } else if begins {
+                return Body::Missing;
+            }
+            continue;
+        };
+        if is(Some(w), "case") {
+            *cases = cases.saturating_add(1);
+        } else if is(Some(w), "end") {
+            let after = words.get(i.saturating_add(1));
+            let last = after.is_none_or(|a| a.is == ";" || a.leads);
+            let field =
+                |b: &Word| among(b.is, &NAMING) || is_command(b.is) && !is(Some(b), "begin");
+            match cases.checked_sub(1) {
+                Some(n) => *cases = n,
+                None if last && !w.joined && !before.is_some_and(field) => return Body::Whole,
+                None => {}
+            }
+        }
+    }
+    match defines || body.is_some() {
+        true => Body::Open,
+        false => Body::Whole,
+    }
+}
+
+/// A build with no named statement refuses each at its first word.
+#[cfg(not(feature = "statements"))]
+fn body_of(_: &str, _: usize) -> Body {
+    Body::Whole
+}
+
+/// A text the lexer refuses, read up to the token it refused: what stands
+/// whole before it is whole, and the statement it stands in, or may go on
+/// with, is refused with it, as where the parser refuses one. Refused whole,
+/// a date with no quotes in one `insert` took the `insert` waiting before it
+/// along, and named itself alone.
+fn unlexed(src: &str, error: Error) -> Reading {
+    // Only an open string is cut short by its end.
+    let end = matches!(&error, Error::Query(m) if m.ends_with(crate::lexer::UNTERMINATED));
+    let refused = |at, begins, place| {
+        Rest::Refused(Refusal {
+            at,
+            begins,
+            place,
+            read: 0,
+            error: error.clone(),
+            end,
+            body: Body::Whole,
+        })
+    };
+    // Up to the word its place is in or ends, since the token may begin
+    // before it: a path does before its quoted key, `event."type`. An escape
+    // is refused inside its string, which the text up to it leaves open: up
+    // to the string, then, each time a shorter text. A refusal that names no
+    // place, a request's budget spent among them, is the text's.
+    let place = placed(src, &error);
+    let mut to = place;
+    let read = loop {
+        let Some(before) = to.and_then(|n| src.get(..n)) else {
+            break None;
+        };
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.');
+        let before = before.trim_end_matches(word);
+        match tokenize(before) {
+            Ok(toks) => break Some((before.len(), read_tokens(before, toks))),
+            Err(e) => to = placed(before, &e).filter(|n| *n < before.len()),
         }
     };
+    let place = place.unwrap_or_default();
+    let Some((to, mut r)) = read else {
+        return Reading {
+            whole: Vec::new(),
+            rest: refused(0, None, place),
+            open: false,
+        };
+    };
+    let (at, begins) = match &r.rest {
+        // Refused before that token, whatever it is.
+        Rest::Refused(f) if !f.end => return r,
+        Rest::Refused(f) => (f.at, f.begins),
+        Rest::Last(at, _) => (*at, Some(to)),
+        Rest::Nothing => match r.whole.pop() {
+            Some((at, _)) => (at, Some(to)),
+            None => (0, None),
+        },
+    };
+    r.open = false;
+    r.rest = refused(at, begins, place);
+    r
+}
+
+/// [`reading`], of the text's tokens.
+fn read_tokens(src: &str, toks: Vec<Token>) -> Reading {
     let mut p = Parser {
         #[cfg(not(target_arch = "wasm32"))]
         ahead: 0,
@@ -906,9 +1180,9 @@ pub fn reading(src: &str) -> Reading {
     // begins after it, and is held back still by a word that begins none:
     // `del notes; where id = 3` on one line is refused, as `-c` and
     // `POST /query` refuse it, where pushed as whole at its `;` it was
-    // every row's delete.
+    // every row's delete. Beside where it starts, its first token.
     let mut whole: Vec<usize> = Vec::new();
-    let mut last: Option<(usize, Statement, bool, bool)> = None;
+    let mut last: Option<((usize, usize), Statement, bool, bool)> = None;
     let mut open = false;
     let rest = loop {
         if p.semis() {
@@ -918,11 +1192,11 @@ pub fn reading(src: &str) -> Reading {
         }
         if p.at_eof() {
             break match last {
-                Some((at, _, _, true)) => {
+                Some(((at, _), _, _, true)) => {
                     whole.push(at);
                     Rest::Nothing
                 }
-                Some((at, s, cut, _)) => {
+                Some(((at, _), s, cut, _)) => {
                     open = cut && left_open(&s);
                     Rest::Last(at, Box::new(s))
                 }
@@ -932,26 +1206,34 @@ pub fn reading(src: &str) -> Reading {
         let (start, first) = (p.pos(), p.i);
         p.cut = false;
         match p.statement() {
-            Ok(s) => whole.extend(last.replace((start, s, p.cut, false)).map(|(at, ..)| at)),
+            Ok(s) => {
+                let before = last.replace(((start, first), s, p.cut, false));
+                whole.extend(before.map(|((at, _), ..)| at));
+            }
             Err(error) => {
                 let mut end = p.at_eof() || p.cut;
                 let begins = (p.i == first).then_some(start);
-                let at = match (begins, last.take()) {
+                let (at, from) = match (begins, last.take()) {
                     (Some(_), Some((at, _, cut, _))) => {
                         end |= cut;
                         at
                     }
                     (_, before) => {
-                        whole.extend(before.map(|(at, ..)| at));
-                        start
+                        whole.extend(before.map(|((at, _), ..)| at));
+                        (start, first)
                     }
                 };
                 break Rest::Refused(Refusal {
                     at,
                     begins,
                     place: p.pos(),
+                    // From the statement's first token, which the parser
+                    // stands at or past: a refusal goes back to a token of
+                    // its own statement at the furthest.
+                    read: p.i.wrapping_sub(from),
                     error,
                     end,
+                    body: Body::Whole,
                 });
             }
         }
@@ -1203,6 +1485,21 @@ pub struct SelectList {
     pub marks: Vec<Mark>,
     /// The items worked out over each row, `px * qty as notional`.
     pub computed: Vec<Column>,
+    /// Whether an item is an `o.*` ([`Tok::Every`]), whose table a `from`
+    /// names or nothing does ([`Parser::starred`]).
+    every: bool,
+}
+
+/// What a `j.*` is told, which is a JOIN's every column of a table and here
+/// the name of none: `None` for any other name. A query string's names ask
+/// it too (`?select=j.*`), which no lexer reads.
+pub fn no_column(name: &str) -> Option<String> {
+    name.strip_suffix(".*").map(|j| every_column(name, j))
+}
+
+/// `j.*`'s refusal.
+fn every_column(name: &str, j: &str) -> String {
+    format!("`{name}` is no column: every one is `*`, a json field's `{j}.k`")
 }
 
 /// A select list on its own -- `status, sum(total), count(*)` -- as `get
@@ -1230,6 +1527,8 @@ pub fn parse_select_list(src: &str) -> Result<SelectList> {
     if !p.ended() {
         return p.err("a select list ends where the text does");
     }
+    // No `from` follows, whose table an `o.*` would name.
+    p.starred(&list.project)?;
     Ok(list)
 }
 
@@ -1251,7 +1550,7 @@ pub fn parse_group_list(src: &str) -> Result<Vec<Expr>> {
         def: None,
         noting: Noting::off(),
     };
-    let list = p.group_list()?;
+    let list = p.group_list(false)?;
     if !p.ended() {
         return p.err("a group list ends where the text does");
     }
@@ -1518,6 +1817,14 @@ impl Parser {
                     self.pair_named(&s)?;
                 }
                 Ok(s)
+            }
+            Tok::Every(s) => {
+                // Back over the name `next` stepped past.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i -= 1;
+                }
+                Err(self.star(&s))
             }
             other => self.err(format!("expected a name, found {}", other.describe())),
         }
@@ -2283,7 +2590,9 @@ impl Parser {
         if fennec {
             ty = self.data_type()?;
         } else {
-            const ENDS: [&str; 13] = [
+            const ENDS: [&str; 15] = [
+                "as",
+                "identity",
                 "primary",
                 "array",
                 "not",
@@ -2298,7 +2607,8 @@ impl Parser {
                 "autoincrement",
                 "auto_increment",
             ];
-            let (mut words, mut args) = (String::new(), Vec::new());
+            // `odd`: a modifier that is no number.
+            let (mut words, mut args, mut odd) = (String::new(), Vec::new(), false);
             loop {
                 // The token read in place, and the words lowercased once
                 // they are all read: each was a copy, and a copy of that.
@@ -2311,8 +2621,12 @@ impl Parser {
                     Tok::LParen if !words.is_empty() => {
                         self.skip();
                         while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
-                            if let Tok::Int(n) = self.next() {
-                                args.push(n);
+                            match self.next() {
+                                Tok::Int(n) => args.push(n),
+                                // SQL Server's `nvarchar(max)`, Oracle's
+                                // `varchar2(80 byte)`: a length, not held.
+                                Tok::Ident(w) if among(&w, &["max", "byte", "char"]) => {}
+                                other => odd |= other != Tok::Comma,
                             }
                         }
                         self.expect(Tok::RParen)?;
@@ -2324,11 +2638,10 @@ impl Parser {
             if words.is_empty() {
                 return Err(self.taught("a column has a type: `<name> <type>`"));
             }
-            serial = words.ends_with("serial");
+            serial = matches!(words.as_str(), "serial" | "bigserial" | "smallserial");
             let mapped = match serial {
                 true => crate::sqltypes::Mapped::Type(DataType::Int, false),
-                false => crate::sqltypes::postgres(&words, &args)
-                    .unwrap_or_else(|| crate::sqltypes::sqlite(&words)),
+                false => crate::sqltypes::declared(&words, &args),
             };
             (ty, nocase) = match mapped {
                 crate::sqltypes::Mapped::Type(t, n) => (t, n),
@@ -2342,11 +2655,21 @@ impl Parser {
                         Why::NoDimension => format!("`{words}` has its dimension: `vector(384)`"),
                         Why::Untyped => format!(
                             "`{words}` is no type here: `int`, `float`, `text`, `bool`, \
-                             `timestamp`, `bytea`, `jsonb`, `vector(n)`, an array `text[]`"
+                             `timestamp`, `bytea`, `jsonb`, `vector(n)`, an array `text[]`, and \
+                             after it `not null`, `unique`, `primary key`"
                         ),
                     });
                 }
             };
+            // `vector(3, f16)` was a vector of `f32`s, twice the bytes asked
+            // for, and `int(banana)` an int.
+            let dimensioned = matches!(ty, DataType::Vector(..) | DataType::Sparse(_));
+            if odd || (dimensioned && args.len() > 1) {
+                return self.err(
+                    "a type's parentheses hold numbers, a vector's its dimension alone: \
+                     `varchar(80)`, `vector(3)`, `halfvec(3)`",
+                );
+            }
             // `text[]`, `integer array`, `int array[3]`: a list, its length
             // not held, as PostgreSQL holds none.
             let array = self.eat_kw("array");
@@ -2392,6 +2715,24 @@ impl Parser {
                 field.index = IndexKind::UNIQUE;
             } else if self.eat_kw("autoincrement") || self.eat_kw("auto_increment") {
                 serial = true;
+            } else if self.eat_kw("identity") {
+                // SQL Server's, which counts from 1 by 1 unless told, as a
+                // row's `id` does.
+                if matches!(self.peek(), Tok::LParen) {
+                    // Places among the tokens, five on at most.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let at = |k: usize| self.toks.get(self.i + k).map(|t| &t.tok);
+                    let one = |k: usize| matches!(at(k), Some(Tok::Int(1)));
+                    let two = one(1) && one(3) && matches!(at(2), Some(Tok::Comma));
+                    if !two || !matches!(at(4), Some(Tok::RParen)) {
+                        return Err(self.taught("an `id` counts from 1 by 1: `identity(1, 1)`"));
+                    }
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        self.i += 5;
+                    }
+                }
+                serial = true;
             } else if self.eat_kw("constraint") {
                 self.ident()?;
             } else if self.eat_kw("generated") {
@@ -2436,7 +2777,7 @@ impl Parser {
                 if let Some(c) = order {
                     field = field.collated(c);
                 }
-            } else if self.peek_among(&["default", "references", "check"]) {
+            } else if self.peek_among(&["default", "references", "check", "as"]) {
                 return self.err(NO_RULE);
             } else {
                 break;
@@ -2505,6 +2846,20 @@ impl Parser {
         Ok(field)
     }
 
+    /// `u`, the unit after the number `n` of a `bucket` or an `every`, in
+    /// lower case. A capital `M` alone is refused, here and by `@ttl`: `1M`
+    /// is a month to whoever wrote it, as the letter is elsewhere, and was
+    /// read as a minute, so `@ttl(1M)` deleted each row a minute old. A
+    /// stored definition's text reads as it did (`crate::stored`): `every
+    /// 1M` is a minute there.
+    #[inline(never)]
+    fn unit(&self, n: i64, u: &str) -> Result<String> {
+        if u == "M" && !crate::stored() {
+            return self.err(format!("`{n}M`: `m` is a minute, `mo` a month"));
+        }
+        Ok(u.to_ascii_lowercase())
+    }
+
     /// `(30m)`: how long a row lives past its timestamp, in milliseconds --
     /// a whole number of milliseconds, seconds, minutes, hours or days.
     /// FennecQL had no duration of its own to follow.
@@ -2512,6 +2867,9 @@ impl Parser {
         self.expect(Tok::LParen)?;
         let n = self.int()?;
         let unit = match self.peek() {
+            // `1M` is no minute ([`Self::unit`]), and no ttl counts months:
+            // the units it takes are named below.
+            Tok::Ident(u) if u == "M" && !crate::stored() => u.clone(),
             Tok::Ident(u) => u.to_ascii_lowercase(),
             other => {
                 return self.err(format!(
@@ -2598,12 +2956,20 @@ impl Parser {
             let v = self.number()?;
             match lowered.as_str() {
                 "k1" | "b" => {
-                    if !(0.0..=100.0).contains(&v) {
+                    // BM25's `b` is a share: past 1 a short text's length
+                    // took its score below 0, and its row out of the answer.
+                    let share = lowered == "b" && !crate::stored();
+                    let most = if share { 1u32 } else { 100 };
+                    if !(0.0..=most as f64).contains(&v) {
                         let mut got = String::new();
                         fennec_core::num::f64_into(&mut got, v);
-                        return self.err(format!("`{key}` must be between 0 and 100, got {got}"));
+                        return self
+                            .err(format!("`{key}` must be between 0 and {most}, got {got}"));
                     }
                     let pct = (v * 100.0).round() as u16;
+                    if pct as f64 / 100.0 != v {
+                        return self.err(format!("`{key}` is kept to hundredths: 0.75, not 0.756"));
+                    }
                     if lowered == "k1" {
                         spec.k1_pct = pct;
                     } else {
@@ -2631,6 +2997,23 @@ impl Parser {
             self.skip();
         }
         self.expect(Tok::RParen)?;
+        // `prefix=0` is off, and says so; any other that is shorter than
+        // the shortest prefix indexed is a setting shown and not there, and
+        // so is a `prefix_min` of no `prefix`.
+        if crate::stored() {
+            return Ok(spec);
+        }
+        if seen & 48 == 16 {
+            return self.err("`prefix_min` is a `prefix`'s: `@text(prefix=6, prefix_min=2)`");
+        }
+        if spec.prefix_max > 0 && spec.prefix_max < spec.prefix_min {
+            return self.err(format!(
+                "`prefix={}` indexes no prefix: `prefix_min` is {}{}",
+                spec.prefix_max,
+                spec.prefix_min,
+                if seen & 16 == 0 { " unless given" } else { "" }
+            ));
+        }
         Ok(spec)
     }
 
@@ -3354,8 +3737,7 @@ impl Parser {
                      // is the collection.
         let mut list = SelectList::default();
         // SQL's `select distinct a, b`: each row of the list once, a group
-        // of its items (`distinct`). In `in (select distinct ...)` it
-        // changes nothing, and is passed over.
+        // of its items (`distinct`).
         let mut distinct = false;
         // The word before `distinct`, which the `skip` above stepped past:
         // no `Eof`, the last token, stands before a word. And the token
@@ -3365,11 +3747,11 @@ impl Parser {
             && matches!(&self.toks[self.i - 1].tok, Tok::Ident(w) if w.eq_ignore_ascii_case("select"))
             && matches!(
                 self.toks.get(self.i + 1).map(|t| &t.tok),
-                Some(Tok::Ident(_) | Tok::Star)
+                Some(Tok::Ident(_) | Tok::Star | Tok::Every(_))
             );
         if listed {
             self.skip();
-            distinct = self.subqueries == 0;
+            distinct = true;
             // Read as a list of one field named `distinct` before SQL was,
             // which SQL refuses.
             if self.peek_kw("from") {
@@ -3424,12 +3806,24 @@ impl Parser {
         sel
     }
 
+    /// The vector a `near` or a `rerank` is given and the text a `match` is:
+    /// a value, whose `and` is a condition's with its `where` left out --
+    /// `match body 'fox' and year > 2020`.
+    #[inline(never)]
+    fn given(&mut self) -> Result<Expr> {
+        let e = self.expr();
+        match e.is_err() && self.peek_among(&["and", "or"]) {
+            true => Err(self.taught("a condition goes in a `where`")),
+            false => e,
+        }
+    }
+
     /// `near <field> <vector> [ef N] [exact]`, its word read.
     #[inline(always)]
     fn near(&mut self) -> Result<Near> {
         let mut near = Near {
             field: self.ident()?,
-            vector: self.expr()?,
+            vector: self.given()?,
             ef: None,
             exact: false,
             metric: None,
@@ -3451,7 +3845,7 @@ impl Parser {
     fn matcher(&mut self) -> Result<Match> {
         let mut m = Match {
             field: self.ident()?,
-            query: self.expr()?,
+            query: self.given()?,
             within: false,
             fuzzy: 0,
             prefix: false,
@@ -3504,9 +3898,10 @@ impl Parser {
         Ok(f)
     }
 
-    /// SQL's `order by 2` and `group by 1`: the list's second item and its
-    /// first, where SQL's order names the list -- a number there was a
-    /// key the same in every row, which ordered nothing.
+    /// `order by 2` and `group by 1`: the list's second item and its first,
+    /// where `by` was written -- a number there was a key the same in every
+    /// row, which ordered nothing: SQL's order first, then a `get`'s `select
+    /// a order by 1`, the word deciding and not the statement's order.
     #[inline(never)]
     fn ordinals(&self, sel: &mut Select, (group_by, order_by): (bool, bool)) -> Result<()> {
         // The list's names read in place: a copy of them was made for
@@ -3532,10 +3927,11 @@ impl Parser {
             };
             match name {
                 Some(name) => Ok(name.clone()),
-                None if len == 0 => self.err(format!(
+                // A `get`'s list may be on the next line.
+                None if len == 0 => Err(self.taught(&format!(
                     "a key `{n}` names an item of the list by its place, and `*` names none: \
                      name the columns, or order by the field"
-                )),
+                ))),
                 None => self.err(format!(
                     "a key `{n}` names an item of the list by its place, and the list holds {len}"
                 )),
@@ -3577,6 +3973,9 @@ impl Parser {
         sql: bool,
         mut seen: u32,
     ) -> Result<Statement> {
+        // Whether the list came first, SQL's order.
+        let listed = seen != 0;
+        let mut every = list.every;
         let mut sel = Select {
             collection,
             project: list.project,
@@ -3593,7 +3992,7 @@ impl Parser {
                 Clause::Select => {
                     let l = self.select_list()?;
                     (sel.project, sel.aggregate, sel.marks) = (l.project, l.aggregate, l.marks);
-                    sel.computed = l.computed;
+                    (sel.computed, every) = (l.computed, l.every);
                 }
                 Clause::Facet => sel.facets = self.facet_list()?,
                 Clause::Group => {
@@ -3601,16 +4000,16 @@ impl Parser {
                     // FennecQL's `group 1`, written before SQL was read,
                     // keeps its tree.
                     by.0 |= self.peek_kw("by");
-                    sel.group = self.group_list()?;
+                    sel.group = self.group_list(true)?;
                 }
-                Clause::Having => sel.having = Some(self.expr()?),
-                Clause::Where => sel.filter = Some(self.expr()?),
+                Clause::Having => sel.having = Some(self.condition()?),
+                Clause::Where => sel.filter = Some(self.condition()?),
                 Clause::Near => sel.near = Some(self.near()?),
                 Clause::Match => sel.matcher = Some(self.matcher()?),
                 Clause::Fuse => sel.fuse = Some(self.fuse()?),
                 Clause::Rerank => {
                     let field = self.ident()?;
-                    let vector = self.expr()?;
+                    let vector = self.given()?;
                     let mut candidates = None;
                     if self.eat_kw("candidates") {
                         let most = fennec_core::engine::MAX_MATCH_ROWS as u32;
@@ -3624,7 +4023,7 @@ impl Parser {
                 }
                 Clause::Order => {
                     by.1 |= self.peek_kw("by");
-                    self.order_list(&mut sel.order)?;
+                    self.order_list(&mut sel.order, true)?;
                 }
                 Clause::Count => sel.count = true,
                 Clause::Limit => sel.limit = Some(self.count("limit")?),
@@ -3668,9 +4067,19 @@ impl Parser {
                 return Err(self.alias(&w.to_ascii_lowercase()));
             }
         }
-        if sql {
+        let paged = sel.limit.is_some() || !sel.offset.is_zero();
+        let folded = !sel.aggregate.is_empty() && sel.group.is_empty() && sel.order.is_empty();
+        // A stored definition's `get ... order by 1` keeps its key.
+        if (by.0 || by.1) && (sql || !crate::stored()) {
             self.ordinals(&mut sel, by)?;
         }
+        // In a subquery `distinct` changes nothing but which rows a page
+        // counts: with a `limit` or an `offset` it is the group it is
+        // outside one, and without them it is passed over -- and where a
+        // ranking orders them, whose best rows are what the page is of: a
+        // group of the matches is in its keys' order, and a `near` has none.
+        let distinct = distinct
+            && (self.subqueries == 0 || paged && !crate::stored() && !crate::join::ranked(&sel));
         if let Some(from) = from {
             // A join's terms laid out again, held to the levels left under
             // where this `get` stands -- an inner one's under its `in` --
@@ -3687,6 +4096,10 @@ impl Parser {
                 self.laid_out(&sel, room);
             }
         }
+        // A JOIN's `o.*` is every column of its table by now.
+        if every {
+            self.starred(&sel.project)?;
+        }
         if distinct {
             self.distinct(&mut sel)?;
         }
@@ -3699,6 +4112,18 @@ impl Parser {
         // built independently of FennecQL.
         if let Err(e) = sel.check() {
             return self.err(e);
+        }
+        // SQL pages the one row an aggregate with no `group` answers, where
+        // the clauses here pick the rows it folds: `select count(*) from docs
+        // limit 1`, written by habit, counted one. FennecQL's `select avg(km)
+        // order at desc limit 50` is that reading, and SQL has none of it.
+        // Past the check, which refuses a plain item beside the aggregate:
+        // with no `limit` it still would be.
+        if listed && paged && folded && !crate::stored() {
+            return Err(self.taught(
+                "`limit` beside an aggregate with no `group` picks the rows it folds, where SQL \
+                 pages its one row: leave it out",
+            ));
         }
         // Split here, from the filter as written: a token's rules and an
         // expiry are ANDed in later, into the split filters too.
@@ -3878,7 +4303,16 @@ impl Parser {
             };
             sel.aggregate.push(Column { expr, name });
         }
-        Ok(())
+        // Each a row's, once made one, the rows hold no other to go by: SQL
+        // refuses it too, and the engine at the run, naming no `distinct`.
+        let listed = |s: &Sort| s.expr.is_some() || sel.aggregate.iter().any(|c| c.name == s.field);
+        match sel.order.iter().find(|s| !listed(s)) {
+            Some(s) if !crate::stored() => self.err(format!(
+                "`distinct` orders by what its list names, and `{}` is not in it",
+                s.field
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// SQL's `order by emb <-> $1 limit 10` -- pgvector's distance, the
@@ -3947,12 +4381,35 @@ impl Parser {
         Ok(Some(cols))
     }
 
+    /// The names `list` holds are columns, none a `j.*` left where no
+    /// table of a JOIN is `j`: a name given with `as` holds no dot. Asked
+    /// of a list an `o.*` was read in ([`SelectList::every`]).
+    #[cold]
+    #[inline(never)]
+    fn starred(&self, list: &Option<Vec<String>>) -> Result<()> {
+        match list.iter().flatten().find(|name| name.ends_with(".*")) {
+            Some(name) => Err(self.star(name)),
+            None => Ok(()),
+        }
+    }
+
+    /// What `name`, a [`Tok::Every`], is refused with.
+    #[cold]
+    #[inline(never)]
+    fn star(&self, name: &str) -> Error {
+        // Not `trim_end_matches`, whose searcher of a text was 10 KB of the
+        // browser module for this alone.
+        let j = name.strip_suffix(".*").unwrap_or(name);
+        self.error(&every_column(name, j))
+    }
+
     /// `order year desc, title asc` -- keys in priority order. Over groups a
     /// key may be an aggregate, `order sum(total) desc`, named by its column.
     /// Any other expression is a key worked out of each row: `order
-    /// distance(loc, $1)`, `order price * qty desc`.
-    fn order_list(&mut self, out: &mut Vec<Sort>) -> Result<()> {
-        self.eat_kw("by");
+    /// distance(loc, $1)`, `order price * qty desc`. `listed`: a `get`'s,
+    /// whose `by 1` is an item of its list ([`Self::ordinals`]).
+    fn order_list(&mut self, out: &mut Vec<Sort>, listed: bool) -> Result<()> {
+        let number = !self.eat_kw("by") || listed;
         loop {
             // A field, or an aggregate of one, by the name it answers
             // under -- what a key was before it could be an expression.
@@ -3964,6 +4421,7 @@ impl Parser {
             if self.alone(ti) {
                 return Err(self.quoted(ti));
             }
+            self.keyed(&e, number)?;
             let (field, expr) = match e {
                 Expr::Field(f) => (f, None),
                 e @ Expr::Call(..) if e.aggregate_name().is_some() => match label_of(&e) {
@@ -4008,6 +4466,34 @@ impl Parser {
             self.skip();
         }
         Ok(())
+    }
+
+    /// `e`, a key of an `order` or a `group`, reads the row: a value alone
+    /// is refused, the same in every one of them. `order by $1` given `price
+    /// desc` answered a page that looked sorted, and `del docs order 'a'
+    /// limit 1` deleted the first row by its `id`. A whole number is a key
+    /// where `number` says so -- FennecQL's `order 1`, as it always was,
+    /// and a `get`'s `order by 1`. A stored definition's text reads as it
+    /// did (`crate::stored`).
+    #[inline(always)]
+    fn keyed(&self, e: &Expr, number: bool) -> Result<()> {
+        match e {
+            Expr::Lit(Value::Int(_)) if number => Ok(()),
+            Expr::Lit(_) | Expr::Param(_) => self.unkeyed(),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::keyed`]'s refusal, out of line.
+    #[cold]
+    #[inline(never)]
+    fn unkeyed(&self) -> Result<()> {
+        match crate::stored() {
+            true => Ok(()),
+            false => {
+                Err(self.taught("a value alone is no key, the same in every row: name the field"))
+            }
+        }
     }
 
     /// pgvector's `emb <-> $1` as an order's key, the field on either side:
@@ -4126,13 +4612,16 @@ impl Parser {
                              them",
                         );
                     }
+                    if list.every {
+                        self.starred(&list.project)?;
+                    }
                     (l.project, l.aggregate) = (list.project, list.aggregate);
                 }
-                Clause::Group => l.group = self.group_list()?,
-                Clause::Having => l.having = Some(self.expr()?),
-                Clause::Where => l.filter = Some(self.expr()?),
+                Clause::Group => l.group = self.group_list(false)?,
+                Clause::Having => l.having = Some(self.condition()?),
+                Clause::Where => l.filter = Some(self.condition()?),
                 Clause::Order => {
-                    self.order_list(&mut l.order)?;
+                    self.order_list(&mut l.order, false)?;
                     if l.order.iter().any(crate::join::sort_is_distance) {
                         return self.err("a `lookup` level orders its children by fields");
                     }
@@ -4269,16 +4758,19 @@ impl Parser {
     }
 
     /// `group symbol, bucket(at, 1m)`: the keys, each an expression over the
-    /// row or a name the select list gives an item.
-    fn group_list(&mut self) -> Result<Vec<Expr>> {
-        self.eat_kw("by");
+    /// row or a name the select list gives an item. `listed` as
+    /// [`Self::order_list`]'s.
+    fn group_list(&mut self, listed: bool) -> Result<Vec<Expr>> {
+        let number = !self.eat_kw("by") || listed;
         let mut out = Vec::new();
         loop {
             let ti = self.i;
-            out.push(self.expr()?);
+            let e = self.expr()?;
             if self.alone(ti) {
                 return Err(self.quoted(ti));
             }
+            self.keyed(&e, number)?;
+            out.push(e);
             if !matches!(self.peek(), Tok::Comma) {
                 return Ok(out);
             }
@@ -4386,7 +4878,16 @@ impl Parser {
                     return self.err(ITEM_QUERY);
                 }
                 let ti = self.i;
-                let e = self.expr()?;
+                // `o.*`, whose table the `from` names ([`Self::starred`]).
+                let every = matches!(self.peek(), Tok::Every(_));
+                let e = match self.peek() {
+                    Tok::Every(o) => {
+                        let o = Expr::Field(o.clone());
+                        self.skip();
+                        o
+                    }
+                    _ => self.expr()?,
+                };
                 // `select "name"`: SQL's column, text here.
                 if self.alone(ti) {
                     return Err(self.quoted(ti));
@@ -4396,7 +4897,11 @@ impl Parser {
                     true => self.item_alias(),
                     false => None,
                 };
-                items.push((e, name, at));
+                out.every |= every;
+                match &e {
+                    Expr::Field(o) if every && name.is_some() => return Err(self.star(o)),
+                    _ => items.push((e, name, at)),
+                }
             }
             if !matches!(self.peek(), Tok::Comma) {
                 break;
@@ -4492,12 +4997,12 @@ impl Parser {
                 Clause::Where => {
                     // The row an `exists` reads around it is the collection's.
                     let outer = std::mem::replace(&mut self.outer, Around::At(at));
-                    let e = self.expr();
+                    let e = self.condition();
                     self.outer = outer;
                     filter = Some(e?);
                 }
                 Clause::Order => {
-                    self.order_list(&mut pick.order)?;
+                    self.order_list(&mut pick.order, false)?;
                     if pick.order.iter().any(crate::join::sort_is_distance) {
                         return self.err(
                             "pgvector's distance ranks a `get`: `where id in (get ... near \
@@ -4808,19 +5313,10 @@ impl Parser {
                     return twice(self, "check");
                 }
                 self.skip();
-                self.def = Some(Box::new(Names {
-                    params: params.iter().map(|p| p.name.clone()).collect(),
-                    claims: claims
-                        .iter()
-                        .flatten()
-                        .map(|c: &Claim| c.name.clone())
-                        .collect(),
-                    bound: None,
-                    scheduled: false,
-                    hooked: Hooked::No,
-                }));
+                let claims: &[Claim] = claims.as_deref().unwrap_or_default();
+                self.def = Some(Box::new(Names::of(&params, claims)));
                 let at = self.i;
-                let e = self.expr();
+                let e = self.condition();
                 self.def = None;
                 let e = e?;
                 if let Some(why) = check_refused(&e) {
@@ -4870,13 +5366,7 @@ impl Parser {
                  end`",
             ));
         }
-        self.def = Some(Box::new(Names {
-            params: params.iter().map(|p| p.name.clone()).collect(),
-            claims: claims.iter().map(|c| c.name.clone()).collect(),
-            bound: None,
-            scheduled: false,
-            hooked: Hooked::No,
-        }));
+        self.def = Some(Box::new(Names::of(&params, &claims)));
         let body = self.body();
         self.def = None;
         let (body, starts, block) = body?;
@@ -4981,15 +5471,12 @@ impl Parser {
         }
         let bound = |condition| {
             Some(Box::new(Names {
-                params: Vec::new(),
-                claims: Vec::new(),
                 bound: Some(Bound {
                     events,
                     condition,
                     places: Vec::new(),
                 }),
-                scheduled: false,
-                hooked: Hooked::No,
+                ..Names::of(&[], &[])
             }))
         };
         let mut condition = None;
@@ -5002,7 +5489,7 @@ impl Parser {
         if self.eat_kw("where") {
             self.def = bound(true);
             let from = self.i;
-            let e = self.expr();
+            let e = self.condition();
             self.def = None;
             let e = e?;
             if let Some(why) = fennec_core::named::condition_refused(&e) {
@@ -5100,7 +5587,7 @@ impl Parser {
                 (Tok::Int(n), Some(Tok::Ident(u)))
                     if !among(u, &["as", "in", "comment", "scans"]) =>
                 {
-                    (*n, u.to_ascii_lowercase())
+                    (*n, self.unit(*n, u)?)
                 }
                 (Tok::Int(_), next) => {
                     // `every 1` at the text's end: the unit may be the next
@@ -5215,11 +5702,8 @@ impl Parser {
             ));
         }
         self.def = Some(Box::new(Names {
-            params: Vec::new(),
-            claims: Vec::new(),
-            bound: None,
             scheduled: true,
-            hooked: Hooked::No,
+            ..Names::of(&[], &[])
         }));
         let body = self.body();
         self.def = None;
@@ -5321,7 +5805,7 @@ impl Parser {
         bare: Option<usize>,
     ) -> Result<Statement> {
         use fennec_core::named::{
-            hook_condition_refused, hook_name_refused, valid_name, Definition, Webhook,
+            hook_condition_refused, hook_name_refused, valid_name, Definition, Param, Webhook,
             HOOKED_AND_OTHER, HOOKED_PARAMS, HOOKED_VALUES,
         };
         if let Some(dollar) = bare {
@@ -5358,22 +5842,20 @@ impl Parser {
         // The condition names no parameter, by name or by place: each is
         // refused where it stands.
         let names = |hooked| {
+            let params: &[Param] = match hooked {
+                Hooked::Body => &params,
+                _ => &[],
+            };
             Some(Box::new(Names {
-                params: match hooked {
-                    Hooked::Body => params.iter().map(|p| p.name.clone()).collect(),
-                    _ => Vec::new(),
-                },
-                claims: Vec::new(),
-                bound: None,
-                scheduled: false,
                 hooked,
+                ..Names::of(params, &[])
             }))
         };
         let mut condition = None;
         if self.eat_kw("where") {
             self.def = names(Hooked::Condition);
             let from = self.i;
-            let e = self.expr();
+            let e = self.condition();
             self.def = None;
             let e = e?;
             if let Some(why) = hook_condition_refused(&e) {
@@ -5401,7 +5883,7 @@ impl Parser {
                 self.skip();
                 self.def = names(Hooked::Body);
                 let from = self.i;
-                let e = self.expr();
+                let e = self.condition();
                 self.def = None;
                 let e = e?;
                 if let Some(why) = fennec_core::named::check_refused(&e) {
@@ -5487,7 +5969,7 @@ impl Parser {
         self.skip();
         let at = self.i;
         let source = match self.peek() {
-            Tok::Ident(path) | Tok::Keys(path) => event_part(path),
+            Tok::Ident(path) | Tok::Keys(path) | Tok::Every(path) => event_part(path),
             _ => Err(false),
         };
         match source {
@@ -5819,6 +6301,14 @@ impl Parser {
             }
         }
         let p = fennec_core::named::Param { name, ty, default };
+        // The call's own check, asked here once: a default its type does not
+        // take was refused at the call that left it out, a schedule's or a
+        // hook's long after. A stored definition reads as it did.
+        if let Some(v) = p.default.clone().filter(|_| !crate::stored()) {
+            if let Err(why) = p.read("the default of", v) {
+                return self.err(why);
+            }
+        }
         if let Some((s, word, at)) = from {
             if let Some(why) = fennec_core::named::source_refused(&p, &s) {
                 self.i = at;
@@ -6274,12 +6764,80 @@ impl Parser {
         }
     }
 
+    /// An expression where a condition stands: a `where`'s, a `having`'s, a
+    /// `when`'s, a `filter`'s, a definition's `check` and its `where`.
+    fn condition(&mut self) -> Result<Expr> {
+        let e = self.expr()?;
+        self.tested(&e)?;
+        Ok(e)
+    }
+
+    /// `e`, read where a test stands -- a condition, a side of an `and` or
+    /// an `or`, what a `not` turns -- is one. A value is none: every one but
+    /// `0`, `""` and `[]` held, so the English `or`, `del t where b = 'y' or
+    /// 'z'`, was every row's delete, and a policy's `owner = $jwt.sub or
+    /// $jwt.admin` showed them all to a token whose `admin` was the text
+    /// `false`. A field alone stays (`where ready`), its type its schema's,
+    /// and a call; `true`, `false` and `null` say what they are.
+    #[inline(always)]
+    fn tested(&self, e: &Expr) -> Result<()> {
+        match e {
+            Expr::Lit(_) | Expr::Param(_) | Expr::Arith(..) => self.no_test(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::tested`]'s refusal, out of line. A parameter alone holds what
+    /// a request binds, the text `0` among it, but in a definition, where
+    /// one declared `bool` is a test, as a bound statement's `new.f` is, the
+    /// row's field. A stored definition's text reads as it did
+    /// (`crate::stored`).
+    #[cold]
+    #[inline(never)]
+    fn no_test(&self, e: &Expr) -> Result<()> {
+        if crate::stored() {
+            return Ok(());
+        }
+        let (mut value, mut or) = (String::from("<value>"), String::new());
+        match e {
+            Expr::Lit(Value::Bool(_) | Value::Null) => return Ok(()),
+            Expr::Lit(v @ (Value::Text(_) | Value::Int(_) | Value::Float(_))) => {
+                value.clear();
+                fennec_core::json::value_into(&mut value, v);
+                // `where "active"`, SQL's quoted column: which of the two
+                // was meant, the text does not say.
+                if let (Value::Text(t), Some(Tok::Str(_))) = (v, self.before()) {
+                    or = format!(", or `{t}` where a field is meant");
+                }
+            }
+            #[cfg(feature = "statements")]
+            Expr::Param(i) if self.defining() => {
+                let test = |d: &Names| d.bound.is_some() || d.tests.get(*i) == Some(&true);
+                if self.def.as_deref().is_some_and(test) {
+                    return Ok(());
+                }
+                or.push_str(", or declare it `bool`");
+            }
+            Expr::Param(i) => {
+                value = Tok::Param(*i).describe();
+                or = format!(", or `{value} = true`");
+            }
+            _ => {}
+        }
+        Err(self.taught(&format!(
+            "a value alone is no test: write `<a> = {value}`{or}"
+        )))
+    }
+
     // `a or b or c` leans left: `Or(Or(a, b), c)`. Read in a loop, each
     // `or` stacked over what came before it.
     fn or_expr(&mut self) -> Result<Expr> {
         let mut left = self.and_expr()?;
-        while self.eat_kw("or") {
+        while self.peek_kw("or") {
+            self.tested(&left)?;
+            self.skip();
             let right = self.over(1, Self::and_expr)?;
+            self.tested(&right)?;
             left = Expr::Or(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -6287,8 +6845,11 @@ impl Parser {
 
     fn and_expr(&mut self) -> Result<Expr> {
         let mut left = self.not_expr()?;
-        while self.eat_kw("and") {
+        while self.peek_kw("and") {
+            self.tested(&left)?;
+            self.skip();
             let right = self.over(1, Self::not_expr)?;
+            self.tested(&right)?;
             left = Expr::And(Box::new(left), Box::new(right));
         }
         Ok(left)
@@ -6297,7 +6858,8 @@ impl Parser {
     fn not_expr(&mut self) -> Result<Expr> {
         if self.eat_kw("not") {
             self.stand_over()?;
-            let out = self.not_expr().map(|e| Expr::Not(Box::new(e)));
+            let out =
+                (self.not_expr()).and_then(|e| self.tested(&e).map(|_| Expr::Not(Box::new(e))));
             // The level `stand_over` took.
             #[allow(clippy::arithmetic_side_effects)]
             {
@@ -6540,7 +7102,7 @@ impl Parser {
             self.subqueries += 1;
         }
         let filter = match self.eat_kw("where") {
-            true => self.expr().map(Some),
+            true => self.condition().map(Some),
             false => Ok(None),
         };
         // The one taken above.
@@ -7070,7 +7632,7 @@ impl Parser {
             #[allow(clippy::arithmetic_side_effects)]
             let duration = match (self.peek(), self.toks.get(self.i + 1).map(|t| &t.tok)) {
                 (Tok::Int(n), Some(Tok::Ident(u))) if name == "bucket" && args.len() == 1 => {
-                    Some(format!("{n}{}", u.to_ascii_lowercase()))
+                    Some(format!("{n}{}", self.unit(*n, u)?))
                 }
                 _ => None,
             };
@@ -7138,7 +7700,7 @@ impl Parser {
             {
                 self.depth += k;
             }
-            let when = self.expr();
+            let when = self.condition();
             // The levels taken above.
             #[allow(clippy::arithmetic_side_effects)]
             {
@@ -7175,7 +7737,7 @@ impl Parser {
         self.stand()?;
         let mut args = Vec::new();
         while self.eat_kw("when") {
-            args.push(self.expr()?);
+            args.push(self.condition()?);
             self.expect_kw("then")?;
             args.push(self.expr()?);
         }
@@ -7365,6 +7927,15 @@ impl Parser {
             // stand first, where a query string's list begins (`select=>`),
             // refused below as no value.
             Tok::Gt if matches!(self.before(), Some(Tok::Minus)) => self.err(JSON_PATH),
+            // A hook's condition says what its event holds.
+            #[cfg(feature = "statements")]
+            Tok::Every(o)
+                if (self.def.as_deref()).is_some_and(|d| d.hooked == Hooked::Condition) =>
+            {
+                self.skip();
+                self.hooked_field(o, true)
+            }
+            Tok::Every(o) => Err(self.star(&o)),
             other => self.err(format!("expected a value, found {}", other.describe())),
         }
     }

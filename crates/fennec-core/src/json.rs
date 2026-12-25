@@ -1577,6 +1577,25 @@ fn surrogate(rest: &[u8], code: u32) -> (char, usize) {
     }
 }
 
+/// What a `\u` escape says, `rest` the bytes past its `u`: its character
+/// and how many of them it takes, or `None` where four hex digits do not
+/// follow. What FennecQL reads one in a text with (`fennec_ql::lexer`), so
+/// the two languages hold one reading of a pair and of a lone half; the
+/// JSON reader's own arm stays in its loop ([`parse_string`]).
+#[cold]
+#[inline(never)]
+pub fn unicode_escape(rest: &[u8]) -> Option<(char, usize)> {
+    let code = hex4(rest.get(..4)?)?;
+    if let Some(c) = char::from_u32(code) {
+        return Some((c, 4));
+    }
+    let (c, read) = surrogate(rest.get(4..).unwrap_or_default(), code);
+    // The four digits, and none or the six bytes of a low half's escape.
+    #[allow(clippy::arithmetic_side_effects)]
+    let read = 4 + read;
+    Some((c, read))
+}
+
 /// The low surrogate the `\u` escape `rest` starts with says, if it starts
 /// with one: the second half of a pair whose first [`parse_string`] has
 /// read.

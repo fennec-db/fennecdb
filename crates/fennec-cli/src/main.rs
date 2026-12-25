@@ -32,7 +32,7 @@ mod types;
 
 use exit::Code;
 use fennec_core::prelude::*;
-use fennec_ql::{Reading, Refusal, Rest};
+use fennec_ql::{Body, Reading, Refusal, Rest};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -773,6 +773,12 @@ impl Reader {
                 Rest::Refused(f) => {
                     self.refused(f, &self.buf);
                     self.failed = true;
+                    // Its body's, for all the shell can tell.
+                    if f.body == Body::Open && self.buf[f.place..].trim_end().contains('\n') {
+                        eprintln!(
+                            "  not run either: the lines after it, since no `end` closes its body"
+                        );
+                    }
                 }
             }
         }

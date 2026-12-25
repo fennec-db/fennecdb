@@ -228,7 +228,10 @@ text that does not parse runs nothing. A line that begins no statement — a
 <code>where</code> after a read that already ran at Enter, a
 <code>wher</code> mistyped, a clause written past a <code>;</code> — is
 refused, and so is the statement before it, which it may have meant to go on
-with: <code>del notes; where id = 3</code> deletes nothing.</p>
+with: <code>del notes; where id = 3</code> deletes nothing. A statement refused
+for anything else is refused alone, and those before and after it run; a
+<a href="fennecql.html#named-statements">named statement</a>'s definition with
+the whole of its body, to its <code>end</code>, none of whose statements runs.</p>
 
 <p>A paste the terminal delivers in pieces further apart than 40 ms is read as
 typed lines, and a pasted statement whose last line has no newline yet waits
