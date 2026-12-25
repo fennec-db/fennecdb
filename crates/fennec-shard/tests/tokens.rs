@@ -5,7 +5,8 @@
 //! is unset, as an environment file leaves a line it does not use: taken
 //! for a token, an empty FENNEC_SHARD_TOKEN let a request carrying no
 //! `Authorization` into /_shard/ and passed the check that keeps a router
-//! with no token off a public address.
+//! with no token off a public address. One that is not text, and a token no
+//! request can carry, are refused at the start.
 
 use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::net::TcpStream;
@@ -50,17 +51,27 @@ fn router_heard(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<Heard, Ended> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fennec-shard"))
-        .env_remove("FENNEC_SHARD_TOKEN")
+    heard(
+        command()
+            .envs(env.iter().copied())
+            .args(["--listen", listen, "--auth-delay", "0", "--directory"])
+            .arg(dir.join("shard.fennec"))
+            .args(args),
+    )
+}
+
+/// The router's command, with none of its tokens in the environment.
+fn command() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fennec-shard"));
+    cmd.env_remove("FENNEC_SHARD_TOKEN")
         .env_remove("FENNEC_SHARD_ENTRY_TOKEN")
-        .env_remove("FENNEC_SHARD_REPLICATION_TOKEN")
-        .envs(env.iter().copied())
-        .args(["--listen", listen, "--auth-delay", "0", "--directory"])
-        .arg(dir.join("shard.fennec"))
-        .args(args)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .env_remove("FENNEC_SHARD_REPLICATION_TOKEN");
+    cmd
+}
+
+/// `cmd` run until it listens or has ended.
+fn heard(cmd: &mut Command) -> Result<Heard, Ended> {
+    let mut child = cmd.stderr(Stdio::piped()).spawn().unwrap();
     let mut said = String::new();
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
     loop {
@@ -130,6 +141,55 @@ fn a_token_set_empty_is_no_token() {
         assert_eq!(out.status.code(), Some(2), "{flag}: {said}");
         assert!(said.contains(&format!("{flag} is empty")), "{flag}: {said}");
     }
+}
+
+/// A router refused at its start (2) with nothing opened, for a token no
+/// request can carry or a variable that is not text: read as one not set,
+/// FENNEC_SHARD_TOKEN of raw bytes opened /_shard/ to everyone. The entry's
+/// is a key and no request's: with a space at its end it is taken as it is,
+/// as the Worker that marks with it may hold it.
+#[test]
+fn a_token_no_request_can_send_is_refused() {
+    let dir = scratch("unsendable");
+    let refused = |cmd: &mut Command, why: &str| {
+        cmd.args(["--listen", "127.0.0.1:0", "--directory"])
+            .arg(dir.join("shard.fennec"));
+        match heard(cmd) {
+            Ok((mut child, addr, _)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{why}: taken, a router listening on {addr}");
+            }
+            Err((code, said)) => {
+                assert_eq!(code, Some(2), "{why}: {said}");
+                assert!(said.contains(why), "{why}: {said}");
+            }
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{why}: opened");
+    };
+    for (flag, var) in [
+        ("--token", "FENNEC_SHARD_TOKEN"),
+        ("--replication-token", "FENNEC_SHARD_REPLICATION_TOKEN"),
+    ] {
+        let why = "ends in white space, which no request can send";
+        refused(command().env(var, "root\n"), &format!("{var} {why}"));
+        refused(command().args([flag, "root "]), &format!("{flag} {why}"));
+    }
+    #[cfg(unix)]
+    for var in [
+        "FENNEC_SHARD_TOKEN",
+        "FENNEC_SHARD_REPLICATION_TOKEN",
+        "FENNEC_SHARD_ENTRY_TOKEN",
+    ] {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = std::ffi::OsStr::from_bytes(b"\xff\xfe\x01");
+        let why = format!("{var} is set and is not text (UTF-8): make one");
+        refused(command().env(var, raw), &why);
+    }
+    let env = [("FENNEC_SHARD_ENTRY_TOKEN", "the entry's ")];
+    let (mut child, _) = router("127.0.0.1:0", &dir, &env).unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[test]

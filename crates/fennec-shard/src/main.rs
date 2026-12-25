@@ -12,6 +12,7 @@
 // No unsafe code but where a module or an item allows it, saying what for.
 #![deny(unsafe_code)]
 
+use fennec_abi::given;
 use fennec_http::crypto::ct_eq;
 use fennec_http::replication::{self, compare, Follower, Replication};
 use fennec_shard::directory::Directory;
@@ -83,8 +84,9 @@ usage: fennec-shard [options]
       --auth-delay <ms>     how long a request refused for its token waits,
                             doubled for each one from the same address within
                             a minute, 5 s at most; 0 turns it off. default: 100
-      --max-connections <n> ceiling on concurrent connections  default: 1000
-      --max-body <MiB>      request body ceiling  default: 64
+      --max-connections <n> ceiling on concurrent connections (0 = unlimited)
+                            default: 1000
+      --max-body <MiB>      request body ceiling, 1 at least  default: 64
       --http-max-answer-bytes <size>  the most bytes of a node's answer it
                             reads whole to forward; past it the answer is
                             copied as it comes (0 = no ceiling)  default:
@@ -103,10 +105,12 @@ usage: fennec-shard [options]
                             runs, every call to a node within it; a request
                             may ask for less (timeout_ms)  default: 30
       --fanout-max-rows <n> rows such a query gathers from its tenants at
-                            most: past it the query is refused (413), never
-                            answered with what fitted  default: 100000
+                            most, 1 at least: past it the query is refused
+                            (413), never answered with what fitted
+                            default: 100000
       --fanout-max-bytes <MiB>  bytes of the tenants' answers it gathers at
-                            most, refused past it likewise  default: 64
+                            most, 1 at least, refused past it likewise
+                            default: 64
       --fanout-concurrency <n>  calls to the nodes it has out at once, the
                             tenants taken node by node in turn  default: 16
       --replicas            give each tenant created on a node in no pair a
@@ -141,7 +145,8 @@ usage: fennec-shard [options]
       --trace-sample <ratio>  the share of the requests that start a trace
                             here that are kept, 0 to 1  default: 1 with an
                             endpoint. A request whose traceparent was sampled
-                            is traced whatever the ratio. The service is
+                            is traced whatever the ratio. This alone says it:
+                            OTEL_TRACES_SAMPLER is not read. The service is
                             named by OTEL_SERVICE_NAME  default: fennec-shard
       --replication-token <value>  serve the directory to standby routers at
                             /_replication, and present this to a primary.
@@ -193,11 +198,18 @@ usage: fennec-shard [options]
 The token is also read from the FENNEC_SHARD_TOKEN environment variable, the
 entry's from FENNEC_SHARD_ENTRY_TOKEN and the replication token from
 FENNEC_SHARD_REPLICATION_TOKEN: argv shows up in `ps`. Each one set and empty
-is unset. Where --listen is past loopback each is 32 bytes at least, refused
-at the start otherwise, since guesses there may come from any number of
-addresses: `openssl rand -hex 32` makes one. On loopback any length is taken;
-behind a TLS proxy, which reaches the router from past this machine, give
-each 32 bytes too: a shorter one is warned of at the first request it sends.
+is unset; one that is not text is refused, as is a token ending in white
+space, which no request can send. Where --listen is past loopback each is 32
+bytes at least, refused at the start otherwise, since guesses there may come
+from any number of addresses: `openssl rand -hex 32` makes one. On loopback
+any length is taken; behind a TLS proxy, which reaches the router from past
+this machine, give each 32 bytes too: a shorter one is warned of at the first
+request it sends.
+
+A flag given twice takes its last value, unless it is repeatable -- or
+--audit or --http-cors, each holding one thing and refused a second time. A
+flag standing where another's value was left out (--token $ROOT --insecure
+with ROOT unset) is refused, never taken for the value.
 ";
 
 fn fail(msg: &str) -> ! {
@@ -255,27 +267,25 @@ fn same_token(held: Option<&str>, t: &str) -> bool {
     held.is_some_and(|h| ct_eq(h.as_bytes(), t.as_bytes()))
 }
 
+/// The flags that hold one thing, each refused a second time saying why, as
+/// fennec-server's `HOLD_ONE` are; the later of every other is taken, which a
+/// deployment's own flags after the kit's rest on.
+const HOLD_ONE: [(&str, &str); 2] = [
+    ("--audit", "one file takes the log"),
+    ("--http-cors", "it takes one origin, or * for every one"),
+];
+
 fn main() {
-    // Set and empty is unset, as a deployment's template leaves it: taken
-    // for a token, an empty FENNEC_SHARD_TOKEN let a request with no
-    // `Authorization` at all into /_shard/ -- moves, deletes, every node's
-    // address -- and passed the check that keeps a router off a public
-    // address without a token.
-    let env = |name: &str| std::env::var(name).ok().filter(|t| !t.is_empty());
-    let mut cfg = Config {
-        token: env("FENNEC_SHARD_TOKEN"),
-        entry_token: env("FENNEC_SHARD_ENTRY_TOKEN"),
-        ..Config::default()
-    };
+    let mut cfg = Config::default();
     let mut path = "shard.fennec".to_string();
-    let mut replication_token: Option<String> = env("FENNEC_SHARD_REPLICATION_TOKEN");
+    let mut replication_token: Option<String> = None;
     let mut replica_of: Option<String> = None;
     let mut compare_every = compare::DEFAULT_EVERY;
     let mut promote = false;
     let mut replication_buffer = 8 << 20;
     let mut global_path: Option<String> = None;
     let mut tracing = fennec_http::trace::Options::default();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = given::arguments().unwrap_or_else(|e| fail(&e));
     let mut tls_cert: Option<String> = None;
     let mut tls_key: Option<String> = None;
     // The files the flags name, read or made once the whole line is read
@@ -283,19 +293,28 @@ fn main() {
     // --help <no such flag>` made a file named `--help` before the flag
     // after it was refused, and `--tls-ca` read one.
     let mut tls_ca: Option<String> = None;
-    let mut audit_paths: Vec<String> = Vec::new();
+    let mut audit_path: Option<String> = None;
     let mut i = 0;
+    let own = |word: &str| given::lists(USAGE, word);
     let next = |i: &mut usize, flag: &str| -> String {
         *i += 1;
-        args.get(*i)
-            .cloned()
-            .unwrap_or_else(|| fail(&format!("{flag} expects a value")))
+        given::value(&args, *i, flag, "fennec-shard", own).unwrap_or_else(|e| fail(&e))
     };
     let number = |v: String, flag: &str| -> u64 {
         v.parse()
             .unwrap_or_else(|_| fail(&format!("{flag} expects a number, got `{v}`")))
     };
+    let mib = |v: String, flag: &str| given::mib(flag, &v).unwrap_or_else(|e| fail(&e));
+    // What a request is held to: 0 reads as no bound, as it is for
+    // `--max-connections`, and refused every request that met it.
+    let bound = |n: usize, flag: &str| match n {
+        0 => fail(&format!("{flag} cannot be zero")),
+        n => n,
+    };
     while i < args.len() {
+        if let Some(refused) = given::again(&args, i, &HOLD_ONE) {
+            fail(&refused);
+        }
         match args[i].as_str() {
             "--listen" | "-l" => cfg.addr = next(&mut i, "--listen"),
             "--directory" | "-d" => path = next(&mut i, "--directory"),
@@ -311,7 +330,7 @@ fn main() {
                     .unwrap_or_else(|e| fail(&e));
                 cfg.studio = Some(Arc::new(s));
             }
-            "--audit" => audit_paths.push(next(&mut i, "--audit")),
+            "--audit" => audit_path = Some(next(&mut i, "--audit")),
             "--auth-delay" => {
                 fennec_http::audit::set_delay(number(next(&mut i, "--auth-delay"), "--auth-delay"))
             }
@@ -336,18 +355,17 @@ fn main() {
                 tracing.sample(&v).unwrap_or_else(|e| fail(&e));
             }
             "--auto-failover" => {
-                let secs = number(next(&mut i, "--auto-failover"), "--auto-failover");
-                if secs == 0 {
-                    fail("--auto-failover is the lease's length in seconds: give one");
-                }
-                cfg.auto_failover = Some(Duration::from_secs(secs));
+                let v = next(&mut i, "--auto-failover");
+                let lease = given::seconds("--auto-failover", &v).unwrap_or_else(|e| fail(&e));
+                cfg.auto_failover = Some(lease);
             }
             "--max-connections" => {
                 cfg.max_connections =
                     number(next(&mut i, "--max-connections"), "--max-connections") as usize
             }
             "--max-body" => {
-                cfg.max_body = (number(next(&mut i, "--max-body"), "--max-body") as usize) << 20
+                let v = next(&mut i, "--max-body");
+                cfg.max_body = bound(mib(v, "--max-body"), "--max-body");
             }
             "--http-max-answer-bytes" => {
                 let v = next(&mut i, "--http-max-answer-bytes");
@@ -384,12 +402,12 @@ fn main() {
                 cfg.fanout.timeout = Duration::from_secs(secs);
             }
             "--fanout-max-rows" => {
-                cfg.fanout.max_rows =
-                    number(next(&mut i, "--fanout-max-rows"), "--fanout-max-rows") as usize
+                let n = number(next(&mut i, "--fanout-max-rows"), "--fanout-max-rows");
+                cfg.fanout.max_rows = bound(n as usize, "--fanout-max-rows");
             }
             "--fanout-max-bytes" => {
-                let mib = number(next(&mut i, "--fanout-max-bytes"), "--fanout-max-bytes");
-                cfg.fanout.max_bytes = (mib as usize) << 20;
+                let v = next(&mut i, "--fanout-max-bytes");
+                cfg.fanout.max_bytes = bound(mib(v, "--fanout-max-bytes"), "--fanout-max-bytes");
             }
             "--fanout-concurrency" => {
                 let n = number(next(&mut i, "--fanout-concurrency"), "--fanout-concurrency");
@@ -448,8 +466,8 @@ fn main() {
                 cfg.replica_timeout = Duration::from_millis(ms);
             }
             "--replication-buffer" => {
-                let mib = number(next(&mut i, "--replication-buffer"), "--replication-buffer");
-                replication_buffer = (mib as usize) << 20;
+                replication_buffer =
+                    mib(next(&mut i, "--replication-buffer"), "--replication-buffer");
             }
             "--help" | "-h" => {
                 fennec_http::log!("fennec-shard {}\n\n{USAGE}", fennec_core::VERSION);
@@ -465,6 +483,24 @@ fn main() {
             other => fail(&format!("unknown option: {other}\n\n{USAGE}")),
         }
         i += 1;
+    }
+
+    // The variables, each read where no flag was given for it. Set and empty
+    // is unset, as a deployment's template leaves it: taken for a token, an
+    // empty FENNEC_SHARD_TOKEN let a request with no `Authorization` at all
+    // into /_shard/ -- moves, deletes, every node's address -- and passed the
+    // check that keeps a router off a public address without a token. One
+    // that is not text did both, read as one not set: refused.
+    {
+        let token = |name: &str| given::token(name).unwrap_or_else(|e| fail(&e));
+        cfg.token = cfg.token.take().or_else(|| token("FENNEC_SHARD_TOKEN"));
+        replication_token = replication_token.or_else(|| token("FENNEC_SHARD_REPLICATION_TOKEN"));
+        // No request carries the entry's: it is a key its Worker marks an
+        // address with, whatever its bytes.
+        cfg.entry_token = cfg
+            .entry_token
+            .take()
+            .or_else(|| given::secret("FENNEC_SHARD_ENTRY_TOKEN").unwrap_or_else(|e| fail(&e)));
     }
 
     // Both or neither, each read and the key the certificate's, refused
@@ -491,12 +527,14 @@ fn main() {
         ("--token", cfg.token.as_deref()),
         ("--replication-token", replication_token.as_deref()),
     ] {
-        if value == Some("") {
+        let Some(value) = value else { continue };
+        if value.is_empty() {
             fail(&format!(
                 "{flag} is empty -- a variable given it unset? Give it a value, or leave \
                  the flag out"
             ));
         }
+        given::carried(flag, value).unwrap_or_else(|e| fail(&e));
     }
     match cfg.entry_token.as_deref() {
         Some("") => fail("--entry-token is empty: the entry's mark would be anyone's to make"),
@@ -565,7 +603,7 @@ fn main() {
     if let Some(pem) = &tls_ca {
         fennec_http::dial::trust_ca(pem).unwrap_or_else(|e| fail(&e));
     }
-    for p in &audit_paths {
+    if let Some(p) = &audit_path {
         if let Err(e) = fennec_http::audit::open(std::path::Path::new(p)) {
             fail(&format!("could not open {p}: {e}"));
         }

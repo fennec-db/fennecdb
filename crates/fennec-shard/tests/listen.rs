@@ -4,8 +4,10 @@
 //! use" beside any other suite on the machine, and reads the port off this
 //! line: it has to name the port bound, not the 0 asked for.
 
+use crate::api_dump::{self, Scratch};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 #[test]
@@ -146,6 +148,98 @@ fn a_ca_or_an_audit_log_is_refused_before_tracing_starts() {
         assert!(!said.contains("tracing:"), "{flag}: {said}");
         assert!(!dir.exists(), "{flag}: {said}");
     }
+}
+
+/// A router refusing `args` (2) with nothing made, run in an empty directory:
+/// what it said.
+fn refused(tag: &str, args: &[&str]) -> String {
+    let dir = Scratch::new(
+        std::env::temp_dir().join(format!("fennec-shard-{tag}-{}", std::process::id())),
+    );
+    let args = [&["--listen", "127.0.0.1:0"], args].concat();
+    let exe = Path::new(env!("CARGO_BIN_EXE_fennec-shard"));
+    let (code, said) = api_dump::run_clean(exe, &args, &dir.0);
+    assert_eq!(code, 2, "{args:?}: {said}");
+    api_dump::touched_nothing(&args, &dir.0, &said);
+    said
+}
+
+/// The flags that hold one thing, as fennec-server's: the first `--audit`
+/// took the log and the second stayed empty, and of two origins the last
+/// alone was allowed. The later of any other stands for the one before,
+/// which the kit's units rest on, a deployment's flags put after theirs.
+#[test]
+fn a_flag_that_holds_one_thing_is_refused_a_second_time() {
+    for (flag, why) in [
+        ("--audit", "one file takes the log"),
+        ("--http-cors", "it takes one origin, or * for every one"),
+    ] {
+        let said = refused("twice", &[flag, "one", "--max-body", "1", flag, "two"]);
+        assert!(
+            said.contains(&format!("{flag} a second time: {why}")),
+            "{said}"
+        );
+    }
+    // `--max-body` twice goes on to the start, here refused by the flag after.
+    let said = refused(
+        "later",
+        &["--max-body", "1", "--max-body", "2", "--no-such-flag"],
+    );
+    assert!(said.contains("unknown option: --no-such-flag"), "{said}");
+}
+
+/// A number is read as it is written, or refused naming its range. Shifted
+/// into MiB unasked, a ceiling of 16 EiB was one of 0; and a ceiling of 0,
+/// which reads as none -- as 0 is for `--max-connections` and
+/// `--http-max-answer-bytes` -- refused every request that met it, adding a
+/// node among them. A lease longer than a clock holds was a panic (101).
+#[test]
+fn a_bound_of_0_or_past_its_range_is_refused() {
+    let most = usize::MAX >> 20;
+    let past = (most + 1).to_string();
+    let mib = format!("expects MiB, {most} at most, got `{past}`");
+    for (flag, value, why) in [
+        ("--max-body", "0", "cannot be zero"),
+        ("--fanout-max-rows", "0", "cannot be zero"),
+        ("--fanout-max-bytes", "0", "cannot be zero"),
+        ("--max-body", &past, &mib),
+        ("--fanout-max-bytes", &past, &mib),
+        ("--replication-buffer", &past, &mib),
+        (
+            "--auto-failover",
+            "0",
+            "expects seconds, 1 to 9223372036854775, got `0`",
+        ),
+        (
+            "--auto-failover",
+            "18446744073709551615",
+            "expects seconds, 1 to 9223372036854775, got `18446744073709551615`",
+        ),
+    ] {
+        let said = refused("bounds", &[flag, value]);
+        assert!(said.contains(&format!("{flag} {why}")), "{said}");
+    }
+    let dir = Scratch::new(
+        std::env::temp_dir().join(format!("fennec-shard-most-{}", std::process::id())),
+    );
+    let (most, at) = (most.to_string(), dir.0.join("shard.fennec"));
+    let args = [
+        "--listen",
+        "127.0.0.1:0",
+        "--directory",
+        at.to_str().unwrap(),
+        "--max-connections",
+        "0",
+        "--max-body",
+        &most,
+        "--fanout-max-bytes",
+        &most,
+        "--auto-failover",
+        "9223372036854775",
+    ];
+    let router = api_dump::listening(Path::new(env!("CARGO_BIN_EXE_fennec-shard")), &args);
+    let (status, body) = api_dump::get(router.port, "/_shard/nodes", "");
+    assert_eq!(status, 200, "{body}");
 }
 
 /// What a crash left beside the directory's file -- a compact's image --
