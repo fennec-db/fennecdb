@@ -1900,7 +1900,7 @@ fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
         // A refusal names the claim as the policy wrote it, in its quotes
         // where a name bare is none, not the parameter the rewrite made of
         // it; the last first, `$12` before `$1`.
-        let refused = |e: fennec_core::Error| {
+        let refused = |e: Error| {
             let mut why = format!("the filter: {e}");
             for (k, name) in claims.iter().enumerate().rev() {
                 let bare = name.chars().all(|c| c.is_alphanumeric() || c == '_');
