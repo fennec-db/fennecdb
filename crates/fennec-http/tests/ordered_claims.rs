@@ -807,6 +807,70 @@ fn a_rule_ordering_by_a_value_of_another_kind_gives_no_row() {
     }
 }
 
+/// A rule's list of numbers is read as written, as a statement's is over a
+/// point, a list and a json field: read into a vector's `f32`s, the server
+/// started and refused every read and write held to the rule, 0.2.0 too.
+/// Beside a vector field it is those `f32`s, of a row read, written or shown.
+#[test]
+fn a_rule_s_list_of_numbers_is_read_as_written() {
+    let rules = [
+        "distance(loc, [13, 38]) <= 1000",
+        "loc = [13, 38]",
+        "tags = [16777217, 2]",
+        "meta.at = [16777217, 2.5]",
+        "[1, 3] has level",
+        "cosine(vec, [1, 0]) > 0.5",
+        "vec = [1, 0]",
+        "not ([0, 1] = vec)",
+        "vec != [0, 1] and level > 0",
+        "vec in ([1, 0], [2, 2])",
+    ];
+    let (mut policy, mut setup) = (String::new(), Vec::new());
+    for (i, rule) in rules.iter().enumerate() {
+        policy.push_str(&format!("c{i} read,insert where {rule}\n"));
+        let fields = "loc geo, tags [int], meta json, level int, vec vector<2>";
+        setup.push(format!("create collection c{i} ({fields})"));
+    }
+    let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
+    let n = start(&policy, &setup);
+    let t = n.token(r#"{"sub":"u"}"#);
+    for (i, rule) in rules.iter().enumerate() {
+        let (status, body) = n.query(
+            ROOT,
+            &format!(
+                "put c{i} [{{loc: [13, 38], tags: [16777217, 2], meta: {{at: [16777217, 2.5]}}, \
+                 level: 1, vec: [1, 0]}}, {{loc: [14, 39], tags: [16777216, 2], \
+                 meta: {{at: [16777216, 2.5]}}, level: 2, vec: [0, 1]}}]"
+            ),
+        );
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = n.query(&t, &format!("get c{i} select id"));
+        assert_eq!((status, body.as_str()), (200, r#"[{"id":1}]"#), "{rule}");
+        for (at, status) in [("16777217", 200), ("16777216", 403)] {
+            let (loc, level, vec) = match status {
+                200 => ("[13, 38]", 3, "[1, 0]"),
+                _ => ("[14, 39]", 2, "[0, 1]"),
+            };
+            let row = format!(
+                "insert c{i} {{loc: {loc}, tags: [{at}, 2], meta: {{at: [{at}, 2.5]}}, \
+                 level: {level}, vec: {vec}}}"
+            );
+            let (given, body) = n.query(&t, &row);
+            assert_eq!(given, status, "{rule}: {body}");
+        }
+    }
+    let n = start(
+        "c read(level) where vec = [1, 0]\nc read(tags)\n",
+        &[
+            "create collection c (tags [int], level int, vec vector<2>)",
+            "put c [{level: 1, vec: [1, 0]}, {level: 2, vec: [0, 1]}]",
+        ],
+    );
+    let (status, body) = n.query(&n.token(r#"{"sub":"u"}"#), "get c select level");
+    let shown = r#"[{"level":1},{"level":null}]"#;
+    assert_eq!((status, body.as_str()), (200, shown));
+}
+
 /// Forms that hold no row of another kind: a claim against a claim,
 /// `between` and `not between`, the claim on the left under a `not`, a
 /// path whose value's kind is a row's, a bool field, De Morgan, and two

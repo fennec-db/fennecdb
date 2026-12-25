@@ -82,7 +82,7 @@
 //! off after -- and its plain `get`s are not written straight from the
 //! stored bytes where a column is masked (`query_json`).
 
-use super::{denied, order_of, Bound, Scope, READ};
+use super::{denied, order_of, over, Bound, Scope, READ};
 use fennec_core::prelude::*;
 use fennec_core::query::{
     eval, param_list, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess, MAX_EXPR_DEPTH,
@@ -913,7 +913,13 @@ enum Col {
 /// admits nothing. One answer for a masked row ([`Scope::shown_rows`]) and
 /// a stored one ([`Scope::stored_rows`]), which must show the same.
 #[inline]
-fn admitted(v: &View, maybe: &[String], at: &mut dyn RowAccess, shows: &mut [bool]) -> bool {
+fn admitted(
+    v: &View,
+    schema: Option<&Schema>,
+    maybe: &[String],
+    at: &mut dyn RowAccess,
+    shows: &mut [bool],
+) -> bool {
     let ctx = EvalCtx {
         params: &[],
         registry: registry(),
@@ -931,10 +937,13 @@ fn admitted(v: &View, maybe: &[String], at: &mut dyn RowAccess, shows: &mut [boo
         if !more {
             continue;
         }
-        let admits = r
-            .filter
-            .as_ref()
-            .is_none_or(|f| eval(f, at, &ctx).is_ok_and(|v| truthy(&v)));
+        let admits = r.filter.as_ref().is_none_or(|f| {
+            let is = match schema {
+                Some(s) => over(f, s, at, &ctx),
+                None => eval(f, at, &ctx),
+            };
+            is.is_ok_and(|v| truthy(&v))
+        });
         if !admits {
             continue;
         }
@@ -1127,7 +1136,7 @@ impl Scope {
                     schema: &c.schema,
                     id: row.id,
                 };
-                if !admitted(v, &at.maybe, &mut stored, &mut shows) {
+                if !admitted(v, Some(&c.schema), &at.maybe, &mut stored, &mut shows) {
                     for (b, col) in bytes.iter_mut().zip(&at.cols) {
                         if col.is_some_and(|k| !shows[k]) {
                             *b = &[fennec_core::codec::TAG_NULL];
@@ -1193,7 +1202,7 @@ impl Scope {
                     id: row.id,
                     schema,
                 };
-                if admitted(&v, &maybe, &mut at, &mut shows) {
+                if admitted(&v, schema, &maybe, &mut at, &mut shows) {
                     continue;
                 }
                 for (j, c) in cols.iter().enumerate() {

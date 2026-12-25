@@ -1799,9 +1799,15 @@ fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
             s = &s[at + 5 + len..];
         }
         out.push_str(s);
-        let stmt = fennec_ql::parse_one(&format!("get _ where {out}"))
+        // Its lists of numbers as written, as a statement over a point, a
+        // list or a json field has them (`fennec_ql::parse_for`): read into
+        // a vector's `f32`s, `distance(loc, [13, 38]) <= 1000` started, and
+        // every request held to it was refused.
+        let text = format!("get _ where {out}");
+        let stmt = fennec_ql::parse_one(&text)
+            .and_then(|_| fennec_ql::parse_exact(&text))
             .map_err(|e| format!("the filter: {e}"))?;
-        let Statement::Select(mut sel) = stmt else {
+        let Some(Statement::Select(mut sel)) = stmt.into_iter().next() else {
             unreachable!("a get parses as a select")
         };
         // A rule is its `where`. A clause after it -- `limit`, `order`,
@@ -4412,13 +4418,13 @@ impl Scope {
             };
             if r.transition {
                 // `new.` reads the row after, a bare name the row before.
-                if failed.admits(eval(f, &mut Pair(old, doc, schema), &ctx)) {
+                if failed.admits(over(f, schema, &mut Pair(old, doc, schema), &ctx)) {
                     return Ok(());
                 }
                 continue;
             }
-            before = before || failed.admits(eval(f, &mut Written(old, schema), &ctx));
-            after = after || failed.admits(eval(f, &mut Written(doc, schema), &ctx));
+            before = before || failed.admits(over(f, schema, &mut Written(old, schema), &ctx));
+            after = after || failed.admits(over(f, schema, &mut Written(doc, schema), &ctx));
             if before && after {
                 return Ok(());
             }
@@ -4476,7 +4482,7 @@ impl Scope {
         };
         let mut failed = Unanswered(None);
         for f in granting().filter_map(Bound::using) {
-            if failed.admits(eval(f, &mut Written(doc, schema), &ctx)) {
+            if failed.admits(over(f, schema, &mut Written(doc, schema), &ctx)) {
                 return Ok(true);
             }
         }
@@ -4546,6 +4552,51 @@ fn read(doc: &Document, schema: &Schema, name: &str) -> Result<Value> {
             "field `{name}` in collection `{}`",
             schema.name
         ))),
+    }
+}
+
+/// What `f`, a rule's filter, comes to over `at`, a row of a collection
+/// declared `schema`, as the engine answers it of a row it reads: a list of
+/// numbers beside a vector field is the `f32`s it writes
+/// (`value::compared_vector`). A rule's is kept as written ([`rule`]), and a
+/// vector is equal to no list: `v != [0, 0]` let in the rows it was to keep
+/// out.
+fn over(f: &Expr, schema: &Schema, at: &mut dyn RowAccess, ctx: &EvalCtx) -> Result<Value> {
+    match vectored(f, schema) {
+        Some(f) => eval(&f, at, ctx),
+        None => eval(f, at, ctx),
+    }
+}
+
+/// `e` with each such list its vector; `None` where it holds none, as nearly
+/// every rule does.
+fn vectored(e: &Expr, schema: &Schema) -> Option<Expr> {
+    let read = |x: &Expr, v: &Expr| {
+        let (Expr::Field(f), Expr::Lit(v @ Value::List(_))) = (x, v) else {
+            return None;
+        };
+        let field = schema.field(f.strip_prefix(NEW).unwrap_or(f))?;
+        let vector = matches!(field.ty, DataType::Vector(..));
+        let read = vector.then(|| fennec_core::value::compared_vector(v));
+        read.flatten().map(|v| Expr::Lit(Value::Vector(v)))
+    };
+    let either =
+        |of: &dyn Fn(Box<Expr>, Box<Expr>) -> Expr, a: &Expr, b: &Expr, read: [Option<Expr>; 2]| {
+            let or = |r: Option<Expr>, e: &Expr| Box::new(r.unwrap_or_else(|| e.clone()));
+            let [x, y] = read;
+            (x.is_some() || y.is_some()).then(|| of(or(x, a), or(y, b)))
+        };
+    let below = |a: &Expr, b: &Expr| [vectored(a, schema), vectored(b, schema)];
+    match e {
+        Expr::And(a, b) => either(&Expr::And, a, b, below(a, b)),
+        Expr::Or(a, b) => either(&Expr::Or, a, b, below(a, b)),
+        Expr::Not(a) => vectored(a, schema).map(|a| Expr::Not(Box::new(a))),
+        Expr::Cmp(op, a, b) => either(&|a, b| Expr::Cmp(*op, a, b), a, b, [read(b, a), read(a, b)]),
+        Expr::In(x, items) if items.iter().any(|i| read(x, i).is_some()) => {
+            let read = |i: &Expr| read(x, i).unwrap_or_else(|| i.clone());
+            Some(Expr::In(x.clone(), items.iter().map(read).collect()))
+        }
+        _ => None,
     }
 }
 
