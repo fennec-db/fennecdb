@@ -243,6 +243,11 @@ does not return them.</p>
 </table>
 </div>
 
+<p>A write under <code>/_shard/</code> takes no precondition: none of these
+routes answers a tag, so <code>If-Match</code> or <code>If-None-Match</code>
+on one is refused (<code>400</code>), as on every route but a row's (<a
+href="http-reference.html#conditional">Writing over the row you read</a>).</p>
+
 <p>Placement goes by disk rather than memory: memory counts only the open
 tenants, and which ones are open depends on who asked last.</p>
 

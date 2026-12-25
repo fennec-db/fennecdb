@@ -248,8 +248,9 @@ set, in a release whose notes name it. Nothing is deprecated today.</p>
 
 <p>What one of these routes does not read, it refuses (<code>400</code>, a
 field the collection has not <code>404</code>), before anything is written:
-a name it does not know, one given twice, a value it cannot take. A filter, a limit or a guard written wrong is
-an error to mend, never a request that ran without it.</p>
+a name it does not know, one given twice, a value it cannot take. A filter,
+a limit or a guard written wrong is an error to mend, never a request that
+ran without it.</p>
 
 <div class="tbl">
 <table>
@@ -577,7 +578,8 @@ curl -si -X PATCH http://127.0.0.1:8080/orders/42 \
     <code>If-None-Match</code> on a write to a filter, <code>/all</code>,
     <code>POST /&lt;name&gt;</code>, <code>/_schema</code> or a consumer of
     <code>/_changes</code> is refused (400), never passed over: a write sent
-    as conditional is never made as one that is not. <code>/query</code>, <code>/batch</code> and
+    as conditional is never made as one that is not. <code>/query</code>,
+    <code>/batch</code> and
     <code>/_call</code> refuse <code>If-Match</code> whatever they run, and
     <code>If-None-Match</code> on a write; on a read it is the <a
     href="#polling">poll's</a>.</li>
@@ -1381,8 +1383,9 @@ curl -X PATCH http://127.0.0.1:8080/_changes/consumers/search-index -d '{"since"
     stands (200, with its <code>since</code>), so a relay that creates its
     consumer each time it starts goes on from where it stopped.</li>
   <li><b>Its place is its body's <code>since</code>:</b> another member, or
-    a query string, is refused (400). With no body, <code>{}</code> or
-    <code>null</code> it starts at the last write.</li>
+    a query string, is refused (400). With no body, <code>{}</code> or a
+    <code>since</code> of <code>null</code>, it starts at the last
+    write.</li>
   <li><b>Read once from elsewhere:</b> <code>since</code> beside
     <code>consumer</code> is where that page begins, and the consumer stays
     where it stands.</li>

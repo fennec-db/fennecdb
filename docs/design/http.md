@@ -5184,8 +5184,8 @@ either, so a client written from a node's document calls a router); the
 components -- schemes, parameters, headers, schemas, the refusals -- are one
 JSON string written by hand. No serde: the crate's own escaping, as every
 answer is written. A document is built the first time it is asked, once a
-process (`OnceLock`): 52 KB for a file's server, 73 KB for a node, 55 KB
-for a router.
+process (`OnceLock`): 73 KB for a file's server, 94 KB for a node, 74 KB
+for a router at its version 4.
 
 *No token, the admin routes marked.* The document is the binary's, the same
 for every server of its kind whatever its flags or its data, so it reveals
@@ -5269,10 +5269,13 @@ never paid. Instead:
 - `tests/openapi.rs` (fennec-server) starts a file's server and a tenant
   node under every flag a route is served with, fetches the document each
   serves, makes the fixtures its paths name, and sends every operation --
-  its status line alone, so a stream's head is enough -- each answered
-  neither 404 nor 405; with no token, each operation whose `security` asks
-  one is 401 and one asking none is not (a hook's lists its own 401, its
-  signature's, and is); a GET listing no HEAD answers HEAD 404 or 405; a
+  its answer's head, and its body where that is JSON of a length, so a
+  stream's head is enough -- each answered neither 404 nor 405, by a status
+  the document lists and a JSON that fits its schema there (`unsaid`: the
+  keywords the document writes), a body the document closes sent once more
+  with a member it does not list; with no token, each operation whose
+  `security` asks one is 401 and one asking none is not (a hook's lists its
+  own 401, its signature's, and is); a GET listing no HEAD answers HEAD 404 or 405; a
   page's preflight for the document is 204 with the CORS headers.
   fennec-shard's `tests/openapi.rs` holds a router in front of a node to
   the router's document the same way, a 502 or a 503 refused too (a
