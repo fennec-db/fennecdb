@@ -3,7 +3,7 @@
 // whose queries run on a server loads this and not the module
 // (`@fennecdb/web/client`).
 
-import { BUILT, FennecError, Query, bodyOf, call, checked, declared, ident, nameOf, rowsOf, statementOf, whole } from './builder.js';
+import { BUILT, FennecError, Query, bodyOf, call, checked, declared, fieldsOf, flag, ident, nameOf, only, rowsOf, schemaOf, statementOf, whole } from './builder.js';
 
 // ----------------------------------------------------------- HTTP endpoint
 //
@@ -11,6 +11,12 @@ import { BUILT, FennecError, Query, bodyOf, call, checked, declared, ident, name
 // FennecQL text and `POST /query` takes it as is, so query code moves between
 // wasm and HTTP unchanged. The REST surface (`GET /<name>?year=gte.2024`)
 // is for driverless clients; the builder does not use it.
+
+// What `run`, `batch` and `call` take (`only`): how a statement is sent. A
+// builder's `{ require: 1 }` beside a text was passed over, and two rows
+// deleted where one was to be.
+const RUN = ['idempotencyKey', 'signal', 'wait', 'read', 'after'];
+const SAID = ': the statement itself says the rest, `... require 1`';
 
 /** `Fennec-Wait` for `{ wait }`: milliseconds from 0, 30 000 at most at the server. */
 function held(ms) {
@@ -80,9 +86,9 @@ export class FennecHttp {
    * A copy whose writes carry `key` as their `Idempotency-Key`: sent again
    * after a timeout, a write is answered as it was the first time and not
    * made twice (`replayed` on its answer). One key a write: the same key
-   * with another request is refused (422). What a builder's writes take,
-   * since they reach `run` with no options of their own:
-   * `db.withIdempotencyKey(k).from('orders').insert(order)`.
+   * with another request is refused (422). A builder's write takes the key
+   * as its own option too:
+   * `db.from('orders').insert(order, { idempotencyKey: k })`.
    */
   withIdempotencyKey(key) {
     if (typeof key !== 'string' || !key) throw new FennecError('an idempotency key is a text, not empty');
@@ -119,7 +125,8 @@ export class FennecHttp {
    * that position -- one another client's write answered, handed here --
    * home or near (`Fennec-After`, `Fennec-History`).
    */
-  async run(sql, params = [], opts = {}) {
+  async run(sql, params = [], opts) {
+    opts = only(opts, 'run', RUN, SAID);
     const { body, seq, history, replayed } = await this.#send(
       '/query',
       'application/json',
@@ -158,7 +165,8 @@ export class FennecHttp {
    * again. `{ claims }` is `as {...}`, the claims the call is made with:
    * the server's token alone may say them, a scoped token's are its own.
    */
-  async call(name, args, opts = {}) {
+  async call(name, args, opts) {
+    opts = only(opts, 'call', [...RUN, 'claims']);
     const [sql, params] = call(name, args, opts).toCall();
     const { idempotencyKey, wait, signal, read, after } = opts;
     return this.run(sql, params, { idempotencyKey, wait, signal, read, after });
@@ -189,7 +197,8 @@ export class FennecHttp {
    * `del`s write nothing. A batch of builder queries alone is a read, as is
    * one given `{ read: true }`; `{ after }` as `run`'s.
    */
-  async batch(items, opts = {}) {
+  async batch(items, opts) {
+    opts = only(opts, 'batch', RUN, SAID);
     if (!Array.isArray(items) || items.length === 0) {
       throw new FennecError('batch takes a list of statements: queries, texts or [text, params]');
     }
@@ -289,6 +298,9 @@ export class FennecHttp {
   async #send(path, type, payload, key, also = [], { wait, signal, read, after: named, [AFTER]: after, [BUILT]: built } = {}) {
     const headers = { 'content-type': type };
     if (this.#token) headers.authorization = `Bearer ${this.#token}`;
+    // Empty, as an unset variable or a form's field gives it, it left the
+    // write bare, to be made twice by a retry its caller believed safe.
+    if (key === '') throw new FennecError('an Idempotency-Key is 1 to 255 bytes');
     if (key) headers['idempotency-key'] = key;
     if (wait !== undefined && wait !== null) headers['fennec-wait'] = String(held(wait));
     // A read near: marked for the tenant's read replica in the router's
@@ -597,8 +609,10 @@ export class FennecHttp {
     if (typeof onEvent !== 'function') throw new FennecError('subscribe(collection, shape, onEvent): onEvent must be a function');
     const c = ident(collection, 'collection');
     const q = new URLSearchParams();
-    for (const [k, v] of Object.entries(shape ?? {})) {
+    for (const [k, v] of fieldsOf(shape ?? {}, 'the shape of a subscription')) {
       if (k === 'since') throw new FennecError('subscribe: each stream seeds; `since` is not taken');
+      // Joined by commas, two conditions were one text no row holds.
+      if (Array.isArray(v) && k !== 'select') throw new FennecError(`subscribe: ${k} takes one condition; a list is select's`);
       q.append(k, Array.isArray(v) ? v.join(',') : String(v));
     }
     const qs = q.toString();
@@ -965,8 +979,12 @@ function later(p, q) {
  * and with `migrate` -- and the server's token -- brought to it.
  */
 export function connect(url, opts = {}) {
+  // A schema is changed only by a `true` in the code: `migrate:
+  // process.env.MIGRATE` is the text 'false', which applied it.
+  const how = flag(opts.migrate, 'migrate') ? 'apply' : 'follow';
+  const s = schemaOf(opts);
   const http = new FennecHttp(url, opts);
-  return opts.schema ? checked(http, opts, opts.migrate ? 'apply' : 'follow') : http;
+  return s ? checked(http, opts, how) : http;
 }
 
 /**
