@@ -1268,25 +1268,24 @@ Before a 1.x tag, check:
    `compat.yml` is green on the release commit: `make compat-check`'s
    matrix against the previous release's server and `fennec` and its
    tag's router, and against v0.2.0's (*Two releases beside each other*,
-   under A release) -- a
-   replica, an archiver, `fennec`, a router and a node of either release
-   beside the other's, each working or stopping in words, never reading
-   wrong, and a rolling upgrade under writes losing no acknowledged one --
-   every line of *Every reader upgrades before any primary* driven against
-   the previous release's binaries: its replica, of an `https://` primary
-   too, its node's standby and tenant replica and its archiver following
-   this tree's primary, its `fennec` and server reading what they kept, its
-   router reading a tenant's schema and its node taking a tenant moved onto
-   it or placed on it, running its schedule and answering its hook from the
-   secrets the router copied, each reading what it knows and stopping in
-   words, changing nothing, at what it does not (a sealed file of a later
-   version), and this tree naming what that release writes into an archive
-   it cannot read. `make upgrade-check` (by hand) still passes against the
-   commits before kind 13, its ops and the checksums: what only a reader from
-   before 0.2.0 shows, an older replica stopping by name on a record kind
-   or tag it does not know. The notes name any feature whose first use
-   moves the file format, and say that every reader upgrades before any
-   primary.
+   under A release) -- a replica, an archiver, `fennec`, a router and a
+   node of either release beside the other's, each working or stopping in
+   words, never reading wrong, and a rolling upgrade under writes losing
+   no acknowledged one -- every line of *Every reader upgrades before
+   any primary* driven against the binaries of each: its replica, of an
+   `https://` primary too, its node's standby and tenant replica and its
+   archiver following this tree's primary, its `fennec` and server
+   reading what they kept, its router reading a tenant's schema and its
+   node taking a tenant moved onto it or placed on it, running its
+   schedule and answering its hook from the secrets the router copied,
+   each reading what it knows and stopping in words, changing nothing,
+   at what it does not (v0.2.0's, a file this tree sealed), and this
+   tree naming what v0.2.0 writes into an archive it cannot read. `make
+   upgrade-check` (by hand) still passes against the commits before kind
+   13, its ops and the checksums: what only a reader from before 0.2.0
+   shows, an older replica stopping by name on a record kind or tag it
+   does not know. The notes name any feature whose first use moves the
+   file format, and say that every reader upgrades before any primary.
 5. No asset of the table above is renamed or dropped, nor a target
    archive's format changed: it is `.tar.gz` for all of 1.x
    (docs/design/integrations.md#the-binary-archives-format).
