@@ -27,10 +27,17 @@ target   articles.fennec -> articles
 index    category @hash
 </pre>
 
+<p>An integer column named <code>id</code> becomes each document's id;
+<code>--id</code> names another column, and <code>--id none</code> has
+fennecdb number the rows. An id met twice stops the import, naming it: under
+a key of two columns, <code>(tenant, id)</code>, an <code>id</code> is one
+tenant's alone, and two rows are not one document. So does an id fennecdb
+gave a row that had none, met in a row after it.</p>
+
 <details class="deep"><summary>What the import derives and writes</summary>
-<p>The import derives the schema, the table's integer key becoming each
-document's id, writes the rows in batches and builds the indexes after the
-last, rather than keep them up a row at a time. The collection goes into
+<p>The import derives the schema, writes the rows in batches and builds the
+indexes after the last, rather than keep them up a row at a time. The
+collection goes into
 <code>&lt;into&gt;.fennec</code> unless <code>--file</code> names another, held
 while the import runs as the shell holds a file: one a server has open is
 refused, since two processes writing one file corrupt it. What a crash left
@@ -428,7 +435,9 @@ publication and the slot are made when missing (<code>--publication</code>,
 server needs <code>wal_level = logical</code>, and the table needs an integer
 key that becomes the document id, since a changed row has to be found again.
 It must also be in the replica identity: the primary key, or
-<code>replica identity full</code>.</p>
+<code>replica identity full</code>. It has to be one row's alone: an id the
+copy meets twice stops it, and a row that comes later under an id another row
+holds is written over that one.</p>
 
 <ul>
   <li><b>A row arrives as the copy would have written it.</b> The stream goes

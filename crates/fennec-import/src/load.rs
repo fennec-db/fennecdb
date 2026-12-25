@@ -60,6 +60,11 @@ trait Land {
     fn land(&mut self, stmt: &Statement) -> Result<()>;
     /// The checkpoint that ends a load.
     fn settle(&mut self) -> Result<()>;
+    /// What a source whose ids repeat may be given besides another column
+    /// ([`repeated`]).
+    fn or_none(&self) -> &'static str {
+        ", or give --id none"
+    }
 }
 
 /// A database the load holds whole: the file `fennec import` writes, which
@@ -90,6 +95,10 @@ impl Land for Locked<'_> {
     }
     fn settle(&mut self) -> Result<()> {
         self.write().checkpoint()
+    }
+    /// A follower finds a row again by its key: it takes no `--id none`.
+    fn or_none(&self) -> &'static str {
+        ""
     }
 }
 
@@ -147,6 +156,12 @@ fn load(
     // than a value's.
     let mut held: usize = 0;
     let fields = fields_bytes(&plan);
+    // What the refusal of an id met twice names: the column the ids come
+    // from, and whether a row had none in it.
+    let ids = plan.targets.iter().position(|t| *t == Target::Id);
+    let ids = ids.map_or("id", |i| columns[i].name.as_str());
+    let or_none = db.or_none();
+    let mut unnumbered = false;
     while let Some((values, read)) = src.next_counted()? {
         if opts.limit.is_some_and(|n| rows >= n) {
             break;
@@ -161,16 +176,19 @@ fn load(
             }
         }
         held += bytes;
+        unnumbered |= doc.len() < plan.targets.len();
         batch.push(doc);
         rows += 1;
         if batch.len() >= opts.batch || held >= BATCH_BYTES {
-            flush(db, &opts.into, &mut batch, rows)?;
+            flush(db, &opts.into, &mut batch, rows)
+                .map_err(|e| repeated(e, ids, unnumbered, or_none))?;
             held = 0;
             progress(rows);
         }
     }
     if !batch.is_empty() {
-        flush(db, &opts.into, &mut batch, rows)?;
+        flush(db, &opts.into, &mut batch, rows)
+            .map_err(|e| repeated(e, ids, unnumbered, or_none))?;
         progress(rows);
     }
 
@@ -505,6 +523,10 @@ fn show(v: &Value) -> String {
     }
 }
 
+/// A batch landed as an insert: the load made its collection, so a row
+/// holding an id already is another row of the source, never the caller's.
+/// Put, the second of two was written over the first -- a key of `(tenant,
+/// id)` is a common table's -- while the count said that every row came.
 fn flush(
     db: &mut dyn Land,
     collection: &str,
@@ -516,7 +538,7 @@ fn flush(
     db.land(&Statement::Put {
         collection: collection.to_string(),
         docs,
-        insert: false,
+        insert: true,
         if_absent: false,
         docs_param: None,
         else_set: None,
@@ -538,6 +560,32 @@ fn locate(e: Error, first: u64, last: u64) -> Error {
     match e {
         Error::Type(m) => Error::Type(m + &at),
         Error::Query(m) => Error::Query(m + &at),
+        // The id and the collection holding it: what an insert and a put do,
+        // which the engine adds, is a statement's to choose.
+        Error::Duplicate(m) => {
+            let held = m.rsplit_once(": insert").map_or(&*m, |(held, _)| held);
+            Error::Duplicate(format!("{held}{at}"))
+        }
+        other => other,
+    }
+}
+
+/// The refusal of an id met twice in the source's words: the `column` the
+/// ids come from, and what to give instead. Where a row had none
+/// (`unnumbered`), it may be that row's, which took the next free id, and a
+/// row after it the source gave that one.
+fn repeated(e: Error, column: &str, unnumbered: bool, or_none: &str) -> Error {
+    match e {
+        Error::Duplicate(m) => Error::Duplicate(match unnumbered {
+            false => format!(
+                "`{column}` repeats in the source: {m}. Name a column that does not with \
+                 --id{or_none}"
+            ),
+            true => format!(
+                "`{column}` repeats in the source, or is null in a row that took the next \
+                 free id: {m}. Name a column that does neither with --id{or_none}"
+            ),
+        }),
         other => other,
     }
 }
@@ -743,6 +791,68 @@ mod tests {
             assert_eq!(s.rows, n as u64, "n={n}");
             assert_eq!(count(&db, "m"), n as usize, "n={n}");
         }
+    }
+
+    /// An id met twice stops the load, in the batch it is in or a later
+    /// one, naming the column, the id, the collection and what to give
+    /// instead: put, the second row was written over the first -- a key of
+    /// `(tenant, id)` is a common table's -- and the count said that every
+    /// row came. A row with no id takes the next free one, which a row after
+    /// it may hold: refused too, and said.
+    #[test]
+    fn an_id_met_twice_stops_the_load() {
+        let table = |ids: &[Option<i64>]| {
+            let cols = vec![
+                Column::new("n", DataType::Int, "INTEGER"),
+                Column::new("id", DataType::Int, "INTEGER"),
+            ];
+            let row = |(at, id): (usize, &Option<i64>)| {
+                vec![Value::Int(at as i64), id.map_or(Value::Null, Value::Int)]
+            };
+            Rows::new(cols, ids.iter().enumerate().map(row).collect())
+        };
+        let load = |ids: &[Option<i64>], batch: usize, id: IdSource| {
+            let mut db = Database::new();
+            let mut o = Options::new("m");
+            (o.batch, o.id) = (batch, id);
+            run(&mut table(ids), &mut db, &o)
+                .map(|s| (s.rows as usize, count(&db, "m")))
+                .map_err(|e| e.to_string())
+        };
+        let twice = [Some(1), Some(2), Some(1), Some(3)];
+        for (batch, rows) in [(100, "rows 1-4"), (2, "rows 3-4"), (1, "row 3")] {
+            assert_eq!(
+                load(&twice, batch, IdSource::Auto).unwrap_err(),
+                format!(
+                    "duplicate: `id` repeats in the source: `m` holds a document 1 already \
+                     ({rows}). Name a column that does not with --id, or give --id none"
+                )
+            );
+        }
+        let null = [Some(1), None, Some(2)];
+        assert_eq!(
+            load(&null, 100, IdSource::Auto).unwrap_err(),
+            "duplicate: `id` repeats in the source, or is null in a row that took the next \
+             free id: `m` holds a document 2 already (rows 1-3). Name a column that does \
+             neither with --id, or give --id none"
+        );
+        // A null no row's id meets, another column's ids and none at all.
+        assert_eq!(
+            load(&[Some(1), None, Some(3)], 1, IdSource::Auto),
+            Ok((3, 3))
+        );
+        assert_eq!(load(&twice[..2], 1, IdSource::Auto), Ok((2, 2)));
+        for ids in [&twice[..], &null[..]] {
+            assert_eq!(
+                load(ids, 2, IdSource::Generated),
+                Ok((ids.len(), ids.len()))
+            );
+        }
+        // A follower finds a row again by its key: it takes no `--id none`.
+        let db = std::sync::RwLock::new(Database::new());
+        let copied = run_locked(&mut table(&twice), &db, &Options::new("m"), &mut |_| {});
+        let e = copied.unwrap_err().to_string();
+        assert!(e.ends_with("Name a column that does not with --id"), "{e}");
     }
 
     fn where_expr(src: &str) -> Expr {

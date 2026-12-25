@@ -483,6 +483,36 @@ fn a_stopped_follower_lets_its_slot_go() {
     drop_slot_at(&at, t);
 }
 
+/// A copy whose ids repeat -- a key of `(tenant, id)`, `id` one tenant's
+/// alone -- is refused naming the id and leaves no collection: put, the
+/// second row was written over the first, and the follower went on.
+#[test]
+#[ignore]
+fn a_copy_whose_ids_repeat_is_refused() {
+    let t = "fennec_follow_repeated";
+    forget_slot(&url(), t);
+    for q in [
+        format!("drop publication if exists {t}"),
+        format!("drop table if exists {t}"),
+        format!("create table {t} (tenant int, id int, who text, primary key (tenant, id))"),
+        format!("insert into {t} values (1, 1, 'a'), (2, 1, 'b'), (2, 2, 'c')"),
+    ] {
+        sql(&q);
+    }
+    let mut f = Follower::start(t, Arc::new(RwLock::new(Database::new())));
+    let e = f.thread.take().unwrap().join().unwrap().unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "duplicate: `id` repeats in the source: `{t}` holds a document 1 already \
+             (rows 1-3). Name a column that does not with --id"
+        )
+    );
+    assert!(f.db.read().unwrap().collection(t).is_err());
+    sql(&format!("drop table {t}"));
+    drop_slot(t);
+}
+
 #[test]
 #[ignore]
 fn a_copy_cut_short_is_made_again() {
