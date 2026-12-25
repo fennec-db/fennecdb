@@ -1013,6 +1013,8 @@ def _params(params: Any) -> list:
     """A statement's parameters, `$1` first; `None` is none, and so is `{}`,
     a wrapper's default, which holds nothing to misread. A set has no first:
     its items were `$1` and `$2` in whichever order it gave them."""
+    if isinstance(params, list):
+        return params
     if isinstance(params, (set, frozenset)):
         raise TypeError("params is a list of values, not a set, which has no order")
     if params is None or (isinstance(params, Mapping) and not params):
