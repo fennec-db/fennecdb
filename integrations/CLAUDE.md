@@ -88,9 +88,10 @@ ended with nothing committed (a cancel, which Electrobun reports as a load
 finished) is loaded again on that event, never a timer, at most three times
 (`loadAgainIfDropped`, `checks/firstload.mjs`). On Windows one that lost its
 script or its stylesheet as it loaded, blank for good, is loaded again on that
-file's own `error`, as bounded and never once it has loaded
-(`loadAgainIfLost`, `checks/lostfile.mjs`); not on WebKit, which hands the next
-document the preload that failed. No path or link the app hands the system goes through a
+file's own `error`, as bounded, and only for a file of the studio's own that
+the page's HTML names, never one a proxy wrote into it nor a view's stylesheet,
+lost under a person at work (`loadAgainIfLost`, `checks/lostfile.mjs`); not on
+WebKit, which hands the next document the preload that failed. No path or link the app hands the system goes through a
 shell: on Linux `xdg-open` with an argument vector, never Electrobun's `openExternal` or `showItemInFolder`
 (`opener.ts`, `checks/opener.mjs`). One instance a user listens where only
 that user can (`instance.ts`). A `.fennec` double-clicked on Windows or Linux

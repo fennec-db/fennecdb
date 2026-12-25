@@ -1645,24 +1645,43 @@ has.
   Nothing kept says it was that. What would is in the reports from now on:
   every file waiting lost at one moment, or one alone.
 
-  On Windows the app loads such a page again (`loadAgainIfLost`,
-  lostfile.ts). The preload hears the `error` of each script and link of the
-  page and says it over the event bridge; the main process loads the page
-  again for its script or its stylesheet, once a document and at most three
-  times a window, and only while the document loads: past that a person may be
-  at work in it, and the studio answers for what it fetches itself. In Chrome
-  a page that lost `app.js`, a module or its stylesheet once drew from its
-  second document, 36 times of 36. Not on macOS and Linux, where it was not
-  seen. There WebKit keeps a preload that failed in its memory cache and hands
-  it to the documents after it (`SubresourceLoader::didFail` lets go only of
-  what is no preload), and the studio's modules are preloads: the test
-  variant's window on macOS 26.7.3 loaded its page four times within 0.2 s and
-  asked for `app.js` in the first alone, by a load as by `location.reload()`.
-  With the `modulepreload`s taken out of the page the same guard had the
-  studio there 156 ms after the load again. WebKit's main asks again since
-  1e726acd0e (10 October 2026): once the systems' WebKits hold it, the guard
-  can serve there too. Rejected: a load again on a timer (a slow page would be
-  loaded again under itself), the count kept in the page (its server's page
+  On Windows the app loads such a page again (`loadAgainIfLost`, lostfile.ts).
+  The preload hears the `error` of each script and link of the page and says it
+  over the event bridge; the main process loads the page again for a script or
+  a stylesheet of the studio's own that its HTML names, once a document and at
+  most three times a window. It does so by `location.reload()`, as the late
+  preload's guard does: the view and the collection open are in the page's
+  address, so a page that loses its script at a person's own F5 comes back to
+  them, where the studio's own address opened its rows. In Chrome a page that
+  lost `app.js`, a module or its stylesheet once drew from its second document,
+  36 times of 36.
+
+  Two files raise the same `error` and need nothing. One is another origin's:
+  Cloudflare writes its Web Analytics' script into the pages of a server it
+  proxies, by default, and the studio's CSP refuses it. Such a page, with every
+  file of its own, was loaded again three times at every open, and drawn for
+  good 1.9 s after it was asked for instead of 0.6 (Chrome 159, the server 100
+  ms away). The other is the views' stylesheet, which the studio links itself
+  when the first view is opened: a person is at work by then, and lost what
+  they had typed. No event of the document's tells that one from the page's
+  own, so the elements the HTML names are noted once it is read, before the
+  studio's script runs. Rejected: asking until `load` alone, which waits for
+  the font too, the studio in use meanwhile; and until DOMContentLoaded, after
+  which Chrome raises the `error` of the page's own stylesheet where that was
+  the last file to go (8 pages of 8 left without it).
+
+  Not on macOS and Linux, where it was not seen. There WebKit keeps a preload
+  that failed in its memory cache and hands it to the documents after it
+  (`SubresourceLoader::didFail` lets go only of what is no preload), and the
+  studio's modules are preloads: the test variant's window on macOS 26.7.3
+  loaded its page four times within 0.2 s and asked for `app.js` in the first
+  alone, by a load as by `location.reload()`. With the `modulepreload`s taken
+  out of the page the same guard had the studio there 156 ms after the load
+  again. WebKit's main asks again since 1e726acd0e (10 October 2026): once the
+  systems' WebKits hold it, the guard can serve there too, for the script:
+  WebKit draws the studio without waiting for its stylesheet, so a page that
+  lost that one is in use. Rejected: a load again on a timer (a slow page would
+  be loaded again under itself), the count kept in the page (its server's page
   could undo it), and a load again for a module's preload lost alone (the
   script asks for that module again). Left open: words in the studio's own page
   for a script that did not come, which would serve a browser's tab too.
