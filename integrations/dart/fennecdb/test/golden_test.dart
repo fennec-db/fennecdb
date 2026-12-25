@@ -435,6 +435,51 @@ void main() {
     await db.close();
   });
 
+  // Inside a value there is no text for it to be, nor as a filter's: each is
+  // refused by the word a caller wrote, by the builder and by a run's
+  // parameters, and nothing is written.
+  test("what is the statement's text is no value", () async {
+    final db = await Fennec.memory();
+    await db.execute('create collection docs (n int, at timestamp, meta json)');
+    final docs = db.from('docs');
+    expect(await docs.insert({'id': 1, 'n': 1}), 1);
+    final kept = await db.query('get docs');
+    for (final (v, what) in <(Object, String)>[
+      (Computed.expr('now()'), 'an expr() where a plain value goes'),
+      (Computed.countDistinct('n').as('c'), 'an expr() where a plain value goes'),
+      (Computed.inc(1), 'an inc() where a plain value goes'),
+      (Cond.raw('n = 1'), 'a condition where a plain value goes'),
+      (Param(1), 'a param() inside a value'),
+      (Query.from('docs'), "a query is one only as an `in`'s list"),
+    ]) {
+      final refused = throwsA(isA<FennecException>()
+          .having((e) => e.message, 'message', 'this object cannot be used as a fennecdb value ($what)'));
+      for (final (i, make) in <Future<Object?> Function()>[
+        () async => docs.toInsert({
+              'meta': [v]
+            }),
+        () async => docs.where('id', 1).toUpdate({
+              'meta': {'at': v}
+            }),
+        () async => docs.where('at', '=', [v]).toDelete(),
+        () async => Call('stamp', args: {
+              'at': [v]
+            }),
+        () => db.run('put docs {id: 1, meta: \$1}', [v]),
+        () => db.run('put docs \$1', [
+              [
+                {'id': 1, 'meta': v}
+              ]
+            ]),
+      ].indexed) {
+        await expectLater(make, refused, reason: '$what $i');
+      }
+    }
+    expect(await db.query('get docs'), kept);
+    expect(await docs.where('id', 1).update({'n': Computed.inc(1), 'at': Computed.expr('now()')}), 1);
+    await db.close();
+  });
+
   test('a query is a value to branch from', () {
     final b = Query.from('articles').where('year', '>=', 2024);
     expect(b.toFennecQL().text, 'get articles where year >= \$1');

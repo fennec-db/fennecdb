@@ -303,8 +303,25 @@ String _exprText(Computed v, _Bind bind, String what) {
       ..write(bind(v._params[i], what));
   }
   if (pieces.length - 1 != v._params.length) throw _refuse('expr(): too many parameters given');
-  return (out..write(pieces.last)).toString();
+  return _ended((out..write(pieces.last)).toString());
 }
+
+/// A raw's or an expr's text, a comment at its end closed with its line: over
+/// what the builder writes after it, it took an update's `require`, and the
+/// parenthesis a raw stands in.
+String _ended(String text) => text.contains('--') || text.contains('#') ? '$text\n' : text;
+
+/// What a refusal says of a value that is a part of the statement's text, or
+/// is bound where a whole value stands and never from inside a list or a json
+/// value: every builder's words (builder-golden.json). Null for any other.
+String? notText(Object? v) => switch (v) {
+      Param() => ' (a param() inside a value)',
+      Query() => " (a query is one only as an `in`'s list)",
+      Computed(_sql: null) => ' (an inc() where a plain value goes)',
+      Computed() => ' (an expr() where a plain value goes)',
+      Cond() => ' (a condition where a plain value goes)',
+      _ => null,
+    };
 
 /// A select item or a group key as text, an expression's values bound.
 String _columnText(Object c, _Bind bind) {
@@ -488,12 +505,12 @@ String _render(Node c, _Bind bind, [String? parent]) {
       ..write(bind(c.values[i], 'raw'));
   }
   if (pieces.length - 1 != c.values.length) throw _refuse('raw(): too many parameters given');
-  out.write(pieces.last);
+  final text = _ended((out..write(pieces.last)).toString());
   // Beside another condition it is one of its own: an `or` in it, bare, took
   // the rows the other had left out -- `del docs where owner = $1 and x = $2
-  // or x = $3` was every owner's -- and a clause or a comment in it ends at
-  // the parenthesis.
-  return parent == null ? '$out' : '($out)';
+  // or x = $3` was every owner's -- and a clause in it is refused where the
+  // parenthesis closes.
+  return parent == null ? text : '($text)';
 }
 
 // Whether a condition reads only the collections it names: a `raw` fragment

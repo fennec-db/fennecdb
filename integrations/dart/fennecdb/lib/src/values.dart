@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
 import 'fennec.dart';
-import 'query.dart' show Param;
+import 'query.dart' show notText;
 
 /// A value as it goes into the parameters: a [DateTime] as the text
 /// JavaScript's `toISOString` writes -- UTC, to the millisecond -- which the
@@ -23,13 +23,8 @@ Object? normalize(Object? v, [String? what, String member = 'value']) => switch 
       DateTime() => iso(v),
       Map() => {for (final e in v.entries) e.key.toString(): normalize(e.value, what, e.key.toString())},
       Iterable() => [for (final x in v) normalize(x, what, member)],
-      // A param is bound where a whole value stands, never from inside a
-      // list or a json value; every builder refuses it in these words
-      // (builder-golden.json).
-      Param() => throw FennecException(
-          FennecCode.builder, 'this object cannot be used as a fennecdb value (a param() inside a value)'),
-      _ =>
-        throw FennecException(FennecCode.builder, 'this object cannot be used as a fennecdb value: ${v.runtimeType}'),
+      _ => throw FennecException(
+          FennecCode.builder, 'this object cannot be used as a fennecdb value${notText(v) ?? ': ${v.runtimeType}'}'),
     };
 
 /// What a NaN or an infinity is refused with, in every builder's words: JSON
