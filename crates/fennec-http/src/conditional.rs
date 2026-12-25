@@ -164,7 +164,8 @@ fn refused_write(req: &Request, sent: u8) -> Option<Response> {
     match crate::waits::named(req) {
         Ok(wait) if wait.is_none_or(|w| w.is_zero()) => None,
         Ok(_) => Some(off_row(&format!(
-            "Fennec-Wait holds a `set` or a `del` of /query, /batch or /_call, never a {}",
+            "Fennec-Wait holds a `set` or a `del` sent to /query, /batch or /_call, never a {} \
+             of rows",
             req.method.name()
         ))),
         Err(why) => Some(off_row(why)),

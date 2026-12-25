@@ -727,8 +727,8 @@ fn a_rest_write_is_not_held() {
     ] {
         let a = send(method, target, body, &[("Fennec-Wait", "5000")]);
         let words = format!(
-            "{{\"error\":\"Fennec-Wait holds a `set` or a `del` of /query, /batch or /_call, \
-             never a {method}\"}}"
+            "{{\"error\":\"Fennec-Wait holds a `set` or a `del` sent to /query, /batch or /_call, \
+             never a {method} of rows\"}}"
         );
         assert_eq!((a.status, a.body), (400, words), "{method} {target}");
         for wait in ["soon", "-5", "1.5", ""] {

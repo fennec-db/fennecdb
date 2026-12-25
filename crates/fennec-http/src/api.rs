@@ -321,12 +321,19 @@ const POST_ROWS: &str = "POST /<name>";
 
 /// The refusal of a clause's word in the query string of a write by a
 /// filter: `DELETE /t?status=eq.old&limit=1` deleted every old row, and
-/// `count=eq.2` was a filter on a field of that name, dropped.
+/// `count=eq.2` was a filter on a field of that name, dropped. The two by
+/// which FennecQL's `set` and `del` pick their rows say where that is written.
 #[cold]
 fn clause_of_a_write(word: &str) -> Error {
+    let picks = match word {
+        "order" | "limit" => {
+            "; a `set` or a `del` at /query picks its rows, `del t where .. order .. limit 1`"
+        }
+        _ => "",
+    };
     Error::Query(format!(
         "`{word}` is a read's clause: a PATCH, a PUT or a DELETE takes filters alone \
-         (a field of that name is filtered in `where=`)"
+         (a field of that name is filtered in `where=`){picks}"
     ))
 }
 

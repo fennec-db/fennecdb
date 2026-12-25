@@ -1304,9 +1304,15 @@ fn a_write_by_a_filter_takes_no_clause() {
     for word in [
         "select", "order", "limit", "offset", "count", "lookup", "group", "facet",
     ] {
+        let picks = match word {
+            "order" | "limit" => {
+                "; a `set` or a `del` at /query picks its rows, `del t where .. order .. limit 1`"
+            }
+            _ => "",
+        };
         let words = format!(
             "`{word}` is a read's clause: a PATCH, a PUT or a DELETE takes filters alone \
-             (a field of that name is filtered in `where=`)"
+             (a field of that name is filtered in `where=`){picks}"
         );
         for (method, body) in [("DELETE", None), ("PATCH", set), ("PUT", set)] {
             for target in [
