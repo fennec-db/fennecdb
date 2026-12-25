@@ -1491,6 +1491,27 @@ fn a_standbys_copy_its_node_deleted_is_not_noted_as_left() {
     assert_eq!(files_left(port), 0);
 }
 
+/// Nor is a deleted tenant's, its follow recorded by a pair: gone with the
+/// `DELETE`, its node is asked nothing more of it.
+#[test]
+fn a_deleted_tenants_standby_is_asked_for_its_copy_once() {
+    let n1 = node("wq1");
+    let n2 = node_of("wq2", Some(n1.port));
+    let (p1, p2) = (Proxy::to(n1.port), Proxy::to(n2.port));
+    let (port, _) = router_over(Directory::in_memory(), false);
+    put_node(port, "n1", &p1.addr, "wq1", "");
+    put_node(port, "n2", &p2.addr, "wq2", "");
+    create_acme(port);
+    let said = pair(port, "n1", &p1.addr, "wq1", "n2");
+    assert!(said.contains(r#""unreplicated":[]"#), "{said}");
+    p2.arm("GET /_health", Act::Cut, usize::MAX);
+    let (status, body) = call(port, "DELETE", "/_shard/tenants/acme", "");
+    assert_eq!(status, 204, "{body}");
+    assert!(!n2.holds("acme"));
+    assert_eq!(p2.seen("GET /_health"), 0);
+    assert_eq!(files_left(port), 0);
+}
+
 /// The delete takes back the file the router recorded, no other: one put on
 /// n2 by hand since, under the name, carries another identity, and is kept
 /// and reported for an operator, its rows in place.
@@ -2756,7 +2777,9 @@ fn a_pairs_source_left_frozen_and_failed_over_is_its_standbys_copy_again() {
     let (n2, n3) = (node_of("pf2", Some(n1.port)), node("pf3"));
     let p1 = Proxy::to(n1.port);
     let at = |n: &Node| format!("127.0.0.1:{}", n.port);
-    let (port, _) = router_over(Directory::in_memory(), false);
+    let dir = Directory::in_memory();
+    let db = Arc::clone(dir.db());
+    let (port, _) = router_over(dir, false);
     put_node(port, "n1", &p1.addr, "pf1", "");
     put_node(port, "n2", &at(&n2), "pf2", "");
     put_node(port, "n3", &at(&n3), "pf3", "");
@@ -2779,6 +2802,9 @@ fn a_pairs_source_left_frozen_and_failed_over_is_its_standbys_copy_again() {
         let said = pair(port, "n2", &at(&n2), "pf2", "n1");
         assert!(said.contains(r#""unreplicated":[]"#), "{time}: {said}");
         reads(back.port, "acme", "get notes select title", "\"two\"");
+        let recorded = Directory::load(Arc::clone(&db)).unwrap();
+        let named = recorded.placed_instance("acme", "n1");
+        assert_eq!(named, back.tenants.instance("acme"), "{time}");
     }
     let (status, body) = call(port, "POST", "/_shard/nodes/n2/failover", "");
     assert_eq!(status, 200, "{body}");
