@@ -1138,8 +1138,9 @@ fn every_tenant(
 }
 
 /// What `restore --tenants` did, tenant by tenant, from a directory's root
-/// or a bucket's: 1 where a tenant failed, where none of those there was
-/// restored, or the root could not be read.
+/// or a bucket's: 1 where a tenant failed, where none was restored and the
+/// moment asked for is before one's archive began, or the root could not be
+/// read. A node its tenants had all left by then held none: 0.
 fn restored_tenants(
     out: &str,
     done: std::io::Result<Vec<(String, node_archive::Restoring)>>,
@@ -1153,6 +1154,7 @@ fn restored_tenants(
         }
     };
     let (mut restored, mut passed, mut failed) = (0, 0, 0);
+    let mut not_yet = 0;
     for (name, outcome) in &done {
         match outcome {
             node_archive::Restoring::Restored(seq, from) if from == name => {
@@ -1170,6 +1172,7 @@ fn restored_tenants(
             node_archive::Restoring::NotYet => {
                 println!("{name}: archived only from after then, passed over");
                 passed += 1;
+                not_yet += 1;
             }
             node_archive::Restoring::LetGo(first) => {
                 eprintln!(
@@ -1186,7 +1189,7 @@ fn restored_tenants(
         }
     }
     println!("{out}: {restored} tenants restored, {passed} passed over, {failed} failed");
-    match (restored, passed, failed) {
+    match (restored, not_yet, failed) {
         // A moment before the root's first is refused of one database's
         // archive too.
         (0, 1.., 0) => {
