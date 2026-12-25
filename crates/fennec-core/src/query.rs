@@ -4833,27 +4833,26 @@ impl Expr {
     }
 }
 
-/// A text's parameters held to those it names: a list longer than its
-/// highest `$n` is refused, where `insert docs $1` handed `[a, b]` wrote `a`
-/// and said nothing of `b`, and `del docs where s != '$1'`, whose `$1` is a
-/// text, took every row. Asked once of a whole text, by each way in that is
-/// handed one with a list of its own -- `/query`, a page's and an app's run
-/// -- and never of one of its statements, which name each a part of it, nor
-/// of a batch's, whose statements may share a list.
-pub fn none_spare(text: &[Statement], params: &[Value]) -> Result<()> {
-    if params.is_empty() {
-        return Ok(());
-    }
-    let named = text.iter().map(Statement::max_param).max().unwrap_or(0);
-    match params.len() > named {
-        true => Err(spare(params.len(), named)),
+/// A text's list of parameters, `given` of them, held to the highest `$n`
+/// it names: a longer one is refused, where `insert docs $1` handed `[a, b]`
+/// wrote `a` and said nothing of `b`, and `del docs where s != '$1'`, whose
+/// `$1` is a text, took every row. Asked once of a whole text, by each way
+/// in that is handed one with a list of its own -- `/query`, a page's and an
+/// app's run -- and never of one of its statements, which name each a part
+/// of it, nor of a batch's, whose statements may share a list. `named` is
+/// `Statement::max_param`'s, or the text's tokens'
+/// (`fennec_ql::parse_naming`).
+#[inline]
+pub fn none_spare(named: usize, given: usize) -> Result<()> {
+    match given > named {
+        true => Err(spare(named, given)),
         false => Ok(()),
     }
 }
 
 #[cold]
 #[inline(never)]
-fn spare(given: usize, named: usize) -> Error {
+fn spare(named: usize, given: usize) -> Error {
     let given = match given {
         1 => "1 parameter was".to_string(),
         n => format!("{n} parameters were"),

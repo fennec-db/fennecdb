@@ -594,6 +594,16 @@ fn near_is_a_post_endpoint() {
     assert_eq!(rows(&r.body), 1);
     assert!(r.body.contains("wasm guide"), "{}", r.body);
 
+    // The body's own compares a field with its kind alone, as any `where`.
+    let bad = r#"{"vector":[1.0,0.0,0.0],"where":"year < '2024'"}"#;
+    let r = call(h.port, "POST", "/articles/near", Some(bad));
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(
+        r.body.contains("`year` is int, and '2024' is text"),
+        "{}",
+        r.body
+    );
+
     // `field` is optional with a single vector field, and a wrong type is rejected.
     let r = call(
         h.port,
@@ -2432,9 +2442,12 @@ fn a_parameter_no_text_names_is_refused_but_in_a_batch() {
             "4 parameters were given and the text names 2",
         ),
     ] {
-        let r = post(&format!(r#"{{"query":"{sql}","params":{params}}}"#));
-        assert_eq!(r.status, 400, "{sql}: {}", r.body);
-        assert!(r.body.contains(says), "{sql}: {}", r.body);
+        // Counted as its text is read, then as its kept statement is.
+        for _ in 0..2 {
+            let r = post(&format!(r#"{{"query":"{sql}","params":{params}}}"#));
+            assert_eq!(r.status, 400, "{sql}: {}", r.body);
+            assert!(r.body.contains(says), "{sql}: {}", r.body);
+        }
     }
     assert_eq!(post(r#"{"query":"get articles order id"}"#).body, before);
     // As many as the highest named, whichever it names; and none.

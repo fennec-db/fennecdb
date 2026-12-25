@@ -889,8 +889,10 @@ runs each statement through the same call, so it is told by the block it
 opened (`Database::in_block`), and a page's batch holding a `compact`,
 which runs its statements each on its own, is counted a statement at a time.
 A native replica's text of two writes goes as two `/batch` lines, each with
-the whole list, and stands. The highest is `Statement::max_param`'s, a walk
-of the statement made only where parameters came.
+the whole list, and stands. The highest is the text's tokens'
+(`fennec_ql::parse_naming`), or, where a server kept the statement and reads
+no text, `Statement::max_param`'s walk of it, made only where parameters
+came: 2.7 KB of the browser module, which the tokens take 0.1 of.
 
 ## alter collection
 

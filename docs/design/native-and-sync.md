@@ -376,10 +376,10 @@ management. So `fennec_abi::sync` does no I/O -- a binding feeds it events
 `URLSession`, `HttpURLConnection` (Android's and the JVM's, one loop for
 both) or `dart:io`'s `HttpClient`, every event handed to the core in turn on
 one serial queue so a stream's bytes stay in order and no action outruns
-its cancel. What it is handed
-at its start and in a signal is read whole or refused (`shape::only`): a
-member it does not take, a `token` or a flag of another type, a signal that
-says nothing, a shape's `select` of no field or a field's `{}`. A shape's
+its cancel. What it is handed at its start and in a signal is read whole or
+refused (`shape::only`): a member it does not take, a `token` or a flag of
+another type, a signal that says nothing, a shape's `select` of no field or
+a field's `{}`. A shape's
 `were` was no filter, so every row landed on the device, and `{"onlin":
 false}` left the sync online, each told nothing. The `seed` is 32
 hexadecimal digits or the start is refused (`SEED`): what was missing or not
@@ -389,8 +389,9 @@ and one device started again was answered its earlier writes, its later ones
 lost with a status saying all was well. That a start needs a new one cannot
 be seen from here, so fennec.h says it; a seed of the library's own can come
 in a 1.x, a missing one being refused. Porting `FennecSync` would have been
-three more copies of the optimistic writes, the key reconciliation and the cursors, tested apiece;
-here the logic is once, held to the scenario file (below), and each
+three more copies of the optimistic writes, the key reconciliation and the
+cursors, tested apiece; here the logic is once, held to the scenario file
+(below), and each
 binding's loop is a page. A write
 through `fennec_query` to a shape's collection is the sync's
 (`Sync::claims`, `write`): applied to the replica with what puts it back,

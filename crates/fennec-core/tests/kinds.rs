@@ -792,7 +792,7 @@ fn a_typed_field_is_ordered_beside_its_kind_alone() {
                         continue;
                     }
                     let given = match *written {
-                        "[1, 2]" if given != "$1" => "the value beside it",
+                        "[1, 2]" if given != "$1" => "[1,2]",
                         _ => given,
                     };
                     let why = match (ty, v) {

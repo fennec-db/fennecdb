@@ -17,8 +17,9 @@ pub mod parser;
 pub mod sqltypes;
 
 pub use parser::{
-    parse, parse_exact, parse_facet_list, parse_for, parse_group_list, parse_one, parse_one_for,
-    parse_select_list, reading, spans, Reading, Refusal, Rest, SelectList, MAX_EXPR_DEPTH,
+    parse, parse_exact, parse_facet_list, parse_for, parse_group_list, parse_naming, parse_one,
+    parse_one_for, parse_select_list, reading, spans, Reading, Refusal, Rest, SelectList,
+    MAX_EXPR_DEPTH,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use parser::{parse_one_listing, read_listed, Listing};
@@ -706,10 +707,16 @@ mod tests {
     }
 
     /// The parameter count in the `Describe` response comes from here; since
-    /// `$n` is stored zero-based, it was once reported one too low.
+    /// `$n` is stored zero-based, it was once reported one too low. The
+    /// text's own count, off its tokens, is the tree's.
     #[test]
     fn param_count_is_highest_dollar_number() {
-        let n = |q: &str| parse_one(q).unwrap().max_param();
+        let n = |q: &str| {
+            let (stmts, named) = parse_naming(q).unwrap();
+            let walked = stmts.iter().map(Statement::max_param).max();
+            assert_eq!(walked, Some(named), "{q}");
+            named
+        };
         assert_eq!(n("get t select a"), 0);
         assert_eq!(n("get t where y >= $1"), 1);
         assert_eq!(n("get t where y >= $1 and a ~ $2"), 2);
@@ -738,6 +745,9 @@ mod tests {
         assert_eq!(n("set t {a: 1} order a limit $3"), 3);
         assert_eq!(n("del t where a = $1 order a limit $2"), 2);
         assert_eq!(n("get t where a in (get u select b limit $7)"), 7);
+        assert_eq!(n("put t $1 if absent; set t {a: $3}; get t limit $2"), 3);
+        // A text in quotes is one, and a comment none.
+        assert_eq!(n("get t where a = '$1' -- as $2"), 0);
     }
 
     /// `limit`, `offset` and a facet's `top` take a parameter wherever they

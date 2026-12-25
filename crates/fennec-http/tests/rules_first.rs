@@ -305,6 +305,19 @@ fn a_field_ordered_beside_another_kind_is_refused_on_every_route() {
                 "{method} {target}: {body}"
             );
         }
+        // Read from its kept statement as from its text, one too long to
+        // keep, and however its comparison is spelled.
+        let long = format!("get notes where n < $1 and body != '{}'", "x".repeat(1100));
+        for sql in [long.as_str(), "get notes where n BETWEEN $1 and 5"] {
+            for _ in 0..2 {
+                let (status, body) = n.call(token, "POST", "/query", &line(sql));
+                assert_eq!(status, 400, "{sql}: {body}");
+                assert!(
+                    body.contains("`n` is int, and $1 is text: `"),
+                    "{sql}: {body}"
+                );
+            }
+        }
         // Its own kind is asked nothing, and the token's rules stay its own.
         let (status, body) = n.query(token, "get notes where n < 5 and body < 'z' select id");
         assert_eq!((status, body.trim()), (200, r#"[{"id":2}]"#), "{token}");

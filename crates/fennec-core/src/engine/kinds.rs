@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::query::{CmpOp, Column, Expr, Facet, Lookup, Named, Select, Sort, Statement};
 use crate::schema::Schema;
 use crate::value::{DataType, Value};
+use std::cell::Cell;
 
 impl Database {
     /// Each comparison by order in `stmt` held to the kind of its typed side
@@ -43,6 +44,7 @@ impl Database {
             of: &of,
             params,
             named,
+            met: Cell::new(false),
         };
         asked.statement(stmt)
     }
@@ -58,6 +60,7 @@ impl Database {
             of: &of,
             params: &[],
             named: &placed,
+            met: Cell::new(false),
         };
         let rows: &[&str] = &["new.", "old."];
         let row = Over::row(collection);
@@ -72,24 +75,23 @@ pub fn kinds_held_over(schema: &Schema, filter: &Expr) -> Result<()> {
         of: &|c| (c == schema.name).then_some(schema),
         params: &[],
         named: &placed,
+        met: Cell::new(false),
     };
     asked.expr(&Over::row(&schema.name), filter)
 }
 
-/// Whether [`Database::kinds_held`] would look at a collection for `stmt`:
-/// what a caller about to change the statement keeps it for, as it was sent,
-/// and nearly every statement holds none.
-pub fn compares_kinds(stmt: &Statement, params: &[Value]) -> bool {
-    let looked = std::cell::Cell::new(false);
+/// Whether `stmt` compares anything with a value by order, and so has what
+/// [`Database::kinds_held`] asks, whatever its parameters hold: what a
+/// caller about to change the statement keeps it for, as it was sent. Nearly
+/// none does.
+pub fn compares_kinds(stmt: &Statement) -> bool {
     let asked = Asked {
-        of: &|_| {
-            looked.set(true);
-            None
-        },
-        params,
+        of: &|_| None,
+        params: &[],
         named: &placed,
+        met: Cell::new(false),
     };
-    asked.statement(stmt).is_err() || looked.get()
+    asked.statement(stmt).is_err() || asked.met.get()
 }
 
 /// `$1`, as a statement's text names its first parameter.
@@ -103,6 +105,8 @@ struct Asked<'a> {
     of: &'a dyn Fn(&str) -> Option<&'a Schema>,
     params: &'a [Value],
     named: &'a dyn Fn(usize) -> String,
+    /// Whether a value was compared by order ([`compares_kinds`]).
+    met: Cell<bool>,
 }
 
 /// What an expression's names are read as.
@@ -267,7 +271,7 @@ impl<'a> Asked<'a> {
         for g in group {
             self.expr(&row, g)?;
         }
-        if having.is_none() && order.is_empty() {
+        if having.is_none() && order.iter().all(|s| s.expr.is_none()) {
             return Ok(());
         }
         let named = Named::new(list, list.len());
@@ -281,9 +285,18 @@ impl<'a> Asked<'a> {
         self.keys(&over, order)
     }
 
+    /// A leaf is passed over where it stands: a `set` by its id holds
+    /// nothing else, and a call each was a third of what it is asked.
+    #[inline]
     fn expr(&self, over: &Over, e: &Expr) -> Result<()> {
         match e {
-            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => return Ok(()),
+            Expr::Field(_) | Expr::Lit(_) | Expr::Param(_) => Ok(()),
+            e => self.under(over, e),
+        }
+    }
+
+    fn under(&self, over: &Over, e: &Expr) -> Result<()> {
+        match e {
             Expr::And(a, b) | Expr::Or(a, b) => {
                 self.expr(over, a)?;
                 return self.expr(over, b);
@@ -317,18 +330,19 @@ impl<'a> Asked<'a> {
             (Some(v), None) => (b, a, v),
             _ => return Ok(()),
         };
+        self.met.set(true);
         match self.typed(over, side) {
             Some(ty) if !beside(ty, v) => Err(self.refused(op, (side, ty), (given, v))),
             _ => Ok(()),
         }
     }
 
-    /// What a literal or a parameter holds: one no one handed over is
-    /// refused as the statement runs.
+    /// What a literal or a parameter holds: nothing, for one no one handed
+    /// over, which is refused as the statement runs.
     fn value<'e>(&'e self, e: &'e Expr) -> Option<&'e Value> {
         match e {
             Expr::Lit(v) => Some(v),
-            Expr::Param(i) => self.params.get(*i),
+            Expr::Param(i) => Some(self.params.get(*i).unwrap_or(&Value::Null)),
             _ => None,
         }
     }
@@ -384,30 +398,27 @@ impl<'a> Asked<'a> {
         (side, ty): (&Expr, &DataType),
         (given, v): (&Expr, &Value),
     ) -> Error {
-        let (what, is) = match side {
-            Expr::Call(name, _) if matches!(ty, DataType::Int | DataType::Float) => {
-                (format!("{name}(...)"), "a number".to_string())
-            }
-            Expr::Call(name, _) => (format!("{name}(...)"), ty.name()),
-            Expr::Field(name) => (name.clone(), ty.name()),
-            _ => (String::new(), ty.name()),
+        // The one a field is, or what a function answers.
+        let (what, call) = match side {
+            Expr::Call(name, _) => (&**name, "(...)"),
+            Expr::Field(name) => (&**name, ""),
+            _ => ("", ""),
         };
         if let (DataType::Timestamp, Value::Text(t)) = (ty, v) {
             return Error::Query(format!(
-                "`{}` names no time: `{what}` is compared with an ISO time, \
+                "`{}` names no time: `{what}{call}` is compared with an ISO time, \
                  `2026-12-25T07:00:00Z`, or epoch milliseconds",
                 cut(t)
             ));
         }
+        let is = match (call, ty) {
+            ("(...)", DataType::Int | DataType::Float) => "a number".to_string(),
+            _ => ty.name(),
+        };
         let given = match (given, v) {
             (Expr::Param(i), _) => (self.named)(*i),
             (_, Value::Text(t)) => format!("'{}'", cut(t)),
-            (_, Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {
-                let mut out = String::new();
-                crate::json::value_into(&mut out, v);
-                out
-            }
-            _ => "the value beside it".to_string(),
+            _ => cut(&crate::json::to_string(v)),
         };
         let op = match op {
             CmpOp::Lt => "<",
@@ -416,8 +427,8 @@ impl<'a> Asked<'a> {
             _ => ">=",
         };
         Error::Query(format!(
-            "`{what}` is {is}, and {given} is {}: `{op}` between them holds for every row or \
-             for none",
+            "`{what}{call}` is {is}, and {given} is {}: `{op}` between them holds for every row \
+             or for none",
             v.type_name()
         ))
     }

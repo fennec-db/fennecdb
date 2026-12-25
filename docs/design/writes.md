@@ -100,7 +100,8 @@ wx}` -- a text whose quotes were forgotten, a field misspelt -- wrote null
 over every `w` and answered how many, where every other clause, an
 `excluded.wx` and a named statement's definition refused the name. A
 filter's name is still asked at the first row it reads (indexes.md,
-*Bound filters*), which a stream and a policy rest on. The row is read once (it was read twice, for the values
+*Bound filters*), which a stream and a policy rest on. The row is read
+once (it was read twice, for the values
 and for the indexes it took out), and the registry is taken out of the
 database for the statement so a row's expression can call it while the
 row is written. Under the single writer the read and the write are one, so
@@ -271,7 +272,8 @@ over that row and `new.f` the document's `f` (`Calc::New`, `Upserting` for
 an expression; `new.id` the id it names, or null; a name the collection
 does not have refused, never read as null, and before a document is
 written: refused at the row it set, a misspelt one landed until the first
-conflict), and counts it with the rows made; a row past its `@ttl` is made again, not set. The document's own
+conflict), and counts it with the rows made; a row past its `@ttl` is made
+again, not set. The document's own
 hooks run as an insert's, the row's as a `set`'s. A key twice in one
 statement adds to the row the first made: the vectors written before a
 row is set are linked first (`index_written`), or the batch at the end

@@ -1076,11 +1076,17 @@ says it) -- under the lock it then runs under, and never by
 `Database::execute` or `query` themselves. A token's rules are joined to a
 statement as literals that hold a claim to its kind by this very order
 (`access::kind_held`), so what is asked is the statement as its writer sent
-it, kept beside the scoped one where it compares anything
-(`compares_kinds`), and asked once the rules let it through: before them, a
-refusal would tell a token the type of a field they withhold. The scan and
-every index go on answering alike between kinds, which `tests/kinds.rs`
-holds through those entries, below the check. A new way in owes its line.
+it (`Sent`, fennec-http's), and asked once the rules let it through: before
+them, a refusal would tell a token the type of a field they withhold. The
+scan and every index go on answering alike between kinds, which
+`tests/kinds.rs` holds through those entries, below the check. A new way in
+owes its line.
+
+A text with no `<`, no `>` and no `between` compares nothing by order, and
+over HTTP is asked nothing (`api::orders`): its parsed statement's shard
+keeps that beside it, with the highest `$n` it names (`Said`). The fuzz
+target `fennecql` holds it, a tree that compares by order (`compares_kinds`)
+coming of a text that says so.
 
 A definition is asked as it is made, of a value of each parameter's,
 claim's or row's place's type (`body_checked`, `call.rs`'s `sample`), a

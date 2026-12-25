@@ -17532,9 +17532,10 @@ impl Database {
             let c = self.collection(collection)?;
             (c.schema.clone(), c.id, c.bound)
         };
-        // Once where it writes no row: what reads no field is worked out as
-        // it is bound.
-        self.weighed(1, || set_units(set, params))?;
+        // What each row is charged, one's now: what reads no field is
+        // worked out as it is bound, over no rows too.
+        let each = self.weight(|| set_units(set, params));
+        self.examine(each)?;
         let ctx = EvalCtx {
             params,
             registry: &self.registry,
@@ -17542,8 +17543,7 @@ impl Database {
         };
         let assigns = assigned(&schema, set, &ctx, false)?;
         let ids = self.picked_ids(collection, filter, pick, params)?;
-        // The rows past the one charged above.
-        self.weighed(ids.len().saturating_sub(1), || set_units(set, params))?;
+        self.examine(each.saturating_mul(ids.len().saturating_sub(1)))?;
         // Lent out for the statement, so that the expressions can call its
         // functions while each row is written through `&mut self`, and
         // given back whatever the rows came to -- a panic too ([`Lent`]).
@@ -18739,6 +18739,11 @@ impl Database {
     #[inline(always)]
     fn walks(&self, _: &VectorIndex, _: Option<usize>, _: usize) -> Result<()> {
         Ok(())
+    }
+
+    #[inline(always)]
+    fn weight(&self, _: impl FnOnce() -> usize) -> usize {
+        0
     }
 
     #[inline(always)]

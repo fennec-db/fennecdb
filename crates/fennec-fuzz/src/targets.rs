@@ -31,7 +31,7 @@ pub static TARGETS: &[Target] = &[
     },
     Target {
         name: "fennecql",
-        about: "fennec_ql::parse and parse_exact, FennecQL and SQL's spellings, over the repository's corpus of texts; every tree a statement holds held to the expression limit",
+        about: "fennec_ql::parse and parse_exact, FennecQL and SQL's spellings, over the repository's corpus of texts; every tree a statement holds held to the expression limit, one comparing by order to a text that says so (api::orders), and the parameters counted off the tokens to the trees'",
         max_len: 16 << 10,
         smoke: 180_000,
         seeds: fennecql_seeds,
@@ -838,6 +838,16 @@ fn fennecql(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     for read in [fennec_ql::parse(&text), fennec_ql::parse_exact(&text)] {
         read.iter().flatten().for_each(trees_held);
+        // A server asks the kinds of a text that may compare by order alone:
+        // one that compares so and does not say it would run unasked.
+        let mut compared = read.iter().flatten();
+        let compared = compared.any(fennec_core::engine::compares_kinds);
+        assert!(!compared || fennec_http::api::orders(&text));
+    }
+    // The tokens' count of the parameters is the trees'.
+    if let Ok((read, named)) = fennec_ql::parse_naming(&text) {
+        let walked = read.iter().map(Statement::max_param).max();
+        assert!(walked.unwrap_or(0) <= named);
     }
     // A query string's lists, each read from its first token as no
     // statement is: a `>` there was read at the place before 0

@@ -1263,6 +1263,50 @@ struct Seen {
     /// The text read as written, where its shard kept it ([`Cached::exact`]).
     exact: Option<Arc<Statement>>,
     listing: Option<fennec_ql::Listing>,
+    /// What its shard kept of what it says ([`Said`]).
+    said: Option<Said>,
+}
+
+/// What a text says that its request is held to before it runs, worked out
+/// once where the text is kept: walked again each time, it was 2% of a `set`
+/// by id. A word, each of a `/batch`'s lines holding one.
+#[derive(Clone, Copy)]
+struct Said {
+    /// The highest `$n` it names (`none_spare`), or `u32::MAX`, a list no
+    /// request holds.
+    named: u32,
+    /// Whether it may compare by order ([`orders`]).
+    orders: bool,
+}
+
+impl Query {
+    /// Whether its text may compare by order, and so is asked its kinds: one
+    /// too long to keep is.
+    pub fn orders(&self) -> bool {
+        self.seen.said.is_none_or(|s| s.orders)
+    }
+}
+
+/// Whether FennecQL may compare by order, which its kinds are then asked
+/// (`Database::kinds_held`): what holds no `<`, no `>` and no `between` does
+/// not, and nearly no text holds one.
+pub fn orders(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.iter().enumerate().any(|(i, c)| match c {
+        b'<' | b'>' => true,
+        b'b' | b'B' => (b.get(i..).and_then(|b| b.get(..7)))
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"between")),
+        _ => false,
+    })
+}
+
+/// [`orders`] of what a REST request holds of FennecQL: a `where=`, a list,
+/// and what `POST /<name>/near` reads of its body, which its statement alone
+/// tells. `?n=lt.5` reads its value by the field's type, and refuses another
+/// there.
+pub fn routed_orders(req: &Request, stmt: &Statement) -> bool {
+    matches!(stmt, Statement::Select(s) if s.near.is_some())
+        || req.query.iter().any(|(_, v)| orders(v))
 }
 
 /// The body of `POST /query`: `{"query": "...", "params": [...]}`.
@@ -1321,9 +1365,11 @@ pub fn parse_query(body: &str) -> Result<Query> {
             stmt: Some(stmt),
             exact,
             hint,
+            said,
         }) => {
             seen.hint = hint;
             seen.exact = exact;
+            seen.said = said;
             Some(stmt)
         }
         // A long text's hint alone, or nothing.
@@ -1351,12 +1397,17 @@ pub fn parse_query(body: &str) -> Result<Query> {
                 Some(Hit {
                     stmt: Some(stmt),
                     exact,
+                    said,
                     ..
                 }) => {
                     seen.exact = exact;
+                    seen.said = said;
                     Ok(stmt)
                 }
-                _ => parsed_by(&sql, hash),
+                _ => parsed_by(&sql, hash).map(|(stmt, said)| {
+                    seen.said = Some(said);
+                    stmt
+                }),
             }
         }
     };
@@ -1413,6 +1464,7 @@ impl Found {
                 stmt: None,
                 exact: None,
                 hint: Some(hint),
+                said: None,
             }),
             false => cached(text, hash),
         };
@@ -1429,16 +1481,34 @@ struct Hit {
     stmt: Option<Arc<Statement>>,
     exact: Option<Arc<Statement>>,
     hint: Option<Arc<[usize]>>,
+    said: Option<Said>,
 }
 
-/// A text sent alone with its list -- a `POST /query` body, or the one MCP's
-/// tools make of theirs -- read as a json field needs it ([`exactly`]), and
-/// refused a parameter it does not name (`none_spare`): a `/batch`'s lines
-/// may share a list, and are read without.
-pub fn alone(db: &std::sync::RwLock<Database>, body: &str) -> Result<(Arc<Statement>, Vec<Value>)> {
+/// A text sent alone with its list ([`alone`]).
+pub struct Alone {
+    pub stmt: Arc<Statement>,
+    pub params: Vec<Value>,
+    /// [`Query::orders`].
+    pub orders: bool,
+}
+
+/// A `POST /query` body, or the one MCP's tools make of theirs, read as a
+/// json field needs it ([`exactly`]) and refused a parameter its text does
+/// not name (`none_spare`): a `/batch`'s lines may share a list, and are
+/// read without.
+pub fn alone(db: &std::sync::RwLock<Database>, body: &str) -> Result<Alone> {
     let q = parse_query(body)?;
-    none_spare(std::slice::from_ref(&*q.stmt), &q.params)?;
-    exactly(db, body, q)
+    if !q.params.is_empty() {
+        let named = (q.seen.said).map_or_else(|| q.stmt.max_param(), |s| s.named as usize);
+        none_spare(named, q.params.len())?;
+    }
+    let orders = q.orders();
+    let (stmt, params) = exactly(db, body, q)?;
+    Ok(Alone {
+        stmt,
+        params,
+        orders,
+    })
 }
 
 /// The statement and parameters of a `POST /query` body as a json field
@@ -1743,6 +1813,7 @@ struct Cached {
     /// The places of its parameters its last request read as written,
     /// ascending: its next request reads them so at once ([`exactly_in`]).
     hint: Option<Arc<[usize]>>,
+    said: Said,
 }
 
 type Parsed = std::sync::Mutex<Option<std::collections::HashMap<u64, Cached>>>;
@@ -1818,6 +1889,7 @@ fn cached(text: &str, hash: u64) -> Option<Hit> {
             stmt: Some(Arc::clone(&c.stmt)),
             exact: c.exact.clone(),
             hint: c.hint.clone(),
+            said: Some(c.said),
         })
 }
 
@@ -1895,7 +1967,7 @@ pub(crate) fn parsed(text: &str) -> Result<Arc<Statement>> {
     let hash = hash_of(text);
     match cached(text, hash).and_then(|hit| hit.stmt) {
         Some(stmt) => Ok(stmt),
-        None => parsed_by(text, hash),
+        None => parsed_by(text, hash).map(|(stmt, _)| stmt),
     }
 }
 
@@ -1906,8 +1978,12 @@ fn parse_text(text: &str) -> Result<Arc<Statement>> {
 
 /// [`parsed`], `text` -- of a kept length -- found in no shard: parsed, and
 /// kept.
-fn parsed_by(text: &str, hash: u64) -> Result<Arc<Statement>> {
+fn parsed_by(text: &str, hash: u64) -> Result<(Arc<Statement>, Said)> {
     let stmt = parse_text(text)?;
+    let said = Said {
+        named: u32::try_from(stmt.max_param()).unwrap_or(u32::MAX),
+        orders: orders(text),
+    };
     let mut shard = PARSED[shard_of(hash)]
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -1922,9 +1998,10 @@ fn parsed_by(text: &str, hash: u64) -> Result<Arc<Statement>> {
             stmt: Arc::clone(&stmt),
             exact: None,
             hint: None,
+            said,
         },
     );
-    Ok(stmt)
+    Ok((stmt, said))
 }
 
 /// The body of `POST /batch`: **one per line**, each a `POST /query` body
@@ -2412,6 +2489,38 @@ mod tests {
         route(db, &req)
             .map(|r| r.statement)
             .map_err(|e| e.to_string())
+    }
+
+    /// A text that compares by order says so, however it is spelled: one
+    /// missed would run with its kinds unasked.
+    #[test]
+    fn a_text_that_compares_by_order_says_so() {
+        let compares = |text: &str| {
+            let stmt = fennec_ql::parse_one(text).unwrap();
+            fennec_core::engine::compares_kinds(&stmt)
+        };
+        for text in [
+            "get t where a<1",
+            "get t where 1 > a",
+            "del t where a <= $1",
+            "set t {b: 1} where a = 1 or not a >= $1",
+            "get t where a between 1 and 2",
+            "SELECT a FROM t WHERE a NOT BETWEEN 1 AND $2",
+            "get t select sum(case when len(b) < $1 then 1 else 0 end) as k",
+            "get t select b, count(*) as k group b having k > 5",
+            "get t where id in (get c select t where n < 5)",
+            "put t {id: 1} if absent else set {a: case when new.a > 1 then 1 else 0 end}",
+        ] {
+            assert!(compares(text) && orders(text), "{text}");
+        }
+        for text in [
+            "get t where id = $1",
+            "set t {b: b + $2} where id = $1",
+            "put t {a: $1, b: $2}",
+            "get t where a != 1 and b in ['b', 'be'] and c is not null order betwee desc limit 5",
+        ] {
+            assert!(!compares(text) && !orders(text), "{text}");
+        }
     }
 
     /// A request past its budget of values is 413, told by its words'
