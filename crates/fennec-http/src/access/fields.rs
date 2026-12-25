@@ -42,7 +42,8 @@
 //!   `sub`, reaches the orders the second rule above admits alone. The
 //!   terms are the policy's: what the server put beside an order in one, to
 //!   hold it to its value's kind, the statement is held to in its turn
-//!   ([`Reach::taken_as`]). Nothing finer is proved, and nothing guessed.
+//!   ([`Reach::taken_as`]). Nothing finer is proved, and nothing guessed. A
+//!   disjunctive facet reaches its own filter's rows, not the `where`'s.
 //! - A computed column reading `f` is `case when showing_f then <it> end`,
 //!   null where the row does not show it and never worked out there.
 //! - An inner `get`'s column of `f` is made of the rows showing `f`: its
@@ -557,8 +558,20 @@ pub(super) fn hold(
             &reach,
             labels,
         )?;
-        for f in &sel.facets {
-            v.reached(&f.field, &reach, "a `facet` of it")?;
+        for f in &mut sel.facets {
+            let Some(rest) = &mut f.rest else {
+                v.reached(&f.field, &reach, "a `facet` of it")?;
+                continue;
+            };
+            // Counted over the rows its own filter finds.
+            let reach = Reach::of(rest.as_ref(), params);
+            let what = "a `disjunctive` facet of it, which leaves the `where`'s conditions on \
+                        it out,";
+            v.reached(&f.field, &reach, what)?;
+            if let Some(f) = rest.take() {
+                *rest = Some(deep_held(v.guard(f, &reach)?)?);
+            }
+            reach.narrow(rest)?;
         }
         if let Some(m) = &sel.matcher {
             v.reached(&m.field, &reach, "`match` over it")?;
@@ -583,12 +596,6 @@ pub(super) fn hold(
         }
         if let Some(f) = sel.filter.take() {
             sel.filter = Some(deep_held(v.guard(f, &reach)?)?);
-        }
-        for rest in sel.facets.iter_mut().filter_map(|f| f.rest.as_mut()) {
-            if let Some(f) = rest.take() {
-                let r = Reach::of(Some(&f), params);
-                *rest = Some(deep_held(v.guard(f, &r)?)?);
-            }
         }
         if inner {
             if let Some([f]) = sel.project.as_deref() {

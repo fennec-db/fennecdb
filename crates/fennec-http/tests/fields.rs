@@ -431,6 +431,34 @@ fn a_where_holding_a_rule_s_order_reads_that_rule_s_rows() {
     }
 }
 
+/// A disjunctive facet counts over its own filter's rows, the `where`'s
+/// conditions on its field left out: a field a rule shows by that very
+/// condition was counted on every row, `dept` of each colleague's.
+#[test]
+fn a_disjunctive_facet_counts_the_rows_that_show_it() {
+    let n = start_with(
+        "staff read(id, name, floor)\n\
+         staff read(id, name, floor, dept) where dept = $jwt.dept\n",
+        &[
+            "create collection staff (name text, floor int, dept text @hash)",
+            r#"put staff [{name: "a", floor: 1, dept: "law"}, {name: "b", floor: 1, dept: "ops"},
+                          {name: "c", floor: 2, dept: "pay"}]"#,
+        ],
+        false,
+    );
+    let t = n.token(r#"{"sub":"u","dept":"ops"}"#);
+    for sql in [
+        r#"get staff where dept = "ops" facet dept disjunctive"#,
+        r#"get staff where dept = "ops" and floor = 1 facet dept disjunctive"#,
+    ] {
+        let why = n.refused(&t, sql, "");
+        assert!(!why.contains("law") && !why.contains("pay"), "{why}");
+    }
+    let (status, body) = n.query(&t, r#"get staff where dept = "ops" facet dept"#, "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("ops") && !body.contains("law"), "{body}");
+}
+
 /// A field no read rule grants is not there for the token: `select *`
 /// leaves it out, `\d`, `/collections` and `/_schema` do not list it, and
 /// naming it is refused as naming a field the collection lacks is.
