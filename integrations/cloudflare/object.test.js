@@ -1034,6 +1034,24 @@ async function run(seed, counts) {
       p.then(done, done);
       return p;
     };
+    /**
+     * When each write under a key that is still out was first sent. A key is
+     * kept a day and a request is out for seconds: an alarm set for tomorrow
+     * waits for them, or a day went by between two tries of one, 150 ms
+     * apart, and the second was made anew (seed 5120).
+     */
+    const out = new Set();
+    const underKey = async (fn) => {
+      const sent = { at: clock.now };
+      out.add(sent);
+      try {
+        return await fn();
+      } finally {
+        out.delete(sent);
+      }
+    };
+    const DAY = 24 * 3600_000;
+
     /** Drives everything until `until` settles, faults as they come unless calm. */
     const drive = async (until) => {
       let done = false;
@@ -1051,7 +1069,7 @@ async function run(seed, counts) {
         else if (!calm.on && f < 0.08) unsent = 1 + d.upTo(3);
         else if (f < 0.14) {
           unswept = !calm.on && d.chance(0.5);
-          if (disk.alarm !== null) clock.now = Math.max(clock.now, disk.alarm);
+          if (disk.alarm !== null && [...out].every(({ at }) => disk.alarm < at + DAY / 2)) clock.now = Math.max(clock.now, disk.alarm);
           track(actor.ring(clock.now).then((rang) => (counts.alarms += rang)));
           await settle();
           unswept = false;
@@ -1065,11 +1083,13 @@ async function run(seed, counts) {
     const home = client();
     const setUp = async () => {
       for (const text of [NOTES, 'create collection counted (n int)', 'insert counted {n: 0}', 'create collection seen (at timestamp @ttl(1h), n int)', ADD]) {
-        for (let n = 0; ; n++) {
-          assert.ok(n < 50);
-          const ok = await home.run(text, [], text.startsWith('insert') ? { idempotencyKey: 'the-count' } : {}).then(() => true, (e) => e.status === 409);
-          if (ok) break;
-        }
+        await underKey(async () => {
+          for (let n = 0; ; n++) {
+            assert.ok(n < 50);
+            const ok = await home.run(text, [], text.startsWith('insert') ? { idempotencyKey: 'the-count' } : {}).then(() => true, (e) => e.status === 409);
+            if (ok) break;
+          }
+        });
       }
     };
     await drive(track(setUp()));
@@ -1095,12 +1115,14 @@ async function run(seed, counts) {
         const w = { k, told: 'maybe', ended: Infinity };
         writes.push(w);
         // The app's own loop, under one key: until it is answered, or tired.
-        for (let n = 0; n < 4 && w.told !== 'made'; n++) {
-          const e = await home.run('insert notes {owner: $1, n: $2}', ['keyed', k], { idempotencyKey: `key-${k}` }).then(() => null, (e) => e);
-          if (!e) w.told = 'made';
-          else if (verdict(e) === 'not' && w.told !== 'maybe') w.told = 'not';
-          counts.again += n;
-        }
+        await underKey(async () => {
+          for (let n = 0; n < 4 && w.told !== 'made'; n++) {
+            const e = await home.run('insert notes {owner: $1, n: $2}', ['keyed', k], { idempotencyKey: `key-${k}` }).then(() => null, (e) => e);
+            if (!e) w.told = 'made';
+            else if (verdict(e) === 'not' && w.told !== 'maybe') w.told = 'not';
+            counts.again += n;
+          }
+        });
         w.ended = w.told === 'made' ? ++tick : Infinity;
       },
       async user(k) {
