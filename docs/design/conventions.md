@@ -1130,14 +1130,15 @@ trip taking a reader's answer rather than reading again (16 and 34% less
 CPU over 60 000 runs of two seeds), and one of `sync_stream` cuts the
 first 64 pieces of its stream and gives the rest whole
 (`SYNC_STREAM_PIECES`; a seed's stream is 371 bytes at most, so a cut
-later than byte 64 times the piece is all that is lost): 2.0 to 2.9 times
+later than byte 64 times the piece is all that is lost), 2.0 to 2.9 times
 the runs a second from a grown corpus, both side by side on an M1 over
-seven seeds. A runner's six hours may still not hold that, so its count is
-made by four jobs of 2.5 million, each from a seed of its own, which the
-count adds up, and `gh workflow run fuzz.yml -f target=sync_stream` runs
-one target's jobs alone. Each job has 350 minutes, and a week is about
-1 500 runner minutes where half an hour each was some 540 (fourteen jobs
-took 31.4 to 32.2 minutes, 446 in all). `tools/fuzz_state.py` says each
+seven seeds. The next run (51670403293, 25 December) made every count:
+`sync_stream` in 11 356 s, 881 a second, `json` in 8 688 s, 1 151 a
+second, `sqlite` in 152 minutes, `stream` in 128, `image` in 120. Each job
+has 350 minutes, a hosted job's six hours less ten, and a week is about
+1 400 runner minutes where half an hour each was some 540 (fourteen jobs
+took 31.4 to 32.2 minutes, 446 in all). `gh workflow run fuzz.yml -f
+target=json` runs one target's job alone. `tools/fuzz_state.py` says each
 target's count for a commit (RELEASING.md's 1.0 check 8): it reads every
 completed run of `fuzz.yml` and every attempt of each (`filter=all`: by
 default GitHub lists a run's last attempt alone, and a job run again would

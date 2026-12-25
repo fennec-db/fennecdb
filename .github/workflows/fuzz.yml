@@ -16,20 +16,20 @@ name: fuzz
 # 3.45, json 3.58, fennecql 3.73, sqlite 4.19, codec 4.34, bucket_xml 7.83),
 # and their code changes every week, so a week's runs are all a target has:
 # `--min-runs` holds each run past its half hour until its count, by the
-# count, never a guess of its speed. Of the twenty on 24 December (run
-# 51630367430) eleven took their half hour, bucket_xml 43 minutes, codec 65,
-# stream 75, http 77, fennecql 95, sqlite 119 and image 137. json had made
-# 9.7 of its 10 million after four hours and twenty minutes, a run reading
-# its text eleven times, and reads it eight since. sync_stream had made 2.8
-# at 181 a second, which is fifteen hours of them: it cuts only the first 64
-# pieces of a stream since (`SYNC_STREAM_PIECES`), two to three times as
-# fast, which one job's six hours may still not hold. So its count is four
-# jobs', each of a seed of its own, which `fuzz_state.py` adds up. About
-# 1 500 runner minutes a week. Of the account's 20 job slots it holds them
-# all for the first half hour, then twelve, on a Sunday afternoon or evening
-# UTC (its five runs began at 11:13 to 18:01, the cron's 03:23 queued),
-# beside the merge queue; a release's dispatch holds as many, or a target's
-# own where it asks for one (`-f target=sync_stream`).
+# count, never a guess of its speed. A target's runs are kept cheap enough
+# for its count to fit a job. In the dispatch of 24 December (run
+# 51630367430) json had made 9.7 of its 10 million after four hours and
+# twenty minutes, 624 a second, a run reading its text eleven times, and
+# sync_stream 2.8 at 181 a second, cutting its stream to the last byte,
+# which is fifteen hours of them. json reads a text eight times since, and
+# sync_stream cuts the first 64 pieces (`SYNC_STREAM_PIECES`): the next (run
+# 51670403293) was done in three hours and eleven minutes (sync_stream, 881
+# a second), json's in 147 minutes, sqlite's in 152, ten targets' in their
+# half hour. About 1 400 runner minutes a week. Of the account's 20 job
+# slots it holds them all for the first half hour, then the ten, on a
+# Sunday afternoon or evening UTC (its five runs began at 11:13 to 18:01,
+# the cron's 03:23 queued), beside the merge queue; a release's dispatch
+# holds as many, or one where it asks for one target (`-f target=json`).
 #
 # The repository is public, and so are a run's log and its artifacts, for
 # 90 days: a finding keeps no input and says neither its message nor its
@@ -46,7 +46,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'One target, every part of it (empty: every target)'
+        description: 'One target alone (empty: every target)'
         default: ''
 
 # Every job reads: none writes to the repository, its packages or a registry.
@@ -62,32 +62,19 @@ jobs:
     # jobs by: a target a dispatch did not ask for takes another, and no step.
     name: >-
       ${{ (inputs.target || matrix.target) != matrix.target && format('{0}: not asked for', matrix.target)
-      || matrix.target == 'sync_stream' && format('fuzz (sync_stream, part {0} of 4: 30 min and 2.5 million runs under ASan)', matrix.part)
       || format('fuzz ({0}, 30 min and 10 million runs under ASan)', matrix.target) }}
     runs-on: ubuntu-latest
     # As long as a hosted runner gives a job, six hours, less what says that
-    # it ran out here and not there.
+    # it ran out here and not there: sync_stream, the longest, took 191.
     timeout-minutes: 350
     permissions:
       contents: read
     env:
       ASKED: ${{ (inputs.target || matrix.target) == matrix.target }}
-      # A part's runs, a target's parts making 10 million, and its seed: the
-      # run's number, and for a part after the first one no run's number is.
-      RUNS: ${{ matrix.target == 'sync_stream' && '2500000' || '10000000' }}
-      SEED: ${{ github.run_number }}${{ matrix.part > 1 && format('000{0}', matrix.part) || '' }}
     strategy:
       fail-fast: false
       matrix:
-        part: [1]
         target: [http, json, fennecql, codec, image, sqlite, certificate, stream, tail, times, tz, collate, bucket_answer, bucket_xml, bucket_records, bucket_names, bucket_credentials, jwt, sealed, sync_stream]
-        include:
-          - target: sync_stream
-            part: 2
-          - target: sync_stream
-            part: 3
-          - target: sync_stream
-            part: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.ASKED == 'true'
@@ -101,13 +88,13 @@ jobs:
         if: env.ASKED == 'true'
         run: make fuzz-toolchain
 
-      - name: Fuzz ${{ matrix.target }} for 30 minutes and its count of runs
+      - name: Fuzz ${{ matrix.target }} for 30 minutes and 10 million runs
         if: env.ASKED == 'true'
         env:
           ASAN_OPTIONS: log_path=${{ runner.temp }}/asan
         run: >-
           make fuzz ASAN=1 TARGET=${{ matrix.target }} FUZZ_SECONDS=1800
-          FUZZ_FLAGS="--private --corpus none --seed $SEED --min-runs $RUNS"
+          FUZZ_FLAGS="--private --corpus none --seed ${{ github.run_number }} --min-runs 10000000"
 
       - name: Say how to make what it found again
         if: failure()
