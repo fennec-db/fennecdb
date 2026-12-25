@@ -585,8 +585,8 @@ end
         <code>wake</code> beside another grant and a <code>where</code>. A
         <code>wake</code> line naming a statement the database does not
         hold, or holds callable, and a <code>call</code> line naming a bound
-        one, are logged as the server starts, as each tenant opens and
-        after a <code>drop</code>, and grant nothing.
+        one, are logged as the server starts, as each tenant opens (once a
+        tenant) and after a <code>drop</code>, and grant nothing.
         <code>/_whoami</code> lists what a token may wake as
         <code>wakes</code>.</li>
     </ul></li>
