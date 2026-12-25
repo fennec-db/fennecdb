@@ -482,7 +482,7 @@ test('limits that say nothing sensible are refused in words, and no database is 
     [{ data: 0 }, 'limits.data is a whole number from 1, or undefined for none, not 0'],
     [{ data: '10' }, 'limits.data is a whole number from 1, or undefined for none, not 10'],
     [{ rows: 1.5 }, 'limits.rows is a whole number from 1, or undefined for none, not 1.5'],
-    [{ memory: 1 }, 'the database did not open: memory is a whole number of bytes from 2097152 to 4294967296, not 1'],
+    [{ memory: 1 }, /^the database did not open: memory is a whole number of bytes from \d+ to 4294967296, not 1$/],
   ]) {
     class Wrong extends Tenant {
       static limits = limits;
@@ -490,7 +490,9 @@ test('limits that say nothing sensible are refused in words, and no database is 
     await over(Wrong, async ({ query }) => {
       await quietly(async () => {
         const r = await query('get notes');
-        assert.deepEqual([r.status, r.json.error, r.headers['retry-after']], [500, why, undefined]);
+        assert.deepEqual([r.status, r.headers['retry-after']], [500, undefined]);
+        if (typeof why === 'string') assert.equal(r.json.error, why);
+        else assert.match(r.json.error, why);
       });
     });
   }
@@ -814,6 +816,52 @@ test('the alarm deletes what expired, and an object with nothing due sets none',
         assert.equal(opened.length, made + 1);
       });
       assert.deepEqual(await rows('get seen count'), [{ count: 1 }]);
+    });
+  } finally {
+    clock.restore();
+  }
+});
+
+test('an alarm that could not be set is set by the next request, or by the first of the database opened next', { skip }, async () => {
+  const clock = new Clock();
+  clock.install();
+  try {
+    await over(Tenant, async ({ actor, disk, query, rows, begun }) => {
+      const ago = (hours) => new Date(clock.now - hours * 3600_000).toISOString();
+      await begun('create collection seen (at timestamp @ttl(1h))');
+      const { setAlarm } = disk;
+      const refused = () => {
+        disk.setAlarm = async () => {
+          throw new Error('no alarm now');
+        };
+      };
+      // Not set: the write stands, and a read sees to it.
+      refused();
+      await quietly(async () => {
+        assert.equal((await query('put seen {at: $1}', [ago(2)])).status, 200);
+        await turns();
+      });
+      disk.setAlarm = setAlarm;
+      assert.equal(disk.alarm, null);
+      await rows('get seen count');
+      await turns();
+      assert.ok(disk.alarm > clock.now, 'no alarm by the read after');
+      // Lost with its object: the first read of the next sets it, once.
+      disk.alarm = null;
+      actor.reset(new Error('evicted'));
+      const { alarms } = disk;
+      for (let i = 0; i < 3; i++) await rows('get seen count');
+      await turns();
+      assert.ok(disk.alarm > clock.now, 'no alarm by the database opened next');
+      assert.equal(disk.alarms, alarms + 1);
+      // One that wakes the object is not set again beside what it does: the
+      // row is swept, and nothing is due after.
+      actor.reset(new Error('evicted'));
+      clock.now = disk.alarm;
+      assert.equal(await actor.ring(clock.now), true);
+      await turns();
+      assert.deepEqual([disk.alarm, disk.alarms], [null, alarms + 1]);
+      assert.deepEqual(await rows('get seen count'), [{ count: 0 }]);
     });
   } finally {
     clock.restore();

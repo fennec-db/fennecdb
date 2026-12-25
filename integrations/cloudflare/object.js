@@ -187,6 +187,8 @@ export class FennecObject extends DurableObject {
   alarm() {
     return this.#with(async (kept) => {
       if (empty(kept)) return;
+      // `maintain` sets the next one itself.
+      kept.scheduled = true;
       let done;
       try {
         done = await maintain(kept.db, this.#storage);
@@ -275,8 +277,8 @@ export class FennecObject extends DurableObject {
         return unstored(e, failed ? { wrote: true } : did, key);
       }
       // The answer does not wait for the alarm: one not set fails nothing,
-      // and the next write sets it.
-      if (wrote > 0) this.ctx.waitUntil(this.#schedule(kept).catch((e) => this.#log(`no alarm set: ${e?.stack ?? e}`)));
+      // and the next request sets it.
+      if (wrote > 0 || !kept.scheduled) this.ctx.waitUntil(this.#schedule(kept).catch((e) => this.#log(`no alarm set: ${e?.stack ?? e}`)));
       if (!failed) return written(did, path, kept.version);
       if (wrote > 0) return unknown(`the request was made, and its answer could not be (${said(failed)}). Read back what it wrote`);
       return refusal(500, said(failed));
@@ -355,7 +357,7 @@ export class FennecObject extends DurableObject {
     try {
       db.hold({ answer, rows, data });
       const stored = await restore(db, this.#storage);
-      return { db, version: db.version, fresh: !stored, holders: 0, gone: false, idle: null };
+      return { db, version: db.version, fresh: !stored, scheduled: false, holders: 0, gone: false, idle: null };
     } catch (e) {
       db.close();
       throw e;
@@ -373,8 +375,22 @@ export class FennecObject extends DurableObject {
     return persist(kept.db, this.#storage);
   }
 
+  /**
+   * The alarm set for what is due: after a write, and at the first request
+   * of a database opened again. One only read since has an image owed that
+   * no write will see to, or lost the alarm a reset came before. Not as it
+   * opens: an alarm that woke the object reads none set, and another was set
+   * beside it for the work it was about to do.
+   */
   async #schedule(kept) {
-    if (!kept.gone && !kept.fresh) await schedule(kept.db, this.#storage);
+    if (kept.gone || kept.fresh) return;
+    kept.scheduled = true;
+    try {
+      await schedule(kept.db, this.#storage);
+    } catch (e) {
+      kept.scheduled = false;
+      throw e;
+    }
   }
 
   #log(what) {
