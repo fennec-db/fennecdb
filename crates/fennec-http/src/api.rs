@@ -1403,22 +1403,29 @@ fn document(schema: &Schema, req: &Request) -> Result<Vec<(String, Expr)>> {
 /// the same object with its members turned round both.
 fn check_fields(schema: &Schema, doc: Vec<(String, Value)>) -> Result<Vec<(String, Expr)>> {
     let mut out = Vec::with_capacity(doc.len());
-    let mut paths = false;
+    // The paths by how many keys each names, few (`MAX_PATH_KEYS`), and no
+    // sort of them: its code for this one list was 42 KB of the server.
+    let mut paths: Vec<Vec<(String, Expr)>> = Vec::new();
     for (k, v) in doc {
-        if k != "id" && schema.field(&k).is_none() {
-            // A path names a key inside a json field: `{"meta.lang": "en"}`.
-            if !matches!(schema.path_of(&k), Ok(Some(_))) {
-                return Err(Error::Query(format!(
-                    "collection `{}` has no field `{k}`",
-                    schema.name
-                )));
-            }
-            paths = true;
+        if k == "id" || schema.field(&k).is_some() {
+            out.push((k, Expr::Lit(v)));
+            continue;
         }
-        out.push((k, Expr::Lit(v)));
+        // A path names a key inside a json field: `{"meta.lang": "en"}`.
+        let Ok(Some((_, keys))) = schema.path_of(&k) else {
+            return Err(Error::Query(format!(
+                "collection `{}` has no field `{k}`",
+                schema.name
+            )));
+        };
+        let deep = keys.bytes().filter(|b| *b == b'.').count();
+        if paths.len() <= deep {
+            paths.resize_with(deep + 1, Vec::new);
+        }
+        paths[deep].push((k, Expr::Lit(v)));
     }
-    if paths {
-        out.sort_by_key(|(k, _)| k.bytes().filter(|b| *b == b'.').count());
+    for mut of_a_depth in paths {
+        out.append(&mut of_a_depth);
     }
     Ok(out)
 }

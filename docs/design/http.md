@@ -1988,8 +1988,9 @@ list, or it changes what a text of 1.0's was looked for as.
 *A field goes before the paths into it* (`check_fields`). An object's
 members are in no order (RFC 8259), and the engine writes a document's in
 turn: `{"j.a": 1, "j": {"b": 2}}` stored `{"b": 2}`, and the same object
-turned round both. The names are sorted by their dots, stably, only where a
-path was met, so a body with none pays a flag.
+turned round both. The paths are kept apart by how many keys each names and
+follow the fields, the fewest first, so a body with none pays an empty list;
+a stable sort of the whole said the same in 42 KB of the server's code.
 
 *A list is written as PostgREST's* (`listed`): `in.(a,"b,c")`, a comma, a
 bracket or a blank in double quotes the value's own, `\"` a quote and `\\` a
