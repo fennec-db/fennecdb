@@ -582,6 +582,59 @@ fn minus_c_reads_its_text_whole() {
     assert_eq!(count(&f, ""), 4);
 }
 
+/// A statement given bare after the file, as `sqlite3 app.db 'select ...'`
+/// takes one, is refused and shown its place: the last word was the file, so
+/// `fennec app.fennec 'get notes'` made an empty file named `get notes`,
+/// answered nothing and exited 0. So is a second `-c`, whose first text ran
+/// nowhere, and a second file of `fennec types`, which typed the last alone.
+#[test]
+fn a_word_past_the_file_is_refused_and_makes_no_file() {
+    let d = Dir::new("words");
+    let f = d.notes();
+    let before = std::fs::read(&f).unwrap();
+    let ran = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .current_dir(&d.0)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(text(&out.stdout), "", "{args:?}");
+        text(&out.stderr)
+    };
+    let file = "notes.fennec";
+    for args in [
+        &[file, "get notes"][..],
+        &[file, "get notes", "-c", "del notes"],
+        &["-c", "del notes", file, "get notes"],
+        &["--read-only", file, "get notes"],
+    ] {
+        let said = ran(args);
+        assert!(
+            said.contains("extra argument: get notes") && said.contains("-c"),
+            "{args:?}: {said}"
+        );
+    }
+    let said = ran(&[file, "-c", "del notes", "--command", "get notes"]);
+    assert!(said.contains("--command a second time"), "{said}");
+    let said = ran(&["types", file, "other.fennec"]);
+    assert!(said.contains("extra argument: other.fennec"), "{said}");
+    // Nothing ran, and nothing was made beside the file.
+    assert_eq!(std::fs::read(&f).unwrap(), before);
+    let mut names: Vec<String> = std::fs::read_dir(&d.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.retain(|n| n != "notes.fennec.lock");
+    assert_eq!(names, [file]);
+}
+
 /// The shell leaves no sync log beside a file it wrote (Linux and Android,
 /// `fennec-core`'s `synclog.rs`): `-c` ends in `process::exit`, which drops
 /// nothing, and the database's drop is what removes the log its sync began

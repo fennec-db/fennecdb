@@ -251,7 +251,10 @@ prompt. <code>fennec --help</code> lists each, and <code>fennec &lt;command&gt;
 
 <p id="exit-codes">Each command reads its own flags alone: one it does not
 read — another command's among them — is refused, as is a flag missing its
-value; and every refusal of the line — an argument missing, a flag the
+value, and a word more than it takes: a statement goes after <code>-c</code>,
+never bare after the file as <code>sqlite3</code> takes one, and one
+<code>-c</code> holds them all, <code>;</code> between them. Every refusal of
+the line — an argument missing, a flag the
 command needs, a malformed URL, a token not given — comes before anything a
 flag names (<code>--tls-ca</code>'s CAs, <code>--key-file</code>'s key) is
 opened, read or made. Its exit code says
