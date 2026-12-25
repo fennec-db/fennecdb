@@ -91,6 +91,35 @@ const BACKSTOP = 1;
 const FLOOR = 64 * 1024;
 
 /**
+ * What the calls here read of their options: one list, since an object
+ * hands the same set to `persist`, `schedule` and `maintain`.
+ */
+const OPTIONS = ['key', 'piece', 'min', 'every', 'quiet', 'grace', 'sweep'];
+
+/**
+ * The options, refused before anything is stored or read where a call
+ * would have passed over them: a `{ name: 'b' }`, or the key as text -- as
+ * the browser's own `persist` takes it -- kept the database under the
+ * default key, over the one there, and a `piece` of `'x'` stored what no
+ * restore reads.
+ */
+function given(options) {
+  if (Object(options) !== options) {
+    throw new Error(`fennecdb: the options are an object, { key: 'mine' }: ${JSON.stringify(options)}`);
+  }
+  const stray = Object.keys(options).find((k) => !OPTIONS.includes(k) && options[k] !== undefined);
+  if (stray !== undefined) {
+    const known = OPTIONS.map((k) => `\`${k}\``);
+    throw new Error(`fennecdb: the options are ${known.slice(0, -1).join(', ')} and ${known.at(-1)}, not \`${stray}\``);
+  }
+  const { piece } = options;
+  if (piece !== undefined && !(Number.isSafeInteger(piece) && piece > 0)) {
+    throw new Error(`fennecdb: piece is a whole number of bytes from 1: ${typeof piece === 'number' ? piece : JSON.stringify(piece)}`);
+  }
+  return options;
+}
+
+/**
  * Per database, where it stands in storage and what waits to go there:
  * `image` and `log` its bytes (`pieces` their counts as values), `next`
  * the flush the writes drained since go out with, `flushing` the one under
@@ -148,8 +177,8 @@ export function persist(fennec, storage, options = {}) {
  * where the module had no room for it, the writes since stored as they are.
  */
 export function checkpoint(fennec, storage, options = {}) {
-  const { min = FLOOR } = options;
   const [s, fresh] = stateOf(fennec, storage, options);
+  const { min = FLOOR } = options;
   if (s.failed) return refused(s);
   take(fennec, s);
   const log = s.log + (s.next?.logBytes ?? 0);
@@ -171,7 +200,8 @@ export function checkpoint(fennec, storage, options = {}) {
  * Each row or value is copied into the module's memory as it is read and
  * let go of (`loadParts`), never joined into one array first.
  */
-export async function restore(fennec, storage, { key = 'fennec' } = {}) {
+export async function restore(fennec, storage, options = {}) {
+  const { key = 'fennec' } = given(options);
   if (released.has(fennec)) throw failure({ key, released: true });
   const found = storage.sql ? keptRows(storage.sql, key) : await keptValues(storage, key);
   if (!found) return false;
@@ -293,7 +323,7 @@ const RELOAD_MAX = 16 << 20;
  * of its index.
  */
 export function due(fennec, storage, options = {}) {
-  const { key = 'fennec', min = FLOOR } = options;
+  const { key = 'fennec', min = FLOOR } = given(options);
   const s = kept.get(fennec);
   const ours = s?.key === key;
   if (ours && s.failed) return null;
@@ -318,7 +348,7 @@ export function due(fennec, storage, options = {}) {
  * outgrow the whole image, where it did at half, which `maintain` takes.
  */
 export async function schedule(fennec, storage, options = {}) {
-  const { key = 'fennec', quiet = 5_000, every = EVERY } = options;
+  const { key = 'fennec', quiet = 5_000, every = EVERY } = given(options);
   const s = kept.get(fennec);
   if (s?.key === key) s.alarmed = true;
   const now = clock(fennec);
@@ -355,8 +385,8 @@ export async function schedule(fennec, storage, options = {}) {
  * whole database, and this one has to be opened again and restored.
  */
 export async function maintain(fennec, storage, options = {}) {
-  const { min = FLOOR, every = EVERY } = options;
   const [s] = stateOf(fennec, storage, options);
+  const { min = FLOOR, every = EVERY } = options;
   if (s.failed) await refused(s);
   const now = clock(fennec);
   const swept = sweep(fennec, now, options);
@@ -569,7 +599,8 @@ function state(fennec, storage, key) {
 }
 
 /** The database's state, made -- its journal started, an image due -- when new to `key`. */
-function stateOf(fennec, storage, { key = 'fennec', piece } = {}) {
+function stateOf(fennec, storage, options) {
+  const { key = 'fennec', piece } = given(options);
   let s = kept.get(fennec);
   // A database let go of stays so, under any key and if it had no state:
   // a state made afresh would have written an image.

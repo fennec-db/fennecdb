@@ -26,18 +26,26 @@
 
 import {
   FennecError,
-  LOCAL_WAIT,
   Query,
+  alike,
   checked,
   collation,
   call,
   declared,
+  fieldsOf,
+  flag,
   from,
   ident,
   isSpec,
   jsonOf,
+  kindOf,
   nameOf,
+  only,
+  plain,
   rowsOf,
+  schemaOf,
+  sent,
+  servers,
   statementOf,
   whole,
 } from './builder.js';
@@ -421,15 +429,17 @@ export class Fennec {
    * @param {Array} params  values for `$1`, `$2`...
    * @returns {{kind:string, ...}} `{columns, rows}` for row results
    */
-  run(sql, params = []) {
-    return this.#run(sql, params, null);
+  run(sql, params = [], opts) {
+    servers(opts);
+    return this.#run(sql, params, null, false, opts === PARSED);
   }
 
   /**
    * `run`, the parameters at `asJson` sent as JSON rather than apart; a
-   * live query's own run `quiet`, which has nothing to tell them.
+   * live query's own run `quiet`, which has nothing to tell them; `parsed`,
+   * its parameters looked at no more (`PARSED`).
    */
-  #run(sql, params, asJson, quiet = false) {
+  #run(sql, params, asJson, quiet = false, parsed = false) {
     // A typed array sent as JSON goes as the numbers it holds.
     if (asJson) params = params.map((p, i) => (asJson.includes(i) && ArrayBuffer.isView(p) ? Array.from(p) : p));
     // A module from before vectors went over as f32s takes five arguments,
@@ -440,7 +450,12 @@ export class Fennec {
     // its parameters read twice each run. Looked up only where a list of
     // numbers is among the parameters, so a run with none pays nothing.
     const known = vectors && !asJson ? this.#asked?.get(sql) : null;
-    if (known) return this.#run(sql, params, known, quiet);
+    if (known) return this.#run(sql, params, known, quiet, parsed);
+    // First: it refuses a cycle in words, which `written` would follow.
+    // Not `jsonOf`: the module reads an int no double holds as the double
+    // it rounds to (`as_double`), and a look here cost every `run`.
+    const text = JSON.stringify(json);
+    if (!parsed) written(json, 'value');
     const [sp, sl] = this.#write(sql);
     let pp = 0;
     let pl = 0;
@@ -448,9 +463,7 @@ export class Fennec {
     let vl = 0;
     let out;
     try {
-      // Not `jsonOf`: the module reads an int no double holds as the double
-      // it rounds to (`as_double`), and a look here cost every `run`.
-      [pp, pl] = this.#write(JSON.stringify(json));
+      [pp, pl] = this.#write(text);
       if (vectors) [vp, vl] = this.#write(vectors);
       // The time a read of a collection whose rows expire (`@ttl`) is
       // answered at: the module has no clock of its own.
@@ -478,7 +491,7 @@ export class Fennec {
       this.#asked ??= new Map();
       if (this.#asked.size >= 256) this.#asked.clear();
       this.#asked.set(sql, places);
-      return this.#run(sql, params, places, quiet);
+      return this.#run(sql, params, places, quiet, parsed);
     }
     if (res.kind === 'error') {
       // On a sync's replica a named statement is the sync's refusal,
@@ -506,14 +519,15 @@ export class Fennec {
    * refusal comes before it changes anything, but a statement ahead of it
    * in the same text may have.
    */
-  async query(sql, params = []) {
-    return this.#fetching(sql, params, false);
+  async query(sql, params = [], opts) {
+    servers(opts);
+    return this.#fetching(sql, params, false, opts === PARSED);
   }
 
-  async #fetching(sql, params, quiet) {
+  async #fetching(sql, params, quiet, parsed) {
     for (;;) {
       try {
-        return this.#run(sql, params, null, quiet);
+        return this.#run(sql, params, null, quiet, parsed);
       } catch (e) {
         if (!e.collation || e.ran || !(await this.#fetched(e.collation))) throw e;
       }
@@ -626,7 +640,8 @@ export class Fennec {
    * (`at`) and how many stayed applied (`completed`): none, but for a
    * batch holding a `compact`, whose statements run on their own.
    */
-  async batch(items) {
+  async batch(items, opts) {
+    servers(opts);
     if (!Array.isArray(items) || items.length === 0) throw new FennecError('batch takes a list of statements');
     const list = items.map(statementOf);
     const whole = !list.some(([sql]) => COMPACT.test(sql));
@@ -673,8 +688,8 @@ export class Fennec {
    * Returns the query result as a plain array of objects, the counts a
    * `facet` asked for as its `facets`.
    */
-  rows(sql, params = []) {
-    return rowsOf(this.run(sql, params));
+  rows(sql, params = [], opts) {
+    return rowsOf(this.run(sql, params, opts));
   }
 
   /**
@@ -686,10 +701,7 @@ export class Fennec {
   from(name) {
     return new Query({
       collection: ident(nameOf(name), 'collection'),
-      exec: (sql, params, held) => {
-        if (held?.wait !== undefined) throw new FennecError(LOCAL_WAIT);
-        return this.query(sql, params);
-      },
+      exec: (sql, params, held) => this.query(sql, params, held),
       // What `useLiveQuery` finds the query's database by.
       context: this,
       rel: declared.get(this)?.relations,
@@ -702,11 +714,10 @@ export class Fennec {
    * are a server's; this module is built without them"), and a sync
    * replica's local database in the sync's (`NAMED`) -- so a call from a
    * page goes through the HTTP client, `connect(url).call(...)` or
-   * `sync.remote.call(...)`. `{ wait }` is a server's too (`LOCAL_WAIT`).
+   * `sync.remote.call(...)`. `{ wait }` and a key are a server's too (`servers`).
    */
-  async call(name, args, opts = {}) {
-    if (opts?.wait !== undefined) throw new FennecError(LOCAL_WAIT);
-    return this.query(...call(name, args, opts).toCall());
+  async call(name, args, opts) {
+    return this.query(...call(name, args, opts).toCall(), opts);
   }
 
   /**
@@ -1105,6 +1116,44 @@ function beside(src) {
   }
 }
 
+/**
+ * Refuses, in parameters about to be JSON, what `JSON.stringify` writes as
+ * a `null` nobody wrote, or leaves out: `sent`'s, as `normalize` refuses
+ * them on the way to a server, and a date that is none -- and a typed array
+ * inside a value, `{"0":1}` where a server is sent `[1]`. Every `run` meets
+ * it, so it copies nothing, and calls `odd` for no text, number or boolean
+ * (docs/design/js-client.md#options weighs it).
+ */
+function written(v, what) {
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      if (typeof x === 'number' ? x - x !== 0 : typeof x !== 'string' && typeof x !== 'boolean') odd(x, what);
+    }
+    return;
+  }
+  for (const k in v) {
+    const x = v[k];
+    if (typeof x === 'number' ? x - x !== 0 : typeof x !== 'string' && typeof x !== 'boolean' && x !== undefined && Object.hasOwn(v, k)) odd(x, k);
+  }
+}
+
+function odd(x, what) {
+  if (x === null || typeof x !== 'object') sent(x, what);
+  else if (Array.isArray(x)) written(x, what);
+  else if (x instanceof Date) {
+    if (Number.isNaN(x.getTime())) throw new FennecError(`${what} is an invalid Date -- did you mean 'null'?`);
+  } else if (ArrayBuffer.isView(x)) {
+    throw new FennecError(`${what} is ${kindOf(x)}, which JSON writes as an object -- did you mean Array.from(..)?`);
+  } else if (typeof x.toJSON !== 'function') {
+    if (!plain(x)) fieldsOf(x, 'a value');
+    written(x, what);
+  }
+}
+
+/** The options of a run whose parameters `JSON.parse` made: a stream's rows, which hold nothing `written` looks for. */
+const PARSED = Object.freeze({});
+
 // Whether this machine's typed arrays are little-endian, as the module
 // reads the vectors `vectorsApart` hands it. Every browser's are.
 const LITTLE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
@@ -1473,13 +1522,33 @@ function inTurn(fennec, run, call) {
 }
 
 /**
+ * What a store or a file is named by, `call`'s second argument. Options
+ * given in its place, the name forgotten, stored under `[object Object]`.
+ */
+function named(name, call) {
+  if (Object(name) === name) throw new FennecError(`${call}: the name is a text, not ${kindOf(name)}`);
+  return name;
+}
+
+/**
+ * The key `persist` and `restore` seal with, null for none. An option
+ * misspelt, or the key itself where the options go, stored the image in the
+ * clear, and `restore` given the same read it back without a word.
+ */
+function sealing(call, key, opts) {
+  named(key, `${call}(db, key, { cryptoKey })`);
+  return only(opts, call, ['cryptoKey']).cryptoKey ?? null;
+}
+
+/**
  * Writes the database into IndexedDB under `key`: the image the first time,
  * then only the writes since the last call, as a chunk. Returns the bytes
  * written. With `{cryptoKey}` (AES-GCM) each is sealed before it is stored.
  * Called while another is out, it stores what was written by its turn.
  */
-export async function persist(fennec, key = 'default', opts = {}) {
-  return inTurn(fennec, () => persistNow(fennec, key, opts), 'persist');
+export async function persist(fennec, key = 'default', opts) {
+  const ck = sealing('persist', key, opts);
+  return inTurn(fennec, () => persistNow(fennec, key, ck), 'persist');
 }
 
 /**
@@ -1502,10 +1571,9 @@ function filled(image) {
  * the record is written only where the store still holds it, asked in the
  * write's own transaction; refused, the write stores nothing (`taken`).
  */
-async function persistNow(fennec, key, opts, owner = null) {
+async function persistNow(fennec, key, ck, owner = null) {
   alive(fennec, 'persist');
   if (kept.has(fennec)) throw new FennecError('the database is kept in a file (openFile): persist would take the writes it appends');
-  const ck = opts.cryptoKey ?? null;
   let s = stored.get(fennec);
   let image = null;
   let chunk = null;
@@ -1566,7 +1634,7 @@ async function persistNow(fennec, key, opts, owner = null) {
     stored.delete(fennec);
     // In this call's turn still: `persist` would wait for this very call.
     // It stores an image, which a database closed meanwhile has not.
-    if (e === ENDED) return persistNow(fennec, key, opts, owner);
+    if (e === ENDED) return persistNow(fennec, key, ck, owner);
     throw e;
   }
   // The tag the next chunk is sealed after: this record's, as stored.
@@ -1597,13 +1665,14 @@ export async function getState(key) {
  * A sealed record needs the `{cryptoKey}` it was sealed with, and a key
  * refuses a record stored in the clear.
  */
-export async function restore(fennec, key = 'default', opts = {}) {
+export async function restore(fennec, key = 'default', opts) {
+  const ck = sealing('restore', key, opts);
   const r = { prev: restoring.get(fennec) };
   restoring.set(fennec, r);
   // Noted inside the turn: before the next call's begins.
   const out = inTurn(fennec, async () => {
     try {
-      return (r.loaded = await restoreNow(fennec, key, opts));
+      return (r.loaded = await restoreNow(fennec, key, ck));
     } catch (e) {
       throw (r.failed = e);
     }
@@ -1617,9 +1686,8 @@ export async function restore(fennec, key = 'default', opts = {}) {
   return out;
 }
 
-async function restoreNow(fennec, key, opts) {
+async function restoreNow(fennec, key, ck) {
   alive(fennec, 'restore');
-  const ck = opts.cryptoKey ?? null;
   let on = null;
   let image, chunks;
   try {
@@ -1987,8 +2055,12 @@ function copyLoads(fennec, copy, name) {
  *   of the origin private file system unless given
  * @returns {Promise<FennecFile>}
  */
-export async function openFile(fennec, name = 'default.fennec', opts = {}) {
-  return inTurn(fennec, () => openFileNow(fennec, name, opts), 'openFile');
+export async function openFile(fennec, name = 'default.fennec', opts) {
+  named(name, 'openFile(db, name, { dir })');
+  // A `cryptoKey` passed over left a file any page of the origin reads.
+  const o = only(opts, 'openFile', ['dir', 'schema', 'migrations', 'relations'], ": it seals nothing, the file is fennec-server's own");
+  schemaOf(o);
+  return inTurn(fennec, () => openFileNow(fennec, name, o), 'openFile');
 }
 
 async function openFileNow(fennec, name, opts) {
@@ -2142,7 +2214,7 @@ function shapeParams(where) {
   const out = [];
   if (where == null) return out;
   if (!isSpec(where)) throw new FennecError('a shape condition must be an object');
-  for (const [field, spec] of Object.entries(where)) {
+  for (const [field, spec] of fieldsOf(where, "a shape's condition")) {
     ident(field);
     if (spec === null) {
       out.push([field, 'is.null']);
@@ -2152,6 +2224,7 @@ function shapeParams(where) {
       out.push([field, `eq.${restValue(spec, field)}`]);
       continue;
     }
+    const n = out.length;
     for (const [k, v] of Object.entries(spec)) {
       if (k === 'not') {
         out.push([field, v === null ? 'not.is.null' : `not.${restOp(k2(v), field)}`]);
@@ -2159,6 +2232,8 @@ function shapeParams(where) {
       }
       out.push([field, restOp([k, v], field)]);
     }
+    // As the builder refuses it: no condition was every row of the collection.
+    if (out.length === n) throw new FennecError(`empty condition object (field: ${field})`);
   }
   return out;
 
@@ -2191,11 +2266,9 @@ function restValue(v, field) {
   if (v === null || v === undefined) {
     throw new FennecError(`a shape value cannot be empty (field: ${field})`);
   }
+  if (typeof v !== 'object') return String(sent(v, field));
   if (v instanceof Date) return v.toISOString();
-  if (typeof v === 'object') {
-    throw new FennecError(`a shape value must be a scalar (field: ${field})`);
-  }
-  return String(v);
+  throw new FennecError(`a shape value must be a scalar (field: ${field})`);
 }
 
 /**
@@ -2437,24 +2510,22 @@ const keyText = (k) => (typeof k === 'string' ? k : JSON.stringify(k));
  * local first, server second.
  */
 class SyncQuery extends Query {
-  insert(docs, opts = {}) {
+  insert(docs, opts) {
     return this.context.write('insert', this, docs, opts);
   }
   // FennecQL's `insert`, applied as an insert is: a held id the replica
   // holds is refused here, before anything is sent, and one only the
   // server holds is its 409, the rows put back.
-  insertNew(docs, opts = {}) {
+  insertNew(docs, opts) {
     return this.context.write('insertNew', this, docs, opts);
   }
-  update(patch, opts = {}) {
-    if (opts?.wait !== undefined) throw new FennecError(LOCAL_WAIT);
+  update(patch, opts) {
     return this.context.write('update', this, patch, opts);
   }
-  upsert(docs, patch, opts = {}) {
+  upsert(docs, patch, opts) {
     return this.context.write('upsert', this, [docs, patch], opts);
   }
-  delete(opts = {}) {
-    if (opts?.wait !== undefined) throw new FennecError(LOCAL_WAIT);
+  delete(opts) {
     return this.context.write('delete', this, null, opts);
   }
 }
@@ -2814,7 +2885,7 @@ export class FennecSync {
       collection,
       context: this,
       exec: (sql, params, held) => {
-        if (held?.wait !== undefined) throw new FennecError(LOCAL_WAIT);
+        servers(held);
         // A read's `require` inside `batch()` would be the replica's count,
         // and the server the batch lands on never sees it: refused as the
         // native core refuses one beside a synced write.
@@ -2857,7 +2928,7 @@ export class FennecSync {
       await fn(this);
     } catch (e) {
       this.#batch = null;
-      this.#undo(b.map((a) => a.undo));
+      this.#undo(b.flatMap((a) => a.undo));
       throw e;
     } finally {
       this.#batch = null;
@@ -2919,6 +2990,7 @@ export class FennecSync {
    * immediately" promise.
    */
   async write(verb, q, arg, opts) {
+    servers(opts);
     let applied;
     const wait = this.#optimistic(() => {
       const was = met(this.#local);
@@ -2944,7 +3016,8 @@ export class FennecSync {
    *   one naming its id is applied under it. Without either it waits for
    *   the server: with nothing to match it by, the copy would leave two.
    *   An `insertNew` is sent and applied as `insert`, which refuses an id
-   *   the replica holds as the server refuses one it holds.
+   *   the replica holds as the server refuses one it holds; one with
+   *   `ifAbsent` is `#applyAbsent`'s.
    * - An update or a delete works by the filter, the rows it reaches read
    *   first: putting them back is the undo. A row of an insert the server
    *   has not answered has a temporary id the server never saw, so it is
@@ -2963,17 +3036,19 @@ export class FennecSync {
       const list = Array.isArray(arg) ? arg : [arg];
       if (list.length === 0) return null;
       const docs = list.map((d) => {
-        const doc = { ...d };
+        // Copied, a promise not awaited was a row of nothing but its key.
+        if (!isSpec(d)) throw new FennecError('expected a document object');
+        const doc = Object.fromEntries(fieldsOf(d, 'a document'));
         if (key && doc[key] == null) {
           delete doc[key];
           doc[key] = newKey();
         }
         return doc;
       });
+      if (write === 'toInsert' && flag(opts?.ifAbsent, 'ifAbsent')) return this.#applyAbsent(c, base, key, docs, opts);
       // `require` goes to the server with the write, and is held here too,
       // its reason with it.
-      const required = { require: opts?.require, reason: opts?.reason };
-      const line = base[write](docs, required);
+      const line = base[write](docs, opts);
       const named = docs.filter((d) => d.id != null).map((d) => d.id);
       if (!key && named.length < docs.length) {
         return { lines: [line], undo: { c, del: [], put: '[]' }, temps: [], count: docs.length };
@@ -2994,7 +3069,7 @@ export class FennecSync {
         const { id: _, ...rest } = d;
         return { id: t, ...rest };
       });
-      this.#local.run(...from(c)[write](local, required));
+      this.#local.run(...from(c)[write](local, opts));
       this.#nextTemp = next;
       return { lines: [line], undo: { c, del: fresh, put: JSON.stringify(before) }, temps: temps.map(([k, t]) => [c, k, t]), count: docs.length, ran: true };
     }
@@ -3032,44 +3107,77 @@ export class FennecSync {
   #applyUpsert(c, base, key, [docs, patch], opts) {
     const list = Array.isArray(docs) ? docs : [docs];
     if (list.length === 0) return null;
-    const required = { require: opts?.require, reason: opts?.reason };
-    const line = base.toUpsert(list, patch, required);
+    const line = base.toUpsert(list, patch, opts);
     if (!list.every((d) => d.id != null || (key && d[key] != null))) {
       if (key) throw new FennecError(UPSERT_KEY);
       return { lines: [line], undo: { c, del: [], put: '[]' }, temps: [], count: list.length };
     }
+    const { local, held, made, temps, next } = this.#placed(c, key, list);
+    const before = held.size ? this.#local.run(...from(c).where('id', 'in', [...held]).toFennecQL()).rows ?? [] : [];
+    const count = this.#local.run(...from(c).toUpsert(local, patch, opts)).count ?? 0;
+    this.#nextTemp = next;
+    return { lines: [line], undo: { c, del: made.flat(), put: JSON.stringify(before) }, temps, count, ran: true };
+  }
+
+  /**
+   * An insert `if absent`. A document whose id, or the shape's key, a row
+   * here holds is passed over here too. The server passes over more: a row
+   * outside the shapes, or made since, holds an id or a `@unique` value
+   * nothing here knows of, and the lock the page showed as taken is
+   * another's. So each document is a line of its own, whose answer counts
+   * it written or not (`#passedOver`): the row made here for one that was
+   * not is taken back, and the promise answers how many the server wrote.
+   */
+  #applyAbsent(c, base, key, docs, opts) {
+    // A count over several documents, asked of each: all of them, or none.
+    const n = opts.require;
+    const each = docs.length > 1 && n ? { ...opts, require: 1 } : opts;
+    if (each !== opts && n !== docs.length) {
+      throw new FennecError(`a synced insert of ${docs.length} documents with ifAbsent requires all of them, or 0 (got ${n})`);
+    }
+    const lines = docs.map((d) => base.toInsert(d, each));
+    const step = (del) => ({ c, del, put: '[]' });
+    if (!key && docs.some((d) => d.id == null)) {
+      return { lines, undo: docs.map(() => step([])), temps: [], count: docs.length, absent: true };
+    }
+    const { local, made, temps, next } = this.#placed(c, key, docs, true);
+    const count = this.#local.run(...from(c).toInsert(local, opts)).count ?? 0;
+    this.#nextTemp = next;
+    return { lines, undo: made.map(step), temps, count, absent: true };
+  }
+
+  /**
+   * `list`'s documents under the ids the replica runs them by: a
+   * document's own, or the row's its key finds here, or a temporary one --
+   * `absent`, its key's row before an id of its own no row here holds.
+   * `held`: the rows found; `made`: by document, the id made for it.
+   */
+  #placed(c, key, list, absent = false) {
     const one = (field, v) => this.#local.run(...from(c).select('id').where(field, v).limit(1).toFennecQL()).rows?.[0]?.id ?? null;
     const held = new Set();
-    const fresh = [];
+    const fresh = new Set();
     const temps = [];
     // A key twice in the page: the second finds the row the first makes.
     const found = new Map();
     let next = this.#nextTemp;
+    const made = [];
     const local = list.map((d) => {
-      if (d.id != null) {
-        if (one('id', d.id) != null) held.add(d.id);
-        else if (!fresh.includes(d.id)) fresh.push(d.id);
-        return d;
+      const k = key && d[key] != null && (absent || d.id == null) ? keyText(d[key]) : null;
+      let id = d.id != null ? one('id', d.id) : null;
+      if (id === null && k !== null) id = found.get(k) ?? one(key, d[key]);
+      const mine = id === null && !fresh.has(d.id);
+      if (id !== null && !fresh.has(id)) held.add(id);
+      if (id === null) {
+        id = d.id ?? next++;
+        fresh.add(id);
+        if (d.id == null) temps.push([c, k, id]);
       }
-      const k = keyText(d[key]);
-      let id = found.get(k);
-      if (id === undefined) {
-        id = one(key, d[key]);
-        if (id != null) held.add(id);
-        else {
-          id = next++;
-          fresh.push(id);
-          temps.push([k, id]);
-        }
-        found.set(k, id);
-      }
+      made.push(mine ? [id] : []);
+      if (k !== null) found.set(k, id);
       const { id: _, ...rest } = d;
       return { id, ...rest };
     });
-    const before = held.size ? this.#local.run(...from(c).where('id', 'in', [...held]).toFennecQL()).rows ?? [] : [];
-    const count = this.#local.run(...from(c).toUpsert(local, patch, required)).count ?? 0;
-    this.#nextTemp = next;
-    return { lines: [line], undo: { c, del: fresh, put: JSON.stringify(before) }, temps: temps.map(([k, t]) => [c, k, t]), count, ran: true };
+    return { local, held, made, temps, next };
   }
 
   /**
@@ -3079,13 +3187,21 @@ export class FennecSync {
    */
   #enqueue(applied) {
     const lines = applied.flatMap((a) => a.lines);
+    // The steps of an insert `if absent` name the line each is of, by which
+    // the answer says what was written.
+    let at = 0;
+    const undo = applied.flatMap((a) => {
+      const first = at;
+      at += a.lines.length;
+      return a.absent ? a.undo.map((s, i) => ({ ...s, line: first + i })) : a.undo;
+    });
     const n = this.#nextN++;
     const op = {
       n,
       path: lines.length === 1 ? '/query' : '/batch',
       body: applied.flatMap((a) => a.lines.map((l) => ndjson(l, a.wide))).join('\n'),
       key: `fennec-${newKey()}`,
-      undo: JSON.stringify(applied.map((a) => a.undo)),
+      undo: JSON.stringify(undo),
       label: lines[0][0].slice(0, 500),
       count: applied.reduce((s, a) => s + a.count, 0),
       done: null,
@@ -3491,7 +3607,7 @@ export class FennecSync {
     if (!s) {
       this.#sendAttempt = 0;
       this.#clearConnectionFault();
-      this.#landed(op, seq);
+      this.#landed(op, seq, body);
     } else if (status === 401) {
       // Kept either way; refused for a token since replaced, it goes again
       // with that one as the kick below pumps.
@@ -3543,11 +3659,12 @@ export class FennecSync {
     }
   }
 
-  /** The server took `op`: it leaves the queue, and its rows wait for the server's copies. */
-  #landed(op, seq) {
+  /** The server took `op`, its answer `body`: it leaves the queue, and its rows wait for the server's copies. */
+  #landed(op, seq, body) {
     const at = this.#queue.indexOf(op);
     if (at < 0) return;
     this.#queue.splice(at, 1);
+    const wrote = this.#passedOver(op, body);
     this.#local.run('del _sync_queue where id = $1', [op.n]);
     for (const t of this.#temps) {
       if (t.op !== op.n) continue;
@@ -3558,8 +3675,37 @@ export class FennecSync {
     // A stream already past it: the server's copy came, or the shape does
     // not hold the row.
     for (const s of this.#shapes.values()) this.#dropPassed(s.collection, s.cursor);
-    this.#settled(op, { t: 'ans', key: op.key, status: 200, seq });
-    op.done?.resolve(op.count);
+    this.#settled(op, { t: 'ans', key: op.key, status: 200, seq, body });
+    op.done?.resolve(wrote ?? op.count);
+  }
+
+  /**
+   * What the server passed over of `op`'s inserts `if absent`, by the
+   * count its answer gives each one's line: the row made here for it is
+   * taken back as a refused write's is, but where the server sent that id
+   * since. Answers how many the server wrote -- null for an op with no such
+   * line, or an answer that does not say (a tab of an earlier version
+   * leads).
+   */
+  #passedOver(op, body) {
+    if (!op.undo.includes('"line":')) return null;
+    let results;
+    try {
+      const b = JSON.parse(body);
+      results = b.results ?? [b];
+    } catch {
+      return null;
+    }
+    const steps = JSON.parse(op.undo).filter((s) => s.line !== undefined);
+    const over = steps.filter((s) => results[s.line]?.affected === 0);
+    if (over.length) {
+      this.#undo(over);
+      this.#rebase({ undo: JSON.stringify(over) });
+      const gone = over.flatMap((s) => s.del);
+      this.#deleteLocal('_sync_temps', gone);
+      this.#temps = this.#temps.filter((t) => !gone.includes(t.temp));
+    }
+    return steps.length - over.length;
   }
 
   /**
@@ -3904,7 +4050,7 @@ export class FennecSync {
     for (let i = 0; i < rows.length; i += PUT_ROWS) {
       const chunk = rows.slice(i, i + PUT_ROWS);
       if (s.apart) await from(c).bind(this.#localExec).insert(chunk);
-      else await this.#local.query(`put ${c} $1`, [chunk]);
+      else await this.#local.query(`put ${c} $1`, [chunk], PARSED);
     }
   }
 
@@ -3917,7 +4063,7 @@ export class FennecSync {
     for (let i = 0; i < rows.length; i += PUT_ROWS) {
       const chunk = rows.slice(i, i + PUT_ROWS);
       if (s.apart) this.#local.run(...from(c).toInsert(chunk));
-      else this.#local.run(`put ${c} $1`, [chunk]);
+      else this.#local.run(`put ${c} $1`, [chunk], PARSED);
     }
   }
 
@@ -4591,7 +4737,7 @@ export class FennecSync {
     if (msg.t === 'ans') {
       const op = this.#queue.find((o) => o.key === msg.key);
       if (!op) return;
-      if (msg.status < 300) this.#landed(op, msg.seq);
+      if (msg.status < 300) this.#landed(op, msg.seq, msg.body);
       else this.#refused(op, msg.status, msg.message, msg.quota, msg.reason);
       return;
     }
@@ -4626,7 +4772,6 @@ export class FennecSync {
     const local = this.#local;
     const key = this.#persistKey;
     const owner = this.#owner;
-    const opts = { cryptoKey: this.#cryptoKey };
     // Set before the loop runs: one ending at once (`inTurn` throws before
     // it awaits where a restore failed) clears it after, never before.
     let ended;
@@ -4639,7 +4784,7 @@ export class FennecSync {
         do {
           this.#persistAgain = false;
           // `persist`, its write refused where another replica claimed the store.
-          await inTurn(local, () => persistNow(local, key, opts, owner), 'persist');
+          await inTurn(local, () => persistNow(local, key, this.#cryptoKey, owner), 'persist');
         } while (this.#persistAgain && !this.#fenced);
         if (this.#persistAgain) {
           failed = new FennecError(
@@ -4779,12 +4924,17 @@ function ndjson([sql, params], wide) {
   return jsonOf({ query: sql, params }, wide);
 }
 
-function normalizeShape(raw, url) {
-  const spec = raw instanceof Query ? { collection: raw.collection } : raw;
+function normalizeShape(spec, url) {
+  // What a shape leaves out lands on the device: a query was read for its
+  // collection alone, a `were` passed over, and each synced every row.
+  if (isSpec(spec) && !(spec instanceof Query)) only(spec, 'a shape', ['collection', 'where', 'select', 'key']);
   // A table declared in code (`fennecTable`) names its collection too, as
   // the docs write a shape: `{ collection: todos, key: 'key' }`.
-  if (!isSpec(spec) || typeof nameOf(spec.collection) !== 'string') {
-    throw new FennecError('a shape must be `{ collection, where?, select?, key? }`');
+  if (!isSpec(spec) || typeof nameOf(spec.collection) !== 'string' || spec instanceof Query) {
+    throw new FennecError(`a shape must be \`{ collection, where?, select?, key? }\`${spec instanceof Query ? ', not a query' : ''}`);
+  }
+  if (spec.select && !(Array.isArray(spec.select) && spec.select.length)) {
+    throw new FennecError("a shape's `select` is a list of the fields it takes, one at least");
   }
   const collection = ident(nameOf(spec.collection), 'collection');
   if (collection.startsWith('_sync_')) throw new FennecError(`\`${collection}\` is the sync's own collection`);
@@ -4856,6 +5006,10 @@ function normalizeShape(raw, url) {
  */
 export async function sync(opts = {}) {
   if (!opts.url) throw new FennecError('sync(): `url` is required');
+  // An app may hand its whole configuration, so other names pass; this one
+  // misspelt kept the replica in IndexedDB in the clear.
+  const k = !opts.cryptoKey && Object.keys(opts).find((n) => opts[n] && alike(n, 'cryptoKey'));
+  if (k) throw new FennecError(`sync takes \`cryptoKey\`, not \`${k}\``);
   const local = opts.local ?? (await Fennec.open(opts.wasm ?? './fennec.wasm', { collation: opts.collation }));
   try {
     const replica = new FennecSync(local, opts);

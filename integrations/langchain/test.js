@@ -132,6 +132,98 @@ both('a filter over the metadata fields is answered by their index', async (clie
   await assert.rejects(store.similaritySearch('x', 1, { page: { $gt: 1 } }), /only \$eq and \$in/);
 });
 
+// Read as no filter at all, each answered every source's documents.
+both('a filter that is no object of fields is refused, and a list is a list', async (client) => {
+  const store = await FennecVectorStore.fromDocuments(docs, embeddings, { client, collection: 'kept', metadataFields: { source: 'text' }, fullText: true });
+  const words = (what) => ({ message: `filter is an object of metadataFields, { tenant: 'a' }, not a ${what}` });
+  for (const [filter, what] of [
+    [(d) => d.metadata.source === 'blog', 'function'],
+    [[], 'list'],
+    [[{ source: 'blog' }], 'list'],
+    [new Map([['source', 'blog']]), 'Map'],
+    [Promise.resolve({ source: 'blog' }), 'Promise'],
+    [false, 'boolean'],
+    ['source', 'string'],
+  ]) {
+    await assert.rejects(store.similaritySearch('database', 10, filter), words(what));
+    await assert.rejects(store.asRetriever({ k: 10, filter }).invoke('database'), words(what));
+    await assert.rejects(store.search('database', 10, { mode: 'text', filter }), words(what));
+  }
+  for (const mode of ['similarity', 'text', 'hybrid']) {
+    await assert.rejects(store.search('database', 10, { mode, filters: { source: 'blog' } }), { message: 'search takes `mode` and `filter`, not `filters`' });
+  }
+  await assert.rejects(store.similaritySearch('database', 10, { source: { $in: 'wiki' } }), { message: 'source: $in takes a list of values, not "wiki"' });
+  await assert.rejects(store.similaritySearch('database', 10, { source: { $in: 5 } }), { message: 'source: $in takes a list of values, not 5' });
+  // None given, and a set of values.
+  for (const filter of [undefined, null, {}]) assert.equal((await store.similaritySearch('database', 10, filter)).length, 4);
+  assert.equal((await store.similaritySearch('database', 10, { source: { $in: new Set(['blog', 'paper']) } })).length, 2);
+});
+
+// A filter to delete by deleted nothing and said nothing, and `'false'`, or
+// an id beside `deleteAll`, every document.
+both('delete takes ids or deleteAll, and nothing else', async (client) => {
+  const store = await FennecVectorStore.fromDocuments(docs, embeddings, { client, collection: 'deleted' });
+  await store.addDocuments([new Document({ pageContent: 'the fifth' })], { ids: ['e'] });
+  const words = 'delete takes { ids } or { deleteAll: true }, not';
+  for (const [args, message] of [
+    [{ filter: { source: 'blog' } }, `${words} \`filter\``],
+    [{ id: 'e' }, `${words} \`id\``],
+    [['e'], `${words} a list`],
+    [{ ids: ['e'], deleteAll: true }, 'delete takes ids or deleteAll, not both'],
+    [{ ids: 'e' }, 'delete takes ids as a list'],
+    [{ deleteAll: 'false' }, 'deleteAll is true or false: "false"'],
+    [{ deleteAll: 1 }, 'deleteAll is true or false: 1'],
+  ]) await assert.rejects(store.delete(args), { message });
+  for (const none of [undefined, null, {}, { ids: [] }, { deleteAll: false }]) await store.delete(none);
+  const count = async () => (await store.similaritySearch('x', 10)).length;
+  assert.equal(await count(), 5);
+  await store.delete({ ids: ['e'], deleteAll: false });
+  assert.equal(await count(), 4);
+});
+
+// Cut to the shorter list, documents were lost and their ids answered.
+both('documents, vectors, ids and metadatas of other lengths are refused, nothing written', async (client) => {
+  const store = await FennecVectorStore.fromDocuments(docs.slice(0, 1), embeddings, { client, collection: 'lengths' });
+  const vectors = await embeddings.embedDocuments(['a', 'b', 'c']);
+  await assert.rejects(store.addVectors(vectors, docs.slice(0, 2)), { message: '2 documents and 3 vectors: one each, or none' });
+  await assert.rejects(store.addDocuments(docs.slice(0, 1), { ids: ['p', 'q'] }), { message: '1 documents and 2 ids: one each, or none' });
+  await assert.rejects(store.addDocuments(docs, { ids: ['p'] }), { message: '4 documents and 1 ids: one each, or none' });
+  const from = (metadatas) => FennecVectorStore.fromTexts(['one', 'two', 'three'], metadatas, embeddings, { client, collection: 'texts_of' });
+  await assert.rejects(from([{}]), { message: '3 texts and 1 metadatas: one each, or none' });
+  assert.equal((await store.similaritySearch('x', 10)).length, 1);
+  // None, one for all, and an id given twice, which stays the caller's.
+  for (const metadatas of [undefined, [], { a: 1 }, [{}, {}, {}]]) await from(metadatas);
+  assert.equal((await (await from([])).similaritySearch('x', 100)).length, 15);
+  assert.deepEqual(await store.addDocuments(docs.slice(0, 2), { ids: ['x', 'x'] }), ['x', 'x']);
+});
+
+// Sent as two runs, the delete had landed when the put was refused.
+both('a replace that is refused leaves the document it was to replace', async (client) => {
+  const at = (page, text) => new Document({ pageContent: text, metadata: { page } });
+  const store = await FennecVectorStore.fromDocuments([], embeddings, { client, collection: 'replaced', metadataFields: { page: 'int' } });
+  await store.addDocuments([at(1, 'as it was'), at(2, 'beside it')], { ids: ['a', 'b'] });
+  await assert.rejects(store.addDocuments([at(3, 'taken'), at('three', 'refused')], { ids: ['b', 'a'] }), /expected int, found text/);
+  const texts = async () => (await store.similaritySearch('x', 10)).map((d) => d.pageContent).sort();
+  assert.deepEqual(await texts(), ['as it was', 'beside it']);
+  await store.addDocuments([at(3, 'as it is')], { ids: ['a'] });
+  assert.deepEqual(await texts(), ['as it is', 'beside it']);
+  // A client of `run` alone is one still.
+  const bare = new FennecVectorStore(embeddings, { client: { run: (sql, params) => client.run(sql, params) }, collection: 'replaced', metadataFields: { page: 'int' } });
+  await bare.addDocuments([at(4, 'by run alone')], { ids: ['b'] });
+  assert.deepEqual(await texts(), ['as it is', 'by run alone']);
+});
+
+// `k | 0` cut 2.9 to 2 and 2^32 + 1 to 1, and made a NaN no row at all.
+both('k is handed on as it is given, and refused where it is no count', async (client) => {
+  const store = await FennecVectorStore.fromDocuments(docs, embeddings, { client, collection: 'counted', fullText: true });
+  for (const k of [2.9, -1, '2', null]) {
+    await assert.rejects(store.similaritySearch('x', k), /`limit` takes a whole number from 0/, String(k));
+    await assert.rejects(store.search('replica', k, { mode: 'text' }), /`limit` takes a whole number from 0/, String(k));
+  }
+  for (const k of [NaN, Infinity]) await assert.rejects(store.similaritySearch('x', k), /a number JSON cannot carry/);
+  assert.equal((await store.similaritySearch('x', 3)).length, 3);
+});
+
 both('fromTexts, and a retriever over the store', async (client) => {
   const store = await FennecVectorStore.fromTexts(
     docs.map((d) => d.pageContent),
@@ -158,6 +250,10 @@ test('names and options that are not a store refuse to make one', () => {
   const client = { run() {} };
   assert.throws(() => new FennecVectorStore(embeddings, { collection: 'x' }), /client/);
   assert.throws(() => new FennecVectorStore(embeddings, { client, collection: 'no-dash' }), /collection name/);
+  const takes = 'FennecVectorStore takes `client`, `collection`, `metric`, `metadataFields`, `quant` and `fullText`, not';
+  assert.throws(() => new FennecVectorStore(embeddings, { client, collectionName: 'mine' }), { message: `${takes} \`collectionName\`` });
+  assert.throws(() => new FennecVectorStore(embeddings, { client, metadata_fields: { tenant: 'text' } }), { message: `${takes} \`metadata_fields\`` });
+  assert.equal(new FennecVectorStore(embeddings, { client, collection: undefined, collectionName: undefined }).collection, 'langchain');
   assert.throws(() => new FennecVectorStore(embeddings, { client, metric: 'hamming' }), /metric/);
   assert.throws(() => new FennecVectorStore(embeddings, { client, quant: 'bit', metric: 'l2' }), /cosine/);
   assert.throws(() => new FennecVectorStore(embeddings, { client, metadataFields: { content: 'text' } }), /metadata field/);

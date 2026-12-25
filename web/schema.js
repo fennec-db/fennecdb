@@ -24,11 +24,11 @@
 //
 // A module of its own, so a page that declares nothing loads none of it.
 // fennec.js reads the tables it is handed as FennecQL (`toFennecQL`), and never
-// imports it. Its error comes from the builder's module, which is all of
-// the client it imports: a page that declares its schema and reaches a
-// server (`@fennecdb/web/client`) loads no engine for it.
+// imports it. Its error and its check of an option come from the builder's
+// module, which is all of the client it imports: a page that declares its
+// schema and reaches a server (`@fennecdb/web/client`) loads no engine for it.
 
-import { FennecError } from './builder.js';
+import { FennecError, only } from './builder.js';
 
 /** The description's format, as `fennec_core::declared` reads it. */
 export const FORMAT = 1;
@@ -174,13 +174,19 @@ const ORDERED = ['text', 'int', 'float', 'bool', 'timestamp', 'json'];
 const column = (type, kind = type) => {
   // Drizzle 1.0's builders take no name: the key is the field's name.
   return (...args) => {
-    if (typeof args[0] === 'string') throw new FennecError(`the key names the field: ${kind}() takes no name`);
+    const [o] = args;
+    if (typeof o === 'string') throw new FennecError(`the key names the field: ${kind}() takes no name`);
+    // Drizzle's `{ enum }`, `{ length }` and `{ mode }`: passed over, a check
+    // its caller believed was made.
+    if (o !== undefined && (Object(o) !== o || Object.keys(o).length)) {
+      throw new FennecError(`${kind}() takes no options: FennecQL has no enum, no length and no mode`);
+    }
     return new Column(type, kind);
   };
 };
 
 const dimensions = (opts, what) => {
-  const n = opts?.dimensions;
+  const n = only(opts, what, ['dimensions'], ": its index names the metric, t.col.op('vector_l2_ops')").dimensions;
   if (!Number.isInteger(n) || n <= 0) throw new FennecError(`${what}({ dimensions }) takes a whole number past zero`);
   return n;
 };
@@ -249,11 +255,13 @@ class Index {
     this.expiry = null;
   }
   on(...targets) {
+    once(this);
     if (!targets.length) throw new FennecError('an index is on a column: .on(t.col)');
     if (targets.length > 1) return copy(this, { method: 'btree', targets });
     return copy(this, { method: this.unique ? 'hash' : 'btree', target: targets[0] });
   }
   using(method, ...targets) {
+    once(this);
     if (!['btree', 'hash', 'hnsw', 'bm25', 'inverted', 'gist'].includes(method)) {
       throw new FennecError(`unknown index method ${JSON.stringify(method)}: btree, hash, hnsw, bm25, inverted or gist`);
     }
@@ -338,6 +346,11 @@ class Index {
   }
 }
 
+/** A second `.on()` took the first's place: `uniqueIndex().on(t.org).on(t.slug)` was unique by `slug` alone. */
+function once(ix) {
+  if (ix.method) throw new FennecError('an index names its columns once: one .on(a, b), or one .using(method, a, b)');
+}
+
 /** An index: `@sorted` by `.on(col)`, the others by `.using(method, col)`. */
 export const index = (name) => new Index(name, false);
 /** A unique index: `@unique`. */
@@ -368,7 +381,13 @@ export function fennecTable(tableName, columns, extra) {
   }
   const named = new Set();
   const composites = [];
-  for (const ix of extra?.(table) ?? []) {
+  // Braces for a list -- `(t) => { uniqueIndex().on(t.email); }` -- return
+  // nothing, and two users of one email were stored.
+  const indexes = extra === undefined || extra === null ? [] : typeof extra === 'function' && extra(table);
+  if (!Array.isArray(indexes)) {
+    throw new FennecError(`${tname}: the third argument returns its indexes, (t) => [uniqueIndex('${tname}_email').on(t.email)]`);
+  }
+  for (const ix of indexes) {
     if (!(ix instanceof Index)) throw new FennecError(`${tname}: the third argument returns indexes`);
     if (ix.indexName !== null) {
       if (named.has(ix.indexName)) throw new FennecError(`${tname} names two indexes ${ix.indexName}`);
@@ -554,7 +573,7 @@ export function defineRelations(tables, fn) {
 }
 
 function relation(target, kind, spec) {
-  const { from, to } = spec ?? {};
+  const { from, to } = only(spec, 'a relation', ['from', 'to'], ': a where and a limit are the lookup\'s');
   const [froms, tos] = [[from].flat(), [to].flat()];
   if (!tos.length || froms.length !== tos.length || ![...froms, ...tos].every((c) => c?.table)) {
     throw new FennecError('a relation is { from: r.a.col, to: r.b.col }, or a column of each side a part: { from: [r.a.x, r.a.y], to: [r.b.x, r.b.y] }');

@@ -152,6 +152,25 @@ test('a file is checked against the schema it is opened with, what that adds wri
   last.close();
 });
 
+// `openFile` wrote a plain file beside a `cryptoKey` it said nothing of, and
+// a file called `[object Object]` where the name was left out.
+test('openFile takes no key, and a name that is a text', { skip }, async () => {
+  const dir = fakeDir();
+  const refused = async (args, message) =>
+    assert.rejects(openFile(await open(), ...args), (e) => e instanceof FennecError && (assert.equal(e.message, message), true));
+  const takes = 'openFile takes `dir`, `schema`, `migrations` and `relations`, not';
+  await refused(['s.fennec', { dir, cryptoKey: {} }], `${takes} \`cryptoKey\`: it seals nothing, the file is fennec-server's own`);
+  await refused(['s.fennec', { dir, schemas: '' }], `${takes} \`schemas\` -- did you mean \`schema\`?`);
+  await refused([{ dir }], 'openFile(db, name, { dir }): the name is a text, not an Object');
+  await assert.rejects(openFile(await open(), 's.fennec', { dir, migrations: [{}] }), { message: '{ migrations } goes with a schema: { schema, migrations }' });
+  assert.deepEqual([...dir.files.keys()], []);
+  // Refused, a call takes no turn: the database opens its file after.
+  const db = await open();
+  await assert.rejects(openFile(db, 's.fennec', { dir, cryptoKey: {} }), FennecError);
+  const file = await openFile(db, 's.fennec', { dir, schema: undefined, cryptoKey: undefined });
+  file.close();
+});
+
 test('a new file takes the image, then each statement as it answers', { skip }, async () => {
   const dir = fakeDir();
   const db = await open();

@@ -157,6 +157,98 @@ holds it (`VectorIndex::as_held` in `place`): placed as written, cosine
 made other unit vectors than an open did, and `near ... exact` scored
 differently after a reopen.
 
+## Options
+
+**A call reads each option it is given, or refuses it before anything is
+read or written.** JavaScript passes over a name nobody reads, and
+TypeScript refuses one in a literal alone, never in an object held in a
+variable. So, up to 1.0.0-rc.1, `insert(doc, { ifabsent: true })` wrote over
+the row it was to keep, `delete({ where, all: true })` took every row,
+`near(field, v, { filter })` showed every owner's, a sync shape's `were` put
+the whole collection on the device, and `persist(db, key, { cryptokey })`
+stored the image in the clear, which `restore` given the same read back
+without a word. One helper holds them (`only`, `web/builder.js`): a call
+hands it the names it takes, and the refusal lists them, with the one that
+looks meant -- the same letters but for one or two, whatever their case
+(`alike`) -- or else where the thing is written instead. A name whose value
+is `undefined` is not given. What stands where the options go and holds none
+-- a text, a number, a list, a `CryptoKey`, an `AbortSignal` -- is refused by
+its kind (`kindOf`), never by its value, which may be the key. An option a
+call gains goes in its list, in `fennec.d.ts` and on its page.
+
+Held so: the five writes, `lookup`, `near` and `match`; `run`, `batch` and
+`call` over HTTP; `persist`, `restore` and `openFile`; a sync shape; a
+relation and a vector's column of a schema in code; and by checks of their
+own, since they import nothing of the client, the LangChain store's
+constructor, `search` and `delete` and every call of `@fennecdb/cloudflare`.
+Passed over still, which is the language's custom, where speed, order or a
+word is lost and never which rows are written, shown or sealed: `facet`,
+`order`, `fuse`, `rerank`, `highlight`, `snippet`, a read's `require`,
+`live`; and `connect` and `sync`, to which an app hands its whole
+configuration, but for three. `migrate` is `true` or `false` -- the text
+`'false'`, as an environment gives it, applied the code's schema to the
+server -- `migrate` and `migrations` go with a `schema`, and `sync` refuses a
+name near `cryptoKey` where no `cryptoKey` is given.
+
+**A key and a wait are a server's.** A database in the page and a replica
+refuse an `idempotencyKey` and a `wait` on every call (`servers`): one
+component runs over a server and over them, and dropped there, the second
+write under a key was made and a claim held nothing. Over HTTP a builder's
+write hands both on beside its `signal` (`heldOf`), where the types gave it
+a key no request carried. That type came of two interfaces named
+`WriteOptions`, which TypeScript makes one: `run` and `batch` took a
+builder's `{ require: 1 }` beside a text and passed it over, the write made
+whatever it reached. How a statement is sent is `SendOptions` now, and
+`WriteOptions` the builder's own. An empty key is refused rather than sent
+bare (`#send`).
+
+**A filter is an object of fields** (`fieldsOf`) -- a condition, a lookup's
+`where`, a shape's, a subscription's -- and so are a replica's document and a
+call's arguments and claims. A promise not awaited, a `Map` and a
+`URLSearchParams` show no field to one who asks an object for its keys, and
+read as `{}` each was no filter, which is every row; on a replica a promise
+given `insert` was a row holding nothing but the key made for it. They are
+refused; an instance with fields of its own is read as them; and a plain `{}`
+(`plain`, of any realm) stays no condition, with `and()` and `or({})`, as a
+search form builds them. `or()` of nothing is refused, since of no
+conditions none holds: left out as `and()` is, `or(...teams.map(..))` of a
+user in no team was every row.
+
+**What JSON has no text for is refused wherever a value goes** (`sent`).
+`JSON.stringify` writes `null` for a NaN, an infinity, a function and a
+symbol, or leaves the member out: an update put a null over the value it
+changed, and `del docs where owner != $1` given a function took every row.
+The builder meets it in `normalize`, a request's own parameters in
+`counted`, a shape in `restValue`, and the page's `run` in `written`, which
+refuses an invalid date, an object that shows no fields and a typed array
+inside a value too -- the module stored one as an object of its indices,
+where a server is sent its numbers. A stream's rows, which `JSON.parse`
+made, are walked by no one (`PARSED`).
+
+**What it costs.** An app that connects and reads a query's rows went 37 578
+-> 40 332 bytes minified through the client entry, 12 389 -> 13 351 brotli,
+and 16 592 -> 17 806 brotli through `@fennecdb/web`; the three modules a page
+loads with no build step 320 408 -> 335 565 bytes, 83 760 -> 87 961 brotli,
+the insert `if absent` of a replica
+([below](#an-insert-if-absent-on-a-replica)) among them; the studio's first
+load 78 913 -> 81 638 gzipped (esbuild 0.28.2, `brotli -q 11`, both sides
+measured alike). Of the entry's 962 brotli the near name's hint is 95, the
+kinds 37, and the rest each call's list, its check and its words.
+
+Every `run` of the page meets `written`, so it copies nothing, holds texts,
+numbers and booleans in its own loop and calls `odd` for the rest. Over 100
+documents of nine fields it takes 94 000 instructions so, 161 000 with a
+call a value, 316 000 by `Object.values` and 815 000 by `Object.entries`,
+where writing them as JSON takes 258 000; and that JSON searched for a
+`null` says nothing of a member it left out. A `put` of those documents went
+6.19 -> 6.30 million instructions (+1.9%), a get by id and a `put` of one row
++0.5% each, a body of the 100 for a server +1.5%, a builder's query +0.2 to
+0.4%, its insert +1.1% and +2.5% with options, a request of the HTTP client 0
+to +2.2%, and an insert of a 384-dim vector as a list -7%, its numbers asked
+in the loop that copies them (instructions retired under Node 26's
+`--predictable`, the difference of 3n runs and n, the median of three; the
+machine was busy, so counted and never timed).
+
 ## Persistence in the page
 
 Not an invariant: the part of CLAUDE.md's *Architecture* on how the browser client keeps a database, moved here word for word, measurements included; CLAUDE.md keeps the journal's and the two-copy image's rules and says that the image and chunks can be sealed.
@@ -1421,6 +1513,39 @@ gives back; the module's memory, which it keeps, was within 1 MB of
 238 -> 217 at 100 000. The write alone, apart from the event's parse and
 the rest of a seed, went 1.7x as fast for the first row type (748 -> 429
 ms at 300 000) and 2.6x for points (917 -> 353).
+
+## An insert if absent on a replica
+
+**A replica sends an insert `if absent` as one, a line a document, and
+answers how many the server wrote.** `FennecSync` dropped the option: the
+line went out a bare `put`, and a lock another held was written over, on the
+server and on the device. Now a document whose id, or the shape's key, a row
+of the replica holds is passed over there at once, as the server passes over
+it. The server passes over more: a row outside the shapes, or made since,
+holds an id or a `@unique` value the replica knows nothing of. The row the
+replica made for such a document is no row of the server's, so no change
+ever tells it so; the write's own answer does, and it is a count. A count of
+several documents does not say which, so each goes as a line of its own
+(`#applyAbsent`), one `/batch` under one key and one block. A document's
+undo step names its line, and a line answered 0 has its step undone as a
+refused write's is, the undos of the writes behind it told
+(`#passedOver`, `#rebase`), but where the server sent that id since. The
+promise answers how many lines wrote, 0 or 1 for a lock, which its caller
+awaits; until then the page shows the row, as it shows any optimistic write.
+An answer relayed to a tab that follows carries its body for this.
+
+`require n` beside several documents would be asked of each line, so it is
+all of them or 0, and refused otherwise. A document naming neither its id
+nor the shape's key waits for the server, as every insert does.
+`integrations/sync-scenarios.json` holds both runners to it: the option
+sent, a held row passed over, a `require` unmet here and there, and what the
+server alone passed over taken back, of one document and of several. They
+differ in what the caller is told. The native core's write answers at once,
+so its count is the replica's ([native-and-sync.md](native-and-sync.md#sync-core)),
+where a page's promise waits for the server's. Weighed: refusing the option
+on a replica, one line that a 1.x could have lifted. But the docs teach the
+option for a lock, the types give it on a replica's builder, and `insertNew`
+in its place answers a held row with an error to catch where this answers 0.
 
 ## Seeds in parts
 

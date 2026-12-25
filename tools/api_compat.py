@@ -154,6 +154,15 @@ BREAKS = [
     {"surface": "fennec.d.ts", "symbol": "CallAnswer", "change": "declaration changed",
      "before": "e622e1112792", "after": "1c86f85ea8bf", "release": "1.0",
      "reason": "examples-small-gaps (wickfen's F12): a call's answer names the history its seq is a change of, history (a string, or null where the server names none), as run's and batch's do, so another client reads after it with { after: { seq, history } }. A member added to each half of the answer: a caller's code type-checks and runs as before, and changes nothing"},
+    {"surface": "fennec.d.ts", "symbol": "WriteOptions", "change": "head changed",
+     "before": "edb2407828a7", "after": "219ba807ae05", "release": "1.0",
+     "reason": "freeze-web: two interfaces had this name and TypeScript made them one -- how a statement is sent (idempotencyKey, wait, signal), what run and batch take, and the builder's update and delete options. The first is SendOptions now; this one keeps every member the two had, so a builder's write changes nothing, and a variable of run's options typed WriteOptions is typed SendOptions or RunOptions"},
+    {"surface": "fennec.d.ts", "symbol": "RunOptions", "change": "head changed",
+     "before": "abee576c3369", "after": "8f5c084df785", "release": "1.0",
+     "reason": "freeze-web: run and batch take SendOptions beside read and after, and no longer the builder's require, reason, returning and all, which the merged WriteOptions let through and the client passed over: { require: 1 } beside a text deleted two rows. A caller writes them in the statement, `... require 1`; the client refuses them there"},
+    {"surface": "fennec.d.ts", "symbol": "Exec", "change": "declaration changed",
+     "before": "bd109ba8c7ec", "after": "8a0c82fffa51", "release": "1.0",
+     "reason": "freeze-web: a builder's write hands an executor its idempotencyKey beside its wait and its signal, SendOptions: over HTTP the key was typed and never sent. A member added to what an executor is handed: one written for the two type-checks and is called as before, and a caller changes nothing"},
 ]
 
 

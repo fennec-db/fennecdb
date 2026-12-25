@@ -44,14 +44,14 @@ the page does.</p>
 <table>
 <thead><tr><th>For</th><th>What it imports and loads</th><th class="n">Brotli</th><th>What it can do</th><th>What it cannot</th></tr></thead>
 <tbody>
-<tr><td>Queries on a server</td><td><code>@fennecdb/web/client</code>: <code>connect</code>, no module</td><td class="n">12 KB</td><td>every query and write over HTTP through the builder, live queries over the server's subscriptions, the code's schema checked against the server's</td><td>answer without the network, or keep data in the page</td></tr>
+<tr><td>Queries on a server</td><td><code>@fennecdb/web/client</code>: <code>connect</code>, no module</td><td class="n">13 KB</td><td>every query and write over HTTP through the builder, live queries over the server's subscriptions, the code's schema checked against the server's</td><td>answer without the network, or keep data in the page</td></tr>
 <tr><td>A database in the page, or a synced replica</td><td><code>Fennec.open('./fennec.wasm')</code>; <code>sync()</code> loads it too</td><td class="n">304 KB</td><td>everything: the graph, every index, the schema check, persistence and files</td><td>—</td></tr>
 </tbody>
 </table>
 </div>
 
 <p>Beside a module the page loads <code>fennec.js</code> and the two modules it
-imports, 81 KB brotli as they are served with no build step; a bundler keeps
+imports, 86 KB brotli as they are served with no build step; a bundler keeps
 what the app uses of them. An app whose queries run on a server can import
 the client entry instead:</p>
 
@@ -82,7 +82,7 @@ re-exports the builder (<code>builder.js</code>) and the HTTP client
 its glue, persistence and the sync layer. It reaches nothing else — no
 WebAssembly, no IndexedDB, no files — and a test fails if it does. An app
 that calls <code>connect</code> and reads a builder query's rows bundles to
-12 KB brotli through it and to 16 KB through <code>@fennecdb/web</code>,
+13 KB brotli through it and to 17 KB through <code>@fennecdb/web</code>,
 whose <code>Fennec</code> class and its glue a bundler cannot drop (esbuild,
 minified): 2.5 KB of JavaScript, and no <code>.wasm</code> either way.</p>
 
@@ -151,7 +151,11 @@ ids that left it. A long seed comes in parts: the event is
 <code>{ type: 'seed', seq, rows, part, more }</code>, part 0 replaces what you
 held, each later part adds its rows, and <code>more</code> is false on the
 last. A part 0 coming again is the seed begun again. The shape is the REST surface's: a field's filter,
-<code>where</code> and <code>select</code>.</p>
+<code>where</code> and <code>select</code>. A field takes one condition,
+<code>in.(a,b)</code> for several values: a list is <code>select</code>'s
+alone, and is refused elsewhere. So is a shape that is no plain object of
+them — a <code>URLSearchParams</code>, a promise not awaited — which read as
+no filter was every row.</p>
 
 <pre data-lang="ts">import { connect } from '@fennecdb/web/client';
 
@@ -191,9 +195,9 @@ naming the figure (<a href="http-reference.html#event-size">Subscriptions</a>).<
 <p><code>db.batch</code> sends statements as one <code>/batch</code>: every
 write lands or none does. Each is a builder query, a FennecQL text, or
 <code>[text, params]</code> as <code>toInsert</code>, <code>toUpdate</code>
-and <code>toDelete</code> make them; with an <code>idempotencyKey</code> a
-retry after a timeout is answered as the first was, and the client makes
-that retry itself.</p>
+and <code>toDelete</code> make them, and nothing after the two; with an
+<code>idempotencyKey</code> a retry after a timeout is answered as the first
+was, and the client makes that retry itself.</p>
 
 <pre data-lang="ts">import { connect, inc, FennecError } from '@fennecdb/web/client';
 
@@ -214,7 +218,7 @@ try {
   if (e instanceof FennecError && e.status === 412) console.log(e.reason, e.at); // 'sold out' 0
 }
 await db.run('put orders {number: $1}', ['SG-2'], { idempotencyKey: 'order-SG-2' });
-await db.withIdempotencyKey('order-SG-3').from('orders').insert({ number: 'SG-3' });
+await db.from('orders').insert({ number: 'SG-3' }, { idempotencyKey: 'order-SG-3' });
 // No stream held: the server answers 304, not running the query, while nothing it reads was written.
 const stop = db.live(stock.select('available').where('sku', 'TENT-1'), (rows) => console.log(rows[0]), { poll: 5000 });
 </pre>
@@ -237,6 +241,17 @@ const stop = db.live(stock.select('available').where('sku', 'TENT-1'), (rows) =>
     block, throws with the <code>at</code> of the one that stopped it, and
     <code>db.batch</code> there takes the same items and answers as a
     server's, each statement with its own parameters.</li>
+  <li><b>The options say how a statement is sent,</b> and no more:
+    <code>idempotencyKey</code>, <code>wait</code>, <code>signal</code>,
+    <code>read</code> and <code>after</code> on <code>run</code>,
+    <code>batch</code> and <code>call</code>. What a write must do is in its
+    text, <code>… require 1</code>, and a <code>{ require: 1 }</code> beside
+    a text is refused rather than passed over. A builder's write takes a key
+    and a signal among its own options, an <code>update</code> or a
+    <code>delete</code> a <code>wait</code> too, and
+    <code>db.withIdempotencyKey(key)</code> is a copy of the client whose
+    every write goes under the key. An empty key, as an unset variable gives
+    one, is refused: sent bare, the write was made at every try.</li>
   <li><b>A write answers where it left the database,</b>
     <code>seq</code>, and the client keeps the last as <code>db.seq</code>.</li>
   <li><b>A request goes again only where that is safe.</b> One the server
@@ -268,8 +283,8 @@ const stop = db.live(stock.select('available').where('sku', 'TENT-1'), (rows) =>
     job comes, on <code>update</code>, <code>delete</code>,
     <code>run</code> and <code>batch</code>, and <code>{ signal }</code>
     gives it up (<a href="/docs/queues#wait">Waiting for a job</a>). A
-    database in the page refuses it: there is no other worker to wait
-    for.</li>
+    database in the page and a synced replica refuse it, and an
+    <code>idempotencyKey</code> with it: a server keeps both.</li>
   <li><b><code>connect(url, { reads: 'nearest' })</code> reads near:</b>
     the builder's reads, and a <code>run</code> or <code>batch</code> given
     <code>{ read: true }</code>, are answered by the tenant's read replica in
@@ -596,7 +611,11 @@ is measured <a href="#in-a-page">below</a>, by a harness of its own.</p>
 
 <p>Pass a WebCrypto AES-GCM key and <code>persist</code> encrypts what it
 stores; <code>restore</code> then needs the same key. Where the key comes
-from is up to the page — never keep it in IndexedDB beside the data.</p>
+from is up to the page — never keep it in IndexedDB beside the data. Given
+under another name (<code>cryptokey</code>), or in place of the options, the
+key is refused before anything is stored: passed over, the database went
+into IndexedDB in the clear. <code>openFile</code> takes none, and says
+so.</p>
 
 <pre data-lang="ts">import { persist, restore } from './fennec.js';
 
@@ -846,7 +865,13 @@ const top = await db.from(products).select('name').lookup('reviews', { where: { 
     it.</li>
   <li><b>Migrations resolve them.</b> <code>migrations: [rename('todos',
     'title', 'name')]</code> runs once, in order, recorded in the database's
-    <code>_migrations</code>.</li>
+    <code>_migrations</code>. Given with no <code>schema</code> they are
+    refused, since nothing would run them.</li>
+  <li><b>What FennecQL does not hold is refused as it is declared,</b> never
+    left out: a column's <code>{ enum }</code>, <code>{ length }</code> or
+    <code>{ mode }</code>, a second <code>.on()</code> on one index, a third
+    argument whose braces return no list, a <code>where</code> on a
+    relation, which is the <code>lookup</code>'s.</li>
   <li><b>A schema is FennecQL too.</b> <code>schema</code> also takes the
     <code>create collection</code> statements of a
     <code>schema.fennecql</code> file, which every fennecdb SDK can hand
@@ -964,7 +989,10 @@ the replica takes its collections as the server declares them, as it
 always did. <code>connect(url, { schema })</code> compares the same way;
 with <code>migrate: true</code> and the server's token it runs the
 migrations and the additions on the server (<code>POST /_schema/apply</code>),
-as a deploy step runs drizzle-kit's <code>migrate</code>. The server records
+as a deploy step runs drizzle-kit's <code>migrate</code>. The option is
+<code>true</code> or <code>false</code>, and a text is refused:
+<code>'false'</code>, as an environment variable gives it, is true to
+JavaScript. The server records
 them in <code>_migrations</code>, a <a href="/docs/http-access#own-collections">collection
 of its own</a> that no statement changes: a list starts over in a new file,
 or on a tenant node in a new tenant.</p>
@@ -1000,8 +1028,8 @@ their operator classes, <code>$inferSelect</code>,
 and <code>quant</code>. Not there: <code>.default()</code> (FennecQL has no
 defaults), <code>.primaryKey()</code> (every document has its
 <code>id</code>), <code>.references()</code> (no foreign keys; a relation is
-<code>defineRelations</code>), an index on two columns, and index names,
-which are checked to be distinct and kept nowhere. Drizzle generates SQL
+<code>defineRelations</code>), and index names, which are checked to be
+distinct and kept nowhere. Drizzle generates SQL
 migrations from a diff; here the engine applies what only adds by itself,
 and only what it refuses needs a migration, written beside the
 schema.</p>
@@ -1166,6 +1194,15 @@ extended with optional filters.</p>
     before it.</li>
   <li><b>Queries are immutable,</b> so <code>if (year) q = q.where(...)</code>
     branches safely.</li>
+  <li><b>A step written again</b> adds to the one before where it can:
+    another <code>where</code>, another <code>order</code> key, another
+    <code>lookup</code>, <code>highlight</code>, <code>snippet</code> or
+    <code>facet</code>. The others take the place of the one before —
+    <code>select</code>, <code>limit</code>, <code>offset</code>,
+    <code>near</code>, <code>match</code>, <code>group</code>,
+    <code>fuse</code>, <code>rerank</code> and a read's
+    <code>require</code> — so a query kept as a base is paged or searched
+    again from.</li>
   <li><b>No npm, no build step,</b> and no second schema definition.</li>
 </ul>
 
@@ -1204,6 +1241,10 @@ articles.where({ year: { gte: 2024 }, tags: { has: 'rust' } });
 articles.where('meta.lang', '=', 'tr');                      // a path into a json field
 </pre>
 
+<p>A filter is a plain object of fields, and <code>{}</code> is no filter.
+What shows no fields of its own is refused rather than read as that: a
+promise not awaited, a <code>Map</code>, a <code>URLSearchParams</code>.</p>
+
 <p>A path into a <a href="fennecql-schema.html#json"><code>json</code> field</a>
 goes wherever a field does — <code>where</code>, <code>select</code>,
 <code>order</code>, and the keys of <code>update</code>, which sets one key
@@ -1218,14 +1259,15 @@ types take <code>'meta.lang'</code> as a path of it.</p>
 <tr><td><b>Operators</b></td><td><code>=</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>~</code> <code>has</code> <code>in</code></td></tr>
 <tr><td><b>Word forms</b></td><td><code>eq</code> <code>ne</code> <code>lt</code> <code>lte</code> <code>gt</code> <code>gte</code> <code>like</code> <code>has</code> <code>in</code></td></tr>
 <tr><td><b>Null</b></td><td><code>{ summary: null }</code> becomes <code>is null</code>; <code>{ summary: { not: null } }</code> becomes <code>is not null</code></td></tr>
-<tr><td><b>Combining</b></td><td><code>or(...)</code> <code>not(...)</code> <code>and(...)</code> — <code>where</code> already <code>and</code>s</td></tr>
+<tr><td><b>Combining</b></td><td><code>or(...)</code> <code>not(...)</code> <code>and(...)</code> — <code>where</code> already <code>and</code>s; <code>or</code> takes one condition at least, so <code>or(...teams.map((t) =&gt; ({ team: t })))</code> of no team is refused and never every row</td></tr>
+<tr><td><b>Values</b></td><td>what JSON carries, a <code>Date</code> as its ISO text and a <code>Float32Array</code> as its numbers; a NaN, an infinity, a function and a symbol, which JSON would write as a <code>null</code> nobody meant, are refused; <code>undefined</code> is refused in a filter, and a document's or an update's field that is <code>undefined</code> is left out</td></tr>
 <tr><td><b>Inner queries</b></td><td><code>where('customer', 'in', db.from('customers').select('id').where({ country: 'TR' }))</code> — <code>customer in (get customers select id where country = $1)</code>, run once before the query, its one column the list (<a href="fennecql-lookup.html#subqueries">Subqueries</a>)</td></tr>
 <tr><td><b>One value twice</b></td><td><code>const amount = param(300)</code>, then <code>amount</code> wherever a value goes: every use writes the same <code>$n</code> — <code>balance - $1 … balance &gt;= $1</code> — where a value given twice is two parameters</td></tr>
-<tr><td><b>Escape hatch</b></td><td><code>raw('cosine(embed, ?) > ?', vector, 0.5)</code></td></tr>
+<tr><td><b>Escape hatch</b></td><td><code>raw('cosine(embed, ?) > ?', vector, 0.5)</code>, a condition and never a clause</td></tr>
 <tr><td><b>Ordering</b></td><td><code>order('year','desc').order('title')</code> — successive calls add keys; a key may be an expression, <code>order(expr('n * 2'), 'desc')</code> or <code>order(distance('loc', point))</code> (<a href="fennecql-reading.html#order-by-expression">Ordering by an expression</a>); <code>order('name', 'asc', { collate: 'und' })</code> puts text in Unicode's order for every language, <code>{ collate: 'tr' }</code> in Turkish order (<a href="fennecql-schema.html#collation">Collation</a>)</td></tr>
-<tr><td><b>Ranking</b></td><td><code>near('embed', v, { ef, exact })</code>, <code>match('body', text, { fuzzy, prefix })</code> (<code>fuzzy: true</code> is FennecQL's <code>fuzzy</code>, a number its edits), <code>rerank('embed', v, { candidates })</code> after a <code>match</code>, and <code>match(...).near(...).fuse({ k, candidates })</code> to rank by both, the two written in the order called (<a href="fennecql-search.html#hybrid">Hybrid search</a>)</td></tr>
+<tr><td><b>Ranking</b></td><td><code>near('embed', v, { ef, exact })</code>, <code>match('body', text, { fuzzy, prefix })</code> (<code>fuzzy: true</code> is FennecQL's <code>fuzzy</code>, a number its edits), <code>rerank('embed', v, { candidates })</code> after a <code>match</code>, and <code>match(...).near(...).fuse({ k, candidates })</code> to rank by both, the two written in the order called (<a href="fennecql-search.html#hybrid">Hybrid search</a>); <code>near</code> and <code>match</code> refuse any other option, a filter being <code>where(...)</code></td></tr>
 <tr><td><b>Relations</b></td><td><code>lookup('reviews', { on: 'product_id', limit: 3 })</code> — children per row, chainable</td></tr>
-<tr><td><b>Endpoints</b></td><td><code>rows()</code> <code>first()</code> <code>count()</code> <code>run()</code>, and <code>explain()</code>: the path the query took, one line a step (<a href="fennecql-reading.html#explain">Explain</a>)</td></tr>
+<tr><td><b>Endpoints</b></td><td><code>rows()</code> <code>first()</code> <code>count()</code> <code>run()</code> — <code>first()</code> is the first row or <code>null</code>, and over a list that aggregates without <code>group</code> the one row it answers, every row folded — and <code>explain()</code>: the path the query took, one line a step (<a href="fennecql-reading.html#explain">Explain</a>)</td></tr>
 <tr><td><b>Writes</b></td><td><code>insert(doc|docs)</code> <code>update(object)</code> <code>delete()</code>, each resolving to the rows it changed; <code>insert</code> sends <code>put</code>, which writes over the row of a held id, and <code>insertNew(doc|docs)</code> sends <code>insert</code>, refused (409) where a document names one; <code>insert(doc, { ifAbsent: true })</code> passes over a held id or <code>@unique</code> value (<code>put … if absent</code>); <code>order(...)</code> and <code>limit(n)</code> before an <code>update</code> or a <code>delete</code> pick its rows, and <code>{ returning: true }</code> resolves to them — a job queue's claim (<a href="queues.html">Job queues</a>)</td></tr>
 <tr><td><b>Values worked out</b></td><td><code>update({ n: inc(1) })</code> renders <code>n: coalesce(n, 0) + $1</code>, and <code>expr('price * ?', 1.2)</code> any expression over the row — see <a href="fennecql-writing.html#writes">Writes that read the row</a> and <a href="redis.html">Instead of Redis</a></td></tr>
 </tbody>
@@ -1315,7 +1357,10 @@ db.from('articles')
 
 <p><code>raw</code> covers what the builder cannot express, which in practice
 today means function calls. Its <code>?</code> placeholders bind to parameters
-in order, so the escape hatch does not become string concatenation either.</p>
+in order, so the escape hatch does not become string concatenation either.
+It is a condition, standing among the others the builder joins, and holds no
+clause: a <code>where</code>, an <code>order</code> or a <code>limit</code>
+is a step of its own.</p>
 </details>
 
 <h2 id="search">A search page</h2>
@@ -1462,7 +1507,10 @@ the numbers it holds. An array each of whose numbers an <code>f32</code>
 holds — integers up to 2<sup>24</sup>, <code>0.5</code>, a
 <code>Float32Array</code> — goes over marked exact, and a list of numbers
 takes it as it came, nothing sent again; <code>[0.1]</code> and
-<code>[16777217]</code> are sent again.</p>
+<code>[16777217]</code> are sent again. A typed array inside a document or
+a list given to <code>run</code> is refused, since JSON writes one as an
+object of its indices: hand over <code>Array.from(v)</code>, which the
+builder and the HTTP client make of it themselves.</p>
 </details>
 
 <h2>Independent of the transport</h2>
@@ -1594,19 +1642,28 @@ easy to get wrong.</p>
   <li><b>No aggregate FennecQL lacks.</b> Aggregates go in
     <code>select</code> spelled as FennecQL spells them —
     <code>.select('status', 'count(*)', 'sum(total)').group('status')</code>
-    — and each row answers under those names; a median or a distinct count is
-    not there to compile to.</li>
+    — and each row answers under those names; a median is not there to
+    compile to.</li>
   <li><b>An <code>update</code> or <code>delete</code> without a filter is
     refused.</b> Covering a whole collection by accident is far too easy and
     impossible to undo; when it is deliberate you write
     <code>delete({ all: true })</code>. PostgREST decides the same.</li>
-  <li><b><code>near</code>, <code>order</code>, <code>limit</code> and
-    <code>lookup</code> error out on write statements.</b> FennecQL does not
-    support them on <code>set</code> or <code>del</code>, and ignoring them
-    silently would breed the illusion that <code>limit(1)</code> deletes a
-    single row, or that a required <code>lookup</code> spares the parents
-    with no children.</li>
-  <li><b>No JOIN, no <code>returning</code>.</b> The builder adds
+  <li><b>An option it does not read is refused.</b> Passed over,
+    <code>delete({ where, all: true })</code> took every row and
+    <code>insert(doc, { ifabsent: true })</code> wrote over the one it was to
+    keep. Every write, <code>lookup</code>, <code>near</code> and
+    <code>match</code> say what they take, and which name looks meant.
+    TypeScript refuses a misspelt literal; this holds in JavaScript too, and
+    for options held in a variable.</li>
+  <li><b><code>near</code>, <code>match</code>, <code>offset</code>,
+    <code>select</code> and <code>lookup</code> error out on a write.</b>
+    FennecQL has none of them on <code>set</code> or <code>del</code>, and
+    ignoring them silently would breed the illusion that
+    <code>offset(1)</code> spares the first row, or that a required
+    <code>lookup</code> spares the parents with no children.
+    <code>order</code> and <code>limit</code> pick the rows an
+    <code>update</code> or a <code>delete</code> writes.</li>
+  <li><b>No JOIN step.</b> The builder adds
     no capability on top of FennecQL — it only builds it safely.
     <code>lookup</code> is the exception FennecQL itself makes, and
     <code>.lookup(name, opts)</code> builds it like any other clause; a
