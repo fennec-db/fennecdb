@@ -736,8 +736,9 @@ nothing reaches a registry before the notes have had a read.
    attested, and first attached to a candidate, at `v1.0.0-rc.2`: what step 5
    does at 1.0.0 is seen there. After that run, look at `attach-unsigned`
    (`gh run view <run-id> --log`): its *Attest the downloads' build
-   provenance* names the five files, and the step after it ends with the five
-   lines it appended to `SHA256SUMS`. This step's script then finds each of
+   provenance* says `Attestation created for 5 subjects` and `Attestation
+   uploaded to repository`, and the step after it `SHA256SUMS of v1.0.0-rc.2
+   now ends with:` and the five lines. This step's script then finds each of
    the five by its name, its sum and its attestation (`desktop.yml at
    refs/heads/main`), and `release.yml`'s 22 lines above theirs as they were
    attested. A run that fails at the attest step has attached nothing:
