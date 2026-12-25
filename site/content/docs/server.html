@@ -66,7 +66,7 @@ href="/docs/sharding">Tenants and sharding</a>.</p>
 <table>
 <thead><tr><th>Flag</th><th>What it does</th></tr></thead>
 <tbody>
-<tr><td><code>-f, --file &lt;path&gt;</code></td><td>The database file. In memory without it. The server holds <code>&lt;path&gt;.lock</code> while it runs, so a second process over the file — another server, <code>fennec mcp --file</code>, an app through the native library, the <code>fennec</code> shell — is refused rather than let corrupt it, and told which process holds it. To look inside the file while the server runs, <code>fennec --read-only &lt;path&gt;</code> reads it as it stands, writing nothing. A file reached through a symbolic link is the file the link leads to, for its lock and for the checkpoints and compacts that write it anew, the link left a link; but a hard link is a name of its own, and a record lock does not cross a file system that does not pass it on: a Docker Desktop bind mount, a network file system keeping no locks. Open a file from one side of those only.</td></tr>
+<tr><td><code>-f, --file &lt;path&gt;</code></td><td>The database file. In memory without it, never by <code>:memory:</code>, which would be a file of that name and is refused. The server holds <code>&lt;path&gt;.lock</code> while it runs, so a second process over the file — another server, <code>fennec mcp --file</code>, an app through the native library, the <code>fennec</code> shell — is refused rather than let corrupt it, and told which process holds it. To look inside the file while the server runs, <code>fennec --read-only &lt;path&gt;</code> reads it as it stands, writing nothing. A file reached through a symbolic link is the file the link leads to, for its lock and for the checkpoints and compacts that write it anew, the link left a link; but a hard link is a name of its own, and a record lock does not cross a file system that does not pass it on: a Docker Desktop bind mount, a network file system keeping no locks. Open a file from one side of those only.</td></tr>
 <tr><td><code>--dir &lt;path&gt;</code></td><td>One file per tenant in this directory (<a href="/docs/sharding-reference#the-node-fennec-server-dir">Sharding reference</a>); an empty one is refused, never the directory the server was started in. Each open tenant holds <code>&lt;tenant&gt;.fennec.lock</code>, as <code>--file</code> holds its file's, so a shell or an app over a tenant's file is refused while the node has it open, and the node is refused it while they do. A deleted tenant's lock file stays, for the name made again.</td></tr>
 <tr><td><code>--http &lt;address&gt;</code></td><td>Where to listen. Default <code>127.0.0.1:8080</code>.</td></tr>
 <tr><td><code>--http-token &lt;value&gt;</code></td><td>Requires <code>Authorization: Bearer &lt;value&gt;</code>. Also read from <code>FENNEC_HTTP_TOKEN</code>, since <code>argv</code> shows up in <code>ps</code>. Past loopback 32 bytes at least, as every token is (<a href="#token-length">Security</a>).</td></tr>
@@ -113,13 +113,17 @@ own flags, put after a kit's, stand. Some add one more instead --
 <code>--jwt-issuer</code>, <code>--jwt-audience</code>,
 <code>--jwt-client</code>, <code>--otlp-header</code>,
 <code>--follow-index</code>, <code>--follow-vector</code> and
-<code>--follow-cast</code> -- and six hold one thing and are refused a second
-time, saying why: <code>--policy</code>, <code>--hooks</code> and
-<code>--jwt-keys</code>, whose one file holds every rule, hook or key,
-<code>--archive-to</code>, <code>--audit</code> and <code>--http-cors</code>. A
-flag standing where another's value was left out -- <code>--http-token $TOKEN
+<code>--follow-cast</code> -- and these hold one thing and are refused a second
+time, saying why: <code>--policy</code>, <code>--hooks</code>,
+<code>--jwt-keys</code> and <code>--tls-ca</code>, whose one file holds every
+rule, hook, key or CA, <code>--archive-to</code>, <code>--audit</code>,
+<code>--http-cors</code> and <code>--studio-connect</code>. A flag standing
+where another's value was left out -- <code>--http-token $TOKEN
 --http-read-only</code> with <code>TOKEN</code> unset -- is refused too, never
-taken for the value.</p>
+taken for the value, as is an empty <code>--file</code>, <code>--dir</code> or
+address (<code>"$DATA"</code> with <code>DATA</code> unset). A line is refused
+before the server makes a file for it: the database, its lock or the
+<code>--audit</code> log.</p>
 
 <p>Its exit code says how it ended:</p>
 
@@ -309,10 +313,12 @@ left blank -- is no token. One given empty as a flag --
 <code>--http-token "$TOKEN"</code> with <code>TOKEN</code> unset -- is
 refused at the start, as is a secret's file holding nothing: a request that
 carries no <code>Authorization</code> reads as the empty token, so an empty
-admin token let anyone into <code>/_admin/</code>. A variable that is not
-text (UTF-8) is refused, never read as one not set: a token made with
-<code>openssl rand 32</code>, without <code>-hex</code>, is raw bytes. So is a
-token no request can send, in its variable or as a flag -- one ending in a
+admin token let anyone into <code>/_admin/</code>. A secret's or a key's file
+that an editor saved with a byte order mark before its text is refused too,
+since the mark is no part of the secret: save it as UTF-8 without one. A
+variable that is not text (UTF-8) is refused, never read as one not set: a
+token made with <code>openssl rand 32</code>, without <code>-hex</code>, is raw
+bytes. So is a token no request can send, in its variable or as a flag -- one ending in a
 space or a line's end, as a secret made with <code>echo</code> does, or
 holding a control character.</p>
 

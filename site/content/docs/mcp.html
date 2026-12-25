@@ -34,7 +34,8 @@ stdout, its log on stderr:</p>
 fennec mcp --url http://127.0.0.1:8080/_mcp        # in front of a server, the token from FENNEC_TOKEN
 </pre>
 
-<p><code>--file</code> holds the database itself and takes
+<p><code>--file</code> holds the database itself, a file always
+(<code>:memory:</code> is refused), and takes
 <code>notes.fennec.lock</code> while the session lasts — a server, an app or
 the shell over the same file is refused, as it is refused while they hold it: two
 processes writing one file corrupt it. What a crash left beside the file goes

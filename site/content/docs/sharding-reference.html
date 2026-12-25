@@ -466,11 +466,13 @@ it.</p>
 </div>
 
 <p>A flag given twice takes its last value, but for <code>--global</code> and
-<code>--otlp-header</code>, which add one more, and <code>--audit</code> and
-<code>--http-cors</code>, which hold one thing and are refused a second time. A
-flag standing where another's value was left out (<code>--token $ROOT
---insecure</code> with <code>ROOT</code> unset) is refused, never taken for the
-value.</p>
+<code>--otlp-header</code>, which add one more, and <code>--audit</code>,
+<code>--http-cors</code> and <code>--tls-ca</code>, which hold one thing and are
+refused a second time. A flag standing where another's value was left out
+(<code>--token $ROOT --insecure</code> with <code>ROOT</code> unset) is refused,
+never taken for the value, as is an empty <code>--directory</code> or <code>--listen</code>. The
+directory is kept on disk: <code>:memory:</code>, which would be a file of that
+name, is refused.</p>
 
 <h2 id="quota-bounds">Quotas: what each bounds and what a refusal says</h2>
 

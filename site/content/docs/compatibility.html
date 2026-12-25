@@ -119,12 +119,16 @@ as a break:</p>
     heads</a>).</li>
   <li><b>A command line is read as it is written.</b> v0.2.0 took a second
     <code>--policy</code>, <code>--hooks</code>, <code>--jwt-keys</code>,
-    <code>--audit</code> or <code>--http-cors</code> and dropped one of the two
-    without a word; the flag after a value left out as that value
+    <code>--audit</code>, <code>--http-cors</code>,
+    <code>--studio-connect</code> or <code>--tls-ca</code> and dropped one of
+    the two without a word; the flag after a value left out as that value
     (<code>--http-token $TOKEN --http-read-only</code> with
-    <code>TOKEN</code> unset); a variable of raw bytes as one not set, so a
-    server given such a token asked for none; <code>--sync always</code> with
-    no file to sync; and a number past its range as another, an
+    <code>TOKEN</code> unset; the shell's <a
+    href="shell.html#flags-twice"><code>-c</code></a> still does); a variable
+    of raw bytes as one not set, so a server given such a token asked for
+    none; <code>:memory:</code> as a file of that name; an editor's byte order
+    mark as part of the secret in a file; <code>--sync always</code> with no
+    file to sync; and a number past its range as another, an
     <code>--idempotency-ttl</code> of 0 among them. Now
     <code>fennec-server</code>, <code>fennec-shard</code> and
     <code>fennec</code> refuse each at the start (exit 2), saying what to
