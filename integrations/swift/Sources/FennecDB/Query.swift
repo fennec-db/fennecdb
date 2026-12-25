@@ -714,6 +714,8 @@ final class Binder {
             return
         }
         for m in members {
+            // A list of numbers is a vector's, hundreds of them.
+            if case .double(let d) = m, d.isFinite { continue }
             if case .object(let r) = m, let kind = r[Value.computedKey]?.string {
                 let what = kind == "param" ? "a param() inside a value" : "\(kind)() inside a value"
                 refused = refused ?? FennecError.builder("this object cannot be used as a fennecdb value (\(what))")

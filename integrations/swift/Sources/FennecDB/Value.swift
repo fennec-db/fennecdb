@@ -333,7 +333,11 @@ extension Value {
     var unsendable: Double? {
         switch self {
         case .double(let d): return d.isFinite ? nil : d
-        case .floats(let f): return f.first { !$0.isFinite }.map(Double.init)
+        case .floats(let f):
+            // The greatest magnitude's bits, an infinity's or, past them, a
+            // NaN's: read several at once, as a vector is at each statement.
+            let top = f.reduce(0) { max($0, $1.magnitude.bitPattern) }
+            return top < Float.infinity.bitPattern ? nil : f.first { !$0.isFinite }.map(Double.init)
         default: return nil
         }
     }

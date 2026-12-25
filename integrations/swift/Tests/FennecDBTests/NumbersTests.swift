@@ -82,6 +82,20 @@ struct Unsigned: Codable, FennecValue {
         try await db.close()
     }
 
+    @Test func aNaNIsFoundWhereverItStandsInAVector() throws {
+        let docs = try Query.from("docs")
+        for at in 0..<9 {
+            var v = [Float](repeating: .greatestFiniteMagnitude, count: 9)
+            #expect(try docs.near("v", v).toFennecQL().params == [.floats(v)])
+            for (n, shown) in [(Float.nan, "NaN"), (-Float.nan, "NaN"), (-.infinity, "-Infinity")] {
+                v[at] = n
+                #expect(said { try docs.near("v", v).toFennecQL() } == words("v", shown), "\(shown) at \(at)")
+                let wide = Value.array(v.map { .double(Double($0)) })
+                #expect(said { try docs.near("v", wide).toFennecQL() } == words("v", shown), "\(shown) at \(at)")
+            }
+        }
+    }
+
     private func words(_ what: String, _ n: String) -> String {
         "\(what) is \(n), a number JSON cannot carry -- did you mean 'null'?"
     }
