@@ -108,7 +108,13 @@ pub fn main(args: &[String]) -> Code {
         match args[i].as_str() {
             "--table" | "-t" => table = Some(next(&mut i, "--table")),
             "--into" => into = Some(next(&mut i, "--into")),
-            "--file" | "-f" => file = Some(next(&mut i, "--file")),
+            "--file" | "-f" => {
+                let path = next(&mut i, "--file");
+                given::filled("--file", &path)
+                    .and_then(|()| given::on_disk("--file", &path, "name one to import into"))
+                    .unwrap_or_else(|e| fail(&e));
+                file = Some(path);
+            }
             // fennec-import's list, which fennec-server takes as
             // `--follow-<name>`: the dump test holds each to this help.
             flag if args::OPTIONS.contains(&flag) => {
@@ -152,9 +158,13 @@ pub fn main(args: &[String]) -> Code {
     };
     opts.into = into.unwrap_or_else(|| table.clone());
     let target = file.unwrap_or_else(|| format!("{}.fennec", opts.into));
+    // A PostgreSQL's address, libpq's variables it leaves to read with it: a
+    // port that is no number, a PGPASSWORD that is not text, is the line's
+    // fault (2), as `fennec-server --follow` finds it, not the import's (1).
+    let is_pg = source.starts_with("postgres://") || source.starts_with("postgresql://");
+    let url = is_pg.then(|| pg::Url::parse(&source).unwrap_or_else(|e| fail(&said(&e))));
 
     let follow = if following {
-        let is_pg = source.starts_with("postgres://") || source.starts_with("postgresql://");
         if !is_pg {
             fail("--follow reads a PostgreSQL replication slot: the source must be postgres://...");
         }
@@ -188,8 +198,8 @@ pub fn main(args: &[String]) -> Code {
     // removes (docs/design/engine.md#single-writer). A dry run writes
     // nothing and takes none.
     let held = (!dry_run && crate::held::anything_at(&target)).then(|| hold(&target));
-    if let (Some(f), false) = (&follow, dry_run) {
-        return match run_follow(&source, &table, &target, &opts, f, held) {
+    if let (Some(f), Some(url), false) = (&follow, &url, dry_run) {
+        return match run_follow(url, &table, &target, &opts, f, held) {
             Ok(()) => Code::Ok,
             Err(e) => {
                 eprintln!("error: {}", said(&e));
@@ -200,6 +210,7 @@ pub fn main(args: &[String]) -> Code {
 
     match run(
         &source,
+        url.as_ref(),
         &table,
         &target,
         &source_where,
@@ -266,6 +277,7 @@ fn there_before(db: &fennec_core::engine::Database, looked: bool) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn run(
     source: &str,
+    url: Option<&pg::Url>,
     table: &str,
     target: &str,
     source_where: &Option<String>,
@@ -275,12 +287,10 @@ fn run(
     opts: &Options,
     held: Option<crate::held::FileLock>,
 ) -> Result<()> {
-    let is_pg = source.starts_with("postgres://") || source.starts_with("postgresql://");
     // Counting scans from the start; it happens before the reader is opened
     // so it does not share the connection with the COPY stream on PostgreSQL.
     let mut total: Option<u64> = None;
-    let mut src: Box<dyn Source> = if is_pg {
-        let url = pg::Url::parse(source)?;
+    let mut src: Box<dyn Source> = if let Some(url) = url {
         let query = pg::Query {
             table: table.to_string(),
             filter: source_where.clone(),
@@ -299,9 +309,9 @@ fn run(
         );
         println!("tls      {}", url.tls_said());
         if count {
-            total = Some(pg::count_rows(&url, &query)?);
+            total = Some(pg::count_rows(url, &query)?);
         }
-        Box::new(pg::Reader::open(&url, &query)?)
+        Box::new(pg::Reader::open(url, &query)?)
     } else {
         if source_where.is_some() {
             return Err(Error::Query(
@@ -393,14 +403,13 @@ fn run(
 /// `--follow`: the copy when there is no whole one, then the changes, until
 /// SIGINT or SIGTERM. What it prints comes from the follower's events.
 fn run_follow(
-    source: &str,
+    url: &pg::Url,
     table: &str,
     target: &str,
     opts: &Options,
     f: &Follow,
     held: Option<crate::held::FileLock>,
 ) -> Result<()> {
-    let url = pg::Url::parse(source)?;
     println!(
         "source   {}@{}:{}/{} -> {table}",
         url.user, url.host, url.port, url.database
@@ -414,7 +423,7 @@ fn run_follow(
     // something is, the lock was taken first and the file is open before
     // the server is asked, as before.
     let asked = match held {
-        None => Some(follow::ask(&url, table, opts, f)?),
+        None => Some(follow::ask(url, table, opts, f)?),
         Some(_) => None,
     };
     // A file this run made and never wrote a copy into goes again on an
@@ -526,7 +535,7 @@ fn run_follow(
     let (stop, again) = (&stop::STOP, &stop::AGAIN);
     let result = match asked {
         Some(asked) => follow::run_asked(asked, &db, opts, f, stop, again, &mut report),
-        None => follow::run(&url, table, &db, opts, f, stop, again, &mut report),
+        None => follow::run(url, table, &db, opts, f, stop, again, &mut report),
     };
     if open_line {
         println!();

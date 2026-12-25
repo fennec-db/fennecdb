@@ -322,6 +322,9 @@ pub fn main(command: &str, args: &[String]) -> Code {
         if flag.starts_with('-') && !reads(command, flag) {
             fail(&format!("unknown option: {flag}\n{}", usage(command)));
         }
+        if let Some(refused) = given::again(args, i, &[given::ONE_CA]) {
+            fail(&refused);
+        }
         match flag {
             "--token" => token = Some(next(&mut i, "--token")),
             "--tenants" => tenants = true,
@@ -364,6 +367,11 @@ pub fn main(command: &str, args: &[String]) -> Code {
                 println!("{}", usage(command));
                 return Code::Ok;
             }
+            // `"$DIR"` with DIR unset: an archive into it was asked for again
+            // for ever, `connecting again` its only word.
+            "" => fail(&format!(
+                "an argument of `fennec {command}` is empty -- a variable given it unset?"
+            )),
             other if other.starts_with('-') => unreachable!("{other}: refused above"),
             other => positional.push(other.to_string()),
         }

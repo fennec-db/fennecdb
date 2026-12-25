@@ -72,17 +72,29 @@ pub fn main(args: &[String]) -> Code {
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
+        if let Some(refused) = given::again(args, i, &[given::ONE_CA]) {
+            fail(&refused);
+        }
+        // No flag here has a use for an empty value: `--token-env ''` was a
+        // session with no token.
         let mut value = || -> String {
             i += 1;
             let own = |word: &str| given::lists(USAGE, word);
-            given::value(args, i, flag, "fennec mcp", own).unwrap_or_else(|e| fail(&e))
+            given::value(args, i, flag, "fennec mcp", own)
+                .and_then(|v| given::filled(flag, &v).map(|()| v))
+                .unwrap_or_else(|e| fail(&e))
         };
         match flag {
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Code::Ok;
             }
-            "--file" => file = Some(value()),
+            "--file" => {
+                let path = value();
+                let instead = "a session is over a database on disk: name one";
+                given::on_disk(flag, &path, instead).unwrap_or_else(|e| fail(&e));
+                file = Some(path);
+            }
             "--url" => url = Some(value()),
             "--tls-ca" => {
                 url_flag = Some("--tls-ca");

@@ -81,6 +81,20 @@ fn a_variable_that_is_not_text_is_refused() {
             "FENNEC_KEY_FILE",
         ),
         (vec!["verify", "s3://bkt/app"], "AWS_ENDPOINT_URL"),
+        (
+            vec!["import", "postgres://app@127.0.0.1:9/db", "--table", "t"],
+            "PGPASSWORD",
+        ),
+        (
+            vec![
+                "import",
+                "postgres://app@127.0.0.1:9/db",
+                "--table",
+                "t",
+                "--follow",
+            ],
+            "PGPASSWORD",
+        ),
     ] {
         let out = run(&args, &[(var, raw)]);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
