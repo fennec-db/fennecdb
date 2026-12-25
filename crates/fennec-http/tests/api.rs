@@ -3188,6 +3188,41 @@ fn a_json_field_is_native_over_http() {
     assert_eq!(r.body.trim(), r#"[{"title":"l"},{"title":"p"}]"#);
 }
 
+/// An object's members are in no order (RFC 8259), so a field is written
+/// before the paths into it, wherever its body names either: written in
+/// turn, `{"meta.a": 1, "meta": {"b": 2}}` stored `{"b": 2}`, and the same
+/// object turned round both.
+#[test]
+fn a_field_goes_before_the_paths_into_it() {
+    let h = start(Config::default());
+    let made = r#"{"query":"create collection docs (title text, meta json)"}"#;
+    assert_eq!(call(h.port, "POST", "/query", Some(made)).status, 200);
+    for (id, (body, meta)) in (1..).zip([
+        (r#"{"meta.a":1,"meta":{"b":2}}"#, r#"{"a":1,"b":2}"#),
+        (r#"{"meta":{"b":2},"meta.a":1}"#, r#"{"a":1,"b":2}"#),
+        (
+            r#"{"meta.s.r":3,"title":"t","meta.s":{"q":4},"meta.a":1,"meta":{"b":2}}"#,
+            r#"{"a":1,"b":2,"s":{"q":4,"r":3}}"#,
+        ),
+    ]) {
+        let stored = || {
+            let r = get(h.port, &format!("/docs?select=meta&id={id}"));
+            assert_eq!(r.body, format!("[{{\"meta\":{meta}}}]"), "{body}");
+        };
+        let r = call(h.port, "POST", "/docs", Some(body));
+        assert_eq!((r.status, r.body.as_str()), (201, "{\"inserted\":1}"));
+        stored();
+        for method in ["PATCH", "PUT"] {
+            let row = format!("/docs/{id}");
+            let was = call(h.port, "PATCH", &row, Some(r#"{"meta":{"z":0}}"#));
+            assert_eq!(was.status, 200, "{}", was.body);
+            let r = call(h.port, method, &row, Some(body));
+            assert_eq!(r.status, 200, "{method} {body}: {}", r.body);
+            stored();
+        }
+    }
+}
+
 /// `limit $n`, `offset $n` and `top $n` over `/query` and a `/batch` line
 /// answer what the numbers written answer, through the plain `get`'s JSON
 /// path, `near`, a `lookup` level and a facet; a parameter the number

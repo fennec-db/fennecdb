@@ -1337,17 +1337,29 @@ fn document(schema: &Schema, req: &Request) -> Result<Vec<(String, Expr)>> {
 /// Field names are validated against the schema: the engine validates them
 /// too, but the error has to be a 400 here rather than a 404, and the
 /// message has to carry the field name.
+///
+/// A field goes before the paths into it, wherever the object names either:
+/// its members are in no order (RFC 8259), and the engine writes a
+/// document's in turn, so `{"j.a": 1, "j": {"b": 2}}` stored `{"b": 2}` and
+/// the same object with its members turned round both.
 fn check_fields(schema: &Schema, doc: Vec<(String, Value)>) -> Result<Vec<(String, Expr)>> {
     let mut out = Vec::with_capacity(doc.len());
+    let mut paths = false;
     for (k, v) in doc {
-        // A path names a key inside a json field: `{"meta.lang": "en"}`.
-        if k != "id" && schema.field(&k).is_none() && !matches!(schema.path_of(&k), Ok(Some(_))) {
-            return Err(Error::Query(format!(
-                "collection `{}` has no field `{k}`",
-                schema.name
-            )));
+        if k != "id" && schema.field(&k).is_none() {
+            // A path names a key inside a json field: `{"meta.lang": "en"}`.
+            if !matches!(schema.path_of(&k), Ok(Some(_))) {
+                return Err(Error::Query(format!(
+                    "collection `{}` has no field `{k}`",
+                    schema.name
+                )));
+            }
+            paths = true;
         }
         out.push((k, Expr::Lit(v)));
+    }
+    if paths {
+        out.sort_by_key(|(k, _)| k.bytes().filter(|b| *b == b'.').count());
     }
     Ok(out)
 }
