@@ -555,10 +555,11 @@ impl Server {
                 "fennec-http {} listening on: {scheme}://{}  [{}{}]",
                 fennec_core::VERSION,
                 listener.local_addr()?,
-                if self.cfg.token.is_some() {
-                    "token"
-                } else {
-                    "no auth"
+                match (&self.cfg.token, &self.cfg.access) {
+                    (Some(_), _) => "token",
+                    // Tokens it verifies itself, and no open door.
+                    (None, Some(_)) => "jwt",
+                    (None, None) => "no auth",
                 },
                 if self.cfg.read_only {
                     ", read only"

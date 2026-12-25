@@ -307,6 +307,30 @@ fn a_jwt_flag_without_keys_is_refused_at_the_start() {
     }
 }
 
+/// What the start line says a request needs: `[jwt]` where a server takes
+/// JSON Web Tokens and has no token of its own, which said `[no auth]` and
+/// answered a request with none 401.
+#[test]
+fn the_start_line_says_a_server_takes_jwts() {
+    let dir = tmp("providers", "said");
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy = dir.join("policy.txt");
+    std::fs::write(&policy, POLICY).unwrap();
+    let keyed = ["--jwt-secret", SECRET, "--policy", policy.to_str().unwrap()];
+    let word = |s: &Server| {
+        let log = s.log.lock().unwrap().clone();
+        let line = log.lines().find(|l| l.contains("listening on: "));
+        let (_, word) = line.expect(&log).rsplit_once("  ").unwrap();
+        word.to_string()
+    };
+    let s = start(&keyed);
+    assert_eq!(word(&s), "[jwt]");
+    assert_eq!(s.http().ask("GET", "/_schema", "").status, 401);
+    let s = start(&[&keyed[..], &["--http-token", "tok", "--http-read-only"]].concat());
+    assert_eq!(word(&s), "[token, read only]");
+    assert_eq!(word(&start(&[])), "[no auth]");
+}
+
 /// `--jwt-keys` with no `--jwt-issuer` says at the start that it takes any
 /// token the keys sign: Firebase's keys sign every project's.
 #[test]

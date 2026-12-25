@@ -37,6 +37,24 @@ fn sigterm_flushes_pending_writes() {
     assert_eq!(documents(&path, "t"), 2, "a write was lost");
 }
 
+/// A server with no file has nowhere to push its writes, and says so as it
+/// stops: `writes were pushed to disk` told its operator of a file there
+/// never was. Nor does its first line name a sync.
+#[test]
+fn a_server_in_memory_says_its_writes_go_with_it() {
+    let server = start(&[]);
+    server.http().run("create collection t (name text)");
+    let (code, log) = server.terminate();
+    assert_eq!(code, 0, "{log}");
+    assert!(
+        log.contains("shutting down: the database was in memory, and its writes go with it"),
+        "{log}"
+    );
+    assert!(!log.contains("pushed to disk"), "{log}");
+    let first = format!("fennec-server {}: in memory\n", env!("CARGO_PKG_VERSION"));
+    assert!(log.contains(&first), "{log}");
+}
+
 /// `--sync <ms>`: the syncer pushes what was written to disk within its
 /// interval, with no shutdown and no further write. Read as a looking tool
 /// reads a file, writing nothing to it ([`documents`]): a look may meet the

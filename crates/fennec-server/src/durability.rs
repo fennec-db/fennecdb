@@ -366,20 +366,18 @@ fn shutdown(db: &Arc<RwLock<Database>>, checkpoint: bool) -> ! {
         f(began);
     }
     let mut g = write_lock(db);
-    let dirty = g.is_dirty();
-    if dirty {
-        if let Err(e) = g.sync() {
-            fennec_http::log!("sync error: {e}");
-        }
-    }
-    fennec_http::log!(
-        "\nshutting down: {}",
-        if dirty {
-            "writes were pushed to disk"
-        } else {
-            "no pending writes"
-        }
-    );
+    let said = if !g.is_dirty() {
+        "no pending writes"
+    } else if let Err(e) = g.sync() {
+        fennec_http::log!("sync error: {e}");
+        "the last writes are not on disk"
+    } else if g.image_side().is_none() {
+        // No file of its own: nothing was pushed anywhere.
+        "the database was in memory, and its writes go with it"
+    } else {
+        "writes were pushed to disk"
+    };
+    fennec_http::log!("\nshutting down: {said}");
 
     // The checkpoint comes *after* the `sync` and only buys anything when
     // there is a vector index: each graph that changed since it last

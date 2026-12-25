@@ -1954,10 +1954,12 @@ fn main() {
             http_server = http_server.with_replication(repl);
         }
         fennec_http::log!(
-            "fennec-server {}: {}  [sync={}]",
+            "fennec-server {}: {}",
             fennec_core::VERSION,
-            file.as_deref().unwrap_or("in memory"),
-            sync.describe()
+            match &file {
+                Some(path) => format!("{path}  [sync={}]", sync.describe()),
+                None => "in memory".to_string(),
+            }
         );
         // Before the thread that says it listens: a stop asked for after its
         // line is a supervisor's answer to a server that served.
