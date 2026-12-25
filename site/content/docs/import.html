@@ -556,6 +556,9 @@ follow: docs: streaming its changes
 <ul>
   <li><b>Import options take a <code>--follow-</code> prefix:</b>
     <code>--follow-index</code>, <code>--follow-cast</code> and so on.</li>
+  <li><b>A server follows one table:</b> a second
+    <code>--follow-table</code> is refused, as a second
+    <code>--follow-where</code> is.</li>
   <li><b>The mirrored collection is read-only</b> to clients
     (403); the rest of the file takes writes.</li>
 </ul>

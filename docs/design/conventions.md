@@ -3057,17 +3057,16 @@ demand. Behind `debug_assertions` it was live in every debug server
 vain; built without the feature a server reads no such variable
 (`a_build_without_test_clock_has_no_scheduler_fault`), and CI's `test` job
 runs the test built with it, by name. A code means what the code
-does: 2 is a line refused before anything ran, 1 the work failing -- a
-script piped to the shell exits 1 once it has run to its end where any of it
-failed, a session typed there 0; `fennec
-types` exits 1 for a file it cannot read or parse and an `-o` it cannot
-write, as the shell does for a file it cannot open, and 2 for an `-o` that is
-a database, `fennec key` 1 when
-the system gives it no randomness, as for a key it cannot write, `verify`, `prune` and
-`restore --tenants` 1 for a root they cannot read or that is none, as for one archive, and
-the router 2 for a lock file it cannot make, as for a directory it cannot open, keeping 1 for
-a lock another holds. A code removed or its meaning reworded is a break;
-one added grows the dump. The metrics are the
+does: 2 is a line refused before anything ran, 1 the work failing. A script
+piped to the shell exits 1 where any of it failed, once it has run to its
+end; a session typed at a terminal exits 0. `fennec types` exits 1 for a file
+it cannot read or parse and an `-o` it cannot write, as the shell does for a
+file it cannot open, and 2 for an `-o` that is a database; `fennec key` 1
+when the system gives it no randomness, as for a key it cannot write;
+`verify`, `prune` and `restore --tenants` 1 for a root they cannot read or
+that is none, as for one archive; and the router 2 for a lock file it cannot
+make, as for a directory it cannot open, keeping 1 for a lock another holds. A
+code removed or its meaning reworded is a break; one added grows the dump. The metrics are the
 families the binaries' scrapes show, each with its type and every label a
 sample carries (a histogram's `le` aside), over configurations that between
 them show every family: a file's primary with `--hooks`, `--mcp`, a
