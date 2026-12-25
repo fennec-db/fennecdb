@@ -3635,12 +3635,24 @@ impl Parser {
         sel
     }
 
+    /// The vector a `near` or a `rerank` is given and the text a `match` is:
+    /// a value, whose `and` is a condition's with its `where` left out --
+    /// `match body 'fox' and year > 2020`.
+    #[inline(never)]
+    fn given(&mut self) -> Result<Expr> {
+        let e = self.expr();
+        match e.is_err() && self.peek_among(&["and", "or"]) {
+            true => Err(self.taught("a condition goes in a `where`")),
+            false => e,
+        }
+    }
+
     /// `near <field> <vector> [ef N] [exact]`, its word read.
     #[inline(always)]
     fn near(&mut self) -> Result<Near> {
         let mut near = Near {
             field: self.ident()?,
-            vector: self.expr()?,
+            vector: self.given()?,
             ef: None,
             exact: false,
             metric: None,
@@ -3662,7 +3674,7 @@ impl Parser {
     fn matcher(&mut self) -> Result<Match> {
         let mut m = Match {
             field: self.ident()?,
-            query: self.expr()?,
+            query: self.given()?,
             within: false,
             fuzzy: 0,
             prefix: false,
@@ -3826,7 +3838,7 @@ impl Parser {
                 Clause::Fuse => sel.fuse = Some(self.fuse()?),
                 Clause::Rerank => {
                     let field = self.ident()?;
-                    let vector = self.expr()?;
+                    let vector = self.given()?;
                     let mut candidates = None;
                     if self.eat_kw("candidates") {
                         let most = fennec_core::engine::MAX_MATCH_ROWS as u32;
@@ -3884,18 +3896,8 @@ impl Parser {
                 return Err(self.alias(&w.to_ascii_lowercase()));
             }
         }
-        // SQL pages the one row an aggregate with no `group` answers, where
-        // the clauses here pick the rows it folds: `select count(*) from docs
-        // limit 1`, written by habit, counted one. FennecQL's `select avg(km)
-        // order at desc limit 50` is that reading, and SQL has none of it.
         let paged = sel.limit.is_some() || !sel.offset.is_zero();
         let folded = !sel.aggregate.is_empty() && sel.group.is_empty() && sel.order.is_empty();
-        if listed && paged && folded && !crate::stored() {
-            return Err(self.taught(
-                "`limit` beside an aggregate with no `group` picks the rows it folds, where SQL \
-                 pages its one row: leave it out",
-            ));
-        }
         // A stored definition's `get ... order by 1` keeps its key.
         if (by.0 || by.1) && (sql || !crate::stored()) {
             self.ordinals(&mut sel, by)?;
@@ -3939,6 +3941,18 @@ impl Parser {
         // built independently of FennecQL.
         if let Err(e) = sel.check() {
             return self.err(e);
+        }
+        // SQL pages the one row an aggregate with no `group` answers, where
+        // the clauses here pick the rows it folds: `select count(*) from docs
+        // limit 1`, written by habit, counted one. FennecQL's `select avg(km)
+        // order at desc limit 50` is that reading, and SQL has none of it.
+        // Past the check, which refuses a plain item beside the aggregate:
+        // with no `limit` it still would be.
+        if listed && paged && folded && !crate::stored() {
+            return Err(self.taught(
+                "`limit` beside an aggregate with no `group` picks the rows it folds, where SQL \
+                 pages its one row: leave it out",
+            ));
         }
         // Split here, from the filter as written: a token's rules and an
         // expiry are ANDed in later, into the split filters too.
@@ -4118,7 +4132,16 @@ impl Parser {
             };
             sel.aggregate.push(Column { expr, name });
         }
-        Ok(())
+        // Each a row's, once made one, the rows hold no other to go by: SQL
+        // refuses it too, and the engine at the run, naming no `distinct`.
+        let listed = |s: &Sort| s.expr.is_some() || sel.aggregate.iter().any(|c| c.name == s.field);
+        match sel.order.iter().find(|s| !listed(s)) {
+            Some(s) if !crate::stored() => self.err(format!(
+                "`distinct` orders by what its list names, and `{}` is not in it",
+                s.field
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// SQL's `order by emb <-> $1 limit 10` -- pgvector's distance, the
@@ -6610,6 +6633,11 @@ impl Parser {
             Expr::Lit(v @ (Value::Text(_) | Value::Int(_) | Value::Float(_))) => {
                 value.clear();
                 fennec_core::json::value_into(&mut value, v);
+                // `where "active"`, SQL's quoted column: which of the two
+                // was meant, the text does not say.
+                if let (Value::Text(t), Some(Tok::Str(_))) = (v, self.before()) {
+                    or = format!(", or `{t}` where a field is meant");
+                }
             }
             #[cfg(feature = "statements")]
             Expr::Param(i) if self.defining() => {

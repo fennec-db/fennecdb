@@ -131,7 +131,8 @@ as a break:</p>
     read rightly instead: <code>order by 1</code> in a <code>get</code> is
     its list's first item, as in a <code>select … from</code>, and
     <code>distinct</code> beside a <code>limit</code> in a subquery that
-    ranks nothing makes its values one each before they are counted.</li>
+    ranks nothing makes its values one each before they are counted, and is
+    ordered by them alone.</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a

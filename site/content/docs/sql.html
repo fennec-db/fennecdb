@@ -89,7 +89,7 @@ last expression.</p>
 <tr data-same><td><code>SELECT * FROM t WHERE x = ANY($1)</code></td><td><code>get t where x in $1</code></td><td>one parameter holding the list, its numbers as written (<a href="/docs/fennecql-reading#list-parameters">a list in one parameter</a>); <code>x IN ($1)</code> is a list of one value, as in SQL</td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE x &lt;&gt; ALL($1)</code></td><td><code>get t where not (x in $1)</code></td><td>a null <code>x</code> is taken in, as with <code>NOT IN</code></td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE x IN (SELECT y FROM u WHERE z = 1)</code></td><td><code>get t where x in (get u select y where z = 1)</code></td><td>a <a href="/docs/fennecql-lookup#subqueries">subquery</a>, run once</td></tr>
-<tr data-same><td><code>SELECT * FROM t WHERE x IN (SELECT DISTINCT y FROM u)</code></td><td><code>get t where x in (get u select y)</code></td><td><code>DISTINCT</code> changes nothing there, but beside a <code>LIMIT</code> or an <code>OFFSET</code>, which counts each value once — the rows of a ranking, a <code>near</code> or a <code>match</code>, still its best rows</td></tr>
+<tr data-same><td><code>SELECT * FROM t WHERE x IN (SELECT DISTINCT y FROM u)</code></td><td><code>get t where x in (get u select y)</code></td><td><code>DISTINCT</code> changes nothing there, but beside a <code>LIMIT</code> or an <code>OFFSET</code>, which counts each value once, an <code>ORDER BY</code> naming <code>y</code> alone — the rows of a ranking, a <code>near</code> or a <code>match</code>, still its best rows</td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE x BETWEEN 1 AND 3 AND y = 2</code></td><td><code>get t where x &gt;= 1 and x &lt;= 3 and y = 2</code></td><td>both bounds in; the first <code>AND</code> is <code>BETWEEN</code>'s</td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE x NOT BETWEEN 1 AND 3</code></td><td><code>get t where not (x &gt;= 1 and x &lt;= 3)</code></td><td></td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE name LIKE 'A%'</code></td><td><code>get t where name like "A%"</code></td><td><code>%</code> any run of characters, <code>_</code> one (<a href="#like">below</a>)</td></tr>
@@ -451,7 +451,9 @@ by their places — written with <code>BY</code>, as SQL writes them, a
 <code>get</code>'s <code>order by 2</code> too: in FennecQL's <code>order
 1</code> and <code>group 1</code> the number is a key, as it always was.
 Any other value alone is no key and is refused, the same in every row: a
-text (<code>ORDER BY 'name'</code>), a parameter, a <code>NULL</code>.
+text (<code>ORDER BY 'name'</code>), a parameter, a <code>NULL</code>. An
+expression is a key whatever it names, so one that names no field,
+<code>ORDER BY lower('name')</code>, orders nothing.
 Over <code>*</code>, whose places the parser
 reading no schema cannot count, a number is refused, saying to name the
 columns; one naming an aggregate as a group's key is refused as SQL
@@ -463,8 +465,10 @@ the row around it as the list an <code>in (get …)</code> holds, and the
 rest of its <code>WHERE</code> as that query's: <code>u.id in (get orders
 select user_id where …)</code>. A row whose key is null has no match — so
 <code>NOT EXISTS</code> keeps it, as in SQL — and a name with no table is
-the query's own, as SQL reads it first. Correlated any other way, it is
-refused. <code>= (SELECT …)</code> is the same list where its query answers
+the query's own, as SQL reads it first. What its list holds is not read:
+over an aggregate too it asks whether a row matches, where SQL's
+<code>EXISTS (SELECT count(*) …)</code> is always true. Correlated any other
+way, it is refused. <code>= (SELECT …)</code> is the same list where its query answers
 one row — an aggregate with no group, or <code>LIMIT 1</code> — and refused
 where it may answer several, which SQL would refuse at the second; where
 it answers none, SQL's comparison is unknown and FennecQL's <code>in</code>

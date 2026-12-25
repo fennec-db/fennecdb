@@ -44,7 +44,7 @@ const ALONE: &str = "a value alone is no test: write `<a> = ";
 
 /// The values a condition took for a test, each as its refusal writes it.
 const VALUES: [(&str, &str); 11] = [
-    ("\"z\"", "\"z\"`"),
+    ("\"z\"", "\"z\"`, or `z` where a field is meant"),
     ("'z'", "\"z\"`"),
     ("'a = 1'", "\"a = 1\"`"),
     ("0", "0`"),
@@ -58,7 +58,7 @@ const VALUES: [(&str, &str); 11] = [
 ];
 
 /// Every place a condition stands, `?` in each.
-const PLACES: [&str; 17] = [
+const PLACES: [&str; 19] = [
     "del t where ?",
     "del t where b = 1 or ?",
     "del t where ? or b = 1",
@@ -73,9 +73,11 @@ const PLACES: [&str; 17] = [
     "get t select count(*) filter (where ?) as n",
     "get t select b = 1 or ? as x",
     "get t lookup u on t_id where ?",
+    "get t lookup u on t_id select k, count(*) group k having ?",
     "get t where id in (get u where ? select t_id)",
     "select * from t join u on u.t_id = t.id where t.b = 1 or ?",
     "get t where exists (select 1 from u where u.t_id = t.id and ?)",
+    "get t where exists (select 1 from u where ?)",
 ];
 
 /// A value alone held for every row, `0`, `""` and `[]` aside, so the
@@ -122,12 +124,31 @@ fn a_value_alone_is_no_test() {
     let text = "del t where b = \"y\" or \"z\"";
     assert_eq!(
         refused(text),
-        (text.len(), format!("{ALONE}\"z\"`; found end of input"))
+        (
+            text.len(),
+            format!("{ALONE}\"z\"`, or `z` where a field is meant; found end of input")
+        )
     );
     let text = "del t where $2 and b = 1";
     let (at, words) = refused(text);
     assert_eq!(Some(at), text.find("and"), "{words}");
     assert_eq!(words, format!("{ALONE}$2`, or `$2 = true`; found `and`"));
+    // What a `near`, a `match` and a `rerank` are given is a value, and a
+    // condition after it has its `where`.
+    for (given, clause) in [
+        ("match b 'x'", "a = 1"),
+        ("near v [1, 0]", "a = 1"),
+        ("near v $1", "a = 1"),
+        ("match b 'x' rerank v $1", "a = 1"),
+    ] {
+        for word in ["and", "or"] {
+            let (at, words) = refused(&format!("get t {given} {word} {clause}"));
+            assert_eq!(at, "get t ".len() + given.len() + 1, "{given}: {words}");
+            let says = format!("a condition goes in a `where`; found `{word}`");
+            assert_eq!(words, says, "{given}");
+        }
+        read(&format!("get t {given} where {clause}"));
+    }
     // Nothing of a text refused has run, a statement before it neither.
     for cond in ["b = 'y' or 'z'", "'a = 1'", "1", "a + 1"] {
         assert_eq!(rows_after(&format!("del docs where {cond}")), 3);
@@ -181,6 +202,17 @@ fn a_definitions_bool_is_a_test() {
     read("create statement s after insert t where new.paid as insert u {a: 1}");
     read("create statement s after insert t as set u {a: 1} where id = new.u and new.paid");
     read("create statement s on hook h where event.livemode as insert t {a: 1}");
+    let checked = |check: &str| {
+        format!(
+            "create statement s($id text from event.id, $live bool from event.livemode) on hook h \
+             check {check} as insert t {{a: $id}}"
+        )
+    };
+    read(&checked("$live"));
+    for check in ["$id", "'x'"] {
+        let (_, words) = refused(&checked(check));
+        assert!(words.starts_with(ALONE), "{check}: {words}");
+    }
     for on in ["after insert t", "on hook h"] {
         let text = format!("create statement s {on} where 'x' as insert u {{a: 1}}");
         let (_, words) = refused(&text);
@@ -737,9 +769,13 @@ fn a_value_alone_is_no_key() {
     for text in [
         "del t order by 1 desc limit 1",
         "get t lookup u on t_id select a order by 1",
+        "get t lookup u on t_id select count(*) group by 1",
     ] {
         assert!(refused(text).1.starts_with(SAME), "{text}");
     }
+    // A query string's `group=` has no list beside it.
+    assert!(fennec_ql::parse_group_list("by 1").is_err());
+    assert!(fennec_ql::parse_group_list("1").is_ok());
 }
 
 /// `by` says a number is the list's item, in a `get` as in SQL's order; and
@@ -823,6 +859,12 @@ fn a_page_of_sqls_one_row_is_refused() {
         }
         read(&format!("select {list} from docs offset 0"));
     }
+    // A list that would be refused with no page is refused for that.
+    for page in ["", " limit 1"] {
+        let (_, words) = refused(&format!("select a, count(*) from docs{page}"));
+        let says = "`a` is neither aggregated nor grouped by";
+        assert!(words.contains(says), "{page}: {words}");
+    }
     let inner = "select a from docs where a = (select max(a) from docs limit 1)";
     assert!(refused(inner).1.starts_with(page));
     read("select a from docs where a = (select max(a) from docs)");
@@ -853,6 +895,19 @@ fn a_subquerys_distinct_is_counted_by_its_page() {
     for rest in ["", "where n > 1", "order by doc", "offset 0"] {
         alike(&inner("distinct doc", rest), &inner("doc", rest));
     }
+    // Rows made one each hold no field but their list's to order by: SQL
+    // refuses the `n` too, and it was passed over with the word.
+    let orders = "`distinct` orders by what its list names, and `n` is not in it";
+    for text in [
+        inner("distinct doc", "order by n desc limit 2"),
+        inner("distinct doc", "order by doc, n offset 1"),
+        "select distinct doc from kids order by n".into(),
+    ] {
+        assert_eq!(refused(&text).1, orders, "{text}");
+    }
+    read(&inner("distinct doc", "order by n desc"));
+    read("select distinct doc, n from kids order by n limit 2");
+    read("select distinct n + 1 as n from kids order by n");
     // A ranking's page is of its best rows, as it was: a group of a
     // `match`'s rows is in its keys' order, and a `near`'s is refused.
     for page in [
@@ -875,6 +930,12 @@ fn a_subquerys_distinct_is_counted_by_its_page() {
         assert_eq!(digest("distinct doc"), digest("doc"));
         let afresh = fennec_ql::definition(&of("distinct doc")).unwrap();
         assert_ne!(digest("doc"), afresh.digest().unwrap());
+        let of = |list: &str| {
+            let read = inner(list, "order by n limit 2");
+            format!("create statement s() scans as {read}")
+        };
+        let digest = |list: &str| fennec_ql::stored_definition(&of(list)).unwrap().0;
+        assert_eq!(digest("distinct doc"), digest("doc"));
     }
     // The answer SQL gives: a list of two, over rows that repeat the first.
     let mut db = Database::new();

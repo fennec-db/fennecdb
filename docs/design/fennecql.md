@@ -200,17 +200,27 @@ no `by`, as FennecQL's `order 1` was before SQL's `order by 1` was read, and
 with it an item of the list (`ordinals`), in a `get` as in SQL's order: the
 page said the word decided, and the code went by the statement's order. A
 write's `order` and a `lookup` level's have no list `ordinals` reads, so
-there a number with `by` is refused too.
+there a number with `by` is refused too. A value alone is what is looked for:
+an expression that names no field, `order by lower('a')`, is one value in
+every row as well, and is taken, as `order 1` is.
 
 **SQL pages the row an aggregate answers**, and FennecQL's clauses pick the
 rows it folds, so `select count(*) from docs limit 1`, which hands and
 generators write by habit, was 1. Refused in SQL's order alone, where no
 `order` says which rows are meant: `get docs select avg(km) order at desc
 limit 50` is the reading the clauses are for, and answering SQL's as SQL does
-would have made one tree mean two things. `in (select distinct a ..)` passes
+would have made one tree mean two things. A plain item beside the aggregate is
+told first, in the words it is refused with where there is no `limit`. A query
+string says neither order, so `?select=count(*)&limit=1` is refused there too,
+as `?count` beside one was, and taken with an `order` (`api::one_row_unpaged`,
+of a `lookup` level's list too).
+`in (select distinct a ..)` passes
 the word over, which changes nothing until a `limit` counts the rows it would
 have made one: beside a `limit` or an `offset` it is the group it is outside a
-subquery. Not where a ranking orders the rows (`join::ranked`): `in (select
+subquery. A key its list does not name orders nothing then, the rows made one
+each holding no other, and is refused as it is read, as SQL refuses it: the
+engine's refusal of it came at the run, naming no `distinct`.
+Not where a ranking orders the rows (`join::ranked`): `in (select
 distinct doc from chunks match body $1 limit 20)` is the documents of the
 twenty best chunks, and as a group, which comes in its keys' order, was the
 twenty least of every document that matched, a `near`'s refused for an
