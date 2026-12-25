@@ -285,8 +285,10 @@ a member of that name in a document. It is a token of its own (`Tok::Every`),
 which a list alone takes, for a JOIN to say which table's columns it is. A
 query string's names and a body's keys meet no lexer and ask the same
 (`fennec_ql::no_column`): `DELETE /docs?meta.*=is.null` deleted every row. A
-document handed as a parameter still writes the member its path says, on a
-path of its own the parser never sees.
+key in quotes, `put docs {"meta.*": 5}`, and one of a document handed as a
+parameter stay the key they say, a member named `*`: no row is lost by one,
+and a test of every key of every document a `put $1` makes would be on its hot
+path for that alone.
 
 A stored definition's text reads as it did when it was defined, refusals and
 the three changed readings alike (`crate::stored`): [the section

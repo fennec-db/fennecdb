@@ -562,6 +562,7 @@ fn a_columns_type_is_a_types_words() {
             "a int identity(1, 1), b int",
             "a sequence counts a row's `id` alone: a column `id`, the primary key, is it",
         ),
+        // MySQL's `char byte` is its `binary`: bytes, and no text.
         ("a char(1) byte", "`char byte` is no type here"),
     ] {
         let (_, words) = refused(&format!("create table t ({columns})"));
@@ -1190,6 +1191,7 @@ fn a_stored_definition_reads_as_it_did() {
         ("get t select j.*, a, j.* as b", None),
         ("get t where j.* = 1 order j.* select a", None),
         ("set t {j.*: 1} where a = 1", None),
+        ("select distinct doc from kids order by n", None),
     ] {
         let text = |body: &str| format!("create statement s($p text) public scans as {body}");
         let (digest, _) = stored_definition(&text(body)).unwrap_or_else(|e| panic!("{body}: {e}"));
