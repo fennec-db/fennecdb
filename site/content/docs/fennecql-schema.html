@@ -311,6 +311,15 @@ put events {name: "logout", t: 1758285296000}        -- epoch ms
 get events where t >= "2026-01-01" and t < now()
 </pre>
 
+<p>A time is written as a date, <code>2026-09-19</code>, or a date and a
+time with a <code>T</code> or a space between, the seconds and their
+fraction left out or not, and <code>Z</code>, an offset — <code>+03:00</code>,
+<code>+0300</code>, <code>+03</code> — or nothing, which is UTC. Digits past
+the milliseconds are passed over. Any other text is refused — an offset past
+23:59, a year of two digits — never read as the nearest time to it, and a
+date is written in quotes: with none, <code>2026-01-01</code> is two
+subtractions, and is refused.</p>
+
 <p>A comparison reads a text beside a time as the time it names, whichever
 side either is on: a literal or a parameter, <code>t &gt;= "2026-01-01"</code>,
 <code>t = $1</code>, an item of <code>in</code> or <code>has</code>, a json
