@@ -3012,7 +3012,7 @@
     "in": "query",
     "style": "form",
     "explode": true,
-    "description": "field=operator.value, each an AND: eq neq lt lte gt gte like has in is, not. before one; a value alone is an equality (?year=2024). A list is in.(a,\"b,c\"): a value holding a comma, a bracket or a blank at an end goes in double quotes, \\\" and \\\\ in them.",
+    "description": "field=operator.value, each an AND: eq neq lt lte gt gte like ilike contains has in is, not. before one; a value alone is an equality (?year=2024). contains finds a text anywhere in the field, whatever its case. like is SQL's pattern, % any run of characters (%25 in a URL) and _ one, ilike the same whatever the case: a \\ makes the %, _, * or \\ after it itself, and a * alone is refused. A list is in.(a,\"b,c\"): a value holding a comma, a bracket or a blank at an end goes in double quotes, \\\" and \\\\ in them.",
     "schema": {
      "type": "object",
      "additionalProperties": {
@@ -3439,6 +3439,7 @@
     "required": [
      "instances"
     ],
+    "description": "Open on purpose: a member the node does not know, a newer router's, is passed over.",
     "properties": {
      "instances": {
       "$ref": "#/components/schemas/Instances"
@@ -3813,7 +3814,7 @@
      "array",
      "null"
     ],
-    "description": "$1, $2 and on by their places, each a JSON value -- a vector a list of numbers; null is none."
+    "description": "$1, $2 and on by their places, each a JSON value -- a vector a list of numbers; null is none, as is an empty object, which some libraries write for an empty list."
    },
    "Query": {
     "description": "One statement and its parameters. Its text goes by one of two names, and any other member is refused (400).",
