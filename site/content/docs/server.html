@@ -66,8 +66,8 @@ href="/docs/sharding">Tenants and sharding</a>.</p>
 <table>
 <thead><tr><th>Flag</th><th>What it does</th></tr></thead>
 <tbody>
-<tr><td><code>-f, --file &lt;path&gt;</code></td><td>The database file. In memory without it. The server holds <code>&lt;path&gt;.lock</code> while it runs, so a second process over the file — another server, <code>fennec mcp --file</code>, an app through the native library, the <code>fennec</code> shell — is refused rather than let corrupt it, and told which process holds it. To look inside the file while the server runs, <code>fennec --read-only &lt;path&gt;</code> reads it as it stands, writing nothing. A file reached through a symbolic link is the file the link leads to, for its lock and for the checkpoints and compacts that write it anew, the link left a link; but a hard link is a name of its own, and a record lock does not cross a file system that does not pass it on: a Docker Desktop bind mount, a network file system keeping no locks. Open a file from one side of those only.</td></tr>
-<tr><td><code>--dir &lt;path&gt;</code></td><td>One file per tenant in this directory (<a href="/docs/sharding-reference#the-node-fennec-server-dir">Sharding reference</a>). Each open tenant holds <code>&lt;tenant&gt;.fennec.lock</code>, as <code>--file</code> holds its file's, so a shell or an app over a tenant's file is refused while the node has it open, and the node is refused it while they do. A deleted tenant's lock file stays, for the name made again.</td></tr>
+<tr><td><code>-f, --file &lt;path&gt;</code></td><td>The database file. In memory without it, never by <code>:memory:</code>, which would be a file of that name and is refused. The server holds <code>&lt;path&gt;.lock</code> while it runs, so a second process over the file — another server, <code>fennec mcp --file</code>, an app through the native library, the <code>fennec</code> shell — is refused rather than let corrupt it, and told which process holds it. To look inside the file while the server runs, <code>fennec --read-only &lt;path&gt;</code> reads it as it stands, writing nothing. A file reached through a symbolic link is the file the link leads to, for its lock and for the checkpoints and compacts that write it anew, the link left a link; but a hard link is a name of its own, and a record lock does not cross a file system that does not pass it on: a Docker Desktop bind mount, a network file system keeping no locks. Open a file from one side of those only.</td></tr>
+<tr><td><code>--dir &lt;path&gt;</code></td><td>One file per tenant in this directory (<a href="/docs/sharding-reference#the-node-fennec-server-dir">Sharding reference</a>); an empty one is refused, never the directory the server was started in. Each open tenant holds <code>&lt;tenant&gt;.fennec.lock</code>, as <code>--file</code> holds its file's, so a shell or an app over a tenant's file is refused while the node has it open, and the node is refused it while they do. A deleted tenant's lock file stays, for the name made again.</td></tr>
 <tr><td><code>--http &lt;address&gt;</code></td><td>Where to listen. Default <code>127.0.0.1:8080</code>.</td></tr>
 <tr><td><code>--http-token &lt;value&gt;</code></td><td>Requires <code>Authorization: Bearer &lt;value&gt;</code>. Also read from <code>FENNEC_HTTP_TOKEN</code>, since <code>argv</code> shows up in <code>ps</code>. Past loopback 32 bytes at least, as every token is (<a href="#token-length">Security</a>).</td></tr>
 <tr><td><code>--tls-cert &lt;pem&gt;</code>, <code>--tls-key &lt;pem&gt;</code></td><td>Serves HTTPS alone, with this certificate chain (the server's certificate first, then its intermediates) and its private key; both or neither. <code>--metrics</code> speaks it too. Read again as the files change, so a renewed certificate needs no restart (<a href="#tls">HTTPS</a>).</td></tr>
@@ -75,8 +75,8 @@ href="/docs/sharding">Tenants and sharding</a>.</p>
 <tr><td><code>--jwt-secret</code>, <code>--jwt-secret-file</code>, <code>--jwt-keys</code>, <code>--jwt-require-exp</code>, <code>--jwt-max-age</code>, <code>--jwt-tenant-claim</code>, <code>--jwt-unbound-tenants</code>, <code>--policy</code></td><td>Tokens held to rules: which collections, which rows (<a href="#security">Security</a>).</td></tr>
 <tr><td><code>--jwt-issuer &lt;iss&gt;</code>, <code>--jwt-audience &lt;aud&gt;</code></td><td>Takes only a token whose <code>iss</code> is one of the issuers given, and whose <code>aud</code> (a text or a list) holds one of the audiences given; each repeatable, the two lists independent rather than paired. A token refused is 401 naming the check. Without them any token the keys sign is taken, as before, and with <code>--jwt-keys</code> the server says so as it starts. Required for Firebase, whose keys sign every project's tokens; not enough where the caller names its own audience (Google identity tokens, GitHub Actions, Kubernetes), where the rules pin <code>sub</code> too (<a href="/docs/http-access#whom-a-token-is-for">Whom a token is for</a>).</td></tr>
 <tr><td><code>--jwt-client &lt;id&gt;</code></td><td>Takes only a token whose <code>azp</code>, or <code>client_id</code> where it names no <code>azp</code>, is one of the clients given; repeatable. For a Cognito pool, <code>--jwt-client</code> takes its access tokens and <code>--jwt-audience</code> its ID tokens.</td></tr>
-<tr><td><code>--jwt-role-claim &lt;name&gt;</code></td><td>The claim a rule's <code>for &lt;role&gt;</code> reads, a text or a list holding the role, such as <code>cognito:groups</code>. Default <code>role</code>. Every <code>--jwt-*</code> flag but the keys' is refused without <code>--jwt-secret</code> or <code>--jwt-keys</code>, and one given empty is refused.</td></tr>
-<tr><td><code>--sync off|always|&lt;ms&gt;</code></td><td>When writes reach the disk. Default <code>250</code> (<a href="#durability">Durability</a>).</td></tr>
+<tr><td><code>--jwt-role-claim &lt;name&gt;</code></td><td>The claim a rule's <code>for &lt;role&gt;</code> reads, a text or a list holding the role, such as <code>cognito:groups</code>. Default <code>role</code>. Every <code>--jwt-*</code> flag but the keys' is refused without <code>--jwt-secret</code> or <code>--jwt-keys</code>, and one given empty is refused; so are <code>--jwt-tenant-claim</code> and <code>--jwt-unbound-tenants</code> without <code>--dir</code>, one file being no tenant's.</td></tr>
+<tr><td><code>--sync off|always|&lt;ms&gt;</code></td><td>When writes reach the disk; <code>&lt;ms&gt;</code> is 1 at least. Default <code>250</code> (<a href="#durability">Durability</a>). But for <code>off</code> it is refused with neither <code>--file</code> nor <code>--dir</code>, since that database is in memory, gone at the stop. Arguments given to a container replace all of the image's own, its <code>--file</code> too: spell it out.</td></tr>
 <tr><td><code>--no-checkpoint</code></td><td>Writes no checkpoint on shutdown.</td></tr>
 <tr><td><code>--exit-on-stdin-close</code></td><td>Shuts down as <code>SIGTERM</code> does once stdin ends. For an app that starts the server with a pipe on its stdin: however the app ends, <code>kill -9</code> too, the pipe closes and the server syncs, lets go of the file and exits 0. Stdin of <code>/dev/null</code> ends at once, and so does the server; a terminal is refused (<a href="#durability">Durability</a>).</td></tr>
 <tr><td><code>--no-mmap</code></td><td>Reads the file into memory instead of mapping it: for a network file system, or to have <code>--max-memory</code> count the documents too. On Windows a file on FAT32, exFAT or a network share is read so without it, as the server says at its start.</td></tr>
@@ -92,7 +92,7 @@ href="/docs/sharding">Tenants and sharding</a>.</p>
 <tr><td><code>--metrics</code>, <code>--slow-ms</code>, <code>--audit</code>, <code>--auth-delay</code></td><td><a href="/docs/monitoring">Monitoring</a> and the audit log.</td></tr>
 <tr><td><code>--otlp-endpoint</code>, <code>--otlp-header</code>, <code>--trace-sample</code></td><td>OpenTelemetry traces to a collector; off unless an endpoint is given (<a href="/docs/monitoring#tracing">Tracing</a>).</td></tr>
 <tr><td><code>--studio</code>, <code>--studio-connect</code></td><td>fennec studio, the admin pages, at <code>/_studio/</code>; off unless given (<a href="/docs/studio">Studio</a>).</td></tr>
-<tr><td><code>--mcp</code>, <code>--mcp-write</code>, <code>--mcp-memory</code>, <code>--mcp-max-rows</code>, <code>--mcp-max-bytes</code>, <code>--mcp-calls-per-sec</code></td><td>MCP for agents at <code>POST /_mcp</code>, each tool held to the request's token; off unless given (<a href="/docs/mcp">Agents and MCP</a>).</td></tr>
+<tr><td><code>--mcp</code>, <code>--mcp-write</code>, <code>--mcp-memory</code>, <code>--mcp-max-rows</code>, <code>--mcp-max-bytes</code>, <code>--mcp-calls-per-sec</code></td><td>MCP for agents at <code>POST /_mcp</code>, each tool held to the request's token; off unless one of them is given, each turning it on (<a href="/docs/mcp">Agents and MCP</a>).</td></tr>
 <tr><td><code>--hooks &lt;path&gt;</code></td><td>The hooks file: a line a hook another service sends its events to, its scheme and the files holding its secrets, read once at the start and refused there, naming the line, when anything in it is wrong. Its events are taken at <code>POST /_hooks/&lt;hook&gt;</code> by the statements defined <code>on hook &lt;hook&gt;</code>; a file's server alone (<a href="/docs/webhooks">Webhooks from Stripe and GitHub</a>).</td></tr>
 <tr><td><code>--call-max-rows &lt;n&gt;</code></td><td>The most rows one call of a <a href="/docs/fennecql#named-statements">named statement</a> examines; past it the call is put back and refused (400), never answered from the rows it reached. Default <code>100000</code>.</td></tr>
 <tr><td><code>--call-rate &lt;n&gt;</code></td><td>Calls a second from one scoped token's subject and issuer in each tenant, and runs of the statements bound to its writes (<a href="/docs/http-access#wakes">Waking a bound statement</a>), 429 with <code>Retry-After</code> and <code>retry_after_ms</code> past it; <code>0</code> for no bound. The server's token is not held. Default <code>100</code> (<a href="/docs/http-access#calls">Calling a named statement</a>).</td></tr>
@@ -107,6 +107,23 @@ href="/docs/sharding">Tenants and sharding</a>.</p>
 </div>
 
 <p><code>fennec-server --help</code> prints every flag with its default.</p>
+
+<p id="flags-twice">A flag given twice takes its last value: a deployment's
+own flags, put after a kit's, stand. Some add one more instead --
+<code>--jwt-issuer</code>, <code>--jwt-audience</code>,
+<code>--jwt-client</code>, <code>--otlp-header</code>,
+<code>--follow-index</code>, <code>--follow-vector</code> and
+<code>--follow-cast</code> -- and these hold one thing and are refused a second
+time, saying why: <code>--policy</code>, <code>--hooks</code>,
+<code>--jwt-keys</code> and <code>--tls-ca</code>, whose one file holds every
+rule, hook, key or CA, <code>--archive-to</code>, <code>--audit</code>,
+<code>--http-cors</code> and <code>--studio-connect</code>. A flag standing
+where another's value was left out -- <code>--http-token $TOKEN
+--http-read-only</code> with <code>TOKEN</code> unset -- is refused too, never
+taken for the value, as is an empty <code>--file</code>, <code>--dir</code> or
+address (<code>"$DATA"</code> with <code>DATA</code> unset). A line is refused
+before the server makes a file for it: the database, its lock or the
+<code>--audit</code> log.</p>
 
 <p>Its exit code says how it ended:</p>
 
@@ -296,7 +313,14 @@ left blank -- is no token. One given empty as a flag --
 <code>--http-token "$TOKEN"</code> with <code>TOKEN</code> unset -- is
 refused at the start, as is a secret's file holding nothing: a request that
 carries no <code>Authorization</code> reads as the empty token, so an empty
-admin token let anyone into <code>/_admin/</code>.</p>
+admin token let anyone into <code>/_admin/</code>. A secret's or a key's file
+that an editor saved with a byte order mark before its text is refused too,
+since the mark is no part of the secret: save it as UTF-8 without one. A
+variable that is not text (UTF-8) is refused, never read as one not set: a
+token made with <code>openssl rand 32</code>, without <code>-hex</code>, is raw
+bytes. So is a token no request can send, in its variable or as a flag -- one ending in a
+space or a line's end, as a secret made with <code>echo</code> does, or
+holding a control character.</p>
 
 <p>A request refused for its token waits before it is answered — 100 ms,
 twice as long for each refusal from the same address within a minute, 5 s at
@@ -527,6 +551,7 @@ scheme says so; <code>http://</code> works as it did.</p>
 <tr><td><code>250</code> (default)</td><td>Flushed every 250 ms. A crash loses at most the writes answered in the last 250 ms and two syncs' own time: a write answered just after a sync took its writes waits out the rest of that sync, the 250 ms and the next. A sync's own time is mostly its <code>fsync</code>, the disk's: 37 ms at the longest where a Linux guest's disk was kept in the host's memory, and up to 941 ms on a cloud runner's own disk at its slowest. Measured over 40 power cuts of that guest (ext4) on the disk in memory: each cut lost 18 to 756 acknowledged writes, none answered more than 235 ms before it, and what was kept was always a prefix of the writes; on the runner's own disk a cut took a write answered 853 ms before it. A <code>--dir</code> node syncs each tenant on a thread of its own, so a tenant's window is a file's whatever its other tenants' syncs take: with four tenants, 20 cuts lost 6 to 474 writes a tenant, none answered more than 244 ms before its cut.</td></tr>
 <tr><td><code>always</code></td><td>Each write is answered once it is on disk; a write refused by what another left (a 409 for an id taken, a 412 for a <code>require</code>) once that is on disk. Held over power cuts of Linux guests on ext4, in each of its data modes (<code>ordered</code>, <code>writeback</code>, <code>journal</code>), and on XFS: every acknowledged write was there after every cut, the disk's lost cache included. On Windows it holds on a disk that keeps the order of the writes it completed: power cuts of a Windows Server 2025 guest on NTFS found every acknowledged write there on emulated disks that did, and on a disk that kept a later unflushed write and lost an earlier one, which Windows does not forbid, the volume came back older with acknowledged writes gone. A disk whose cache is power-protected keeps every write it completed, so it is expected to hold too, but none was run, and no real disk's order was measured: on a disk with a volatile cache whose order you do not know, <code>always</code> is not shown to hold.</td></tr>
 <tr><td><code>off</code></td><td>Flushed only on shutdown.</td></tr>
+<tr><td><code>&lt;ms&gt;</code></td><td>As <code>250</code>, at another interval, 1 ms at least. <code>0</code> is refused: a write answered once it is on disk is <code>always</code>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -685,7 +710,8 @@ fennec-server --file /tmp/data.fennec --http 0.0.0.0:8080 \
 <p>AWS S3 is addressed by the bucket's name in <code>AWS_REGION</code>'s
 region, over HTTPS; any other store -- Cloudflare R2, MinIO, SeaweedFS -- by
 <code>--s3-endpoint</code> (or <code>AWS_ENDPOINT_URL_S3</code>, then
-<code>AWS_ENDPOINT_URL</code>), path-style, dialed as written: plain
+<code>AWS_ENDPOINT_URL</code>, which an empty <code>--s3-endpoint</code>
+leaves it to, and AWS after them), path-style, dialed as written: plain
 <code>http://</code> only where the endpoint says so, said once in the log
 when the host is not this machine, and never with a session token. The
 writes go there as segments, each put whole, never appended, at most one PUT
@@ -1365,7 +1391,7 @@ must not change under you.</p>
 <p>The <code>Dockerfile</code> is two-stage: a static musl build copied into
 <code>scratch</code>. TLS's crates and roots are compiled in, and the binary runs its own
 health check (<code>--ping</code>), so the runtime image holds nothing but the
-binary — no shell, no package manager, no libc. The image is <b>9.44 MB</b> on
+binary — no shell, no package manager, no libc. The image is <b>9.50 MB</b> on
 amd64, that binary's bytes as CI measures them on every change, and smaller on
 arm64 — since no target is written in, both come out of the same file.
 <code>make docker</code> builds it, and

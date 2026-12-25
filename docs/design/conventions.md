@@ -3002,9 +3002,12 @@ into `target/api-golden` (`FENNEC_API_GOLDEN`) for `--write --built` to
 judge and copy. A command's flags are the dash-led words of its `--help`
 that its parser takes, each asked of the binary: `<flag> --help <no such
 flag>` is refused naming the flag where the parser does not know it,
-prints the help and exits 0 for a switch, and is refused at the unknown
-flag where the flag took `--help` for its value -- so a probe never runs
-the binary, and a flag's arity is the parser's, not the help's words.
+prints the help and exits 0 for a switch, and is refused where the flag
+takes a value, which `--help` is not -- so a probe never runs
+the binary, and a flag's arity is the parser's, not the help's words. Each
+flag of a command is then asked as the value of one that takes any, and must
+be refused so ([below](#what-a-binary-is-given)): the test fails for one a
+help's options do not list, which would be taken for a value.
 That holds because every binary and subcommand reads its whole command
 line, refusing a flag it does not read or a value missing, before it
 makes, opens, reads or locks anything a flag names: the router opened
@@ -3079,6 +3082,96 @@ a family a configuration does not show, or a new one, fails there. A
 metric removed or renamed, its type changed or a label of it removed is a
 break; a metric or a label added passes, a selector naming the labels it
 had still matching.
+
+## What a binary is given
+
+**A command line and its variables are read as they were written, or
+refused.** `fennec_abi::given` reads them for the three binaries alike -- in
+fennec-abi beside `lock`, which each links in every build -- and every refusal
+is a line and exit 2, before a database is opened or made, and before any
+other file the line has the start make: `fennec-server` opens `--audit`'s log,
+and starts the exporter's thread, once the whole line is taken, as the router
+does, where a line refused for a later flag had left a log. What only the disk
+can say, a `--dir` that is a file or an archive's directory that cannot be
+made, comes after. What a start as root hands over (`user::start_as`) comes
+before most of them; it makes nothing, and the next start hands over the same.
+From 1.0 a flag or a value taken is taken for good
+([compatibility.md](compatibility.md)), so what was taken for something else
+than it said was refused before it.
+
+- *A variable is its text, or refused* (`variable`, `secret`, `token`).
+  `std::env::var(name).ok()` reads one that is not UTF-8 as one not set, and
+  each of these was a door left open or a copy in the clear: a
+  `FENNEC_HTTP_TOKEN` or `FENNEC_SHARD_TOKEN` of raw bytes, a
+  `FENNEC_KEY_FILE`, an `AWS_ENDPOINT_URL` whose archive went to AWS. A reader
+  that takes a function of several (`Bucket::open`,
+  `trace::Options::settings`, `Url::parse`) is handed `given::reading`'s. They
+  are read after the arguments and a probe, each where its flag was not given:
+  `--version`, `--help` and a container's `--ping` inherit a server's
+  environment and use none of it. The host's name in a lock file or a claim is
+  a label, and is not held to it. A token is held to what a request can carry
+  as well ([access.md](access.md#empty-tokens)).
+- *An argument that is not text is told by its place* (`arguments`): the flag
+  it follows, or its number, where `std::env::args` panicked with it whole.
+  Its bytes are not said, nor a word before it that is not spelled as a flag:
+  `--jwt-secret "$(openssl rand 32)"` would have put the secret in a journal,
+  and `fennec import postgres://app:p\xe9@db/app` the password.
+- *A flag is no other flag's value* (`value`): `--http-token $TOKEN
+  --http-read-only` with TOKEN unset made a token of that name and served
+  writes, `fennec import ... -f $OUT --dry-run` imported into a file named
+  `--dry-run`. Only a word that is one of the command's own flags whole is
+  refused, since a random token, a file or a statement may begin with a dash;
+  the shell's `-c` is left out, `-c -V` being a statement, and its page says
+  to quote what it is given. Which words are flags is read off the help's
+  option lines (`lists`; the backup family's off its own `reads`), rather than
+  kept as a second list: the dumps ([above](#api-baselines)) hold the help to
+  the parser.
+- *A flag that holds one thing is refused a second time* (`again`), by a
+  table in each binary, `HOLD_ONE`, the flag and why. Of a second `--policy`,
+  `--hooks`, `--jwt-keys`, `--tls-ca` (in every binary that dials),
+  `--archive-to`, `--http-cors` or `--studio-connect` the first was
+  dropped, of a second `--audit` the second. *The later of any other flag is
+  taken*, on purpose: the kit's units put `$FENNEC_NODE_FLAGS` after their
+  own flags, and examples/collab's cluster a node's after the cluster's, so
+  a rule refusing every repeat was not taken. `--jwt-secret` and
+  `--jwt-secret-file` replace each other so, and a token's second value its
+  first. The shell's `-c`, one flag of two spellings, is refused a second time
+  by its own arm, and so is a word past its file (`fennec app.fennec 'get
+  docs'`, which made a file so named).
+- *A file or an address that is none is refused with the line* (`filled`,
+  `on_disk`, `fennec_http::Listen::malformed`). `--dir ''` served the
+  directory the process stood in; an empty `--file` or `--directory` left
+  `.lock` made, and an address with no port or an empty name of `--follow`'s
+  the database, each with another exit code. `:memory:`, SQLite's name for a
+  database in memory, was a file so named -- a test suite moved over from
+  SQLite would have kept its rows from one run to the next -- and is refused
+  by the servers, the shell, `fennec mcp --file` and `fennec import --file`,
+  so a 1.x may still give it that meaning; a file so named is reached by its
+  path, `./:memory:`.
+- *A secret's file is its secret, or refused* (`unmarked`): a byte order mark
+  before the text, which Windows PowerShell's `-Encoding utf8` writes, Notepad
+  can and few editors show, was taken into a JWT secret or a hook's, which
+  then verified nothing their senders sign, and nothing said why. Refused
+  naming the file -- of a hook its line, which never says a word of itself --
+  and not passed over, since a secret made from such a file elsewhere may hold
+  the mark; a set of hooks a node kept is read as it was taken. A PEM file's
+  mark is passed over instead (fennec-tls's `read_file`): PEM lets text stand
+  before the first `-----BEGIN` line, which the mark hid, so that a `--tls-ca`
+  bundle's first CA was trusted by no dial.
+- *A number is read as written, or refused naming its range* (`mib`,
+  `seconds`, `duration`, and `mcp::rows` for the two that take an agent's
+  rows): MiB shifted into bytes past 2^64 kept their low bits, so 16 EiB and 1
+  was a ceiling of 1 MiB; seconds past an `i64` of milliseconds kept an
+  `Idempotency-Key` for no time, and as the router's `--upstream-timeout` or
+  `--fanout-timeout`, past what a clock holds, were a panic at each request to
+  a node and no answer; and `7ü`, cut a byte before its end, was a panic.
+  `--call-rate` and `--mcp-calls-per-sec` past 4 294 967 295 are that many,
+  which no caller reaches.
+
+Each binary's own tests hold it: `tests/start.rs`, `tokens.rs` and
+`version.rs` in fennec-server, `listen.rs`, `tokens.rs` and `version.rs` in
+fennec-shard, `api_golden.rs`, `tokens.rs`, `mcp.rs` and `version.rs` in
+fennec-cli, and `given`'s unit tests the reading itself.
 
 ## Security policy
 

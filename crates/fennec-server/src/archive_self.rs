@@ -64,20 +64,6 @@ pub struct ArchiveTo {
     pub keep: Option<Duration>,
 }
 
-/// `90s`, `30m`, `6h`, `7d`: `fennec archive`'s durations, read alike.
-pub fn duration(v: &str) -> Option<Duration> {
-    let (n, unit) = v.split_at(v.len().checked_sub(1)?);
-    let n: u64 = n.parse().ok().filter(|&n| n > 0)?;
-    let secs = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86_400,
-        _ => return None,
-    };
-    Some(Duration::from_secs(n.checked_mul(secs)?))
-}
-
 /// A connected pair of loopback sockets: a listener on a port the system
 /// picks, the server's own connection to it, and the end it accepts, held
 /// to the address that connection was bound to -- a connection another
@@ -329,16 +315,12 @@ impl Drop for Ending {
 mod tests {
     use super::*;
 
-    /// The durations `fennec archive` reads, read alike, and nothing else:
-    /// a unit, a number past zero, no overflow.
+    /// The default between two images, 24h as the help says and every 1.x
+    /// keeps, read as the flag's value is.
     #[test]
-    fn durations_are_fennec_archives() {
-        assert_eq!(duration("90s"), Some(Duration::from_secs(90)));
-        assert_eq!(duration("24h"), Some(IMAGE_EVERY));
-        assert_eq!(duration("7d"), Some(Duration::from_secs(7 * 86_400)));
-        for refused in ["", "0s", "5", "1w", "-1h", "1.5h", "99999999999999999999d"] {
-            assert_eq!(duration(refused), None, "{refused}");
-        }
+    fn an_image_is_taken_a_day_after_the_last_unless_told() {
+        let told = fennec_abi::given::duration("--archive-image-every", "24h", "24h");
+        assert_eq!(told, Ok(IMAGE_EVERY));
     }
 
     /// The pair's ends reach each other, and nothing else is served: a

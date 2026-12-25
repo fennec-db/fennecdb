@@ -1687,22 +1687,42 @@ compare), so an empty token configured matched everyone: an empty
 `FENNEC_SHARD_TOKEN` -- an environment file's line left blank -- opened
 `/_shard/` and passed the router's check against a public address with no
 token, and an empty `--admin-token` opened `/_admin/`. Every token and key
-variable is read through a filter, set and empty being unset
-(`env_secret` in fennec-server, `env` in fennec-shard's main,
-`FENNEC_HTTP_TOKEN` and `FENNEC_SHARD_ENTRY_TOKEN` as they were), and every
-token flag given empty is refused at the start (`--http-token
-"$TOKEN"` with `TOKEN` unset), as is an empty JWT secret's file; the
-library holds an embedder to the same -- `Config::settled` in each
-`Server` constructor, `Router::assemble`, `Replication::new` and
-`Tenants::replication_token` take an empty token for none. The archiver's
-`FENNEC_REPLICATION_TOKEN` is unset when empty and its `--token` refused,
-and an empty key file (`--key-file`, `FENNEC_KEY_FILE`) is refused, never
-none, which would write an archive in the clear. `tests/tokens.rs` in
-fennec-server, fennec-shard and fennec-cli and fennec-http's
-`tests/empty_tokens.rs` fail without it. A node also reads `--admin-token`
-from `FENNEC_ADMIN_TOKEN` and a router `--replication-token` from
-`FENNEC_SHARD_REPLICATION_TOKEN`, the two that had no variable, so no token
-need be on a command line `ps` shows.
+variable is read by one helper in the three binaries, set and empty being
+unset (`fennec_abi::given::secret`, `token`), and every token flag given
+empty is refused at the start (`--http-token "$TOKEN"` with `TOKEN` unset),
+as is an empty JWT secret's file; the library holds an embedder to the same
+-- `Config::settled` in each `Server` constructor, `Router::assemble`,
+`Replication::new` and `Tenants::replication_token` take an empty token for
+none. The archiver's `FENNEC_REPLICATION_TOKEN` is unset when empty and its
+`--token` refused, and an empty key file (`--key-file`, `FENNEC_KEY_FILE`)
+is refused, never none, which would write an archive in the clear.
+`tests/tokens.rs` in fennec-server, fennec-shard and fennec-cli and
+fennec-http's `tests/empty_tokens.rs` fail without it. A node also reads
+`--admin-token` from `FENNEC_ADMIN_TOKEN` and a router `--replication-token`
+from `FENNEC_SHARD_REPLICATION_TOKEN`, the two that had no variable, so no
+token need be on a command line `ps` shows.
+
+**Nor is one that is not text, or that no request can carry.** A variable of
+raw bytes was read as one not set (`std::env::var(..).ok()`): with
+`FENNEC_HTTP_TOKEN="$(openssl rand 32)"`, its `-hex` left out, a server on
+loopback asked no request for a token. A token ending in white space -- a
+Kubernetes secret made with `echo`, the line's end in it -- is one no request
+carries, an `Authorization` line's value ending before it: the start said
+`[token]`, and the right token was 401 with every other. Both are refused at
+the start (2), the second as a flag too (`given::carried`), as is one holding
+a control character, whose request is 400. The shell is held to the same for
+the token it sends, though a server holding `T` took `--token 'T '`, its space
+passed over: `FENNEC_REPLICATION_TOKEN` names one token to a node and to its
+archiver, and is read one way by both. A JWT secret and the entry's token are
+keys, whose signer may hold the same bytes: they are held to being text alone,
+and a secret in a file (`--jwt-secret-file`, a hook's, an archive's key) to
+beginning with no byte order mark, which an editor saves and shows no one
+(`given::unmarked`, [conventions.md](conventions.md#what-a-binary-is-given)):
+taken with it, the right token was 401, `the token's signature does not
+match`. The variables are read after the arguments, each where no flag was
+given for it ([conventions.md](conventions.md#what-a-binary-is-given)).
+`tests/tokens.rs` in fennec-server, fennec-shard and fennec-cli fail without
+it.
 
 ## Short tokens
 

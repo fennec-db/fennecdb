@@ -147,10 +147,17 @@ fn invalid(e: impl fmt::Display) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, e.to_string())
 }
 
-/// A file's bytes, an error naming it.
+/// A PEM file's bytes, an error naming it. A byte order mark at its head is
+/// blanked: PEM passes over what stands before a `-----BEGIN` line (RFC
+/// 7468), and on that line the mark hid it, a CA bundle's first certificate
+/// dropped unsaid.
 fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
-    std::fs::read(path)
-        .map_err(|e| Error::Io(io::Error::new(e.kind(), format!("{}: {e}", path.display()))))
+    let mut pem = std::fs::read(path)
+        .map_err(|e| Error::Io(io::Error::new(e.kind(), format!("{}: {e}", path.display()))))?;
+    if pem.starts_with(b"\xef\xbb\xbf") {
+        pem[..3].fill(b'\n');
+    }
+    Ok(pem)
 }
 
 /// The certificates of a PEM text, each as its DER bytes: what
@@ -1404,6 +1411,33 @@ mod tests {
         let (_, stranger) = leaf(&ca, &["localhost"]);
         let e = Server::from_pem(chain.as_bytes(), stranger.as_bytes()).unwrap_err();
         assert!(e.to_string().contains("do not serve"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files an editor saved with a byte order mark read as they read
+    /// without it: the mark hid the first `-----BEGIN` line, so of a bundle
+    /// the first CA was trusted by no dial, and nothing said so.
+    #[test]
+    fn a_pem_file_behind_a_byte_order_mark_is_read_whole() {
+        let dir = std::env::temp_dir().join(format!("fennec-tls-marked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (ca("first"), ca("second"));
+        let (chain, key) = leaf(&first, &["localhost"]);
+        let marked = |name: &str, pem: &str| {
+            let at = dir.join(name);
+            std::fs::write(&at, format!("\u{feff}{pem}")).unwrap();
+            at
+        };
+        let bundle = marked("ca.pem", &(first.cert.pem() + &second.cert.pem()));
+        let (chain_at, key_at) = (marked("s.pem", &chain), marked("s.key", &key));
+
+        let server = Server::from_pem_files(&chain_at, &key_at).unwrap();
+        let (port, served) = serve(server, b"pong");
+        let client = Client::trusting_pem_file(&bundle).unwrap();
+        assert_eq!(client.roots.len(), 2);
+        let mut s = dial(&client, port, "localhost").unwrap();
+        assert_eq!(ping(&mut s), b"pong");
+        served.recv().unwrap().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

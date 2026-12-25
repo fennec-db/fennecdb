@@ -846,8 +846,9 @@ impl Node {
 
     /// A move's source the router deleted after its flip, the delete
     /// refused or failed: out of the hint, written whole at once, so a
-    /// restart -- its freeze gone with the process -- runs no slot into a
-    /// file no router sends to. A thaw enters it again ([`Self::woken`]).
+    /// restart opens it for no slot, nor -- a freeze naming no move gone
+    /// with the process -- runs one into a file no router sends to. A thaw
+    /// enters it again ([`Self::woken`]).
     pub(crate) fn left(&self, name: &str) {
         if !lock(&self.queue).remove(name) {
             return;

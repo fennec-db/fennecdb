@@ -34,7 +34,8 @@ stdout, its log on stderr:</p>
 fennec mcp --url http://127.0.0.1:8080/_mcp        # in front of a server, the token from FENNEC_TOKEN
 </pre>
 
-<p><code>--file</code> holds the database itself and takes
+<p><code>--file</code> holds the database itself, a file always
+(<code>:memory:</code> is refused), and takes
 <code>notes.fennec.lock</code> while the session lasts — a server, an app or
 the shell over the same file is refused, as it is refused while they hold it: two
 processes writing one file corrupt it. What a crash left beside the file goes
@@ -282,13 +283,18 @@ when a statement is defined or dropped: the server says
 <table>
 <thead><tr><th>flag</th><th>default</th><th>past it</th></tr></thead>
 <tbody>
-<tr><td><code>--mcp-max-rows</code></td><td class="n">100</td><td>refused, 413: a <code>query</code> with no <code>limit</code> is asked for one row more than the bound, so a larger answer is known without being fetched</td></tr>
+<tr><td><code>--mcp-max-rows</code>, 1 to 10 000</td><td class="n">100</td><td>refused, 413: a <code>query</code> with no <code>limit</code> is asked for one row more than the bound, so a larger answer is known without being fetched</td></tr>
 <tr><td><code>--mcp-max-bytes</code></td><td class="n">64K</td><td>refused, 413, measured on the JSON the model would read, written to the bound and no further; a statement's tool that writes is put back, as past the rows</td></tr>
 <tr><td>none: a request's values</td><td class="n">4 194 304</td><td>refused, 413, before any tool runs: the message's JSON and the <code>/query</code> its tool reads its arguments again through share one count, so an argument counts twice; a message past it is a JSON-RPC error (<code>-32600</code>) on a 413, a call within it whose tool's statement passes it the tool's 413 (<a href="/docs/limits#fixed-limits">Limits</a>)</td></tr>
 <tr><td><code>--mcp-calls-per-sec</code></td><td class="n">20</td><td>refused, 429, with when to call again: a scoped token's issuer and subject, or an address for the server's token, in each database (a tenant's apart). A scoped token's request is held to <a href="/docs/http-access#request-rate"><code>--request-rate</code></a> first, as on every route</td></tr>
 <tr><td><code>--request-max-rows</code></td><td class="n">10 000 000</td><td>refused, 400, naming the bound: the rows one tool call of a scoped token examines, a request of its own (<a href="/docs/http-access#request-rows">Rows a request examines</a>), where the answer's bounds above count the rows it answers; a statement's tool is held to <code>--call-max-rows</code> instead. The server's token is not held</td></tr>
 </tbody>
 </table>
+
+<p>Each <code>--mcp-*</code> flag turns the endpoint on by itself, a bound as
+<code>--mcp-write</code> and <code>--mcp-memory</code> do. <code>fennec
+mcp</code>'s <code>--max-rows</code> and <code>--max-bytes</code> are the same
+two bounds, held to the same range.</p>
 
 <p>A hundred rows and 64 KB are about 16 000 tokens of JSON, inside what
 Claude Code takes from one tool before it warns. A tenant node's quotas hold
