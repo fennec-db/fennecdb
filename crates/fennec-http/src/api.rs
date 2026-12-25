@@ -1430,6 +1430,13 @@ const NEAR: [&str; 14] = [
     "candidates",
 ];
 
+/// The member `name` of a near's body: `null`, as a client that writes its
+/// defaults out sends one, is none given.
+fn given<'a>(body: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+    let (_, v) = body.iter().find(|(k, _)| k == name)?;
+    (!matches!(v, Value::Null)).then_some(v)
+}
+
 fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
     let quick = json::parse_object(body_str(req)?)?;
     // `filter` and `top_k` are other vector databases' names: passed over,
@@ -1440,7 +1447,7 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
             together(&NEAR)
         )));
     }
-    let field_name = match quick.iter().find(|(k, _)| k == "field").map(|(_, v)| v) {
+    let field_name = match given(&quick, "field") {
         Some(Value::Text(s)) => s.clone(),
         Some(_) => return Err(Error::Query("`field` must be text".into())),
         None => default_vector_field(schema)?,
@@ -1461,7 +1468,7 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
         true => json::parse_documents_json(body_str(req)?, &["vector"])?.remove(0),
         false => quick,
     };
-    let get = |name: &str| body.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+    let get = |name: &str| given(&body, name);
 
     let vector = match get("vector") {
         Some(Value::Vector(v)) if !sparse => Value::Vector(v.clone()),
@@ -1482,7 +1489,7 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
 
     let as_usize = |name: &str| -> Result<Option<usize>> {
         match get(name) {
-            None | Some(Value::Null) => Ok(None),
+            None => Ok(None),
             Some(Value::Int(i)) if *i >= 0 => Ok(Some(*i as usize)),
             Some(_) => Err(Error::Query(format!(
                 "`{name}` must be a non-negative integer"
@@ -1504,7 +1511,7 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
             vector: Expr::Lit(vector),
             ef,
             exact: match get("exact") {
-                None | Some(Value::Null) => false,
+                None => false,
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err(Error::Query("`exact` must be true or false".into())),
             },
@@ -1519,11 +1526,10 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
     // too, and the two rankings are fused. Flat keys, as the rest of the
     // body's are.
     match get("match") {
-        None | Some(Value::Null) => {
-            // What stands for none given: `null`, and the two that are off,
-            // which a client writing its defaults out sends.
+        None => {
+            // Off is none given too, for the two that are on or off.
             let none = |name: &str| match get(name) {
-                None | Some(Value::Null) => true,
+                None => true,
                 Some(Value::Bool(false)) => name == "match_fuzzy" || name == "match_prefix",
                 Some(Value::Int(0)) => name == "match_fuzzy",
                 Some(_) => false,
@@ -1543,7 +1549,7 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
             // `match_prefix`: the last word a prefix -- `match`'s `fuzzy N`
             // and `prefix`.
             let fuzzy = match get("match_fuzzy") {
-                None | Some(Value::Null) | Some(Value::Bool(false)) => 0,
+                None | Some(Value::Bool(false)) => 0,
                 Some(Value::Bool(true)) => fennec_core::query::MAX_FUZZY,
                 Some(Value::Int(n @ 0..=2)) => *n as u8,
                 Some(_) => {
@@ -1553,7 +1559,7 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
                 }
             };
             let prefix = match get("match_prefix") {
-                None | Some(Value::Null) => false,
+                None => false,
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err(Error::Query("`match_prefix` must be true or false".into())),
             };
@@ -1601,7 +1607,7 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
     // are present they are `and`ed.
     let mut filter = conditions(schema, req, &RESERVED, &[], Some(clause_of_a_near))?;
     match get("where") {
-        None | Some(Value::Null) => {}
+        None => {}
         Some(Value::Text(expr)) => filter.measured(parse_expr(schema, expr)?)?,
         // An object is the filter other vector databases take: passed
         // over, it answered the rows it was sent to leave out.
@@ -1866,10 +1872,10 @@ fn text_at(members: &[(String, Value)]) -> Option<usize> {
 }
 
 /// The place of the text in a body that holds more than a text and its
-/// parameters: beside its other name, `null` there, as a client that writes
-/// out both sends it. The refusal of a member no statement reads, naming
-/// it, or of both names given, of which the `query` ran and the `sql` was
-/// passed over, whichever came first.
+/// parameters: beside its other name, `null` or empty there, as a client
+/// that writes out both sends it. The refusal of a member no statement
+/// reads, naming it, or of both names given, of which the `query` ran and
+/// the `sql` was passed over, whichever came first.
 #[cold]
 #[inline(never)]
 fn one_text(members: &[(String, Value)]) -> Result<Option<usize>> {
@@ -1880,9 +1886,12 @@ fn one_text(members: &[(String, Value)]) -> Result<Option<usize>> {
             together(&["query", "params"])
         )));
     }
-    let given = |(k, v): &(String, Value)| k != "params" && !matches!(v, Value::Null);
-    let at = members.iter().position(given);
-    match members.iter().rposition(given) == at {
+    let said = |(k, v): &(String, Value)| {
+        let nothing = matches!(v, Value::Null) || matches!(v, Value::Text(t) if t.is_empty());
+        k != "params" && !nothing
+    };
+    let at = members.iter().position(said);
+    match members.iter().rposition(said) == at {
         true => Ok(at),
         false => Err(Error::Query(
             "a body names its statement once: `query` or `sql`".into(),
@@ -2039,6 +2048,8 @@ fn call_params(body: &str, exact: bool) -> Result<Vec<Value>> {
     for (k, v) in members {
         match (k.as_str(), v) {
             ("params", Value::Null) => {}
+            // As PHP's JSON writes an object of nothing.
+            ("params", Value::List(none)) if none.is_empty() => {}
             ("params", v @ Value::Object(_)) => params.push(v),
             ("params", _) => {
                 return Err(Error::Query(
@@ -3086,6 +3097,7 @@ mod tests {
                 r#"{"query":"get t count","params":[1],"sql":"del t"}"#,
                 "a body names its statement once: `query` or `sql`",
             ),
+            (r#"{"query":"","sql":null}"#, "`query` is required"),
             (r#"{"query":"get t","params":{"a":1}}"#, PARAMS_LIST),
             (r#"{"query":"get t","params":1}"#, PARAMS_LIST),
             (r#"{"params":[1]}"#, "`query` is required"),
@@ -3099,6 +3111,9 @@ mod tests {
             (r#"{"query":"get held_alone","params":null}"#, 0),
             (r#"{"params":[1,2],"query":"get held_alone"}"#, 2),
             (r#"{"sql":"get held_alone","params":[[1,2]]}"#, 1),
+            // What is written out and asks for nothing is none given.
+            (r#"{"query":"get held_alone","sql":"","params":{}}"#, 0),
+            (r#"{"query":null,"sql":"get held_alone","params":[1]}"#, 1),
         ] {
             assert_eq!(parse_query(body).unwrap().params.len(), n, "{body}");
         }

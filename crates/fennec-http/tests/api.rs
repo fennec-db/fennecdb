@@ -1206,7 +1206,7 @@ fn a_near_s_body_is_read_whole_or_refused() {
         "?year=lt.2024&where=year%20%3E%202000",
     );
     assert_eq!((r.status, rows(&r.body)), (200, 1), "{}", r.body);
-    let nulls = r#","where":null,"ef":null,"exact":null,"limit":null,"match":null,"fuse_k":null"#;
+    let nulls = r#","field":null,"where":null,"ef":null,"exact":null,"limit":null,"offset":null,"select":null,"match":null,"match_field":null,"match_fuzzy":null,"match_prefix":null,"fuse_k":null,"candidates":null"#;
     // Off, as a client writing its defaults out sends them, asks for none.
     let off = r#","exact":false,"match_fuzzy":false,"match_prefix":false"#;
     for none in [nulls, off, r#","match_fuzzy":0"#] {
@@ -2223,6 +2223,7 @@ fn a_statement_s_body_holds_its_text_and_its_parameters_alone() {
         r#"{"query":"get remarks count","params":[]}"#,
         // An empty list as Lua's and R's JSON write one, and the text's
         // other name written out with nothing in it.
+        r#"{"query":"get remarks count","sql":""}"#,
         r#"{"query":"get remarks count","params":{}}"#,
         r#"{"query":"get remarks count","sql":null}"#,
         r#"{"sql":null,"params":[0],"query":"get remarks where stars > $1 count"}"#,

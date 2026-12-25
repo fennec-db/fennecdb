@@ -680,14 +680,21 @@ fn a_call_by_its_path_answers_as_query_answers_it() {
 }
 
 /// A call's body holds `params` alone, an object of the arguments by
-/// name, and a statement of none takes no body at all; the path takes a
+/// name, `null` and PHP's empty object, a list, none given, and a statement
+/// of none takes no body at all; the path takes a
 /// POST alone (405, `Allow: POST`), and a name no statement may have is
 /// the 404 a missing one is.
 #[test]
 fn a_calls_path_and_body_are_held_to_their_form() {
     let node = start(|_| {});
     let u0 = node.customer("u0");
-    for body in ["", "{}", r#"{"params":{}}"#, r#"{"params":null}"#] {
+    for body in [
+        "",
+        "{}",
+        r#"{"params":{}}"#,
+        r#"{"params":null}"#,
+        r#"{"params":[]}"#,
+    ] {
         let (status, answer) = node.post(&u0, "/_call/history", body);
         assert_eq!(status, 200, "{body:?}: {answer}");
     }
