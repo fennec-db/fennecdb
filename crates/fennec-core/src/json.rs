@@ -1737,9 +1737,12 @@ fn document(
     // A repeated key is not silently overwritten: which one wins depends
     // on the parser, and that is an invisible difference. Asked here of a
     // document's fields, in the order they came; an object's members are
-    // asked as it is sorted (`Value::object`).
+    // asked as it is sorted (`Value::object`). Each beside every one before
+    // it, a body of 100 000 keys, 1 MB of them, held a server's thread for
+    // 47 s.
+    let mut met = crate::query::Met::default();
     for (n, (k, _)) in out.iter().enumerate() {
-        if out[..n].iter().any(|(x, _)| x == k) {
+        if met.again(&out, n, |(k, _)| k) {
             return Err(Error::Query(format!("field `{k}` was given twice")));
         }
     }
@@ -2576,6 +2579,32 @@ mod tests {
         assert!(parse_object("[]").is_err());
         assert!(parse_documents("5").is_err());
         assert!(parse_object(r#"{"a": 1} x"#).is_err());
+    }
+
+    /// Wherever the two stand in a wide document, whose names are looked up
+    /// past the first of them.
+    #[test]
+    fn a_field_given_twice_is_refused_however_many_there_are() {
+        let of = |names: &[String]| {
+            let members: Vec<_> = names.iter().map(|n| format!("\"{n}\": 1")).collect();
+            format!("{{{}}}", members.join(", "))
+        };
+        let wide: Vec<String> = (0..36).map(|i| format!("f{i}")).collect();
+        assert_eq!(parse_object(&of(&wide)).unwrap().len(), 36);
+        for (n, m) in [(0, 1), (0, 35), (30, 31), (31, 32), (32, 33), (34, 35)] {
+            let mut names = wide.clone();
+            names[m] = names[n].clone();
+            assert_eq!(
+                parse_object(&of(&names)).unwrap_err().to_string(),
+                format!("query error: field `f{n}` was given twice"),
+            );
+        }
+        // One pass over a body's names, not each beside every other: past
+        // Miri's patience, which reads a byte in microseconds.
+        if !cfg!(miri) {
+            let many: Vec<String> = (0..100_000).map(|i| format!("g{i}")).collect();
+            assert_eq!(parse_object(&of(&many)).unwrap().len(), 100_000);
+        }
     }
 
     /// A query body's parameters are a list whose elements keep their types.

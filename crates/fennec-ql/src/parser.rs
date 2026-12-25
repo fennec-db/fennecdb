@@ -102,6 +102,17 @@ const NO_RULE: &str = "a field holds its type, `not null` (`required`) and `uniq
                        (`@unique`), and no `default`, `references`, `check` or computed value: \
                        a write names its values";
 
+/// How many fields of a document are held to be written once as each is
+/// read, one by one ([`Parser::field_once`]): past them a set is asked for
+/// all ([`Parser::fields_once`]). The browser module reads every one so: the
+/// set was 4.1 KB of it, 1.4 KB by brotli, and a text of 10 000 fields takes
+/// it a third of a second without.
+const FIELDS_SCANNED: usize = if cfg!(target_arch = "wasm32") {
+    usize::MAX
+} else {
+    16
+};
+
 /// What an insert that names no fields is answered with.
 const NAMED: &str = "an insert names its fields: `insert into <collection> (<field>, ...) values \
                      (...)`, or `insert <collection> {<field>: <value>}`";
@@ -147,6 +158,123 @@ const TAKEN: [&str; 27] = [
     "returning",
     "from",
 ];
+
+/// A clause of a statement, an option of one or a field's word: each
+/// written once where it stands, and a bit of what the loop reading it has
+/// met ([`Parser::clause`]).
+#[derive(Clone, Copy)]
+enum Clause {
+    Select = 1,
+    Facet = 1 << 1,
+    Group = 1 << 2,
+    Having = 1 << 3,
+    Where = 1 << 4,
+    Near = 1 << 5,
+    Match = 1 << 6,
+    Fuse = 1 << 7,
+    Rerank = 1 << 8,
+    Order = 1 << 9,
+    Count = 1 << 10,
+    Limit = 1 << 11,
+    Offset = 1 << 12,
+    Require = 1 << 13,
+    Lookup = 1 << 14,
+    Returning = 1 << 15,
+    Required = 1 << 16,
+    Ef = 1 << 17,
+    Exact = 1 << 18,
+    Fuzzy = 1 << 19,
+    Prefix = 1 << 20,
+    K = 1 << 21,
+    Candidates = 1 << 22,
+    Collate = 1 << 23,
+    Nocase = 1 << 24,
+}
+
+/// Each one's word.
+const CLAUSES: [(&str, Clause); 25] = [
+    ("select", Clause::Select),
+    ("where", Clause::Where),
+    ("order", Clause::Order),
+    ("limit", Clause::Limit),
+    ("offset", Clause::Offset),
+    ("count", Clause::Count),
+    ("group", Clause::Group),
+    ("having", Clause::Having),
+    ("near", Clause::Near),
+    ("match", Clause::Match),
+    ("fuse", Clause::Fuse),
+    ("rerank", Clause::Rerank),
+    ("facet", Clause::Facet),
+    ("lookup", Clause::Lookup),
+    ("require", Clause::Require),
+    ("returning", Clause::Returning),
+    ("required", Clause::Required),
+    ("ef", Clause::Ef),
+    ("exact", Clause::Exact),
+    ("fuzzy", Clause::Fuzzy),
+    ("prefix", Clause::Prefix),
+    ("k", Clause::K),
+    ("candidates", Clause::Candidates),
+    ("collate", Clause::Collate),
+    ("nocase", Clause::Nocase),
+];
+
+/// What each word is looked for by ([`clause_key`]).
+const CLAUSE_KEYS: [u32; CLAUSES.len()] = {
+    let mut keys = [0; CLAUSES.len()];
+    let mut i = 0;
+    while i < keys.len() {
+        keys[i] = clause_key(CLAUSES[i].0.as_bytes());
+        // Below the array's length, the loop's test.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            i += 1;
+        }
+    }
+    keys
+};
+
+/// A word's length and its first two letters in lower case, which no two
+/// of [`CLAUSES`] share: compared letter by letter with each of them, a
+/// clause's word took 250 instructions to find.
+const fn clause_key(w: &[u8]) -> u32 {
+    let (a, b) = match w {
+        [a, b, ..] => (*a, *b),
+        [a] => (*a, 0),
+        [] => (0, 0),
+    };
+    (w.len() as u32) << 16 | ((a | 0x20) as u32) << 8 | (b | 0x20) as u32
+}
+
+/// The clauses a `get`, a `lookup` level and a write each have.
+const ROWS: u32 = Clause::Where as u32 | Clause::Order as u32 | Clause::Limit as u32;
+/// A `lookup` level's, over its own collection.
+const LOOKUPS: u32 = ROWS
+    | Clause::Select as u32
+    | Clause::Group as u32
+    | Clause::Having as u32
+    | Clause::Offset as u32
+    | Clause::Required as u32
+    | Clause::Lookup as u32;
+/// A `get`'s, in any order but `lookup`, which ends them.
+const GETS: u32 = ROWS
+    | Clause::Select as u32
+    | Clause::Group as u32
+    | Clause::Having as u32
+    | Clause::Offset as u32
+    | Clause::Lookup as u32
+    | Clause::Facet as u32
+    | Clause::Near as u32
+    | Clause::Match as u32
+    | Clause::Fuse as u32
+    | Clause::Rerank as u32
+    | Clause::Count as u32
+    | Clause::Require as u32;
+/// A `put`'s, after its documents and its `if absent`.
+const PUTS: u32 = Clause::Require as u32 | Clause::Returning as u32;
+/// A `set`'s and a `del`'s.
+const WRITES: u32 = ROWS | PUTS;
 
 /// The words a statement begins with, and SQL's that `Parser::statement`
 /// answers: one a `get` stops at is the next statement's, any other an
@@ -1245,6 +1373,69 @@ impl Parser {
         matches!(self.peek(), Tok::Ident(s) if among(s, words))
     }
 
+    /// The clause next, its word read, or `None` where the token is none of
+    /// `of`'s, a mask of them. Each is written once, `seen` holding those
+    /// read so far: a second took the first's place without a word, so
+    /// `del docs where owner = $1 where id = $2`, a filter appended to a
+    /// text that had one, deleted any owner's row.
+    #[inline(never)]
+    fn clause(&mut self, of: u32, seen: &mut u32) -> Result<Option<Clause>> {
+        let Tok::Ident(w) = self.peek() else {
+            return Ok(None);
+        };
+        let key = clause_key(w.as_bytes());
+        let Some(at) = CLAUSE_KEYS.iter().position(|k| *k == key) else {
+            return Ok(None);
+        };
+        let (word, clause) = CLAUSES[at];
+        let bit = clause as u32;
+        // Letter by letter, the word's in lower case: `| 0x20` makes a
+        // letter of a table's word of nothing but its two cases.
+        let same =
+            w.len() == word.len() && (w.bytes().zip(word.bytes())).all(|(a, b)| a | 0x20 == b);
+        if of & bit == 0 || !same {
+            return Ok(None);
+        }
+        if *seen & bit != 0 {
+            self.twice(word, bit)?;
+        }
+        *seen |= bit;
+        // Past a word, which the `Eof` is not.
+        #[allow(clippy::arithmetic_side_effects)]
+        {
+            self.i += 1;
+        }
+        Ok(Some(clause))
+    }
+
+    /// `word`, whose bit is `bit`, written a second time: refused at it --
+    /// but in a stored definition's text, which reads as it did when it was
+    /// defined, the last one standing (`crate::stored`), or the database it
+    /// is in would open with the statement marked broken.
+    #[cold]
+    #[inline(never)]
+    fn twice(&self, word: &str, bit: u32) -> Result<()> {
+        if crate::stored() {
+            return Ok(());
+        }
+        const JOINED: u32 = Clause::Where as u32 | Clause::Having as u32;
+        const LISTED: u32 = Clause::Group as u32
+            | Clause::Order as u32
+            | Clause::Facet as u32
+            | Clause::Returning as u32;
+        self.err(format!(
+            "`{word}` is written once{}",
+            match () {
+                _ if bit & JOINED != 0 => ": its conditions go together, `<a> and <b>`",
+                _ if bit & LISTED != 0 => ": what it names goes in one list, `<a>, <b>`",
+                _ if bit == Clause::Select as u32 => {
+                    ": its names go in one list, and a `;` ends a statement before the next"
+                }
+                _ => "",
+            }
+        ))
+    }
+
     fn expect_kw(&mut self, kw: &str) -> Result<()> {
         if self.eat_kw(kw) {
             Ok(())
@@ -1848,6 +2039,9 @@ impl Parser {
             self.expect(Tok::LParen)?;
             loop {
                 let k = self.ident()?.to_ascii_lowercase();
+                if with.iter().any(|(w, _)| *w == k) {
+                    self.twice(&k, 0)?;
+                }
                 self.expect(Tok::Eq)?;
                 with.push((k, self.int()?));
                 if !matches!(self.peek(), Tok::Comma) {
@@ -2004,6 +2198,9 @@ impl Parser {
                     keys += pk as usize;
                 }
                 if field.name.eq_ignore_ascii_case("id") {
+                    if id.is_some() {
+                        return self.err("duplicate field `id`");
+                    }
                     id = Some((pk, serial || matches!(field.ty, DataType::Int)));
                 } else {
                     if serial {
@@ -2178,6 +2375,7 @@ impl Parser {
             field = field.nocase();
         }
         let mut pk = false;
+        let (mut null, mut collated) = (false, false);
         loop {
             if self.eat_kw("primary") {
                 self.expect_kw("key")?;
@@ -2189,6 +2387,7 @@ impl Parser {
                 self.expect_kw("null")?;
                 field.required = true;
             } else if self.eat_kw("null") {
+                null = true;
             } else if self.eat_kw("unique") {
                 field.index = IndexKind::UNIQUE;
             } else if self.eat_kw("autoincrement") || self.eat_kw("auto_increment") {
@@ -2206,13 +2405,20 @@ impl Parser {
                     return self.err(NO_RULE);
                 }
                 serial = true;
-            } else if self.eat_kw("collate") {
+            } else if self.peek_kw("collate") {
+                let at = self.i;
+                self.skip();
                 let c = self.ident()?;
-                match c.to_ascii_lowercase().as_str() {
-                    "nocase" => field = field.nocase(),
-                    "c" | "binary" | "posix" => {}
+                let order = match c.to_ascii_lowercase().as_str() {
+                    // Beside an order, never in its place: by the fold of
+                    // what it sorts.
+                    "nocase" => {
+                        field = field.nocase();
+                        continue;
+                    }
+                    "c" | "binary" | "posix" => None,
                     _ => match Collation::named(&c) {
-                        Some(c) => field = field.collated(c),
+                        Some(c) => Some(c),
                         None => {
                             return self.err(format!(
                                 "unknown collation `{c}`: text compares by its bytes, `nocase` \
@@ -2221,12 +2427,23 @@ impl Parser {
                             ))
                         }
                     },
+                };
+                if collated {
+                    self.i = at;
+                    return self.err("`collate` is written once");
+                }
+                collated = true;
+                if let Some(c) = order {
+                    field = field.collated(c);
                 }
             } else if self.peek_among(&["default", "references", "check"]) {
                 return self.err(NO_RULE);
             } else {
                 break;
             }
+        }
+        if null && field.required {
+            return self.err("a column is `null` or `not null`");
         }
         Ok((field, pk, serial))
     }
@@ -2235,23 +2452,29 @@ impl Parser {
         let name = self.ident()?;
         let ty = self.data_type()?;
         let mut field = Field::new(name, ty.clone());
+        const WORDS: u32 = Clause::Required as u32 | Clause::Collate as u32 | Clause::Nocase as u32;
+        let mut seen = 0;
         loop {
-            if self.eat_kw("required") {
-                field = field.required();
-                continue;
-            }
-            // `name text collate tr`: the field's text orders in its
-            // collation wherever it is compared, as SQL's column collation
-            // does.
-            if let Some(c) = self.collate()? {
-                field = field.collated(c);
-                continue;
-            }
-            // `email text nocase`: compared by its case fold wherever it is
-            // compared, as PostgreSQL's `citext` is, and kept as written.
-            if self.eat_kw("nocase") {
-                field = field.nocase();
-                continue;
+            match self.clause(WORDS, &mut seen)? {
+                Some(Clause::Required) => {
+                    field.required = true;
+                    continue;
+                }
+                // `name text collate tr`: the field's text orders in its
+                // collation wherever it is compared, as SQL's column
+                // collation does.
+                Some(Clause::Collate) => {
+                    field.collate = Some(self.collation()?);
+                    continue;
+                }
+                // `email text nocase`: compared by its case fold wherever
+                // it is compared, as PostgreSQL's `citext` is, and kept as
+                // written.
+                Some(_) => {
+                    field.nocase = true;
+                    continue;
+                }
+                None => {}
             }
             // Each index it keeps: one of its own, and `@text` beside a
             // `@hash`, `@unique` or `@sorted` -- any other second one
@@ -2323,6 +2546,17 @@ impl Parser {
             return Ok(spec);
         }
         self.skip();
+        // `prefix` is `prefix_max`, one parameter by two names.
+        const KEYS: [(&str, u8); 7] = [
+            ("chars", 1),
+            ("accents", 2),
+            ("k1", 4),
+            ("b", 8),
+            ("prefix_min", 16),
+            ("prefix_max", 32),
+            ("prefix", 32),
+        ];
+        let mut seen = 0;
         loop {
             if matches!(self.peek(), Tok::RParen) {
                 break;
@@ -2332,15 +2566,16 @@ impl Parser {
             // A name it does not know is refused naming every one it does,
             // before an `=` is asked for: `@text(accent)` was told `expected
             // `=`, found `)``, which named neither.
-            if !matches!(
-                lowered.as_str(),
-                "chars" | "accents" | "k1" | "b" | "prefix" | "prefix_max" | "prefix_min"
-            ) {
+            let Some((_, bit)) = KEYS.iter().find(|(k, _)| *k == lowered) else {
                 return self.err(format!(
                     "unknown text parameter `{key}`: `@text` takes `k1`, `b`, `prefix`, \
                      `prefix_min`, `prefix_max`, `chars` and `accents`"
                 ));
+            };
+            if seen & bit != 0 {
+                self.twice(&lowered, 0)?;
             }
+            seen |= bit;
             // `chars` and `accents` are flags: each character of a script
             // written without spaces indexed as well as each pair, and a
             // word its accents make another kept as written beside its
@@ -2405,6 +2640,10 @@ impl Parser {
             return Ok(spec.resolved());
         }
         self.skip();
+        // What was given, a bit each: the metric, `quant`, `m` and the two
+        // `ef`s. A second took the first's place, an index of another
+        // metric than its text named first.
+        let mut seen = 0u8;
         loop {
             if matches!(self.peek(), Tok::RParen) {
                 break;
@@ -2413,6 +2652,10 @@ impl Parser {
             if matches!(self.peek(), Tok::Eq) {
                 self.skip();
                 if key.eq_ignore_ascii_case("quant") {
+                    if seen & 2 != 0 {
+                        self.twice(&key, 0)?;
+                    }
+                    seen |= 2;
                     let q = self.ident()?;
                     match Quant::parse(&q) {
                         Some(q) => spec.quant = q,
@@ -2430,12 +2673,16 @@ impl Parser {
                     // the clamps lifted to; `ef_construction` from 4,
                     // pgvector's floor, which SQL's `with (..)` takes and
                     // the `@hnsw(..)` written of it must read back as.
-                    let (slot, what, lo, hi) = match key.to_ascii_lowercase().as_str() {
-                        "m" => (&mut spec.m, "`m`", 2, MAX_M as u32),
-                        "ef_construction" | "ef_c" => {
-                            (&mut spec.ef_construction, "`ef_construction`", 4, u32::MAX)
-                        }
-                        "ef_search" | "ef" => (&mut spec.ef_search, "`ef_search`", 1, u32::MAX),
+                    let (slot, bit, what, lo, hi) = match key.to_ascii_lowercase().as_str() {
+                        "m" => (&mut spec.m, 4, "`m`", 2, MAX_M as u32),
+                        "ef_construction" | "ef_c" => (
+                            &mut spec.ef_construction,
+                            8,
+                            "`ef_construction`",
+                            4,
+                            u32::MAX,
+                        ),
+                        "ef_search" | "ef" => (&mut spec.ef_search, 16, "`ef_search`", 1, u32::MAX),
                         other => {
                             // The number read first, as it always was: a
                             // text ending at `=` reads on. Read once before
@@ -2445,14 +2692,20 @@ impl Parser {
                             return self.err(format!("unknown hnsw parameter `{other}`"));
                         }
                     };
+                    if seen & bit != 0 {
+                        self.twice(&key, 0)?;
+                    }
+                    seen |= bit;
                     *slot = self.int_in(what, lo, hi)?;
                 }
             } else {
                 // positional: the metric name
                 match Metric::parse(&key) {
+                    Some(_) if seen & 1 != 0 => return self.err("an index measures by one metric"),
                     Some(m) => spec.metric = m,
                     None => return self.err(format!("unknown metric `{key}`")),
                 }
+                seen |= 1;
             }
             if !matches!(self.peek(), Tok::Comma) {
                 break;
@@ -2733,13 +2986,11 @@ impl Parser {
         // `require` and `returning`, either first.
         let mut require = None;
         let mut returning = None;
-        loop {
-            if self.peek_kw("require") {
-                require = self.require()?;
-            } else if self.eat_kw("returning") {
-                returning = Some(self.projection_list()?);
-            } else {
-                break;
+        let mut seen = 0;
+        while let Some(clause) = self.clause(PUTS, &mut seen)? {
+            match clause {
+                Clause::Require => require = Some(self.require()?),
+                _ => returning = Some(self.projection_list()?),
             }
         }
         let pick = (returning.is_some() || conflict.is_some()).then(|| {
@@ -2781,6 +3032,7 @@ impl Parser {
             }
             return Ok(docs);
         }
+        let named = self.i;
         let cols = match self.peek() {
             Tok::LParen => self.names()?,
             _ if self.peek_kw("select") || self.peek_kw("get") => vec![],
@@ -2813,6 +3065,17 @@ impl Parser {
                 ));
             }
             self.expect(Tok::RParen)?;
+            if docs.is_empty() {
+                // The columns, each named once, as the first row holds them.
+                for (n, (column, _)) in doc.iter().enumerate() {
+                    // Its token's place: past the `(`, a `,` between two.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    let at = named + 1 + 2 * n;
+                    self.field_once(doc.get(..n).unwrap_or_default(), column, at)?;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                self.fields_once(&doc)?;
+            }
             docs.push(doc);
             if !matches!(self.peek(), Tok::Comma) {
                 return Ok(docs);
@@ -2877,18 +3140,22 @@ impl Parser {
     fn assignments(&mut self) -> Result<Vec<(String, Expr)>> {
         let mut pairs = Vec::new();
         loop {
+            let named = self.i;
             let key = self.path()?;
+            self.field_once(&pairs, &key, named)?;
             self.expect(Tok::Eq)?;
             pairs.push((key, self.expr()?));
             if !matches!(self.peek(), Tok::Comma) {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.fields_once(&pairs)?;
                 return Ok(pairs);
             }
             self.skip();
         }
     }
 
-    /// `require <n>` after a write: it must write exactly `n` rows, or it is
-    /// refused and its block put back. A clause of the write rather than an
+    /// `require <n>` after a write, its word read: it must write exactly `n`
+    /// rows, or it is refused and its block put back. A clause of the write rather than an
     /// `assert` statement of its own: the count is the write's, known under
     /// the lock that wrote it, with no second read to race or to scope.
     ///
@@ -2900,19 +3167,16 @@ impl Parser {
     /// text, so a statement the parse cache holds holds its reason.
     /// `require 1 else` was "unknown command `else`" before, so no text
     /// that parsed reads otherwise.
-    fn require(&mut self) -> Result<Option<Require>> {
-        if !self.eat_kw("require") {
-            return Ok(None);
-        }
+    fn require(&mut self) -> Result<Require> {
         let n = match self.int()? {
             n if n >= 0 => n as u64,
             n => return self.err(format!("`require` takes a count of rows, not {n}")),
         };
         if !self.eat_kw("else") {
-            return Ok(Some(Require {
+            return Ok(Require {
                 n,
                 reason: Box::default(),
-            }));
+            });
         }
         let reason = match self.peek() {
             Tok::Str(r) | Tok::Single(r) => r.clone(),
@@ -2938,10 +3202,10 @@ impl Parser {
             return self.err(REASON_TICK);
         }
         self.skip();
-        Ok(Some(Require {
+        Ok(Require {
             n,
             reason: reason.into_boxed_str(),
-        }))
+        })
     }
 
     /// `{k: v, ...}`: an object's members, or a call's arguments -- keys
@@ -2958,8 +3222,8 @@ impl Parser {
         self.pairs(true)
     }
 
-    /// One copy for both: the module, which reads no binding, has `written`
-    /// no use, and two inlined copies would be the same bytes twice.
+    /// One copy for both: two inlined ones would be nearly the same bytes
+    /// twice.
     #[inline(never)]
     fn pairs(&mut self, written: bool) -> Result<Vec<(String, Expr)>> {
         self.expect(Tok::LBrace)?;
@@ -2968,18 +3232,30 @@ impl Parser {
             if matches!(self.peek(), Tok::RBrace) {
                 break;
             }
-            let key = match self.next() {
-                Tok::Ident(s) | Tok::Str(s) | Tok::Single(s) => s,
-                other => {
-                    return self.err(format!("expected a field name, found {}", other.describe()))
+            let named = self.i;
+            // A document's is moved out of its token, which nothing reads
+            // again. An object's may be read twice, in a `select` list no
+            // `from` follows (`get`).
+            let key = match &mut self.toks[named].tok {
+                Tok::Ident(s) | Tok::Str(s) | Tok::Single(s) => match written {
+                    true => std::mem::take(s),
+                    false => s.clone(),
+                },
+                _ => {
+                    let found = self.peek().describe();
+                    return self.err(format!("expected a field name, found {found}"));
                 }
             };
+            self.skip();
+            // An object's members and a call's arguments are held to it where
+            // they are read, a `.` in one's name no path.
+            if written {
+                self.field_once(&pairs, &key, named)?;
+            }
             #[cfg(feature = "statements")]
             if written && self.def.is_some() {
                 self.pair_named(&key)?;
             }
-            #[cfg(not(feature = "statements"))]
-            let _ = written;
             self.expect(Tok::Colon)?;
             #[cfg(not(target_arch = "wasm32"))]
             let at = self.i;
@@ -3005,7 +3281,68 @@ impl Parser {
             self.skip();
         }
         self.expect(Tok::RBrace)?;
+        if written {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.fields_once(&pairs)?;
+        }
         Ok(pairs)
+    }
+
+    /// `key`, read at the token `at` after `pairs`, is written once, and
+    /// before any path into it: the last of two stood for both without a
+    /// word, `{w: w + 1, w: w + 5}` one increment of two, and `{j.k: 1, j:
+    /// {..}}` lost the path. A path after its field writes into what the
+    /// field was given, `{j: {}, j.at: now()}`, and stays. The fields before
+    /// it are read one by one, as a statement's are a few; past
+    /// [`FIELDS_SCANNED`] of them [`Self::fields_once`] asks a set.
+    fn field_once(&mut self, pairs: &[(String, Expr)], key: &str, at: usize) -> Result<()> {
+        let lost = |(k, _): &(String, Expr)| {
+            let rest = k.as_bytes().strip_prefix(key.as_bytes());
+            matches!(rest, Some([] | [b'.', ..]))
+        };
+        match pairs.iter().take(FIELDS_SCANNED).any(lost) {
+            true => self.field_lost(pairs, key, at),
+            false => Ok(()),
+        }
+    }
+
+    /// `key` after `pairs`, one of them itself or a path into it: refused at
+    /// the token `at`, but in a stored definition's text ([`Self::twice`]).
+    #[cold]
+    #[inline(never)]
+    fn field_lost(&mut self, pairs: &[(String, Expr)], key: &str, at: usize) -> Result<()> {
+        if crate::stored() {
+            return Ok(());
+        }
+        self.i = at;
+        self.err(format!(
+            "field `{key}` {}",
+            match pairs.iter().any(|(k, _)| k == key) {
+                true => "was given twice",
+                false => "goes before a path into it",
+            }
+        ))
+    }
+
+    /// Fields past those [`Self::field_once`] reads one by one: a set holds
+    /// each name met and the fields each path leads into. Compared each with
+    /// every other, a text of a million fields held its thread for hours.
+    /// Refused where the document ends, naming the field.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fields_once(&mut self, pairs: &[(String, Expr)]) -> Result<()> {
+        if pairs.len() <= FIELDS_SCANNED {
+            return Ok(());
+        }
+        let mut met = std::collections::HashSet::with_capacity(pairs.len());
+        for (n, (key, _)) in pairs.iter().enumerate() {
+            if !met.insert(key.as_str()) {
+                self.field_lost(pairs.get(..n).unwrap_or_default(), key, self.i)?;
+            }
+            for (dot, _) in key.bytes().enumerate().filter(|(_, b)| *b == b'.') {
+                met.extend(key.get(..dot));
+            }
+        }
+        Ok(())
     }
 
     fn get(&mut self) -> Result<Statement> {
@@ -3049,10 +3386,12 @@ impl Parser {
             }
         }
         let mut sql = false;
+        // SQL's list, before its `from`, is the statement's `select`.
+        let mut seen = 0;
         if !self.peek_kw("from") {
             let save = self.i;
             match self.projection_before_from()? {
-                Some(l) => (list, sql) = (l, true),
+                Some(l) => (list, sql, seen) = (l, true, Clause::Select as u32),
                 None => self.i = save,
             }
         }
@@ -3080,9 +3419,89 @@ impl Parser {
             None => Around::At(at),
         };
         let outer = std::mem::replace(&mut self.outer, around);
-        let sel = self.get_clauses(collection, list, from, distinct, sql);
+        let sel = self.get_clauses(collection, list, from, distinct, sql, seen);
         self.outer = outer;
         sel
+    }
+
+    /// `near <field> <vector> [ef N] [exact]`, its word read.
+    #[inline(always)]
+    fn near(&mut self) -> Result<Near> {
+        let mut near = Near {
+            field: self.ident()?,
+            vector: self.expr()?,
+            ef: None,
+            exact: false,
+            metric: None,
+        };
+        let mut seen = 0;
+        while let Some(option) = self.clause(Clause::Ef as u32 | Clause::Exact as u32, &mut seen)? {
+            match option {
+                // A beam no wider than the most nodes a graph holds (its
+                // ids are `u32`s); `ef 0` was read as 1.
+                Clause::Ef => near.ef = Some(self.int_in("`ef`", 1, u32::MAX)?),
+                _ => near.exact = true,
+            }
+        }
+        Ok(near)
+    }
+
+    /// `match <field> <text> [fuzzy [N]] [prefix]`, its word read.
+    #[inline(always)]
+    fn matcher(&mut self) -> Result<Match> {
+        let mut m = Match {
+            field: self.ident()?,
+            query: self.expr()?,
+            within: false,
+            fuzzy: 0,
+            prefix: false,
+        };
+        // `fuzzy [N]` and `prefix`, in either order: neither can continue
+        // the text's expression, so where it ends is not in doubt.
+        let mut seen = 0;
+        while let Some(option) =
+            self.clause(Clause::Fuzzy as u32 | Clause::Prefix as u32, &mut seen)?
+        {
+            match option {
+                Clause::Fuzzy => {
+                    m.fuzzy = MAX_FUZZY;
+                    if matches!(self.peek(), Tok::Int(_) | Tok::Minus) {
+                        match self.int() {
+                            Ok(n @ 0..=2) => m.fuzzy = n as u8,
+                            _ => return self.err(FUZZY_RANGE),
+                        }
+                    }
+                }
+                _ => m.prefix = true,
+            }
+        }
+        Ok(m)
+    }
+
+    /// `fuse [k N] [candidates N]`, its word read. Each held to its bounds
+    /// as it is read, the number written in the refusal: `k` past
+    /// `MAX_FUSE_K` was clamped, and `candidates` past 32 bits cut in the
+    /// browser module. The words are the clause's own, `rerank`'s alike:
+    /// the refusal's position says which clause.
+    #[inline(always)]
+    fn fuse(&mut self) -> Result<Fuse> {
+        let mut f = Fuse {
+            k: None,
+            candidates: None,
+        };
+        let mut seen = 0;
+        while let Some(option) =
+            self.clause(Clause::K as u32 | Clause::Candidates as u32, &mut seen)?
+        {
+            match option {
+                Clause::K => f.k = Some(self.int_in("`k`", 0, MAX_FUSE_K)?),
+                _ => {
+                    let most = fennec_core::engine::MAX_MATCH_ROWS as u32;
+                    f.candidates = Some(self.int_in("`candidates`", 1, most)?);
+                }
+            }
+        }
+        Ok(f)
     }
 
     /// SQL's `order by 2` and `group by 1`: the list's second item and its
@@ -3156,6 +3575,7 @@ impl Parser {
         from: Option<From>,
         distinct: bool,
         sql: bool,
+        mut seen: u32,
     ) -> Result<Statement> {
         let mut sel = Select {
             collection,
@@ -3168,166 +3588,64 @@ impl Parser {
 
         // Whether the `group` and the `order` were written with SQL's `by`.
         let mut by = (false, false);
-        loop {
-            if self.eat_kw("select") {
-                let l = self.select_list()?;
-                (sel.project, sel.aggregate, sel.marks) = (l.project, l.aggregate, l.marks);
-                sel.computed = l.computed;
-                continue;
-            }
-            if self.eat_kw("facet") {
-                sel.facets = self.facet_list()?;
-                continue;
-            }
-            if self.eat_kw("group") {
-                // SQL's `group by 1` names the list's first item; FennecQL's
-                // `group 1`, written before SQL was read, keeps its tree.
-                by.0 |= self.peek_kw("by");
-                sel.group = self.group_list()?;
-                continue;
-            }
-            if self.eat_kw("having") {
-                sel.having = Some(self.expr()?);
-                continue;
-            }
-            if self.eat_kw("where") {
-                sel.filter = Some(self.expr()?);
-                continue;
-            }
-            if self.eat_kw("near") {
-                let field = self.ident()?;
-                let vector = self.expr()?;
-                let mut ef = None;
-                let mut exact = false;
-                loop {
-                    // A beam no wider than the most nodes a graph holds
-                    // (its ids are `u32`s); `ef 0` was read as 1.
-                    if self.eat_kw("ef") {
-                        ef = Some(self.int_in("`ef`", 1, u32::MAX)?);
-                        continue;
-                    }
-                    if self.eat_kw("exact") {
-                        exact = true;
-                        continue;
-                    }
-                    break;
+        while let Some(clause) = self.clause(GETS, &mut seen)? {
+            match clause {
+                Clause::Select => {
+                    let l = self.select_list()?;
+                    (sel.project, sel.aggregate, sel.marks) = (l.project, l.aggregate, l.marks);
+                    sel.computed = l.computed;
                 }
-                sel.near = Some(Near {
-                    field,
-                    vector,
-                    ef,
-                    exact,
-                    metric: None,
-                });
-                continue;
-            }
-            if self.eat_kw("match") {
-                let field = self.ident()?;
-                let query = self.expr()?;
-                // `fuzzy [N]` and `prefix`, in either order: neither can
-                // continue the text's expression, so where it ends is not
-                // in doubt.
-                let (mut fuzzy, mut prefix) = (0, false);
-                loop {
-                    if self.eat_kw("fuzzy") {
-                        fuzzy = MAX_FUZZY;
-                        if matches!(self.peek(), Tok::Int(_) | Tok::Minus) {
-                            match self.int() {
-                                Ok(n @ 0..=2) => fuzzy = n as u8,
-                                _ => return self.err(FUZZY_RANGE),
-                            }
-                        }
-                        continue;
-                    }
-                    if self.eat_kw("prefix") {
-                        prefix = true;
-                        continue;
-                    }
-                    break;
+                Clause::Facet => sel.facets = self.facet_list()?,
+                Clause::Group => {
+                    // SQL's `group by 1` names the list's first item;
+                    // FennecQL's `group 1`, written before SQL was read,
+                    // keeps its tree.
+                    by.0 |= self.peek_kw("by");
+                    sel.group = self.group_list()?;
                 }
-                sel.matcher = Some(Match {
-                    field,
-                    query,
-                    within: false,
-                    fuzzy,
-                    prefix,
-                });
-                continue;
-            }
-            if self.eat_kw("fuse") {
-                let mut f = Fuse {
-                    k: None,
-                    candidates: None,
-                };
-                // Each held to its bounds as it is read, the number written
-                // in the refusal: `k` past `MAX_FUSE_K` was clamped, and
-                // `candidates` past 32 bits cut in the browser module. The
-                // words are the clause's own, `rerank`'s alike: the
-                // refusal's position says which clause.
-                loop {
-                    if self.eat_kw("k") {
-                        f.k = Some(self.int_in("`k`", 0, MAX_FUSE_K)?);
-                        continue;
-                    }
+                Clause::Having => sel.having = Some(self.expr()?),
+                Clause::Where => sel.filter = Some(self.expr()?),
+                Clause::Near => sel.near = Some(self.near()?),
+                Clause::Match => sel.matcher = Some(self.matcher()?),
+                Clause::Fuse => sel.fuse = Some(self.fuse()?),
+                Clause::Rerank => {
+                    let field = self.ident()?;
+                    let vector = self.expr()?;
+                    let mut candidates = None;
                     if self.eat_kw("candidates") {
                         let most = fennec_core::engine::MAX_MATCH_ROWS as u32;
-                        f.candidates = Some(self.int_in("`candidates`", 1, most)?);
-                        continue;
+                        candidates = Some(self.int_in("`candidates`", 1, most)?);
                     }
+                    sel.rerank = Some(Rerank {
+                        field,
+                        vector,
+                        candidates,
+                    });
+                }
+                Clause::Order => {
+                    by.1 |= self.peek_kw("by");
+                    self.order_list(&mut sel.order)?;
+                }
+                Clause::Count => sel.count = true,
+                Clause::Limit => sel.limit = Some(self.count("limit")?),
+                Clause::Offset => sel.offset = self.count("offset")?,
+                // `require <n>`: the rows answered must number `n` --
+                // before a `lookup`, whose clauses are the children's.
+                Clause::Require => sel.require = Some(self.require()?),
+                // `lookup` is terminal: every clause after it binds to the
+                // child. Scoping by position is what keeps qualified names
+                // out of the language -- `where` means on either side
+                // exactly what it always meant, and neither side needs a
+                // prefix to say which it is. The cost is that a parent
+                // clause cannot follow the child ones, which reads the way
+                // the query runs anyway.
+                Clause::Lookup => {
+                    sel.lookup = Some(self.lookup_clause(1)?);
                     break;
                 }
-                sel.fuse = Some(f);
-                continue;
+                // None of `GETS`.
+                _ => break,
             }
-            if self.eat_kw("rerank") {
-                let field = self.ident()?;
-                let vector = self.expr()?;
-                let mut candidates = None;
-                if self.eat_kw("candidates") {
-                    let most = fennec_core::engine::MAX_MATCH_ROWS as u32;
-                    candidates = Some(self.int_in("`candidates`", 1, most)?);
-                }
-                sel.rerank = Some(Rerank {
-                    field,
-                    vector,
-                    candidates,
-                });
-                continue;
-            }
-            if self.eat_kw("order") {
-                by.1 |= self.peek_kw("by");
-                self.order_list(&mut sel.order)?;
-                continue;
-            }
-            if self.eat_kw("count") {
-                sel.count = true;
-                continue;
-            }
-            if self.eat_kw("limit") {
-                sel.limit = Some(self.count("limit")?);
-                continue;
-            }
-            if self.eat_kw("offset") {
-                sel.offset = self.count("offset")?;
-                continue;
-            }
-            // `require <n>`: the rows answered must number `n` -- before a
-            // `lookup`, whose clauses are the children's.
-            if self.peek_kw("require") {
-                sel.require = self.require()?;
-                continue;
-            }
-            // `lookup` is terminal: every clause after it binds to the child.
-            // Scoping by position is what keeps qualified names out of the
-            // language -- `where` means on either side exactly what it always
-            // meant, and neither side needs a prefix to say which it is. The
-            // cost is that a parent clause cannot follow the child ones, which
-            // reads the way the query runs anyway.
-            if self.eat_kw("lookup") {
-                sel.lookup = Some(self.lookup_clause(1)?);
-                break;
-            }
-            break;
         }
         // SQL's join, where the clauses stop -- `join`, an alias before it,
         // a comma between two collections -- and an alias alone, answered
@@ -3733,12 +4051,17 @@ impl Parser {
 
     /// `collate <name>`, if it comes next.
     fn collate(&mut self) -> Result<Option<Collation>> {
-        if !self.eat_kw("collate") {
-            return Ok(None);
+        match self.eat_kw("collate") {
+            true => self.collation().map(Some),
+            false => Ok(None),
         }
+    }
+
+    /// A collation's name, `collate` read.
+    fn collation(&mut self) -> Result<Collation> {
         let name = self.ident()?;
         match Collation::named(&name) {
-            Some(c) => Ok(Some(c)),
+            Some(c) => Ok(c),
             None => self.err(format!(
                 "unknown collation `{name}`: there are `und`, Unicode's order for every language, and `tr`"
             )),
@@ -3788,70 +4111,55 @@ impl Parser {
             parent,
             ..Default::default()
         };
-        loop {
-            // Fields, or a list that aggregates: each parent's children
-            // folded, `select count() as n, sum(total) as revenue`.
-            if self.eat_kw("select") {
-                let at = self.i;
-                let list = self.select_list()?;
-                if !list.marks.is_empty() || !list.computed.is_empty() {
-                    self.i = at;
-                    return self.err(
-                        "a `lookup` level selects its children's fields, or aggregates of them",
-                    );
+        let mut seen = 0;
+        while let Some(clause) = self.clause(LOOKUPS, &mut seen)? {
+            match clause {
+                // Fields, or a list that aggregates: each parent's children
+                // folded, `select count() as n, sum(total) as revenue`.
+                Clause::Select => {
+                    let at = self.i;
+                    let list = self.select_list()?;
+                    if !list.marks.is_empty() || !list.computed.is_empty() {
+                        self.i = at;
+                        return self.err(
+                            "a `lookup` level selects its children's fields, or aggregates of \
+                             them",
+                        );
+                    }
+                    (l.project, l.aggregate) = (list.project, list.aggregate);
                 }
-                (l.project, l.aggregate) = (list.project, list.aggregate);
-                continue;
-            }
-            if self.eat_kw("group") {
-                l.group = self.group_list()?;
-                continue;
-            }
-            if self.eat_kw("having") {
-                l.having = Some(self.expr()?);
-                continue;
-            }
-            if self.eat_kw("where") {
-                l.filter = Some(self.expr()?);
-                continue;
-            }
-            if self.eat_kw("order") {
-                self.order_list(&mut l.order)?;
-                if l.order.iter().any(crate::join::sort_is_distance) {
-                    return self.err("a `lookup` level orders its children by fields");
+                Clause::Group => l.group = self.group_list()?,
+                Clause::Having => l.having = Some(self.expr()?),
+                Clause::Where => l.filter = Some(self.expr()?),
+                Clause::Order => {
+                    self.order_list(&mut l.order)?;
+                    if l.order.iter().any(crate::join::sort_is_distance) {
+                        return self.err("a `lookup` level orders its children by fields");
+                    }
                 }
-                continue;
-            }
-            if self.eat_kw("limit") {
-                l.limit = Some(self.count("limit")?);
-                continue;
-            }
-            if self.eat_kw("offset") {
-                l.offset = self.count("offset")?;
-                continue;
-            }
-            // A bare flag among the keyword clauses, the way `exact` sits
-            // inside `near`.
-            if self.eat_kw("required") {
-                l.required = true;
-                continue;
-            }
-            if self.eat_kw("require") {
-                return self
-                    .err("`require` counts the rows of the `get`, and goes before its `lookup`");
-            }
-            // Terminal here for the same reason it is terminal up there: the
-            // clauses after it bind to the next collection down, so nothing
-            // belonging to this one can follow.
-            if self.eat_kw("lookup") {
-                // At most `MAX_LOOKUP_DEPTH`, the test at the top.
-                #[allow(clippy::arithmetic_side_effects)]
-                {
-                    l.next = Some(Box::new(self.lookup_clause(depth + 1)?));
+                Clause::Limit => l.limit = Some(self.count("limit")?),
+                Clause::Offset => l.offset = self.count("offset")?,
+                // A bare flag among the keyword clauses, the way `exact`
+                // sits inside `near`.
+                Clause::Required => l.required = true,
+                // Terminal here for the same reason it is terminal up
+                // there: the clauses after it bind to the next collection
+                // down, so nothing belonging to this one can follow.
+                Clause::Lookup => {
+                    // At most `MAX_LOOKUP_DEPTH`, the test at the top.
+                    #[allow(clippy::arithmetic_side_effects)]
+                    {
+                        l.next = Some(Box::new(self.lookup_clause(depth + 1)?));
+                    }
+                    break;
                 }
-                break;
+                // None of `LOOKUPS`.
+                _ => break,
             }
-            break;
+        }
+        if self.eat_kw("require") {
+            return self
+                .err("`require` counts the rows of the `get`, and goes before its `lookup`");
         }
         // `select product group product`: the keys alone, as a `get`'s.
         if !l.group.is_empty() && l.aggregate.is_empty() {
@@ -3920,6 +4228,7 @@ impl Parser {
     /// `from`; a double-quoted name among them is refused there, which a
     /// collection's name after `select` never is.
     fn projection_before_from(&mut self) -> Result<Option<SelectList>> {
+        let first = self.i;
         let list = self.select_list();
         self.cut |= self.at_eof();
         match list {
@@ -3929,19 +4238,20 @@ impl Parser {
             {
                 Err(Error::Query(m))
             }
-            // A `from` ahead, outside brackets: SQL's list, whose own
-            // refusal says what is wrong with it. Read as FennecQL's
+            // A `from` ahead, outside the list's brackets: SQL's list, whose
+            // own refusal, one inside a bracket too, says what is wrong
+            // with it. Read as FennecQL's
             // `select <collection>`, an unnamed `sum(case ...)` or `count(*)
             // n` was answered that FennecQL has no `join` (the agent eval).
-            Err(e) if self.sees_from() => Err(e),
+            Err(e) if self.sees_from(first) => Err(e),
             Err(_) => Ok(None),
         }
     }
 
-    /// Whether a `from` follows, at the depth of the next token.
-    fn sees_from(&self) -> bool {
+    /// Whether a `from` follows the token `first`, at its depth.
+    fn sees_from(&self, first: usize) -> bool {
         let mut depth = 0usize;
-        for t in &self.toks[self.i..] {
+        for t in &self.toks[first..] {
             match &t.tok {
                 // A count of the tokens, each `(` or `[` one.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -4176,47 +4486,39 @@ impl Parser {
         at: usize,
     ) -> Result<(Option<Expr>, Option<Require>, Option<Box<Pick>>)> {
         let (mut filter, mut require, mut pick) = (None, None, Pick::default());
-        loop {
-            if self.eat_kw("where") {
-                // The row an `exists` reads around it is the collection's.
-                let outer = std::mem::replace(&mut self.outer, Around::At(at));
-                let e = self.expr();
-                self.outer = outer;
-                filter = Some(e?);
-                continue;
-            }
-            if self.eat_kw("order") {
-                self.order_list(&mut pick.order)?;
-                if pick.order.iter().any(crate::join::sort_is_distance) {
-                    return self.err(
-                        "pgvector's distance ranks a `get`: `where id in (get ... near <field> \
-                         <vector> limit 1)`",
-                    );
+        let mut seen = 0;
+        while let Some(clause) = self.clause(WRITES, &mut seen)? {
+            match clause {
+                Clause::Where => {
+                    // The row an `exists` reads around it is the collection's.
+                    let outer = std::mem::replace(&mut self.outer, Around::At(at));
+                    let e = self.expr();
+                    self.outer = outer;
+                    filter = Some(e?);
                 }
-                continue;
+                Clause::Order => {
+                    self.order_list(&mut pick.order)?;
+                    if pick.order.iter().any(crate::join::sort_is_distance) {
+                        return self.err(
+                            "pgvector's distance ranks a `get`: `where id in (get ... near \
+                             <field> <vector> limit 1)`",
+                        );
+                    }
+                }
+                Clause::Limit => pick.limit = Some(self.count("limit")?),
+                Clause::Returning => pick.returning = Some(self.projection_list()?),
+                Clause::Require => require = Some(self.require()?),
+                // None of `WRITES`.
+                _ => break,
             }
-            if self.eat_kw("limit") {
-                pick.limit = Some(self.count("limit")?);
-                continue;
-            }
-            if self.eat_kw("returning") {
-                pick.returning = Some(self.projection_list()?);
-                continue;
-            }
-            if self.peek_kw("require") {
-                require = self.require()?;
-                continue;
-            }
-            // `near` ranks a `get`'s rows, scores and all; a write picks
-            // its rows by `order`, which takes the distance as a key.
-            if self.peek_kw("near") {
-                return self.err(
-                    "a write picks its rows with `order`: `order distance(<field>, <point>) \
-                     limit 1` for the nearest, or `where id in (get ... near <field> <vector> \
-                     limit 1)`",
-                );
-            }
-            break;
+        }
+        // `near` ranks a `get`'s rows, scores and all; a write picks its
+        // rows by `order`, which takes the distance as a key.
+        if self.peek_kw("near") {
+            return self.err(
+                "a write picks its rows with `order`: `order distance(<field>, <point>) limit 1` \
+                 for the nearest, or `where id in (get ... near <field> <vector> limit 1)`",
+            );
         }
         let picks = pick.picks() || pick.returning.is_some();
         Ok((filter, require, picks.then(|| Box::new(pick))))
@@ -6845,14 +7147,21 @@ impl Parser {
             let when = when?;
             self.expect(Tok::RParen)?;
             let case = |v| Expr::Call("case".into(), vec![when, v]);
-            args = match args.pop() {
-                None => vec![case(Expr::Lit(Value::Int(1)))],
+            let folded = match args.pop() {
+                None => case(Expr::Lit(Value::Int(1))),
                 Some(Expr::Call(d, mut v)) if d == "distinct" => {
                     let x = v.pop().unwrap_or(Expr::Lit(Value::Null));
-                    vec![Expr::Call(d, vec![case(x)])]
+                    Expr::Call(d, vec![case(x)])
                 }
-                Some(x) => vec![case(x)],
+                Some(x) => case(x),
             };
+            // A value before it stays, for the select's check to refuse in
+            // the words of a call with no `filter`: `sum(a, b) filter (..)`
+            // folded `b` and passed `a` over. A stored text reads as it did.
+            if crate::stored() {
+                args.clear();
+            }
+            args.push(folded);
             self.peak = self.peak.max(under);
         }
         Ok(Expr::Call(name, args))

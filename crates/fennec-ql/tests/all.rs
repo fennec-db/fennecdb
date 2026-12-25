@@ -20,6 +20,8 @@ mod join;
 mod named;
 // Numbers a statement writes, read whole or refused naming their range.
 mod numbers;
+// What a statement writes once, refused where it is written again.
+mod once;
 // Scheduled statements' syntax, and their refusal where statements run.
 #[cfg(feature = "statements")]
 mod scheduled;

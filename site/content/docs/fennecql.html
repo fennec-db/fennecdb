@@ -308,6 +308,18 @@ collections | describe &lt;name&gt; | compact [&lt;name&gt;]
     their list as they always did. How the shell runs statements written
     over lines is in <a href="shell.html#statements-over-lines">The
     shell</a>.</li>
+  <li><b>Each thing is written once</b>: a clause, an option of one
+    (<code>ef</code>, <code>fuzzy</code>), a word of a field
+    (<code>collate</code>), an index's parameter (<code>m</code>) and a
+    field of a document. A second is refused where it stands rather than
+    put in the first's place: <code>del notes where owner = 1 where id =
+    2</code> says that a <code>where</code>'s conditions go together,
+    <code>where owner = 1 and id = 2</code>, and <code>set notes {n: n + 1,
+    n: n + 5}</code> that <code>n</code> was given twice. A path into a
+    field goes after the field, <code>{meta: {}, meta.at: now()}</code>:
+    before it, it would be lost, and is refused. An inner
+    <code>get</code>'s clauses are its own, and so are each
+    <code>lookup</code> level's.</li>
 </ul>
 
 <h3 id="named-statements">Named statements</h3>

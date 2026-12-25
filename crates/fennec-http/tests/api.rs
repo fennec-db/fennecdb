@@ -520,9 +520,15 @@ fn count_and_free_where() {
     assert_eq!(rows(&r.body), 2);
     let r = get(h.port, "/articles?where=lower(title)%20~%20%22rust%22");
     assert_eq!(rows(&r.body), 1);
-    // It accepts no clause beyond the condition.
+    // It accepts no clause beyond the condition, a second condition among
+    // them, which was read in the first's place.
     let r = get(h.port, "/articles?where=year%20%3E%200%20limit%201");
     assert_eq!(r.status, 400);
+    let twice = "/articles?where=year%20%3D%201999%20where%20year%20%3E%200";
+    for r in [get(h.port, twice), call(h.port, "DELETE", twice, None)] {
+        assert_eq!(r.status, 400, "{}", r.body);
+        assert!(r.body.contains("`where` is written once"), "{}", r.body);
+    }
 
     // `count` does not combine with the other clauses.
     assert_eq!(get(h.port, "/articles?count&limit=2").status, 400);

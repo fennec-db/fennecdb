@@ -608,9 +608,10 @@ impl Hasher for IdHash {
     /// and its tag, the top seven, hear every bit of the id: of ids a
     /// multiple of 4 096 apart a product's own low bits are all one. Then
     /// multiplied again and turned half way round: ids a stride apart leave
-    /// the first product a stride apart too, and for one number drawn in a
-    /// hundred that stride came back on itself after a few steps, a `get`
-    /// of an id looking at 15 groups of buckets where it looks at one.
+    /// the first product a stride apart too, and for one number drawn in
+    /// some fifty that stride came back on itself after a few steps, a
+    /// `get` of an id looking at two groups of buckets or more, at the
+    /// worst 25, where it looks at one.
     #[inline(always)]
     fn write_u64(&mut self, id: u64) {
         let by = self.0.rotate_left(32) | 1;
@@ -669,9 +670,9 @@ mod tests {
     /// Ids as writers give them -- one after another, a stride apart, a
     /// clock's, from 2^52 on -- fall evenly over a table's buckets, a
     /// hash's low bits, and over the tags they are told apart by there, the
-    /// top seven of the word a map reads: whatever number a map draws. One
-    /// in a hundred laid some stride's ids in a few of the buckets, which a
-    /// test of the one number it drew met one run in a hundred.
+    /// top seven of the word a map reads: whatever number a map draws. Some
+    /// laid a stride's ids in a few of the buckets, which a test of the one
+    /// number it drew met one run in a hundred.
     #[test]
     fn ids_fall_evenly_whatever_lies_between_them() {
         use std::hash::BuildHasher;

@@ -945,6 +945,12 @@ fn what_a_tool_refuses_comes_back_for_the_model_to_correct() {
         r#"{"collection":"docs","text":"fox","filter":"year > 1) or (1 = 1"}"#,
         "condition alone",
     );
+    // Nor is a second condition read in the first's place.
+    refused(
+        "search",
+        r#"{"collection":"docs","text":"fox","filter":"year > 1 where year < 9"}"#,
+        "`where` is written once",
+    );
     refused(
         "search",
         r#"{"collection":"docs","text":"fox","filter":"year = $2","params":[1]}"#,
