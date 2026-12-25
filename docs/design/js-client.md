@@ -1436,8 +1436,10 @@ commit, a sync or a read. A test sends some 200 requests to it and to a real
 (`SEEDS=`, `SEED=`), clients unchanged write through `front` while all of that
 happens at once, and at the end each write answered as made is there once, each
 refused as not made is not, and each unknown one is there once or not at all:
-1 500 seeds were 55 845, 515 and 4 383 writes over 3 123 resets and 14 620
-openings. Each rule here was then broken in a scratch copy, one at a time, and
+3 000 seeds were 112 433, 1 107 and 8 835 writes over 6 596 resets and 37 453
+openings. Seed 5120 made one twice, by the simulation's own doing: it rang the
+alarm set for the day a key is kept between two tries of one request, which are
+150 ms apart, so no day passes there now over a keyed write still out. Each rule here was then broken in a scratch copy, one at a time, and
 a test failed for every one but `release` before the close, which is the
 library's way of letting go and nothing a test can tell here: every holder's
 flush has settled by then. `object.worker.test.js` runs both under

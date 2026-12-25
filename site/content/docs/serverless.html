@@ -180,7 +180,7 @@ binding.</p>
 <table>
 <thead><tr><th><code>limits</code></th><th class="n">unless set</th><th>past it</th></tr></thead>
 <tbody>
-<tr><td><code>memory</code>, the module's</td><td class="n">64 MiB</td><td>a write it has no room for is refused, and reads go on</td></tr>
+<tr><td><code>memory</code>, the module's, 20 MiB at least</td><td class="n">64 MiB</td><td>a write it has no room for is refused, and reads go on</td></tr>
 <tr><td><code>data</code>, the live records</td><td class="n">10 000 000 bytes</td><td>a write that adds is a 507; reads, deletes and drops go on</td></tr>
 <tr><td><code>answer</code></td><td class="n">1 000 000 bytes</td><td>413</td></tr>
 <tr><td><code>body</code>, a request's</td><td class="n">1 000 000 bytes</td><td>413</td></tr>
@@ -212,12 +212,13 @@ made twice. A 503 with its <code>Retry-After</code> is said only where nothing
 of the request was kept, and a client may send that again whatever it is.</p>
 
 <p>A write that has to be made goes under a key, <code>db.run(text, params, {
-idempotencyKey })</code>, and is made once however often it is sent. A test
+idempotencyKey })</code>, and is made once however often it is sent within a
+day, which is how long a key is kept. A test
 runs clients through this by seed: the storage failing before a commit and
 after it, the module stopping, the alarm ringing, the object reset with what it
-had not confirmed kept or lost. Over 1 500 seeds, 55 845 writes answered as made
-were there once, and each of the 4 383 said to be unknown was there once or not
-at all.</p>
+had not confirmed kept or lost. Over 3 000 seeds, 112 433 writes answered as
+made were there once, and each of the 8 835 said to be unknown was there once
+or not at all.</p>
 </details>
 
 <details class="deep"><summary>Why a million rows, and what the limits protect</summary>

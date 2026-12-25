@@ -147,9 +147,9 @@ await db.rows('get notes match title "note"');
 It answers `/query`, `/batch`, `/_schema`, `/_schema/plan` (`?mode=follow`
 too), `/_schema/apply` and `/_health` with the statuses, bodies and headers a
 server answers them with; the tests send each request to both and compare. An
-`Idempotency-Key` makes a write once, as there. What a request wrote is in
-the object's storage before its answer goes, and so is any other's write it
-read. The object's alarm sweeps and keeps the database as
+`Idempotency-Key` makes a write once, as there, and is kept a day. What a
+request wrote is in the object's storage before its answer goes, and so is any
+other's write it read. The object's alarm sweeps and keeps the database as
 [Maintenance](#maintenance) says.
 
 What else a server does is refused in words (501), never passed over: the
@@ -216,7 +216,7 @@ Durable Object's binding is asked for no token: `front` is the door.
 
 | `limits` | unless set | past it |
 | --- | ---: | --- |
-| `memory` | 64 MiB | what the module's memory may grow to: a write it has no room for is refused, and reads go on |
+| `memory` | 64 MiB | what the module's memory may grow to, 20 MiB at least: a write it has no room for is refused, and reads go on |
 | `data` | 10 000 000 bytes of live records | a write that adds is a 507; reads, deletes and drops go on |
 | `answer` | 1 000 000 bytes | 413 |
 | `body` | 1 000 000 bytes | 413 |
@@ -224,7 +224,7 @@ Durable Object's binding is asked for no token: `front` is the door.
 
 ```js
 export class Tenant extends FennecObject {
-  static limits = { data: 40_000_000, memory: 100 << 20 };   // undefined is no limit
+  static limits = { data: 40_000_000, memory: 100 << 20 };   // undefined is no limit, for `memory` the isolate's 128 MB
 }
 ```
 
