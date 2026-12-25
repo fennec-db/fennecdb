@@ -289,6 +289,10 @@ fn a_columns_type_is_a_types_words() {
             "{column}"
         );
     }
+    // MySQL's words after a decimal leave it what it is.
+    assert!(refused(&of("price decimal(10, 2) unsigned not null"))
+        .1
+        .starts_with("`decimal unsigned`: fennecdb has no decimal"));
     // A computed column, SQLite's and MySQL's short form of the one refused
     // as `generated always as (a * 2) stored`.
     for column in [
