@@ -715,6 +715,70 @@ fn a_tenants_copy_is_promoted_by_the_admin_alone() {
     assert!((0..30_000).contains(&heard), "{}", promoted.body);
 }
 
+/// What names the tenant a copy is to be of is read or refused, never
+/// dropped: a `lineage` sent as a number promoted a copy of another tenant
+/// unchecked, and one in a follow put it over a file of another's. `null`
+/// is none given, as a router sends for a lineage it does not know, and a
+/// member this node has never heard of is a newer router's, passed over.
+#[test]
+fn a_promotion_and_a_follow_drop_no_check_they_are_sent() {
+    let primary = node("checks-primary");
+    let copy = node("checks-copy");
+    tenant(primary.port);
+    let made = admin(copy.port, "PUT", "/_admin/tenants/acme", "");
+    assert_eq!(made.status, 201, "{}", made.body);
+    let url = format!("http://127.0.0.1:{}", primary.port);
+    let role = || {
+        let auth = format!("Bearer {TOKEN}");
+        let target = "/t/acme/_replication/status";
+        let r = call(copy.port, "GET", target, &[("Authorization", &auth)], b"");
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.body.contains(r#""role":"replica""#)
+    };
+    let refused = |call_: &str, body: &str, why: &str| {
+        let r = admin(
+            copy.port,
+            "POST",
+            &format!("/_admin/tenants/acme/{call_}"),
+            body,
+        );
+        assert_eq!(r.status, 400, "{call_} {body}: {}", r.body);
+        assert_eq!(r.body, format!(r#"{{"error":"{why}"}}"#), "{call_} {body}");
+    };
+    let follow = |more: &str| format!(r#"{{"from":"{url}"{more}}}"#);
+    let lineage = "`lineage` is 8 hex digits";
+    refused("follow", r#"{"from":5}"#, "`from` is a URL, a text");
+    refused("follow", &follow(r#","lineage":7"#), lineage);
+    refused("follow", &follow(r#","lineage":"7""#), lineage);
+    refused(
+        "follow",
+        &follow(r#","reader":"true""#),
+        "`reader` is true or false",
+    );
+    assert!(!role(), "a follow refused was made");
+    let more = r#","lineage":null,"reader":null,"later":{"n":1}"#;
+    let r = admin(
+        copy.port,
+        "POST",
+        "/_admin/tenants/acme/follow",
+        &follow(more),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    holds(&copy, 1);
+
+    refused("promote", r#"{"lineage":1}"#, lineage);
+    refused("promote", r#"{"lineage":["00000001"]}"#, lineage);
+    refused("promote", r#"{"force":"true"}"#, "`force` is true or false");
+    let other = r#"{"lineage":"00000001"}"#;
+    let r = admin(copy.port, "POST", "/_admin/tenants/acme/promote", other);
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(role(), "a promotion refused was made");
+    let more = r#"{"lineage":null,"later":true}"#;
+    let r = admin(copy.port, "POST", "/_admin/tenants/acme/promote", more);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!role());
+}
+
 /// What a relay in front of a primary has passed on to the copy behind it,
 /// and whether it holds.
 #[derive(Default)]

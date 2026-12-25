@@ -596,7 +596,22 @@ fn a_promoted_replica_forks_and_the_old_primary_rejoins_under_it() {
         http(r.port, "POST", "/_replication/promote", Some("wrong"), "").0,
         401
     );
-    let (status, body) = http(r.port, "POST", "/_replication/promote", Some(TOKEN), "");
+    // It reads nothing past its path, and promotes nothing for a request
+    // that says more: a rehearsal, or a lineage it does not hold the
+    // replica to, was a promotion.
+    for (query, sent) in [
+        ("?dry_run=1", ""),
+        ("", r#"{"dry_run":true}"#),
+        ("", r#"{"lineage":"00000001"}"#),
+    ] {
+        let target = format!("/_replication/promote{query}");
+        let (status, body) = http(r.port, "POST", &target, Some(TOKEN), sent);
+        assert_eq!(status, 400, "{query} {sent}: {body}");
+        let why = "`POST /_replication/promote` takes no query string and no body";
+        assert!(body.contains(why), "{body}");
+    }
+    assert!(r.db.read().unwrap().history().following);
+    let (status, body) = http(r.port, "POST", "/_replication/promote", Some(TOKEN), "{}");
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("\"promoted\":true"), "{body}");
     let promoted_at = seq(&r);

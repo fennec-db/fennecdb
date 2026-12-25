@@ -320,6 +320,22 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 s.install(t, &req.body, open).map(|v| hooked(t, None, v))
             })
             .map(|body| Response::json(200, body)),
+        // Said in its body, a schema or a quota is a router's create's, and
+        // was passed over here: the tenant ran on without either.
+        (Method::Put, ["tenants", t]) if !bare(req) => Err(Refused(
+            400,
+            format!(
+                "`PUT /_admin/tenants/{t}` takes no query string and no body: the schema goes to \
+                 POST /_admin/tenants/{t}/schema, the quota to PUT /_admin/tenants/{t}/quota"
+            ),
+        )),
+        (Method::Delete, ["tenants", t]) if !bare(req) => Err(Refused(
+            400,
+            format!(
+                "`DELETE /_admin/tenants/{t}` takes no query string and no body: \
+                 POST /_admin/tenants/{t}/reclaim deletes the file of the instances it names"
+            ),
+        )),
         // The lineage the tenant's history is of, which a router binds its
         // read replicas to.
         (Method::Put, ["tenants", t]) => {
@@ -515,6 +531,18 @@ pub fn schema_description(fennecql: &str) -> Result<String, String> {
     Ok(d)
 }
 
+/// Whether `req` says nothing past its path and its headers: no query
+/// string, and no body but the `{}` some HTTP libraries send with every
+/// request. Asked by a call that reads neither before it does anything: a
+/// condition written there, a `dry_run` or the file meant, was passed over
+/// and the file deleted, or the replica promoted, whichever it was.
+pub(crate) fn bare(req: &Request) -> bool {
+    let text = String::from_utf8_lossy(&req.body);
+    req.query.is_empty()
+        && (text.trim().is_empty()
+            || fennec_core::json::parse_object(&text).is_ok_and(|members| members.is_empty()))
+}
+
 /// The identity a router proposes for the file its call makes or changes
 /// (`Fennec-Instance`), which it notes where the answer does not reach it;
 /// a freeze's and a thaw's, its move's image's, which names the move.
@@ -571,6 +599,11 @@ fn hooked(t: &str, h: Option<&str>, v: Option<u64>) -> String {
 /// copies, the identities the file must carry (`"instances"`), a router's
 /// word on a file it placed and finds there, and `"reader": true`, a read
 /// replica's copy, which no hook's answer at its primary waits for.
+///
+/// Each is what holds the follow to the file meant, so one of another kind
+/// is refused, `null` none given. A member this node does not know is
+/// passed over: a router is upgraded before its nodes, and one that says
+/// more than its node reads must not be refused a failover for it.
 type FollowBody = (Option<String>, Option<u32>, Option<Vec<u64>>, bool);
 
 fn from(body: &[u8]) -> Result<FollowBody, Refused> {
@@ -584,25 +617,37 @@ fn from(body: &[u8]) -> Result<FollowBody, Refused> {
     for (k, v) in fields {
         match (k.as_str(), v) {
             ("from", fennec_core::prelude::Value::Text(url)) => from = Some(url),
-            ("lineage", fennec_core::prelude::Value::Text(l)) => {
-                lineage = Some(
-                    crate::replication::parse_lineage(&l)
-                        .ok_or_else(|| Refused(400, "`lineage` is 8 hex digits".into()))?,
-                )
-            }
+            ("lineage", v) => lineage = lineage_in(v)?,
             ("instances", v) => named = Some(instance::ids_of(v).map_err(|e| Refused(400, e))?),
             ("reader", fennec_core::prelude::Value::Bool(b)) => reader = b,
+            (_, fennec_core::prelude::Value::Null) => {}
+            ("from", _) => return Err(Refused(400, "`from` is a URL, a text".into())),
+            ("reader", _) => return Err(Refused(400, "`reader` is true or false".into())),
             _ => {}
         }
     }
     Ok((from, lineage, named, reader))
 }
 
+/// A body's `"lineage": "<8 hex>"`, `null` none given: dropped where it was
+/// a number, a copy of another tenant was promoted unchecked.
+fn lineage_in(v: fennec_core::prelude::Value) -> Result<Option<u32>, Refused> {
+    use fennec_core::prelude::Value;
+    let said = match v {
+        Value::Null => return Ok(None),
+        Value::Text(l) => crate::replication::parse_lineage(&l),
+        _ => None,
+    };
+    said.map(Some)
+        .ok_or_else(|| Refused(400, "`lineage` is 8 hex digits".into()))
+}
+
 /// A promotion's body: the lineage the tenant is of (`"lineage": "<8
 /// hex>"`), the history its primary forked at its last failover
 /// (`"history": "<16 hex>"`), and `"force": true` for an operator promoting
 /// it whatever it holds. Empty, nothing is said, as a router from before
-/// lineages says nothing.
+/// lineages says nothing; one of another kind and a member it does not know
+/// as a follow's ([`FollowBody`]).
 fn expected(body: &[u8]) -> Result<crate::tenants::Expected, Refused> {
     use fennec_core::prelude::Value;
     let mut want = crate::tenants::Expected::default();
@@ -614,12 +659,7 @@ fn expected(body: &[u8]) -> Result<crate::tenants::Expected, Refused> {
         .map_err(|e| Refused(400, format!("the body is not a JSON object: {e}")))?;
     for (k, v) in fields {
         match (k.as_str(), v) {
-            ("lineage", Value::Text(l)) => {
-                want.lineage = Some(
-                    crate::replication::parse_lineage(&l)
-                        .ok_or_else(|| Refused(400, "`lineage` is 8 hex digits".into()))?,
-                )
-            }
+            ("lineage", v) => want.lineage = lineage_in(v)?,
             ("history", Value::Text(h)) if h.len() == 16 => {
                 want.history = Some(
                     u64::from_str_radix(&h, 16)

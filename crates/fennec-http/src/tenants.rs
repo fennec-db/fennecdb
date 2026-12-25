@@ -1184,6 +1184,9 @@ impl Tenants {
     /// none.
     fn quota_set(&self, name: &str) -> std::result::Result<Set, Refused> {
         match std::fs::read_to_string(self.quota_path(name)) {
+            // An empty file has always been nothing set, unlike a request's
+            // empty body: a tenant that opened with one still opens.
+            Ok(text) if text.trim().is_empty() => Ok(Set::default()),
             Ok(text) => Set::parse(&text).map_err(|e| {
                 Refused(
                     500,

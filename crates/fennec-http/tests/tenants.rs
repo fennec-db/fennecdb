@@ -896,6 +896,47 @@ fn stream_on(port: u16, tenant: &str) -> TcpStream {
     s
 }
 
+/// A tenant is made and deleted by its name alone: a schema, a quota or the
+/// file meant, which the calls beside these read, was passed over in the
+/// body of one -- the tenant ran on unbounded, or another's file went.
+#[test]
+fn a_tenant_is_made_and_deleted_with_no_body_and_no_query_string() {
+    let n = start("bare", admin_cfg());
+    let target = "/_admin/tenants/acme";
+    let admin = |method: &str, query: &str, body: &str| {
+        let target = format!("{target}{query}");
+        call(n.port, method, &target, body.as_bytes(), Some(ADMIN))
+    };
+    let made = "`PUT /_admin/tenants/acme` takes no query string and no body: the schema goes to \
+                POST /_admin/tenants/acme/schema, the quota to PUT /_admin/tenants/acme/quota";
+    for (query, body) in [
+        ("", r#"{"schema":"create collection t (n int)"}"#),
+        ("", r#"{"quota":{"rows":1}}"#),
+        ("?dry_run=1", ""),
+    ] {
+        let r = admin("PUT", query, body);
+        assert_eq!(r.status, 400, "{query} {body}: {}", r.text());
+        assert!(r.text().contains(made), "{}", r.text());
+    }
+    assert!(n.tenants.names().is_empty());
+    // What some HTTP libraries send with every request is no body.
+    assert_eq!(admin("PUT", "", "{}").status, 201);
+    let gone = "`DELETE /_admin/tenants/acme` takes no query string and no body: \
+                POST /_admin/tenants/acme/reclaim deletes the file of the instances it names";
+    for (query, body) in [
+        ("", r#"{"instances":["0000000000000001"]}"#),
+        ("", "acme"),
+        ("?dry_run=1", ""),
+    ] {
+        let r = admin("DELETE", query, body);
+        assert_eq!(r.status, 400, "{query} {body}: {}", r.text());
+        assert!(r.text().contains(gone), "{}", r.text());
+    }
+    assert_eq!(n.tenants.names(), ["acme"]);
+    assert_eq!(admin("DELETE", "", " {} ").status, 204);
+    assert!(n.tenants.names().is_empty());
+}
+
 /// A file a router left is taken back by the identity its node gave it,
 /// and by no other: one named wrongly is answered with what the file
 /// carries and kept, rows and all, its stream untouched. The identity
