@@ -73,45 +73,45 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 335565,
-        "budget": 338082
+        "measured": 343303,
+        "budget": 345878
       },
       "gzip": {
-        "measured": 104894,
-        "budget": 105918
+        "measured": 107381,
+        "budget": 108405
       },
       "brotli": {
-        "measured": 87961,
-        "budget": 88985
+        "measured": 89918,
+        "budget": 90942
       }
     },
     "app-client": {
       "of": "an app that connects to a server through @fennecdb/web/client (web/client.js), bundled by esbuild 0.28.2 --bundle --minify (site/build.py's APP)",
       "raw": {
-        "measured": 40332,
-        "budget": 41356
+        "measured": 42168,
+        "budget": 43192
       },
       "gzip": {
-        "measured": 14632,
-        "budget": 15656
+        "measured": 15193,
+        "budget": 16217
       },
       "brotli": {
-        "measured": 13351,
-        "budget": 14375
+        "measured": 13827,
+        "budget": 14851
       }
     },
     "app": {
       "of": "the same app through @fennecdb/web (web/fennec.js), bundled the same way, the module not counted",
       "brotli": {
-        "measured": 17806,
-        "budget": 18830
+        "measured": 18355,
+        "budget": 19379
       }
     },
     "studio": {
       "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, as fennec-server sends each to a browser -- the gzip crates/fennec-http/build.rs embeds (site/build.py's studio_sent)",
       "gzip": {
-        "measured": 81638,
-        "budget": 82662
+        "measured": 83083,
+        "budget": 84107
       }
     }
   },

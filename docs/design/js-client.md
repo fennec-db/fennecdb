@@ -251,13 +251,13 @@ refused. A stream's rows, which `JSON.parse` made, are walked by no one
 (`PARSED`).
 
 **What it costs.** An app that connects and reads a query's rows went 37 578
--> 40 332 bytes minified through the client entry, 12 389 -> 13 351 brotli,
-and 16 592 -> 17 806 brotli through `@fennecdb/web`; the three modules a page
-loads with no build step 320 408 -> 335 565 bytes, 83 760 -> 87 961 brotli,
+-> 42 168 bytes minified through the client entry, 12 389 -> 13 827 brotli,
+and 16 592 -> 18 355 brotli through `@fennecdb/web`; the three modules a page
+loads with no build step 320 408 -> 343 303 bytes, 83 760 -> 89 918 brotli,
 the insert `if absent` of a replica
 ([below](#an-insert-if-absent-on-a-replica)) among them; the studio's first
-load 78 913 -> 81 638 gzipped (esbuild 0.28.2, `brotli -q 11`, both sides
-measured alike). Of the entry's 962 brotli the near name's hint is 95, the
+load 78 913 -> 83 083 gzipped (esbuild 0.28.2, `brotli -q 11`, both sides
+measured alike). Of the entry's 1 438 brotli the near name's hint is 95, the
 kinds 37, and the rest each call's list, its check and its words.
 
 Every `run` of the page meets `written`, so it copies nothing, holds texts,
@@ -266,13 +266,15 @@ documents of nine fields it takes 94 000 instructions so, 161 000 with a
 call a value, 316 000 by `Object.values` and 815 000 by `Object.entries`,
 where writing them as JSON takes 258 000; and that JSON searched for a
 `null` says nothing of a member it left out. A `put` of those documents went
-6.19 -> 6.30 million instructions (+1.9%), a get by id and a `put` of one row
-+0.5% each, a body of the 100 for a server +1.5%, a builder's query +0.2 to
-0.4%, its insert +1.1% and +2.5% with options, a request of the HTTP client 0
-to +2.2%, and an insert of a 384-dim vector as a list -7%, its numbers asked
-in the loop that copies them (instructions retired under Node 26's
-`--predictable`, the difference of 3n runs and n, the median of three; the
-machine was busy, so counted and never timed).
+6.24 -> 6.34 million instructions (+1.5%), a get by id and a `put` of one row
++0.3 to 0.4% each; a body of the 100 for a server -4% and an insert of a
+384-dim vector as a list -29%, their lists copied by an index, where `map`
+passed over a hole; a builder's query by an object of fields +5% (1 200
+instructions, the look for a symbol in it and in an operator's), its other
+steps and its writes -6 to -2%, a request of the HTTP client -1 to +1% and one
+under a key +4% (900) (instructions retired under Node 26's `--predictable`,
+the difference of 3n runs and n, the median of three; the machine was busy, so
+counted and never timed).
 
 ## Persistence in the page
 
