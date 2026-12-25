@@ -86,6 +86,17 @@ impl Note {
     }
 }
 
+/// The note just written renamed in, on Windows tried again while a
+/// scanner's or an indexer's handle on it refuses that: a freeze not kept is
+/// answered all the same ([`super::Tenants::freeze_as`]), and none may ask
+/// for it again.
+fn renamed(tmp: &Path, at: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return fennec_core::fs::rename_tried_again(tmp, at);
+    #[cfg(not(windows))]
+    std::fs::rename(tmp, at)
+}
+
 /// Unlinks `name`'s note, syncing nothing: whether one was there.
 pub(crate) fn unlink(dir: &Path, name: &str) -> io::Result<bool> {
     match std::fs::remove_file(path(dir, name)) {
@@ -250,7 +261,7 @@ impl Freezes {
                 f.sync_all()
             })
             .and_then(|_| step("freeze written"))
-            .and_then(|_| std::fs::rename(&tmp, &at))
+            .and_then(|_| renamed(&tmp, &at))
             .and_then(|_| step("freeze renamed"))
             .and_then(|_| dir_synced(&at))
             .and_then(|_| step("freeze kept"))
