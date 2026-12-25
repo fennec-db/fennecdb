@@ -176,6 +176,46 @@ export LC_ALL=C
 usage='usage: tools/compat-matrix.sh OLD_BIN_DIR NEW_BIN_DIR | --self-test'
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
+# --- What stands on the old side ----------------------------------------------
+
+# Asked here and nowhere else, of OLD_VERSION, the version the old binaries say:
+# what a case holds of a release is of one of two kinds. 0.2.x, whose files
+# and copies every 1.x reads but for what compatibility.md lists, and which
+# refuses some of what 1.x writes or, a dropped field compacted, reads it a
+# field off. And a release from 1.0.0-rc.1 on, a candidate being a later one
+# than 0.2.x: none of 0.2.x's exceptions is left, so a part holds of it that
+# each is gone -- never that it was not driven. A part whose steps differ is
+# two functions, `<part>_02` and `<part>_1x`, run by `sided`; one whose steps
+# are the same but for an expectation asks where the two part.
+OLD_VERSION=
+
+# version_key X.Y.Z[-rc.N]: what sorts as the versions do, a candidate before
+# its release; 1 for a version of another form than tools/version.py's one.
+version_key() {
+    local form='^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})(-rc\.([0-9]{1,5}))?$'
+    [[ $1 =~ $form ]] || return 1
+    printf '%05d%05d%05d%05d\n' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))" \
+        "$((10#${BASH_REMATCH[3]}))" "$((10#${BASH_REMATCH[5]:-99999}))"
+}
+
+# old_before X.Y.Z[-rc.N]: the old release is older than that one.
+old_before() { [[ $(version_key "$OLD_VERSION") < $(version_key "$1") ]]; }
+
+# The old release is 0.2.x.
+old_is_02() { old_before 1.0.0-rc.1; }
+
+# The old release keeps a move's freeze in its memory alone, as 0.2.x and
+# 1.0.0-rc.1 do: from 1.0.0 on a node keeps it beside the tenant's file (k).
+old_forgets_freezes() { old_before 1.0.0-rc.2; }
+
+# old_known: the matrix has something to hold of the old release: 0.2.0, or a
+# release after it. One that says no version of the form would read as older
+# than every other, and be held to 0.2.x's exceptions.
+old_known() { version_key "$OLD_VERSION" >/dev/null && ! old_before 0.2.0; }
+
+# sided PART: PART as the old release has it.
+sided() { if old_is_02; then "${1}_02"; else "${1}_1x"; fi; }
+
 # --- What a case does with ---------------------------------------------------
 
 # Stops each process: TERM, a server's own shutdown, then KILL after 20 s.
@@ -378,6 +418,26 @@ w() {
     fi
 }
 
+# refuses URL QUERY WORDS WHO: WHO, at URL, answers QUERY 400 in words holding
+# WORDS: what no release from 1.0.0-rc.1 on writes. Taken, or refused in other
+# words, it is the case's end.
+refuses() {
+    local code
+    code=$(curl -sS --max-time 60 -o "$C/refused.out" -w '%{http_code}' -H 'Authorization: Bearer t' \
+        -H 'Content-Type: application/json' -d "$(jq -cn --arg q "$2" '{query: $q}')" "$1/query") ||
+        fail "\`$(echo "$2" | cut -c1-120)\` had no answer from $4"
+    if [ "$code" != 400 ] || ! grep -qF -- "$3" "$C/refused.out"; then
+        fail "$4 answered \`$(echo "$2" | cut -c1-120)\` $code, not 400 in its words (\"$3\"): $(head -c 300 "$C/refused.out")"
+    fi
+}
+
+# nested INNER N: INNER in N lists, one in another.
+nested() {
+    local v=$1 i
+    for ((i = 0; i < $2; i++)); do v="[$v]"; done
+    echo "$v"
+}
+
 # admin URL METHOD PATH [BODY] [TOKEN]: the status; the body in $C/admin.out.
 admin() {
     curl -sS --max-time 60 -o "$C/admin.out" -w '%{http_code}' -X "$2" \
@@ -392,6 +452,20 @@ status() {
 # seq_of URL: the change counter URL's status says it is at.
 seq_of() {
     status "$1" | jq -er .seq
+}
+
+# write_times URL: each write URL's `/_changes` hands over from the first on,
+# its number and the time it was appended at, one a line, read once every
+# write URL holds is on its disk, which is what is handed over; what URL says
+# where it hands over none (410: a primary opened again that kept no time of
+# the writes before).
+write_times() {
+    for _ in $(seq 1 600); do
+        status "$1" 2>/dev/null | jq -e '.durable == .seq' >/dev/null 2>&1 && break
+        sleep 0.05
+    done
+    curl -sS --max-time 60 -H 'Authorization: Bearer t' "$1/_changes?since=0" |
+        jq -r 'if has("at") then "\(.seq) \(.at)" else .error // tostring end'
 }
 
 # The history every case writes. Each record kind, type tag and op a write
@@ -479,12 +553,14 @@ FORMAT=(
     "TAG_NOCASE|create collection notes"
     "TAG_BESIDE|create collection notes"
 )
-# A write of HISTORY the last release does not read, by its text, and the
-# words (an extended regex) its replica must stop with: the kind or tag
-# number where the old binary names one -- `record kind 15`, `type tag 19`
-# -- or `a statement record this version does not read` for an op. Empty:
-# every kind, tag and op this tree writes is 0.2.0's (kinds 1 to 14, tags 0
-# to 18, ops 1 to 6).
+# A write of HISTORY an older release does not read, WRITE|X.Y.Z|WORDS: its
+# text, the release that reads it first, and the words (an extended regex) the
+# replica of one before must stop with: the kind or tag number where the old
+# binary names one -- `record kind 15`, `type tag 19` -- or `a statement
+# record this version does not read` for an op. The release is there because
+# the old side is one of two (compat.yml): what 1.1.0 adds is still unknown
+# to 0.2.0 once 1.1.0 is the last release. Empty: every kind, tag and op this
+# tree writes is 0.2.0's (kinds 1 to 14, tags 0 to 18, ops 1 to 6).
 UNKNOWN_TO_OLD=()
 # The graph record's version byte (vector.rs's GRAPH_VERSION*), in the same
 # form. A server writes 9 into an image and 10 into its file's tail as it
@@ -782,16 +858,38 @@ copy_of() {
 
 # --- a: replication ------------------------------------------------------------
 
-case_a1() {
+# a1_followed PART: an old primary followed by a new replica starting from
+# nothing, the primary opened again after the first HALF writes. Its ring of
+# writes is empty then, so it sends an image holding them, or the records its
+# file holds where it kept a time for each beside it (`<file>.times`;
+# docs/design/replication.md, "A reopened primary's records"); the writes
+# after come as records either way. 0.2.x keeps no times, so a1 is all there is
+# of it and a1b holds that there are none to send. A release from 1.0.0-rc.1
+# on keeps them: a1 takes them away, as a backup's file has none, and a1b
+# leaves them, the replica then holding each write at the time its primary
+# appended it at.
+a1_followed() {
+    local part=$1 want_images=1 from= first= times gone
     server primary "$OLD" --file "$C/p.fennec" --http-token t --replication-token r
     local P=$ADDR n=${#HISTORY[@]}
     history "$P" 0 "$HALF"
-    # Restarted, its ring of writes is empty, so a replica starting from
-    # nothing takes an image: the first HALF writes come in it, the rest as
-    # records (a primary whose ring held them all would send records alone).
+    [ "$part" = a1 ] || first=$(write_times "$P")
     stop "$PID"
+    if ! old_is_02; then
+        [ -s "$C/p.fennec.times" ] ||
+            fail "$OLD_SAYS's primary stopped without the times of its writes ($(basename "$C/p.fennec.times"))"
+        if [ "$part" = a1 ]; then
+            rm "$C/p.fennec.times"
+            from=", the old primary's file opened again without its times,"
+        else
+            want_images=0
+        fi
+    elif [ "$part" = a1b ] && [ -e "$C/p.fennec.times" ]; then
+        fail "$OLD_SAYS's primary kept times beside its file, which no 0.2.x does"
+    fi
     server primary-again "$OLD" --file "$C/p.fennec" --http-token t --replication-token r
     P=$ADDR
+    [ "$part" = a1 ] || gone=$(write_times "$P")
     server replica "$NEW" --file "$C/r.fennec" --http-token t --replication-token r --replica-of "$P"
     local R=$ADDR RPID=$PID
     history "$P" "$HALF" "$n"
@@ -801,21 +899,49 @@ case_a1() {
         fail "the new replica's reads do not hold the old primary's: $(first_difference "$want" "$(state "$R")"); its log: $(grep -m1 -i 'could not\|refus' "$C/replica.log")"
     fi
     images=$(status "$R" | jq -r .images)
-    [ "$images" = 1 ] ||
-        fail "the new replica says it took $images images, not the one holding the first $HALF writes: $(status "$R")"
+    if [ "$want_images" = 1 ]; then
+        [ "$images" = 1 ] ||
+            fail "the new replica says it took $images images, not the one holding the first $HALF writes: $(status "$R")"
+    else
+        [ "$images" = 0 ] ||
+            fail "the new replica says it took $images images, not the first $HALF writes as the records the old primary's file held as it was opened again, their times beside it: $(status "$R")"
+        # Every write of the primary's at the primary's own time, those from
+        # before its restart at the times it said of them then.
+        times=$(write_times "$P")
+        [ "$gone" = "$first" ] && [ "${times#"$first"}" != "$times" ] ||
+            fail "$OLD_SAYS's primary opened again does not hand over its first $HALF writes at the times it appended them at: $(first_difference "$first" "$gone")"
+        [ "$(write_times "$R")" = "$times" ] ||
+            fail "the new replica does not hold each write at the time the old primary appended it at: $(first_difference "$times" "$(write_times "$R")")"
+    fi
     stop "$RPID"
     opened reopened "$NEW" "$(copy_of "$C/r.fennec")" --promote
     state_holds "$want" "$OPENED" ||
         fail "the new replica's file, opened again, does not hold what the old primary answered: $(first_difference "$want" "$OPENED")"
-    held a1 "the new replica followed the old primary's $n writes, the first $HALF in its one image (\`images\` 1) and the rest as records; its reads and its file opened again are the primary's"
+    if [ "$part" = a1 ]; then
+        held a1 "the new replica followed the old primary's $n writes, the first $HALF in its one image (\`images\` 1)$from and the rest as records; its reads and its file opened again are the primary's"
+    elif old_is_02; then
+        case $gone in
+        *'no longer kept'*) ;;
+        *) fail "$OLD_SAYS's primary opened again, no times kept beside its file, hands over the writes from before: $(echo "$gone" | tr '\n' ' ' | cut -c1-200)" ;;
+        esac
+        held a1b "$OLD_SAYS keeps no time of a write beside its file: its primary stopped with no <file>.times there and, opened again, hands over none of the first $HALF writes (\`/_changes\`: \"$gone\"), so the new replica took them in its one image (\`images\` 1), as a1's; the rest as records, its reads and its file opened again the primary's"
+    else
+        held a1b "the new replica followed the old primary's $n writes, the first $HALF as the records the old primary's file held as it was opened again, its times beside it: no image (\`images\` 0), and each of the $(echo "$times" | wc -l | tr -d ' ') writes \`/_changes\` hands over at the time the old primary appended it at, those from before its restart too; its reads and its file opened again are the primary's"
+    fi
 }
 
-# The text of UNKNOWN_TO_OLD's entry for a write, and its stop words.
+case_a1() { a1_followed a1; }
+case_a1b() { a1_followed a1b; }
+
+# unknown_entry [WRITE]: the stop words of UNKNOWN_TO_OLD's entry for WRITE --
+# with none given, of its first -- where the old release does not read it; 1
+# where it reads each.
 unknown_entry() {
-    local e
+    local e at
     for e in ${UNKNOWN_TO_OLD[@]+"${UNKNOWN_TO_OLD[@]}"}; do
-        if [ "${e%%|*}" = "$1" ]; then
-            echo "${e#*|}"
+        at=${e#*|}
+        if { [ $# = 0 ] || [ "${e%%|*}" = "$1" ]; } && old_before "${at%%|*}"; then
+            echo "${at#*|}"
             return 0
         fi
     done
@@ -827,9 +953,11 @@ unknown_entry() {
 # no record to send with a time; or 0, its times kept, so that it sends the
 # records the file holds (docs/design/replication.md, "A reopened primary's
 # records"). Written before a stop kept the records of a file holding a
-# graph (#898), a2 alone took the image and failed from then on.
+# graph (#898), a2 alone took the image and failed from then on. A replica of
+# a release from 1.0.0-rc.1 on keeps each record's time, which a2b holds of
+# it: 0.2.x's times a write by its own clock, as it applies it.
 a2_followed() {
-    local part=$1 want=$2 how
+    local part=$1 want=$2 how times
     server primary "$NEW" --file "$C/p.fennec" --http-token t --replication-token r
     local P=$ADDR n=${#HISTORY[@]} i
     SNAP[0]=$(state "$P")
@@ -895,6 +1023,12 @@ a2_followed() {
         images=$(status "$R" | jq -r .images)
         [ "$images" = "$want" ] ||
             fail "the old replica says it took $images images, not $want ($how): $(status "$R")"
+        if [ "$want" = 0 ] && ! old_is_02; then
+            times=$(write_times "$P")
+            [ "$(write_times "$R")" = "$times" ] ||
+                fail "the old replica does not hold each write at the time the new primary appended it at: $(first_difference "$times" "$(write_times "$R")")"
+            how="$how, each write at the time the new primary appended it at"
+        fi
     fi
     stop "$RPID"
     opened reopened "$OLD" "$(copy_of "$C/r.fennec")" --promote
@@ -935,7 +1069,7 @@ answers() {
     [ "$got" = "$3" ] || fail "$4: \`$2\` answered $(echo "$got" | cut -c1-200), not $3"
 }
 
-case_a3() {
+a3_02() {
     local deep='1' i
     for ((i = 0; i < 63; i++)); do deep="[$deep]"; done
     server primary "$OLD" --file "$C/p.fennec" --http-token t --replication-token r
@@ -1055,7 +1189,46 @@ case_a3() {
     held a3 "a \`[[json]]\` row nested 66 levels deep, which $OLD_SAYS takes and reads: this tree's replica takes it in an image and stands steady at its primary's counter (connected, \`behind\` 0, the counts equal), and this tree's server opens the file; each reads every other collection and row, \`count\` 2 and a field stored before the deep one, answers a read of the row exactly $DEEP_REFUSED, refuses its \`del\`, its \`set\` and an index over a later field in the same words, the count still 2; a backup and a compact (no dropped field) carry the row unchanged across a reopen; with the deep field dropped, the fields stored before it read, a field stored after it is refused in the same words (its row cannot be deleted either), a row whose deep field is the last of its collection reads whole and is deleted, and every other answer is what it was after a compact was asked for"
 }
 
-case_a3b() {
+# No release from 1.0.0-rc.1 on writes a row nested past 64 levels: the type
+# that took one, `[[json]]`, is refused as it is declared, and a json value of
+# 65 levels as it is put, by the old release and by this tree alike. The
+# deepest either writes, 64, is read whole on the other: by a new replica that
+# took it as a record, and by a new server over the old one's file, which sets
+# and deletes the row as any.
+a3_1x() {
+    local deep type='a list of json is a json field holding a list'
+    local value='a json value nests at most 64 levels deep' row
+    local make="create collection deeper (name text, v [[json]], after int)"
+    deep=$(nested 1 64)
+    local put="put deep {name: 'deeper', v: [$deep], after: 9}"
+    server primary "$OLD" --file "$C/p.fennec" --http-token t --replication-token r
+    local P=$ADDR PP=$PID
+    server copy "$NEW" --file "$C/r.fennec" --http-token t --replication-token r --replica-of "$P"
+    local R=$ADDR RP=$PID
+    w "$P" "create collection deep (name text, v json, after int)"
+    refuses "$P" "$make" "$type" "$OLD_SAYS"
+    refuses "$P" "$put" "$value" "$OLD_SAYS"
+    w "$P" "put deep {name: 'deep', v: $deep, after: 7}"
+    row="{\"id\":1,\"name\":\"deep\",\"v\":$deep,\"after\":"
+    follows "$R" "$P" 0 "after the deep row"
+    answers "$P" "get deep order id" "[${row}7}]" "$OLD_SAYS's read of the deepest row it writes"
+    answers "$R" "get deep order id" "[${row}7}]" "the new replica's read of the deep row"
+    stop "$RP" "$PP"
+    server reopen "$NEW" --file "$C/p.fennec" --http-token t
+    local N=$ADDR
+    answers "$N" "get deep order id" "[${row}7}]" "the new server's read of the deep row, over the old one's file"
+    refuses "$N" "$make" "$type" "this tree"
+    refuses "$N" "$put" "$value" "this tree"
+    w "$N" "set deep {after: 8} where id = 1"
+    answers "$N" "get deep order id" "[${row}8}]" "the deep row once the new server set a field of it"
+    w "$N" "del deep where id = 1"
+    answers "$N" "get deep count" '[{"count":0}]' "the count once the new server deleted the deep row"
+    held a3 "no row nests past 64 levels under $OLD_SAYS, as under this tree: each refuses the type \`[[json]]\` (400, \"$type\") and a json value of 65 levels (400, \"$value\"); the deepest it writes, 64, reads whole on this tree's replica, which took it as a record, and on this tree's server over its file, which set a field of the row and deleted it"
+}
+
+case_a3() { sided a3; }
+
+a3b_02() {
     local t='int' i
     for ((i = 0; i < 65; i++)); do t="[$t]"; done
     server primary "$OLD" --file "$C/p.fennec" --http-token t
@@ -1070,12 +1243,36 @@ case_a3b() {
     held a3b "a file whose schema holds a type of 65 nested lists, which $OLD_SAYS takes: this tree's server refuses it at the open, exit 1, \"$said_\""
 }
 
-# What the old release writes and this tree no longer takes, but reads: a
+# No release from 1.0.0-rc.1 on makes a type of more than 64 lists, so no file
+# of one is refused for it: the declaration is, 400. One of 64, the deepest it
+# makes, opens on this tree and reads, its schema and a row 64 lists deep.
+a3b_1x() {
+    local words='a list type nests at most 64 levels' value described
+    server primary "$OLD" --file "$C/p.fennec" --http-token t
+    local P=$ADDR
+    refuses "$P" "create collection deeper (v $(nested int 65))" "$words" "$OLD_SAYS"
+    w "$P" "create collection deeptype (v $(nested int 64))"
+    value=$(nested 1 64)
+    w "$P" "put deeptype {v: $value}"
+    described=$(q "$P" "describe deeptype")
+    stop "$PID"
+    server reopen "$NEW" --file "$C/p.fennec" --http-token t
+    local N=$ADDR
+    state_holds "$described" "$(q "$N" "describe deeptype")" ||
+        fail "the new server describes the old one's type of 64 lists otherwise: $(q "$N" "describe deeptype" | cut -c1-300)"
+    answers "$N" "get deeptype order id" "[{\"id\":1,\"v\":$value}]" "the new server's read of a row 64 lists deep"
+    refuses "$N" "create collection deeper (v $(nested int 65))" "$words" "this tree"
+    held a3b "no file of $OLD_SAYS holds a type of more than 64 nested lists: it refuses the declaration, as this tree does (400, \"$words\"); one of 64, the deepest it makes, opens on this tree's server, which describes it as it did and reads a row 64 lists deep"
+}
+
+case_a3b() { sided a3b; }
+
+# What 0.2.x writes and this tree no longer takes, but reads: a
 # stored definition holding a number past a float's range (this tree's
 # parser refuses `1e400` in a new text, and reads a stored one as it did,
 # to its digest) and a vector's component past an f32's (`1e39`, refused by
 # this tree's writes, read as the file holds it).
-case_a4() {
+a4_02() {
     server primary "$OLD" --file "$C/p.fennec" --http-token t --replication-token r
     local P=$ADDR
     local -a READS
@@ -1107,6 +1304,36 @@ case_a4() {
         differs a4 "what $OLD_SAYS writes and this tree refuses (a definition holding 1e400, a vector component of 1e39), on the new replica: $(first_difference "$want" "$(state "$R")")"
     fi
 }
+
+# No release from 1.0.0-rc.1 on writes either: each is refused, 400, naming the
+# range, and the furthest number of each kind it does take -- the largest
+# `f32` in a vector, the largest float in a definition -- is followed by the
+# new replica and read and called there as the old primary does.
+a4_1x() {
+    server primary "$OLD" --file "$C/p.fennec" --http-token t --replication-token r
+    local P=$ADDR want broken
+    local part="a vector's component is a number at most 3.4028235e38" number="is past a float's range"
+    local -a READS
+    READS=(
+        "get far order id"
+        "call below"
+    )
+    w "$P" "create collection far (n float, v vector<3>)"
+    refuses "$P" "put far {n: 2, v: [1e39, 0, 0]}" "$part" "$OLD_SAYS"
+    refuses "$P" "create statement past() as get far select n where n < 1e400 order n" "$number" "$OLD_SAYS"
+    w "$P" "put far [{n: 1, v: [1, 0, 0]}, {n: 2, v: [3.4028235e38, 0, -3.4028235e38]}]"
+    w "$P" "create statement below() as get far select n where n < 1.7976931348623157e308 order n"
+    server replica "$NEW" --file "$C/r.fennec" --http-token t --replication-token r --replica-of "$P"
+    want=$(state "$P")
+    answered "the old primary's reads of the furthest numbers it takes" "$want"
+    until_state "$ADDR" "$want" 30 ||
+        fail "the furthest numbers $OLD_SAYS takes, on the new replica: $(first_difference "$want" "$(state "$ADDR")")"
+    broken=$(q "$ADDR" statements | jq -c '[.[] | select(.name == "below") | .broken]' 2>/dev/null || echo "no listing")
+    [ "$broken" = '[null]' ] || fail "the new replica marks the old primary's definition broken: $broken"
+    held a4 "$OLD_SAYS writes no vector component of 1e39 (400, \"$part ...\") and no definition holding 1e400 (400, \"$number\"); the furthest it takes, 3.4028235e38 in a vector and 1.7976931348623157e308 in a definition, followed by the new replica, read and called there as the old primary reads and calls them"
+}
+
+case_a4() { sided a4; }
 
 # --- b: archives ----------------------------------------------------------------
 
@@ -1620,7 +1847,7 @@ release_of() {
 # write the part fails saying so, until its stop is written here.
 schema_case() {
     local name=$1 rbin=$2 sbin=$3 tbin=$4 code want after
-    if [ -n "${UNKNOWN_TO_OLD[*]+x}" ]; then
+    if unknown_entry >/dev/null; then
         differs "$name" "UNKNOWN_TO_OLD names a write the old release does not read: this part holds the old router and node to a schema of the tree's newest statements, and is given that write's stop before it can hold them"
         return 0
     fi
@@ -2394,7 +2621,7 @@ case_i() {
 
     # i1: the old archiver of this tree's primary, its archive read by the old
     # `fennec`, and the files both restores wrote opened by the old server.
-    if [ -n "${UNKNOWN_TO_OLD[*]+x}" ]; then
+    if unknown_entry >/dev/null; then
         differs i1 "UNKNOWN_TO_OLD names a write the old release does not read: this part holds the old archiver, its \`fennec\` and its server to the whole history, and is given that write's stop before it can hold them"
     else
         if ! "$OLD/fennec" verify "$C/old-plain" >"$C/i1-verify.log" 2>&1; then
@@ -2685,6 +2912,7 @@ $(sums "$C/k/written.frozen")")
 # and the run is held to every part of the cases it ran.
 CASES=(
     "a1:a1"
+    "a1b:a1b"
     "a2:a2"
     "a2b:a2b"
     "a3:a3"
@@ -2862,7 +3090,7 @@ check_table() {
 # check_tables ROOT: every table held to ROOT's sources, and UNKNOWN_TO_OLD
 # to HISTORY. Says what is wrong; 1 where anything is.
 check_tables() {
-    local root=$1 bad=0 core=$1/$CORE_SRC enc dec w r entry h f codes kind code
+    local root=$1 bad=0 core=$1/$CORE_SRC enc dec w r entry h f how codes kind code
     check_table FORMAT "$(consts "$root" '(REC|TAG|OP)_[A-Z0-9_]+')" "${FORMAT[@]}" || bad=1
     check_table GRAPHS "$(consts "$root" 'GRAPH_VERSION[A-Z0-9_]*')" "${GRAPHS[@]}" || bad=1
     # The index kinds: what `encode_index` writes is what `decode_index` reads.
@@ -2891,8 +3119,9 @@ check_tables() {
         for f in "${HISTORY[@]}"; do
             if [ "$f" = "${entry%%|*}" ]; then h=1; fi
         done
-        if [ -z "$h" ] || [ "${entry#*|}" = "$entry" ]; then
-            echo "compat-matrix: UNKNOWN_TO_OLD's \`${entry%%|*}\` is no write of HISTORY, or has no stop words"
+        how=${entry#*|}
+        if [ -z "$h" ] || [ "${how#*|}" = "$how" ] || [ -z "${how#*|}" ] || ! version_key "${how%%|*}" >/dev/null; then
+            echo "compat-matrix: UNKNOWN_TO_OLD's \`${entry%%|*}\` is no write of HISTORY, or names no release that reads it first (X.Y.Z), or no stop words"
             bad=1
         fi
     done
@@ -3312,6 +3541,11 @@ for tool in curl jq openssl; do
 done
 OLD_SAYS=$(first_line "$OLD/fennec-server" --version)
 NEW_SAYS=$(first_line "$NEW/fennec-server" --version)
+OLD_VERSION=${OLD_SAYS##* }
+old_known || {
+    echo "compat-matrix: $OLD/fennec-server says \"$OLD_SAYS\": the matrix holds this tree beside 0.2.0 and each release after it, X.Y.Z or X.Y.Z-rc.N" >&2
+    exit 2
+}
 
 # Both trees may say the same version (this tree's is bumped at a release),
 # so the binaries are told apart by their paths and bytes.
