@@ -230,8 +230,13 @@ these, one rule each in every language it touches.
   field it binds the value for; a text's parameters name the member of the
   document holding it, or `value`. It is asked where the value is walked
   anyway: Swift's `Value.sent` as it writes the JSON, Kotlin's and Dart's
-  `normalize` as they copy the value. Python writes a `NaN` the server
-  refuses; Go's and .NET's writers refuse it themselves.
+  `normalize` as they copy the value. An `f32` vector, which goes to the
+  library as its bytes, nothing walked: it is looked through several numbers
+  at a time, twice where a builder binds it. One `double` at a time was 4% of
+  a nearest-rows query over 200 rows in Dart (626 000 instructions to
+  651 000), four at a time is within what two runs of one build differ by.
+  Python writes a `NaN` the server refuses; Go's and .NET's writers refuse it
+  themselves.
 - **Bytes are the list of their numbers.** Go's and .NET's JSON writers give
   base64, and a `bytes` field takes a text as its UTF-8, so it held the
   base64's letters: in Go wherever a `[]byte` went, in .NET inside an object
