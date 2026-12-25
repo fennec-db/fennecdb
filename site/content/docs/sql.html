@@ -89,7 +89,7 @@ last expression.</p>
 <tr data-same><td><code>SELECT * FROM t WHERE x = ANY($1)</code></td><td><code>get t where x in $1</code></td><td>one parameter holding the list, its numbers as written (<a href="/docs/fennecql-reading#list-parameters">a list in one parameter</a>); <code>x IN ($1)</code> is a list of one value, as in SQL</td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE x &lt;&gt; ALL($1)</code></td><td><code>get t where not (x in $1)</code></td><td>a null <code>x</code> is taken in, as with <code>NOT IN</code></td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE x IN (SELECT y FROM u WHERE z = 1)</code></td><td><code>get t where x in (get u select y where z = 1)</code></td><td>a <a href="/docs/fennecql-lookup#subqueries">subquery</a>, run once</td></tr>
-<tr data-same><td><code>SELECT * FROM t WHERE x IN (SELECT DISTINCT y FROM u)</code></td><td><code>get t where x in (get u select y)</code></td><td><code>DISTINCT</code> changes nothing there</td></tr>
+<tr data-same><td><code>SELECT * FROM t WHERE x IN (SELECT DISTINCT y FROM u)</code></td><td><code>get t where x in (get u select y)</code></td><td><code>DISTINCT</code> changes nothing there, but beside a <code>LIMIT</code> or an <code>OFFSET</code>, which counts each value once — the rows of a ranking, a <code>near</code> or a <code>match</code>, still its best rows</td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE x BETWEEN 1 AND 3 AND y = 2</code></td><td><code>get t where x &gt;= 1 and x &lt;= 3 and y = 2</code></td><td>both bounds in; the first <code>AND</code> is <code>BETWEEN</code>'s</td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE x NOT BETWEEN 1 AND 3</code></td><td><code>get t where not (x &gt;= 1 and x &lt;= 3)</code></td><td></td></tr>
 <tr data-same><td><code>SELECT * FROM t WHERE name LIKE 'A%'</code></td><td><code>get t where name like "A%"</code></td><td><code>%</code> any run of characters, <code>_</code> one (<a href="#like">below</a>)</td></tr>
@@ -243,7 +243,11 @@ FennecQL text asks for.</p>
 <tr data-refused><td><code>SELECT u.name FROM users u LEFT JOIN orders o ON o.user_id = u.id WHERE o.total IS NULL</code></td><td><code>select u.name from users u left join orders o on o.user_id = u.id and o.total is null</code></td><td>the <code>WHERE</code> would read the rows kept with nulls; in <code>ON</code> it filters the orders</td></tr>
 <tr data-refused><td><code>SELECT * FROM t WHERE x = (SELECT y FROM u)</code></td><td><code>get t where x in (get u select y)</code></td><td>the query may answer several rows, where SQL's <code>=</code> refuses a second: <code>IN</code>, or <code>LIMIT 1</code></td></tr>
 <tr data-refused><td><code>SELECT (SELECT name FROM products p WHERE p.id = l.product_id) AS name FROM lines l</code></td><td><code>select p.name from lines l join products p on p.id = l.product_id</code></td><td>another table's row beside each row is a join</td></tr>
-<tr data-refused><td><code>SELECT * FROM t WHERE meta-&gt;&gt;'source' = 'web'</code></td><td><code>get t where meta.source = 'web'</code></td><td>a json field's member is a path; <code>json_extract(meta, '$.source')</code> is answered so too</td></tr>
+<tr data-refused><td><code>SELECT * FROM t WHERE meta-&gt;&gt;'source' = 'web'</code></td><td><code>get t where meta.source = 'web'</code></td><td>a json field's member is a path; <code>meta #&gt;&gt; '{source}'</code> and <code>json_extract(meta, '$.source')</code> are answered so too</td></tr>
+<tr data-refused><td><code>SELECT * FROM t WHERE k = 'a' OR 'b'</code></td><td><code>get t where k = "a" or k = "b"</code></td><td>a value alone is <a href="/docs/fennecql-reading#conditions">no test</a>: it held for every row</td></tr>
+<tr data-refused><td><code>SELECT * FROM t WHERE at &gt;= 2026-01-01</code></td><td><code>get t where at &gt;= "2026-01-01"</code></td><td>with no quotes a date is two subtractions, 2024</td></tr>
+<tr data-refused><td><code>SELECT count(*) FROM t LIMIT 1</code></td><td><code>get t select count(*)</code></td><td>SQL pages the one row, where a <code>limit</code> beside an aggregate with no <code>group</code> picks <a href="/docs/fennecql-aggregates#ungrouped">the rows it folds</a>; with an <code>ORDER BY</code>, which says which those are, it is read</td></tr>
+<tr data-refused><td><code>SELECT * FROM t ORDER BY $1</code></td><td><code>get t order a</code></td><td>a parameter is one value, the same in every row, and orders nothing: a page's sort is a field written in</td></tr>
 <tr data-refused><td><code>SELECT id, emb &lt;-&gt; $1 AS d FROM docs ORDER BY emb &lt;-&gt; $1 LIMIT 5</code></td><td><code>get docs select id near emb $1 limit 5</code></td><td>each row's <code>_score</code> holds what the distance is turned into: the L2 distance, the cosine similarity, the inner product (<a href="#pgvector">below</a>)</td></tr>
 <tr data-refused><td><code>SELECT * FROM docs WHERE to_tsvector(body) @@ to_tsquery('rust')</code></td><td><code>get docs match body "rust"</code></td><td>full text is <a href="/docs/fennecql-search#the-text-clause"><code>match</code></a> over an <code>@text</code> field; MySQL's <code>MATCH … AGAINST</code> too</td></tr>
 <tr data-refused><td><code>SELECT * FROM users WHERE email ~ '@example\.org$'</code></td><td><code>get users where email like '%@example.org'</code></td><td><code>~</code> is <i>contains</i>, not a regular expression (<a href="#tilde">below</a>)</td></tr>
@@ -442,9 +446,12 @@ SQL requires of <code>DISTINCT</code>. Over an aggregating list whose keys
 it lists it changes nothing, and <code>DISTINCT ON</code> is refused:
 <code>first(name by signup)</code> is the row of each key it asks for.
 <code>ORDER BY 2</code> and <code>GROUP BY 1</code> name the list's items
-by their places — written with <code>BY</code>, as SQL writes them: in
-FennecQL's <code>order 1</code> and <code>group 1</code> the number is a
-key, as it always was. Over <code>*</code>, whose places the parser
+by their places — written with <code>BY</code>, as SQL writes them, a
+<code>get</code>'s <code>order by 2</code> too: in FennecQL's <code>order
+1</code> and <code>group 1</code> the number is a key, as it always was.
+Any other value alone is no key and is refused, the same in every row: a
+text (<code>ORDER BY 'name'</code>), a parameter, a <code>NULL</code>.
+Over <code>*</code>, whose places the parser
 reading no schema cannot count, a number is refused, saying to name the
 columns; one naming an aggregate as a group's key is refused as SQL
 refuses it.</p>

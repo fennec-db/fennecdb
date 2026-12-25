@@ -128,10 +128,10 @@ set jobs {owner: $1} where run_at &lt;= now() order run_at asc limit $2 returnin
 
 <details class="deep"><summary>How a limit or offset parameter is read</summary>
 <p>The statement keeps the parameter, so what reads a statement by its
-shape reads <code>limit $2</code> as a limit: <code>count</code> and an
-aggregate without <code>group</code> refuse <code>offset $1</code> as they
-refuse <code>offset 5</code>, and a sync replica refuses a synced
-<code>set … limit $1</code> as it refuses <code>limit 1</code>. What reads
+shape reads <code>limit $2</code> as a limit: <code>count</code> refuses
+<code>offset $1</code> as it refuses <code>offset 5</code>, and a sync
+replica refuses a synced <code>set … limit $1</code> as it refuses
+<code>limit 1</code>. What reads
 it by its number reads the number it is handed: a long read is <a
 href="/docs/concepts#single-writer">pinned</a> or not by the page it asks
 for, as a number written is. <code>/_stats/statements</code> counted a page size

@@ -1272,7 +1272,7 @@ pub fn parse_group_list(src: &str) -> Result<Vec<Expr>> {
         def: None,
         noting: Noting::off(),
     };
-    let list = p.group_list()?;
+    let list = p.group_list(false)?;
     if !p.ended() {
         return p.err("a group list ends where the text does");
     }
@@ -3393,8 +3393,7 @@ impl Parser {
                      // is the collection.
         let mut list = SelectList::default();
         // SQL's `select distinct a, b`: each row of the list once, a group
-        // of its items (`distinct`). In `in (select distinct ...)` it
-        // changes nothing, and is passed over.
+        // of its items (`distinct`).
         let mut distinct = false;
         // The word before `distinct`, which the `skip` above stepped past:
         // no `Eof`, the last token, stands before a word. And the token
@@ -3408,7 +3407,7 @@ impl Parser {
             );
         if listed {
             self.skip();
-            distinct = self.subqueries == 0;
+            distinct = true;
             // Read as a list of one field named `distinct` before SQL was,
             // which SQL refuses.
             if self.peek_kw("from") {
@@ -3543,9 +3542,10 @@ impl Parser {
         Ok(f)
     }
 
-    /// SQL's `order by 2` and `group by 1`: the list's second item and its
-    /// first, where SQL's order names the list -- a number there was a
-    /// key the same in every row, which ordered nothing.
+    /// `order by 2` and `group by 1`: the list's second item and its first,
+    /// where `by` was written -- a number there was a key the same in every
+    /// row, which ordered nothing: SQL's order first, then a `get`'s `select
+    /// a order by 1`, the word deciding and not the statement's order.
     #[inline(never)]
     fn ordinals(&self, sel: &mut Select, (group_by, order_by): (bool, bool)) -> Result<()> {
         // The list's names read in place: a copy of them was made for
@@ -3571,10 +3571,11 @@ impl Parser {
             };
             match name {
                 Some(name) => Ok(name.clone()),
-                None if len == 0 => self.err(format!(
+                // A `get`'s list may be on the next line.
+                None if len == 0 => Err(self.taught(&format!(
                     "a key `{n}` names an item of the list by its place, and `*` names none: \
                      name the columns, or order by the field"
-                )),
+                ))),
                 None => self.err(format!(
                     "a key `{n}` names an item of the list by its place, and the list holds {len}"
                 )),
@@ -3616,6 +3617,8 @@ impl Parser {
         sql: bool,
         mut seen: u32,
     ) -> Result<Statement> {
+        // Whether the list came first, SQL's order.
+        let listed = seen != 0;
         let mut sel = Select {
             collection,
             project: list.project,
@@ -3640,7 +3643,7 @@ impl Parser {
                     // FennecQL's `group 1`, written before SQL was read,
                     // keeps its tree.
                     by.0 |= self.peek_kw("by");
-                    sel.group = self.group_list()?;
+                    sel.group = self.group_list(true)?;
                 }
                 Clause::Having => sel.having = Some(self.condition()?),
                 Clause::Where => sel.filter = Some(self.condition()?),
@@ -3663,7 +3666,7 @@ impl Parser {
                 }
                 Clause::Order => {
                     by.1 |= self.peek_kw("by");
-                    self.order_list(&mut sel.order)?;
+                    self.order_list(&mut sel.order, true)?;
                 }
                 Clause::Count => sel.count = true,
                 Clause::Limit => sel.limit = Some(self.count("limit")?),
@@ -3707,9 +3710,29 @@ impl Parser {
                 return Err(self.alias(&w.to_ascii_lowercase()));
             }
         }
-        if sql {
+        // SQL pages the one row an aggregate with no `group` answers, where
+        // the clauses here pick the rows it folds: `select count(*) from docs
+        // limit 1`, written by habit, counted one. FennecQL's `select avg(km)
+        // order at desc limit 50` is that reading, and SQL has none of it.
+        let paged = sel.limit.is_some() || !sel.offset.is_zero();
+        let folded = !sel.aggregate.is_empty() && sel.group.is_empty() && sel.order.is_empty();
+        if listed && paged && folded && !crate::stored() {
+            return Err(self.taught(
+                "`limit` beside an aggregate with no `group` picks the rows it folds, where SQL \
+                 pages its one row: leave it out",
+            ));
+        }
+        // A stored definition's `get ... order by 1` keeps its key.
+        if (by.0 || by.1) && (sql || !crate::stored()) {
             self.ordinals(&mut sel, by)?;
         }
+        // In a subquery `distinct` changes nothing but which rows a page
+        // counts: with a `limit` or an `offset` it is the group it is
+        // outside one, and without them it is passed over -- and where a
+        // ranking orders them, whose best rows are what the page is of: a
+        // group of the matches is in its keys' order, and a `near` has none.
+        let distinct = distinct
+            && (self.subqueries == 0 || paged && !crate::stored() && !crate::join::ranked(&sel));
         if let Some(from) = from {
             // A join's terms laid out again, held to the levels left under
             // where this `get` stands -- an inner one's under its `in` --
@@ -3989,9 +4012,10 @@ impl Parser {
     /// `order year desc, title asc` -- keys in priority order. Over groups a
     /// key may be an aggregate, `order sum(total) desc`, named by its column.
     /// Any other expression is a key worked out of each row: `order
-    /// distance(loc, $1)`, `order price * qty desc`.
-    fn order_list(&mut self, out: &mut Vec<Sort>) -> Result<()> {
-        self.eat_kw("by");
+    /// distance(loc, $1)`, `order price * qty desc`. `listed`: a `get`'s,
+    /// whose `by 1` is an item of its list ([`Self::ordinals`]).
+    fn order_list(&mut self, out: &mut Vec<Sort>, listed: bool) -> Result<()> {
+        let number = !self.eat_kw("by") || listed;
         loop {
             // A field, or an aggregate of one, by the name it answers
             // under -- what a key was before it could be an expression.
@@ -4003,6 +4027,7 @@ impl Parser {
             if self.alone(ti) {
                 return Err(self.quoted(ti));
             }
+            self.keyed(&e, number)?;
             let (field, expr) = match e {
                 Expr::Field(f) => (f, None),
                 e @ Expr::Call(..) if e.aggregate_name().is_some() => match label_of(&e) {
@@ -4047,6 +4072,34 @@ impl Parser {
             self.skip();
         }
         Ok(())
+    }
+
+    /// `e`, a key of an `order` or a `group`, reads the row: a value alone
+    /// is refused, the same in every one of them. `order by $1` given `price
+    /// desc` answered a page that looked sorted, and `del docs order 'a'
+    /// limit 1` deleted the first row by its `id`. A whole number is a key
+    /// where `number` says so -- FennecQL's `order 1`, as it always was,
+    /// and a `get`'s `order by 1`. A stored definition's text reads as it
+    /// did (`crate::stored`).
+    #[inline(always)]
+    fn keyed(&self, e: &Expr, number: bool) -> Result<()> {
+        match e {
+            Expr::Lit(Value::Int(_)) if number => Ok(()),
+            Expr::Lit(_) | Expr::Param(_) => self.unkeyed(),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::keyed`]'s refusal, out of line.
+    #[cold]
+    #[inline(never)]
+    fn unkeyed(&self) -> Result<()> {
+        match crate::stored() {
+            true => Ok(()),
+            false => {
+                Err(self.taught("a value alone is no key, the same in every row: name the field"))
+            }
+        }
     }
 
     /// pgvector's `emb <-> $1` as an order's key, the field on either side:
@@ -4167,11 +4220,11 @@ impl Parser {
                     }
                     (l.project, l.aggregate) = (list.project, list.aggregate);
                 }
-                Clause::Group => l.group = self.group_list()?,
+                Clause::Group => l.group = self.group_list(false)?,
                 Clause::Having => l.having = Some(self.condition()?),
                 Clause::Where => l.filter = Some(self.condition()?),
                 Clause::Order => {
-                    self.order_list(&mut l.order)?;
+                    self.order_list(&mut l.order, false)?;
                     if l.order.iter().any(crate::join::sort_is_distance) {
                         return self.err("a `lookup` level orders its children by fields");
                     }
@@ -4308,16 +4361,19 @@ impl Parser {
     }
 
     /// `group symbol, bucket(at, 1m)`: the keys, each an expression over the
-    /// row or a name the select list gives an item.
-    fn group_list(&mut self) -> Result<Vec<Expr>> {
-        self.eat_kw("by");
+    /// row or a name the select list gives an item. `listed` as
+    /// [`Self::order_list`]'s.
+    fn group_list(&mut self, listed: bool) -> Result<Vec<Expr>> {
+        let number = !self.eat_kw("by") || listed;
         let mut out = Vec::new();
         loop {
             let ti = self.i;
-            out.push(self.expr()?);
+            let e = self.expr()?;
             if self.alone(ti) {
                 return Err(self.quoted(ti));
             }
+            self.keyed(&e, number)?;
+            out.push(e);
             if !matches!(self.peek(), Tok::Comma) {
                 return Ok(out);
             }
@@ -4536,7 +4592,7 @@ impl Parser {
                     filter = Some(e?);
                 }
                 Clause::Order => {
-                    self.order_list(&mut pick.order)?;
+                    self.order_list(&mut pick.order, false)?;
                     if pick.order.iter().any(crate::join::sort_is_distance) {
                         return self.err(
                             "pgvector's distance ranks a `get`: `where id in (get ... near \
