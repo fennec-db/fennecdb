@@ -306,6 +306,8 @@ These are deliberate. The [server](https://fennecdb.com/docs/server),
 - **An empty token is no token.** A variable set empty is unset, and an
   empty token flag, JWT secret file or key file is refused at the start, so
   an unset variable in a deployment cannot be read as a token of no length.
+  A variable that is not text (UTF-8) is refused too, never read as unset: a
+  server given a token of raw bytes would ask for none.
 - **An expired token is told so, and that is all.** The answer is 401 with
   the code `token_expired`; the server keeps no list of revoked tokens, so
   signing out a token before its `exp` is the issuer's to do.

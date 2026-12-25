@@ -38,7 +38,8 @@ were sent it (`standbys_sent`). A move left before its flip -- its router
 stopped, its source never hearing its thaw -- is undone by the router
 leading the directory, never left to an operator, as its nodes answer
 (`undo_moves`: at its start, each look on a thread of its own, each repair),
-under the tenant's claim, so never one under way: the placement stays marked moving,
+under the tenant's claim, so never one under way, an operation waiting the
+look out: the placement stays marked moving,
 `moving_to` naming the move and its target (`place_moving`, `OwnMove`),
 until the source says it is thawed (a 404 too, but where its target holds
 the image: the only copy, or the live primary), its image then taken back
@@ -349,5 +350,4 @@ read-only; the router fails and names a tenant its merge cannot hold
 exactly, and refuses (413) past its bounds, never cuts. It is one audit
 `admin` line, the router's: each `/_shard/` arm marks its route
 (`audit::admin_route`), and a node's read takes the mark back in its own
-arm (`audit::admin_read`). Each arm has its line in `read_whole`, which
-refuses (400) what it does not read.
+arm (`audit::admin_read`). `read_whole` refuses what an arm's line lacks.

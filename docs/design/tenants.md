@@ -1116,7 +1116,16 @@ standby router leads from its promotion and its next look finds the moves of
 the router it took over from. Each node is asked its health before the
 tenant's claim is taken:
 held through a call to a node cut off, the claim would keep a failover from
-the tenant. A claim held is a move under way, passed over. A move, or an
+the tenant. One that answers its health is asked for the thaw under it, and
+an operation asked for in those milliseconds waits the look out, 5 s at most
+(`claim`, `LOOK_HELD`): nobody asked for the look, and at one a second it met
+the failover by hand its own move's failure had called for, which answered
+502 and left the tenant on the node cut off -- once in CI, in
+`a_pairs_source_left_frozen_and_failed_over_is_its_standbys_copy_again`,
+held by `a_failover_by_hand_waits_for_the_look_holding_its_tenant`. A
+failover on a lease does not wait: its node's other tenants are down with
+this one, and it comes back to it as to any held (`fail_over_held`). A claim
+held is a move under way, passed over. A move, or an
 export, of a tenant left so undoes it first, and so does the thaw a global
 router asks of a region's (`thaw_held`), which sent past it opened the source
 by no rule and left the image unnamed; a delete and a failover, which

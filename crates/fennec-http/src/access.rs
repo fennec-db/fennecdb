@@ -1442,7 +1442,10 @@ impl Access {
         };
         match seconds("exp") {
             Some(exp) if now as f64 >= exp => return Err(EXPIRED_WHY),
-            Some(exp) if self.demands.max_age.is_some_and(|m| exp > (now + m) as f64) => {
+            // Summed past a `u64`, an age no token reaches refused every one.
+            Some(exp)
+                if (self.demands.max_age).is_some_and(|m| exp > now.saturating_add(m) as f64) =>
+            {
                 return Err("the token's exp is further ahead than this server takes")
             }
             None if self.demands.require_exp => {
@@ -5919,6 +5922,11 @@ mod tests {
             capped.verify(&far, 1_000).unwrap_err(),
             "the token's exp is further ahead than this server takes"
         );
+        let most = access("").demanding(Demands {
+            max_age: Some(u64::MAX),
+            ..Demands::default()
+        });
+        assert!(most.verify(&far, 1_000).is_ok());
     }
 
     /// A token's `exp` and `nbf` are numbers (RFC 7519): as anything else

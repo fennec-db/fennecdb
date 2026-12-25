@@ -2765,6 +2765,41 @@ fn a_source_left_frozen_and_failed_over_is_its_tenants_replica_again() {
     assert_eq!(p1.seen("/acme/thaw "), 1, "thawed where it is not placed");
 }
 
+/// That source's node failed over by hand as one of the router's own looks
+/// at the move holds the tenant, one a second for a minute after the move
+/// failed: the failover waits for the look and is done. Refused as beside
+/// another operation, it answered 502 with the tenant left where it was, to
+/// whoever asked in those milliseconds.
+#[test]
+fn a_failover_by_hand_waits_for_the_look_holding_its_tenant() {
+    let (n1, n2, n3) = (node("lh1"), node("lh2"), node("lh3"));
+    let p1 = Proxy::to(n1.port);
+    let (port, router) = router_over(Directory::in_memory(), true);
+    put_node(port, "n1", &p1.addr, "lh1", "");
+    put_node(port, "n2", &format!("127.0.0.1:{}", n2.port), "lh2", "");
+    put_node(port, "n3", &format!("127.0.0.1:{}", n3.port), "lh3", "");
+    create_acme(port);
+    assert_eq!(placed(port, "acme"), ("n1".into(), Some("n2".into())));
+    reads(n2.port, "acme", "get notes select title", "\"one\"");
+    n3.tenants.create("acme").unwrap();
+    // The move's own thaw is cut, and the next look's stands in the proxy.
+    p1.arm("/acme/thaw ", Act::Cut, 1);
+    p1.arm("/acme/thaw ", Act::Hold, usize::MAX);
+    let (status, body) = move_acme(port, "n3");
+    assert_eq!(status, 409, "{body}");
+    p1.wait_holding();
+    let asked = std::thread::spawn(move || call(port, "POST", "/_shard/nodes/n1/failover", ""));
+    until("the failover did not wait for the look", || {
+        assert!(!asked.is_finished(), "answered beside the look");
+        router.claims_waiting() == 1
+    });
+    p1.release();
+    let (status, body) = asked.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(placed(port, "acme").0, "n2");
+    assert_eq!(write_acme(port, "two").0, 200);
+}
+
 /// `name`, at `addr`, recorded with the standby `with`: the answer.
 fn pair(port: u16, name: &str, addr: &str, tag: &str, with: &str) -> String {
     let body =

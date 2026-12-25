@@ -55,7 +55,7 @@
 use crate::crypto::{b64_decode, ct_eq, sha256, HmacKey};
 use crate::http::{Method, Request, Response};
 use crate::replication::{Feed, SENT_WAIT};
-use crate::{held, Config};
+use crate::{given, held, Config};
 use fennec_core::engine::{Event, Took};
 use fennec_core::prelude::*;
 use std::net::IpAddr;
@@ -261,7 +261,9 @@ impl Hooks {
     /// base64, a tolerance of none or past an hour, a `keep` shorter than
     /// a day or not past twice the tolerance and [`SKEW_MS`], a `key` on a
     /// hook not `github`'s or other than `body`, a `max-body` past
-    /// `max_body`. Never a word of the line, so never a secret's value.
+    /// `max_body`, a byte order mark before the text or a secret
+    /// ([`given::unmarked`]). Never a word of the line, so never a secret's
+    /// value.
     /// Refused too where the system's randomness cannot be read: a stand-in
     /// key is never the clock's.
     pub fn read(
@@ -269,6 +271,7 @@ impl Hooks {
         secret: impl Fn(&str) -> std::io::Result<Vec<u8>>,
         max_body: usize,
     ) -> std::result::Result<Hooks, String> {
+        given::unmarked(text.as_bytes()).map_err(|why| format!("the hooks file {why}"))?;
         let stand_in = stand_in()?;
         let mut hooks: Vec<Hook> = Vec::new();
         for (n, line) in text.lines().enumerate() {
@@ -441,8 +444,9 @@ fn compared(mac: &[u8; 32], sig: &[u8; 32]) -> bool {
 /// The hook a hooks file's line `words` makes, beside the `hooks` read
 /// before it, or what is wrong with it. `kept`: a set a node kept -- its
 /// sidecar, or one installed whole, as a router copies and moves one --
-/// whose `key delivery` is read and marked ([`Hook::delivery`]) where a
-/// line and a hook's `PUT` are refused it.
+/// whose `key delivery` is read and marked ([`Hook::delivery`]), and a
+/// secret behind a byte order mark read as it was taken, where a line and a
+/// hook's `PUT` are refused them.
 pub(crate) fn hook_of(
     words: &[&str],
     hooks: &[Hook],
@@ -473,11 +477,18 @@ pub(crate) fn hook_of(
         let mut raw = secret(f).map_err(|_| "could not read a secret file it names")?;
         let written = written(&raw);
         short |= crate::too_short(written.len());
-        let key = secret_of(scheme, written).map(|mut s| {
-            let key = HmacKey::new(&s);
-            crate::crypto::wipe(&mut s);
-            key
-        });
+        // An editor's mark before it is none of the secret its sender signs
+        // with: taken with it, no event of the hook verified.
+        let key = match given::unmarked(written) {
+            Err(_) if !kept => {
+                Err("a secret begins with a byte order mark: save its file as UTF-8 without one")
+            }
+            _ => secret_of(scheme, written).map(|mut s| {
+                let key = HmacKey::new(&s);
+                crate::crypto::wipe(&mut s);
+                key
+            }),
+        };
         // The secret as its file or its `PUT` gave it, and decoded: the
         // key holds what a MAC needs, and wipes it as it drops.
         crate::crypto::wipe(&mut raw);
@@ -2363,6 +2374,14 @@ mod tests {
             ("a stripe file:x max-body 2M\n", "--max-body"),
             ("a stripe file:x max-body lots\n", "is a size"),
             ("a stripe file:x keep 30d keep 31d\n", "given twice"),
+            (
+                "a github file:\u{feff}x\n",
+                "a secret begins with a byte order",
+            ),
+            (
+                "a stripe file:x file:\u{feff}y\n",
+                "begins with a byte order mark",
+            ),
             ("a stripe file:x keep\n", "expects a value"),
             ("a stripe file:x keep 30d often 1\n", "an option is"),
             ("a stripe\n", "one secret file, or two"),
@@ -2380,6 +2399,10 @@ mod tests {
             }
         }
         assert!(refused_at("\n\na stripe\n").starts_with("hooks file line 3: "));
+        assert_eq!(
+            refused_at("\u{feff}# hooks\na stripe file:x\n"),
+            "the hooks file begins with a byte order mark: save it as UTF-8 without one"
+        );
         // `keep` against the tolerance: twice it and a minute is short by
         // nothing, which the floor of a day covers for every tolerance.
         let h = hooks("a stripe file:x\nb github file:y key body keep 1d\n# a comment\n\n");
@@ -2415,6 +2438,9 @@ mod tests {
         );
         let other = made("a stripe file:x key delivery", true).err().unwrap();
         assert!(other.contains("`github` hook's"), "{other}");
+        // A secret kept behind a byte order mark, which a line refuses.
+        assert!(made("a stripe file:\u{feff}x", true).is_ok());
+        assert!(made("a stripe file:\u{feff}x", false).is_err());
     }
 
     #[test]

@@ -307,6 +307,71 @@ fn a_jwt_flag_without_keys_is_refused_at_the_start() {
     }
 }
 
+/// `--jwt-tenant-claim` and `--jwt-unbound-tenants` say which of a node's
+/// tenants a token is for. Taken by a file's server, or one in memory, the
+/// claim was asked of no token -- one naming another tenant read the file --
+/// and the server looked held to it: refused, once the keys are there.
+/// `--mint-token` names a claim's token whatever serves it.
+#[test]
+fn a_tenants_flag_is_refused_where_there_are_no_tenants() {
+    let dir = tmp("providers", "no-tenants");
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy = dir.join("policy.txt");
+    std::fs::write(&policy, POLICY).unwrap();
+    let (file, audit) = (dir.join("app.fennec"), dir.join("audit.log"));
+    let (policy, audit_at) = (policy.to_str().unwrap(), audit.to_str().unwrap());
+    let keyed = ["--jwt-secret", SECRET, "--policy", policy];
+    let claim = &["--jwt-tenant-claim", "org"][..];
+    for flag in [claim, &["--jwt-unbound-tenants"]] {
+        for store in [&["--file", file.to_str().unwrap()][..], &[]] {
+            match try_start(&[&keyed[..], store, flag, &["--audit", audit_at]].concat()) {
+                Ok(s) => panic!("{flag:?} over {store:?} was taken, port {}", s.port),
+                Err(log) => assert!(
+                    log.contains(&format!(
+                        "{} says which of a node's tenants a token is for",
+                        flag[0]
+                    )) && log.contains("give --dir"),
+                    "{flag:?} over {store:?}: {log}"
+                ),
+            }
+            assert!(!file.exists() && !audit.exists(), "{flag:?}: a file made");
+        }
+        let node = dir.join("node");
+        start(&[&keyed[..], &["--dir", node.to_str().unwrap()], flag].concat());
+    }
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fennec-server"))
+        .args(["--jwt-secret", SECRET, "--jwt-tenant-claim", "org"])
+        .args(["--sync", "always", "--mint-token", r#"{"sub":"ada"}"#])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
+/// What the start line says a request needs: `[jwt]` where a server takes
+/// JSON Web Tokens and has no token of its own, which said `[no auth]` and
+/// answered a request with none 401.
+#[test]
+fn the_start_line_says_a_server_takes_jwts() {
+    let dir = tmp("providers", "said");
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy = dir.join("policy.txt");
+    std::fs::write(&policy, POLICY).unwrap();
+    let keyed = ["--jwt-secret", SECRET, "--policy", policy.to_str().unwrap()];
+    let word = |s: &Server| {
+        let log = s.log.lock().unwrap().clone();
+        let line = log.lines().find(|l| l.contains("listening on: "));
+        let (_, word) = line.expect(&log).rsplit_once("  ").unwrap();
+        word.to_string()
+    };
+    let s = start(&keyed);
+    assert_eq!(word(&s), "[jwt]");
+    assert_eq!(s.http().ask("GET", "/_schema", "").status, 401);
+    let s = start(&[&keyed[..], &["--http-token", "tok", "--http-read-only"]].concat());
+    assert_eq!(word(&s), "[token, read only]");
+    assert_eq!(word(&start(&[])), "[no auth]");
+}
+
 /// `--jwt-keys` with no `--jwt-issuer` says at the start that it takes any
 /// token the keys sign: Firebase's keys sign every project's.
 #[test]
