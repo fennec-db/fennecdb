@@ -320,12 +320,13 @@ extension Value {
     /// The value as JSON, to be sent: a NaN or an infinity in it is refused,
     /// by the name of the member holding it. Sent as `null` it was a null
     /// nobody wrote, over the value it was stored on, and in a filter the
-    /// rows whose field is null.
+    /// rows whose field is null. So is what is no value (`noValue`), which a
+    /// text's parameters meet here alone.
     func sent() throws -> String {
         var out = ""
-        var bad: (String, Double)?
+        var bad: FennecError?
         write(into: &out, "value", &bad)
-        if let bad { throw Value.refusal(bad.0, bad.1) }
+        if let bad { throw bad }
         return out
     }
 
@@ -349,26 +350,27 @@ extension Value {
     }
 
     func write(into out: inout String) {
-        var bad: (String, Double)?
+        var bad: FennecError?
         write(into: &out, "", &bad)
     }
 
-    /// Writes the value, noting the first number JSON cannot carry with the
-    /// member it stands in, or `what`: one walk, as each value meets it.
-    private func write(into out: inout String, _ what: String, _ bad: inout (String, Double)?) {
+    /// Writes the value, noting the refusal of the first thing in it that is
+    /// not to be sent, a number by the member it stands in, or `what`: one
+    /// walk, as each value meets it.
+    private func write(into out: inout String, _ what: String, _ bad: inout FennecError?) {
         switch self {
         case .null: out += "null"
         case .bool(let b): out += b ? "true" : "false"
         case .int(let n): out += String(n)
         case .double(let d):
-            if !d.isFinite { bad = bad ?? (what, d) }
+            if !d.isFinite { bad = bad ?? Value.refusal(what, d) }
             out += Value.number(d)
         case .string(let s): Value.quote(s, into: &out)
         case .floats(let f):
             out += "["
             for (i, x) in f.enumerated() {
                 if i > 0 { out += "," }
-                if !x.isFinite { bad = bad ?? (what, Double(x)) }
+                if !x.isFinite { bad = bad ?? Value.refusal(what, Double(x)) }
                 out += Value.number(x)
             }
             out += "]"
@@ -380,6 +382,7 @@ extension Value {
             }
             out += "]"
         case .object(let r):
+            if bad == nil, let no = noValue { bad = no }
             out += "{"
             for (i, (k, v)) in zip(r.keys, r.values).enumerated() {
                 if i > 0 { out += "," }

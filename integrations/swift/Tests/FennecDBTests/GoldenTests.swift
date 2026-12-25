@@ -414,6 +414,35 @@ import Testing
         #expect(try docs.where(.and([])).toFennecQL().text == "get docs where owner = $1")
     }
 
+    /// Inside a value there is no text for them to be, nor as a filter's:
+    /// a json field held the object each is made of, its NUL key and all,
+    /// and `run` sent it as any other.
+    @Test func whatIsTheStatementsTextIsNoValue() async throws {
+        let db = try Fennec.memory()
+        try await db.execute("create collection docs (n int, at timestamp, tags [text], meta json)")
+        let docs = try db.from("docs")
+        #expect(try await docs.insert(["id": 1, "n": 1] as Value) == 1)
+        let kept = try await db.query("get docs")
+        for (v, what) in noValues {
+            let words = FennecError.builder("this object cannot be used as a fennecdb value (\(what))")
+            let made: [() async throws -> Any] = [
+                { try docs.toInsert(["meta": [v]] as Value) },
+                { try docs.where("id", 1).toUpdate(["meta": ["at": v]] as Value) },
+                { try docs.where("tags", "has", [v]).toDelete() },
+                { try docs.near("v", [v]).toFennecQL() },
+                { try await db.run("put docs {id: 1, meta: $1}", v) },
+                { try await db.run("put docs $1", [["id": 1, "meta": [v]]] as Value) },
+            ]
+            for (i, make) in made.enumerated() { await #expect(throws: words, "\(i)") { _ = try await make() } }
+        }
+        #expect(throws: FennecError.builder("this object cannot be used as a fennecdb value (an expr() where a plain value goes)")) {
+            try docs.where("at", ">=", .expr("now()") as Value).toDelete()
+        }
+        #expect(try await db.query("get docs") == kept)
+        #expect(try await docs.where("id", 1).update(["n": .inc(1), "at": .expr("now()")] as Value) == 1)
+        try await db.close()
+    }
+
     @Test func aQueryIsAValueToBranchFrom() throws {
         let b = try Query.from("articles").where("year", ">=", 2024)
         #expect(try b.toFennecQL().text == "get articles where year >= $1")

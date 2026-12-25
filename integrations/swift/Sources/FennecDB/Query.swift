@@ -132,6 +132,18 @@ extension Value {
         else { return nil }
         return (id, value)
     }
+
+    /// The refusal of what `param`, `inc` and `expr` make where a plain value
+    /// goes, in every builder's words (builder-golden.json); nil for any other
+    /// value. There it would go out as the object it is made of, its NUL key
+    /// and all: a param is bound where a whole value stands, never from inside
+    /// a list or a json value, and the others are the statement's text.
+    var noValue: FennecError? {
+        guard case .object(let r) = self, r.keys.first == Value.computedKey, let kind = r[Value.computedKey]?.string
+        else { return nil }
+        let what = kind == "param" ? "a param() inside a value" : "an \(kind)() where a plain value goes"
+        return .builder("this object cannot be used as a fennecdb value (\(what))")
+    }
 }
 
 /// A select-list item or a group key: a name -- a field, a path into a json
@@ -408,7 +420,14 @@ enum Builder {
             out += pieces[i] + bind.bind(params[i], what)
         }
         guard pieces.count - 1 == params.count else { throw FennecError.builder("expr(): too many parameters given") }
-        return out + pieces[pieces.count - 1]
+        return ended(out + pieces[pieces.count - 1])
+    }
+
+    /// A `raw`'s or an `expr`'s text, a comment at its end closed with its
+    /// line: over what the builder writes after it, it took an update's
+    /// `require`, and the parenthesis a `raw` stands in.
+    static func ended(_ text: String) -> String {
+        text.contains("--") || text.contains("#") ? text + "\n" : text
     }
 
     static func direction(_ dir: String) throws -> Bool {
@@ -618,11 +637,11 @@ enum Builder {
                 out += pieces[i] + bind.bind(params[i], "raw")
             }
             guard pieces.count - 1 == params.count else { throw FennecError.builder("raw(): too many parameters given") }
-            out += pieces[pieces.count - 1]
+            out = ended(out + pieces[pieces.count - 1])
             // Beside another condition it is one of its own: an `or` in it,
             // bare, took the rows the other had left out -- `del docs where
             // owner = $1 and x = $2 or x = $3` was every owner's -- and a
-            // clause or a comment in it ends at the parenthesis.
+            // clause in it is refused where the parenthesis closes.
             return parent == nil ? out : "(\(out))"
         }
     }
@@ -705,17 +724,19 @@ final class Binder {
         return at
     }
 
-    /// A `param` -- or an `inc` or an `expr` -- inside a list or a json
-    /// value would go out as the object it is made of, its NUL key and its
-    /// id, as a value: each is bound where a whole value stands, and refused
-    /// from inside one, a param in every builder's words
-    /// (builder-golden.json). A NaN or an infinity is refused by its field
-    /// here, which `Value.sent` does not know.
+    /// What is no value (`Value.noValue`), itself or inside a list or a json
+    /// value; a NaN and an infinity are refused by their field here, which
+    /// `Value.sent` does not know.
     private func refuseInside(_ v: Value, _ what: String) {
         let members: [Value]
         switch v {
         case .array(let list): members = list
-        case .object(let r): members = Array(r.values)
+        case .object(let r):
+            if let no = v.noValue {
+                refused = refused ?? no
+                return
+            }
+            members = Array(r.values)
         default:
             if let n = v.unsendable { refused = refused ?? Value.refusal(what, n) }
             return
@@ -723,11 +744,6 @@ final class Binder {
         for m in members {
             // A list of numbers is a vector's, hundreds of them.
             if case .double(let d) = m, d.isFinite { continue }
-            if case .object(let r) = m, let kind = r[Value.computedKey]?.string {
-                let what = kind == "param" ? "a param() inside a value" : "\(kind)() inside a value"
-                refused = refused ?? FennecError.builder("this object cannot be used as a fennecdb value (\(what))")
-                return
-            }
             refuseInside(m, what)
         }
     }

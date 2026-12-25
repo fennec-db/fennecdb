@@ -36,7 +36,7 @@ public struct Call: Sendable {
     public static func call(_ name: String, _ args: (any FennecValue)? = nil, claims: (any FennecValue)? = nil) throws -> Call {
         guard valid(name) else { throw FennecError.builder("invalid statement name: \(Builder.quote(name))") }
         return Call(
-            name: name, args: try given(args, "arguments", "argument"), claims: try given(claims, "claims", "claim"))
+            name: name, args: try given(args, "arguments"), claims: try given(claims, "claims"))
     }
 
     /// The engine's rule (`named::valid_name`), a path segment with nothing
@@ -50,27 +50,22 @@ public struct Call: Sendable {
     private static func letter(_ b: UInt8) -> Bool { (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) }
 
     /// The arguments or the claims: an object of values by name, or none.
-    private static func given(_ v: (any FennecValue)?, _ what: String, _ one: String) throws -> Value? {
+    private static func given(_ v: (any FennecValue)?, _ what: String) throws -> Value? {
         guard let v else { return nil }
         let value = try v.fennecValue()
         switch value {
         case .null: return nil
-        case .object: try refuseComputed(value, one); return value
+        case .object: try refuseComputed(value); return value
         default: throw FennecError.builder("a call's \(what) are an object of values by name")
         }
     }
 
-    /// `inc` and `expr` read the row a write changes: a call has none, and
-    /// the object they are would go to the server as a member by that name.
-    private static func refuseComputed(_ v: Value, _ one: String) throws {
+    /// `inc` and `expr` read the row a write changes, and a call has none.
+    private static func refuseComputed(_ v: Value) throws {
+        if let no = v.noValue { throw no }
         switch v {
-        case .object(let r):
-            if r[Value.computedKey] != nil {
-                throw FennecError.builder("this object cannot be used as a fennecdb value (\(one))")
-            }
-            for member in r.values { try refuseComputed(member, one) }
-        case .array(let list):
-            for member in list { try refuseComputed(member, one) }
+        case .object(let r): for member in r.values { try refuseComputed(member) }
+        case .array(let list): for member in list { try refuseComputed(member) }
         default: break
         }
     }
