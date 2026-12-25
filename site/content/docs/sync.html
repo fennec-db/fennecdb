@@ -127,7 +127,12 @@ server applies. It cannot be "the latest 100": <code>order</code>,
 <code>limit</code>, <code>offset</code> and <code>count</code> are
 refused, and so is <code>lookup</code>: a shape is one collection's. An
 <code>in</code> takes each text it lists whole, a comma or a bracket in it
-its own: <code>{ author: { in: ['Doe, Jane'] } }</code> is one author.</p>
+its own: <code>{ author: { in: ['Doe, Jane'] } }</code> is one author. A
+<code>like</code> is SQL's pattern, <code>{ title: { like: 'old%' } }</code>,
+and a <code>contains</code>, or <code>~</code>, finds its text anywhere in
+the field, whatever the case. The server reads a value by its field's type,
+and in a <code>json</code> field as JSON: compared with one, the text
+<code>'5'</code> is the number 5.</p>
 
 <p>"The last 100 orders" is two things, and there are two ways to get it:</p>
 

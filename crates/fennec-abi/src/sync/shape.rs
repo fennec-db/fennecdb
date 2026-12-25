@@ -92,7 +92,8 @@ fn rest_op(k: &str) -> Option<&'static str> {
         "<=" | "lte" | "le" => "lte",
         ">" | "gt" => "gt",
         ">=" | "gte" | "ge" => "gte",
-        "~" | "like" | "contains" => "like",
+        "like" => "like",
+        "~" | "contains" => "contains",
         "has" => "has",
         "in" => "in",
         _ => return None,
@@ -138,7 +139,14 @@ fn op(k: &str, v: &Value, field: &str) -> Result<String> {
     let op = rest_op(k)
         .ok_or_else(|| Error::Query(format!("unknown operator `{k}` in shape (field: {field})")))?;
     if op != "in" {
-        return Ok(format!("{op}.{}", scalar(v, field)?));
+        let mut text = scalar(v, field)?;
+        // A shape's `like` is FennecQL's, a builder's too, whose pattern has
+        // no escape: the query string's has, and takes no star bare
+        // (fennec-http's `api::text_test`).
+        if op == "like" {
+            text = text.replace('\\', "\\\\").replace('*', "\\*");
+        }
+        return Ok(format!("{op}.{text}"));
     }
     let items: Vec<Value> = match v {
         Value::List(l) => l.clone(),
@@ -163,17 +171,25 @@ fn op(k: &str, v: &Value, field: &str) -> Result<String> {
 }
 
 /// A value as the list of `in.(..)` holds it: as it is, or, where the
-/// server would read it as something else -- a comma or a bracket in it, a
-/// quote before it, a blank at an end -- in double quotes, a `\` before
-/// each quote and backslash (fennec-http's `api::listed`).
+/// server would read it as something else -- a comma in it, a bracket it
+/// does not both open and close, a bracket or a quote before it, a blank at
+/// an end -- in double quotes, a `\` before each quote and backslash
+/// (fennec-http's `api::listed`).
 /// Bare, `Doe, Jane` was the two values `Doe` and `Jane`: a replica followed
 /// the wrong rows, and said nothing. Quoted only there, so that a server
-/// from before the quotes reads every other list as it did. As
+/// from before the quotes, which looks for the text with them on, reads
+/// every other list as it did, `Smith (Jr)` among them. As
 /// `web/fennec.js` quotes it: a blank is what either's `trim` takes.
 fn listed(v: String) -> String {
     let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
-    let bare = !v.contains([',', '(', ')'])
-        && !v.starts_with(|c| c == '"' || blank(c))
+    let mut open = 0i64;
+    let paired = v.bytes().all(|b| {
+        open += (b == b'(') as i64 - (b == b')') as i64;
+        open >= 0
+    }) && open == 0;
+    let bare = paired
+        && !v.contains(',')
+        && !v.starts_with(|c| c == '"' || c == '(' || blank(c))
         && !v.ends_with(blank);
     match bare {
         true => v,
@@ -313,6 +329,14 @@ mod tests {
             ("Doe, Jane", r#""Doe, Jane""#),
             ("(one)", r#""(one)""#),
             ("one)", r#""one)""#),
+            ("(one", r#""(one""#),
+            ("one (two", r#""one (two""#),
+            ("one) (two", r#""one) (two""#),
+            ("f(a,b)", r#""f(a,b)""#),
+            // Brackets a text opens and closes read bare, before the
+            // quotes too.
+            ("Smith (Jr)", "Smith (Jr)"),
+            ("f(g(a)) (b)", "f(g(a)) (b)"),
             (" padded", r#"" padded""#),
             ("padded\u{85}", "\"padded\u{85}\""),
             ("\u{feff}x", "\"\u{feff}x\""),
@@ -346,6 +370,33 @@ mod tests {
                 ("b".to_string(), "in.(\"\")".to_string()),
             ]
         );
+    }
+
+    /// `like` is SQL's pattern and `contains` what `~` is, as in FennecQL. A
+    /// pattern goes with the query string's escape before what FennecQL's,
+    /// which has none, reads as itself.
+    #[test]
+    fn a_shapes_like_is_a_pattern_and_contains_a_part() {
+        for (op, text, sent) in [
+            ("like", "old%", "like.old%"),
+            ("like", "50*%", r"like.50\*%"),
+            ("like", r"C:\%", r"like.C:\\%"),
+            ("contains", r"50*%\", r"contains.50*%\"),
+            ("~", "old", "contains.old"),
+        ] {
+            let text = json::to_string(&Value::Text(text.into()));
+            let shape = format!(
+                r#"{{"collection":"t","where":{{"a":{{"{op}":{text}}},"b":{{"not":{{"{op}":{text}}}}}}}}}"#
+            );
+            assert_eq!(
+                params(&shape),
+                [
+                    ("a".to_string(), sent.to_string()),
+                    ("b".to_string(), format!("not.{sent}")),
+                ],
+                "{op} {text}"
+            );
+        }
     }
 
     #[test]

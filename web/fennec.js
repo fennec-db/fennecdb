@@ -2120,7 +2120,7 @@ const REST_OPS = {
   '<=': 'lte', lte: 'lte', le: 'lte',
   '>': 'gt', gt: 'gt',
   '>=': 'gte', gte: 'gte', ge: 'gte',
-  '~': 'like', like: 'like', contains: 'like',
+  '~': 'contains', like: 'like', contains: 'contains',
   has: 'has',
   in: 'in',
 };
@@ -2183,7 +2183,9 @@ function shapeParams(where) {
       }
       return `in.(${v.map((x) => listedValue(restValue(x, field))).join(',') || '""'})`;
     }
-    return `${op}.${restValue(v, field)}`;
+    // FennecQL's pattern, which has no escape: shape.rs says why.
+    const text = restValue(v, field);
+    return `${op}.${op === 'like' ? text.replace(/[\\*]/g, '\\$&') : text}`;
   }
 }
 
@@ -2200,7 +2202,9 @@ function restValue(v, field) {
 
 /** A listed value, quoted where the server would read another: fennec-abi's sync/shape.rs says why. */
 function listedValue(v) {
-  if (!/[,()]|^["\s\u0085]|[\s\u0085]$/.test(v)) return v;
+  let open = 0;
+  for (const c of v) if (open >= 0) open += (c === '(') - (c === ')');
+  if (!open && !/,|^["(\s\u0085]|[\s\u0085]$/.test(v)) return v;
   return `"${v.replace(/["\\]/g, '\\$&')}"`;
 }
 

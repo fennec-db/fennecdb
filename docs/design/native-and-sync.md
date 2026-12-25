@@ -737,7 +737,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 135 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 136 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the
@@ -796,16 +796,33 @@ by a byte.
 (`sync::shape::listed`, `web/fennec.js`'s `listedValue`). A shape's `in`
 goes as `in.(open,new)`, which the server split at every comma: `in: ['Doe,
 Jane']` followed the rows of `Doe` and of `Jane` and none of its own, in
-both runners alike. A text holding a comma or a bracket, beginning with a
-quote or with a blank at an end goes in double quotes, `\` before each
+both runners alike. A text holding a comma or a bracket of no pair,
+beginning with a bracket or a quote, or with a blank at an end goes in
+double quotes, `\` before each
 quote and backslash in it, which the server reads as PostgREST does
 ([http.md](http.md#what-a-route-takes)); so does the empty text where it is
 all the list holds, `in.()` being a list of nothing, and beside another it
-goes bare. No other text is quoted: a server from before the quotes reads a
+goes bare. No other text is quoted, `Smith (Jr)` among them: a server from
+before the quotes reads a
 quote as part of the text, and an app's clients meet it until it is
 upgraded. A blank is what either language's
 trimming takes, so both quote the same texts, one scenario holding every
 kind of them and `web/fennec.sync.test.js` a replica of a live server.
+
+*A shape's `like` is SQL's pattern, its `contains` and `~` a text anywhere*,
+as the query string's are, where all three were contains. The pattern is
+FennecQL's, with no escape, so both runners write a `\` before each `\` and
+`*` of it, which the query string would read as its own.
+
+*A text compared with a whole `json` field is the value JSON reads in it.* A
+shape of `{rank: '5'}` over `rank json` follows the rows of the number 5:
+the query string has no type to read `rank=eq.5` by, and a shape is written
+into one before the client has read the server's schema. Written `"5"` it
+would be the text there and, over a `text` field, a text with quotes. Left
+so and said on the page: quoting it takes the schema at every stream's
+opening in both runners, and a replica kept under the old filter would go on
+from its cursor with the other rows in it; such a field nearly always holds
+an object, and a path into one is no shape's filter.
 
 ## Seeds in parts
 
