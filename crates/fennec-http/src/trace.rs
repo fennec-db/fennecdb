@@ -1029,7 +1029,7 @@ impl Options {
     /// The settings these options and the environment make, or `None` when
     /// no endpoint is named anywhere: tracing stays off.
     pub fn settings(self, service: &str) -> std::result::Result<Option<Settings>, String> {
-        self.settings_from(service, &|k| std::env::var(k).ok())
+        fennec_abi::given::reading(|env| self.settings_from(service, env))?
     }
 
     fn settings_from(

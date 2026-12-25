@@ -48,6 +48,9 @@ macro_rules! log {
 /// server's binary to install before it opens its file.
 pub use fennec_ql::install as install_statement_reader;
 
+/// How a variable is read, for fennec-wire's connection string.
+pub use fennec_abi::given;
+
 pub mod accept;
 pub mod access;
 pub mod admin;

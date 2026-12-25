@@ -451,11 +451,12 @@ pub struct Url {
 impl Url {
     /// Parses the connection string. Without a password `PGPASSWORD` is
     /// used, and without a user `PGUSER` or `USER`; without `sslmode` or
-    /// `sslrootcert`, `PGSSLMODE` and `PGSSLROOTCERT`. Any other parameter
-    /// is refused rather than passed over. No refusal shows the string, nor
-    /// any part of it that may be a password's.
+    /// `sslrootcert`, `PGSSLMODE` and `PGSSLROOTCERT`, each refused where it
+    /// is set and is not text. Any other parameter is refused rather than
+    /// passed over. No refusal shows the string, nor any part of it that may
+    /// be a password's.
     pub fn parse(s: &str) -> Result<Url> {
-        Url::parse_in(s, |name| std::env::var(name).ok())
+        fennec_http::given::reading(|var| Url::parse_in(s, var)).map_err(Error::Query)?
     }
 
     /// [`Url::parse`], libpq's variables read through `var` rather than the
