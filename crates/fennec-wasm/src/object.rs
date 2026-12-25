@@ -63,18 +63,18 @@ impl Held {
     }
 }
 
-/// What the memory keeps room for beside a block that adds, and 8 bytes a row
-/// of the collection holding the most ([`opens_again`]).
+/// What the memory keeps free of what is held as a block that adds lands, and 16
+/// bytes a row of the collection holding the most ([`opens_again`]).
 const TO_OPEN: usize = 8 << 20;
 
 /// Whether what is stored would open again in as much memory. A load holds it
 /// whole as it makes the rest, doubles its lists with all of it there, where
 /// the writes doubled them with half, and lays the ids out again beside the
-/// ids: filled to the memory's end by writes each answered 200, a database of
-/// 2 097 000 small rows did not open in the 64 MiB it was written in, nor one
-/// of 1 916 000 with these 8 MiB alone kept.
+/// ids, in the pieces their doubling left: filled to the memory's end by writes
+/// each answered 200, a database of 2 097 000 small rows did not open in the 64
+/// MiB it was written in, nor one of 1 899 000 with 8 bytes a row kept.
 fn opens_again(db: &Database) -> bool {
-    RESERVE.beside(TO_OPEN.saturating_add(db.most_documents().saturating_mul(8)))
+    RESERVE.spares(TO_OPEN.saturating_add(db.most_documents().saturating_mul(16)))
 }
 
 /// The bytes kept keys take (`_idempotency`).
@@ -160,8 +160,8 @@ pub extern "C" fn fennec_hold(handle: u32, answer: f64, rows: f64, data: f64) {
     });
 }
 
-/// Says the most bytes the module's memory may grow to, which its host makes:
-/// what the memory has room for is known from it without growing.
+/// Says the most bytes the module's memory may grow to, which its host makes
+/// and the module cannot ask ([`opens_again`]).
 #[no_mangle]
 pub extern "C" fn fennec_bound(bytes: f64) {
     RESERVE.bound.store(bytes as usize, Relaxed);

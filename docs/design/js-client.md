@@ -1317,7 +1317,8 @@ that its host says how far it may grow (`Fennec.open`'s `memory`). In the
 crates it is `cfg(all(target_arch = "wasm32", feature = "statements"))`,
 which no other build is, and the page's module holds none of it: built from
 one path before and after, the two are one file but for the line numbers of the
-panics below what `engine.rs` gained, 158 bytes of the 905 705.
+panics below what the shared sources gained, 298 of them in 905 705 bytes: the
+code and every other section are the same to the byte.
 
 *Why the body goes in and the answer comes out.* An object that parsed a
 body in JavaScript and ran its text with `run` lost what JavaScript cannot
@@ -1401,13 +1402,20 @@ in one call and stopped it, at every opening again.
 an application asks, 42 ways, under 20 MiB it stopped 24 times, one filling it.
 
 *What is stored opens again in the memory it was written in.* A block that adds
-is refused 8 MiB short of the end (`TO_OPEN`, `Reserve::beside`): a load holds
-the image whole as it makes the rest, and doubles its lists beside all of it,
-where the writes doubled them beside half. Filled to the end by writes each
-answered 200, a database of 2 097 000 rows of an int, 19.9 MB, stopped the module
-that loaded it. A load is asked at each record as well (`room::reads_on`), and
-refused in words where it has no room. `parity.test.js` fills 32 MiB seven ways,
-each opened again from its journal.
+is refused 8 MiB short of the end, and 16 bytes a row of the largest collection
+(`opens_again`): a load holds what is stored whole as it makes the rest, doubles
+its lists beside all of it, where the writes doubled them beside half, and lays
+the ids out again beside the ids. Filled to the end by writes each answered 200, a
+database of 2 097 000 rows of an int, 19.9 MB, stopped the module that loaded it,
+and with 8 bytes a row kept one of 1 899 000 did not open. What is held is
+counted as it is handed out and given back (`Reserve::counts`), against the bound
+its host says (`fennec_bound`): a load begins anew, so what a heavy statement left
+the memory grown to, or in pieces, says nothing of it. Asked as one free piece of
+8 MiB, a database of 10 MB refused every small write after one statement that
+wrote 20 000 rows again, until it was opened again. A load is asked at each record as well (`room::reads_on`),
+and refused in words where it has no room. `parity.test.js` fills 32 MiB seven
+ways, each opened again from its journal; by script eighteen shapes were, at 24,
+32, 48 and 64 MiB.
 
 A read met the end more often than a write. Each block that adds asks before it
 grows, while a read held what it made of its rows unasked: 65 798 orders, each
@@ -1476,7 +1484,7 @@ A module that stopped is dropped with whatever it held: every later call throws,
 nothing of it can be stored (`persist` throws too), and the database is opened
 again from what was, which holds every write answered before it.
 
-*What it weighs.* 1 276 562 bytes, 557 182 as gzip and 463 526 as brotli,
+*What it weighs.* 1 282 248 bytes, 560 035 as gzip and 465 221 as brotli,
 against 905 705, 377 169 and 311 156 of the page's: named statements, a
 request's reading and its answer's writing, and every language's order (159 KB,
 which a page fetches as it needs it). An object's memory begins at the 2 MiB its

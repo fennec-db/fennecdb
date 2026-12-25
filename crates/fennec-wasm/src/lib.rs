@@ -331,6 +331,10 @@ struct Reserve<A> {
     /// The most the memory may grow to, as `fennec_bound` was told, or 0.
     #[cfg(feature = "object")]
     bound: std::sync::atomic::AtomicUsize,
+    /// The bytes handed out and not given back, each piece as the module's
+    /// allocator rounds it ([`Reserve::counts`]).
+    #[cfg(feature = "object")]
+    used: std::sync::atomic::AtomicUsize,
 }
 
 #[global_allocator]
@@ -345,6 +349,8 @@ impl<A: GlobalAlloc> Reserve<A> {
             given: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "object")]
             bound: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "object")]
+            used: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -421,29 +427,30 @@ impl<A: GlobalAlloc> Reserve<A> {
         }
     }
 
-    /// Whether the memory has `n` bytes in one piece beside the reserve,
-    /// which asking gives up nothing of: made and let go of, and not where
-    /// the memory is that far from its bound, to grow by no more than is
-    /// written.
+    /// Whether what is held takes no more than `n` bytes less than the memory
+    /// may grow to, `true` where no host said how far. What is held, not what
+    /// the memory grew to, or a piece of it free: a statement that wrote 20 000
+    /// rows again left a memory of 64 MiB at its bound with 25 held and no 8
+    /// in one piece, and asked so, no small write landed until the database was
+    /// opened again.
     #[cfg(feature = "object")]
-    pub(crate) fn beside(&self, n: usize) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        if (core::arch::wasm32::memory_size(0) << 16).saturating_add(n) <= self.bound.load(Relaxed)
-        {
-            return true;
-        }
-        let Ok(layout) = Layout::from_size_align(n.max(1), 16) else {
-            return false;
+    pub(crate) fn spares(&self, n: usize) -> bool {
+        let bound = self.bound.load(Relaxed);
+        bound == 0 || self.used.load(Relaxed).saturating_add(n) <= bound
+    }
+
+    /// A piece of `size` bytes more held, or given back: its length after it,
+    /// in eights, sixteen at the least, as dlmalloc keeps one on wasm32. Plain
+    /// loads and stores in the module, which has no threads.
+    #[cfg(feature = "object")]
+    #[inline(always)]
+    fn counts(&self, given: usize, taken: usize) {
+        let whole = |n: usize| match n {
+            0 => 0,
+            n => (n.wrapping_add(11) & !7).max(16),
         };
-        // SAFETY: `layout` is not of size 0, and what `inner` hands out for
-        // it is given back once, as it was made.
-        unsafe {
-            let p = self.inner.alloc(layout);
-            if !p.is_null() {
-                self.inner.dealloc(p, layout);
-            }
-            !p.is_null()
-        }
+        let used = self.used.load(Relaxed).wrapping_add(whole(given));
+        self.used.store(used.wrapping_sub(whole(taken)), Relaxed);
     }
 
     /// Whether the reserve is held, taken now where it was not: at a call
@@ -476,6 +483,8 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
             // SAFETY: the caller's layout, as `GlobalAlloc::alloc` asks.
             let p = unsafe { self.inner.alloc(layout) };
             if !p.is_null() || !self.spend() {
+                #[cfg(feature = "object")]
+                self.counts(if p.is_null() { 0 } else { layout.size() }, 0);
                 return p;
             }
         }
@@ -487,6 +496,8 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
             // SAFETY: as `alloc`'s.
             let p = unsafe { self.inner.alloc_zeroed(layout) };
             if !p.is_null() || !self.spend() {
+                #[cfg(feature = "object")]
+                self.counts(if p.is_null() { 0 } else { layout.size() }, 0);
                 return p;
             }
         }
@@ -494,6 +505,8 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        #[cfg(feature = "object")]
+        self.counts(0, layout.size());
         // SAFETY: the caller's, which this allocator -- `inner` -- made.
         unsafe { self.inner.dealloc(ptr, layout) }
     }
@@ -507,6 +520,10 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
             // leaves `ptr` as it was, asked again.
             let p = unsafe { self.inner.realloc(ptr, layout, new_size) };
             if !p.is_null() || !self.spend() {
+                #[cfg(feature = "object")]
+                if !p.is_null() {
+                    self.counts(new_size, layout.size());
+                }
                 return p;
             }
         }
@@ -534,7 +551,11 @@ pub extern "C" fn fennec_alloc(len: usize) -> *mut u8 {
     // reserve's: a text or an image the memory has no room for is refused
     // before anything runs (`#write`, `#room`), and a page asks whether a
     // seed has room so, the reserve kept for the write (`roomIn`).
-    unsafe { System.alloc(Layout::from_size_align_unchecked(len, 1)) }
+    let p = unsafe { System.alloc(Layout::from_size_align_unchecked(len, 1)) };
+    // Given back through the global allocator, which counts it out.
+    #[cfg(feature = "object")]
+    RESERVE.counts(if p.is_null() { 0 } else { len }, 0);
+    p
 }
 
 /// Frees a `fennec_alloc` buffer or a returned one.
