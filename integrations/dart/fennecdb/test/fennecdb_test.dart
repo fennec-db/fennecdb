@@ -694,6 +694,7 @@ void main() {
       List<List<double>> lists() => [
             Float32List.sublistView(from, 1),
             from.sublist(1),
+            from.sublist(1).asUnmodifiableView(),
             Float64List.fromList(from.sublist(1)),
             [...from.sublist(1)],
           ];
