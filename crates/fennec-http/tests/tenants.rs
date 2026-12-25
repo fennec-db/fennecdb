@@ -442,6 +442,41 @@ fn a_move_holds_its_source_over_a_restart_of_the_node() {
     }
 }
 
+/// The admin's `schema` is a write of the tenant's as any is: refused, to
+/// come back, while a move holds it frozen. It asked the node's lease alone,
+/// and landed on a move's source after its export, lost at the flip.
+#[test]
+fn a_frozen_tenant_refuses_the_admins_schema() {
+    let n = start("freeze-schema", admin_cfg());
+    create(n.port, "acme");
+    let schema = |text: &str| {
+        let mut body = String::from(r#"{"format":1,"fennecql":"#);
+        fennec_core::json::escape_into(&mut body, text);
+        body.push('}');
+        let target = "/_admin/tenants/acme/schema";
+        call(n.port, "POST", target, body.as_bytes(), Some(ADMIN))
+    };
+    let r = schema("create collection notes (title text)");
+    assert_eq!(r.status, 200, "{}", r.text());
+    n.tenants.freeze("acme").unwrap();
+    let seq = || {
+        n.tenants
+            .get("acme")
+            .unwrap()
+            .db
+            .read()
+            .unwrap()
+            .change_seq()
+    };
+    let was = seq();
+    let r = schema("create collection notes (title text, body text)");
+    assert_eq!((r.status, seq()), (503, was), "{}", r.text());
+    assert!(r.head.contains("Retry-After: "), "{}", r.head);
+    n.tenants.thaw("acme").unwrap();
+    let r = schema("create collection notes (title text, body text)");
+    assert_eq!(r.status, 200, "{}", r.text());
+}
+
 #[test]
 fn an_exported_image_imports_as_a_working_tenant() {
     let n = start("image", admin_cfg());

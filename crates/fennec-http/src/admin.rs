@@ -357,12 +357,15 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         // The node's admin token, which the router holds, rather than its
         // data token, which reaches every tenant: an app creating tenants
         // needs the router's token alone.
-        // Asked of the lease again as it is answered, as a tenant's write is.
+        // Asked of the lease again as it is answered, as a tenant's write is,
+        // and refused as one is while a move holds the tenant frozen: asked
+        // of the lease alone, it landed on the move's source after its
+        // export, lost at the flip.
         (Method::Post, ["tenants", t, "schema"]) => tenants.get(t).map(|tenant| {
             let _held = tenant.enter();
-            match tenant.writable() {
-                Err(why) => Response::retry_after(503, &why, 1),
-                Ok(()) => {
+            match crate::refusal(&tenant) {
+                Some(why) => Response::retry_after(503, &why, 1),
+                None => {
                     let body = String::from_utf8_lossy(&req.body);
                     let applied = crate::apply_schema(&tenant.db, cfg, &body);
                     // The policy's lines naming a statement the tenant still
