@@ -1226,9 +1226,9 @@ test("reads near the memory's end are refused in words", { skip }, async () => {
       'get t select a, count(*) as n group a order n desc limit 5',
       'get t select s, count(*) as n group s order n desc limit 5',
       'get t select id, count(distinct s) as n group id',
-      // Past some 262 144 rows it still stops the module: the page's list, 16
-      // bytes a row at once (docs/design/js-client.md#an-objects-own-module).
-      ...(rows > 262_144 ? [] : ['get t lookup u on b = a']),
+      'get t lookup u on b = a',
+      // A list of more than 100 000 values is refused, 400.
+      ...(rows > 100_000 ? [] : ['get t where s in (get t select s) limit 1']),
       'set t {s: s} where id > 0 returning *',
       'del t where id > 0 returning *',
     ]) {

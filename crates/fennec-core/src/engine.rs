@@ -21388,8 +21388,20 @@ impl<'q> Filter<'q> {
                         }
                     }
                 }
+                #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
                 let mut values = Vec::with_capacity(items.len());
+                // Copied beside the answer it is, the list went past the
+                // reserve. Read where it stands, the read is refused at its
+                // first row ([`test_each`]).
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                let Ok(mut values) = room::held(items.len()) else {
+                    return Test::Eval(e);
+                };
                 for it in items {
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    if room::holds_more().is_err() {
+                        return Test::Eval(e);
+                    }
                     match (it.cloned(), fold) {
                         (Some(v), Some(f)) => values.push(folded(f, v)),
                         (Some(v), None) => values.push(vectored(s, v)),

@@ -1412,10 +1412,10 @@ counted as it is handed out and given back (`Reserve::counts`), against the boun
 its host says (`fennec_bound`): a load begins anew, so what a heavy statement left
 the memory grown to, or in pieces, says nothing of it. Asked as one free piece of
 8 MiB, a database of 10 MB refused every small write after one statement that
-wrote 20 000 rows again, until it was opened again. A load is asked at each record as well (`room::reads_on`),
-and refused in words where it has no room. `parity.test.js` fills 32 MiB seven
-ways, each opened again from its journal; by script eighteen shapes were, at 24,
-32, 48 and 64 MiB.
+wrote 20 000 rows again, until it was opened again. A load is asked at each record as well
+(`room::reads_on`), and refused in words where it has no room. `parity.test.js`
+fills 32 MiB seven ways, each opened again from its journal; by script sixteen
+shapes were, at 24, 32, 48 and 64 MiB.
 
 A read met the end more often than a write. Each block that adds asks before it
 grows, while a read held what it made of its rows unasked: 65 798 orders, each
@@ -1424,13 +1424,13 @@ stopped, under 64 MiB and under 96, and any caller who reads could send it. In
 this module a read asks as well (`room::holds_more`): what it examines, then
 each row, group or value it keeps, refused, 507, once the 4 MiB were given up;
 and what it makes at once before it is made -- a collection's ids, the keys of
-an order, the places it sorts, a facet's values, a group's folds
-(`room::holding`, `ordering`, `counts`, `one_more`, `Folding::fold_all`). One refusal may
+an order, the places it sorts, a facet's values, a group's folds, the list an `in` holds
+and the keys it is looked up by (`room::holding`, `ordering`, `counts`, `one_more`, `Folding::fold_all`). One refusal may
 leave the module *short*, no 4 MiB of it in one piece to hold aside again: the
 next read then had nothing to be refused from, and stopped at its first text.
 Short, it is asked for 64 KiB in one piece before each row, a delete too
 (`takes_away`). `parity.test.js` fills modules of 24 MiB until they refuse and
-asks ten statements of each in turn, none of which may stop it; without these
+asks eleven statements of each in turn, none of which may stop it; without these
 asks they did.
 
 Each statement alone, over a database of 10 MB opened again from the same
@@ -1452,7 +1452,7 @@ held to an object's `answer` of 1 MB, `rows` of a million and `data` of 10 MB:
 | every row set, a `compact` | 507 | 507 | answered |
 | every row deleted, the half, the collection dropped | answered | answered | answered |
 | every row deleted, `returning` them | 507 | 507 | answered |
-| a `@hash` or a `@sorted` index made | answered | answered | answered |
+| a `@hash` or a `@sorted` index made, no 8 MiB left beside it at 32 | 507 | answered | answered |
 | an `@hnsw` made over the vectors, `int8` | answered | answered | answered |
 | an `@hnsw` made over the vectors as they are | 507 | answered | answered |
 | a row, a text or a million numbers of some 9 MB | 507 | stops | 507, answered |
