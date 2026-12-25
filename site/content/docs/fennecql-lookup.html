@@ -303,7 +303,11 @@ ordering can avoid — you cannot know the first three without having seen all
 of them. The query's own <code>order</code> works the same way.</p>
 
 <p>Over JSON the children are nested under the collection's name, and a chain
-nests all the way down. Flattened into rows, for a caller that wants a table,
+nests all the way down. A field of that name in the row itself — a
+<code>comments</code> count beside looked-up <code>comments</code> — is
+answered beside them, two members of one name, of which most readers keep
+the last: leave it out of the <code>select</code>, or name it with
+<code>as</code>. Flattened into rows, for a caller that wants a table,
 they arrive the way a join presents them — the same data; a chain widens once
 per level, one row per
 root-to-leaf path, and a level that ran out fills its own columns and every

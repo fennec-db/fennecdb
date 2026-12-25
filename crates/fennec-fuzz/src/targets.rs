@@ -790,7 +790,7 @@ fn fennecql_seeds() -> Vec<Vec<u8>> {
         "get docs near v [0.1, 0.2, 0.3] limit 5 select id, _score",
         "get docs where id in (get docs where n = 1 select id) lookup tags on id = n required",
         "set docs {n: n + 1} where meta.lang = 'tr' order n limit 3 returning id, n",
-        "del docs where at < now() - 1d require 2 else 'two rows'",
+        "del docs where at < now() - 86400000 require 2 else 'two rows'",
         "get docs select n, count(*) as c, approx_count_distinct(title) group n having c > 1 facet tags top 5",
         "create statement bump($by int) as set docs {n: n + $by} where n > 0",
         // A named statement's every place a tree sits, and a write's

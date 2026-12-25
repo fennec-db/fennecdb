@@ -1038,7 +1038,7 @@ impl Value {
     /// them, but a text beside a time is read as the time it names, in a
     /// list or an object too, one naming none above every time. Whichever
     /// side it came from -- a literal, a parameter, a json field's ISO
-    /// text, a text field's: `where j.at > now() - 1d` compares two times.
+    /// text, a text field's: `where j.at > now() - 86400000` compares two times.
     /// And a list of numbers from 0 to 255 beside bytes is the bytes it
     /// writes ([`bytes_beside`]), in a stream's test and a `case` as in a
     /// query's filter. Never an order: a time equals the text naming it and

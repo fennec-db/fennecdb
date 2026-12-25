@@ -741,7 +741,7 @@ any two kinds. A comparison -- `=`, `<`, `in`, `has`, a filter's, a
 `case`'s, a `having`'s, an aggregate's `filter`, an access rule's, and
 `greatest` and `least`'s choice -- reads a text beside a time as the time
 it names, whichever side
-either came from, as main's `cmp_value` did: `j.at > now() - 1d` over a
+either came from, as main's `cmp_value` did: `j.at > now() - 86400000` over a
 json field's ISO times compares two times. It is `cmp_read`, a copy of
 `cmp_value`'s body (`cmp_kinds::<READ>`) whose arms where a time meets a
 text parse the text, so no comparison of two other kinds pays for it; a
@@ -761,9 +761,9 @@ The first try read only a text *written* beside a time -- a literal, a
 parameter -- as PostgreSQL types a literal of no type by what it meets,
 and left a text read off a row beside a time a text. #529's review found
 the answers it moved wrong and silent, through the scan and every index
-alike: over a json field whose `at` held ISO times, `j.at > now() - 1d`
-held of a week's rows too (`now() - 1d` is folded to a time), `j.at <
-now() - 1d` of none, `j.at = $1` and `t = j.at` of none. Nor could `eval`
+alike: over a json field whose `at` held ISO times, `j.at > now() - 86400000`
+held of a week's rows too (`now() - 86400000` is folded to a time), `j.at <
+now() - 86400000` of none, `j.at = $1` and `t = j.at` of none. Nor could `eval`
 tell a statement's value from a row's: `aggregate.rs`'s `lift` makes a
 group's fields parameters, a binding's `new.x` is one, so `where t = j.at`
 answered none where `select t = j.at` answered true, and `count(*) filter
