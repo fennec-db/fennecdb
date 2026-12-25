@@ -103,14 +103,15 @@ const NO_RULE: &str = "a field holds its type, `not null` (`required`) and `uniq
                        a write names its values";
 
 /// How many fields of a document are held to be written once as each is
-/// read, one by one ([`Parser::field_once`]): past them all are sorted
-/// ([`Parser::fields_once`]), or a text of a million fields would hold its
-/// thread for hours. The browser module, whose text is its own page's,
-/// reads them so however many they are.
-#[cfg(not(target_arch = "wasm32"))]
-const FIELDS_SCANNED: usize = 32;
-#[cfg(target_arch = "wasm32")]
-const FIELDS_SCANNED: usize = usize::MAX;
+/// read, one by one ([`Parser::field_once`]): past them a set is asked for
+/// all ([`Parser::fields_once`]). The browser module reads every one so: the
+/// set was 4.1 KB of it, 1.4 KB by brotli, and a text of 10 000 fields takes
+/// it a third of a second without.
+const FIELDS_SCANNED: usize = if cfg!(target_arch = "wasm32") {
+    usize::MAX
+} else {
+    16
+};
 
 /// What an insert that names no fields is answered with.
 const NAMED: &str = "an insert names its fields: `insert into <collection> (<field>, ...) values \
@@ -1418,8 +1419,7 @@ impl Parser {
             return Ok(());
         }
         const JOINED: u32 = Clause::Where as u32 | Clause::Having as u32;
-        const LISTED: u32 = Clause::Select as u32
-            | Clause::Group as u32
+        const LISTED: u32 = Clause::Group as u32
             | Clause::Order as u32
             | Clause::Facet as u32
             | Clause::Returning as u32;
@@ -1428,6 +1428,9 @@ impl Parser {
             match () {
                 _ if bit & JOINED != 0 => ": its conditions go together, `<a> and <b>`",
                 _ if bit & LISTED != 0 => ": what it names goes in one list, `<a>, <b>`",
+                _ if bit == Clause::Select as u32 => {
+                    ": its names go in one list, and a `;` ends a statement before the next"
+                }
                 _ => "",
             }
         ))
@@ -2403,17 +2406,19 @@ impl Parser {
                 }
                 serial = true;
             } else if self.peek_kw("collate") {
-                if collated {
-                    self.twice("collate", 0)?;
-                }
-                collated = true;
+                let at = self.i;
                 self.skip();
                 let c = self.ident()?;
-                match c.to_ascii_lowercase().as_str() {
-                    "nocase" => field = field.nocase(),
-                    "c" | "binary" | "posix" => {}
+                let order = match c.to_ascii_lowercase().as_str() {
+                    // Beside an order, never in its place: by the fold of
+                    // what it sorts.
+                    "nocase" => {
+                        field = field.nocase();
+                        continue;
+                    }
+                    "c" | "binary" | "posix" => None,
                     _ => match Collation::named(&c) {
-                        Some(c) => field = field.collated(c),
+                        Some(c) => Some(c),
                         None => {
                             return self.err(format!(
                                 "unknown collation `{c}`: text compares by its bytes, `nocase` \
@@ -2422,6 +2427,14 @@ impl Parser {
                             ))
                         }
                     },
+                };
+                if collated {
+                    self.i = at;
+                    return self.err("`collate` is written once");
+                }
+                collated = true;
+                if let Some(c) = order {
+                    field = field.collated(c);
                 }
             } else if self.peek_among(&["default", "references", "check"]) {
                 return self.err(NO_RULE);
@@ -3060,6 +3073,7 @@ impl Parser {
                     let at = named + 1 + 2 * n;
                     self.field_once(doc.get(..n).unwrap_or_default(), column, at)?;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 self.fields_once(&doc)?;
             }
             docs.push(doc);
@@ -3132,6 +3146,7 @@ impl Parser {
             self.expect(Tok::Eq)?;
             pairs.push((key, self.expr()?));
             if !matches!(self.peek(), Tok::Comma) {
+                #[cfg(not(target_arch = "wasm32"))]
                 self.fields_once(&pairs)?;
                 return Ok(pairs);
             }
@@ -3267,67 +3282,66 @@ impl Parser {
         }
         self.expect(Tok::RBrace)?;
         if written {
+            #[cfg(not(target_arch = "wasm32"))]
             self.fields_once(&pairs)?;
         }
         Ok(pairs)
     }
 
-    /// `key`, read at the token `at`, is among `pairs` already: the field
-    /// itself, one it is a path into, or a path into it. The last stood for
-    /// all of them without a word -- `{w: w + 1, w: w + 5}` one increment
-    /// of two -- and is refused there, as a key of an object inside a
-    /// `json` field is (`Value::object`). The fields before it are read one
-    /// by one: a statement's are a few, and past [`FIELDS_SCANNED`] of them
-    /// [`Self::fields_once`] sorts them all.
+    /// `key`, read at the token `at` after `pairs`, is written once, and
+    /// before any path into it: the last of two stood for both without a
+    /// word, `{w: w + 1, w: w + 5}` one increment of two, and `{j.k: 1, j:
+    /// {..}}` lost the path. A path after its field writes into what the
+    /// field was given, `{j: {}, j.at: now()}`, and stays. The fields before
+    /// it are read one by one, as a statement's are a few; past
+    /// [`FIELDS_SCANNED`] of them [`Self::fields_once`] asks a set.
     fn field_once(&mut self, pairs: &[(String, Expr)], key: &str, at: usize) -> Result<()> {
-        let among = |k: &str| {
-            let (field, path) = if k.len() <= key.len() {
-                (k, key)
-            } else {
-                (key, k)
-            };
-            let rest = path.as_bytes().strip_prefix(field.as_bytes());
+        let lost = |(k, _): &(String, Expr)| {
+            let rest = k.as_bytes().strip_prefix(key.as_bytes());
             matches!(rest, Some([] | [b'.', ..]))
         };
-        if (pairs.iter().take(FIELDS_SCANNED)).any(|(k, _)| among(k)) {
-            return self.field_twice(key, at);
+        match pairs.iter().take(FIELDS_SCANNED).any(lost) {
+            true => self.field_lost(pairs, key, at),
+            false => Ok(()),
         }
-        Ok(())
     }
 
-    /// `key` written a second time, at the token `at`: refused there, but in
-    /// a stored definition's text ([`Self::twice`]).
+    /// `key` after `pairs`, one of them itself or a path into it: refused at
+    /// the token `at`, but in a stored definition's text ([`Self::twice`]).
     #[cold]
     #[inline(never)]
-    fn field_twice(&mut self, key: &str, at: usize) -> Result<()> {
+    fn field_lost(&mut self, pairs: &[(String, Expr)], key: &str, at: usize) -> Result<()> {
         if crate::stored() {
             return Ok(());
         }
         self.i = at;
-        self.err(format!("field `{key}` was given twice"))
+        self.err(format!(
+            "field `{key}` {}",
+            match pairs.iter().any(|(k, _)| k == key) {
+                true => "was given twice",
+                false => "goes before a path into it",
+            }
+        ))
     }
 
-    /// More fields than [`Self::field_once`] reads one by one, each written
-    /// once: sorted with a `.` before every other byte, a field's paths and
-    /// its own second writing stand right after it. Natively alone, where a
-    /// text is another's: the module's own page would wait for itself, and
-    /// reads them one by one however many they are.
+    /// Fields past those [`Self::field_once`] reads one by one: a set holds
+    /// each name met and the fields each path leads into. Compared each with
+    /// every other, a text of a million fields held its thread for hours.
+    /// Refused where the document ends, naming the field.
+    #[cfg(not(target_arch = "wasm32"))]
     fn fields_once(&mut self, pairs: &[(String, Expr)]) -> Result<()> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if pairs.len() > FIELDS_SCANNED {
-            fn order(k: &str) -> impl Iterator<Item = Option<u8>> + '_ {
-                k.bytes().map(|b| (b != b'.').then_some(b))
+        if pairs.len() <= FIELDS_SCANNED {
+            return Ok(());
+        }
+        let mut met = std::collections::HashSet::with_capacity(pairs.len());
+        for (n, (key, _)) in pairs.iter().enumerate() {
+            if !met.insert(key.as_str()) {
+                self.field_lost(pairs.get(..n).unwrap_or_default(), key, self.i)?;
             }
-            let mut keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
-            keys.sort_unstable_by(|a, b| order(a).cmp(order(b)));
-            for k in keys.windows(2) {
-                let rest = k[1].as_bytes().strip_prefix(k[0].as_bytes());
-                if matches!(rest, Some([] | [b'.', ..])) {
-                    return self.field_twice(k[0], self.i);
-                }
+            for (dot, _) in key.bytes().enumerate().filter(|(_, b)| *b == b'.') {
+                met.extend(key.get(..dot));
             }
         }
-        let _ = pairs;
         Ok(())
     }
 
@@ -4214,6 +4228,7 @@ impl Parser {
     /// `from`; a double-quoted name among them is refused there, which a
     /// collection's name after `select` never is.
     fn projection_before_from(&mut self) -> Result<Option<SelectList>> {
+        let first = self.i;
         let list = self.select_list();
         self.cut |= self.at_eof();
         match list {
@@ -4223,19 +4238,20 @@ impl Parser {
             {
                 Err(Error::Query(m))
             }
-            // A `from` ahead, outside brackets: SQL's list, whose own
-            // refusal says what is wrong with it. Read as FennecQL's
+            // A `from` ahead, outside the list's brackets: SQL's list, whose
+            // own refusal, one inside a bracket too, says what is wrong
+            // with it. Read as FennecQL's
             // `select <collection>`, an unnamed `sum(case ...)` or `count(*)
             // n` was answered that FennecQL has no `join` (the agent eval).
-            Err(e) if self.sees_from() => Err(e),
+            Err(e) if self.sees_from(first) => Err(e),
             Err(_) => Ok(None),
         }
     }
 
-    /// Whether a `from` follows, at the depth of the next token.
-    fn sees_from(&self) -> bool {
+    /// Whether a `from` follows the token `first`, at its depth.
+    fn sees_from(&self, first: usize) -> bool {
         let mut depth = 0usize;
-        for t in &self.toks[self.i..] {
+        for t in &self.toks[first..] {
             match &t.tok {
                 // A count of the tokens, each `(` or `[` one.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -7131,14 +7147,21 @@ impl Parser {
             let when = when?;
             self.expect(Tok::RParen)?;
             let case = |v| Expr::Call("case".into(), vec![when, v]);
-            args = match args.pop() {
-                None => vec![case(Expr::Lit(Value::Int(1)))],
+            let folded = match args.pop() {
+                None => case(Expr::Lit(Value::Int(1))),
                 Some(Expr::Call(d, mut v)) if d == "distinct" => {
                     let x = v.pop().unwrap_or(Expr::Lit(Value::Null));
-                    vec![Expr::Call(d, vec![case(x)])]
+                    Expr::Call(d, vec![case(x)])
                 }
-                Some(x) => vec![case(x)],
+                Some(x) => case(x),
             };
+            // A value before it stays, for the select's check to refuse in
+            // the words of a call with no `filter`: `sum(a, b) filter (..)`
+            // folded `b` and passed `a` over. A stored text reads as it did.
+            if crate::stored() {
+                args.clear();
+            }
+            args.push(folded);
             self.peak = self.peak.max(under);
         }
         Ok(Expr::Call(name, args))
