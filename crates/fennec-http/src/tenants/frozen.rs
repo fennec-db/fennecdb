@@ -902,7 +902,10 @@ mod tests {
     /// looks held every read of the tenant behind the longest one running,
     /// a millisecond's 10.4 s beside one of 10.8. So after a restart, and
     /// where the disk would not keep the freeze. One asked while the first
-    /// waits still waits with it.
+    /// waits still waits with it; and where the tenant was thawed since, the
+    /// first has it all to wait for again -- here by hand from a freeze by
+    /// hand over the move's, which the disk had kept none of, so nothing told
+    /// the node that move had ended.
     #[test]
     fn a_freeze_asked_again_waits_for_no_read() {
         for how in ["kept", "kept over a restart", "not kept"] {
@@ -940,29 +943,43 @@ mod tests {
             }
         }
 
-        let (dir, reg) = made("frozen-again-early");
-        let reg = Arc::new(reg);
-        let t = reg.get("t").unwrap();
-        let writing = t.enter();
-        let (tell, told) = std::sync::mpsc::channel();
-        let asking: Vec<_> = (0..2)
-            .map(|_| {
+        for thawed_since in [false, true] {
+            let (dir, reg) = made("frozen-again-early");
+            let reg = Arc::new(reg);
+            if thawed_since {
+                FAILS.with(|f| f.set(Some("freeze written")));
+                reg.freeze_as("t", Some(0xa1)).unwrap();
+                FAILS.with(|f| f.set(None));
+                reg.freeze("t").unwrap();
+                reg.thaw("t").unwrap();
+            }
+            let t = reg.get("t").unwrap();
+            let writing = t.enter();
+            let (tell, told) = std::sync::mpsc::channel();
+            let ask = || {
                 let (reg, tell) = (Arc::clone(&reg), tell.clone());
                 std::thread::spawn(move || {
                     let id = reg.freeze_as("t", Some(0xa1));
                     let _ = tell.send(id.is_ok());
                 })
-            })
-            .collect();
-        let early = told.recv_timeout(Duration::from_millis(200));
-        assert!(early.is_err(), "answered with a write in flight");
-        drop(writing);
-        for a in asking {
-            a.join().unwrap();
-            assert_eq!(told.recv(), Ok(true));
+            };
+            let what = format!("thawed since: {thawed_since}");
+            let (first, asked) = (ask(), Instant::now());
+            while !t.is_frozen() {
+                assert!(asked.elapsed() < Duration::from_secs(30), "{what}");
+                std::thread::yield_now();
+            }
+            let second = ask();
+            let early = told.recv_timeout(Duration::from_millis(200));
+            assert!(early.is_err(), "answered with a write in flight, {what}");
+            drop(writing);
+            for a in [first, second] {
+                a.join().unwrap();
+                assert_eq!(told.recv(), Ok(true), "{what}");
+            }
+            drop(t);
+            let _ = std::fs::remove_dir_all(dir);
         }
-        drop(t);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// What a node killed as its files stand now starts with, its tenant's
