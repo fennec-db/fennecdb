@@ -136,15 +136,20 @@ fn writer(
 
 /// An image of `src` put, the stream going on after it.
 fn put_image(w: &mut LineWriter, src: &Source) -> String {
+    let key = land_image(w, src);
+    w.imaged(src.at()).unwrap();
+    key
+}
+
+/// An image of `src` as it stands, landed and no more: the segments `w` put
+/// before it not rolled up, as a holder killed there leaves them.
+fn land_image(w: &LineWriter, src: &Source) -> String {
     let bytes = src.image();
-    let key = w
-        .images()
+    w.images()
         .image(src.at(), bytes.len() as u64, &mut |out| {
             out.write_all(&bytes)
         })
-        .unwrap();
-    w.imaged(src.at()).unwrap();
-    key
+        .unwrap()
 }
 
 /// A write of `src` put by `w` as one segment, at `time`.
@@ -1269,7 +1274,8 @@ fn a_restore_goes_on_with_the_segments_put_since() {
 /// across two generations. Mutations: no segment short (`checked` refuses
 /// the first); the chain ended at a gap no segment reaches into (the
 /// verify); the image a gap ends at not fetched (the directory's verify:
-/// missing changes); the line's end read off the last segment alone.
+/// missing changes); a segment rolled up alone fetched beside its rollup;
+/// the line's end read off the last segment alone.
 #[test]
 fn a_gap_an_image_ends_is_named_and_restored_around() {
     let moment = || {
@@ -1332,13 +1338,15 @@ fn a_gap_an_image_ends_is_named_and_restored_around() {
         at.push((Target::Time(moment()), 14));
         put(&mut w, &mut src, &note(), now_ms());
         at.extend([(Target::Change(12), 12), (Target::Change(15), 15)]);
-        // Away for 16, killed before a write after it.
+        // Away for 16, no write after it.
         src.run(&note());
         put_image(&mut w, &src);
-        drop(w);
         at.extend([(Target::Time(moment()), 16), (Target::End, 16)]);
-        let view = read::View::read(&line).unwrap();
-        assert_eq!(read::line_end(&line, &view).unwrap().0, 16);
+        let ends = || {
+            let view = read::View::read(&line).unwrap();
+            read::line_end(&line, &view).unwrap().0
+        };
+        assert_eq!(ends(), 16);
 
         let d = dir("gaps");
         let v = root::verify_line(&line, &d.join("verify")).unwrap();
@@ -1372,6 +1380,15 @@ fn a_gap_an_image_ends_is_named_and_restored_around() {
                 )
             );
         }
+
+        // Away again for 18, and killed as its image landed, the write
+        // before it not rolled up: the next holder begins at the image.
+        put(&mut w, &mut src, &note(), now_ms());
+        assert_eq!(ends(), 17);
+        src.run(&note());
+        land_image(&w, &src);
+        drop(w);
+        assert_eq!(ends(), 18);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

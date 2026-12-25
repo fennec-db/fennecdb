@@ -3995,8 +3995,8 @@ name it. A gap no image ends is refused as it was
 (`a_gap_an_image_ends_is_named_and_restored_around`, fennec-cli's
 `a_line_whose_archiver_was_away_verifies_and_restores_before_the_gap`).
 `read::line_end` takes that image too where it is past the newest segment's
-end: a holder that took one for a gap and stopped before a write left the
-next to begin behind it. And a segment that begins inside the pick before it
+end: a holder killed once it had put one for a gap, the segments before it
+not rolled up yet, had the next begin behind it. And a segment that begins inside the pick before it
 is picked no more: the newest, whose end nothing says, was fetched beside a
 rollup of it alone, two objects of one name in the directory.
 

@@ -101,8 +101,9 @@ usage: fennec verify [--tenants] <archive-dir | root-dir | file.fennec | s3://bu
   unchecked, the sync log's writes put back as an open would -- and exits 1
   naming the first that fails; on a file no server is writing, whose last
   record a write in flight would show cut short. In a bucket, fetches the
-  line's oldest image, its newest, and every write after the oldest, into
-  the system's temporary directory, and checks them as a directory's.
+  line's oldest image, its newest, every write after the oldest and the
+  image each gap among them ends at, into the system's temporary
+  directory, and checks them as a directory's.
 "#;
 
 const KEY: &str = r#"
