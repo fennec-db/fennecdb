@@ -93,21 +93,47 @@ export function idOf(request) {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** A `/query` body whose first member is a text beginning `get` or `select`. */
-const READS = /^\s*\{\s*"query"\s*:\s*"(?:\s|\\[nrt])*(?:get|select)\b/i;
+/**
+ * The words a statement that only reads begins with. The parser takes a
+ * statement for what its first word says (fennec-ql's `Parser::statement`),
+ * and `explain` takes a read alone, so nothing after one of these writes. A
+ * `call` is not among them: what it names may.
+ */
+export const READS = /^\s*(?:get|select|explain|collections|statements|describe)\b/i;
+
+/**
+ * The text of each statement a `/query` or `/batch` body holds, or null
+ * where one is not plainly there. `query` has to be the body's first member:
+ * the server runs the first of two, where `JSON.parse` keeps the last, so a
+ * body read whole here could have shown a read and run a write.
+ */
+export function textsOf(path, body) {
+  const text = new TextDecoder().decode(body);
+  const texts = path === '/query' ? [text] : text.split('\n').filter((line) => line.trim());
+  const read = texts.map((line) => {
+    const from = /^\s*\{\s*"query"\s*:\s*"/.exec(line)?.[0].length;
+    if (!from) return null;
+    // To its closing quote by hand: a pattern over a text of a megabyte kept
+    // a place to go back to for every character of it.
+    let to = from;
+    while (to < line.length && line[to] !== '"') to += line[to] === '\\' ? 2 : 1;
+    try {
+      return JSON.parse(line.slice(from - 1, to + 1));
+    } catch {
+      return null;
+    }
+  });
+  return read.length && !read.includes(null) ? read : null;
+}
 
 /**
  * Whether a request is known to read and do nothing else, so that running it
- * twice changes nothing: by its path, and at `/query` and `/batch` by texts
- * that begin `get` or `select` and hold no `;`. One told wrong would be a
- * write made twice, so what is not plain is not known, a `call` among it:
- * `query` has to be the body's first member, since the server takes the
- * first of two where `JSON.parse` keeps the last.
+ * twice changes nothing: by its path, and at `/query` and `/batch` by how its
+ * texts begin. One told wrong would be a write made twice, so what is not
+ * plain is not known.
  */
 export function onlyReads(method, path, body) {
   if (method === 'GET' || method === 'HEAD' || path === '/_schema/plan') return true;
   if (path !== '/query' && path !== '/batch') return false;
-  const text = new TextDecoder().decode(body);
-  const texts = path === '/query' ? [text] : text.split('\n').filter((line) => line.trim());
-  return texts.length > 0 && texts.every((t) => READS.test(t) && !/;|\\u003b/i.test(t));
+  return textsOf(path, body)?.every((t) => READS.test(t)) ?? false;
 }

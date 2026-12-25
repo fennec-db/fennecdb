@@ -300,8 +300,8 @@ test('a write whose object was reset under it is sent once, by the Worker and by
       assert.ok(e.message.includes(reset.message));
       assert.match(e.message, /may have run\. Read it back before sending it again/);
       assert.equal(e.retryAfter, undefined);
-      // Texts that hide a write are no reads.
-      for (const text of ['get d; insert d {n: 1}', '-- get\ninsert d {n: 1}', 'call add $1', 'with x as (get d) insert d {n: 1}']) {
+      // Texts that may hide a write are no reads.
+      for (const text of ['-- get\ninsert d {n: 1}', 'call add $1', 'with x as (get d) insert d {n: 1}', 'gets d']) {
         const n = w.seen.length;
         assert.equal((await w.client().run(text).catch((e) => e)).outcome, 'unknown', text);
         assert.equal(w.seen.length, n + 1, text);
@@ -491,19 +491,22 @@ test('only what is plainly a read is taken for one', () => {
   const reads = (o, path = '/query') => onlyReads('POST', path, body(o));
   assert.ok(reads({ query: 'get d where n = $1', params: [1] }));
   assert.ok(reads({ query: '\n  SELECT * FROM d', params: [] }));
-  assert.ok(reads('{"query": "get d", "params": []}'));
-  assert.ok(reads('{"query":"get d"}\n{"query":"select n from d"}\n', '/batch'));
+  assert.ok(reads('{ "query" : "get d where t = \'a \\"b\\" \\\\\'", "params": []}'));
+  assert.ok(reads('{"query":"get d"}\n\n{"query":"select n from d"}\n', '/batch'));
+  for (const query of ['collections', 'statements', 'describe d', 'explain get d']) assert.ok(reads({ query }), query);
   for (const [o, path] of [
     [{ query: 'put d {n: 1}' }],
     [{ query: 'getaway' }],
-    [{ query: 'get d; del d' }],
-    ['{"query":"get d\\u003B del d"}'],
     [{ query: 'call read_only $1', params: [{}] }],
     [{ query: '-- a note\nget d' }],
+    [{ query: 'with x as (get d) insert d {n: 1}' }],
+    [{ query: 7 }],
     // The server takes `query` over `sql`, and the first of two.
     [{ sql: 'get d', query: 'del d' }],
     [{ params: [], query: 'get d' }],
     ['{"q\\u0075ery":"del d","query":"get d"}'],
+    ['{"query":"get d'],
+    ['{"query":"get d\\'],
     ['not JSON'],
     [''],
     ['{"query":"get d"}\n{"query":"del d"}', '/batch'],
@@ -515,5 +518,8 @@ test('only what is plainly a read is taken for one', () => {
   }
   // The first of two is what runs, and it is what is looked at.
   assert.ok(reads('{"query":"get d","query":"del d"}'));
+  assert.ok(!reads('{"query":"del d","query":"get d"}'));
   assert.ok(onlyReads('GET', '/_schema'));
+  // A text of megabytes is read in time.
+  assert.ok(reads({ query: `get d where t in (${"'\"\\',".repeat(500_000)}'')` }));
 });
