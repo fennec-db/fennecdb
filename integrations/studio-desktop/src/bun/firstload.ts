@@ -17,9 +17,25 @@
 // `node --test` holds it on every system (test/firstload.test.ts);
 // `checks/firstload.mjs` holds the app to it with a first load made to commit
 // nothing.
+//
+// On Windows a first load can end the same way, and no event says so
+// (Electrobun drops a NavigationCompleted that did not succeed): Chromium ends
+// every request waiting for its connection when an address of the machine
+// changes, loopback's too, and a window's request waits 1 to 2 s for its
+// browser to start. With an address changing every second 70 windows of 78
+// stayed blank for good (docs/design/integrations.md, "A window's first load
+// on Windows"); a laptop waking or a VPN connecting changes one once. The
+// change is the event, then: while a window's first page has not come, the
+// machine's addresses are looked at once a second, and the page is loaded
+// again once they are others (`loadAgainIfMoved`).
+
+import { networkInterfaces } from "node:os";
 
 /** How many times a window's first page is loaded again after a load that committed nothing. */
 export const LOAD_TRIES = 3;
+
+/** How often the machine's addresses are looked at while a window's first page has not come (Windows). */
+export const LOOK_MS = 1000;
 
 /** The part of an Electrobun view this uses. */
 export type FirstLoadView = {
@@ -50,4 +66,48 @@ export function loadAgainIfDropped(view: FirstLoadView, url: string, said: (trie
 		said(++tries);
 		view.loadURL(url);
 	});
+}
+
+/** The machine's addresses, as one text: another text once one came, went or moved. */
+export function addressesNow(): string {
+	return Object.entries(networkInterfaces())
+		.flatMap(([name, all]) => (all ?? []).map((a) => `${name} ${a.address}`))
+		.sort()
+		.join("\n");
+}
+
+/**
+ * Windows: loads `url` in `view` again each time the machine's addresses
+ * change before the window's first page has come, at most LOAD_TRIES times;
+ * `said` hears each load again (its number). Never on a time alone: a cold
+ * WebView2 has taken 26 s to send a first request, and a load again waits in
+ * the same browser. Looking ends with the first page, the window or the last
+ * try. `addresses` and `every` (its answer stops it) are the tests'.
+ */
+export function loadAgainIfMoved(
+	view: FirstLoadView,
+	url: string,
+	said: (tries: number) => void = () => {},
+	platform: NodeJS.Platform = process.platform,
+	addresses: () => string = addressesNow,
+	every: (look: () => void) => () => void = (look) => {
+		const timer = setInterval(look, LOOK_MS);
+		return () => clearInterval(timer);
+	},
+): void {
+	if (platform !== "win32") return;
+	let was = addresses();
+	let tries = 0;
+	const stop = every(() => {
+		if (view.isRemoved) return stop();
+		const now = addresses();
+		if (now === was) return;
+		was = now;
+		said(++tries);
+		view.loadURL(url);
+		if (tries >= LOAD_TRIES) stop();
+	});
+	// On Windows both come of a page that is there, never of a load that failed.
+	view.on("did-commit-navigation", stop);
+	view.on("did-navigate", stop);
 }

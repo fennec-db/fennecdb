@@ -14,8 +14,9 @@ const site = (process.env.SITE_URL || 'http://localhost:8788').replace(/\/$/, ''
 // Byte budgets, each page's transfer size as the local server (serve.mjs)
 // sends it -- brotli for text, as the edge does, so what CI sees -- read from
 // Lighthouse's own `total-byte-weight` and `resource-summary` on 2026-11-15
-// at b6b89e02 (identical over two runs: bytes do not depend on speed), plus
-// 10%, rounded up to a whole KiB. In bytes -> budget in KiB:
+// at b6b89e02 (identical over two runs; a very slow runner can read them
+// low, speed.mjs), plus 10%, rounded up to a whole KiB. In bytes -> budget
+// in KiB:
 //
 //   page             total (budget)     script (budget)   stylesheet (budget)
 //   /                117761 (127)       10884 (12)        11227 (13)
@@ -28,6 +29,9 @@ const site = (process.env.SITE_URL || 'http://localhost:8788').replace(/\/$/, ''
 // directory, the bytes from .lighthouseci/lhr-*.json) and raise it in the
 // same pull request, saying why the page grew; never raise one blind.
 const kib = (n) => n * 1024;
+// The timed budgets are left out on a runner more than twice as slow as
+// GitHub's slowest ordinary one: they would judge the runner (speed.mjs).
+const timed = process.env.LHCI_JUDGE_TIME !== '0';
 // [URL pattern, total KiB, script KiB, stylesheet KiB]; the port varies, so
 // a pattern anchors on the path.
 const budgets = [
@@ -46,6 +50,9 @@ module.exports = {
       settings: {
         chromeFlags: '--headless=new --no-sandbox',
         onlyCategories: ['performance', 'seo', 'accessibility', 'best-practices'],
+        // run.mjs's: Lighthouse's 4 scaled by the runner's own speed
+        // (speed.mjs), so the page is judged and not the runner.
+        throttling: { cpuSlowdownMultiplier: Number(process.env.LHCI_CPU_SLOWDOWN || 4) },
       },
     },
     // assertMatrix, not assertions beside per-page ones: Lighthouse CI
@@ -55,13 +62,13 @@ module.exports = {
       assertMatrix: [
         {
           assertions: {
-            'categories:performance': ['error', { minScore: 0.9, aggregationMethod: 'median-run' }],
+            ...(timed && { 'categories:performance': ['error', { minScore: 0.9, aggregationMethod: 'median-run' }] }),
             'categories:accessibility': ['error', { minScore: 1, aggregationMethod: 'median-run' }],
             'categories:best-practices': ['error', { minScore: 1, aggregationMethod: 'median-run' }],
             'categories:seo': ['error', { minScore: 1, aggregationMethod: 'median-run' }],
-            'largest-contentful-paint': ['error', { maxNumericValue: 2000, aggregationMethod: 'median' }],
+            ...(timed && { 'largest-contentful-paint': ['error', { maxNumericValue: 2000, aggregationMethod: 'median' }] }),
             'cumulative-layout-shift': ['error', { maxNumericValue: 0.05, aggregationMethod: 'median' }],
-            'total-blocking-time': ['error', { maxNumericValue: 150, aggregationMethod: 'median' }],
+            ...(timed && { 'total-blocking-time': ['error', { maxNumericValue: 150, aggregationMethod: 'median' }] }),
           },
         },
         ...budgets.map(([matchingUrlPattern, total, script, style]) => ({

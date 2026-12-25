@@ -1811,7 +1811,7 @@ function heldOf(opts) {
  * write was made.
  */
 export function servers(opts) {
-  if (opts?.wait !== undefined) {
+  if (opts?.wait !== undefined && opts.wait !== null) {
     throw new FennecError('wait holds a write at a server: a database in the page has no other worker to wait for');
   }
   if (opts?.idempotencyKey !== undefined && opts.idempotencyKey !== null) {
@@ -1996,7 +1996,7 @@ function given(v, what) {
   if (!isSpec(v)) throw new FennecError(`a call's ${what} are an object of values by name`);
   // A copy, as every other SDK's builder takes: a frozen call is not
   // changed by the object it was given changing after.
-  return { ...v };
+  return Object.fromEntries(fieldsOf(v, `a call's ${what}`));
 }
 
 /**

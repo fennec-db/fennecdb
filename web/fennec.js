@@ -451,6 +451,10 @@ export class Fennec {
     // numbers is among the parameters, so a run with none pays nothing.
     const known = vectors && !asJson ? this.#asked?.get(sql) : null;
     if (known) return this.#run(sql, params, known, quiet, parsed);
+    // First: it refuses a cycle in words, which `written` would follow.
+    // Not `jsonOf`: the module reads an int no double holds as the double
+    // it rounds to (`as_double`), and a look here cost every `run`.
+    const text = JSON.stringify(json);
     if (!parsed) written(json, 'value');
     const [sp, sl] = this.#write(sql);
     let pp = 0;
@@ -459,9 +463,7 @@ export class Fennec {
     let vl = 0;
     let out;
     try {
-      // Not `jsonOf`: the module reads an int no double holds as the double
-      // it rounds to (`as_double`), and a look here cost every `run`.
-      [pp, pl] = this.#write(JSON.stringify(json));
+      [pp, pl] = this.#write(text);
       if (vectors) [vp, vl] = this.#write(vectors);
       // The time a read of a collection whose rows expire (`@ttl`) is
       // answered at: the module has no clock of its own.
@@ -1117,7 +1119,8 @@ function beside(src) {
 /**
  * Refuses, in parameters about to be JSON, what `JSON.stringify` writes as
  * a `null` nobody wrote, or leaves out: `sent`'s, as `normalize` refuses
- * them on the way to a server, and a date that is none. Every `run` meets
+ * them on the way to a server, and a date that is none -- and a typed array
+ * inside a value, `{"0":1}` where a server is sent `[1]`. Every `run` meets
  * it, so it copies nothing, and calls `odd` for no text, number or boolean
  * (docs/design/js-client.md#options weighs it).
  */
@@ -1140,7 +1143,9 @@ function odd(x, what) {
   else if (Array.isArray(x)) written(x, what);
   else if (x instanceof Date) {
     if (Number.isNaN(x.getTime())) throw new FennecError(`${what} is an invalid Date -- did you mean 'null'?`);
-  } else if (!ArrayBuffer.isView(x) && typeof x.toJSON !== 'function') {
+  } else if (ArrayBuffer.isView(x)) {
+    throw new FennecError(`${what} is ${kindOf(x)}, which JSON writes as an object -- did you mean Array.from(..)?`);
+  } else if (typeof x.toJSON !== 'function') {
     if (!plain(x)) fieldsOf(x, 'a value');
     written(x, what);
   }
@@ -3031,7 +3036,9 @@ export class FennecSync {
       const list = Array.isArray(arg) ? arg : [arg];
       if (list.length === 0) return null;
       const docs = list.map((d) => {
-        const doc = { ...d };
+        // Copied, a promise not awaited was a row of nothing but its key.
+        if (!isSpec(d)) throw new FennecError('expected a document object');
+        const doc = Object.fromEntries(fieldsOf(d, 'a document'));
         if (key && doc[key] == null) {
           delete doc[key];
           doc[key] = newKey();
@@ -5001,7 +5008,7 @@ export async function sync(opts = {}) {
   if (!opts.url) throw new FennecError('sync(): `url` is required');
   // An app may hand its whole configuration, so other names pass; this one
   // misspelt kept the replica in IndexedDB in the clear.
-  const k = Object.keys(opts).find((n) => n !== 'cryptoKey' && alike(n, 'cryptoKey'));
+  const k = !opts.cryptoKey && Object.keys(opts).find((n) => opts[n] && alike(n, 'cryptoKey'));
   if (k) throw new FennecError(`sync takes \`cryptoKey\`, not \`${k}\``);
   const local = opts.local ?? (await Fennec.open(opts.wasm ?? './fennec.wasm', { collation: opts.collation }));
   try {

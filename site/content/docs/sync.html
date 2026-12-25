@@ -127,6 +127,13 @@ server applies. It cannot be "the latest 100": <code>order</code>,
 <code>limit</code>, <code>offset</code> and <code>count</code> are
 refused.</p>
 
+<p>What a shape says is whose rows the device gets, so it is read whole or
+refused as the replica starts: it takes <code>collection</code>,
+<code>where</code>, <code>select</code> and <code>key</code>, and a misspelt
+<code>were</code>, a query in its place, or a field with no condition
+(<code>{ owner: {} }</code>) is an error, never every row. No
+<code>where</code>, or a plain <code>{}</code>, is every row.</p>
+
 <p>"The last 100 orders" is two things, and there are two ways to get it:</p>
 
 <ul>
@@ -196,7 +203,19 @@ await p;                                               // the server has it
     id or anything else -- a row an insert made before the server answered
     included.</li>
   <li><b>Writes go one at a time, in order,</b> each under an
-    <code>Idempotency-Key</code> it keeps until it is answered.</li>
+    <code>Idempotency-Key</code> it keeps until it is answered. The key is
+    the replica's own, so a write given an <code>idempotencyKey</code> or a
+    <code>wait</code> is refused.</li>
+  <li id="if-absent"><b>A lock is taken once its write is answered.</b>
+    <code>insert(lock, { ifAbsent: true })</code> passes over a document
+    whose id or key a row of the replica holds at once. The server may hold
+    one the replica knows nothing of, so await the promise: it is how many
+    documents the server wrote, 0 for a lock another holds, and the row the
+    page showed meanwhile is taken back. Several documents land as one block,
+    and a <code>require</code> beside them is all of them, or 0. The replicas
+    of Swift, Kotlin and Dart do not read the server's count: there a lock is
+    an <code>insertNew</code>, refused where a row holds its id or a
+    <code>@unique</code> value.</li>
   <li><b>The stream brings the server's rows as they are.</b> While a write
     waits its turn in the queue, a row it changed that the stream brings from
     the server meanwhile -- another client's change to it, say -- shows the

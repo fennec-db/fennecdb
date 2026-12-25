@@ -99,8 +99,8 @@ export class FennecVectorStore extends VectorStore {
 
   /**
    * Writes the documents with their vectors. An id already there is
-   * replaced: its row taken out, then the new one put. On a `Fennec` the two
-   * run as one block; over HTTP they are two requests. A vector a
+   * replaced: its row taken out, then the new one put, one block where the
+   * client has a `batch`, as a `Fennec` and a `FennecHttp` have. A vector a
    * document, and in `ids` an id a document, or none.
    */
   async addVectors(vectors, documents, options = {}) {
@@ -122,8 +122,12 @@ export class FennecVectorStore extends VectorStore {
     });
     const del = `del ${this.collection} where lc_id in [${placeholders(1, ids.length)}]`;
     const put = `put ${this.collection} [${docs.join(', ')}]`;
-    await this.client.run(del, ids);
-    await this.client.run(put, params);
+    // Two runs, a put refused left neither the document it was to replace nor the new one.
+    if (typeof this.client.batch === 'function') await this.client.batch([[del, ids], [put, params]]);
+    else {
+      await this.client.run(del, ids);
+      await this.client.run(put, params);
+    }
     return ids;
   }
 

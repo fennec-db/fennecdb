@@ -435,7 +435,7 @@ test('a write is held to the options it takes', async () => {
   refused(() => q().toInsert({ id: 1 }, { ifabsent: true }), `insert takes \`ifAbsent\`, ${rest} and \`signal\`, not \`ifabsent\` -- did you mean \`ifAbsent\`?`);
   refused(() => q().toInsertNew({ id: 1 }, { requires: 1 }), `insertNew takes ${rest} and \`signal\`, not \`requires\` -- did you mean \`require\`?`);
   refused(() => q().toUpsert({ id: 1 }, { n: 1 }, { ifAbsent: true }), `upsert takes ${rest} and \`signal\`, not \`ifAbsent\``);
-  // A lock is a \`set\` or a \`del\` held; a \`put\` never is.
+  // What a server holds is a `set` or a `del`, never a `put`.
   refused(() => q().toInsert({ id: 1 }, { wait: 1 }), `insert takes \`ifAbsent\`, ${rest} and \`signal\`, not \`wait\``);
   for (const v of [1, 'true', 'false']) refused(() => q().toInsert({ id: 1 }, { ifAbsent: v }), `ifAbsent is true or false: ${JSON.stringify(v)}`);
   // Something else where the options go.
@@ -450,7 +450,7 @@ test('a write is held to the options it takes', async () => {
     () => bound.delete({ where: 1, all: true }),
   ]) await assert.rejects(write, FennecError);
   assert.deepEqual(sent, []);
-  // None, `null`, and a name whose value is \`undefined\`: options not given.
+  // None, `null`, and a name whose value is `undefined`: options not given.
   for (const none of [undefined, null, {}, { ifAbsent: undefined, wher: undefined }, Object.assign(Object.create(null), { ifAbsent: false })]) {
     assert.equal(q().toInsert({ id: 1 }, none)[0], 'put articles {id: $1}');
   }
@@ -499,6 +499,13 @@ test('a condition is an object of fields, never one that shows none', () => {
     refused(() => q().orWhere(v), words(what));
     refused(() => q().lookup('reviews', { on: 'doc', where: v }), words(what));
   }
+  // A call's arguments and claims went out as `{}` the same way.
+  const given = (what, not) => `expected an object of fields as a call's ${what}, not a ${not}`;
+  for (const [v, what] of [[Promise.resolve({ id: 1 }), 'Promise: await it first'], [new Map([['id', 1]]), 'Map']]) {
+    refused(() => call('stamp', v), given('arguments', what));
+    refused(() => call('stamp', {}, { claims: v }), given('claims', what));
+  }
+  assert.deepEqual(call('stamp', {}, { claims: { sub: 'ada' } }).toCall(), ['call stamp $1 as $2', [{}, { sub: 'ada' }]]);
   // A plain `{}` is no condition, and an instance with fields its fields.
   for (const none of [{}, Object.create(null)]) assert.equal(q().where(none).toFennecQL()[0], 'get articles');
   assert.deepEqual(q().where(new Filter()).toFennecQL(), ['get articles where owner = $1', ['ada']]);
@@ -1494,12 +1501,18 @@ test("the page's run refuses what would go to the module as a null nobody wrote"
       ['put docs $1', [[{ id: 1, meta: { price: NaN } }]], num('NaN').replace('value', 'price')],
       ['set docs {meta: $1} where id = 1', [new Map([['a', 1]])], 'expected an object of fields as a value, not a Map'],
       ['set docs {meta: $1} where id = 1', [Promise.resolve({ a: 1 })], 'expected an object of fields as a value, not a Promise: await it first'],
+      // A server is sent its numbers; here it was stored as `{"0":1,"1":2}`.
+      ['put docs $1', [[{ id: 1, meta: { v: Float32Array.of(1, 2) } }]], 'v is a Float32Array, which JSON writes as an object -- did you mean Array.from(..)?'],
     ];
     for (const [text, params, words] of cases) {
       refused(() => db.run(text, params), words);
       await assert.rejects(db.query(text, params), { message: words });
       await assert.rejects(db.batch([[text, params]]), { message: words });
     }
+    // One holding itself is JSON's to refuse, before the walk meets it.
+    const loop = {};
+    loop.self = loop;
+    assert.throws(() => db.run('set docs {meta: $1}', [loop]), TypeError);
     assert.deepEqual(db.rows('get docs'), kept);
     // What JSON carries, and what says itself how it is written, goes on:
     // an instance's own fields, never what its class gives every one.
@@ -1545,7 +1558,7 @@ test('a database in the page refuses an idempotency key and a wait on every call
     for (const call of writes) await assert.rejects(async () => call({ wait: 100 }), /not `wait`$/);
     assert.equal(db.rows('get docs count')[0].count, 0);
     // None given, and what a caller hands over both ways.
-    for (const o of [undefined, null, {}, { idempotencyKey: null }, { idempotencyKey: undefined, wait: undefined, signal: undefined }]) db.run(...put, o);
+    for (const o of [undefined, null, {}, { idempotencyKey: null, wait: null }, { idempotencyKey: undefined, wait: undefined, signal: undefined }]) db.run(...put, o);
     assert.equal(db.rows('get docs count')[0].count, 5);
   } finally {
     db.close();

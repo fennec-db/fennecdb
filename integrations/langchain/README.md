@@ -32,8 +32,17 @@ from JavaScript:
 - With `fullText`, the text is indexed for BM25 as well.
   `search(query, k, {mode})` ranks by the words (`'text'`) or by the words
   and the vector fused (`'hybrid'`).
-- Writing an id that is already there replaces it. On a `Fennec` both
-  statements run as one block; over HTTP they are two requests.
+- Writing an id that is already there replaces it: two statements, one block
+  over a client that has a `batch`, as a `Fennec` and a `FennecHttp` have. A
+  replace refused leaves the document that was there.
+- `delete({ ids })`, or `delete({ deleteAll: true })` for every document. A
+  list of ids or of metadatas holds one for each document.
+- What the store does not read, it refuses: an option of another name
+  (`collectionName`), a filter that is a function, as LangChain's store in
+  memory takes, a text for `$in`, and a `k` that is no whole number.
+- `metric`, `quant` and `metadataFields` make the collection. A store opened
+  with another `metric` or `quant` over one that stands searches and scores
+  by the collection's own.
 
 `npm test` holds it to what LangChain.js's own vector store integrations
 are tested for, over a database in the page and over a fennec-server. It needs
