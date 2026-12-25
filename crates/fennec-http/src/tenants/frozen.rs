@@ -16,12 +16,12 @@
 //! again, installed, told to follow or promoted since, the file at the place
 //! carries another, and one a hand put there is not the one the sidecar
 //! names, so the freeze holds none of them. A delete puts the identity away
-//! before the file: cut short between the two, or refused the file, it
-//! leaves the source with no identity; and so may a power loss, tearing a
-//! sidecar the node's stop or a compact wrote over in place. There the note
-//! holds the file by its inode and birth time, as the identity is held, and
-//! names it as it stands, whatever was compacted since, before any of them
-//! ([`Freezes::rebind`]).
+//! before the file, and so does a `fennec restore` over it: cut short between
+//! the two, or refused the file, either leaves the source with no identity;
+//! and so may a power loss, tearing a sidecar the node's stop or a compact
+//! wrote over in place. There the note holds the file by its inode and birth
+//! time, as the identity is held, and names it as it stands, whatever was
+//! compacted since, before any of them ([`Freezes::rebind`]).
 //!
 //! **And by the change it was frozen at.** Nothing writes a frozen tenant, so
 //! a file further on was written by a server that keeps no freeze: a node
@@ -116,6 +116,17 @@ fn rebound(dir: &Path, name: &str, note: Note, path: &Path) -> Option<Note> {
     let file = instance::binding(path).ok()?;
     let stale = !instance::same(note.file, file) && names(dir, name, &note, Some(file));
     stale.then_some(Note { file, ..note })
+}
+
+/// [`Freezes::rebind`] for a file no node holds, about to be renamed over by
+/// a `fennec restore` or `backup --force`: done, or neither's to go on.
+pub(crate) fn rebind_beside(dir: &Path, name: &str, file: &Path) -> io::Result<()> {
+    let text = std::fs::read_to_string(path(dir, name)).ok();
+    let note = text.and_then(|t| Note::read(&t));
+    match note.and_then(|n| rebound(dir, name, n, file)) {
+        Some(note) => write(dir, name, &note),
+        None => Ok(()),
+    }
 }
 
 /// Writes `note` as `name`'s, on disk before it returns. On Windows its

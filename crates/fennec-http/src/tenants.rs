@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 mod frozen;
 mod syncs;
 
-pub(crate) use frozen::unlink as unlink_freeze;
+pub(crate) use frozen::{rebind_beside as rebind_freeze, unlink as unlink_freeze};
 
 /// A test's hold by name ([`syncs::held`]) for a seam outside this module:
 /// the compacter's compact at each of its looks (`link::compact`).

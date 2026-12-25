@@ -535,16 +535,38 @@ pub(crate) fn put_away(dir: &Path, name: &str) -> io::Result<()> {
 /// [`put_away`] for a database file a way other than its node renames
 /// over -- `fennec restore`, `fennec backup --force`: `<tenant>.instance`
 /// beside `<tenant>.fennec`, and through a link the one beside the file it
-/// leads to as well. The freeze kept for that file goes with it, a node
-/// holding none of another file's (`crate::tenants`' `frozen`).
+/// leads to as well. The freeze kept for that file stands until another is
+/// in its place ([`replaced_beside`]), its note naming the file as it is
+/// now: put away here too, one whose rename then failed left a move's source
+/// to take writes at its node's next start.
 pub fn put_away_beside(file: &Path) -> io::Result<()> {
+    each_beside(file, |dir, name, f| {
+        crate::tenants::rebind_freeze(dir, name, f)?;
+        put_away(dir, name)
+    })
+}
+
+/// After the rename [`put_away_beside`] came before, durable: the freeze kept
+/// for the file replaced goes. One that stays holds none, a node letting go
+/// of another file's as it starts (`crate::tenants`' `frozen`).
+pub fn replaced_beside(file: &Path) {
+    let _ = each_beside(file, |dir, name, _| {
+        crate::tenants::unlink_freeze(dir, name).map(|_| ())
+    });
+}
+
+/// `what` of the directory and the tenant's name of the database `file` and,
+/// through a link, of the one it leads to.
+fn each_beside(
+    file: &Path,
+    mut what: impl FnMut(&Path, &str, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     for f in [file.to_path_buf(), fennec_core::fs::resolved(file)] {
         let name = f.file_stem().and_then(|n| n.to_str());
         if let (Some(dir), Some(name), true) =
             (f.parent(), name, f.extension() == Some("fennec".as_ref()))
         {
-            put_away(dir, name)?;
-            crate::tenants::unlink_freeze(dir, name)?;
+            what(dir, name, &f)?;
         }
     }
     Ok(())
