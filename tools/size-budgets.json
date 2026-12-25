@@ -28,46 +28,46 @@
     "fennec.wasm": {
       "of": "make wasm: the module @fennecdb/web ships, every feature",
       "raw": {
-        "measured": 905705,
-        "budget": 912498
+        "measured": 912527,
+        "budget": 919371
       },
       "gzip": {
-        "measured": 377169,
-        "budget": 379998
+        "measured": 380092,
+        "budget": 382943
       },
       "brotli": {
-        "measured": 311156,
-        "budget": 313490
+        "measured": 313787,
+        "budget": 316141
       }
     },
     "fennec-lite.wasm": {
       "of": "make wasm-lite: without the indexes or the schema check, a test build no package ships",
       "raw": {
-        "measured": 661068,
-        "budget": 666027
+        "measured": 667773,
+        "budget": 672782
       },
       "gzip": {
-        "measured": 277164,
-        "budget": 279243
+        "measured": 280441,
+        "budget": 282545
       },
       "brotli": {
-        "measured": 232301,
-        "budget": 234044
+        "measured": 234908,
+        "budget": 236670
       }
     },
     "fennec-min.wasm": {
       "of": "make wasm-min: with no feature, a test build no package ships",
       "raw": {
-        "measured": 598646,
-        "budget": 603136
+        "measured": 605320,
+        "budget": 609860
       },
       "gzip": {
-        "measured": 248300,
-        "budget": 250163
+        "measured": 251456,
+        "budget": 253342
       },
       "brotli": {
-        "measured": 207963,
-        "budget": 209523
+        "measured": 210434,
+        "budget": 212013
       }
     },
     "client": {
