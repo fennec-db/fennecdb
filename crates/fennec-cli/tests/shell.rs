@@ -918,8 +918,7 @@ fn typed_a_refused_definition_takes_its_body_along() {
     let d = Dir::new("typed-body");
     let f = d.notes();
     let mut t = pty::Shell::start(&f);
-    t.typed("create statement tidy() as begin\n");
-    t.typed("  del notes wher topic = 1;\n");
+    t.typed("create statement tidy() as begin del notes wher topic = 1;\n");
     t.typed("  del notes where true;\n");
     t.typed("  del notes where true;\n");
     t.typed("end;\n");

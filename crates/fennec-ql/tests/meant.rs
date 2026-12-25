@@ -373,7 +373,7 @@ fn a_refused_definition_goes_on_to_its_end() {
         "create statement s after\n  insert t\n  where a",
         "create trigger g after insert,\n  update on t",
         "create trigger g instead of\n  delete on t",
-        "create trigger g on t for\n  insert\nas",
+        "create trigger g on t for\n  insert",
         "create event e on schedule every 1 hour do",
         "create function f() returns int as $$\ndeclare n int;",
         "create function f() returns int as $$\ndeclare n int;\nbegin\n  delete from t;",
@@ -388,6 +388,7 @@ fn a_refused_definition_goes_on_to_its_end() {
         // The word misspelt is the one it begins with, or its `begin`.
         "creat statement s() as begin\n  del t where a = 1;",
         "statement s() as",
+        "create statement s() as bgein",
         "create statement s() as bgein\n  del t where a = 1;",
         "create statement s insert t where a = 1 as begin\n  del t where a = 1;",
         "get t;\ndel t\ncreat statement s() as begin\n  del t where a = 1;",
@@ -446,6 +447,7 @@ fn a_refused_definition_goes_on_to_its_end() {
         "create statement s() as dle t",
         "create statement s() as (get t)",
         "create statement s() as\ndel t wher a = 1",
+        "create statement s() clams (sub text) as\ndel t where true",
         "create statement s() del t",
         "create statement s() az del t",
         "create statement s()\ndel t",
@@ -481,6 +483,7 @@ fn a_refused_definition_goes_on_to_its_end() {
         "create statement s($a int) clams (sub text)",
         "create trigger g after insert on t for each row execute function f();",
         "create function f() returns int as 'delete from t' language sql;",
+        "create function f() returns int as $f$ delete from t; $f$ language sql;",
     ] {
         let text = format!("{text}\n");
         assert_eq!(body(&text), Body::Open, "{text}");
