@@ -63,7 +63,10 @@ extern "C" {
 /* The library's version; static, not to be freed. */
 const char *fennec_version(void);
 
-/* Opens the file at path (made when missing) and writes its handle. */
+/*
+ * Opens the file at path (made when missing) and writes its handle. A
+ * database in memory is fennec_open_memory's: `:memory:` is refused.
+ */
 int32_t fennec_open(const uint8_t *path, size_t path_len, uint32_t flags,
                    uint64_t *handle, char **out, size_t *out_len);
 

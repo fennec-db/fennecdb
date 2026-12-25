@@ -110,17 +110,17 @@ impl Server {
             "/batch" => body.lines().collect(),
             _ => vec![body],
         };
-        let r = (|| -> Result<usize> {
+        let r = (|| -> Result<Vec<usize>> {
             let stmts = lines
                 .iter()
                 .map(|l| Self::statement(l))
                 .collect::<Result<Vec<_>>>()?;
             self.db.begin()?;
-            let mut n = 0;
+            let mut each = Vec::new();
             for (s, p) in &stmts {
                 match self.db.execute_with(s, p) {
-                    Ok(Response::Affected(k)) => n = k,
-                    Ok(_) => {}
+                    Ok(Response::Affected(n)) => each.push(n),
+                    Ok(r) => panic!("a synced write answered {r:?}"),
                     Err(e) => {
                         self.db.rollback();
                         return Err(e);
@@ -128,12 +128,21 @@ impl Server {
                 }
             }
             self.db.commit()?;
-            Ok(n)
+            Ok(each)
         })();
         let answer = match r {
-            Ok(n) => {
+            Ok(each) => {
                 self.runs += 1;
-                (200, self.db.change_seq(), format!("{{\"affected\":{n}}}"))
+                let each: Vec<String> = (each.iter())
+                    .map(|n| format!("{{\"affected\":{n}}}"))
+                    .collect();
+                let body = match path {
+                    "/batch" => {
+                        format!("{{\"ok\":{},\"results\":[{}]}}", each.len(), each.join(","))
+                    }
+                    _ => each[0].clone(),
+                };
+                (200, self.db.change_seq(), body)
             }
             Err(e) => (Self::status(&e), 0, Self::error(&e.to_string())),
         };
@@ -695,8 +704,7 @@ fn a_start_and_a_signal_are_read_whole_or_refused() {
 }
 
 /// An `if absent` answers what the replica wrote, which passes over a row it
-/// holds: told 1, a lock another holds read as taken. A name the server
-/// alone holds is counted still, the server's answer keeping its row.
+/// holds: told 1, a lock another holds read as taken.
 #[test]
 fn an_insert_if_absent_answers_what_the_replica_wrote() {
     let mut w = World::new();
@@ -713,6 +721,71 @@ fn an_insert_if_absent_answers_what_the_replica_wrote() {
     let two = "put tasks [{id: 7, title: 'b', status: 'open'}, {id: 8, title: 'c', \
                status: 'open'}] if absent";
     assert_eq!(put(&mut w, two), 1);
+    // By the shape's key as by an id, whether the document names an id.
+    for held in [
+        "insert tasks {key: 'a', status: 'open'} if absent",
+        "insert tasks {id: 30, key: 'a', status: 'open'} if absent",
+    ] {
+        assert_eq!(put(&mut w, held), 0, "{held}");
+    }
+    assert_eq!(w.titles().len(), 4);
+}
+
+/// What the server alone passes over -- a row outside the shape holds the id
+/// or the `@unique` value -- is taken back once it answers: under an id of
+/// its own it stayed on the device for good. A line a document tells which,
+/// and a row the server sent meanwhile stays as it was sent.
+#[test]
+fn what_the_server_alone_passes_over_is_taken_back() {
+    let mut w = World::new();
+    let ids =
+        |w: &World| -> Vec<DocId> { w.local("get tasks order id").iter().map(|r| r.id).collect() };
+    assert_eq!(ids(&w), [1, 2]);
+    // Row 3 is closed, and holds the key `c`.
+    let sent = w.requests.len();
+    w.up = false;
+    let three = "insert tasks [{id: 9, key: 'c', title: 'x', status: 'open'}, \
+                 {key: 'c', status: 'open'}, {id: 10, key: 'd', title: 'y', status: 'open'}, \
+                 {id: 1, title: 'z', status: 'open'}, {id: 10, status: 'open'}, \
+                 {id: 3, key: 'e', status: 'open'}] if absent";
+    match w.write(three, "") {
+        // The second finds the row the first makes, as the fifth does.
+        Ok(Response::Affected(3)) => {}
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(ids(&w), [1, 2, 3, 9, 10]);
+    // Another client opens row 3 and the stream brings it, a step that waits
+    // behind the write's.
+    w.up = true;
+    w.server
+        .db
+        .execute(&fennec_ql::parse_one("set tasks {status: 'open'} where id = 3").unwrap())
+        .unwrap();
+    w.deliver();
+    w.fire();
+    assert_eq!(
+        w.requests[sent..]
+            .iter()
+            .filter(|u| u.ends_with("/batch"))
+            .count(),
+        2
+    );
+    assert_eq!(ids(&w), [1, 2, 3, 10]);
+    let title =
+        |id: u64| w.local(&format!("get tasks select title where id = {id}"))[0].values[0].clone();
+    assert_eq!(title(3), Value::Text("three".into()));
+    assert_eq!(title(1), Value::Text("one".into()));
+    assert_eq!(w.server.rows("get tasks where id = 10").len(), 1);
+    // A count of several documents cannot be asked of each.
+    let some = "insert tasks [{id: 20, status: 'open'}, {id: 21, status: 'open'}] if absent \
+                require 1";
+    assert_eq!(
+        w.write(some, "").unwrap_err().to_string(),
+        "query error: a synced insert of 2 documents `if absent` requires all of them, or 0 \
+         (got 1)"
+    );
+    assert_eq!(ids(&w), [1, 2, 3, 10]);
+    assert!(w.refused.is_empty(), "{:?}", w.refused);
 }
 
 #[test]

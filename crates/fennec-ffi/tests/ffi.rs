@@ -320,6 +320,19 @@ fn an_open_flag_not_known_is_refused() {
         );
     }
     assert!(!path.exists(), "nothing was made");
+    // Nor is a database in memory a file of that name, SQLite's for one.
+    let (code, said) = open(":memory:", 0).unwrap_err();
+    assert_eq!(code, FENNEC_MISUSE, "{said}");
+    assert!(
+        said.contains(
+            "fennec_open :memory: would be a file of that name: fennec_open_memory opens one in \
+             memory"
+        ),
+        "{said}"
+    );
+    for made in [":memory:", ":memory:.lock"] {
+        assert!(!std::path::Path::new(made).exists(), "{made}");
+    }
     let all = FENNEC_OPEN_NO_SYNC | FENNEC_OPEN_IN_MEMORY | FENNEC_OPEN_NO_AUTO_COMPACT;
     by_handle(fennec_close, open(p, all).unwrap());
 }

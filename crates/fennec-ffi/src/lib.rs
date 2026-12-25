@@ -426,9 +426,10 @@ pub extern "C" fn fennec_version() -> *const c_char {
 /// `flags`: `FENNEC_OPEN_NO_SYNC`, `FENNEC_OPEN_IN_MEMORY`,
 /// `FENNEC_OPEN_NO_AUTO_COMPACT`; any other bit is refused
 /// (`FENNEC_MISUSE`), since a flag a later version adds would be a promise
-/// this one does not keep. A file open
-/// already -- under another handle, or by another process, an app extension
-/// sharing the app's container -- is refused (`FENNEC_LOCKED`).
+/// this one does not keep, and so is a file named `:memory:`
+/// ([`fennec_open_memory`]). A file open already -- under another handle, or
+/// by another process, an app extension sharing the app's container -- is
+/// refused (`FENNEC_LOCKED`).
 ///
 /// # Safety
 /// `path` is valid for `path_len` bytes; `handle` is valid to write; `out`
@@ -476,6 +477,11 @@ pub fn open_wrapped(
             flags & !known
         )));
     }
+    // SQLite's name for a database in memory, it was a file of that name in
+    // the app's directory, and its lock.
+    let instead = "fennec_open_memory opens one in memory, `Fennec.memory()` in Swift, Kotlin \
+                   and Dart";
+    fennec_abi::given::on_disk("fennec_open", path, instead).map_err(|why| misuse(&why))?;
     // Before the open: each named statement the file holds is read back
     // into its tree, its digest checked.
     fennec_ql::install();

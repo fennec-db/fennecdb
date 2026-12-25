@@ -431,10 +431,7 @@ back (below). A
 replica reopened sends its queue before opening its streams. An update of
 an unanswered insert reaches the server's copy by its key as well
 (`fennec_ql::spans` keeps each statement's own text for the `/batch` lines,
-an insert rendered as the builders render it, every value a parameter), and
-answers how many documents the replica wrote, an `if absent` passing over a
-row it holds -- a lock held was told taken -- where a row the server alone
-holds is still counted, its answer the server's to give; an
+an insert rendered as the builders render it, every value a parameter); an
 insert the shape does not hold loses its temporary row once a stream passes
 the write's `Fennec-Seq`; a seed writes over and deletes the rest, keeping
 unanswered writes' rows, rather than clearing first (a row that stayed
@@ -442,7 +439,22 @@ keeps its vector's node). A change with `"schema": true`, or rows naming a
 field the replica has not got, has the collection made again from `GET
 /collections`, its rows kept in the fields left (`remake`), and the shape
 seeded whole (`Shape::fresh`): applied as they came, the rows of an alter
-failed the put and the stream retried the same change for good. A refusal
+failed the put and the stream retried the same change for good.
+
+An insert `if absent` goes a line a document (`Sync::if_absent`). A
+document whose id, or the shape's key, a row of the replica holds is passed
+over there at once, and the count the write answers says so: it was the
+documents given, so a lock held was told taken. The server passes over more
+-- a row outside the shapes, or made since, holds an id or a `@unique` value
+the replica knows nothing of -- and its answer counts each line. The row
+made here for one it did not write is taken back as a refused write's is,
+but where the server sent that id since (`passed_over`, the undo's step
+naming its line): no change ever names a row that was never the server's,
+so one under an id of its own stayed on the device for good. A `require`
+beside several documents is all of them or 0, and refused otherwise: a line
+can be asked for its own count alone.
+
+A refusal
 puts back what the replica held before the write, but never over what the
 server sent since: each id a change names -- a row as it is now, or an id
 deleted -- and for a seed every id but the temporary rows it keeps joins
