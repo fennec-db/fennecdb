@@ -132,13 +132,14 @@ export const POWERSHELL = WIN ? ((process.env.PATH ?? '').split(delimiter).some(
  * Every process on the machine: {pid, ppid, rss (KB), command}, and on Windows
  * `started` (ms since 1970): a parent pid there is the one the creator had,
  * never changed after it ends, and pids are handed out again, so a parent is
- * the one its pid names only if it started first (checks/tree.mjs).
+ * the one its pid names only if it started first (checks/tree.mjs). It throws
+ * where the system has not listed them within `ms`.
  */
-export function procs() {
+export function procs(ms = 30000) {
   if (WIN) {
     // No ps: the command lines are WMI's. A program's path comes quoted, and is taken out of its quotes.
     const ps = "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3} {4}' -f $_.ProcessId, $_.ParentProcessId, [int64]($_.WorkingSetSize / 1024), $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }), $_.CommandLine }";
-    return execSync(`${POWERSHELL} -NoProfile -NonInteractive -Command "${ps}"`, { maxBuffer: 1 << 26, timeout: 30000 })
+    return execSync(`${POWERSHELL} -NoProfile -NonInteractive -Command "${ps}"`, { maxBuffer: 1 << 26, timeout: ms })
       .toString()
       .split(/\r?\n/)
       .map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(l))
@@ -147,7 +148,7 @@ export function procs() {
   }
   // A bound: a `ps` that hangs would otherwise hang the check, and a hosted runner's own cleanup with it.
   // procps' `args` is BSD's `command`, the whole command line.
-  return execSync(MAC ? 'ps -axww -o pid=,ppid=,rss=,command=' : 'ps axww -o pid=,ppid=,rss=,args=', { maxBuffer: 1 << 26, timeout: 30000 })
+  return execSync(MAC ? 'ps -axww -o pid=,ppid=,rss=,command=' : 'ps axww -o pid=,ppid=,rss=,args=', { maxBuffer: 1 << 26, timeout: ms })
     .toString()
     .split('\n')
     .map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(l))
@@ -243,8 +244,8 @@ const handServer = (command) =>
  * WebView2's processes are told the store they use there (`--user-data-dir`),
  * and outlive the app by a moment.
  */
-export const mine = () =>
-  procs().filter((p) =>
+export const mine = (ms) =>
+  procs(ms).filter((p) =>
     MAC
       ? p.command.startsWith(APP) || handServer(p.command)
       : same(p.command).includes(same(APP)) || same(p.command).includes(same(USER_DATA)) || same(p.command).includes(same(BUILT)) || handServer(p.command),
@@ -334,6 +335,16 @@ export async function waitNone(pred, ms, label) {
 }
 
 let evals = 0;
+/** Sends the window `key` a script (`evalIn` says which), and returns the id its answer is reported under. */
+function sendEval(key, js) {
+  // A script reaches the page as one line (executeJavascript), where a `//`
+  // comment would swallow what follows it: the eval would never answer.
+  if (/(^|\n)\s*\/\//.test(js)) throw new Error('an eval script holds a // comment: use /* */ or none');
+  const id = `e${++evals}`;
+  const wrapped = `(async()=>{try{const v=await (async()=>{${js}})();window.__electrobunSendToHost({type:"eval",id:${JSON.stringify(id)},ok:true,value:v})}catch(e){window.__electrobunSendToHost({type:"eval",id:${JSON.stringify(id)},ok:false,value:String(e)})}})()`;
+  cmd({ cmd: 'eval', key, js: wrapped });
+  return id;
+}
 /**
  * Runs `js` (statements; `return` a value) in the window `key` -- a studio
  * window's key, `launcher`, `newdb` or `notice:<n>` -- through
@@ -341,12 +352,7 @@ let evals = 0;
  * The result comes back through the event-only bridge.
  */
 export async function evalIn(key, js, ms = 15000) {
-  // A script reaches the page as one line (executeJavascript), where a `//`
-  // comment would swallow what follows it: the eval would never answer.
-  if (/(^|\n)\s*\/\//.test(js)) throw new Error('an eval script holds a // comment: use /* */ or none');
-  const id = `e${++evals}`;
-  const wrapped = `(async()=>{try{const v=await (async()=>{${js}})();window.__electrobunSendToHost({type:"eval",id:${JSON.stringify(id)},ok:true,value:v})}catch(e){window.__electrobunSendToHost({type:"eval",id:${JSON.stringify(id)},ok:false,value:String(e)})}})()`;
-  cmd({ cmd: 'eval', key, js: wrapped });
+  const id = sendEval(key, js);
   const hit = await waitFor((l) => l.detail?.type === 'eval' && l.detail.id === id, ms, `eval ${id} in ${key}`);
   return hit.detail;
 }
@@ -399,13 +405,165 @@ export function loadSteps(key, after = 0) {
   return `${steps.join(', ')}${nav ? `; its request left ${nav.request} ms after its navigation began` : ''}${last ? `; its page last titled ${JSON.stringify(last.title)}` : ''}`;
 }
 
+/** The files a page said it lost as it loaded (src/bun/lostfile.ts), in its reports `its`, each with what named it (`script` for any module of its script too) and when. */
+const lostIn = (its) => its.filter((l) => l.detail?.type === 'file-lost').map((l) => `${l.detail.url.replace(/^https?:\/\/[^/]+/, '') || 'a script of its own text'} (${l.detail.by}) at ${l.detail.ms} ms`).join(', ');
+
+/**
+ * What each studio window's page was loaded again for, in the reports there
+ * are, a line a window. The app mends such a window, so its check passes: said
+ * by none, how often it comes and which files go with it would not be known
+ * (`dropReport` says it of what it drops, run.mjs of what a check leaves).
+ */
+export function loadsAgain() {
+  const all = lines();
+  return [...new Set(all.filter((l) => l.what === 'load-again').map((l) => l.key))].map((key) => {
+    const its = all.filter((l) => l.key === key);
+    const lost = lostIn(its);
+    return `${key}: its page was loaded again (${its.filter((l) => l.what === 'load-again').length}), ${lost ? `having lost ${lost}` : 'its first load ended with nothing committed'}`;
+  });
+}
+
+/**
+ * The app's reports so far, gone: before a check starts it again, or needs it
+ * not to start. Which windows it had loaded again is said first, as run.mjs
+ * reads a check's last report alone.
+ */
+export function dropReport() {
+  for (const l of loadsAgain()) log(l);
+  rmSync(REPORT, { force: true });
+}
+
+/** The first report `pred` accepts, or null once `ms` have passed: an answer that may never come, which fails nothing. */
+async function heard(pred, ms) {
+  const t0 = now();
+  for (;;) {
+    const hit = lines().find(pred);
+    if (hit || now() - t0 > ms) return hit ?? null;
+    await sleep(20);
+  }
+}
+
+let pings = 0;
+/** Whether the app's main process answers a command, in words, and null where it does not within `ms`. */
+async function ping(ms) {
+  const id = `p${++pings}`;
+  const t0 = now();
+  cmd({ cmd: 'ping', id });
+  const pong = await heard((l) => l.what === 'pong' && l.id === id, ms);
+  return pong && `answered in ${pong.at - t0} ms, never held longer than ${pong.held.ms} ms (${(pong.held.since / 1000).toFixed(1)} s in)`;
+}
+
+/**
+ * Run in a studio window's page (`whoAnswers`): its address and the start of
+ * what it shows, as the browser's own error page is drawn too and names the
+ * network's error; and which of the files it asked for came, which the server
+ * refused, which were lost, and which of those it names the engine counts as
+ * none of these (one still out, or lost on WebKit, which lists no failed one).
+ */
+const PAGE_FILES = `const name = (u) => u.replace(location.origin, '');
+const got = performance.getEntriesByType('resource').map((e) => ({ file: name(e.name), status: e.responseStatus, ms: Math.round(e.responseEnd) }));
+const named = [...document.querySelectorAll('script[src], link[href]:not([rel=icon])')].map((e) => name(e.src || e.href));
+return { at: location.href, ready: document.readyState, text: document.body.innerText.replace(/\\s+/g, ' ').trim().slice(0, 300), came: got.filter((f) => f.status !== 0 && !(f.status >= 400)).map((f) => f.file), refused: got.filter((f) => f.status >= 400), lost: got.filter((f) => f.status === 0), neither: [...new Set(named)].filter((n) => !got.some((f) => f.file === n)) };`;
+
+/**
+ * Windows: each thread of process `pid`: running, or what it waits on, and the
+ * seconds it has worked (none for one that ended as it was asked). No stack:
+ * the runners have no tool that reads another process's.
+ */
+export function threads(pid, run = runPowershell) {
+  const ps = `(Get-Process -Id ${Number(pid)}).Threads | ForEach-Object { $worked = try { $_.TotalProcessorTime.TotalSeconds } catch { 0 }; '{0} {1} {2} {3:n2} s' -f $_.Id, $_.ThreadState, $(if ($_.ThreadState -eq 'Wait') { $_.WaitReason }), $worked }`;
+  return askPowershell(`the threads of ${pid} were not listed`, ps, run);
+}
+
+/** Whether `p`, of the app's processes on Windows, is its main one: Bun itself, whose name each WebView2 browser it started carries too (`--webview-exe-name=bun.exe`). */
+export const isMain = (p) => /[\\/]bun\.exe(\s|$)/i.test(p.command);
+/**
+ * How long `whoAnswers` gives each PowerShell it asks, which holds the check
+ * while it runs. A listing of the processes took 8.3 s on one slow arm64 runner
+ * and did not end in 30 s later in its job (156707767460); in the 18 other jobs
+ * kept, 1.1 s at the most.
+ */
+const ASKED_MS = 15000;
+
+/**
+ * Who of the app still answers, asked once the wait for studio window `key`
+ * (its reports after the `after`th) has failed: a line each. A window whose
+ * page never drew was read as the whole app gone silent, twice in two days
+ * (`backups`, Windows arm64, December 2026): nothing had been due to report,
+ * a page saying only what changes, and nothing had asked. The answers tell
+ * the causes apart: the main process held (no answer, and on Windows what
+ * its threads wait on), the page's script lost or still out, a page that has
+ * every file and drew nothing (it threw, or waits for its server's answer),
+ * and a server that does not answer. Each is given `ms`; where the main process
+ * gives no answer, Windows is asked for the app's processes and then for its
+ * threads, ASKED_MS each.
+ */
+export async function whoAnswers(key, after = 0, ms = 5000) {
+  const all = lines();
+  const its = all.slice(after).filter((l) => l.key === key);
+  const t0 = now();
+  const last = new Map(all.filter((l) => l.key).map((l) => [l.key, l]));
+  const said = [`last heard: ${[...last].map(([k, l]) => `${k}, ${l.detail?.type ?? l.what}, ${((t0 - l.at) / 1000).toFixed(1)} s before`).join('; ') || 'nothing of any window'}`];
+
+  const main = await ping(ms);
+  said.push(`the main process: ${main ?? `no answer in ${ms / 1000} s`}`);
+  if (main && !its.some((l) => l.what === 'did-commit-navigation')) {
+    // The window still holds its first, blank document, which has no bridge to answer over: asked, it read as a stuck page.
+    said.push('its page: nothing of it committed, so there is none to ask');
+  } else if (main) {
+    const id = sendEval(key, PAGE_FILES);
+    const page = (await heard((l) => l.detail?.type === 'eval' && l.detail.id === id, ms))?.detail;
+    const threw = its.filter((l) => l.detail?.type === 'page-error').map((l) => l.detail.message);
+    const lost = lostIn(its);
+    if (page?.ok) {
+      const v = page.value;
+      const files = (list) => (list.length ? list.join(', ') : 'none');
+      said.push(`its page: ${v.at}, ${v.ready}, ${v.text ? `drawn: ${JSON.stringify(v.text)}` : 'nothing drawn'}; came: ${files(v.came)}; refused: ${files(v.refused.map((f) => `${f.file} (${f.status})`))}; lost: ${files(v.lost.map((f) => `${f.file} at ${f.ms} ms`))}; neither: ${files(v.neither)}`);
+    } else {
+      // Electrobun runs a script on the window's thread and holds the main process till it has: asked again, it says which of the two is stuck.
+      said.push(`its page: ${page ? `answered with ${page.value}` : `no answer in ${ms / 1000} s; the main process, asked again: ${(await ping(ms)) ?? 'no answer'}`}`);
+    }
+    if (lost) said.push(`its page said it lost: ${lost}; loaded again ${its.filter((l) => l.what === 'load-again').length} times`);
+    if (threw.length) said.push(`its page threw: ${threw.join('; ')}`);
+  } else if (WIN) {
+    try {
+      for (const p of mine(ASKED_MS).filter(isMain)) said.push(`its threads (${p.pid}): ${threads(p.pid, (script) => runPowershell(script, ASKED_MS)).join('; ')}`);
+    } catch (e) {
+      said.push(e.message);
+    }
+  }
+
+  const origin = /(https?:\/\/[^/"\\]+)\/_studio\//.exec(its.filter((l) => l.what === 'will-navigate').pop()?.data ?? '')?.[1];
+  if (origin) {
+    const asked = now();
+    const answer = await fetch(`${origin}/_studio/app.js`, { signal: AbortSignal.timeout(ms) }).then(
+      async (r) => `${r.status} with ${(await r.arrayBuffer()).byteLength} bytes`,
+      (e) => `no answer (${e.cause?.code ?? e.name})`,
+    );
+    said.push(`its server, asked for app.js by this check: ${answer}, in ${now() - asked} ms`);
+  }
+  return said.join('\n');
+}
+
+/** The report `wait` waits for in studio window `key`; a wait that failed says who of the app still answers, too. */
+async function orWhoAnswers(wait, key, after) {
+  try {
+    return await wait;
+  } catch (e) {
+    // Said before any answer is waited for: a check killed meanwhile (run.mjs's LIMIT_MS) said nothing of what had failed.
+    log(e.message.split('\n', 1)[0]);
+    const answers = await whoAnswers(key, after).catch((x) => `not all asked: ${x.message}`);
+    throw new Error(`${e.message}\n--- asked once the wait had failed ---\n${answers}`);
+  }
+}
+
 /**
  * The studio in window `key` showing a database, signed in, in a report after
  * the `after`th; and that window's own view where the app leaves it (`ownViewHeld`).
  */
 export async function waitStudio(key, after = 0, ms = STUDIO_MS) {
   const loaded = (l, i) => i >= after && l.detail?.type === 'state' && l.detail.loaded && l.key === key;
-  const hit = await waitFor(loaded, ms, () => `the studio loaded in ${key} (${loadSteps(key, after)})`);
+  const hit = await orWhoAnswers(waitFor(loaded, ms, () => `the studio loaded in ${key} (${loadSteps(key, after)})`), key, after);
   ownViewHeld(key, lines().findIndex(loaded));
   return hit;
 }
@@ -425,7 +583,8 @@ export async function waitStudio(key, after = 0, ms = STUDIO_MS) {
  * committed (docs/design/integrations.md#studio-desktop).
  */
 export async function waitWindow(key, after = 0, ms = STUDIO_MS) {
-  return waitFor((l, i) => i >= after && l.what === 'will-navigate' && l.key === key && /allowed[^,}]*true/.test(l.data ?? ''), ms, () => `the studio asked for in ${key} (${loadSteps(key, after)})`);
+  const asked = (l, i) => i >= after && l.what === 'will-navigate' && l.key === key && /allowed[^,}]*true/.test(l.data ?? '');
+  return orWhoAnswers(waitFor(asked, ms, () => `the studio asked for in ${key} (${loadSteps(key, after)})`), key, after);
 }
 
 /**
@@ -510,7 +669,7 @@ export async function pressNotice(notice, id) {
  */
 export function startApp(name, env = {}) {
   current = name;
-  rmSync(REPORT, { force: true });
+  dropReport();
   writeFileSync(CONTROL, '');
   if (!existsSync(EXE)) throw new Error(`no app at ${APP}: build it with \`make studio-desktop-test\`${MAC ? '' : ' (on Windows and Linux the warmup check installs it)'}`);
   const fd = openSync(`${D}/logs/${name}.app.log`, 'w');
@@ -626,7 +785,7 @@ export const WEBKIT = STORES[0];
 export const partitionDir = (partition) => join(USER_DATA, 'WebView2', 'Partitions', partition.replace(/^persist:/, ''));
 
 /** A script of the checks' own through PowerShell, as Node's spawnSync answers it. */
-const runPowershell = (script) => spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 60000 });
+const runPowershell = (script, ms = 60000) => spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: ms });
 
 /**
  * Windows: the lines `script` writes. A script that failed throws, saying
@@ -744,6 +903,8 @@ export function freshState() {
   // notes, and on Windows and Linux the installed app), no check's state, and goes once a run,
   // before `warmup` (run.mjs).
   rmSync(join(USER_DATA, 'state.json'), { force: true });
+  // What the check before was told by its app: run.mjs has read it, and kept it where that check failed.
+  rmSync(REPORT, { force: true });
   for (const store of STORES) rmSync(store, { recursive: true, force: true });
   if (!MAC) return forgetCredentials(null);
   // `security` deletes the first item it finds, so it is asked until none is left (44: none found);

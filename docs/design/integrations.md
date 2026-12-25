@@ -1496,7 +1496,8 @@ has.
   (the request leaving 23.9, 25.6 and 29.9 s in), the others not within the
   wait. Three committed in about 1 s and their pages then drew nothing, which
   the studio does while its first request to its server (`/_whoami`) is out,
-  for the rest of the wait. In one (`files`, 2 December) that request failed
+  for the rest of the wait (or where its script never came: "A page with no
+  script", below). In one (`files`, 2 December) that request failed
   at once ("Failed to fetch", 125 ms after the commit, from the server that
   had just served the page) and the studio said its connection was refused: a
   failure a longer wait does not mend, left open. The launcher, in the same
@@ -1602,6 +1603,107 @@ has.
   the page could take it (nothing had asked, and a page whose script never
   ran takes no message), and one longer wait for both (it would bound the
   main process's answer by the browser's load).
+- **A page with no script.** `backups` timed out twice in two days on Windows
+  arm64 (job 159008800847 on 23 December, 159720984985 on the 24th), each at
+  its two restores into one name at once: the window on the restored file said
+  a first state, blank, the main window's row for its server came 173 and 36
+  ms later, and then nothing came of any window for the rest of the 90 s. It
+  read as the whole app gone silent, and was one page. A healthy app at rest
+  reports nothing (a page says only what changes, and the check asked
+  nothing), and where another window was left so, in `serve` on x64 (run
+  49068785004, 13 December), the main window went on counting its served
+  database's seconds beside it, 14 reports in the 28 s to the end.
+
+  Five windows of the reports still kept were left so: `serve` and `finder` on
+  x64, `lastwindow` and `backups` twice on arm64, with WebView2 158 and 159,
+  with a main window open or none, in front or behind. Each page committed 1.1
+  to 1.9 s after it was asked for, as healthy ones do, and its `load` came 27,
+  27, 28, 36 and 43 ms after the commit, where the 73 other windows whose
+  `load` was kept took 47 ms at the least (79 ms at the median). A document's
+  `load` waits for its script, run or failed, so one that comes before any
+  healthy page's is that of a page whose script failed. The released studio
+  (0.2.0) in Chrome 159, behind a proxy that closes the requests for `app.js`
+  unanswered, is left the same: blank under the page's own title, its `load`
+  20 ms after its navigation began against 28.5 (medians of 12), and not a word
+  after. With one of the modules it imports lost, or with `/_whoami` never
+  answered, it is as blank, its `load` hardly sooner (26 ms both). The
+  studio's page has no words of its own, and a browser asks for a lost file no
+  second time.
+
+  What lost the files is not known. By its code 0.2.0's server ends a
+  connection unanswered only where its client ended it or sent nothing for a
+  minute (each connection has a thread, and a refusal is a 503), and it
+  answered the main window meanwhile. Chromium fails
+  every request that waits for a connection when an address of the machine
+  changes, loopback's too (ERR_NETWORK_CHANGED,
+  `TransportClientSocketPool::OnIPAddressChanged`), and asks for none of them
+  again (`kRetryBeforeSendingOnNetworkChanged`, off in its main in December
+  2026); and on Windows it takes its own watch's late start for such a change
+  (`NetworkChangeNotifierWin::WatchForAddressChange`: NotifyAddrChange
+  "occasionally fails" and is asked again 500 ms later), which each studio
+  window, a browser of its own started cold, could meet as its page loads.
+  Nothing kept says it was that. What would is in the reports from now on:
+  every file waiting lost at one moment, or one alone. A script's `error`
+  comes for any module it imports and names the script, so one module lost is
+  two lines, its own by its `modulepreload` and `app.js` by `script`: what named
+  each file is said with it.
+
+  On Windows the app loads such a page again (`loadAgainIfLost`, lostfile.ts).
+  The preload hears the `error` of each script and link of the page and says it
+  over the event bridge; the main process loads the page again for a script or
+  a stylesheet of the studio's own that its HTML names, once a document and at
+  most three times a window. It does so by `location.reload()`, as the late
+  preload's guard does: the view and the collection open are in the page's
+  address, so a page that loses its script at a person's own F5 comes back to
+  them, where the studio's own address opened its rows. In Chrome a page that
+  lost `app.js`, a module or its stylesheet once drew from its second document,
+  36 times of 36.
+
+  Two files raise the same `error` and need nothing. One is another origin's:
+  Cloudflare writes its Web Analytics' script into the pages of a server it
+  proxies, by default, and the studio's CSP refuses it. Such a page, with every
+  file of its own, was loaded again three times at every open, and drawn for
+  good 1.9 s after it was asked for instead of 0.6 (Chrome 159, the server 100
+  ms away). The other is the views' stylesheet, which the studio links itself
+  when the first view is opened: a person is at work by then, and lost what
+  they had typed. No event of the document's tells that one from the page's
+  own, so the elements the HTML names are noted once it is read, before the
+  studio's script runs. Rejected: asking until `load` alone, which waits for
+  the font too, the studio in use meanwhile; and until DOMContentLoaded, after
+  which Chrome raises the `error` of the page's own stylesheet where that was
+  the last file to go (8 pages of 8 left without it).
+
+  Not on macOS and Linux, where it was not seen. There WebKit keeps a preload
+  that failed in its memory cache and hands it to the documents after it
+  (`SubresourceLoader::didFail` lets go only of what is no preload), and the
+  studio's modules are preloads: the test variant's window on macOS 26.7.3
+  loaded its page four times within 0.2 s and asked for `app.js` in the first
+  alone, by a load as by `location.reload()`. With the `modulepreload`s taken
+  out of the page the same guard had the studio there 156 ms after the load
+  again. WebKit's main asks again since 1e726acd0e (10 October 2026): once the
+  systems' WebKits hold it, the guard can serve there too, for the script:
+  WebKit draws the studio without waiting for its stylesheet, so a page that
+  lost that one is in use. Rejected: a load again on a timer (a slow page would
+  be loaded again under itself), the count kept in the page (its server's page
+  could undo it), and a load again for a module's preload lost alone (the
+  script asks for that module again). Left open: words in the studio's own page
+  for a script that did not come, which would serve a browser's tab too.
+
+  `lostfile` holds it with a page whose script is taken from it, on Windows by
+  the studio there after one load again and by no more than three where the
+  script never comes. On every system it holds, too, what the next such failure
+  says. A failed `waitStudio` or `waitWindow` says what it waited for at once,
+  as its check may be killed before the rest, then asks (`whoAnswers`) and
+  prints a line each: when each window was last heard; whether the main process
+  answers, and the longest it was ever held; what the page shows (the browser's
+  own error page names the network's error), which of its files came, which its
+  server refused and which were lost, when, and what its script threw, or that
+  nothing of it committed; what its server answers the check; and on Windows,
+  where the main process does not answer, what each of its threads waits on (no
+  stack: the runners have no tool that reads another process's). A window
+  loaded again is named after its check with every file it had lost, since that
+  check passes; a check that drops a report says them first (`dropReport`:
+  `finder` dropped five unsaid).
 
 Desktop integration (phase 3 of #578). A `.fennec` opens from Explorer and a
 file manager, the app registers itself for that, the menus' keys, the last
