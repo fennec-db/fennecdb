@@ -88,6 +88,14 @@ export interface MaintenanceOptions extends Options {
   sweep?: number;
   /** Bytes the writes since the image reach before their size owes another: 64 KiB, as `checkpoint`'s. */
   min?: number;
+  /**
+   * The most live vectors of 128 dimensions a graph may hold for `maintain`
+   * to build it again once the vectors written over or deleted have worn
+   * it, the object answering nothing meanwhile: 12 000, some 5 s on
+   * Cloudflare. One of 768 counts for two. 0 for never: the graph and its
+   * image then grow with every vector written over, until a `compact`.
+   */
+  rebuild?: number;
 }
 
 export interface Maintained {
@@ -99,8 +107,9 @@ export interface Maintained {
   image: number;
   /**
    * Whether the module holds enough dead records to be worth opening
-   * again: storage holds an image without them, and a new `Fennec`
-   * restored from it gives them back. Asked once a database.
+   * again, or built a graph again beside the one it replaced: storage holds
+   * an image without them, and a new `Fennec` restored from it gives them
+   * back. Asked once a database.
    */
   reload: boolean;
   /** The alarm set for what comes due next, or null when nothing will, or it could not be set. */
@@ -115,10 +124,10 @@ export interface Maintained {
 
 /**
  * When `maintain` next has work, in milliseconds since the epoch: now when
- * an image or a reload is owed, `every` after the last image where only what
- * openings paid owes one, or when the first row past its time is `grace` past
- * it (no sooner than `every` after the last sweep); null when nothing will
- * be.
+ * an image, a reload or a worn graph is owed, `every` after the last image
+ * where only what openings paid owes one, or when the first row past its
+ * time is `grace` past it (no sooner than `every` after the last sweep);
+ * null when nothing will be.
  */
 export function due(fennec: Fennec<any>, storage: Storage, options?: MaintenanceOptions): number | null;
 
@@ -139,10 +148,10 @@ export function schedule(fennec: Fennec<any>, storage: Storage, options?: Mainte
  * most; writes a new image once the writes since the last reach half of
  * it (and `min`), half of what storage holds is dead (and 1 MiB), or an
  * opening read as many of them as an image is worth, 89 to 134 rows for a
- * database of 1 to 10 MB; stores it all; and sets the alarm again for what
- * comes due next. Rejects as `persist` does when storage fails, and the
- * database must then be opened again (`release`); an alarm it could not set
- * is `error`, not a rejection.
+ * database of 1 to 10 MB; builds a worn graph again (`rebuild`); stores it
+ * all; and sets the alarm again for what comes due next. Rejects as
+ * `persist` does when storage fails, and the database must then be opened
+ * again (`release`); an alarm it could not set is `error`, not a rejection.
  */
 export function maintain(fennec: Fennec<any>, storage: Storage, options?: MaintenanceOptions): Promise<Maintained>;
 

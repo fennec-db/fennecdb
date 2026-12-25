@@ -1029,6 +1029,152 @@ each('a document that reads as records is none', async (make, kind) => {
   assert.deepEqual(again.rows('get t select n, s order n'), db.rows('get t select n, s order n'));
 });
 
+// A vector written over stays in the graph, and in the image with it: only a
+// graph built again leaves it out, which a server does and the module does at
+// a `compact` alone. Never asked, an object's graph grew until no isolate held
+// it: 10 000 vectors written over three times were an image of 25 MB, for 6.
+each('a graph worn by the vectors written over is built again', async (make, kind) => {
+  /** A database of `live` vectors, `over` written over them in turn, and an image taken of it. */
+  const written = async ({ live = 400, over = 1200, index = 'hnsw(cosine, ef_construction=16)', type = 'vector<32>' } = {}) => {
+    const storage = make();
+    const clock = { now: T0 };
+    const db = await at(clock);
+    db.run(`create collection t (n int @unique, e ${type} @${index}); create collection u (s text)`);
+    db.run('put t $1', [vectors(live, 0)]);
+    db.run('put u {s: "kept"}');
+    await persist(db, storage);
+    for (let i = 0; i < over; i += 200) {
+      await db.batch(vectors(Math.min(200, over - i), 5000 + i).map(({ e }, j) => ['set t {e: $1} where n = $2', [e, (i + j) % live]]));
+      await persist(db, storage);
+    }
+    // Judged as an image is taken, whoever takes it.
+    await checkpoint(db, storage, { min: 0 });
+    return { storage, clock, db };
+  };
+  /** The vectors in the graph, live and retired. */
+  const nodes = (db) => db.stats()[0].vector_indexes[0].arena_bytes / (4 * 32);
+  const near = (db) => db.rows('get t select n near e $1 limit 5', [vectors(1, 5807)[0].e]);
+
+  const { storage, clock, db } = await written();
+  assert.equal(nodes(db), 1600);
+  assert.equal(due(db, storage), T0);
+  let r = await maintain(db, storage);
+  assert.equal(r.reload, true);
+  assert.equal(nodes(db), 400);
+  assert.equal(await graphsKept(storage, kind), 400);
+  assert.equal(await writesKept(storage, kind), 0);
+  assert.equal(r.image, kind === 'sql' ? storage.db.prepare(`SELECT sum(length(data)) AS n FROM "${storage.tables()[0]}"`).get().n : (await storage.get('fennec:meta')).image[1]);
+  // The object opens it again, as after any reload, and nothing is due.
+  const again = await backAt(storage, clock);
+  assert.equal(nodes(again), 400);
+  assert.deepEqual(again.rows('get t select n, e order n'), db.rows('get t select n, e order n'));
+  assert.deepEqual(again.rows('get u'), db.rows('get u'));
+  assert.deepEqual(near(again), near(db));
+  assert.equal(near(again)[0].n, 7);
+  assert.equal(due(again, storage), null);
+  // Written on after it, the graph takes them.
+  again.run('put t $1', [vectors(3, 9000)]);
+  await persist(again, storage);
+  assert.equal(nodes(await backAt(storage, clock)), 403);
+
+  // The image `maintain` itself owes -- here for two hundred vectors more, a
+  // minute after the last -- is judged in the same call.
+  const own = await written({ over: 700 });
+  assert.equal(due(own.db, own.storage), null);
+  await own.db.batch(vectors(400, 7000).map(({ e }, n) => ['set t {e: $1} where n = $2', [e, n]]));
+  own.db.run('put t $1', [vectors(200, 8000)]);
+  await persist(own.db, own.storage);
+  own.clock.now += 60_000;
+  assert.equal(nodes(own.db), 1700);
+  r = await maintain(own.db, own.storage);
+  assert.ok(r.image > 0 && r.reload);
+  assert.equal(nodes(own.db), 600);
+
+  // Fewer retired than a thousand, or than three quarters of the live; more
+  // to link than the caller lets it; a graph whose bytes do not say how many
+  // it holds: an image alone. None of it is the storage's.
+  if (kind !== 'sql') return;
+  for (const [what, made, options] of [
+    ['999 retired', { over: 999 }],
+    ['1 050 of 1 400', { live: 1400, over: 1050 }],
+    ['never', {}, { rebuild: 0 }],
+    ['too many', {}, { rebuild: 339 }],
+    ['by bits', { index: 'hnsw(cosine, ef_construction=16, quant=bit)' }],
+  ]) {
+    const { storage, db } = await written(made);
+    assert.equal(due(db, storage, options), null, what);
+    r = await maintain(db, storage, options);
+    assert.ok(r.image === 0 && !r.reload, what);
+  }
+  for (const [what, made, options] of [
+    ['1 051 of 1 400', { live: 1400, over: 1051 }],
+    ['as many as it lets', {}, { rebuild: 340 }],
+    ['of 16 bits', { type: 'vector<32, f16>' }],
+    ['by codes', { index: 'hnsw(cosine, ef_construction=16, quant=int8)' }],
+  ]) {
+    const { storage, db } = await written(made);
+    assert.equal(due(db, storage, options), T0, what);
+    r = await maintain(db, storage, options);
+    assert.ok(r.image > 0 && r.reload, what);
+  }
+});
+
+// An image is stored before the graph is built again, and an opening never
+// asks for it: whatever refuses the graph, or ends the object as it links,
+// leaves a whole database that owes nothing.
+each('a graph that cannot be built again leaves the image before it', async (make, kind) => {
+  const storage = make();
+  const db = await open();
+  const rewrite = async (from) => {
+    await db.batch(vectors(400, from).map(({ e }, n) => ['set t {e: $1} where n = $2', [e, n]]));
+    await persist(db, storage);
+  };
+  db.run('create collection t (n int @unique, e vector<32> @hnsw(cosine, ef_construction=16))');
+  db.run('put t $1', [vectors(400, 0)]);
+  await persist(db, storage);
+  for (let r = 1; r <= 3; r++) await rewrite(1000 * r);
+  await checkpoint(db, storage, { min: 0 });
+  const before = await generation(storage, kind);
+  const { run } = db;
+  let asked = 0;
+  let meanwhile = () => {
+    throw new Error("quota: the module's memory has no room");
+  };
+  db.run = function (sql, ...rest) {
+    if (!sql.startsWith('compact')) return run.call(this, sql, ...rest);
+    asked++;
+    return meanwhile(() => run.call(this, sql, ...rest));
+  };
+  // Refused: the database goes on, and is not asked again until an image.
+  let r = await maintain(db, storage);
+  assert.deepEqual([asked, r.image, r.reload, r.error], [1, 0, false, null]);
+  assert.equal(due(db, storage), null);
+  assert.equal(await generation(storage, kind), before);
+  db.run('put t {n: -1}');
+  assert.ok((await persist(db, storage)) > 0);
+  await maintain(db, storage);
+  assert.equal(asked, 1);
+  await checkpoint(db, storage, { min: 0 });
+  assert.ok(due(db, storage) <= Date.now());
+
+  // The storage stops as the graph built again goes there; and the object is
+  // opened from the image before it, which owes nothing.
+  meanwhile = (compact) => {
+    const out = compact();
+    storage.failAfter = kind === 'sql' ? storage.ops : storage.puts;
+    return out;
+  };
+  await assert.rejects(maintain(db, storage), /storage went away/);
+  assert.equal(asked, 2);
+  await assert.rejects(maintain(db, storage), /open it again and restore/);
+  storage.failAfter = Infinity;
+  const again = await back(storage);
+  assert.equal(again.rows('get t count')[0].count, 401);
+  assert.equal(due(again, storage), null);
+  r = await maintain(again, storage);
+  assert.deepEqual([r.image, r.reload], [0, false]);
+});
+
 each('storage that fails part way through maintenance keeps the last whole database', async (make, kind) => {
   const count = (storage) => (kind === 'sql' ? storage.ops : storage.puts);
   let failed = 0;

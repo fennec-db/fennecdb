@@ -64,9 +64,15 @@
 export const PIECE = 128 * 1024 - 512;
 
 /**
- * The largest row of a SQLite-backed object's image or writes: it takes a
- * row of 2 MB, the BLOB in it too, and this leaves room for the row's
- * other columns. Cut at PIECE, an image took 16 times the rows.
+ * The largest row of a SQLite-backed object's image or writes: under the 2
+ * MB it took a row of, the BLOB in it too, with room for the row's other
+ * columns. Cut at PIECE, an image took 16 times the rows.
+ *
+ * It takes one of 8 MB now, and that is not worth using. An image of 10 MB
+ * would be two rows for six, $0.000004 less, and due after 100 rows of writes
+ * for 134: a cent a month at 10 000 writes a day, 3 % of what they cost. For
+ * it, a row is cut in JavaScript and read back in one buffer, 8 MB for 2, in
+ * an isolate whose 128 the module and the objects beside it share.
  */
 export const ROW = 2_000_000 - 1024;
 
@@ -332,23 +338,60 @@ const DEAD_MIN = 1 << 20;
  * So `maintain` asks for one once the dead record bytes reach half of
  * what the module holds, and at most 16 MiB -- an eighth of an isolate's
  * 128 MB -- but not under 4 MiB, a restore being worth more than that.
+ *
+ * Less than 16 gives little back: in a database of 10 MB half is reached
+ * first. 62 000 rows with four indexes (7 MB), 50 of them written over 3 000
+ * times, opened at 31 MB and reached 57 at most, by 16 and by 8 MiB; 56 by 4,
+ * for three reloads where there were two, and 54 by 2, for seven. 10 000 rows
+ * of a kilobyte reached 40, 39, 38 and 34; 10 000 vectors of 128 dimensions 57
+ * by 16 and by 8, 3 000 of 768 76 and 72. The rest is the module's own: 8 MB
+ * as a graph takes its first write, 6 to 9 as an image is made. A share of a
+ * limit set on the memory would be the same bound: 16 of 128 MB, 8 of 64.
  */
 const RELOAD_SHARE = 0.5;
 const RELOAD_MIN = 4 << 20;
 const RELOAD_MAX = 16 << 20;
 
 /**
+ * A vector written over, or its row deleted, stays in its index's graph,
+ * searches still going through it, and an image holds the graph with it: no
+ * reload gives that back, only the graph built again. A server does so once
+ * its retired vectors outnumber the live ones (`Database::rebuild_worn`), on
+ * a thread; the module does at a `compact` alone. Never asked, 10 000 rows of
+ * 128 dimensions with 32 000 vectors written over had gone from an image of 6
+ * MB to 25, from 15 MB opened to 54, and to 112 as one was made: past an
+ * isolate's 128 a few thousand later, and no longer to be opened.
+ *
+ * So `maintain` compacts a collection whose graph is worn, `WORN` retired at
+ * least, and asks for a reload. As many are retired as live when the dead
+ * records ask for one, so a graph is worn a little before, at three quarters
+ * (`WEAR`), and one opening serves both: judged at as many, 10 000 vectors
+ * written over once a second had 20 000 retired at the image after, and the
+ * module 83 MB; judged so, 57, and 61 at 200 a second.
+ *
+ * It links each live vector anew, a third more of them at most than the
+ * writes since the last did, but at once, the object answering nothing: 4.3 s
+ * for 10 000 of 128 dimensions on Cloudflare. One of 768 takes about twice as
+ * long, one of 1 536 three times; past `REBUILD` of 128 an alarm's 30 s of CPU
+ * come near -- an index over 40 000 was cut off there -- and the graph is left
+ * as it is.
+ */
+const WORN = 1_000;
+const WEAR = 0.75;
+const REBUILD = 12_000;
+
+/**
  * When `maintain` next has work for the database kept under `key`, in
  * milliseconds since the epoch, or null when it has none: now when an
- * image or a reload is owed -- `every` after the last image where only its
- * price owes one (`WRITTEN`) -- or the time the first row past its time
- * would be swept, `grace` after it and no sooner than `every` after the
+ * image, a reload or a graph built again is owed -- `every` after the last
+ * image where only its price owes one (`WRITTEN`) -- or the time the first
+ * row past its time would be swept, `grace` after it and no sooner than `every` after the
  * last sweep. Synchronous, and cheap enough to ask after every write: the
  * module's statistics and, for each collection whose rows expire, a step
  * of its index.
  */
 export function due(fennec, storage, options = {}) {
-  const { key = 'fennec' } = options;
+  const { key = 'fennec', rebuild = REBUILD } = options;
   const s = kept.get(fennec);
   const ours = s?.key === key;
   if (ours && s.failed) return null;
@@ -356,7 +399,7 @@ export function due(fennec, storage, options = {}) {
   let later = null;
   if (ours) {
     const { image, reload, at } = owed(s, held(fennec), now, options);
-    if (image || reload) return now;
+    if (image || reload || s.worn?.links <= rebuild) return now;
     later = at;
   }
   return sooner(later, sweepAt(fennec, ours ? s : null, now, options));
@@ -398,8 +441,11 @@ export async function schedule(fennec, storage, options = {}) {
  * their time by `grace` (60 s), `sweep` (10 000) at most, in statements of
  * ordinary deletes; writes a new image when the writes since the last one
  * reach half of it and `min` (64 KiB), half of what storage holds is dead
- * and a mebibyte, or the openings since paid its price (`WRITTEN`); and
- * sets the alarm again for what comes due next.
+ * and a mebibyte, or the openings since paid its price (`WRITTEN`); builds
+ * a graph again once it holds nearly as many retired vectors as live, of
+ * `rebuild` live ones at most (12 000 of 128 dimensions, some 5 s in which
+ * the object answers nothing; 0 for never); and sets the alarm again for what
+ * comes due next.
  * Stores what it did, then resolves to `{swept, more, image, reload,
  * next, error}`: the rows deleted, whether more are past their time, the
  * image's bytes (0 when none was written), whether the module holds enough
@@ -417,7 +463,7 @@ export async function schedule(fennec, storage, options = {}) {
  * whole database, and this one has to be opened again and restored.
  */
 export async function maintain(fennec, storage, options = {}) {
-  const { every = EVERY } = options;
+  const { every = EVERY, rebuild = REBUILD } = options;
   const [s] = stateOf(fennec, storage, options);
   if (s.failed) await refused(s);
   const now = clock(fennec);
@@ -434,9 +480,14 @@ export async function maintain(fennec, storage, options = {}) {
     // The writes alone, where the module had no room for the image.
     if (!b.image) wrote = 0;
   } else await settled(s);
-  if (reload) s.reloadAsked = true;
+  // With an image stored, by this call or before it: an object cut off as it
+  // links has nothing owed when it is opened again, so no alarm brings it
+  // here in a loop.
+  const compacted = s.worn?.links <= rebuild ? await rebuilt(s) : 0;
+  const again = reload || compacted > 0;
+  if (again) s.reloadAsked = true;
   const next = swept.more ? now : sooner(image ? null : at, sweepAt(fennec, s, now, options));
-  const done = { swept: swept.rows, more: swept.more, image: image ? wrote : 0, reload, next: null, error: null };
+  const done = { swept: swept.rows, more: swept.more, image: compacted || (image ? wrote : 0), reload: again, next: null, error: null };
   // Asked even with nothing next: the alarm that rang is forgotten, or
   // `schedule` took it for one still set, and set none again. Its failure
   // -- `getAlarm`, read on every alarm that wakes an evicted object, or
@@ -491,6 +542,43 @@ function held(fennec, log = 0) {
     }
   }
   return mem;
+}
+
+/**
+ * A collection with a worn graph (`WEAR`), and what building it again links,
+ * in vectors of 128 dimensions; null when there is none. Asked as an image is
+ * taken, which holds the graph so.
+ */
+function worn(fennec) {
+  const schemas = fennec.schemas();
+  for (const { name, vector_indexes } of fennec.stats?.() ?? []) {
+    for (const { field, count, dim, arena_bytes, precision } of vector_indexes ?? []) {
+      const { index } = schemas.find((c) => c.name === name).fields.find((f) => f.name === field);
+      // The bytes the graph keeps of a vector, live or retired. By `quant=bit`
+      // they are not a number of its own: such a graph is left as it is.
+      const each = /quant=bit/.test(index) ? Infinity : /quant=int8/.test(index) ? dim + 4 : dim * (precision === 'f16' ? 2 : 4);
+      const retired = arena_bytes / each - count;
+      if (retired >= WORN && retired > count * WEAR && NAME.test(name)) return { name, links: (count * (512 + dim)) / 640 };
+    }
+  }
+  return null;
+}
+
+/** Builds the graph the last image was found to hold worn, and stores the database with it: resolves to the bytes, 0 where the module refused it. */
+async function rebuilt(s) {
+  const { name } = s.worn;
+  // Tried once an image: the next one finds it worn again.
+  s.worn = null;
+  try {
+    s.fennec.run(`compact ${name}`);
+  } catch {
+    // No room for the new graph beside the old: the database stands as it did.
+    return 0;
+  }
+  take(s.fennec, s);
+  const b = s.next;
+  kick(s);
+  return b.done;
 }
 
 /** What an opening pays for the writes after the image, in rows read, for a new one to be worth its price (`WRITTEN`). */
@@ -927,8 +1015,9 @@ function state(fennec, storage, key) {
     // And whether the next one's price is paid (`worth`): the rows and vectors
     // of writes after the image the opening read and linked, the vectors in
     // the indexes at that opening or as the image was taken, those in the
-    // image's graphs, and when this object wrote it.
-    paid: 0, vectors: 0, graphs: 0, imagedAt: -Infinity,
+    // image's graphs, and when this object wrote it; and a graph found worn
+    // as it did (`worn`), for `maintain` to build again.
+    paid: 0, vectors: 0, graphs: 0, imagedAt: -Infinity, worn: null,
   };
 }
 
@@ -1111,9 +1200,9 @@ function snapshot(fennec, b) {
 /**
  * The image a flush writes, the writes that follow it, and where the module
  * stands as it is taken (`as`): the dead record bytes the image leaves out,
- * and the vectors in the graphs it holds. An image taken now holds the live
- * records alone, so every dead byte the module holds is one storage no
- * longer does; a `compact`'s has its collections' dead taken
+ * the vectors in the graphs it holds, and one of those worn. An image taken
+ * now holds the live records alone, so every dead byte the module holds is
+ * one storage no longer does; a `compact`'s has its collections' dead taken
  * out of the module too, and leaves the rest in the image, so storage holds
  * what the module does.
  *
@@ -1132,7 +1221,7 @@ function imageOf(s, b, appendable) {
   const own = (parts) => (s.fork ? forked(parts, s.fork) : parts);
   // Read before the snapshot, which takes the database as it stands.
   const { dead, vectors } = held(s.fennec);
-  const as = { deadAtImage: dead, graphs: vectors };
+  const as = { deadAtImage: dead, graphs: vectors, worn: worn(s.fennec) };
   if (b.image !== true) {
     // An index made since the `compact`, in what it drained with it or
     // after, is in no graph of that image: none is counted then, which owes
