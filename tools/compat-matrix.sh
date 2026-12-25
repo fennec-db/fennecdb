@@ -756,11 +756,11 @@ first_image() {
     find "$1" -name 'image-*' | awk 'NR == 1'
 }
 
-# reaches ARCHIVE SEQ [KEY_FILE]: waits, bounded, for the new `fennec
-# verify` of ARCHIVE to say it reaches change SEQ; 1, what it last said in
-# REACHED, where it does not in 30 s. The output is kept whole
-# before it is looked at: under pipefail, `verify | grep -q` took the SIGPIPE
-# of a grep that had found its line for a failure, and its `break` was missed.
+# reaches ARCHIVE SEQ [KEY_FILE]: waits, bounded, for the new `fennec verify`
+# of ARCHIVE to say it reaches change SEQ; 1, what it last said in REACHED,
+# where it does not in 30 s. The output is kept whole before it is looked at:
+# under pipefail, `verify | grep -q` took the SIGPIPE of a grep that had found
+# its line for a failure, and its `break` was missed.
 reaches() {
     for _ in $(seq 1 600); do
         REACHED=$("$NEW/fennec" verify "$1" ${3:+--key-file "$3"} 2>&1 || true)
@@ -1306,11 +1306,11 @@ a3b_1x() {
 
 case_a3b() { sided a3b; }
 
-# What 0.2.x writes and this tree no longer takes, but reads: a
-# stored definition holding a number past a float's range (this tree's
-# parser refuses `1e400` in a new text, and reads a stored one as it did,
-# to its digest) and a vector's component past an f32's (`1e39`, refused by
-# this tree's writes, read as the file holds it).
+# What 0.2.x writes and this tree no longer takes, but reads: a stored
+# definition holding a number past a float's range (this tree's parser refuses
+# `1e400` in a new text, and reads a stored one as it did, to its digest) and
+# a vector's component past an f32's (`1e39`, refused by this tree's writes,
+# read as the file holds it).
 a4_02() {
     server primary "$OLD" --file "$C/p.fennec" --http-token t --replication-token r
     local P=$ADDR
@@ -1376,16 +1376,16 @@ case_a4() { sided a4; }
 
 # --- b: archives ----------------------------------------------------------------
 
-# The words 0.2.x refuses a sealed file of this tree in (version 3,
-# whose magic 0.2.0 does not take, so they name no version): its `restore`
-# of a backup, its `verify`, `restore` and archiver of an archive, and its
-# `verify` of a backup, which takes the file for a database. b4, b5 and c3
-# hold its binaries to them, and the self-test holds RELEASING.md's and the
-# runbook's paragraphs on a sealed file bound to what it is to naming each
-# (`old_words_named`): a release's notes are written from them, and the
-# first review found the last missing there. A release from 1.0.0-rc.1 on
-# seals as version 3 itself, so b2, b4 to b6, c1 and c3 hold that each side
-# reads, and goes on with, what the other sealed.
+# The words 0.2.x refuses a sealed file of this tree in (version 3, whose
+# magic 0.2.0 does not take, so they name no version): its `restore` of a
+# backup, its `verify`, `restore` and archiver of an archive, and its `verify`
+# of a backup, which takes the file for a database. b4, b5 and c3 hold its
+# binaries to them, and the self-test holds RELEASING.md's and the runbook's
+# paragraphs on a sealed file bound to what it is to naming each
+# (`old_words_named`): a release's notes are written from them, and the first
+# review found the last missing there. A release from 1.0.0-rc.1 on seals as
+# version 3 itself, so b2, b4 to b6, c1 and c3 hold that each side reads, and
+# goes on with, what the other sealed.
 OLD_NOT_SEALED='not a sealed file'
 OLD_NOT_ARCHIVE='not sealed, where the archive is'
 OLD_NOT_DATABASE='invalid fennecdb signature'
@@ -1545,11 +1545,10 @@ case_b() {
     sided b6
 }
 
-# b4: the new archiver's sealed archive is version 3, which 0.2.x's
-# `fennec` refuses as RELEASING.md says ("not a sealed file", "not sealed,
-# where the archive is"), writing nothing and leaving every file of the
-# archive as it was; the new reads it. Words that name no version: 0.2.0
-# knew of no other.
+# b4: the new archiver's sealed archive is version 3, which 0.2.x's `fennec`
+# refuses as RELEASING.md says ("not a sealed file", "not sealed, where the
+# archive is"), writing nothing and leaving every file of the archive as it
+# was; the new reads it. Words that name no version: 0.2.0 knew of no other.
 b4_02() {
     local why= v verify_said= restore_said= kept left
     v=$(sealed_version "$(first_image "$C/new-sealed")")
@@ -1609,11 +1608,11 @@ b4_1x() {
 }
 
 # b5: 0.2.x's archiver started again on that archive, its key given -- an
-# archiver rolled back after RELEASING.md's order had it upgraded --
-# stops of itself in the words its verify says (`history: not sealed,
-# where the archive is`: the first file it reads), exit other than 0,
-# every file of the archive as it was; it neither follows the primary
-# nor sweeps or cuts a file it cannot read.
+# archiver rolled back after RELEASING.md's order had it upgraded -- stops of
+# itself in the words its verify says (`history: not sealed, where the archive
+# is`: the first file it reads), exit other than 0, every file of the archive
+# as it was; it neither follows the primary nor sweeps or cuts a file it
+# cannot read.
 b5_02() {
     local why= kept left said_
     kept=$(sums "$C/new-sealed")
@@ -1637,10 +1636,11 @@ b5_02() {
 }
 
 # b5 of a release that seals as this tree does: an archiver goes on with what
-# the other release's began, rolled back (the old one on the new one's
-# archive) and upgraded (the new one on the old one's), each under a write
-# more. Each archive reaches it, no file of it gone, and both `fennec`s read
-# both archives, to their end and to the moment before either changed hands.
+# the other release's began -- rolled back, the old one on the new one's
+# archive; upgraded, the new one on the old one's. Written to meanwhile, the
+# primary is followed to its last change in each, no file of either gone, and
+# both `fennec`s read both archives, to their end and to the moment before
+# they changed hands: the same archive going on, not one begun beside it.
 b5_1x() {
     local why= A1 A2 before_new before_old who at_hand key left
     before_new=$(sums "$C/new-sealed")
@@ -1680,13 +1680,13 @@ b5_1x() {
 }
 
 # b6: 0.2.x's `fennec backup` into that archive (`fennec backup <primary>
-# <archive-dir>`, a base image), its key given, does not stop: knowing
-# no version but its own it seals its image as version 1 beside the
-# version 3 files. The new `fennec` then refuses the archive naming that
-# image in RELEASING.md's words (`sealed before version 3, at or past
-# ...: no archiver puts it there`), writing no file, and with the image
-# moved out of the directory, as those words say, verifies and restores
-# it. Every file the archive held before is as it was.
+# <archive-dir>`, a base image), its key given, does not stop: knowing no
+# version but its own it seals its image as version 1 beside the version 3
+# files. The new `fennec` then refuses the archive naming that image in
+# RELEASING.md's words (`sealed before version 3, at or past ...: no archiver
+# puts it there`), writing no file, and with the image moved out of the
+# directory, as those words say, verifies and restores it. Every file the
+# archive held before is as it was.
 b6_02() {
     local why= v kept left added= image= nv_said=
     kept=$(sums "$C/new-sealed")
@@ -1847,9 +1847,9 @@ case_c() {
 
     # c3: the new `fennec backup`, plain, opened by the old server; sealed
     # (version 3), refused by 0.2.x's `fennec restore` in RELEASING.md's words
-    # and by its `fennec verify`, which takes a sealed backup
-    # for a database and refuses its signature; neither writes a
-    # file, and the backup is as it was. A later release's restores it.
+    # and by its `fennec verify`, which takes a sealed backup for a database
+    # and refuses its signature; neither writes a file, and the backup is as
+    # it was. A later release's restores it.
     why=
     server new-primary "$NEW" --file "$C/n.fennec" --http-token t --replication-token r
     local NN=$ADDR
@@ -1928,12 +1928,12 @@ c3_1x() {
 node_at() { cat "$C/$1.addr"; }
 
 # insecure_under ROUTER_BIN NODE_BIN: `--insecure` where the router is 0.2.x's
-# and the nodes this tree's. They ask no data token, and such
-# a node refuses what a 0.2.x router forwards it, from loopback too
-# -- its one mark is the one a router listening past loopback sends -- unless
-# it runs `--insecure`: what the upgrade order, routers first, never meets. A
-# later release's router marks what it forwards from loopback alone, so the
-# nodes under one run as they are (d1, d4, g1).
+# and the nodes this tree's. They ask no data token, and such a node refuses
+# what a 0.2.x router forwards it, from loopback too -- its one mark is the
+# one a router listening past loopback sends -- unless it runs `--insecure`:
+# what the upgrade order, routers first, never meets. A later release's router
+# marks what it forwards from loopback alone, so the nodes under one run as
+# they are (d1, d4, g1).
 insecure_under() {
     if [ "$1" = "$OLD" ] && [ "$2" = "$NEW" ] && old_is_02; then echo --insecure; fi
 }
@@ -2466,8 +2466,8 @@ hook_set() {
 }
 
 # f2: a tenant's hook, set on the old node; the router and then the node
-# upgraded in turn, each on a port of its own, the router told the
-# node's new address.
+# upgraded in turn, each on a port of its own, the router told the node's new
+# address. Of 0.2.x the hook says `key delivery`, which its node kept.
 f2_02() {
     local n1 n1p rt rtp code out why= refused listing armed
     hook_kept delivery
@@ -3238,11 +3238,11 @@ case_j() {
 # RELEASING.md's roll back of a node holding a move's source: this tree's node
 # keeps the freeze of a move beside the tenant's file, 0.2.0 and 1.0.0-rc.1
 # keep none and pass over a file they do not know (`old_forgets_freezes`). So
-# the old node over that directory
-# lists the two tenants and no third, reads both, writes the one asked to,
-# and leaves each note byte for byte as it was; this tree's node started again
-# lets go the tenant whose file went on without it, its note gone, and holds
-# the other until a hand's thaw, no later start holding it again.
+# the old node over that directory lists the two tenants and no third, reads
+# both, writes the one asked to, and leaves each note byte for byte as it was;
+# this tree's node started again lets go the tenant whose file went on without
+# it, its note gone, and holds the other until a hand's thaw, no later start
+# holding it again.
 #
 # From 1.0.0 on the old node keeps freezes too, so each release holds what the
 # other left frozen, by the other's note, and lets it go at a thaw.
@@ -3386,8 +3386,9 @@ k_02() {
 
 # --- The run -----------------------------------------------------------------------
 
-# Every case, and the parts it owes: each prints exactly one line a part,
-# and the run is held to every part of the cases it ran.
+# Every case, and the parts it owes, the same beside either old release: each
+# prints exactly one line a part, and the run is held to every part of the
+# cases it ran.
 CASES=(
     "a1:a1"
     "a1b:a1b"
