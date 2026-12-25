@@ -704,6 +704,9 @@ fn an_inner_get_inside_a_value_is_refused_at_startup() {
     // A clause after the rule's own `where` was dropped, an inner `get` in
     // it read by no check at startup.
     let after = "a rule's filter is its `where` alone";
+    // A second `where` stood for the first: the rows it kept apart were
+    // everyone's the second let through.
+    let once = "`where` is written once";
     for (filter, says) in [
         (format!("({list}) = false"), inside),
         (format!("({list}) != true"), inside),
@@ -734,6 +737,12 @@ fn an_inner_get_inside_a_value_is_refused_at_startup() {
         ),
         (format!("{list} limit 1"), after),
         (format!("{list} match text \"x\""), after),
+        ("user = $jwt.sub where sev >= 1".into(), once),
+        (format!("{list} where sev >= 1"), once),
+        (
+            "room in (get bans where sev > 1 select room where sev > 0)".into(),
+            once,
+        ),
         (
             format!(
                 "{list} group room select room, count(*) having room in (get _users select room)"

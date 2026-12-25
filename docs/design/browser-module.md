@@ -52,14 +52,14 @@ alone.
 ## Language features
 
 **The rest of the language is features too, and the smallest module is
-201 KB brotli.** `language` is what a page may go without past the
+203 KB brotli.** `language` is what a page may go without past the
 indexes: `geo` (`distance`, `within`, `near` over a point and `@geo`,
 which needs `sorted` too), `nocase`, `collate`, `facets`, `highlight`
 (which marks what `match` found, so needs `text`) and `analytics` (the
 HLL sketches and `bucket`; every other aggregate -- `count`, `sum`,
 `avg`, `min`, `max`, `count(distinct)`, `first` and `last` -- and
 `having` are in every build). `make wasm-sizes` builds each added to the
-module with none (580.6 KB, 201.5 brotli, against 880.3 and 302.2 with
+module with none (584.6 KB, 203.1 brotli, against 884.5 and 303.9 with
 every one) and left out of the full one, brotli added and saved:
 `vector` 22.3 and 19.5, `sorted` 8.9 and 23.2 (with `composite`), `composite` 11.1 and 10.5
 (beside it), `collate` 8.6 and 8.0, `text` 18.9 and 18.9
@@ -119,9 +119,9 @@ schema check, search -- `match`, `highlight` and `snippet`, facets,
 `near` with its graph, `fuse` -- and the standard query features. A
 plugin is an extra one kind of app needs: geo, sparse vectors, a
 language's collation, `bucket` and the HLL sketches. Held to that rule
-the core is about 283 KB brotli and the extras about 20 together (`geo`
+the core is about 284 KB brotli and the extras about 20 together (`geo`
 5.6, `collate` 8.0, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
-the full module's 302: too little to pay for modules built ahead
+the full module's 304: too little to pay for modules built ahead
 for sets of features and a choice of one per page, let alone a module a
 plugin loaded beside the engine, which would carry its own copy of the
 standard library's allocator and panic machinery and reach into the write

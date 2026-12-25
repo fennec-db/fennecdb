@@ -218,6 +218,7 @@ mod tests {
         assert!(parse_where("score > 1 limit 5").is_err());
         assert!(parse_where("score > 1 order score desc").is_err());
         assert!(parse_where("score > 1 near embed [1,2]").is_err());
+        assert!(parse_where("tenant = 1 where score > 1").is_err());
         assert!(parse_where("").is_err());
         assert!(parse_where("this is not an expression )(").is_err());
     }
