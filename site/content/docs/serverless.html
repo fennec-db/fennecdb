@@ -153,6 +153,14 @@ one row each in a SQLite-backed object's storage, which bills by the row
 written. If storage stops part way through, the last whole database is
 still there.</p>
 
+<p>Every call takes one set of options, an object: <code>key</code>, where in
+the storage the database is kept, <code>piece</code>, the most bytes a row or
+a value holds, and <code>min</code>, <code>every</code>, <code>quiet</code>,
+<code>grace</code> and <code>sweep</code> for the alarm. Each call passes over
+the ones another reads. A name none of them reads, or the key as a text, is
+refused before anything is stored: passed over, the database went under the
+default key, over the one kept there.</p>
+
 <div class="tbl">
 <table>
 <thead><tr><th>&nbsp;</th><th class="n">rows written before</th><th class="n">now</th></tr></thead>

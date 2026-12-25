@@ -110,6 +110,19 @@ is anything with <code>run(sql, params)</code>: a <code>Fennec</code> keeps
 the whole RAG index in the page, no server, and a <code>FennecHttp</code> the
 server's. Writing an id already there replaces it — two statements, which
 over HTTP are two requests.</p>
+
+<p>What the store does not read, it refuses: an option of another name in the
+constructor, in <code>search</code> or in <code>delete</code> — a
+<code>collectionName</code> wrote to the collection every store without a
+name shares — a filter that is no object of <code>metadataFields</code>, such
+as the function LangChain's store in memory takes, and a text for
+<code>$in</code>. <code>delete</code> takes <code>{ ids }</code> or
+<code>{ deleteAll: true }</code>, never both; a list of ids or of metadatas
+holds one for each document; and <code>k</code> is a whole number.
+<code>metric</code>, <code>quant</code> and
+<code>metadataFields</code> make the collection: a store opened with another
+<code>metric</code> or <code>quant</code> over one that stands searches and
+scores by the collection's own.</p>
 </details>
 
 <h2>LlamaIndex</h2>
@@ -192,7 +205,9 @@ documents, their text under <code>@text</code> and their vectors under
 <code>embed</code> and answers with <code>near</code>, or with
 <code>hybrid</code> the words and the vector fused, kept to a
 <code>source</code> through its <code>@hash</code> index;
-<code>searchTool</code> is a <code>tool</code> a model calls with a query.
+<code>searchTool</code> is a <code>tool</code> a model calls with a query,
+kept to a <code>source</code> too where the code that makes it names one,
+which the model is not told of.
 It takes a <code>Fennec</code>, so the index lives in the page or a Worker,
 or a <code>FennecHttp</code> for the server's.</p>
 </details>
