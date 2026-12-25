@@ -3012,7 +3012,7 @@
     "in": "query",
     "style": "form",
     "explode": true,
-    "description": "field=operator.value, each an AND: eq neq lt lte gt gte like ilike contains has in is, not. before one; a value alone is an equality (?year=2024). contains finds a text anywhere in the field, whatever its case. like is SQL's pattern, % any run of characters (%25 in a URL) and _ one, ilike the same whatever the case: a \\ makes the %, _, * or \\ after it itself, and a * alone is refused. A list is in.(a,\"b,c\"): a value holding a comma, a bracket or a blank at an end goes in double quotes, \\\" and \\\\ in them.",
+    "description": "field=operator.value, each an AND: eq neq lt lte gt gte like ilike contains has in is, not. before one; a value alone is an equality (?year=2024), but one that begins with a word kept for an operator -- fts, match, between and their kin -- is refused, and goes after eq. contains finds a text anywhere in the field, whatever its case. like is SQL's pattern, % any run of characters (%25 in a URL) and _ one, ilike the same whatever the case: a \\ makes the %, _, * or \\ after it itself, and a * alone is refused, and so is any of the three with nothing after it. A list is in.(a,\"b,c\"): a value holding a comma, a bracket or a blank at an end goes in double quotes, \\\" and \\\\ in them.",
     "schema": {
      "type": "object",
      "additionalProperties": {
@@ -3172,7 +3172,7 @@
    "FennecWait": {
     "name": "Fennec-Wait",
     "in": "header",
-    "description": "Milliseconds to hold a set or a del that writes nothing, or a call whose body does, until it writes (30000 at most).",
+    "description": "Milliseconds to hold a set or a del that writes nothing, or a call whose body does, until it writes (30000 at most); a write by a REST route is refused with it (400).",
     "schema": {
      "type": "integer",
      "minimum": 0,
@@ -3218,7 +3218,7 @@
    "IfMatch": {
     "name": "If-Match",
     "in": "header",
-    "description": "The row's ETag (a list of them), or *: answered or written only where the row is one tagged (* any row there), compared strongly, under the write lock that writes it; else 412 and nothing written.",
+    "description": "The row's ETag (a list of them), or *: answered or written only where the row is one tagged (* any row there), compared strongly, under the write lock that writes it; else 412 and nothing written. On a write to anything but one row it is refused (400), and so is If-None-Match.",
     "schema": {
      "type": "string"
     }
@@ -3862,7 +3862,7 @@
        "object",
        "null"
       ],
-      "description": "The statement's arguments by name."
+      "description": "The statement's arguments by name; null is none, as is an empty list, which some libraries write for an empty object."
      }
     }
    },
@@ -3872,7 +3872,7 @@
      "vector"
     ],
     "additionalProperties": false,
-    "description": "A search by a vector, whole: another member is refused (400). match_field, match_fuzzy, match_prefix, fuse_k and candidates go with a match.",
+    "description": "A search by a vector, whole: another member is refused (400), and null is none given. match_field, match_fuzzy, match_prefix, fuse_k and candidates go with a match.",
     "properties": {
      "vector": {
       "description": "What to rank by: a vector field's numbers, a point's [longitude, latitude], or a sparse field's text form {index:value,...}/dimension, as pgvector's sparsevec writes it.",
