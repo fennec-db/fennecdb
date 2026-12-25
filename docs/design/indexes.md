@@ -1088,6 +1088,18 @@ keeps that beside it, with the highest `$n` it names (`Said`). The fuzz
 target `fennecql` holds it, a tree that compares by order (`compares_kinds`)
 coming of a text that says so.
 
+Counted single-stepped on an M1 (`tools/instr/trace.py`), the thirtieth
+request, fennecdb's own code: a `get ... where n < $1 order n limit 10` over
+`/query` 19 106 -> 19 658 instructions, some 410 of them the walk's, and
+through the native library's `run`, which reads its text anew each time and
+so walks what it says, 24 982 -> 25 565. A `set` by id over `/query` went
+13 080 -> 13 283 and a `put` of one document 12 215 -> 12 352, the walk no
+part of either: the names a `set` reads held to its collection
+([writes.md](writes.md#arithmetic-in-set)) and the parameters counted
+([fennecql.md](fennecql.md#parameters-counted)). Below the check, through
+`Database::execute`, the `get` is what it was. In the browser module the
+walk is 3.8 KB of code.
+
 A definition is asked as it is made, of a value of each parameter's,
 claim's or row's place's type (`body_checked`, `call.rs`'s `sample`), a
 binding's condition with it, and again at each call, scheduled run and

@@ -892,7 +892,7 @@ A native replica's text of two writes goes as two `/batch` lines, each with
 the whole list, and stands. The highest is the text's tokens'
 (`fennec_ql::parse_naming`), or, where a server kept the statement and reads
 no text, `Statement::max_param`'s walk of it, made only where parameters
-came: 2.7 KB of the browser module, which the tokens take 0.1 of.
+came: 2.6 KB in the browser module, where the tokens take 0.3.
 
 ## alter collection
 

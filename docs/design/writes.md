@@ -102,11 +102,12 @@ wx}` -- a text whose quotes were forgotten, a field misspelt -- wrote null
 over every `w` and answered how many, where every other clause, an
 `excluded.wx` and a named statement's definition refused the name. A
 filter's name is still asked at the first row it reads (indexes.md,
-*Bound filters*), which a stream and a policy rest on. The row is read
-once (it was read twice, for the values
-and for the indexes it took out), and the registry is taken out of the
-database for the statement so a row's expression can call it while the
-row is written. Under the single writer the read and the write are one, so
+*Bound filters*), which a stream and a policy rest on. A `set` by id costs
+97 instructions more for it through `Database::execute` (7 468 -> 7 565).
+The row is read once (it was read twice, for the values and for the indexes
+it took out), and the registry is taken out of the database for the
+statement so a row's expression can call it while the row is written.
+Under the single writer the read and the write are one, so
 an increment is atomic: 16 threads x 10 000 on one key end at 160 000,
 320 000 a second, 16 HTTP clients the same at 102 000
 (`make counters-bench`); over 100 000 rows `{n: 7}` took 85.5 ms
