@@ -2599,9 +2599,11 @@ mod tests {
                 format!("query error: field `f{n}` was given twice"),
             );
         }
-        // One pass over a body's names, not each beside every other.
-        let many: Vec<String> = (0..100_000).map(|i| format!("g{i}")).collect();
-        assert_eq!(parse_object(&of(&many)).unwrap().len(), 100_000);
+        // One pass over a body's names, not each beside every other; a few
+        // under Miri, which reads each byte in microseconds.
+        let n = if cfg!(miri) { 40 } else { 100_000 };
+        let many: Vec<String> = (0..n).map(|i| format!("g{i}")).collect();
+        assert_eq!(parse_object(&of(&many)).unwrap().len(), n);
     }
 
     /// A query body's parameters are a list whose elements keep their types.
