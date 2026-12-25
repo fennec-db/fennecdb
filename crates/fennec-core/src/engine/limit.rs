@@ -96,6 +96,13 @@ impl Database {
             .sum()
     }
 
+    /// The documents of the collection holding the most, the server's own among
+    /// them: what a load's largest list is for.
+    pub fn most_documents(&self) -> usize {
+        let held = self.collections.values().map(|c| c.store.len());
+        held.max().unwrap_or(0)
+    }
+
     /// What the schemas and the named statements take of the memory, near
     /// enough to hold a database to: a collection 1 KiB and a field 128 bytes
     /// beside its name, a statement 1 KiB and its text five times, itself and

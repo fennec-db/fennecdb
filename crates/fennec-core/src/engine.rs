@@ -18754,9 +18754,9 @@ fn test_each<const HELD: bool>(
             break;
         }
         tested += 1;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::one_more(out)?;
         if test.matches(id, ctx)? {
-            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
-            room::one_more(out)?;
             out.push(id);
             if !every && out.len() >= want {
                 break;
@@ -20822,6 +20822,12 @@ fn in_set(c: &Collection, slot: Slot, values: &[Value]) -> Option<HashIndex> {
     }
     let mut set = HashIndex::default();
     for v in values {
+        // The scan is refused at its next row ([`test_each`]).
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        if room::holds_more().is_err() || !set.map.try_reserve(1) {
+            set_short(true);
+            return None;
+        }
         let mut key = Vec::new();
         crate::codec::encode_value(&mut key, v);
         set.add(key, 0);

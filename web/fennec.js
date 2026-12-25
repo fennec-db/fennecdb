@@ -112,12 +112,14 @@ const UNBOUND = {
 async function bounding(src, most) {
   const module = src instanceof WebAssembly.Module ? src : await WebAssembly.compile(src);
   if (!WebAssembly.Module.imports(module).length) throw new FennecError('`memory` bounds a Durable Object\'s module: this fennec.wasm makes its own');
-  // It holds 4 MiB aside to refuse a write from, once it takes 16
-  // (`RESERVE_FROM`, crates/fennec-wasm/src/lib.rs), and grows by some a call:
-  // with less than 24 it may hold none, and a write at the end stops it.
+  // It holds 4 MiB aside to refuse from once it takes 16 (`RESERVE_FROM`,
+  // crates/fennec-wasm/src/lib.rs), and keeps 8 for what it stored to open in
+  // again (`TO_OPEN`, object.rs): with less than 24 it may hold none.
   if (!(Number.isInteger(most) && most >= 24 << 20 && most <= 2 ** 32)) throw new FennecError(`memory is a whole number of bytes from ${24 << 20} to ${2 ** 32}, not ${String(most)}`);
   // The 32 pages it begins at are the Makefile's `--initial-memory`.
-  return WebAssembly.instantiate(module, { env: { memory: new WebAssembly.Memory({ initial: 32, maximum: Math.floor(most / 65536) }) } });
+  const instance = await WebAssembly.instantiate(module, { env: { memory: new WebAssembly.Memory({ initial: 32, maximum: Math.floor(most / 65536) }) } });
+  instance.exports.fennec_bound?.(most);
+  return instance;
 }
 
 /**

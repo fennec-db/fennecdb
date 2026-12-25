@@ -1390,10 +1390,11 @@ refused in words, and one without is made.
 which grows and never gives back, and one past it ends every object beside it.
 Bounded, the module meets its own end first. It refuses what it can in words,
 from 4 MiB it holds aside ([browser-module.md](browser-module.md#past-the-memory)),
-and stops where one allocation asks for more than that at once. It holds them
-from its first call, where the page's module does once it takes 16 MiB: taken so
-here, a database of 5.5 MB opened under that, and its first heavy read grew from
-there to the end of 64 in one call and stopped it, at every opening again.
+and stops where one allocation asks for more than that at once. It takes them
+as its memory passes 16 MiB, in the middle of a call too (`Reserve::reach`),
+where the page's module takes them as a call begins: taken so here, a database of
+5.5 MB opened under 16, and its first heavy read grew from there to the end of 64
+in one call and stopped it, at every opening again.
 `memory` is 24 MiB at the least: filled until it was refused and then asked what
 an application asks, 42 ways, under 20 MiB it stopped 24 times, one filling it.
 

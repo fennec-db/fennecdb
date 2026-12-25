@@ -994,7 +994,7 @@ describe('what a database is held to', { skip }, () => {
     // Keys are counted apart, to a quarter as many: a user's calls that
     // change nothing fill neither the database nor its owner's way to it.
     db.hold({ data: 400_000 });
-    q('create statement none($a int) claims (sub text) as del t where a = $a and $jwt.sub = "no one"');
+    q('create statement none($a int) claims (sub text) scans as del t where a = $a and a = 0');
     const call = (i) => q('call none $1', `[{"a": ${i}}]`, { key: `${i} ${'k'.repeat(200)}`, claims: { sub: 'u' } });
     let calls = 0;
     while (calls < 2000 && call(calls).status === 200) calls++;

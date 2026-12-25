@@ -301,14 +301,9 @@ const RESERVE_LEN: usize = 4 << 20;
 
 /// The module's memory from which it holds a reserve: below, the reserve
 /// would be most of what the module takes, and no browser stops a module
-/// so small. A Durable Object's holds one from its first call: under 16 MiB
-/// when a read began, it took none, and one `group` over a database of 5.5
-/// MB grew from there to the end of 64 in that call and stopped it, at every
-/// opening again.
-const RESERVE_FROM: usize = match cfg!(feature = "object") {
-    true => 64 << 10,
-    false => 16 << 20,
-};
+/// so small. A Durable Object's takes it in the middle of a call too
+/// ([`Reserve::reach`]).
+const RESERVE_FROM: usize = 16 << 20;
 
 /// [`RESERVE_LEN`]'s layout.
 const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
@@ -329,6 +324,13 @@ const RESERVE_LAYOUT: Layout = match Layout::from_size_align(RESERVE_LEN, 16) {
 struct Reserve<A> {
     inner: A,
     held: AtomicPtr<u8>,
+    /// Whether the call running gave it up, or found no room to take it: not
+    /// taken again before the next.
+    #[cfg(feature = "object")]
+    given: std::sync::atomic::AtomicBool,
+    /// The most the memory may grow to, as `fennec_bound` was told, or 0.
+    #[cfg(feature = "object")]
+    bound: std::sync::atomic::AtomicUsize,
 }
 
 #[global_allocator]
@@ -339,6 +341,10 @@ impl<A: GlobalAlloc> Reserve<A> {
         Self {
             inner,
             held: AtomicPtr::new(std::ptr::null_mut()),
+            #[cfg(feature = "object")]
+            given: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "object")]
+            bound: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -353,6 +359,8 @@ impl<A: GlobalAlloc> Reserve<A> {
         // SAFETY: `held` is `inner`'s allocation of the reserve's layout
         // (`take`), freed once: the reserve holds it no more.
         unsafe { self.inner.dealloc(held, RESERVE_LAYOUT) };
+        #[cfg(feature = "object")]
+        self.given.store(true, Relaxed);
         fennec_core::engine::set_short(true);
         true
     }
@@ -373,12 +381,57 @@ impl<A: GlobalAlloc> Reserve<A> {
         if !self.held.load(Relaxed).is_null() {
             fennec_core::engine::set_short(false);
         }
+        #[cfg(feature = "object")]
+        {
+            self.given.store(false, Relaxed);
+            if pages >= RESERVE_FROM >> 16 {
+                self.took();
+            }
+        }
+    }
+
+    /// The reserve taken as a call brings the memory past [`RESERVE_FROM`],
+    /// asked before each allocation of a Durable Object's module. Taken as
+    /// calls begin alone, one `group` over a database of 5.5 MB, opened under
+    /// 16 MiB, grew from there to the end of 64 with nothing held, and stopped
+    /// the module at every opening again. Held from the first call, it was 4
+    /// MiB of each small database's memory, of the 128 MB its isolate shares.
+    #[cfg(all(feature = "object", target_arch = "wasm32"))]
+    #[inline(always)]
+    fn reach(&self) {
+        if self.held.load(Relaxed).is_null()
+            && core::arch::wasm32::memory_size(0) >= RESERVE_FROM >> 16
+            && !self.given.load(Relaxed)
+        {
+            self.took();
+        }
+    }
+
+    /// The reserve held, or the module said to be short of it, though nothing
+    /// was given up: what reads is asked for a row's room at each, as after a
+    /// refusal that left none to take back.
+    #[cfg(feature = "object")]
+    #[cold]
+    #[inline(never)]
+    fn took(&self) {
+        if !self.hold() {
+            self.given.store(true, Relaxed);
+            fennec_core::engine::set_short(true);
+            fennec_core::engine::asked_back();
+        }
     }
 
     /// Whether the memory has `n` bytes in one piece beside the reserve,
-    /// which asking gives up nothing of: made and let go of.
+    /// which asking gives up nothing of: made and let go of, and not where
+    /// the memory is that far from its bound, to grow by no more than is
+    /// written.
     #[cfg(feature = "object")]
     pub(crate) fn beside(&self, n: usize) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if (core::arch::wasm32::memory_size(0) << 16).saturating_add(n) <= self.bound.load(Relaxed)
+        {
+            return true;
+        }
         let Ok(layout) = Layout::from_size_align(n.max(1), 16) else {
             return false;
         };
@@ -417,6 +470,8 @@ impl<A: GlobalAlloc> Reserve<A> {
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        #[cfg(all(feature = "object", target_arch = "wasm32"))]
+        self.reach();
         loop {
             // SAFETY: the caller's layout, as `GlobalAlloc::alloc` asks.
             let p = unsafe { self.inner.alloc(layout) };
@@ -445,6 +500,8 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Reserve<A> {
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        #[cfg(all(feature = "object", target_arch = "wasm32"))]
+        self.reach();
         loop {
             // SAFETY: the caller's, as `GlobalAlloc::realloc` asks; a null
             // leaves `ptr` as it was, asked again.
