@@ -408,13 +408,26 @@ after the second
 ([access.md](access.md#expired-tokens)) -- a
 507 naming a tenant's quota and any other 4xx are a refusal put
 back (below). A
-replica reopened sends its queue before opening its streams. An update of
-an unanswered insert reaches the server's copy by its key as well
+replica reopened sends its queue before opening its streams. An update or a
+delete naming an unanswered insert's temporary id, which the server never
+saw, reaches the server's copy by its key as well
 (`fennec_ql::spans` keeps each statement's own text for the `/batch` lines,
-an insert rendered as the builders render it, every value a parameter); an
-insert the shape does not hold loses its temporary row once a stream passes
-the write's `Fennec-Seq`; a seed writes over and deletes the rest, keeping
-unanswered writes' rows, rather than clearing first (a row that stayed
+an insert rendered as the builders render it, every value a parameter), in a
+line after its own: `id` in its filter and a number from 2^52 on beside it
+(`by_temporary`, the browser's `byTemporary`). Any other goes as it is
+written alone, the insert before it landed by then. Sent by the key beside
+every write that reached such a row, as both runners did up to 1.0.0-rc.1,
+the page's increment by another field landed twice -- its replica at 2, the
+server at 3 -- and behind an insert the server refused, or passed over, for a
+key another row holds, a write of either's reached that row. So a `require`
+is one count and is taken there too, and refused beside a temporary id alone.
+A patch that reads its row, `n + 1`, goes by the key in the text it came in,
+up to its filter (`unfiltered`), its parameters in their places; the core
+sent the first line alone, which finds nothing by such an id, and an app's
+increment was lost. A range over ids, `id > 5`, names none and finds the
+server's copy as it stands. An insert the shape does not hold loses its
+temporary row once a stream passes the write's `Fennec-Seq`; a seed writes
+over and deletes the rest, keeping unanswered writes' rows, rather than clearing first (a row that stayed
 keeps its vector's node). A change with `"schema": true`, or rows naming a
 field the replica has not got, has the collection made again from `GET
 /collections`, its rows kept in the fields left (`remake`), and the shape
@@ -769,7 +782,7 @@ in alphabetical order (the native runner's JSON sorts them, JavaScript
 keeps them as given); `<name>` binds a value made at run time -- a key, an
 `Idempotency-Key` -- and `@name` is a fixture. Where the platforms differ
 on purpose a scenario says why in `differs` and a step holds
-`expect_js`/`expect_native`; none does now. What is left between them is
+`expect_js`/`expect_native`. What is left between them is
 the platforms': a JS write's promise settles with the server's answer
 where a native write returns once kept, JS has `batch()` where a native
 text of several statements is one write, tabs elect a leader, and the
