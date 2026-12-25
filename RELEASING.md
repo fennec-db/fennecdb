@@ -1201,7 +1201,7 @@ a page is the candidate's, and a visitor reads:
   attached and the candidate's from then on: `APP_RELEASE` in
   `site/build.py`, which a pull request of its own moves (step 5). The
   card's label, its links, the install lines on it and the app's
-  `SHA256SUMS` name that one release, and while it is not the candidate a
+  `SHA256SUMS` are that one release's, and while it is not the candidate a
   line under the heading says so. Its sizes are the ones `desktop.yml`'s
   jobs last measured. The pull request that writes a release's version moves
   `APP_RELEASE` and `LATEST` to it by hand (`make version` does not), or the
