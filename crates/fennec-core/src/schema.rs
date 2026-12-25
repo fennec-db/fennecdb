@@ -401,6 +401,10 @@ impl IndexKind {
     pub fn resolved(&self) -> IndexKind {
         match self {
             IndexKind::Vector(spec) => IndexKind::Vector(spec.resolved()),
+            // A schema built by hand, of which the browser module has none:
+            // each of its own is a text's, which takes no such setting, or is
+            // read off the bytes, settled there.
+            #[cfg(not(target_arch = "wasm32"))]
             IndexKind::Text(spec) => IndexKind::Text(spec.resolved()),
             other => other.clone(),
         }
@@ -1063,7 +1067,10 @@ impl Schema {
         }
         for f in &mut fields {
             f.index = f.index.resolved();
-            f.beside = f.beside.map(TextIndexSpec::resolved);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                f.beside = f.beside.map(TextIndexSpec::resolved);
+            }
         }
         // The names met so far. Natively in a set: each against every one
         // before it was 5.4e8 comparisons for the 32 767 fields an import of

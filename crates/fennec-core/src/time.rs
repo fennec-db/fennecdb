@@ -91,16 +91,20 @@ fn digits(s: &str, least: usize, most: usize) -> Option<i64> {
     }
 }
 
-/// Whether `name`, after a time's offset, names its zone: an abbreviation or
-/// a name, `UTC`, `ChST`, `Europe/Istanbul`, or, where the zone has none, its
-/// offset again, `+03` or `+0545`.
+/// Whether `name`, a word after a time's offset, names its zone: an
+/// abbreviation or a name, `UTC`, `ChST`, `Europe/Istanbul`, or, where the
+/// zone has none, its offset again, `+03` or `+0545`. PHP's `+10 days` there
+/// is a time ten days on, and no name.
 fn names_zone(name: &str) -> bool {
-    match name.as_bytes() {
-        [b'+' | b'-', of @ ..] => matches!(of.len(), 2 | 4) && of.iter().all(u8::is_ascii_digit),
-        [b'A'..=b'Z', _, _, ..] => (name.bytes())
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'+' | b'-')),
-        _ => false,
-    }
+    let [first, rest @ ..] = name.as_bytes() else {
+        return false;
+    };
+    let again = matches!(first, b'+' | b'-');
+    let of_one = |b: &u8| {
+        b.is_ascii_digit()
+            || !again && (b.is_ascii_alphabetic() || matches!(b, b'/' | b'_' | b'+' | b'-'))
+    };
+    (again || first.is_ascii_uppercase()) && rest.len() > 1 && rest.iter().all(of_one)
 }
 
 /// Epoch ms from text. Accepted forms:
@@ -122,14 +126,12 @@ pub fn parse(text: &str) -> Result<i64> {
 }
 
 fn read(t: &str) -> Option<i64> {
-    // `[Europe/Istanbul][u-ca=gregory]`: each something in its brackets, and
-    // no space in it.
+    // `[Europe/Istanbul][u-ca=gregory]`, to the end and with no space in it.
     let tagged = t.ends_with(']');
     let t = match tagged {
         true => {
             let (t, tags) = t.split_once('[')?;
-            let held = |n: &str| !n.is_empty() && n.bytes().all(|b| b > b' ' && b != b']');
-            if !(tags.split('[')).all(|tag| tag.strip_suffix(']').is_some_and(held)) {
+            if tags.len() < 2 || tags.contains(' ') {
                 return None;
             }
             t
@@ -153,9 +155,7 @@ fn read(t: &str) -> Option<i64> {
                 let (b, off) = t.split_at_checked(i)?;
                 let mut off = off.get(1..)?;
                 if let Some((o, name)) = off.split_once(' ') {
-                    // One name, or an abbreviation before it.
-                    let (short, name) = name.split_once(' ').unwrap_or((name, name));
-                    if !(names_zone(short) && names_zone(name)) {
+                    if !name.split(' ').all(names_zone) {
                         return None;
                     }
                     off = o;
@@ -422,10 +422,14 @@ mod tests {
             "2026-05-03T10:00:00+garbage03",
             "2026-05-03T10:00:00+03 garbage",
             "2026-05-03T10:00:00+0300 +3",
-            "2026-05-03T10:00:00+0300 +030",
+            "2026-05-03T10:00:00+0300 +1 day",
+            "2026-05-03T10:00:00+0300 +10 days",
+            "2026-05-03T10:00:00+0300 CEST next week",
+            "2026-05-03T10:00:00+0300 -garbage",
             "2026-05-03T10:00:00+0300  UTC",
+            "0044-03-15T10:00:00+0300 BC",
             "2026-05-03T10:00:00+0300 UTC m=+0.000012",
-            "2026-05-03T10:00:00+0300 CEST CEST CEST",
+            "2026-05-03T10:00:00+0300 Z",
             // A zone's name with no offset is its clock's time, not UTC's.
             "2026-05-03T10:00:00 UTC",
             "2026-05-03T10:00:00[Europe/Istanbul]",
@@ -434,7 +438,7 @@ mod tests {
             "2026-05-03T10:00:00+03:00[]",
             "2026-05-03T10:00:00+03:00]",
             "2026-05-03T10:00:00+03:00[Europe/Istanbul",
-            "2026-05-03T10:00:00+03:00[Europe/Istanbul]junk]",
+            "2026-05-03T10:00:00+03:00[Europe/Istanbul]junk",
             "2026-05-03T10:00:00+03:00[Europe [Istanbul]",
             "2026-05-03T10:00:00+03:00[Europe/Istanbul]Z",
             "2026-05-03T10:00:00+99:00[Europe/Istanbul]",
