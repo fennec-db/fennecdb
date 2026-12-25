@@ -5,7 +5,7 @@
 //! a typo grants nothing, silently, otherwise.
 
 use crate::support::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SECRET: &str = "thirty-two bytes and a few more, for HS256";
 
@@ -189,6 +189,52 @@ fn a_tenant_made_with_its_schema_logs_only_what_it_still_misses() {
     let log = server.log.lock().unwrap().clone();
     assert!(!log.contains("statement `ring`"), "{log}");
     assert_eq!(log.matches(ghost).count(), 1, "{log}");
+}
+
+/// A node says each of those lines once a tenant, however often the tenant
+/// is closed idle and opened again at its next request: said at every open,
+/// a policy of one typo filled the node's log with it. One made under the
+/// name of a tenant deleted is told of anew.
+#[test]
+fn a_node_says_a_tenant_s_lines_once() {
+    let dir = tmp("calls", "once-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (secret, policy) = policy("once", "ghost call\nledgr append-only\n");
+    let server = start(&[
+        "--admin-token",
+        "adm",
+        "--idle-close",
+        "1",
+        "--dir",
+        dir.to_str().unwrap(),
+        "--jwt-secret-file",
+        &secret,
+        "--policy",
+        &policy,
+    ]);
+    let mut admin = server.http().with_token("adm");
+    for opens in [2, 1] {
+        let made = admin.ask("PUT", "/_admin/tenants/acme", "");
+        assert_eq!(made.status, 201, "{}", made.body);
+        for _ in 0..opens {
+            let until = Instant::now() + Duration::from_secs(60);
+            while admin.ask("GET", "/_admin/open", "").body != "[]" {
+                assert!(Instant::now() < until, "the tenant is not closed");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let read = admin.ask("GET", "/_admin/tenants/acme/lineage", "");
+            assert_eq!(read.status, 200, "{}", read.body);
+        }
+        let gone = admin.ask("DELETE", "/_admin/tenants/acme", "");
+        assert_eq!(gone.status, 204, "{}", gone.body);
+    }
+    let (_, log) = server.terminate();
+    for line in [
+        "tenant `acme`: policy line 1 grants calling statement `ghost`",
+        "tenant `acme`: policy line 2: `ledgr append-only`",
+    ] {
+        assert_eq!(log.matches(line).count(), 2, "{log}");
+    }
 }
 
 /// A `call` line naming a scheduled statement is logged, as one naming a

@@ -195,83 +195,79 @@ pub fn wait_ms_of(message: &str) -> u64 {
 /// tenant (`tenant`) opens -- but one its open made, empty, which says so
 /// once its schema landed (`POST /_admin/tenants/<t>/schema`) -- and after a
 /// `drop` took a statement away. A typo in the policy grants nothing, or
-/// keeps nothing, and says so.
+/// keeps nothing, and says so: of a tenant once, however often it is closed
+/// idle and opened again ([`Access::unsaid`]).
 pub fn log_unheld(access: Option<&Access>, db: &Database, tenant: Option<&str>) {
     use fennec_core::named::Kind;
     let Some(access) = access else {
         return;
     };
-    let at = || {
-        tenant
-            .map(|t| format!("tenant `{t}`: "))
-            .unwrap_or_default()
-    };
+    let mut lines: Vec<String> = Vec::new();
     let t = db.statements();
     for (line, name) in access.call_grants() {
         match t.get(name).map(|s| s.kind()) {
-            None => crate::log!(
-                "{}policy line {line} grants calling statement `{name}`, which the database \
-                 does not hold: the line grants nothing until it does",
-                at()
-            ),
-            Some(Kind::Bound(..)) => crate::log!(
-                "{}policy line {line} grants calling statement `{name}`, which is bound to \
+            None => lines.push(format!(
+                "policy line {line} grants calling statement `{name}`, which the database \
+                 does not hold: the line grants nothing until it does"
+            )),
+            Some(Kind::Bound(..)) => lines.push(format!(
+                "policy line {line} grants calling statement `{name}`, which is bound to \
                  writes: the writes it binds run it, and no call does, so the line grants \
-                 nothing; grant waking it with `{name} wake`",
-                at()
-            ),
-            Some(Kind::Scheduled) => crate::log!(
-                "{}policy line {line} grants calling statement `{name}`, which runs by the \
-                 clock: a token held to a policy never calls it, so the line grants nothing",
-                at()
-            ),
-            Some(Kind::Hooked) => crate::log!(
-                "{}policy line {line} grants calling statement `{name}`, which takes a hook's \
-                 events: a token held to a policy never calls it, so the line grants nothing",
-                at()
-            ),
+                 nothing; grant waking it with `{name} wake`"
+            )),
+            Some(Kind::Scheduled) => lines.push(format!(
+                "policy line {line} grants calling statement `{name}`, which runs by the \
+                 clock: a token held to a policy never calls it, so the line grants nothing"
+            )),
+            Some(Kind::Hooked) => lines.push(format!(
+                "policy line {line} grants calling statement `{name}`, which takes a hook's \
+                 events: a token held to a policy never calls it, so the line grants nothing"
+            )),
             Some(Kind::Called) => {}
         }
     }
     for (line, name) in access.wake_grants() {
         match t.get(name).map(|s| s.kind()) {
-            None => crate::log!(
-                "{}policy line {line} grants waking statement `{name}`, which the database \
-                 does not hold: the line grants nothing until it does",
-                at()
-            ),
-            Some(Kind::Called) => crate::log!(
-                "{}policy line {line} grants waking statement `{name}`, which is bound to no \
+            None => lines.push(format!(
+                "policy line {line} grants waking statement `{name}`, which the database \
+                 does not hold: the line grants nothing until it does"
+            )),
+            Some(Kind::Called) => lines.push(format!(
+                "policy line {line} grants waking statement `{name}`, which is bound to no \
                  writes: `wake` grants a bound statement alone, so the line grants nothing; \
-                 grant calling it with `{name} call`",
-                at()
-            ),
-            Some(Kind::Scheduled) => crate::log!(
-                "{}policy line {line} grants waking statement `{name}`, which runs by the \
+                 grant calling it with `{name} call`"
+            )),
+            Some(Kind::Scheduled) => lines.push(format!(
+                "policy line {line} grants waking statement `{name}`, which runs by the \
                  clock: `wake` grants a statement bound to writes alone, and no write wakes \
-                 it, so the line grants nothing",
-                at()
-            ),
-            Some(Kind::Hooked) => crate::log!(
-                "{}policy line {line} grants waking statement `{name}`, which takes a hook's \
+                 it, so the line grants nothing"
+            )),
+            Some(Kind::Hooked) => lines.push(format!(
+                "policy line {line} grants waking statement `{name}`, which takes a hook's \
                  events: `wake` grants a statement bound to writes alone, and no write wakes \
-                 it, so the line grants nothing",
-                at()
-            ),
+                 it, so the line grants nothing"
+            )),
             Some(Kind::Bound(..)) => {}
         }
     }
     for (line, name) in access.append_only() {
         if name != "*" && db.collection(name).is_err() {
-            crate::log!(
-                "{}policy line {line}: `{name} append-only` names a collection the database \
-                 does not hold: it holds nothing until it does",
-                at()
-            );
+            lines.push(format!(
+                "policy line {line}: `{name} append-only` names a collection the database \
+                 does not hold: it holds nothing until it does"
+            ));
         }
     }
     for (line, why) in access.misordered(db) {
-        crate::log!("{}policy line {line}: {why}", at());
+        lines.push(format!("policy line {line}: {why}"));
+    }
+    match tenant {
+        Some(t) => {
+            for line in access.unsaid(t, lines) {
+                crate::log!("tenant `{t}`: {line}");
+            }
+        }
+        None => lines.iter().for_each(|line| crate::log!("{line}")),
     }
 }
 

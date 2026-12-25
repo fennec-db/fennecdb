@@ -249,6 +249,9 @@ pub struct Access {
     /// The `append-only`, `call` and `wake` lines, which every scope
     /// shares ([`Lines`]).
     lines: Arc<Lines>,
+    /// The lines the log has told of each tenant of a node
+    /// ([`Access::unsaid`]), by a hash of each.
+    said: Mutex<HashMap<Box<str>, Vec<u64>>>,
     /// Tokens already verified, by their text: a client sends the same one
     /// for as long as it lives, and an RS256 verification takes 38 us (166
     /// in 32-bit limbs), an ES256 one 145, an HS256 token's with its parses
@@ -263,6 +266,9 @@ pub struct Access {
     role_claim: Arc<str>,
     demands: Demands,
 }
+
+/// The tenants whose lines told of the log are remembered: a few megabytes.
+const SAID_KEPT: usize = 65_536;
 
 /// What a token must carry beyond a good signature.
 #[derive(Clone, Debug)]
@@ -1025,6 +1031,7 @@ impl Access {
                 wakes,
                 authority,
             }),
+            said: Mutex::default(),
             verified: Default::default(),
             role_claim: Arc::from(Demands::default().role_claim.as_str()),
             demands: Demands::default(),
@@ -1074,6 +1081,37 @@ impl Access {
             }
         }
         out
+    }
+
+    /// Of `lines`, what the log tells of the policy over a `tenant` as it
+    /// opens, those it did not tell of it at the open before. A tenant
+    /// closed idle is opened again at its next request, and a node of
+    /// tenants of several schemas has a line to tell of most: a policy of
+    /// one typo filled the node's log with it. Of up to [`SAID_KEPT`]
+    /// tenants, then from the start.
+    pub(crate) fn unsaid(&self, tenant: &str, mut lines: Vec<String>) -> Vec<String> {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let hash = |l: &String| BuildHasherDefault::<DefaultHasher>::default().hash_one(l);
+        let now: Vec<u64> = lines.iter().map(hash).collect();
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        if said.len() >= SAID_KEPT && !said.contains_key(tenant) {
+            said.clear();
+        }
+        let before = match now.is_empty() {
+            true => said.remove(tenant),
+            false => said.insert(tenant.into(), now),
+        };
+        if let Some(before) = before {
+            lines.retain(|l| !before.contains(&hash(l)));
+        }
+        lines
+    }
+
+    /// Nothing is told yet of `tenant`, made now: what was told of its name
+    /// was of one deleted since.
+    pub(crate) fn unknown(&self, tenant: &str) {
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        said.remove(tenant);
     }
 
     /// The same keys and policy, holding tokens to `demands`. A token kept

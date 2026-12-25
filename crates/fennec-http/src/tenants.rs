@@ -2377,8 +2377,9 @@ impl Tenants {
             // (`admin`'s schema), what is still missing. Said here too,
             // every line naming a statement was logged at every create, a
             // tenant a match on a node making them a second.
-            if !made {
-                crate::calls::log_unheld(calls.1.as_deref(), &db, Some(name));
+            match calls.1.as_deref() {
+                Some(access) if made => access.unknown(name),
+                access => crate::calls::log_unheld(access, &db, Some(name)),
             }
         }
         // The node's scheduler runs its schedules: it takes a definition,
