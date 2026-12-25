@@ -559,10 +559,6 @@ fn a_script_piped_writes_what_minus_c_writes() {
     }
 }
 
-/// `-c` reads its text whole, as `POST /query` does -- a statement over
-/// lines is one -- and a `;` ends a statement there too: no clause goes on
-/// past it, so a `del notes;` with a `where` after it is refused rather
-/// than read as one.
 /// A script runs to its end past what of it fails -- a statement refused or
 /// failing, a word that begins none, a `.` command not known, given no path
 /// or whose work fails -- and exits 1 for it, wherever in it that was: 0
@@ -631,6 +627,10 @@ fn a_script_that_does_not_read_runs_nothing_that_waits() {
     assert_eq!((count(&f, ""), count(&f, "where topic = 9")), (6, 1));
 }
 
+/// `-c` reads its text whole, as `POST /query` does -- a statement over
+/// lines is one -- and a `;` ends a statement there too: no clause goes on
+/// past it, so a `del notes;` with a `where` after it is refused rather
+/// than read as one.
 #[test]
 fn minus_c_reads_its_text_whole() {
     let d = Dir::new("c");
