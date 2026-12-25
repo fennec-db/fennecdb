@@ -572,10 +572,11 @@ fn proposed(req: &Request) -> Result<Option<u64>, Refused> {
 /// The members of the body a router sends with a freeze, a follow or a
 /// promotion: none of an empty one, as a router from before a member says
 /// nothing. Each says what the call is held to, so one of another kind is
-/// refused, `null` none given: dropped, a `lineage` that was a number
-/// promoted a copy of another tenant. A member this node does not know is
-/// passed over: a router is upgraded before its nodes, and a move or a
-/// failover must not stop half way at one that reads less than it is sent.
+/// refused: dropped, a `lineage` that was a number promoted a copy of
+/// another tenant. One that is `null` is none given, as a router sends for
+/// a lineage it does not know. A member this node does not know is passed
+/// over: a router is upgraded before its nodes, and a move or a failover
+/// must not stop half way at one that reads less than it is sent.
 fn members(body: &[u8]) -> Result<Vec<(String, Value)>, Refused> {
     let text = String::from_utf8_lossy(body);
     if text.trim().is_empty() {

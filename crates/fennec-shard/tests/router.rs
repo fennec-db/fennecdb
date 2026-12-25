@@ -778,6 +778,9 @@ fn a_create_takes_its_members_alone() {
     assert_eq!(r.0, 201, "{}", r.1);
     assert_eq!(c.nodes[1].tenants.names(), ["acme"]);
     assert_eq!(c.query("acme", "put t {n: 1}").0, 200);
+    // A quota is cleared by `{}` alone, an empty body refused.
+    let clears = "the body is a JSON object of quotas; {} clears them";
+    c.refuses("PUT", "/_shard/tenants/acme/quota", "", clears);
     assert_eq!(c.query("acme", "put t {n: 2}").0, 507);
     let r = c.call("PUT", "/_shard/tenants/globex", "{}", None);
     assert_eq!(r.0, 201, "{}", r.1);
