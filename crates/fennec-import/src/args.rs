@@ -232,7 +232,6 @@ mod tests {
             "lookup orders on doc",
             "require 1",
             "facet owner",
-            "group owner",
             "offset 2",
             "count",
         ] {

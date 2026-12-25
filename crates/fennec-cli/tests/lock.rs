@@ -522,11 +522,12 @@ fn a_second_shell_is_refused_until_the_first_has_quit() {
 
     // `.save` over the file the session has open is refused too: written
     // in place, it cut short the file the session maps. Piped, both run at
-    // the end of the input, the `.save` behind the statement.
+    // the end of the input, the `.save` behind the statement, and the
+    // refusal is the script's exit.
     writeln!(stdin, "create collection notes (body text)\n.save {p}").unwrap();
     drop(stdin);
     let out = first.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     let why = text(&out.stderr);
     assert!(
         why.contains(&format!("{p} is open in this process")),

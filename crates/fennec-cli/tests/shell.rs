@@ -577,7 +577,7 @@ fn a_script_that_failed_anywhere_exits_1_at_its_end() {
         ("put nosuch {a: 1}", "error: not found"),
         ("put nosuch {a: 1};", "error: not found"),
         ("get notes require 9", "error: unmet"),
-        ("nonsense, this", "error: "),
+        ("get notes whre id = 1", "error: "),
         (".nosuch", "unknown command `.nosuch`"),
         (".save", "usage: .save <path>"),
         (".save no/such/dir/x.fennec", "could not write it"),
@@ -596,7 +596,14 @@ fn a_script_that_failed_anywhere_exits_1_at_its_end() {
             std::fs::remove_file(&f).unwrap();
         }
     }
+    // Words that begin no statement hold back the one before them, which
+    // they may go on with.
     let f = d.notes();
+    let out = piped(&f, &format!("{put}\nnonsense, this\n{put}\n"));
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("not run either, since `nonsense,`"), "{err}");
+    assert_eq!(count(&f, "where topic = 9"), 1, "{err}");
     for script in ["", ".tables\n", ".quit\n", &format!("{put}\nget notes\n")] {
         let out = piped(&f, script);
         assert_eq!(out.status.code(), Some(0), "{script}{}", text(&out.stderr));
