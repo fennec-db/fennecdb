@@ -101,7 +101,11 @@
 #       copied by the router's `hook-secrets` onto its old replica and onto
 #       the old node a move puts it on, which answers the hook; and a
 #       tenant's schema declaring a schedule placed on an old node directly,
-#       a slot of it run there by that node's clock.
+#       a slot of it run there by that node's clock;
+#   k   a node rolled back over the freezes it keeps beside its tenants'
+#       files (`<tenant>.frozen`, compatibility.md, "A 0.2.0 node and a
+#       freeze"), which the old one has no reader of, and upgraded again: the
+#       tenant the old one wrote is let go, the one it did not is held.
 #
 # Every part is a row of compatibility.md's table of the matrix, and every
 # row a part (the self-test holds the two to one list).
@@ -2616,6 +2620,65 @@ case_j() {
     held j4 "a tenant created by this tree's router on the old node with a schema declaring a bound, a scheduled and a hook's statement and a schedule of a minute: applied, and the minute's run made by the old node's clock $took s after the definition"
 }
 
+# --- k: a freeze kept, over a rollback -------------------------------------------
+
+# RELEASING.md's roll back of a node holding a move's source: this tree's node
+# keeps the freeze of a move beside the tenant's file, 0.2.0 keeps none and
+# passes over a file it does not know. So the old node over that directory
+# lists the two tenants and no third, reads both, writes the one asked to,
+# and leaves each note byte for byte as it was; this tree's node started again
+# lets go the tenant whose file went on without it, its note gone, and holds
+# the other until a hand's thaw, no later start holding it again.
+case_k() {
+    local t code out kept left N
+    server k-new "$NEW" --dir "$C/k" --admin-token a --http-token t --sync always
+    N=$ADDR
+    for t in idle written; do
+        code=$(admin "$N" PUT "/_admin/tenants/$t" "" a)
+        [ "$code" = 201 ] || fail "the create of $t was answered $code: $(cat "$C/admin.out")"
+        w "$N/t/$t" "create collection notes (title text)"
+        w "$N/t/$t" "put notes {title: 'one'}"
+        code=$(curl -sS --max-time 60 -o "$C/admin.out" -w '%{http_code}' -X POST -H 'Authorization: Bearer a' \
+            -H 'Fennec-Instance: 00000000000000a1' "$N/_admin/tenants/$t/freeze")
+        [ "$code" = 200 ] || fail "the freeze of $t was answered $code: $(cat "$C/admin.out")"
+        [ -s "$C/k/$t.frozen" ] || fail "the new node kept no $t.frozen beside its file"
+    done
+    stop "$PID"
+    kept="$(sums "$C/k/idle.frozen")
+$(sums "$C/k/written.frozen")"
+
+    server k-old "$OLD" --dir "$C/k" --admin-token a --http-token t --sync always
+    N=$ADDR
+    [ "$(admin "$N" GET /_admin/tenants "" a)" = 200 ] || fail "the old node lists no tenants: $(cat "$C/admin.out")"
+    jq -e 'sort == ["idle", "written"]' "$C/admin.out" >/dev/null ||
+        fail "the old node lists other tenants than the two: $(cat "$C/admin.out")"
+    out=$(q "$N/t/idle" "get notes count")
+    jq -e '. == [{"count": 1}]' <<<"$out" >/dev/null 2>&1 || fail "the old node's read of the idle tenant: $out"
+    w "$N/t/written" "put notes {title: 'two'}"
+    stop "$PID"
+    left=$(changed_files "$kept" "$(sums "$C/k/idle.frozen")
+$(sums "$C/k/written.frozen")")
+    [ -z "$left" ] || fail "the old node left the freezes' notes other than they were: $left"
+
+    server k-again "$NEW" --dir "$C/k" --admin-token a --http-token t --sync always
+    N=$ADDR
+    out=$(q "$N/t/written" "get notes order id select title")
+    jq -e 'map(.title) == ["one", "two"]' <<<"$out" >/dev/null 2>&1 ||
+        fail "the new node opened again does not answer the old one's write: $out"
+    w "$N/t/written" "put notes {title: 'three'}"
+    [ ! -e "$C/k/written.frozen" ] || fail "the freeze the old node wrote past is kept still"
+    out=$(q "$N/t/idle" "put notes {title: 'two'}")
+    grep -q 'the tenant is being moved' <<<"$out" || fail "the tenant the old node did not write is not held: $out"
+    admin "$N" GET /_admin/open "" a >/dev/null
+    jq -e 'any(.name == "idle" and .frozen)' "$C/admin.out" >/dev/null || fail "the idle tenant is not listed frozen: $(cat "$C/admin.out")"
+    [ "$(admin "$N" POST /_admin/tenants/idle/thaw "" a)" = 200 ] || fail "the thaw was refused: $(cat "$C/admin.out")"
+    w "$N/t/idle" "put notes {title: 'two'}"
+    stop "$PID"
+    server k-last "$NEW" --dir "$C/k" --admin-token a --http-token t --sync always
+    w "$ADDR/t/idle" "put notes {title: 'three'}"
+    held k "a node keeping two moves' freezes, rolled back: the old node listed both tenants, read one and wrote the other, each \`<tenant>.frozen\` as it was; started again on this tree, the written one takes writes, its note gone, and the other is refused until a hand's thaw, which the next start keeps to"
+}
+
 # --- The run -----------------------------------------------------------------------
 
 # Every case, and the parts it owes: each prints exactly one line a part,
@@ -2645,6 +2708,7 @@ CASES=(
     "h4:h4"
     "i:i1 i2"
     "j:j1 j2 j3 j4"
+    "k:k"
 )
 
 # The cases of CASES, in its order, and every part they owe, one a line.

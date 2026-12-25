@@ -11,7 +11,9 @@
 //!   runs in an empty directory of its own, which it must leave empty, and
 //!   its answer must carry no system error: a binary reads its whole line,
 //!   and refuses it, before it makes, opens or reads anything a flag names.
-//!   A flag the crate's sources name that no help shows fails the test.
+//!   A flag the crate's sources name that no help shows fails the test, and
+//!   so does one a command takes for another's value: every flag of a
+//!   command is refused where a value was left out (`fennec_abi::given`).
 //! - The exit codes are the binary's `exit::Code`s with their meanings; a
 //!   source of the crate with another way out of the process
 //!   ([`other_exits`]), or naming a code the list leaves out, fails the
@@ -629,7 +631,28 @@ pub fn probe(exe: &Path, prefix: &[&str], flag: &str, refused: i32, cwd: &Path) 
         code, refused,
         "{args:?}: neither a switch nor a value:\n{out}"
     );
+    if !takes_a_statement(flag) {
+        refused_as_a_value(&args, flag, "--help", &out);
+    }
     Some(Takes::Value)
+}
+
+/// The shell's `-c`, whose text may begin with a dash: `-c -V` runs `-V`.
+fn takes_a_statement(flag: &str) -> bool {
+    matches!(flag, "-c" | "--command")
+}
+
+/// Holds `out`, a probe's answer, to the refusal of `word`, a flag of the
+/// command's own, as the value of `flag`: taken, `--http-token $TOKEN
+/// --http-read-only` with TOKEN unset served writes.
+fn refused_as_a_value(args: &[&str], flag: &str, word: &str, out: &str) {
+    // A flag of two spellings answers by one: `-f` as `--file`.
+    let said = format!(" was given `{word}`, a flag of ");
+    assert!(
+        out.contains(&said),
+        "{args:?}: {flag} took {word}, a flag of the command's own, for its value, or `given` \
+         does not find it among the options the help lists:\n{out}"
+    );
 }
 
 /// Holds a probe run in `cwd`, which was empty, to what it left there and
@@ -717,22 +740,42 @@ pub fn commands(exe: &Path, name: &str, refused: i32) -> BTreeMap<String, BTreeM
         let mut words = dashed_words(text);
         words.extend(["-h", "--help", "-V", "--version"].map(String::from));
         let words: Vec<String> = words.into_iter().collect();
-        let mut flags = BTreeMap::new();
-        for chunk in words.chunks(8) {
-            let got: Vec<(String, Option<Takes>)> = std::thread::scope(|s| {
-                let asks: Vec<_> = chunk
-                    .iter()
-                    .map(|w| {
-                        let prefix = &prefix;
-                        probes += 1;
-                        let own = scratch.0.join(probes.to_string());
-                        std::fs::create_dir(&own).unwrap();
-                        s.spawn(move || (w.clone(), probe(exe, prefix, w, refused, &own)))
-                    })
-                    .collect();
-                asks.into_iter().map(|a| a.join().unwrap()).collect()
+        let mut each = |words: &[String], ask: &(dyn Fn(&str, &Path) -> Option<Takes> + Sync)| {
+            let mut answers = Vec::new();
+            for chunk in words.chunks(8) {
+                let got: Vec<(String, Option<Takes>)> = std::thread::scope(|s| {
+                    let asks: Vec<_> = chunk
+                        .iter()
+                        .map(|w| {
+                            probes += 1;
+                            let own = scratch.0.join(probes.to_string());
+                            std::fs::create_dir(&own).unwrap();
+                            s.spawn(move || (w.clone(), ask(w, &own)))
+                        })
+                        .collect();
+                    asks.into_iter().map(|a| a.join().unwrap()).collect()
+                });
+                answers.extend(got);
+            }
+            answers
+        };
+        let flags: BTreeMap<String, Takes> =
+            each(&words, &|w, own| probe(exe, &prefix, w, refused, own))
+                .into_iter()
+                .filter_map(|(w, t)| Some((w, t?)))
+                .collect();
+        // Each flag of the command's, as the value of one that takes any.
+        let taker = (flags.iter()).find(|(f, t)| **t == Takes::Value && !takes_a_statement(f));
+        if let Some((taker, _)) = taker {
+            let own_flags: Vec<String> = flags.keys().cloned().collect();
+            each(&own_flags, &|w, own| {
+                let args = [&prefix[..], &[taker, w]].concat();
+                let (code, out) = run(exe, &args, own);
+                assert_eq!(code, refused, "{args:?}:\n{out}");
+                refused_as_a_value(&args, taker, w, &out);
+                touched_nothing(&args, own, &out);
+                None
             });
-            flags.extend(got.into_iter().filter_map(|(w, t)| Some((w, t?))));
         }
         let line = if sub.is_empty() {
             name.to_string()
