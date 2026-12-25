@@ -260,6 +260,9 @@ struct Op {
     params: &'static [&'static str],
     body: Body,
     answer: Answer,
+    /// What it answers besides, where its refusals' schema does not say it:
+    /// a status, and its name in `components`' responses.
+    also: &'static [(u16, &'static str)],
     /// Callers are told to leave it: a `pub const` [`Deprecated`] its
     /// handler marks its answer with too. Its removal comes later, past
     /// its sunset, named in `tools/openapi_compat.py`'s `BREAKS`.
@@ -280,6 +283,7 @@ const DEFAULT: Op = Op {
     params: &[],
     body: Body::None,
     answer: Answer::Json(200, OBJECT, ""),
+    also: &[],
     deprecated: None,
 };
 
@@ -488,8 +492,6 @@ const OPS: &[Op] = &[
             "Filter",
             "Where",
             "Select",
-            "Order",
-            "Limit",
             "StreamSince",
             "FennecAfter",
             "FennecHistory",
@@ -563,7 +565,7 @@ const OPS: &[Op] = &[
         tag: "Schema",
         summary: "The schema as a description, its bound, scheduled and webhook statements beside it",
         params: &["As"],
-        answer: Answer::Json(200, r##"{"$ref":"#/components/schemas/Description"}"##, "The description"),
+        answer: Answer::Json(200, r##"{"$ref":"#/components/schemas/Described"}"##, "The description"),
         ..DEFAULT
     },
     Op {
@@ -585,7 +587,8 @@ const OPS: &[Op] = &[
         summary: "Run a description's migrations, then what only adds, as one block",
         auth: Auth::Full,
         body: Body::Json(r##"{"$ref":"#/components/schemas/Description"}"##),
-        answer: Answer::Json(200, r##"{"$ref":"#/components/schemas/Plan"}"##, "What was applied"),
+        answer: Answer::Data(200, r##"{"$ref":"#/components/schemas/Plan"}"##, "What was applied"),
+        also: &[(409, "SchemaRefused")],
         ..DEFAULT
     },
     // Change data capture.
@@ -593,7 +596,8 @@ const OPS: &[Op] = &[
         path: "/_changes",
         id: "changes",
         tag: "Change data capture",
-        summary: "Every write on disk after `since` (or a consumer's place), a JSON line each",
+        summary: "Every write on disk after `since`, or after a consumer's place, a JSON line each; \
+                  since beside a consumer is read from once, its place left where it stands",
         flag: "--cdc",
         tenant_flag: Some("--replication-token"),
         auth: Auth::Full,
@@ -617,7 +621,11 @@ const OPS: &[Op] = &[
         flag: "--cdc",
         tenant_flag: Some("--replication-token"),
         auth: Auth::Full,
-        answer: Answer::Json(200, r#"{"type":"array","items":{"type":"object"}}"#, "The consumers"),
+        answer: Answer::Json(
+            200,
+            r##"{"type":"array","items":{"$ref":"#/components/schemas/Consumer"}}"##,
+            "The consumers",
+        ),
         ..DEFAULT
     },
     Op {
@@ -625,12 +633,14 @@ const OPS: &[Op] = &[
         path: "/_changes/consumers/{consumer}",
         id: "makeConsumer",
         tag: "Change data capture",
-        summary: "Make a consumer at `since` or the last write (201); one already there stays put (200)",
+        summary: "Make a consumer at `since` or the last write (201); one already there stays put \
+                  (200). If-Match or If-None-Match is refused (400): a consumer is no row",
         flag: "--cdc",
         tenant_flag: Some("--replication-token"),
         auth: Auth::Full,
         body: Body::Optional(r##"{"$ref":"#/components/schemas/Since"}"##),
-        answer: Answer::Json(201, OBJECT, "Made"),
+        answer: Answer::Data(201, r##"{"$ref":"#/components/schemas/Consumer"}"##, "Made"),
+        also: &[(200, "ConsumerThere")],
         ..DEFAULT
     },
     Op {
@@ -638,12 +648,13 @@ const OPS: &[Op] = &[
         path: "/_changes/consumers/{consumer}",
         id: "moveConsumer",
         tag: "Change data capture",
-        summary: "Move a consumer: commit what it read, or go back",
+        summary: "Move a consumer: commit what it read, or go back. If-Match or If-None-Match is \
+                  refused (400): a consumer is no row",
         flag: "--cdc",
         tenant_flag: Some("--replication-token"),
         auth: Auth::Full,
-        body: Body::Json(r##"{"$ref":"#/components/schemas/Since"}"##),
-        answer: Answer::Json(200, OBJECT, "Moved"),
+        body: Body::Json(r##"{"$ref":"#/components/schemas/Commit"}"##),
+        answer: Answer::Data(200, r##"{"$ref":"#/components/schemas/Consumer"}"##, "Moved"),
         ..DEFAULT
     },
     Op {
@@ -651,11 +662,11 @@ const OPS: &[Op] = &[
         path: "/_changes/consumers/{consumer}",
         id: "deleteConsumer",
         tag: "Change data capture",
-        summary: "Forget a consumer",
+        summary: "Forget a consumer. If-Match or If-None-Match is refused (400): a consumer is no row",
         flag: "--cdc",
         tenant_flag: Some("--replication-token"),
         auth: Auth::Full,
-        answer: Answer::Json(200, OBJECT, "Forgotten"),
+        answer: Answer::Empty(204, "Forgotten"),
         ..DEFAULT
     },
     // Replication.
@@ -717,7 +728,8 @@ const OPS: &[Op] = &[
         at: FILE | ROUTER,
         id: "promote",
         tag: "Replication",
-        summary: "Promote this replica: it takes writes from now on",
+        summary: "Promote this replica: it takes writes from now on. The request takes no body and \
+                  no query string",
         flag: "--replication-token",
         auth: Auth::Replication,
         answer: Answer::Json(200, OBJECT, "Promoted: {promoted, seq, history}"),
@@ -941,7 +953,8 @@ const OPS: &[Op] = &[
         at: NODE,
         id: "adminCreate",
         tag: "Admin",
-        summary: "Make an empty tenant (409 if there is one)",
+        summary: "Make an empty tenant (409 if there is one). The request takes no body: its schema \
+                  goes to .../schema, its quota to .../quota",
         flag: "--admin-token",
         auth: Auth::Admin,
         answer: Answer::Json(201, OBJECT, "Made: {created, lineage, instance}"),
@@ -953,7 +966,8 @@ const OPS: &[Op] = &[
         at: NODE,
         id: "adminDelete",
         tag: "Admin",
-        summary: "Close and remove a tenant",
+        summary: "Close and remove a tenant. The request takes no body: .../reclaim removes the file \
+                  of an instance",
         flag: "--admin-token",
         auth: Auth::Admin,
         answer: Answer::Empty(204, "Removed"),
@@ -975,7 +989,8 @@ const OPS: &[Op] = &[
         at: NODE,
         id: "adminSetQuota",
         tag: "Admin",
-        summary: "Set a tenant's quota over the node's, the whole set replaced",
+        summary: "Set a tenant's quota over the node's, the whole set replaced: {} clears it, no body \
+                  is refused (400)",
         flag: "--admin-token",
         auth: Auth::Admin,
         body: Body::Json(r##"{"$ref":"#/components/schemas/Quota"}"##),
@@ -1046,6 +1061,8 @@ const OPS: &[Op] = &[
         flag: "--admin-token",
         auth: Auth::Admin,
         body: Body::Json(r##"{"$ref":"#/components/schemas/Description"}"##),
+        answer: Answer::Data(200, r##"{"$ref":"#/components/schemas/Plan"}"##, "What was applied"),
+        also: &[(409, "SchemaRefused")],
         ..DEFAULT
     },
     Op {
@@ -1071,6 +1088,11 @@ const OPS: &[Op] = &[
         flag: "--admin-token",
         auth: Auth::Admin,
         body: Body::Json(r##"{"$ref":"#/components/schemas/Reclaim"}"##),
+        answer: Answer::Json(
+            200,
+            OBJECT,
+            "Gone: {gone, taken}, taken whether this removed it; 409 names the instance it carries",
+        ),
         ..DEFAULT
     },
     Op {
@@ -1368,7 +1390,7 @@ fn build_of(kind: Kind, table: &'static [Op]) -> String {
 /// `info.version`: the document's, not the binary's (see [`build`]). A
 /// break made on purpose moves it, its `BREAKS` entry in
 /// `tools/openapi_compat.py` naming the version it went out in.
-const DOCUMENT_VERSION: &str = "3";
+const DOCUMENT_VERSION: &str = "4";
 
 const ABOUT: &str = " A request takes `Authorization: Bearer` with the server's token \
 (--http-token) or a scoped JSON Web Token (--jwt-secret, --jwt-keys), held to the --policy \
@@ -1506,6 +1528,11 @@ fn operation_into(o: &mut String, l: &Listed, head: bool) {
     }
     o.push_str(r#","responses":{"#);
     answer_into(o, op.answer, op.deprecated.as_ref(), head);
+    for (status, name) in op.also {
+        o.push_str(&format!(
+            r##","{status}":{{"$ref":"#/components/responses/{name}"}}"##
+        ));
+    }
     if op.params.contains(&"IfNoneMatch") {
         // A read polled with If-None-Match is answered so while nothing
         // it reads was written.
@@ -1707,13 +1734,13 @@ const COMPONENTS: &str = r##"{
 "hook":{"name":"hook","in":"path","required":true,"description":"A webhook consumer: a line of the hooks file, or a tenant's hook.","schema":{"type":"string"}},
 "consumer":{"name":"consumer","in":"path","required":true,"description":"A change-stream consumer.","schema":{"type":"string"}},
 "file":{"name":"file","in":"path","required":true,"description":"A file of the studio.","schema":{"type":"string"}},
-"Filter":{"name":"filter","in":"query","style":"form","explode":true,"description":"field=operator.value, each an AND: eq neq lt lte gt gte like has in is, not. before one; a value alone is an equality (?year=2024).","schema":{"type":"object","additionalProperties":{"type":"string"}}},
+"Filter":{"name":"filter","in":"query","style":"form","explode":true,"description":"field=operator.value, each an AND: eq neq lt lte gt gte like has in is, not. before one; a value alone is an equality (?year=2024). A list is in.(a,\"b,c\"): a value holding a comma, a bracket or a blank at an end goes in double quotes, \\\" and \\\\ in them.","schema":{"type":"object","additionalProperties":{"type":"string"}}},
 "Where":{"name":"where","in":"query","description":"A FennecQL filter, for what the pattern cannot say: year >= 2024 and tags has \"rust\".","schema":{"type":"string"}},
 "Select":{"name":"select","in":"query","description":"The fields, or aggregates: title,year or status,count(*),sum(total).","schema":{"type":"string"}},
 "Order":{"name":"order","in":"query","description":"year.desc,title.asc; a collation among the modifiers: name.und.desc.","schema":{"type":"string"}},
 "Limit":{"name":"limit","in":"query","schema":{"type":"integer","minimum":0}},
 "Offset":{"name":"offset","in":"query","schema":{"type":"integer","minimum":0}},
-"Count":{"name":"count","in":"query","allowEmptyValue":true,"description":"Present: the number of matching rows, not the rows.","schema":{"type":"string"}},
+"Count":{"name":"count","in":"query","allowEmptyValue":true,"description":"The number of matching rows, not the rows: ?count, or true, 1, yes or exact; false, 0 or no answers the rows, and any other word is refused.","schema":{"type":"string"}},
 "Group":{"name":"group","in":"query","description":"Aggregates per group: status.","schema":{"type":"string"}},
 "Facet":{"name":"facet","in":"query","description":"Each value's count beside the rows: brand top 5,color.","schema":{"type":"string"}},
 "Lookup":{"name":"lookup","in":"query","description":"Another collection's matching documents attached to each row.","schema":{"type":"string"}},
@@ -1747,7 +1774,7 @@ const COMPONENTS: &str = r##"{
 "ETag":{"description":"The row's tag: a hash of the row as the token is shown it, the same on every server for the same row. On a write, where it was sent with a precondition: the row's tag as the write left it.","schema":{"type":"string"}},
 "NoTransform":{"description":"no-transform, beside a row's ETag: a proxy compressing the answer would weaken the tag, which If-Match compares strongly.","schema":{"type":"string","enum":["no-transform"]}}},
 "schemas":{
-"Error":{"type":"object","required":["error"],"properties":{"error":{"type":"string"},"code":{"type":"string","description":"What a program tells the refusal by, where it has one: token_expired, a token past its exp (401), which a fresh token cures. A later server may name others; a 401 naming none may be cured by a fresh token too."},"retry_after":{"type":"integer","description":"Seconds to wait, as Retry-After says."},"retry_after_ms":{"type":"integer","description":"A quota's wait, to the millisecond."},"quota":{"type":"string","description":"The quota refused."},"reason":{"type":"string","description":"A require's else words."},"at":{"type":"integer","description":"The statement of a batch that stopped."},"completed":{"type":"integer"},"binding":{"type":"string"},"outcome":{"type":"string","enum":["unknown"],"description":"A write whose outcome the server cannot know."},"seq":{"type":"integer"},"history":{"type":"string"}}},
+"Error":{"type":"object","required":["error"],"properties":{"error":{"type":"string"},"code":{"type":"string","description":"What a program tells the refusal by, where it has one: token_expired, a token past its exp (401), which a fresh token cures. A later server may name others; a 401 naming none may be cured by a fresh token too."},"retry_after":{"type":"integer","description":"Seconds to wait, as Retry-After says."},"retry_after_ms":{"type":"integer","description":"A quota's wait, to the millisecond."},"quota":{"type":"string","description":"The quota refused."},"reason":{"type":"string","description":"A require's else words."},"at":{"type":"integer","description":"The statement of a batch that stopped."},"completed":{"type":"integer"},"binding":{"type":"string"},"outcome":{"type":"string","enum":["unknown"],"description":"A write whose outcome the server cannot know."},"seq":{"type":"integer"},"history":{"type":"string"},"since":{"type":"integer","description":"Of /_changes: the first since whose writes are still kept (410), or where the consumer stands (409)."},"instance":{"type":["string","null"],"description":"Of a reclaim or a follow of another file (409): the instance the file there carries."}}},
 "Document":{"type":"object","description":"A document: its fields, id among them. Open on purpose: any field is taken, the collection's schema (GET /_schema) holding each it declares to its type.","additionalProperties":true},
 "Fields":{"type":"object","minProperties":1,"description":"The fields to set on each row it reaches, each to its value, the rest left as they are. Open on purpose: any of the collection's fields, the schema (GET /_schema) saying which.","additionalProperties":true},
 "Event":{"type":"object","description":"The sender's event as it signed it, read only once its signature verifies. Open on purpose: any JSON object its sender sends; a Stripe event names its id, which keys it.","additionalProperties":true},
@@ -1755,10 +1782,10 @@ const COMPONENTS: &str = r##"{
 "Instances":{"description":"The identities a file may carry: a list, or one.","oneOf":[{"type":"array","minItems":1,"items":{"$ref":"#/components/schemas/Instance"}},{"$ref":"#/components/schemas/Instance"}]},
 "Lineage":{"type":"string","pattern":"^[0-9a-fA-F]{8}$","description":"The lineage a tenant's history is of, 8 hex digits."},
 "Reclaim":{"type":"object","required":["instances"],"properties":{"instances":{"$ref":"#/components/schemas/Instances"}}},
-"Promote":{"type":"object","description":"What the router knows of the tenant, which the copy is held to (409 where it differs); left out, nothing is said.","properties":{"lineage":{"$ref":"#/components/schemas/Lineage"},"history":{"type":"string","pattern":"^[0-9a-fA-F]{16}$","description":"The history its primary forked at its last failover."},"force":{"type":"boolean","description":"Promote it whatever it holds."}}},
+"Promote":{"type":"object","description":"What the router knows of the tenant, which the copy is held to (409 where it differs); left out, nothing is said. Open on purpose: a member the node does not know, a newer router's, is passed over; one it knows of another type is refused (400).","properties":{"lineage":{"$ref":"#/components/schemas/Lineage"},"history":{"type":"string","pattern":"^[0-9a-fA-F]{16}$","description":"The history its primary forked at its last failover."},"force":{"type":"boolean","description":"Promote it whatever it holds."}}},
 "Promoted":{"type":"object","description":"The copy promoted, and what it knew of its primary as it was: a failover promotes it where it stands, and what it was not sent -- a write its primary answered among it -- is lost. lineage and instance besides, each null where it has none.","properties":{"promoted":{"type":"string","description":"The tenant."},"seq":{"type":"integer","description":"The change its history forked at."},"history":{"type":"string","pattern":"^[0-9a-f]{16}$","description":"The history it took writes on."},"connected":{"type":"boolean","description":"Connected to its primary as the promotion began: true until a read of its stream fails, at once where its primary's process was killed, 10 s on where its machine was lost or cut off. last_contact_ms past two keep-alives says it was hearing nothing."},"behind":{"type":"integer","minimum":0,"description":"Writes on its primary's disk, as its primary last said -- every 2 s, behind or caught up -- it had not applied."},"last_contact_ms":{"type":"integer","minimum":-1,"description":"How long before the promotion its primary was last heard from, a keep-alive every 2 s included; -1, not since the copy was opened."}}},
-"Follow":{"type":"object","description":"Whom the tenant follows; left out, this node's upstream.","properties":{"from":{"type":"string","description":"The node to follow, its address."},"lineage":{"$ref":"#/components/schemas/Lineage"},"instances":{"$ref":"#/components/schemas/Instances"},"reader":{"type":"boolean","description":"A read replica's copy, which no hook's answer waits for."}}},
-"LeaseGrant":{"type":"object","required":["ms","epoch"],"properties":{"ms":{"type":"integer","minimum":1,"description":"How long it runs, from when the node answered the grant acked names."},"epoch":{"type":"string","description":"The list's: a node holding another answers 412, to be sent primaries."},"primaries":{"type":"array","items":{"type":"string"},"description":"The tenants the node is primary of."},"authority":{"type":"string","description":"Who grants it."},"term":{"type":"integer","minimum":0},"history":{"type":"string","pattern":"^[0-9a-fA-F]{1,16}$"},"grant":{"type":"string","pattern":"^[0-9a-fA-F]{1,16}$","description":"This grant's number."},"acked":{"type":"string","pattern":"^[0-9a-fA-F]{1,16}$","description":"The grant it acknowledges, sent beside grant."}}},
+"Follow":{"type":"object","description":"Whom the tenant follows; left out, this node's upstream. Open on purpose: a member the node does not know, a newer router's, is passed over; one it knows of another type is refused (400).","properties":{"from":{"type":"string","description":"The node to follow, its address."},"lineage":{"$ref":"#/components/schemas/Lineage"},"instances":{"$ref":"#/components/schemas/Instances"},"reader":{"type":"boolean","description":"A read replica's copy, which no hook's answer waits for."}}},
+"LeaseGrant":{"type":"object","required":["ms","epoch"],"description":"Open on purpose: a member the node does not know, a newer router's, is passed over.","properties":{"ms":{"type":"integer","minimum":1,"description":"How long it runs, from when the node answered the grant acked names."},"epoch":{"type":"string","description":"The list's: a node holding another answers 412, to be sent primaries."},"primaries":{"type":"array","items":{"type":"string"},"description":"The tenants the node is primary of."},"authority":{"type":"string","description":"Who grants it."},"term":{"type":"integer","minimum":0},"history":{"type":"string","pattern":"^[0-9a-fA-F]{1,16}$"},"grant":{"type":"string","pattern":"^[0-9a-fA-F]{1,16}$","description":"This grant's number."},"acked":{"type":"string","pattern":"^[0-9a-fA-F]{1,16}$","description":"The grant it acknowledges, sent beside grant."}}},
 "Hook":{"type":"object","required":["scheme","secrets"],"additionalProperties":false,"description":"A hook's scheme and secrets, refused (400) as a hooks file's line is.","properties":{"scheme":{"type":"string","enum":["stripe","github","standard"]},"secrets":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"string"},"description":"Its secret as its sender shows it, or two while one rolls."},"keep":{"type":["string","null"],"pattern":"^\\S+$","description":"How long an event's key is kept: 30d."},"tolerance":{"type":["string","null"],"pattern":"^\\S+$","description":"How far an event's time may be from the server's, 1s to 1h: 5m."},"key":{"type":["string","null"],"enum":["body",null],"description":"A github hook's: its events keyed by their body, which its signature covers (delivery, which it does not, is refused)."},"max_body":{"type":["string","null"],"pattern":"^\\S+$","description":"The most bytes an event takes: 64k."}}},
 "HookSecrets":{"type":"object","additionalProperties":false,"description":"A tenant's hook secrets whole, as GET .../hook-secrets answers them: a set holding a hook names its version.","properties":{"version":{"type":["string","null"],"pattern":"^[0-9a-fA-F]{16}$"},"hooks":{"type":"object","additionalProperties":{"type":"object","required":["scheme","secrets"],"additionalProperties":false,"properties":{"scheme":{"type":"string","enum":["stripe","github","standard"]},"secrets":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"string"}},"keep":{"type":["string","null"],"pattern":"^\\S+$"},"tolerance":{"type":["string","null"],"pattern":"^\\S+$"},"key":{"type":["string","null"],"enum":["body","delivery",null],"description":"A github hook's: body; delivery, 0.2.0's, kept as a set saved with it is, every event of its hook that verifies refused (409) until it is set again with body."},"max_body":{"type":["string","null"],"pattern":"^\\S+$"},"set":{"type":"integer","description":"When it was set, in ms since the epoch; left out, now."}}}},"tenant":{"description":"The answer's own, taken and not read."}}},
 "Documents":{"oneOf":[{"$ref":"#/components/schemas/Document"},{"type":"array","items":{"$ref":"#/components/schemas/Document"}}]},
@@ -1768,14 +1795,15 @@ const COMPONENTS: &str = r##"{
 "Outcome":{"type":"object","description":"What a write did.","properties":{"inserted":{"type":"integer"},"updated":{"type":"integer"},"deleted":{"type":"integer"},"message":{"type":"string"}},"additionalProperties":true},
 "Written":{"oneOf":[{"$ref":"#/components/schemas/Outcome"},{"$ref":"#/components/schemas/Rows"}]},
 "Answer":{"description":"A statement's answer: its rows, a count, or what a write did.","oneOf":[{"$ref":"#/components/schemas/Rows"},{"$ref":"#/components/schemas/Faceted"},{"$ref":"#/components/schemas/Outcome"}]},
-"Query":{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"A FennecQL statement, or SQL's spelling of one."},"params":{"description":"$1, $2 by position, or $name by name.","oneOf":[{"type":"array"},{"type":"object"}]}}},
-"Call":{"type":"object","properties":{"params":{"type":"object","description":"The statement's arguments by name."}}},
-"Near":{"type":"object","required":["vector"],"properties":{
+"Params":{"type":["array","null"],"description":"$1, $2 and on by their places, each a JSON value -- a vector a list of numbers; null is none."},
+"Query":{"description":"One statement and its parameters. Its text goes by one of two names, and any other member is refused (400).","oneOf":[{"type":"object","required":["query"],"additionalProperties":false,"properties":{"query":{"type":"string","description":"A FennecQL statement, or SQL's spelling of one."},"params":{"$ref":"#/components/schemas/Params"}}},{"type":"object","required":["sql"],"additionalProperties":false,"properties":{"sql":{"type":"string","description":"The statement, in query's place."},"params":{"$ref":"#/components/schemas/Params"}}}]},
+"Call":{"type":"object","additionalProperties":false,"properties":{"params":{"type":["object","null"],"description":"The statement's arguments by name."}}},
+"Near":{"type":"object","required":["vector"],"additionalProperties":false,"description":"A search by a vector, whole: another member is refused (400). match_field, match_fuzzy, match_prefix, fuse_k and candidates go with a match.","properties":{
 "vector":{"description":"What to rank by: a vector field's numbers, a point's [longitude, latitude], or a sparse field's text form {index:value,...}/dimension, as pgvector's sparsevec writes it.","oneOf":[{"type":"array","items":{"type":"number"},"minItems":1},{"type":"string"}]},
 "field":{"type":"string","description":"The vector, sparse or point field, where the collection has several."},
 "limit":{"type":"integer","minimum":0},
 "offset":{"type":"integer","minimum":0},
-"ef":{"type":"integer","minimum":0,"description":"The graph search's beam: how many candidates it keeps."},
+"ef":{"type":"integer","minimum":1,"maximum":4294967295,"description":"The graph search's beam: how many candidates it keeps."},
 "exact":{"type":"boolean","description":"true: every row compared, no index."},
 "where":{"type":"string","description":"A FennecQL filter, ANDed with the query string's."},
 "select":{"description":"The fields to answer: a list, or one field's name.","oneOf":[{"type":"array","items":{"type":"string"}},{"type":"string"}]},
@@ -1787,11 +1815,14 @@ const COMPONENTS: &str = r##"{
 "candidates":{"type":"integer","minimum":1,"maximum":10000,"description":"How many candidates each side ranks."}}},
 "Info":{"type":"object","properties":{"fennecdb":{"type":"string"},"collections":{"type":"array","items":{"type":"string"}}}},
 "Schemas":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"fields":{"type":"array","items":{"type":"object"}}}}},
-"Description":{"type":"object","description":"A schema description, as Schema in code sends it.","properties":{"format":{"type":"integer"},"fennecql":{"type":"string"},"migrations":{"type":"array"}}},
-"Plan":{"type":"object","properties":{"applied":{"type":"boolean"},"ran":{"type":"array"},"migrations":{"type":"array"},"statements":{"type":"array"},"refusals":{"type":"array"}}},
-"Since":{"type":"object","properties":{"since":{"type":"integer","minimum":0}}},
+"Description":{"type":"object","required":["format"],"additionalProperties":false,"description":"A schema description, as Schema in code sends it and GET /_schema answers it: its collections once, as collections or as fennecql.","properties":{"format":{"type":"integer","enum":[1]},"collections":{"type":"array","items":{"type":"object"},"description":"Each collection's name and fields, their types and indexes, and the statements bound to its writes."},"fennecql":{"type":"string","description":"The collections as the statements that make them, the named statements after them."},"migrations":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object"}]},"description":"Each run once, in order, and recorded: FennecQL text, or {\"rebuild\": {collection, field}}."},"schedules":{"type":"array","items":{"type":"object"},"description":"The scheduled statements, as GET /_schema lists them."},"hooks":{"type":"array","items":{"type":"object"},"description":"The webhook statements, as GET /_schema lists them."}}},
+"Described":{"type":"object","required":["format"],"description":"The schema as a description, which /_schema/plan takes back as it is: collections, or fennecql with ?as=fennecql.","properties":{"format":{"type":"integer"},"collections":{"type":"array","items":{"type":"object"}},"fennecql":{"type":"string"},"schedules":{"type":"array","items":{"type":"object"}},"hooks":{"type":"array","items":{"type":"object"}}}},
+"Plan":{"type":"object","required":["kind","applied","ran","migrations","statements","refusals"],"properties":{"kind":{"type":"string","description":"schema."},"applied":{"type":"boolean","description":"Whether anything was written."},"ran":{"type":"boolean","description":"Whether the migrations ran, or would: a database made from the description records them without running them."},"migrations":{"type":"array","items":{"type":"integer"},"description":"The migrations recorded, or to be, by number from 1."},"statements":{"type":"array","items":{"type":"string"},"description":"The FennecQL that adds what is missing, in order."},"refusals":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"collection":{"type":"string"},"field":{"type":["string","null"]},"message":{"type":"string"},"fix":{"type":"string"}}},"description":"What is not applied as it stands, each with how to resolve it."}}},
+"Since":{"type":"object","additionalProperties":false,"description":"Where a consumer starts: after this write, or left out, or null, after the last on disk.","properties":{"since":{"type":["integer","null"],"minimum":0}}},
+"Commit":{"type":"object","required":["since"],"additionalProperties":false,"description":"The last write the consumer is done with, or one before it, to read from there again.","properties":{"since":{"type":"integer","minimum":0}}},
+"Consumer":{"type":"object","required":["name","since"],"properties":{"name":{"type":"string"},"since":{"type":"integer","description":"The last write it is done with."},"behind":{"type":"integer","description":"In the list: the writes on disk after it."}}},
 "Whoami":{"type":"object","properties":{"node":{"type":"string"},"tenant":{"type":["string","null"]},"read_only":{"type":"boolean"},"kind":{"type":"string"}}},
-"Quota":{"type":"object","properties":{"bytes":{"type":["integer","null"]},"rows":{"type":["integer","null"]},"streams":{"type":["integer","null"]},"requests":{"type":["integer","null"]},"writes":{"type":["integer","null"]},"write_bytes":{"type":["integer","null"]}}},
+"Quota":{"type":"object","additionalProperties":false,"description":"What is set for the tenant over the node's: 0 for none, null, or left out, for the node's.","properties":{"bytes":{"type":["integer","null"],"minimum":0},"rows":{"type":["integer","null"],"minimum":0},"streams":{"type":["integer","null"],"minimum":0},"held":{"type":["integer","null"],"minimum":0},"requests":{"type":["integer","null"],"minimum":0},"writes":{"type":["integer","null"],"minimum":0},"write_bytes":{"type":["integer","null"],"minimum":0}}},
 "JsonRpc":{"type":"object","description":"A JSON-RPC 2.0 message (MCP).","properties":{"jsonrpc":{"const":"2.0"},"id":{},"method":{"type":"string"},"params":{},"result":{},"error":{}}}},
 "responses":{
 "Refused":{"description":"A refusal: its status says what to do about it.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},
@@ -1802,6 +1833,8 @@ const COMPONENTS: &str = r##"{
 "NotModified":{"description":"Unchanged since the If-None-Match tag: no body, the read not run.","headers":{"ETag":{"schema":{"type":"string"}}}},
 "RowNotModified":{"description":"The row is the one the If-None-Match tag names: no body.","headers":{"ETag":{"$ref":"#/components/headers/ETag"},"Cache-Control":{"$ref":"#/components/headers/NoTransform"}}},
 "RowMade":{"description":"The row was made: there was none of that id. Its ETag where the PUT was sent with a precondition.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"},"Fennec-Seq":{"$ref":"#/components/headers/FennecSeq"},"Fennec-History":{"$ref":"#/components/headers/FennecHistory"},"ETag":{"$ref":"#/components/headers/ETag"},"Cache-Control":{"$ref":"#/components/headers/NoTransform"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Outcome"}}}},
+"SchemaRefused":{"description":"Nothing applied: the plan, its refusals naming each difference and how to resolve it, or a refusal as any other's.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"oneOf":[{"$ref":"#/components/schemas/Plan"},{"$ref":"#/components/schemas/Error"}]}}}},
+"ConsumerThere":{"description":"There already, and left where it stands.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"},"Fennec-Seq":{"$ref":"#/components/headers/FennecSeq"},"Fennec-History":{"$ref":"#/components/headers/FennecHistory"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Consumer"}}}},
 "PreconditionFailed":{"description":"If-Match or If-None-Match did not hold for the row as the write lock found it: nothing written.","headers":{"X-Request-Id":{"$ref":"#/components/headers/RequestId"}},"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}}}"##;
 
 #[cfg(test)]
