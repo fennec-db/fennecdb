@@ -144,7 +144,8 @@ int main(int argc, char **argv)
     done(r);
     done(query(m, "create collection tasks (key text @hash, title text)", "", FENNEC_OK));
     {
-        const char *config = "{\"url\":\"https://example.test\",\"token\":\"tk\",\"seed\":\"ab\","
+        const char *config = "{\"url\":\"https://example.test\",\"token\":\"tk\","
+                             "\"seed\":\"0123456789abcdef0123456789abcdef\","
                              "\"shapes\":[{\"collection\":\"tasks\",\"key\":\"key\"}]}";
         size_t len = 0;
         int32_t code;
