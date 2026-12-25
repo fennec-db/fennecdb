@@ -94,9 +94,10 @@ as a break:</p>
     <code>where</code>, <code>limit</code> or any other clause in the
     first's place, and the last of two values for one field, and said
     nothing: <code>del notes where owner = 1 where id = 2</code> deleted
-    row 2 whoever owned it. Now the second is refused where it stands
-    (<a href="fennecql.html#statements">Statements</a>). A named statement
-    defined so before reads as it did.</li>
+    row 2 whoever owned it. Now the second is refused
+    (<a href="fennecql.html#statements">Statements</a>), in a
+    <code>--policy</code> file at the server's start. A named statement
+    defined so before reads as it did until it is defined again.</li>
   <li><b><code>fennec</code>'s commands refuse what they passed over.</b>
     v0.2.0's <code>fennec import</code> wrote a row over the one before it
     where their ids were the same, took the last of two <code>--table</code>s
