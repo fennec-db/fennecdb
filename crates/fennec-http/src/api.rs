@@ -1411,31 +1411,55 @@ fn document(schema: &Schema, req: &Request) -> Result<Vec<(String, Expr)>> {
 /// the same object with its members turned round both.
 fn check_fields(schema: &Schema, doc: Vec<(String, Value)>) -> Result<Vec<(String, Expr)>> {
     let mut out = Vec::with_capacity(doc.len());
-    // The paths by how many keys each names, few (`MAX_PATH_KEYS`), and no
-    // sort of them: its code for this one list was 42 KB of the server.
-    let mut paths: Vec<Vec<(String, Expr)>> = Vec::new();
+    // The deepest path so far, and whether a name that goes less deep, a
+    // field's not at all, came after one.
+    let (mut deepest, mut turned) = (0, false);
     for (k, v) in doc {
         if k == "id" || schema.field(&k).is_some() {
-            out.push((k, Expr::Lit(v)));
-            continue;
+            turned |= deepest > 0;
+        } else {
+            // A path names a key inside a json field: `{"meta.lang": "en"}`.
+            if !matches!(schema.path_of(&k), Ok(Some(_))) {
+                return Err(Error::Query(format!(
+                    "collection `{}` has no field `{k}`",
+                    schema.name
+                )));
+            }
+            let deep = depth(&k);
+            turned |= deep < deepest;
+            deepest = deepest.max(deep);
         }
-        // A path names a key inside a json field: `{"meta.lang": "en"}`.
-        let Ok(Some((_, keys))) = schema.path_of(&k) else {
-            return Err(Error::Query(format!(
-                "collection `{}` has no field `{k}`",
-                schema.name
-            )));
-        };
-        let deep = keys.bytes().filter(|b| *b == b'.').count();
-        if paths.len() <= deep {
-            paths.resize_with(deep + 1, Vec::new);
+        out.push((k, Expr::Lit(v)));
+    }
+    Ok(match turned {
+        true => by_depth(out),
+        false => out,
+    })
+}
+
+/// How deep into its field a name goes: its dots, a field's none.
+fn depth(name: &str) -> usize {
+    name.bytes().filter(|b| *b == b'.').count()
+}
+
+/// A body's names, the fields first and each path after those that go less
+/// deep, the rest as they came. By a list a depth, few (`MAX_PATH_KEYS`):
+/// a stable sort's code, made for this one list, was 42 KB of the server.
+#[cold]
+fn by_depth(named: Vec<(String, Expr)>) -> Vec<(String, Expr)> {
+    let mut depths: Vec<Vec<(String, Expr)>> = Vec::new();
+    for (k, v) in named {
+        let deep = depth(&k);
+        if depths.len() <= deep {
+            depths.resize_with(deep + 1, Vec::new);
         }
-        paths[deep].push((k, Expr::Lit(v)));
+        depths[deep].push((k, v));
     }
-    for mut of_a_depth in paths {
-        out.append(&mut of_a_depth);
+    let mut out = Vec::new();
+    for mut of_one in depths {
+        out.append(&mut of_one);
     }
-    Ok(out)
+    out
 }
 
 // ------------------------------------------------------------------ near

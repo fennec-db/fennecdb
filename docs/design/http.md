@@ -1988,9 +1988,11 @@ list, or it changes what a text of 1.0's was looked for as.
 *A field goes before the paths into it* (`check_fields`). An object's
 members are in no order (RFC 8259), and the engine writes a document's in
 turn: `{"j.a": 1, "j": {"b": 2}}` stored `{"b": 2}`, and the same object
-turned round both. The paths are kept apart by how many keys each names and
-follow the fields, the fewest first, so a body with none pays an empty list;
-a stable sort of the whole said the same in 42 KB of the server's code.
+turned round both. The names go by their dots, those of one depth as they
+came, where one came after a deeper path (`by_depth`), and any other body
+pays a compare a name. A list a depth orders them, not the standard
+library's stable sort: made for this one list, its code was 42 KB of the
+server.
 
 *A list is written as PostgREST's* (`listed`): `in.(a,"b,c")`, a comma, a
 bracket or a blank in double quotes the value's own, `\"` a quote and `\\` a
