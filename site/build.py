@@ -638,7 +638,9 @@ def filled(raw, page=None):
     `{{app_sums}}` for the download page's and `{{latest_sums}}` for the
     install page's, which the scripts give), and the
     variable an install line of the app takes where that release is not
-    Latest (`{{app_pin}}`, `{{app_pin_ps}}`); the HTTP endpoint page's
+    Latest (`{{app_pin}}`, and `{{app_pin_ps}}`, which `{{app_unpin_ps}}`
+    takes back: PowerShell's is the window's, not the line's); the HTTP
+    endpoint page's
     tabs of languages; and, for a page that was split (`page` is its NAV key), the
     script that sends a reader to where a section went (`{{moved_script}}`);
     and a FennecQL example's tabs of the same query in each SDK's builder
@@ -656,17 +658,17 @@ def filled(raw, page=None):
         raw = re.sub(r"\{\{measured: *([\w, ]+?) *\}\}", lambda m: measured_note(m.group(1)), raw)
     v = workspace_version()
     candidate, (last, app) = is_candidate(v), named_releases()
-    files = "the tarballs, the .deb and .rpm packages and the image tag below are"
-    note = (f'<p class="dl-note">'
-            + (f"fennec studio, {files}" if app == v else
-               f"fennec studio is from release {app}, the newest whose files carry the app; {files}")
-            + f" the {v} candidate's. Homebrew, and an install command that names no version, give release {last}, "
-              f"GitHub's Latest.</p>") if candidate else ""
+    # Which release a file or a command is of, and no more: that another has
+    # none, or lists none, is false from the moment its app is attached.
+    note = "" if app == last == v else (
+        '<p class="dl-note">' + (f"fennec studio here is release {app}'s; the" if app != v else "fennec studio, the")
+        + " tarballs, the .deb and .rpm packages and the image tag below are "
+        + (f"the {v} candidate's. Homebrew, and an install command that names no version, give release {last}, "
+           f"GitHub's Latest." if candidate else f"release {v}'s.") + "</p>")
 
-    def sums(release):
-        return (f" (in release {release}'s, not {v}'s: the first line takes "
-                f"<code>https://github.com/fennec-db/fennecdb/releases/download/v{release}/SHA256SUMS</code>)"
-                ) if release != v else ""
+    def first_line(release):
+        return ("the first line takes "
+                f"<code>https://github.com/fennec-db/fennecdb/releases/download/v{release}/SHA256SUMS</code>")
 
     install = (f"The scripts, Homebrew and a package manager asked for no version install release <b>{last}</b>, "
                f"GitHub's Latest, and print its number. The .deb, .rpm, tarball and image lines here are "
@@ -675,10 +677,12 @@ def filled(raw, page=None):
                + (", its studio app with <code>sh -s -- --app</code>" if app == v else "") + ".") if candidate else (
                f"The commands here install release <b>{v}</b>, so what they print is what that release prints.")
     return (raw.replace("{{app_note}}", note)
-               .replace("{{app_sums}}", sums(app)).replace("{{latest_sums}}", sums(last))
+               .replace("{{app_sums}}", f" (release {app}'s: {first_line(app)})" if app != v else "")
+               .replace("{{latest_sums}}", f": for those named above, release {last}'s, {first_line(last)}" if last != v else "")
                .replace("{{install_note}}", install)
                .replace("{{app_pin}}", f"FENNEC_VERSION={app} " if app != last else "")
                .replace("{{app_pin_ps}}", f"$env:FENNEC_VERSION = '{app}'; " if app != last else "")
+               .replace("{{app_unpin_ps}}", "; $env:FENNEC_VERSION = $null" if app != last else "")
                .replace("{{latest}}", last)
                .replace("{{app_version}}", app)
                .replace("{{version}}", v)
@@ -961,9 +965,9 @@ CLAIMS = [
     # fennec studio's downloads, as desktop.yml's jobs last made them
     # (`app_facts`): the Download page wrote each by hand from a release's
     # assets, under no claim. In MB of 10^6 bytes, the image's MB, and a
-    # whole MB held within one (`size_drifted`): the links are the last
-    # release's files and the measurement main's, 0.1 to 0.4 MB apart
-    # when these were written. The arm64 zip and tarball are linked with no
+    # whole MB held within one (`size_drifted`): the links are the files of
+    # `APP_RELEASE` and the measurement main's, 0.1 to 0.4 MB apart when
+    # these were written. The arm64 zip and tarball are linked with no
     # figure, so nothing of theirs is held.
     ("site/content/download.html", r"<small>\.dmg · (\d+) MB · Apple silicon</small>", "mb_app_macos-arm64", 0),
     ("site/content/download.html", r"fennec studio's \.dmg</a>, (\d+) MB\.", "mb_app_macos-arm64", 0),

@@ -827,9 +827,13 @@ def the_sites_build_takes_a_candidate():
             assert len(links) >= 6 and all(a.startswith(f"releases/download/v{app}/fennec-studio-v{app}-") for a in links), (at, links)
             assert f"releases/tag/v{app}" in page and f'data-scenes="app" data-version="{app}"' in page, at
             assert re.findall(r"· (?:<span[^>]*>)?release ([^<]+)<", page) == [v, app], f"{at}: the page's label and the app's"
-            pin, pin_ps = (f"FENNEC_VERSION={app} ", f"$env:FENNEC_VERSION = '{app}'; ") if app != latest else ("", "")
+            # PowerShell's variable is the window's: taken back, or the page's
+            # next line there gives this release and not Latest.
+            pin, pin_ps, unpin_ps = (f"FENNEC_VERSION={app} ", f"$env:FENNEC_VERSION = '{app}'; ", "; $env:FENNEC_VERSION = $null"
+                                     ) if app != latest else ("", "", "")
             assert page.count(f"install.sh | {pin}sh -s -- --app</pre>") == 2, at
-            assert f'<pre data-lang="powershell">{pin_ps}&amp; ([scriptblock]' in page, at
+            assert (f'<pre data-lang="powershell">{pin_ps}&amp; ([scriptblock]::Create((irm https://fennecdb.com/install.ps1))) -App'
+                    f'{unpin_ps}</pre>') in page, at
             # What the scripts give without a version, and what their programs
             # print, is Latest's wherever a page says it.
             assert f'data-scenes="install" data-version="{latest}"' in page, at
@@ -847,17 +851,22 @@ def the_sites_build_takes_a_candidate():
             # The files named here are the workspace's own.
             assert f"fennec-v{v}-aarch64-apple-darwin.tar.gz" in page and f"fennecdb_{v}-1_amd64.deb" in ways, at
             assert all(f"curl -LO https://github.com/fennec-db/fennecdb/releases/download/v{v}/SHA256SUMS" in p for p in (page, ways)), at
-            # And the words, which say of which release only what is not all one.
-            assert ("fennec studio is from release" in page) == (app != v), at
-            for where, of in ((page.split("The app</h3>")[1], app), (ways.split('id="checking"')[1], latest)):
-                assert re.findall(r"in release (\S+)'s, not (\S+)'s", where) == ([(of, v)] if of != v else []), f"{at}: the app's sums"
+            # And the words: which release's a file is, where that is not all
+            # one, and never that a release has no app, or lists none, which
+            # its page would say from the hour its app is attached until it
+            # is moved.
+            for where, words, of in ((page.split("The app</h3>")[1], r"too \(release (\S+)'s: the first line takes <", app),
+                                     (ways.split('id="checking"')[1], r"too: for those named above, release (\S+)'s, the first line takes <", latest)):
+                assert re.findall(words, where) == ([of] if of != v else []), f"{at}: the app's sums"
                 assert re.findall(r"/v([^/]+)/SHA256SUMS</code>", where) == ([of] if of != v else []), f"{at}: the app's sums"
+            note = re.findall(r'<p class="dl-note">(fennec studio.*?)</p>', page)
             if v == latest:
-                assert "GitHub's Latest" not in page + ways and f"The commands here install release <b>{v}</b>" in ways, at
+                assert not note and "GitHub's Latest" not in page + ways, at
+                assert f"The commands here install release <b>{v}</b>" in ways, at
                 continue
-            assert (f"fennec studio is from release {app}, the newest whose files carry the app; the tarballs" if app != v else
-                    "<p class=\"dl-note\">fennec studio, the tarballs, ") in page, at
-            assert f"an install command that names no version, give release {latest}, GitHub's Latest." in page, at
+            assert note == [(f"fennec studio here is release {app}'s; the" if app != v else "fennec studio, the")
+                            + f" tarballs, the .deb and .rpm packages and the image tag below are the {v} candidate's. Homebrew, and an"
+                              f" install command that names no version, give release {latest}, GitHub's Latest."], (at, note)
             assert f"install release <b>{latest}</b>" in ways and f"<b>{v}</b>'s, a release candidate" in ways, at
             assert f"| FENNEC_VERSION={v} sh</code>" in ways and (", its studio app with <code>sh -s -- --app</code>." in ways) == (app == v), at
         # Neither constant is left behind, nor put ahead.

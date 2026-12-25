@@ -61,7 +61,7 @@ description: Download fennec studio, the app (beta) for Mac, Windows and Linux t
             </ul>
             <p class="dl-first"><strong>Not signed.</strong> Unzip it and start <code>fennec-studio\bin\launcher.exe</code>. The first time, SmartScreen stops it once: <strong>More info</strong>, then <strong>Run anyway</strong>. Where Smart App Control is on, it refuses unsigned programs outright: use the line below.</p>
             <p class="dl-app-line">Or in PowerShell, with nothing to click through and a Start-menu shortcut:</p>
-            <div class="dl-one"><pre data-lang="powershell">{{app_pin_ps}}&amp; ([scriptblock]::Create((irm https://fennecdb.com/install.ps1))) -App</pre></div>
+            <div class="dl-one"><pre data-lang="powershell">{{app_pin_ps}}&amp; ([scriptblock]::Create((irm https://fennecdb.com/install.ps1))) -App{{app_unpin_ps}}</pre></div>
             <p class="dl-else">Windows 10 and 11. On an arm64 machine, <a href="https://github.com/fennec-db/fennecdb/releases/download/v{{app_version}}/fennec-studio-v{{app_version}}-windows-arm64.zip">the arm64 zip</a>; the line above takes your processor's. Or with nothing installed: the <a href="playground.html">Playground</a>, or <a href="#studio-anywhere"><code>fennec-server --studio</code></a>.</p>
           </div>
           <div class="dl-for-lin">
