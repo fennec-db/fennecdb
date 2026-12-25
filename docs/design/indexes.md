@@ -1106,10 +1106,10 @@ coming of a text that says so.
 
 Counted single-stepped on an M1 (`tools/instr/trace.py`), the thirtieth
 request, fennecdb's own code: a `get ... where n < $1 order n limit 10` over
-`/query` 19 106 -> 19 658 instructions, some 410 of them the walk's, and
+`/query` 19 102 -> 19 697 instructions, some 460 of them the walk's, and
 through the native library's `run`, which reads its text anew each time and
-so walks what it says, 24 982 -> 25 565. A `set` by id over `/query` went
-13 080 -> 13 283 and a `put` of one document 12 215 -> 12 352, the walk no
+so walks what it says, 24 982 -> 25 606. A `set` by id over `/query` went
+13 080 -> 13 285 and a `put` of one document 12 215 -> 12 354, the walk no
 part of either: the names a `set` reads held to its collection
 ([writes.md](writes.md#arithmetic-in-set)) and the parameters counted
 ([fennecql.md](fennecql.md#parameters-counted)). Below the check, through
