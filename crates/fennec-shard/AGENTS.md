@@ -55,7 +55,8 @@ kept beside the file (`<t>.frozen`, `tenants::frozen`,
 [why](../../docs/design/tenants.md#a-freeze-kept)), synced before it is
 answered, met before anything writes the file opened again, gone, synced,
 before its thaw takes a write and after its file at a delete. It is the
-file's, by its identity -- its inode once a delete put that away -- and its
+file's, by its identity -- by its inode where that is gone, noted as it
+stands before anything puts it away or may tear it (`rebind`) -- and its
 change: never another's at the name, a following copy's, nor one a release
 keeping no freeze wrote on. Whatever writes a tenant or beside it, an admin's
 route too, asks its fence, opening first one a freeze is kept for
