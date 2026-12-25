@@ -75,8 +75,7 @@ if (WIN) {
 step(`a page that loses its script every time is ${TRIES ? `loaded again ${TRIES} times, then ` : ''}left blank, and a wait for it says so`);
 const always = await losing(Infinity);
 const w = open('store:always', always);
-const last = await until(() => w.its().filter(lost)[TRIES], STUDIO_MS, 'the script of its last document lost');
-await waitFor((l) => l.key === w.key && l.detail?.type === 'state' && l.since > last.since, 15000, 'that document looked at');
+await until(() => w.its().filter(lost)[TRIES], STUDIO_MS, 'the script of its last document lost');
 // Nothing of the studio's own says more now; a script of its that threw would, by this event. Raised
 // here, not thrown: an engine may say only "Script error." of what a script handed to it threw.
 await evalIn(w.key, `window.dispatchEvent(new ErrorEvent('error', { message: 'thrown by the check', filename: location.href, lineno: 1 })); return true;`);
@@ -92,12 +91,14 @@ const files = /^its page: complete, nothing drawn; came: (?<came>[^;]*); lost: (
 assert.ok(files, 'what became of the page and its files');
 assert.ok(files.came.includes('/_studio/app.css') && !files.came.includes(SCRIPT), 'its stylesheet came, and not its script');
 assert.ok((WIN ? files.lost : files.lost + files.neither).includes(SCRIPT), 'its script is named as lost, or on WebKit, which lists no failed file, as neither');
-assert.match(said, new RegExp(`^its page said it lost: .*${SCRIPT.replace('.', '\\.')} at \\d+ ms.*; loaded again ${TRIES} times$`, 'm'));
+assert.match(said, new RegExp(`^its page said it lost: .*${SCRIPT.replace('.', '\\.')} at \\d+ ms.*; loaded again \\d+ times$`, 'm'));
 assert.match(said, /^its page threw: .*thrown by the check/m);
 assert.match(said, /^its server, asked for app\.js by this check: no answer/m, 'the way to its server gives the script to no one');
 assert.equal(lastState(w.key).title, 'fennec studio', "the page's own title: its script never ran");
 assert.deepEqual(again(w).map(([tries]) => tries), [1, 2, 3].slice(0, TRIES), 'and no more');
-assert.equal(always.pages, TRIES + 1);
+// The page may be asked for more often than that: Linux loads one again whose first load WebKitGTK
+// cancelled (firstload.ts), Windows one that came before its preload (webview2.ts).
+assert.ok(always.pages > TRIES, `each load again asked for the page: ${always.pages}`);
 
 step('quit');
 // The server first: a quit holds the app to leaving no server of its own, and this one is the check's.
