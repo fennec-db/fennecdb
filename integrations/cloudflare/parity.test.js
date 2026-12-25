@@ -994,7 +994,7 @@ describe('what a database is held to', { skip }, () => {
     // Keys are counted apart, to a quarter as many: a user's calls that
     // change nothing fill neither the database nor its owner's way to it.
     db.hold({ data: 400_000 });
-    q('create statement none($a int) claims (sub text) scans as del t where a = $a and a = 0');
+    q('create statement none($a int) public scans as del t where a = $a and a = 0');
     const call = (i) => q('call none $1', `[{"a": ${i}}]`, { key: `${i} ${'k'.repeat(200)}`, claims: { sub: 'u' } });
     let calls = 0;
     while (calls < 2000 && call(calls).status === 200) calls++;
@@ -1002,7 +1002,7 @@ describe('what a database is held to', { skip }, () => {
     const full = JSON.parse(call(calls).text);
     assert.deepEqual([full.quota, /keeps 100000 bytes of Idempotency-Keys/.test(full.error)], ['bytes', true], full.error);
     assert.equal(call(0).replayed, true);
-    for (let i = 0; i < 100; i++) assert.equal(put(i).status, 200, 'the rows have their bytes');
+    for (let i = 0; i < 100; i++) assert.equal(q('insert t {a: 1}').status, 200, 'the rows have their bytes');
     // Not numbers that hold anything.
     for (const limits of [{ data: 0 }, { data: -1 }, { data: 1.5 }, { data: NaN }, { data: '5' }, { rows: null }, { bytes: 5 }]) {
       assert.throws(() => db.hold(limits), /hold/, JSON.stringify(limits));

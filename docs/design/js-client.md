@@ -1338,8 +1338,10 @@ What the list found to differ, and stays so: `match`'s `_score` in its last
 digit, a logarithm being its platform's as it is between two servers of two
 systems; the bytes a compact says it won; the rows a request may examine,
 which its calls share, where a server gives each call `--call-max-rows` of
-its own; and the bytes a database is held to, which are its live records' and
-not a file's.
+its own; the bytes a database is held to, which are its live records' and not
+a file's; the words, never the status, of a parameter numbered past 2^32,
+which a 32-bit module cannot count to; and how an `explain` says a filter's
+equality was tested.
 
 *Claims.* With `claims` -- of a token its host has verified -- a body is one
 `call <name> $1`, or `call <name>`, and runs with them; anything else is a 403,
@@ -1380,7 +1382,7 @@ and 128 bytes a field beside its name, a statement 1 KiB and its text five times
 (`Database::declared_bytes`), added up again by a block that changes one. Left
 out, 2 299 collections of 200 fields filled 64 MiB with `data` at 10 MB, and the
 database did not open again. The keys kept are counted apart, to a quarter as
-many bytes (`Held::keys`), some 19 000 a day at 10 MB: counted with the rows, a
+many bytes (`Held::keys`), some 19 000 a day of users at 10 MB, 33 000 of its own token: counted with the rows, a
 user's 62 551 calls that changed nothing, each under a key of its own, filled the
 database, and its owner, with no row to delete and `_idempotency` the database's
 own, could write nothing for a day. Past the quarter a write under a key is
