@@ -688,6 +688,35 @@ fn deleting_a_tenant_removes_it_from_node_and_directory() {
     assert_eq!(c.call("DELETE", "/_shard/nodes/n1", "", None).0, 204);
 }
 
+/// A write under `/_shard/` answers no tag, so a precondition is refused
+/// there as on a node's every route but a row's: `DELETE
+/// /_shard/tenants/acme` under an `If-Match` naming nothing took the
+/// tenant and its file.
+#[test]
+fn a_precondition_holds_no_write_of_the_router_s() {
+    let c = cluster("precondition", 1, None);
+    c.create("acme", None);
+    let quota = "/_shard/tenants/acme/quota";
+    for (method, target, headers, body) in [
+        ("DELETE", "/_shard/tenants/acme", "If-Match: \"x\"\r\n", ""),
+        ("PUT", "/_shard/tenants/b", "If-None-Match: *\r\n", ""),
+        ("PUT", quota, "If-Match: *\r\n", r#"{"rows":5}"#),
+        ("DELETE", "/_shard/nodes/n1", "if-match: *\r\n", ""),
+    ] {
+        let out = ask(c.port, method, target, headers, body, None);
+        assert!(out.starts_with("HTTP/1.1 400"), "{method} {target}: {out}");
+        assert!(
+            out.ends_with("PATCH, PUT or DELETE /<name>/<id>, never /_shard\"}"),
+            "{out}"
+        );
+    }
+    // A read is answered whatever it is sent, and the tenant is there.
+    let any = "If-None-Match: \"x\"\r\n";
+    let out = ask(c.port, "GET", "/_shard/tenants/acme", any, "", None);
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    assert_eq!(c.call("DELETE", "/_shard/tenants/acme", "", None).0, 204);
+}
+
 #[test]
 fn refusals() {
     let c = cluster("refuse", 1, Some("root"));

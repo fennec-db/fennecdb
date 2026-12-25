@@ -44,6 +44,7 @@ pub mod upstream;
 
 use directory::{Directory, Node, State};
 use fennec_core::prelude::*;
+use fennec_http::conditional;
 use fennec_http::conn::{Conn, Paced};
 use fennec_http::crypto::ct_eq;
 use fennec_http::http::{self, Method, Request, Response};
@@ -4003,6 +4004,14 @@ impl Router {
                 | (Method::Get, ["region"])
                 | (Method::Get, ["regions"])
         ) && !readers::reads_only(req, &segs[1..]);
+        // No route here answers a tag, so none holds by one: a tenant
+        // deleted under an `If-Match` was gone whatever it named.
+        if writes && conditional::asked(req) {
+            return conditional::off_row(
+                "If-Match and If-None-Match hold a write to one row: PATCH, PUT or DELETE \
+                 /<name>/<id>, never /_shard",
+            );
+        }
         if writes && self.read_dir().following() {
             return Response::error(
                 409,
