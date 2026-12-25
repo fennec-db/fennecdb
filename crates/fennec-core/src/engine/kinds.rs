@@ -36,10 +36,33 @@ enum Says<'e> {
 /// that its field's type answers, and the one side a [`split`] comes to.
 /// Nothing that may fail is let go: an edge compares a field with a value.
 ///
-/// Asked of each `and` and `or` a filter is bound from: a few instructions
-/// where the second side is no edge.
+/// Asked of each `and` and `or` each time a filter is planned and bound, and
+/// told by the second side alone where that is no edge, as nearly all are.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn seen<'e>(schema: &Schema, mut e: &'e Expr) -> &'e Expr {
+#[inline]
+pub fn seen<'e>(schema: &Schema, e: &'e Expr) -> &'e Expr {
+    match e {
+        Expr::And(_, b) | Expr::Or(_, b) if may_be_edge(b) => read(schema, e),
+        _ => e,
+    }
+}
+
+/// Whether `e` may be an edge, by what it is alone: an order beside a bool, a
+/// text or bytes, or a group of them.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn may_be_edge(e: &Expr) -> bool {
+    use Value::{Bool, Bytes, Text};
+    match e {
+        Expr::Cmp(CmpOp::Eq | CmpOp::Ne, ..) => false,
+        Expr::Cmp(_, _, v) => matches!(**v, Expr::Lit(Bool(_) | Text(_) | Bytes(_))),
+        e => matches!(e, Expr::Not(_) | Expr::And(..) | Expr::Or(..)),
+    }
+}
+
+/// [`seen`] of an `and` or an `or` whose second side may be an edge.
+#[cfg(not(target_arch = "wasm32"))]
+fn read<'e>(schema: &Schema, mut e: &'e Expr) -> &'e Expr {
     loop {
         e = match e {
             Expr::And(a, b) => match split(schema, a, b, CmpOp::Lt) {

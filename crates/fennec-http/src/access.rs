@@ -2775,7 +2775,7 @@ fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
 /// value of its own held to that value's kind, as [`bind_held`] holds one
 /// beside a claim to the claim's: `level <= '3'`, a number quoted by habit,
 /// read every int, and `at < '2021'`, a year alone, every time. Once, as the
-/// policy is read: every request binds every rule its token has.
+/// policy is read, for every request that asks the rule ([`Held::Policy`]).
 ///
 /// `level != '3'`, which denies nothing, is left as it is written, where a
 /// claim's is held: its kind is the policy's own, which the start tells
