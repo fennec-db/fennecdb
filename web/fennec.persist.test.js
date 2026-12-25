@@ -959,7 +959,7 @@ test('a key given under another name, or in place of the options, stores nothing
   const idb = fakeIndexedDB();
   globalThis.indexedDB = idb;
   globalThis.IDBKeyRange = KeyRange;
-  const { Fennec, FennecError, persist, restore, sync } = await import('./fennec.js');
+  const { Fennec, FennecError, getState, persist, putState, restore, sync } = await import('./fennec.js');
   const cryptoKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   const db = await Fennec.open(wasm);
   db.run('create collection t (body text)');
@@ -973,7 +973,19 @@ test('a key given under another name, or in place of the options, stores nothing
     await refused(call(db, 's', 'my passphrase'), `${name} takes its options as an object, { cryptoKey }, not a string`);
     await refused(call(db, { cryptoKey }), `${name}(db, key, { cryptoKey }): the name is a text, not an Object`);
   }
+  // What is no key sealed nothing either: a variable not set, `ready && key`,
+  // and a key not awaited, which stored nothing in words of another matter.
   const shapes = [{ collection: 't' }];
+  const none = [['', 'a string'], ['my passphrase', 'a string'], [false, 'a boolean'], [0, 'a number'], [NaN, 'a number'], [() => cryptoKey, 'a function'], [Promise.resolve(cryptoKey), 'a Promise: await it first']];
+  for (const [v, what] of none) {
+    const words = `cryptoKey is a CryptoKey, not ${what}`;
+    for (const call of [persist, restore]) await refused(call(db, 's', { cryptoKey: v }), words);
+    await refused(sync({ url: 'http://127.0.0.1:0', local: db, leader: false, shapes, persist: 's', cryptoKey: v }), words);
+  }
+  await refused(sync({ url: 'http://127.0.0.1:0', local: db, leader: false, shapes, persist: { key: 's' }, cryptoKey }), "sync({ persist: 'todos', cryptoKey }): the name is a text, not an Object");
+  // Kept beside the image and never sealed: a key given it was dropped.
+  await refused(putState('s:cursor', 'secret', { cryptoKey }), 'putState takes no options, not `cryptoKey`: it seals nothing, persist does');
+  await refused(putState('s:cursor', 'secret', cryptoKey), 'putState takes no options, not a CryptoKey');
   for (const name of ['cryptokey', 'crypto_key', 'CryptoKey']) {
     await refused(sync({ url: 'http://127.0.0.1:0', local: db, leader: false, shapes, persist: 's', [name]: cryptoKey }), `sync takes \`cryptoKey\`, not \`${name}\``);
   }
@@ -982,17 +994,19 @@ test('a key given under another name, or in place of the options, stores nothing
     (await sync({ url: 'http://127.0.0.1:0', local: await Fennec.open(wasm), leader: false, shapes, ...own })).close();
   }
   assert.equal(idb.records.size, 0);
+  await putState('s:cursor', 7, undefined);
+  assert.equal(await getState('s:cursor'), 7);
   // Refused, a call takes no turn, and leaves the database as it was.
   await persist(db, 's', { cryptoKey });
   const back = await Fennec.open(wasm);
   assert.equal(await restore(back, 's', { cryptoKey }), true);
   assert.equal(back.rows('get t')[0].body, 'secret');
   // None, `null` and an unset one: a page with no key yet says so.
-  for (const none of [undefined, null, {}, { cryptoKey: undefined }, { cryptoKey: null }]) {
+  for (const unset of [undefined, null, {}, { cryptoKey: undefined }, { cryptoKey: null }]) {
     const own = await Fennec.open(wasm);
     own.run('create collection t (body text)');
-    assert.ok((await persist(own, 'clear', none)) > 0);
-    assert.equal(await restore(await Fennec.open(wasm), 'clear', none), true);
+    assert.ok((await persist(own, 'clear', unset)) > 0);
+    assert.equal(await restore(await Fennec.open(wasm), 'clear', unset), true);
   }
 });
 
