@@ -1474,8 +1474,15 @@ fn near_from_body(schema: &Schema, req: &Request) -> Result<Select> {
     // body's are.
     match get("match") {
         None | Some(Value::Null) => {
-            let left = (NEAR.iter().skip_while(|n| **n != "match_field"))
-                .find(|n| get(n).is_some_and(|v| !matches!(v, Value::Null)));
+            // What stands for none given: `null`, and the two that are off,
+            // which a client writing its defaults out sends.
+            let none = |name: &str| match get(name) {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(false)) => name == "match_fuzzy" || name == "match_prefix",
+                Some(Value::Int(0)) => name == "match_fuzzy",
+                Some(_) => false,
+            };
+            let left = (NEAR.iter().skip_while(|n| **n != "match_field")).find(|n| !none(n));
             if let Some(option) = left {
                 return Err(Error::Query(format!("`{option}` goes with a `match`")));
             }
@@ -1701,7 +1708,7 @@ struct Seen {
 /// The body of `POST /query`: `{"query": "...", "params": [...]}`, `sql`
 /// taken for `query`, and nothing beside them: an option it does not know --
 /// a `require`, a `dry_run`, an `idempotency_key` -- would be a write made
-/// without it ([`not_a_query`]).
+/// without it ([`one_text`]).
 ///
 /// The REST surface is derived from the schema and is deliberately narrow
 /// (no DDL, no `or` groups). Raw input lifts that wall: so the query builder
@@ -1726,12 +1733,12 @@ pub fn parse_query(body: &str) -> Result<Query> {
         found = Some(f);
         hint
     })?;
-    let at = text_at(&obj);
+    let mut at = text_at(&obj);
     let params = listed_params(&mut obj)?;
     // The members read are the text and the parameters: a body holding
-    // more than those holds one passed over, looked for only then.
+    // more than those is looked over for what else it says only then.
     if obj.len() != usize::from(at.is_some()) + usize::from(params.is_some()) {
-        return Err(not_a_query(&obj));
+        at = one_text(&obj)?;
     }
     let params = params.unwrap_or_default();
     // Taken, not cloned: the text and the parameters are the body's alone.
@@ -1812,26 +1819,36 @@ fn text_at(members: &[(String, Value)]) -> Option<usize> {
     at("query").or_else(|| at("sql"))
 }
 
-/// The refusal of a body holding a member no statement reads, naming it:
-/// or both names of its text, of which the `query` ran and the `sql` was
+/// The place of the text in a body that holds more than a text and its
+/// parameters: beside its other name, `null` there, as a client that writes
+/// out both sends it. The refusal of a member no statement reads, naming
+/// it, or of both names given, of which the `query` ran and the `sql` was
 /// passed over, whichever came first.
 #[cold]
 #[inline(never)]
-fn not_a_query(members: &[(String, Value)]) -> Error {
+fn one_text(members: &[(String, Value)]) -> Result<Option<usize>> {
     let unread = (members.iter()).find(|(k, _)| !matches!(k.as_str(), "query" | "sql" | "params"));
-    Error::Query(match unread {
-        Some((name, _)) => format!(
+    if let Some((name, _)) = unread {
+        return Err(Error::Query(format!(
             "a body holds {}, not `{name}`",
             together(&["query", "params"])
-        ),
-        None => "a body names its statement once: `query` or `sql`".into(),
-    })
+        )));
+    }
+    let given = |(k, v): &(String, Value)| k != "params" && !matches!(v, Value::Null);
+    let at = members.iter().position(given);
+    match members.iter().rposition(given) == at {
+        true => Ok(at),
+        false => Err(Error::Query(
+            "a body names its statement once: `query` or `sql`".into(),
+        )),
+    }
 }
 
 /// A body's parameters, taken out of its members where it names them: a
 /// list whose elements keep their types, as the browser module reads its
 /// parameters -- a vector parameter is an array inside it, `[[..]]` -- or
-/// `null` for none. Anything else is refused, in the words an agent's tool
+/// `null` for none, or `{}`, which Lua's and R's JSON write for a list of
+/// nothing. Anything else is refused, in the words an agent's tool
 /// refuses it by: an object, read as the one parameter, made `owner != $1`
 /// true of every row.
 fn listed_params(members: &mut [(String, Value)]) -> Result<Option<Vec<Value>>> {
@@ -1842,6 +1859,7 @@ fn listed_params(members: &mut [(String, Value)]) -> Result<Option<Vec<Value>>> 
     {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(Vec::new())),
+        Some(Value::Object(none)) if none.is_empty() => Ok(Some(Vec::new())),
         Some(Value::List(items)) => Ok(Some(std::mem::take(items))),
         Some(_) => Err(Error::Query(PARAMS_LIST.into())),
     }

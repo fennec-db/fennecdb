@@ -1143,6 +1143,8 @@ fn a_near_s_body_is_read_whole_or_refused() {
             "`fuse_k` goes with a `match`",
         ),
         (r#","candidates":50"#, "`candidates` goes with a `match`"),
+        (r#","fuse_k":0"#, "`fuse_k` goes with a `match`"),
+        (r#","match_prefix":0"#, "`match_prefix` goes with a `match`"),
     ] {
         assert_eq!(why(near(rest, "")), words, "{rest}");
     }
@@ -1171,8 +1173,12 @@ fn a_near_s_body_is_read_whole_or_refused() {
     );
     assert_eq!((r.status, rows(&r.body)), (200, 1), "{}", r.body);
     let nulls = r#","where":null,"ef":null,"exact":null,"limit":null,"match":null,"fuse_k":null"#;
-    let r = near(nulls, "");
-    assert_eq!((r.status, rows(&r.body)), (200, 3), "{}", r.body);
+    // Off, as a client writing its defaults out sends them, asks for none.
+    let off = r#","exact":false,"match_fuzzy":false,"match_prefix":false"#;
+    for none in [nulls, off, r#","match_fuzzy":0"#] {
+        let r = near(none, "");
+        assert_eq!((r.status, rows(&r.body)), (200, 3), "{none}: {}", r.body);
+    }
 }
 
 #[test]
@@ -2181,10 +2187,35 @@ fn a_statement_s_body_holds_its_text_and_its_parameters_alone() {
         r#"{"params":[0],"query":"get remarks where stars > $1 count"}"#,
         r#"{"query":"get remarks count","params":null}"#,
         r#"{"query":"get remarks count","params":[]}"#,
+        // An empty list as Lua's and R's JSON write one, and the text's
+        // other name written out with nothing in it.
+        r#"{"query":"get remarks count","params":{}}"#,
+        r#"{"query":"get remarks count","sql":null}"#,
+        r#"{"sql":null,"params":[0],"query":"get remarks where stars > $1 count"}"#,
+        r#"{"query":null,"sql":"get remarks where stars > $1 count","params":[0]}"#,
+        r#"{"sql":"get remarks where stars > $1 count","params":[0],"query":null}"#,
     ] {
         let r = call(h.port, "POST", "/query", Some(body));
         assert_eq!(r.body, "[{\"count\":3}]", "{body}");
+        let r = call(h.port, "POST", "/batch", Some(body));
+        let batched = "{\"ok\":1,\"results\":[{\"rows\":[{\"count\":3}]}]}";
+        assert_eq!(r.body, batched, "{body}");
     }
+    // None given is none bound: no row is reached by it.
+    let r = call(
+        h.port,
+        "POST",
+        "/query",
+        Some(&format!("{{{but},\"params\":{{}}}}")),
+    );
+    assert_eq!(why(r), "parameter $1 is not bound");
+    let r = call(
+        h.port,
+        "POST",
+        "/query",
+        Some(r#"{"query":null,"sql":null}"#),
+    );
+    assert_eq!(why(r), "`query` is required");
 }
 
 /// `/query`, `/batch` and `/_call/<name>` take no query string, as a row's
