@@ -131,7 +131,10 @@ writes are asked to retry for the moment the copy takes.</p>
   <li>The directory marks the tenant <code>moving</code>; it is still routed to
     the source.</li>
   <li>The source freezes it: writes in flight finish, new ones get
-    <b>503 with <code>Retry-After: 1</code></b>. Reads go on being served.</li>
+    <b>503 with <code>Retry-After: 1</code></b>. Reads go on being served.
+    The node keeps the freeze beside the tenant's file
+    (<code>acme.frozen</code>) until the move ends, so a restart in the
+    middle takes no write the target would lack.</li>
   <li>The image is copied from the source and installed on the target: the
     router relays it as it comes and the target writes it beside the
     tenant's file, checking every record's checksum, so no machine holds it
@@ -184,7 +187,10 @@ had finished the move, and it opens no second copy to writes but says so,
 for an operator (<code>deploy/RUNBOOK.md</code>, <i>A move left in its
 middle</i>). So does any router whose source holds no file of the tenant
 any more, its disk lost, while the target holds the image: the router never
-deletes what may be the only copy. A router that stops after the flip, before the
+deletes what may be the only copy. While a move waits for an operator its
+source stays frozen, its node restarted or not. A node of 0.2.0 keeps a
+freeze in memory only: the router asks it to freeze again every 10 seconds,
+and one restarted takes the tenant's writes until it does. A router that stops after the flip, before the
 source is deleted, comes back with the tenant on the target and the frozen
 source noted as a file left on its node:
 <code>fennec_router_files_left</code> counts it, and the next repair

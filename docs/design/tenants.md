@@ -760,7 +760,8 @@ instead would have the scrape open files, or the registry keep a list of
 closed copies by name beside the files that every install, follow and
 delete would have to keep right; kept open, such a copy costs its
 memory, as a copy whose follower runs does, until a follow, a release or
-a delete. A restart opens only the tenants a `.follows` names, or every
+a delete. A restart opens only the tenants a `.follows` names or a freeze is
+kept for ([below](#a-freeze-kept)), or every
 tenant on a standby (`Tenants::resume_following`), so after one a copy
 nothing follows for is counted once something opens it -- a request, the
 failover: only an open reads whether a file follows, its history a record
@@ -1134,7 +1135,8 @@ the tenant with no move under way; a thaw landing so in the
 tenant's next move had its source take writes its image held none of, lost
 at the flip. A thaw now ends the freeze of the move it names, answering
 `"frozen": true` where another's stands, and the node refuses (409) a
-freeze of one of the last 1 024 moves so ended. One naming none, a hand's or
+freeze of one of the last 1 024 moves so ended, a move ended by a hand's thaw
+or with its source's file among them. One naming none, a hand's or
 an export's, freezes and thaws whatever stands, as before. So a freeze naming
 none under a standing mark -- a hand's, or that of a router of 0.2.0 that
 moved the tenant meanwhile, which leaves `moving_to` as it found it -- is
@@ -1163,7 +1165,7 @@ target answered that it holds no file of the move's image, or a copy with the
 source's very rows at its change ([above](#a-moves-copies-compared)), which
 took nothing. A target holding more is an operator's: the log and the repair
 name both digests, `deploy/RUNBOOK.md` says what to do, and the source stays
-frozen. That move, by its id, is looked at again by a repair alone, each look
+frozen, over its node's restarts too ([below](#a-freeze-kept)). That move, by its id, is looked at again by a repair alone, each look
 walking both copies; kept by its tenant's name, every later move of the
 tenant was passed over too. It is judged on two answers: a digest its node
 did not answer is asked again at the next look, where any error taken for a
@@ -1270,6 +1272,161 @@ at each repair, not by itself in between.
 (`tests/region_leases.rs`), each failing before;
 `a_noted_moves_source_that_never_heard_its_thaw_is_thawed_by_a_repair` holds
 the note's own way, as it was.
+
+### A freeze kept
+
+**A freeze naming its move outlives its node's process** (`tenants::frozen`,
+`Tenants::freeze_as`, `Router::hold_source`). A freeze was a flag on the
+tenant's open instance, so its node's end -- an upgrade's restart, a crash --
+ended it, whatever became of the move it held the source still for. *Found by
+two reviews of 1.0.0's candidate*, over nodes of 0.2.0: a router promoted
+from a standby that never heard its primary finish a move leaves that move to
+an operator, the source frozen ([above](#a-move-left-in-its-middle)); the
+source's node restarts, the tenant opens for writes, the router sends them
+there, and they are answered 200 beside the target's: two copies, each with
+acknowledged writes the other lacks. `deploy/RUNBOOK.md` could only warn of
+it.
+
+Where a freeze has to outlive its node's process, and what a restart did:
+
+- *A move left to an operator*: the case above.
+- *A move across regions stopped between its export and its flip*. Until the
+  flip the tenant is placed on its source, whose lease names it, and the
+  finish goes forward comparing nothing ([regions.md](regions.md#region-directories)):
+  what a source restarted took meanwhile went with it.
+- *A move under way*. Restarted between the export and the digests, the two
+  copies differ and the move is undone, nothing lost; between the digests and
+  the source's `DELETE`, what reached the source -- a router behind the flip, a
+  client asking the node itself -- went with it.
+- *A source noted as a file left*, its `DELETE` refused or unanswered: the
+  same, until a repair took it back; and on a node with no lease its schedules
+  ran there ([named-statements.md](named-statements.md#where-a-run-happens-and-once)).
+- *A move undone late* by the router that marked it loses nothing: its target
+  was never flipped to, so the source takes writes early as its only copy. A
+  router promoted since found the two copies to differ, though, and left to an
+  operator what it would have undone.
+
+**The note.** `<t>.frozen` beside the tenant's file, a line: `1`, the move, the
+file's identity, its device, inode and birth time, and the change it stands
+at. Written beside and synced, with `<t>.instance`, whose own writes sync
+nothing, then renamed in and the directory synced before the freeze is
+answered. A node
+reads its notes as it starts, in the pass that sweeps what a crash left
+(`sweep_left`), and an open asks the map: read there, a side file cost 15-20
+us of the 67 an empty tenant's open takes. The note is met before the sweeper,
+the scheduler or a request holds the opened tenant, and the node opens each
+tenant it keeps a freeze for as it starts, so that `GET /_admin/open` lists
+it and the log says it, naming the move and the way out. Another move's
+freeze takes its place in one rename; the same one asked again writes nothing.
+
+**It is one file's, at one change.** The note names the file by the identity it
+carried frozen (`instance::whose`): a tenant made again, installed, told to
+follow or promoted carries another, and one a hand or a restore put there is
+not the file the sidecar names. A delete puts the identity away before it
+removes the file, and stopped or refused between the two leaves a move's
+source with none: there the note holds it by its inode and birth time. A
+compact runs beside a frozen tenant, and each image renamed over the file
+carries its identity on, the sidecar synced before the rename where a note is
+kept (`Freezes::swapping`); the delete names the image in the note first
+(`Freezes::rebind`). And nothing writes a frozen tenant, so a file
+further on was written by a server that keeps no freeze: the note is let go. A
+file that follows is held by none, a copy taking no write but its primary's: a
+failover would have promoted it frozen.
+
+**It goes with what ended the freeze.** A thaw unlinks it and syncs the
+directory before the tenant takes a write, and is refused (500), the tenant
+frozen still, where that failed: the router asks again. A delete removes it
+after the file -- before it, a delete cut short left the source to take
+writes -- and syncs nothing, since a note beside no file goes at the next
+start; a create and an install remove it before theirs has the name. `fennec
+restore` and `fennec backup --force` take it with the identity. A move that a
+hand's thaw ended, or that ended with its source's file, is remembered as one
+a named thaw did, so a router that looks after it still freezes nothing by
+it, and an operator's file put in the source's place takes its hook secrets.
+
+**What goes beside a tenant's file asks its freeze first**
+(`open_kept_frozen`). A quota, a hook and a follow naming no file were refused
+on an open tenant's freeze alone; on a source whose node had started again
+they landed. And the admin's `schema` asked the node's lease and no freeze, a
+write landing on a source after its export: it asks both.
+
+**Only a freeze naming its move is kept.** Whoever names one is bound to end
+it. One naming none -- a hand's, a 0.2.0 router's -- has nobody, and a restart
+stays the way out of one that came late. A freeze the disk would not keep is
+answered all the same, the log saying it is memory's: a node whose disk is
+full is one tenants are moved off, and a refusal would keep them there.
+
+**The router asks again** (`hold_source`), since a node of 0.2.0 keeps no
+freeze whoever asks. At every look, before anything is judged and whether or
+not the target answers, the source of a move marked on another history is
+frozen by the move's name; a node of this release, frozen still, writes
+nothing. A look is ten seconds after the last, so over a 0.2.0 node restarted
+the source takes writes for as long at most from when it answers: 29 at
+twenty a second in 1.8 s, in one run over its own binaries, and none over this
+release's. Three rules keep the asking safe. It is sent only where the file
+there is the one the directory names: a node says which in its `lineage`, one
+of 0.2.0 where it is asked to take back a file of an identity none has. It
+never crosses the thaw that ends the move (`Router::holding`): a 0.2.0 node
+takes a freeze that lands after it, with nobody to end it. And a node refuses
+one from a router another superseded (`admin::superseded`), as it refuses its
+promotion: a stale directory would otherwise hold a tenant its successor
+gave back. A move of the router's own is not held: its target never took a
+write.
+
+Rejected:
+
+- *The freeze in `<t>.instance`, or in the database.* An open would read the
+  sidecar, or 0.2.0 would refuse the file; and a record is sent to every copy.
+- *Refusing a freeze that cannot be kept*, above.
+- *Leaving the tenant out of the source's lease* while its move is an
+  operator's. A node under a lease takes no write from its start until a
+  grant names the tenant, so there would be no window; but a node with none
+  would hold nothing, and the list every lease runs on would hang on what a
+  router thinks of one move.
+- *The router refusing the tenant's requests itself.* It parses none, and
+  cannot tell a write from a read.
+
+What is left open:
+
+- A node of 0.2.0 restarted, for the window above; and as the source of a move
+  across regions, for as long as the finish waits, since the name its freeze
+  carried is in no directory. No node of 0.2.0 is restarted with a move left
+  (`fennec_router_tenants_moving`, `deploy/RUNBOOK.md`).
+- A router promoted behind even the mark knows of no move, and the freeze that
+  a restart ended is kept: an operator thaws the tenant or moves it again, as
+  the log says at each start of its node.
+- A node rolled back to 0.2.0 passes over the note and lets its tenant take
+  writes. Upgraded again, one it wrote is let go; one it did not reads as it
+  did, and is frozen until thawed, its move ended meanwhile or not.
+- A frozen old primary told to follow, its node killed between the identity
+  turned and `.follows` written, opens as any old primary there does.
+
+**What it costs** is the syncs, on routes a move alone asks. On an M1, whose
+sync is a flush of the drive (4.5 to 5 ms), a freeze by name went from 0.2 to
+9-15 ms, the tenant's writes refused that much longer, a thaw from 0.1 to 5,
+and a move of two rows through the router from 29-33 to 44-48; a create and a
+delete, whose one more unlink finds nothing, stayed at 13-16 and 0.6 (release
+builds, four turns a side at loads of 2.5 to 3.7, medians of 60 and 40). A
+tenant's open pays a map's look, and a request nothing: its fence is asked as
+before. `fennec-server`'s release binary grew 16 544 bytes (7 954.5 -> 7 971.1
+KB, aarch64-apple-darwin), its code 19.3 KB; `fennec-shard`'s 16 bytes, its
+code 4.3 KB. The browser module and the native library hold none of it.
+
+*Held by* `tenants/frozen.rs`'s tests, a node killed at each step of a freeze,
+a thaw and a delete, the note over a stop with a graph, a compact, a file put
+there by hand, a disk that refuses each step, a rollback and a line that does
+not read; `a_move_holds_its_source_over_a_restart_of_the_node`,
+`a_superseded_routers_freeze_is_refused` and
+`a_frozen_tenant_refuses_the_admins_schema` (`tests/tenants.rs`) and
+`a_move_s_source_runs_nothing_once_its_node_started_again`
+(`tests/node_scheduled.rs`); and through routers
+`a_judged_moves_source_takes_no_write_once_its_node_started_again`, over
+nodes of this release and ones that keep no freeze,
+`a_look_holding_a_source_is_over_before_the_thaw_that_ends_its_move`,
+`a_moves_source_started_again_is_thawed_by_the_router_that_undoes_it`
+(`tests/replica_retries.rs`) and
+`a_source_started_again_takes_no_write_the_finish_of_its_move_would_drop`
+(`tests/region_leases.rs`).
 
 ## Replicas tried again
 

@@ -168,6 +168,14 @@ replicas or standbys, then primaries
   <li>A node holding both primaries and replicas cannot be upgraded before
     every primary: in such a fleet, use no feature that moves the format until
     every node runs the release.</li>
+  <li>Restart no v0.2.0 node with a <a
+    href="sharding-tenants.html#moving-a-tenant">move</a> left in its middle
+    (<code>fennec_router_tenants_moving</code> above 0): it keeps the freeze
+    of a move's source in memory, and started again takes writes the move's
+    target lacks, until the router asks it to freeze again 10 seconds later.
+    A node of 1.x keeps the freeze beside the tenant's file. One that goes
+    back to v0.2.0 passes over it, so leave no move then either, and remove
+    <code>*.frozen</code> from its directory before upgrading it again.</li>
 </ul>
 
 <ul>

@@ -49,12 +49,24 @@ unheard is marked, with no target, by the router that froze the source, once
 the export failed and never before (`export_held`); beside a move noted landed
 out of this region (`left_region`) an export is refused and such a mark left. A
 freeze and a thaw name their move (`Fennec-Instance`, its image's identity;
-`freeze_as`, `thaw_as`), so one landing late ends or makes no other's. A mark
-on another history -- its router promoted since, maybe behind the flip -- is
-undone only where the target holds none of the image or the source's very rows
-(`never_flipped`), an operator's otherwise: never two copies taking writes,
-nor the image, failed over off its source, noted by its identity, the live
-file's own. A move is an operator's on its nodes' answers alone (`JUDGED`),
+`freeze_as`, `thaw_as`), so one landing late ends or makes no other's. A
+freeze naming its move outlives its node's process, one naming none does not:
+kept beside the file (`<t>.frozen`, `tenants::frozen`,
+[why](../../docs/design/tenants.md#a-freeze-kept)), synced before it is
+answered, met before anything writes the file opened again, gone, synced,
+before its thaw takes a write and after its file at a delete. It is the
+file's, by its identity -- its inode once a delete put that away -- and its
+change: never another's at the name, a following copy's, nor one a release
+keeping no freeze wrote on. Whatever writes a tenant or beside it, an admin's
+route too, asks its fence, opening first one a freeze is kept for
+(`open_kept_frozen`). A mark on another history -- its router promoted since,
+maybe behind the flip -- is undone only where the target holds none of the
+image or the source's very rows (`never_flipped`), an operator's otherwise:
+never two copies taking writes, nor the image, failed over off its source,
+noted by its identity, the live file's own. Its source is asked to freeze
+again at every look, a node of 0.2.0 keeping no freeze (`hold_source`): only
+the file the directory names, never beside the thaw that ends the move, nor
+by a router superseded. A move is an operator's on its nodes' answers alone (`JUDGED`),
 by its id: a call unanswered is asked again at the next look. A
 directory change is one block: a placement with what goes beside it, its
 file's identity, lineage, quota and hook set -- a promotion's too
