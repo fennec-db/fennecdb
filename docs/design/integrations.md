@@ -204,11 +204,32 @@ these, one rule each in every language it touches.
   Rejected: parentheses only where the raw holds an `or`, for which a builder
   would have to read FennecQL, strings and comments included. Five of the
   golden file's 551 texts moved by it, and none holds an `or`: each reads as
-  the tree it was, by its digest. A clause written in a raw (`x > 0 limit 1`)
+  the tree it was, by its digest (a raw holding an `and` is a tree of its own
+  and finds the same rows). A clause written in a raw (`x > 0 limit 1`)
   went into the statement after the filter; the parser refuses it now where
   the parenthesis should close. The renderer of the site's tabs takes a
   chain's text for a page's where they differ by the parentheses of a raw
   holding no `or` (`builder_tabs.py`, `made`).
+- **A comment in a `raw` or an `expr` ends with its text.** FennecQL's runs to
+  the line's end and a builder writes one line, so `raw('n > ? -- open', 3)`
+  at the end of a delete's filter took the `require 1` after it, and every
+  open row went; in the parentheses it took the one that closes them. A line's
+  end is written after a text holding a `--` or a `#` (`ended`), inside a
+  string too, where it changes nothing: telling the two apart would be reading
+  FennecQL.
+- **What is the statement's text is no value.** An `expr`, an `inc` or a
+  condition inside a list or a json value, or an `expr` as a filter's value,
+  went out as the object it is made of: a json field held `{"by":1}` from
+  JavaScript, `{}` from Go and .NET and a key of Swift's own, and a filter
+  compared with one. Each is refused, as a `param()` inside a value was, in
+  words the golden file holds. It is asked where a value is walked anyway, and
+  again where a text's own parameters are written, which no builder meets:
+  JavaScript's mark in a request's body and a page's `run` (`TEXT`), a
+  `MarshalJSON` in Go and a converter in .NET that refuse, which an object's
+  members meet too, and Swift's `Value.sent`. JavaScript's `inc` and
+  conditions are plain objects, as a json field's value is, so each object of
+  a value is asked for the one mark they share: +0.4% on the body of 100
+  documents, where two marks and a class asked of each were 1%.
 - **`like` is FennecQL's `like`.** The seven tables of operators gave it as
   one more name of `~`, the text anywhere whatever its case, where the
   language and SQL read the word as the pattern of `%` and `_`:
@@ -242,26 +263,54 @@ these, one rule each in every language it touches.
   base64's letters: in Go wherever a `[]byte` went, in .NET inside an object
   and for a `Memory<byte>`. Go finds them by `encoding/json`'s own rule for a
   member's name, a type's shape kept once it is read (`shapeOf`), and what
-  writes itself, a `json.RawMessage` or a `net.IP`, stays as it writes; .NET
-  by three converters, which read a field's list back and a text's base64
-  as before.
+  writes itself, a `json.RawMessage` or a `net.IP`, stays as it writes. A
+  struct embedded under a name whose type is not exported is written by
+  `encoding/json` and handed over by reflect to no one, so its members are
+  laid over what the struct around it was written as (`under`). .NET goes by
+  three converters, which read a field's list back, and a text's base64 and a
+  null as before. JavaScript and Dart send a `Uint8Array` and a `Uint8List`
+  so; Python and Kotlin refuse `bytes` and a `ByteArray`, and Swift has no
+  parameter of a `Data`: there the list is given.
 - **An option nobody reads is refused.** Go's options are one type, so the
   compiler lets any stand beside any step: `Delete(ctx, All(), Where(...))`
   deleted every row. Each step says what it takes, a bit an option, and
-  `gather` refuses the rest by name. LangChain's and LlamaIndex's methods end
-  in `**kwargs`: `delete(filter=...)` emptied the collection. `add_texts`
-  alone stays open, since LangChain's `index` hands it a `batch_size`; run
-  over langchain-core 1.9.6, each search type of a retriever, `index` and
-  `aindex` hand nothing else of their own.
+  `gather` refuses the rest by name, saying where one goes instead only where
+  it is taken there and means the same: an insert's chain takes no filter, and
+  a `Limit` beside a lookup's `Sort` is the lookup's, not the chain's.
+  LangChain's and LlamaIndex's methods end in `**kwargs`:
+  `delete(filter=...)` emptied the collection, `query(q, filters=...)`
+  answered every tenant's nodes, and LlamaIndex's base class drops a name it
+  has no field for, so two stores given `collection_name` shared the default's
+  one. Each refuses what it does not read (`_only`), but for the names a
+  framework hands on for itself, found by running them: `add_texts` takes the
+  `batch_size` of LangChain's `index` and the `current_time` of its
+  time-weighted retriever (langchain-core 1.9.6, langchain-classic 1.1.0), and
+  LlamaIndex's `add` stays open, since an index hands what its `insert` was
+  given to the transformations it runs and then to the store, all of it
+  (llama-index-core 0.14.26).
+- **A flag is true or false.** Python's `insert(doc, if_absent=np.True_)`, a
+  numpy comparison's answer, wrote over the row that held the lock, its `is
+  True` false, while `required="false"` and `schema(text, migrate="false")`,
+  as an environment gives them, were true. Anything but a bool or None is
+  refused (`_flag`), as JavaScript's `flag` refuses it; in the others the type
+  is one.
 - **A list is asked to be one.** Python's `list("red")` is three letters, so
   a text in place of a statement's parameters compared with `r`. One helper
   refuses a text, bytes and a dict where a list of values is meant, for the
   parameters and for the stores' ids, texts and `$in`, and does not repeat
   the value, which may be a secret. A set, which has no first, is refused as
-  the parameters alone.
+  the parameters alone, and `{}` there, a wrapper's default, is none. The
+  LangChain store's `filter` is a dict or None: one that came as `""` or `[]`
+  was no filter, every document.
 - **An empty idempotency key goes to the server,** which refuses it (400).
   Python and Go took it for none, so a write asked to run once was one that
   may run twice.
+- **The relay's line is held to what it does** before the server is asked for
+  anything. `--to` is an http(s) URL: empty, as an unset variable leaves it,
+  it was a traceback once a batch was read, and a `file:` was opened, its
+  batches taken for sent. A second `--to` or `--consumer` is refused, the
+  first being sent nothing and left where it stood, by the rule a server's
+  flags that hold one thing go by; of any other flag the last is taken.
 
 ## Audit of the published packages' dependencies
 
