@@ -2219,6 +2219,7 @@ impl Tenants {
             move |mut sink: Box<dyn Sink>| {
                 sink.on_swap(Box::new(move |side| {
                     let mut bound = bound.lock().unwrap_or_else(|e| e.into_inner());
+                    freezes.rebind(&name, &file);
                     instance::swapping(&mut bound, &file, side);
                     hooks.swapping(&file, &bound);
                     freezes.swapping(&name);
@@ -3859,7 +3860,9 @@ impl Tenants {
                         crate::log!("could not write the checkpoint ({}): {e}", t.name);
                     }
                 }
-                // Its last rewrite this process's, as a close's is.
+                // Its last rewrite this process's, as a close's is. The note
+                // of a frozen one first, which no close meets.
+                self.freezes.rebind(&t.name, &self.path(&t.name));
                 instance::closing(&self.dir, &t.name, t.bound().file, &self.path(&t.name));
                 self.hooks.rebind(&t.name, t.opened);
                 // The file synced and its sync log removed, as the close the

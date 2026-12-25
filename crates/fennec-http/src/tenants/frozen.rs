@@ -17,9 +17,11 @@
 //! carries another, and one a hand put there is not the one the sidecar
 //! names, so the freeze holds none of them. A delete puts the identity away
 //! before the file: cut short between the two, or refused the file, it
-//! leaves the source with no identity, and there the note holds the file by
-//! its inode and birth time, as the identity is held -- the file's as the
-//! delete found it, whatever was compacted since ([`Freezes::rebind`]).
+//! leaves the source with no identity; and so may a power loss, tearing a
+//! sidecar the node's stop or a compact wrote over in place. There the note
+//! holds the file by its inode and birth time, as the identity is held, and
+//! names it as it stands, whatever was compacted since, before any of them
+//! ([`Freezes::rebind`]).
 //!
 //! **And by the change it was frozen at.** Nothing writes a frozen tenant, so
 //! a file further on was written by a server that keeps no freeze: a node
@@ -93,6 +95,51 @@ pub(crate) fn unlink(dir: &Path, name: &str) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// Whether `note` is of `file`, `name`'s in `dir` as it stands. One the
+/// system will not look at is not known to be another.
+fn names(dir: &Path, name: &str, note: &Note, file: Option<Binding>) -> bool {
+    let Some(file) = file else {
+        return true;
+    };
+    match instance::whose(dir, name, file) {
+        Whose::Its(id) => id == note.of,
+        Whose::Another => false,
+        Whose::Untold => instance::same(note.file, file),
+    }
+}
+
+/// `note` naming the file at `path`, `name`'s, as it stands, where it is of
+/// that file and names it as it was before a compact.
+fn rebound(dir: &Path, name: &str, note: Note, path: &Path) -> Option<Note> {
+    let file = instance::binding(path).ok()?;
+    let stale = !instance::same(note.file, file) && names(dir, name, &note, Some(file));
+    stale.then_some(Note { file, ..note })
+}
+
+/// Writes `note` as `name`'s, on disk before it returns. On Windows its
+/// rename is tried again while a scanner's or an indexer's handle on the
+/// file just written refuses it: a freeze not kept is answered all the
+/// same ([`super::Tenants::freeze_as`]), and none may ask for it again.
+fn write(dir: &Path, name: &str, note: &Note) -> io::Result<()> {
+    let (at, tmp) = (path(dir, name), writing(dir, name));
+    fennec_core::fs::create_like(&tmp, &at)
+        .and_then(|mut f| {
+            f.write_all(note.text().as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|_| step("freeze written"))
+        .and_then(|_| {
+            #[cfg(windows)]
+            return fennec_core::fs::rename_tried_again(&tmp, &at);
+            #[cfg(not(windows))]
+            std::fs::rename(&tmp, &at)
+        })
+        .and_then(|_| step("freeze renamed"))
+        .and_then(|_| dir_synced(&at))
+        .and_then(|_| step("freeze kept"))
+        .inspect_err(|_| drop(std::fs::remove_file(&tmp)))
 }
 
 /// The tenant a file of a node's directory is the note of, where it is one:
@@ -173,7 +220,7 @@ impl Freezes {
             // Its move's source failed over and made a replica's since, or
             // under way to be: a copy takes no write but its primary's.
             _ if following => "it follows another node's now",
-            Some(n) if !self.names(name, &n, file) => "the file there is another",
+            Some(n) if !names(&self.dir, name, &n, file) => "the file there is another",
             Some(n) if seq > n.seq => "it took writes since, by a server that keeps no freeze",
             _ => {
                 let by = note.map_or(0, |n| n.by);
@@ -198,19 +245,6 @@ impl Freezes {
         None
     }
 
-    /// Whether `note` is of `file`, `name`'s as it stands. One the system
-    /// will not look at is not known to be another.
-    fn names(&self, name: &str, note: &Note, file: Option<Binding>) -> bool {
-        let Some(file) = file else {
-            return true;
-        };
-        match instance::whose(&self.dir, name, file) {
-            Whose::Its(id) => id == note.of,
-            Whose::Another => false,
-            Whose::Untold => instance::same(note.file, file),
-        }
-    }
-
     /// Keeps `note` for `name`, on disk before it returns, the identity it
     /// names with it: written by a create, that was synced by nothing. Asked
     /// again for the move it is kept for -- a router's next look at one it
@@ -228,7 +262,7 @@ impl Freezes {
             }
             notes.insert(name.to_string(), Some(note))
         };
-        let kept = instance::sync(&self.dir, name).and_then(|_| self.write(name, &note));
+        let kept = instance::sync(&self.dir, name).and_then(|_| write(&self.dir, name, &note));
         if kept.is_err() {
             // As it was: asked again, it is written again. A thaw unlinks
             // what is there, told of here or not.
@@ -241,47 +275,21 @@ impl Freezes {
         kept
     }
 
-    /// Writes `note` as `name`'s, on disk before it returns. On Windows its
-    /// rename is tried again while a scanner's or an indexer's handle on the
-    /// file just written refuses it: a freeze not kept is answered all the
-    /// same ([`super::Tenants::freeze_as`]), and none may ask for it again.
-    fn write(&self, name: &str, note: &Note) -> io::Result<()> {
-        let (at, tmp) = (path(&self.dir, name), writing(&self.dir, name));
-        fennec_core::fs::create_like(&tmp, &at)
-            .and_then(|mut f| {
-                f.write_all(note.text().as_bytes())?;
-                f.sync_all()
-            })
-            .and_then(|_| step("freeze written"))
-            .and_then(|_| {
-                #[cfg(windows)]
-                return fennec_core::fs::rename_tried_again(&tmp, &at);
-                #[cfg(not(windows))]
-                std::fs::rename(&tmp, &at)
-            })
-            .and_then(|_| step("freeze renamed"))
-            .and_then(|_| dir_synced(&at))
-            .and_then(|_| step("freeze kept"))
-            .inspect_err(|_| drop(std::fs::remove_file(&tmp)))
-    }
-
-    /// Has the note of `name`'s closed file, at `path`, name it as it stands
-    /// before a delete puts its identity away, where a compact renamed an
-    /// image over it while it was frozen: the note's inode is then all that
-    /// says whose freeze it is. The delete goes on where that failed, as only
-    /// one cut short right after would tell.
+    /// Has the note of `name`'s file, at `path`, name it as it stands, where
+    /// a compact renamed an image over it while it was frozen: before a
+    /// delete puts its identity away, and before the node's stop or the next
+    /// swap writes its sidecar over in place, which a power loss may leave
+    /// torn. The note's inode is then all that says whose freeze it is. Each
+    /// goes on where that failed, as only a kill or a power loss right after
+    /// would tell. One with no freeze pays a map's look.
     pub(super) fn rebind(&self, name: &str, path: &Path) {
         let Some(Some(note)) = self.notes().get(name).copied() else {
             return;
         };
-        let Ok(file) = instance::binding(path) else {
+        let Some(note) = rebound(&self.dir, name, note, path) else {
             return;
         };
-        if instance::same(note.file, file) {
-            return;
-        }
-        let note = Note { file, ..note };
-        if self.write(name, &note).is_ok() {
+        if write(&self.dir, name, &note).is_ok() {
             self.notes().insert(name.to_string(), Some(note));
         }
     }
@@ -943,6 +951,51 @@ mod tests {
             assert_eq!(told.recv(), Ok(true));
         }
         drop(t);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a node killed as its files stand now starts with, its tenant's
+    /// sidecar left empty, as a power loss may leave a file written over and
+    /// synced by nothing.
+    fn torn(dir: &Path) -> (Option<bool>, bool) {
+        let left = killed(dir, "frozen-torn");
+        let side = left.join("t.instance");
+        std::fs::remove_file(&side).unwrap();
+        std::fs::write(&side, b"").unwrap();
+        let found = started(&left);
+        let _ = std::fs::remove_dir_all(left);
+        found
+    }
+
+    /// A frozen file compacted since is held after a power loss that tore
+    /// its sidecar as a clean stop, or the next compact, wrote that over:
+    /// the note names the file as it stands before either does. Naming the
+    /// inode from before the first compact, it held nothing once nothing
+    /// said whose the file was, and the source took writes.
+    #[test]
+    fn a_frozen_file_compacted_is_frozen_once_its_sidecar_is_torn() {
+        let (dir, reg) = made("frozen-torn-of");
+        reg.freeze_as("t", Some(0xa1)).unwrap();
+        assert_eq!(torn(&dir), FROZEN, "as it was frozen");
+        run(&reg.get("t").unwrap(), "compact n");
+        let steps: Rc<RefCell<Vec<_>>> = Default::default();
+        let (from, noted) = (dir.clone(), Rc::clone(&steps));
+        // The sidecar is written over only once the note is kept.
+        let note = move |step| {
+            let found = match step {
+                "freeze kept" => torn(&from),
+                _ => restarted(&from),
+            };
+            noted.borrow_mut().push((step, found));
+        };
+        AT.with(|at| *at.borrow_mut() = Some(Box::new(note)));
+        run(&reg.get("t").unwrap(), "compact n");
+        AT.with(|at| *at.borrow_mut() = None);
+        let held = ["freeze written", "freeze renamed", "freeze kept"].map(|s| (s, FROZEN));
+        assert_eq!(steps.take(), held, "in the next compact");
+        assert_eq!(reg.shutdown(), 1);
+        assert_eq!(torn(&dir), FROZEN, "after a clean stop");
+        drop(reg);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
