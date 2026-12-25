@@ -2198,14 +2198,10 @@ function restValue(v, field) {
   return String(v);
 }
 
-/**
- * A value in the list of `in.(..)`: in double quotes where the server would
- * read it as another, and only there. Why, and the same rule, are the native
- * core's (`listed`, fennec-abi's sync/shape.rs).
- */
+/** A listed value, quoted where the server would read another: fennec-abi's sync/shape.rs says why. */
 function listedValue(v) {
-  const bare = v !== '' && !/[,()]|^["\s\u0085]|[\s\u0085]$/.test(v);
-  return bare ? v : `"${v.replace(/["\\]/g, '\\$&')}"`;
+  if (v && !/[,()]|^["\s\u0085]|[\s\u0085]$/.test(v)) return v;
+  return `"${v.replace(/["\\]/g, '\\$&')}"`;
 }
 
 /**
