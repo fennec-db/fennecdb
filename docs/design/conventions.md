@@ -3131,8 +3131,8 @@ than it said was refused before it.
 - *A flag that holds one thing is refused a second time* (`again`), by a
   table in each binary, `HOLD_ONE`, the flag and why. Of a second `--policy`,
   `--hooks`, `--jwt-keys`, `--tls-ca` (in every binary that dials),
-  `--archive-to`, `--http-cors` or `--studio-connect` the first was
-  dropped, of a second `--audit` the second. *The later of any other flag is
+  `--archive-to`, `--restore-from`, `--http-cors` or `--studio-connect` the
+  first was dropped, of a second `--audit` the second. *The later of any other flag is
   taken*, on purpose: the kit's units put `$FENNEC_NODE_FLAGS` after their
   own flags, and examples/collab's cluster a node's after the cluster's, so
   a rule refusing every repeat was not taken. `--jwt-secret` and
