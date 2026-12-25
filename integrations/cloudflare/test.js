@@ -689,6 +689,346 @@ each('maintain asks for a reload once the module holds more dead than live', asy
   assert.deepEqual(rows(again), rows(db));
 });
 
+/** The rows or values of writes after the image, as storage holds them. */
+async function writesKept(storage, kind) {
+  if (kind === 'sql') return storage.db.prepare(`SELECT count(*) AS n FROM "${storage.tables()[0]}" WHERE image = 0`).get().n;
+  return (await storage.get('fennec:meta')).log[0];
+}
+
+/** One waking of an object: its database restored, `fn` run on it, the alarm it set rung `quiet` after. */
+async function waking(storage, clock, fn, { alarms = true } = {}) {
+  const db = await backAt(storage, clock);
+  if (alarms) await schedule(db, storage);
+  await fn?.(db);
+  const wrote = await persist(db, storage);
+  if (alarms && wrote > 0) await schedule(db, storage);
+  if (storage.alarm !== null) {
+    assert.ok(storage.alarm >= clock.now && storage.alarm <= clock.now + 5_000, `the alarm ${storage.alarm - clock.now} ms on`);
+    clock.now = storage.alarm;
+    storage.alarm = null;
+    await maintain(db, storage);
+  }
+  clock.now += 60_000;
+  return db;
+}
+
+// A row written costs a thousand read, and an image of one row four: its
+// table two, its alarm one. An object that sleeps between its writes reads
+// one more at each opening, so the image is due once an opening reads
+// sqrt(2 x 4000), 89: written at half the image alone, these 2 MB waited
+// for 10 000 writes, 5 000 rows read an opening. As values an image costs a
+// delete of each piece before it too.
+each('an object that sleeps between its writes has an image once its openings paid for one', async (make, kind) => {
+  for (const alarms of [true, false]) {
+    const storage = make();
+    const clock = { now: T0 };
+    const db = await at(clock);
+    db.run('create collection t (n int, s text, e vector<8>)');
+    db.run(many(4000, 0, 'a', 500));
+    await persist(db, storage);
+    /** The rows of writes an opening reads before the image stored now is worth writing again. */
+    const worth = async () => {
+      const pieces = kind === 'sql' ? storage.db.prepare(`SELECT count(*) AS n FROM "${storage.tables()[0]}" WHERE image`).get().n : (await storage.get('fennec:meta')).image[0];
+      return Math.ceil(Math.sqrt(2000 * (kind === 'sql' ? pieces + 3 : 2 * pieces + 2)));
+    };
+    // Each image at an opening that read that many, the write that woke it
+    // in the image too.
+    let next = await worth();
+    let images = 0;
+    let i = 0;
+    let before = await generation(storage, kind);
+    for (; images < 2; i++) {
+      await waking(storage, clock, (db) => db.run(many(1, 10_000 + i, 'w')), { alarms });
+      const now = await generation(storage, kind);
+      assert.equal(now !== before, i === next, `write ${i}, an image due at ${next}, ${alarms ? 'an alarm' : 'no alarm'}`);
+      if (now === before) continue;
+      assert.equal(await writesKept(storage, kind), 0);
+      images++;
+      before = now;
+      next = i + 1 + (await worth());
+    }
+    assert.equal(rows(await backAt(storage, clock)).length, 4000 + i);
+    assert.equal(storage.alarms, alarms ? 2 : 0);
+  }
+});
+
+// Rows nobody reads cost nothing: awake all day, a database writes them and
+// no image, which would stop it for 25 ms a megabyte.
+each('an object that never sleeps writes no image for the rows it wrote', async (make, kind) => {
+  const storage = make();
+  const clock = { now: T0 };
+  const db = await at(clock);
+  db.run('create collection t (n int, s text, e vector<8>)');
+  db.run(many(4000, 0, 'a', 500));
+  await persist(db, storage);
+  const first = await generation(storage, kind);
+  for (let i = 0; i < 2000; i++) {
+    db.run(many(1, 10_000 + i, 'w'));
+    await persist(db, storage);
+    assert.equal(await schedule(db, storage), null);
+    clock.now += 1000;
+  }
+  assert.equal(await generation(storage, kind), first);
+  assert.equal(await writesKept(storage, kind), 2000);
+  // Asleep, then only read: the opening that pays for them has the image
+  // written, and the ones after read it alone.
+  await waking(storage, clock);
+  assert.notEqual(await generation(storage, kind), first);
+  assert.equal(await writesKept(storage, kind), 0);
+  assert.equal(storage.alarms, 1);
+  const second = await generation(storage, kind);
+  for (let i = 0; i < 5; i++) await waking(storage, clock);
+  assert.equal(await generation(storage, kind), second);
+  assert.equal(storage.alarms, 1);
+});
+
+/** Rows of a vector each, no two alike: the engine keeps a repeated one once. */
+function vectors(n, from, dim = 32) {
+  return Array.from({ length: n }, (_, i) => {
+    let a = from + i;
+    return { n: from + i, e: Array.from({ length: dim }, () => ((a = (Math.imul(a ^ (a >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) | 0) / 2 ** 31)) };
+  });
+}
+
+// A vector written after the image is linked into its graph again at each
+// opening, as long as the object's memory for that time costs a row read,
+// and thousands of them take seconds: they are in few rows where a load
+// writes them, which the rows alone never told of.
+each('vectors written since the image owe one, a minute apart', async (make, kind) => {
+  const storage = make();
+  const clock = { now: T0 };
+  const db = await at(clock);
+  db.run('create collection t (n int, s text, e vector<32> @hnsw(cosine))');
+  db.run('put t $1', [vectors(3000, 0)]);
+  await persist(db, storage);
+  const first = await generation(storage, kind);
+  // Under the price of an image: none, and no alarm.
+  db.run('put t $1', [vectors(50, 10_000)]);
+  await persist(db, storage);
+  assert.equal(due(db, storage), null);
+  db.run('put t $1', [vectors(200, 20_000)]);
+  await persist(db, storage);
+  // `every` after the image, which was written just now.
+  assert.equal(due(db, storage), T0 + 60_000);
+  assert.equal(await schedule(db, storage), T0 + 60_000);
+  // Woken before it for something else, `maintain` leaves it to its time.
+  clock.now = T0 + 30_000;
+  let r = await maintain(db, storage);
+  assert.deepEqual([r.image, r.next], [0, T0 + 60_000]);
+  assert.equal(await generation(storage, kind), first);
+  clock.now = T0 + 60_000;
+  r = await maintain(db, storage);
+  assert.ok(r.image > 0);
+  assert.equal(r.next, null);
+  assert.equal(await writesKept(storage, kind), 0);
+  const second = await generation(storage, kind);
+
+  // Loaded a flush each, a minute's worth is one image.
+  for (let i = 0; i < 30; i++) {
+    db.run('put t $1', [vectors(20, 30_000 + 100 * i)]);
+    await persist(db, storage);
+    clock.now += 1000;
+  }
+  assert.equal(await generation(storage, kind), second);
+  assert.equal(due(db, storage), T0 + 120_000);
+  // The object reset before the alarm rang: what woke it knows by the
+  // bytes how many vectors its opening may have linked.
+  storage.alarm = null;
+  const again = await backAt(storage, clock);
+  assert.equal(due(again, storage), clock.now);
+  r = await maintain(again, storage);
+  assert.ok(r.image > 0);
+  assert.equal(due(await backAt(storage, clock), storage), null);
+  assert.deepEqual((await backAt(storage, clock)).rows('get t select n, e order n'), db.rows('get t select n, e order n'));
+});
+
+// The graph of an index made over rows already there is in no image: until
+// one is written each opening links every vector of theirs again, 4.3 s for
+// 10 000 on Cloudflare and 16 for 20 000. An object reset before its alarm
+// rang would take as long to find out, so the flush that makes it writes it.
+each('an index made over rows already there is in an image at once', async (make, kind) => {
+  const make400 = async (sql, n = 400) => {
+    const storage = make();
+    const db = await open();
+    db.run('create collection t (n int, s text, e vector<32>); create collection u (n int)');
+    db.run('put t $1', [vectors(n, 0)]);
+    await persist(db, storage);
+    const before = await generation(storage, kind);
+    await sql(db);
+    assert.ok((await persist(db, storage)) > 0);
+    return { storage, db, imaged: (await generation(storage, kind)) !== before };
+  };
+  const index = 'create index on t (e) @hnsw(cosine)';
+  for (const [what, sql, imaged, n] of [
+    ['alone', (db) => db.run(index), true],
+    ['among others', (db) => db.run(`put u {n: 1}; ${index}; put u {n: 2}`), true],
+    ['in a block', (db) => db.batch([['put u {n: 1}'], [index], ['put u {n: 2}']]), true],
+    ['kept by an alarm', (db, s) => (db.run(index), s), true],
+    // Few rows, linked in no time; an index of another kind; a block of none.
+    ['over few', (db) => db.run(index), false, 40],
+    ['of numbers', (db) => db.run('create index on t (n) @sorted'), false],
+    ['none', (db) => db.batch([['put u {n: 1}'], ['put t {n: -1}']]), false],
+  ]) {
+    const made = await make400(async (db) => {
+      if (what === 'kept by an alarm') await schedule(db, make());
+      await sql(db);
+    }, n);
+    assert.equal(made.imaged, imaged, what);
+    assert.equal(await writesKept(made.storage, kind), imaged ? 0 : 1, what);
+    assert.equal(due(await back(made.storage), made.storage), null, `${what}: an opening pays for nothing`);
+  }
+  // Refused for want of room, the index's record is stored alone, and the
+  // image owed again at the opening that linked the rows.
+  const { storage, db } = await make400((db) => {
+    let asked = 0;
+    db.snapshotChunks = function* () {
+      asked++;
+      throw new Error("quota: the module's memory has no room for the image: the database stands");
+    };
+    db.asked = () => asked;
+    db.run(index);
+  });
+  assert.equal(db.asked(), 1);
+  assert.equal(await writesKept(storage, kind), 1);
+  // Not asked for again at every flush.
+  for (let i = 0; i < 5; i++) {
+    db.run('put u {n: 1}');
+    await persist(db, storage);
+  }
+  assert.equal(db.asked(), 1);
+  assert.equal(due(db, storage), null);
+  const again = await back(storage);
+  assert.ok(due(again, storage) <= Date.now());
+  assert.ok((await maintain(again, storage)).image > 0);
+  assert.equal(due(await back(storage), storage), null);
+  assert.deepEqual((await back(storage)).rows('get t select n near e $1 limit 3', [vectors(1, 7)[0].e])[0].n, 7);
+});
+
+/** The vectors the stored image says its graphs hold. */
+async function graphsKept(storage, kind) {
+  if (kind === 'sql') return storage.db.prepare(`SELECT image - 1 AS n FROM "${storage.tables()[0]}" WHERE image LIMIT 1`).get().n;
+  return (await storage.get('fennec:meta')).image[2];
+}
+
+// An opening knows how many vectors it linked by how many the image's graphs
+// hold, which the image says beside its bytes; written over ones there, by
+// how many documents the writes since could be.
+each('an image says how many vectors its graphs hold', async (make, kind) => {
+  const storage = make();
+  const clock = { now: T0 };
+  const db = await at(clock);
+  db.run('create collection t (n int, s text, e vector<32> @hnsw(cosine)); create collection u (s text)');
+  db.run('put t $1', [vectors(300, 0)]);
+  await persist(db, storage);
+  assert.equal(await graphsKept(storage, kind), 300);
+  // Kept as writes follow it.
+  db.run('put t $1', [vectors(60, 1000)]);
+  await persist(db, storage);
+  assert.equal(await graphsKept(storage, kind), 300);
+  assert.equal(due(await backAt(storage, clock), storage), null, '60 linked, and a row');
+  db.run('put t $1', [vectors(60, 2000)]);
+  await persist(db, storage);
+  assert.equal(due(await backAt(storage, clock), storage), clock.now, '120 linked, and two rows');
+  await checkpoint(db, storage, { min: 0 });
+  assert.equal(await graphsKept(storage, kind), 420);
+  assert.equal(due(await backAt(storage, clock), storage), null);
+
+  // Written over: as many vectors as before, each linked again.
+  const over = vectors(120, 5000).map(({ e }) => e);
+  await db.batch(over.map((e, i) => ['set t {e: $1} where n = $2', [e, i]]));
+  await persist(db, storage);
+  assert.equal(due(await backAt(storage, clock), storage), clock.now, '120 written over');
+  await checkpoint(db, storage, { min: 0 });
+
+  // Writes of another collection are taken for as many vectors as they would
+  // be documents of the one with an index, not as their bytes would hold.
+  await db.batch(Array.from({ length: 10 }, () => ['put u {s: $1}', ['x'.repeat(700)]]));
+  await persist(db, storage);
+  const lean = await backAt(storage, clock);
+  const [{ documents, bytes }] = lean.stats();
+  assert.ok(7000 / (4 * 32) < 89 && 7000 / (bytes / documents) < 55);
+  assert.equal(due(lean, storage), null);
+});
+
+// A version before this one wrote 1 beside every image's row, and nothing in
+// a value's record: its image is taken for one that holds no graph, so an
+// index it made over rows already there has its image at the next opening.
+each('an index a version before this one made over rows is in an image after the first opening', async (make, kind) => {
+  const storage = make();
+  const clock = { now: T0 };
+  const db = await at(clock);
+  db.run('create collection t (n int, e vector<32>)');
+  db.run('put t $1', [vectors(400, 0)]);
+  await persist(db, storage);
+  // The index alone after the image, as that version left it.
+  const { snapshotChunks } = db;
+  db.snapshotChunks = () => {
+    throw new Error('quota: no room');
+  };
+  db.run('create index on t (e) @hnsw(cosine)');
+  await persist(db, storage);
+  db.snapshotChunks = snapshotChunks;
+  assert.equal(await writesKept(storage, kind), 1);
+  if (kind === 'sql') storage.db.exec(`UPDATE "${storage.tables()[0]}" SET image = 1 WHERE image`);
+  else {
+    const record = await storage.get('fennec:meta');
+    await storage.put('fennec:meta', { ...record, image: record.image.slice(0, 2) });
+  }
+  const again = await waking(storage, clock);
+  assert.equal(await writesKept(storage, kind), 0);
+  assert.equal(await graphsKept(storage, kind), 400);
+  assert.equal(due(again, storage), null);
+  assert.equal(due(await backAt(storage, clock), storage), null);
+});
+
+// The image a `compact` leaves holds no graph of an index made after it, in
+// the same flush or while one waits: it says none, and is owed the next.
+each('an index made after a compact in its flush is in the image after', async (make, kind) => {
+  const storage = make();
+  const clock = { now: T0 };
+  const db = await at(clock);
+  db.run('create collection t (n int, e vector<32>)');
+  db.run('put t $1', [vectors(400, 0)]);
+  await persist(db, storage);
+  db.run('compact t; create index on t (e) @hnsw(cosine)');
+  await persist(db, storage);
+  assert.equal(await graphsKept(storage, kind), 0);
+  assert.equal(due(db, storage), T0 + 60_000);
+  assert.equal(due(await backAt(storage, clock), storage), T0);
+  clock.now += 60_000;
+  assert.ok((await maintain(db, storage)).image > 0);
+  assert.equal(await graphsKept(storage, kind), 400);
+  assert.equal(due(db, storage), null);
+  // A `compact` alone leaves the graphs in its image, which owes nothing.
+  db.run('compact t');
+  await persist(db, storage);
+  assert.equal(await graphsKept(storage, kind), 400);
+  clock.now += 60_000;
+  assert.equal(due(db, storage), null);
+});
+
+// A write past a row's 2 MB is cut wherever that falls, so the row after may
+// begin inside a document. Read as records there, tabs were blocks in blocks,
+// and the opening that did so ended in a stack overflow; `\5\0\0` was an index
+// made, 700 000 times.
+each('a document that reads as records is none', async (make, kind) => {
+  const storage = make();
+  const db = await open();
+  db.run('create collection t (n int, s text)');
+  db.run('put t {n: 0, s: $1}', ['x'.repeat(10_000_000)]);
+  await persist(db, storage);
+  const before = await generation(storage, kind);
+  for (const [i, s] of ['\t', '\u0005\u0000\u0000'].entries()) {
+    db.run('put t {n: $1, s: $2}', [i + 1, s.repeat(2_200_000 / s.length)]);
+    await persist(db, storage);
+  }
+  assert.equal(await generation(storage, kind), before);
+  assert.equal(await writesKept(storage, kind), kind === 'sql' ? 4 : 34);
+  const again = await back(storage);
+  assert.equal(due(again, storage), null);
+  assert.deepEqual(again.rows('get t select n, s order n'), db.rows('get t select n, s order n'));
+});
+
 each('storage that fails part way through maintenance keeps the last whole database', async (make, kind) => {
   const count = (storage) => (kind === 'sql' ? storage.ops : storage.puts);
   let failed = 0;

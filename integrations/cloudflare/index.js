@@ -91,6 +91,50 @@ const BACKSTOP = 1;
 const FLOOR = 64 * 1024;
 
 /**
+ * What a row written costs in rows read: $1.00 a million against $0.001.
+ *
+ * A new image is worth its price once the openings since the last one have
+ * paid as much for the writes kept after it: rent, then buy. An opening
+ * reads a row for each flush of them, and links each vector they hold into
+ * its graph anew, 0.5 to 0.7 ms of 128 dimensions on Cloudflare, which the
+ * object's memory for as long, at $12.50 a million GB-seconds, makes a row
+ * read as well. An image is its rows, two for its table and one for the
+ * alarm that writes it. Where the object sleeps between its writes, the
+ * opening after the n-th pays n, and all of them so far n²/2, so the image
+ * is due at (`worth`)
+ *
+ *     n = sqrt(2 x 1000 x (its rows + 3)): 89, 110 and 134 at 1, 5 and 10 MB,
+ *
+ * where the two halves of the bill are equal and their sum the least it can
+ * be: a tenth of what the writes cost. Waited for until one opening alone
+ * cost as much as an image, 4 000 to 9 000 rows, the writes had outgrown half
+ * of it first (`FOLD`), and the openings were most of the bill.
+ *
+ * Only what an opening paid counts, so a database awake all day, whose rows
+ * nobody reads, writes no image for them: one stops it for 25 ms a megabyte,
+ * and the writes since still fold at `FOLD` whatever they cost. A month of
+ * updates of a kilobyte, each a flush, folded at half alone and now
+ * (`rows.mjs`; the updates' own rows are $0.0003, 0.003, 0.03 and 0.30 of it):
+ *
+ *     updates a day              10            100          1 000        10 000
+ *     asleep between,  1 MB  0.0005 0.0003  0.004 0.003  0.04 0.03    0.45 0.33
+ *                      5 MB  0.0010 0.0003  0.010 0.003  0.10 0.03    0.99 0.33
+ *                     10 MB  0.0016 0.0003  0.016 0.003  0.16 0.03    1.64 0.34
+ *     awake all day          0.0003 0.0003  0.003 0.003  0.03 0.03    0.30 0.30
+ *
+ * and an opening of 10 MB, which read up to 5 000 rows of writes, twice each
+ * then, some 30 ms on Cloudflare, reads 134 at most. The images are two or
+ * three a month at 10 updates a day; at 10 000, 108 a day of 1 MB and 75 of 10,
+ * which stop the database for 3 and 19 s of it. Awake all day, opened once
+ * each morning, one a day at most is owed for its price.
+ *
+ * The vectors the object linked itself count too: an opening that has
+ * thousands to link takes seconds, before it can say what it paid. Images
+ * owed for their price alone are `every` apart, a minute.
+ */
+const WRITTEN = 1000;
+
+/**
  * Per database, where it stands in storage and what waits to go there:
  * `image` and `log` its bytes (`pieces` their rows or values), `next`
  * the flush the writes drained since go out with, `flushing` the one under
@@ -185,9 +229,14 @@ async function loaded(fennec, storage, key) {
   if (!found) return null;
   const taken = await load(fennec, found.length, found.parts);
   fennec.journal();
+  const { at } = found;
+  // Vectors linked anew: those no graph of the image holds, or, written over
+  // ones it does, as many as the writes since could be.
+  const { vectors, within } = held(fennec, at.log);
+  const paid = at.pieces[1] + Math.max(vectors - at.graphs, within);
   // A last write cut short is cut off by the load: appended after, a write
   // would be read back as the rest of it, so the next flush is an image.
-  return { ...found.at, torn: taken < found.length, deadAtImage: 0 };
+  return { ...at, torn: taken < found.length, deadAtImage: 0, vectors, paid };
 }
 
 /**
@@ -291,23 +340,26 @@ const RELOAD_MAX = 16 << 20;
 /**
  * When `maintain` next has work for the database kept under `key`, in
  * milliseconds since the epoch, or null when it has none: now when an
- * image or a reload is owed, else the time the first row past its time
- * would be swept -- `grace` after it, and no sooner than `every` after the
+ * image or a reload is owed -- `every` after the last image where only its
+ * price owes one (`WRITTEN`) -- or the time the first row past its time
+ * would be swept, `grace` after it and no sooner than `every` after the
  * last sweep. Synchronous, and cheap enough to ask after every write: the
  * module's statistics and, for each collection whose rows expire, a step
  * of its index.
  */
 export function due(fennec, storage, options = {}) {
-  const { key = 'fennec', min = FLOOR } = options;
+  const { key = 'fennec' } = options;
   const s = kept.get(fennec);
   const ours = s?.key === key;
   if (ours && s.failed) return null;
   const now = clock(fennec);
+  let later = null;
   if (ours) {
-    const { image, reload } = owed(s, held(fennec), min);
-    if (image || (reload && !s.reloadAsked)) return now;
+    const { image, reload, at } = owed(s, held(fennec), now, options);
+    if (image || reload) return now;
+    later = at;
   }
-  return sweepAt(fennec, ours ? s : null, now, options);
+  return sooner(later, sweepAt(fennec, ours ? s : null, now, options));
 }
 
 /**
@@ -317,6 +369,10 @@ export function due(fennec, storage, options = {}) {
  * later than `every` after that. Resolves to the alarm set, or null when
  * nothing is due. Every `setAlarm` is a row written, so one set is moved
  * only when what is due cannot wait for it.
+ *
+ * An object calls it after a write, and once after `restore`: an opening
+ * that read more writes than an image is worth sets the alarm that writes
+ * one, where a database only read would pay for them at every opening.
  *
  * Called, it tells `persist` the object maintains its database from an
  * alarm: a request then folds the writes into an image only once they
@@ -341,8 +397,9 @@ export async function schedule(fennec, storage, options = {}) {
  * Keeps the database kept under `key`, from an alarm: deletes the rows past
  * their time by `grace` (60 s), `sweep` (10 000) at most, in statements of
  * ordinary deletes; writes a new image when the writes since the last one
- * reach half of it and `min` (64 KiB), or half of what storage holds is
- * dead and a mebibyte; and sets the alarm again for what comes due next.
+ * reach half of it and `min` (64 KiB), half of what storage holds is dead
+ * and a mebibyte, or the openings since paid its price (`WRITTEN`); and
+ * sets the alarm again for what comes due next.
  * Stores what it did, then resolves to `{swept, more, image, reload,
  * next, error}`: the rows deleted, whether more are past their time, the
  * image's bytes (0 when none was written), whether the module holds enough
@@ -360,14 +417,14 @@ export async function schedule(fennec, storage, options = {}) {
  * whole database, and this one has to be opened again and restored.
  */
 export async function maintain(fennec, storage, options = {}) {
-  const { min = FLOOR, every = EVERY } = options;
+  const { every = EVERY } = options;
   const [s] = stateOf(fennec, storage, options);
   if (s.failed) await refused(s);
   const now = clock(fennec);
   const swept = sweep(fennec, now, options);
   if (swept.expiring) s.sweptAt = now;
   take(fennec, s);
-  const { image, reload } = owed(s, held(fennec), min);
+  const { image, reload, at } = owed(s, held(fennec), now, options);
   if (image) whole(batch(s));
   let wrote = 0;
   if (s.next) {
@@ -378,7 +435,7 @@ export async function maintain(fennec, storage, options = {}) {
     if (!b.image) wrote = 0;
   } else await settled(s);
   if (reload) s.reloadAsked = true;
-  const next = swept.more ? now : sweepAt(fennec, s, now, options);
+  const next = swept.more ? now : sooner(image ? null : at, sweepAt(fennec, s, now, options));
   const done = { swept: swept.rows, more: swept.more, image: image ? wrote : 0, reload, next: null, error: null };
   // Asked even with nothing next: the alarm that rang is forgotten, or
   // `schedule` took it for one still set, and set none again. Its failure
@@ -395,6 +452,9 @@ export async function maintain(fennec, storage, options = {}) {
 }
 
 const clock = (fennec) => fennec.now?.() ?? Date.now();
+
+/** The sooner of two times, either of which may be null for never. */
+const sooner = (a, b) => (a === null ? b : b === null ? a : Math.min(a, b));
 
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -413,36 +473,52 @@ function time(text) {
   return Date.parse(`${sign}${wide[2].padStart(6, '0')}${text.slice(wide[0].length - 1)}`);
 }
 
-/** The record bytes the module holds, and those of versions no read reaches. */
-function held(fennec) {
-  let bytes = 0;
-  let dead = 0;
+/**
+ * The record bytes the module holds, those of versions no read reaches, the
+ * vectors in its indexes, and how many of them `log` bytes of writes could
+ * be, were they all documents of that index's: how many they are, nothing
+ * says.
+ */
+function held(fennec, log = 0) {
+  const mem = { bytes: 0, dead: 0, vectors: 0, within: 0 };
   for (const c of fennec.stats?.() ?? []) {
-    bytes += c.bytes;
-    dead += c.dead_bytes;
+    mem.bytes += c.bytes;
+    mem.dead += c.dead_bytes;
+    for (const { count, dim } of c.vector_indexes ?? []) {
+      if (count === 0) continue;
+      mem.vectors += count;
+      mem.within += Math.min(count, Math.floor(log / Math.max(4 * dim, (c.bytes - c.dead_bytes) / c.documents)));
+    }
   }
-  return { bytes, dead };
+  return mem;
 }
 
+/** What an opening pays for the writes after the image, in rows read, for a new one to be worth its price (`WRITTEN`). */
+const worth = (s) => Math.sqrt(2 * WRITTEN * (s.sql ? s.pieces[0] + 3 : 2 * s.pieces[0] + 2));
+
 /**
- * Whether an image is owed, and a reload, for the module's record bytes
- * `mem`. What storage holds dead is the module's dead less what the stored
- * image left out: an image holds the live records alone, and every write
- * after it lands in the module and in storage alike.
+ * Whether an image is owed, and a reload, for what the module holds
+ * (`mem`), and when an image will be that only its price owes yet (`at`,
+ * null when it does not). What storage holds dead is the module's dead less
+ * what the stored image left out: an image holds the live records alone,
+ * and every write after it lands in the module and in storage alike.
  */
-function owed(s, mem, min) {
+function owed(s, mem, now, { min = FLOOR, every = EVERY }) {
   const log = s.log + (s.next?.logBytes ?? 0);
   const dead = Math.max(0, mem.dead - s.deadAtImage);
   const reload = mem.dead >= Math.min(Math.max(mem.bytes * RELOAD_SHARE, RELOAD_MIN), RELOAD_MAX);
+  const paid = s.paid + Math.max(0, mem.vectors - s.vectors);
+  const at = paid >= worth(s) ? Math.max(now, s.imagedAt + every) : null;
   const image =
     !!s.next?.image ||
     s.torn ||
     log >= Math.max(min, s.image * LOG_SHARE) ||
     dead >= Math.max(DEAD_MIN, (s.image + log) * DEAD_SHARE) ||
+    at === now ||
     // Restored from an image and the writes after it, a module holds
     // those writes' dead versions again: the reload needs a new image.
     (reload && !s.reloadAsked && log > 0);
-  return { image, reload: reload && !s.reloadAsked };
+  return { image, reload: reload && !s.reloadAsked, at };
 }
 
 /**
@@ -700,11 +776,45 @@ export async function takeFrom(fennec, storage, bucket, object, options = {}) {
 const HEAD = 8 + 17;
 
 /**
- * The kind of the record that says which history a database's writes are
- * of, and the bit of a kind that says its record carries a checksum.
+ * The file's records met here, `[kind][collection][length]` and a body, by
+ * kind (`REC_*` in crates/fennec-core/src/engine.rs): an index made over a
+ * collection already there, the history a database's writes are of, a block
+ * of other records. A kind's high bit says its record carries a checksum,
+ * four bytes after a claim of one to four, by the two bits under it, which
+ * the length counts.
  */
+const INDEXED = 5;
 const HISTORY = 8;
+const BLOCK = 9;
 const CHECKED = 0x80;
+const kindOf = (b) => (b & CHECKED ? b & 0x1f : b);
+const claimOf = (b) => (b & CHECKED ? 5 + ((b >> 5) & 3) : 0);
+
+/**
+ * Whether a write among `bytes`, records as the module drained them, made an
+ * index over rows already there, by itself or in a block. Asked at every
+ * flush, so it reads the records' heads with nothing made for them: 10 ns a
+ * record, where a function that answered each number and where it ends took
+ * 500. Of drained writes alone, never of a stored row: that one may begin
+ * inside a record, whose bytes read as heads -- tabs, say, blocks in blocks --
+ * overflowed the stack. A block holds no other, and nothing past its end is
+ * read as its.
+ */
+function indexes(bytes, at = 0, end = bytes.length, inBlock = false) {
+  while (at < end) {
+    const kind = bytes[at++];
+    // The collection, passed over, then the length: seven bits a byte, the
+    // last byte under 128.
+    while (bytes[at++] >= 128);
+    let length = 0;
+    for (let m = 1, b = 128; b >= 128; m *= 128) length += ((b = bytes[at++]) & 127) * m;
+    const body = at;
+    at += length;
+    if (kindOf(kind) === INDEXED) return true;
+    if (kindOf(kind) === BLOCK && !inBlock && indexes(bytes, body, Math.min(end, at - claimOf(kind)), true)) return true;
+  }
+  return false;
+}
 
 /**
  * An image's parts with the fork the database took as it was taken in: the
@@ -735,9 +845,9 @@ function withFork(part, fork) {
   const sums = (part[HEAD] & CHECKED) !== 0;
   const lineage = [];
   let rest = HEAD;
-  if ((sums ? part[HEAD] & 0x1f : part[HEAD]) === HISTORY) {
-    // The kind, the collection it is of (none), the length; then whether it
-    // follows a primary, how many histories, and `[id][from]` for each.
+  if (kindOf(part[HEAD]) === HISTORY) {
+    // Of no collection; its body whether the database follows a primary,
+    // how many histories, and `[id][from]` for each.
     let at = HEAD + 2;
     const number = () => {
       for (let n = 0, m = 1; ; m *= 128) {
@@ -749,7 +859,7 @@ function withFork(part, fork) {
     const length = number();
     rest = at + length;
     if (part[at++] !== 0) fork.followed = true;
-    for (let n = number(); n > 0; n--) {
+    for (let left = number(); left > 0; left--) {
       at += 8;
       lineage.push([view.getBigUint64(at - 8, true), number()]);
     }
@@ -814,6 +924,11 @@ function state(fennec, storage, key) {
     // object sets an alarm for it (`schedule`), which moves the fold out
     // of requests.
     deadAtImage: 0, sweptAt: -Infinity, reloadAsked: false, alarmed: false,
+    // And whether the next one's price is paid (`worth`): the rows and vectors
+    // of writes after the image the opening read and linked, the vectors in
+    // the indexes at that opening or as the image was taken, those in the
+    // image's graphs, and when this object wrote it.
+    paid: 0, vectors: 0, graphs: 0, imagedAt: -Infinity,
   };
 }
 
@@ -928,13 +1043,16 @@ function kick(s) {
   const run = (async () => {
     if (s.failed) throw failure(s);
     absorb(s.fennec, () => b);
-    const fold = s.alarmed ? BACKSTOP : FOLD;
-    if (s.torn || (b.image === null && s.log + b.logBytes > Math.max(s.image * fold, FLOOR))) whole(b);
+    if (s.torn || (b.image === null && folds(s, b))) whole(b);
     // Writes may follow the generation this state stored or restored --
     // none before its first image, and not one a crash cut, whose torn
     // write the next would be read back as the rest of.
     const appendable = s.gen !== null && !s.torn;
+    const asked = b.image !== null;
     const n = s.sql ? flushRows(s, b, appendable) : await flushValues(s, b, appendable);
+    // The module had no room for the image: its price does not ask for it
+    // again at every flush, but once an opening has paid it anew.
+    if (asked && b.image === null) Object.assign(s, { paid: 0, vectors: held(s.fennec).vectors });
     await s.storage.sync?.();
     return n;
   })();
@@ -947,6 +1065,23 @@ function kick(s) {
     s.flushing = null;
     kick(s);
   });
+}
+
+/**
+ * Whether the writes in `b` go out as a new image rather than after the one
+ * stored: they outgrow it, by whom the object lets write its images; or the
+ * opening paid an image's price, and no alarm writes one; or one of them
+ * made a vector index over rows already there. No image holds that index's
+ * graph, and until one does each opening links every vector in it again:
+ * 4.3 s over 10 000, 16 over 20 000 on Cloudflare, 0.3 once an image was
+ * written. So that one waits for no alarm: an object reset before it rang
+ * would take as long to say so.
+ */
+function folds(s, b) {
+  if (s.log + b.logBytes > Math.max(s.image * (s.alarmed ? BACKSTOP : FOLD), FLOOR)) return true;
+  if (!s.alarmed && s.paid >= worth(s)) return true;
+  for (const bytes of b.log) if (indexes(bytes)) return held(s.fennec).vectors - s.vectors >= worth(s);
+  return false;
 }
 
 /**
@@ -974,12 +1109,13 @@ function snapshot(fennec, b) {
 }
 
 /**
- * The image a flush writes, the dead record bytes the module holds that it
- * leaves out, and the writes that follow it. An image taken now holds the
- * live records alone, so every dead byte the module holds is one storage
- * no longer does; a `compact`'s has its collections' dead taken out of the
- * module too, and leaves the rest in the image, so storage holds what the
- * module does.
+ * The image a flush writes, the writes that follow it, and where the module
+ * stands as it is taken (`as`): the dead record bytes the image leaves out,
+ * and the vectors in the graphs it holds. An image taken now holds the live
+ * records alone, so every dead byte the module holds is one storage no
+ * longer does; a `compact`'s has its collections' dead taken
+ * out of the module too, and leaves the rest in the image, so storage holds
+ * what the module does.
  *
  * Null where the module has no room for the image taken now (no room for
  * a graph's record) and the writes can follow the generation stored
@@ -994,9 +1130,16 @@ function imageOf(s, b, appendable) {
   // The writes the image holds, kept beside it until it is taken.
   absorb(s.fennec, () => b);
   const own = (parts) => (s.fork ? forked(parts, s.fork) : parts);
-  if (b.image !== true) return [own([b.image]), 0, b.log, b.logBytes];
   // Read before the snapshot, which takes the database as it stands.
-  const { dead } = held(s.fennec);
+  const { dead, vectors } = held(s.fennec);
+  const as = { deadAtImage: dead, graphs: vectors };
+  if (b.image !== true) {
+    // An index made since the `compact`, in what it drained with it or
+    // after, is in no graph of that image: none is counted then, which owes
+    // the next one.
+    const made = indexes(b.image, HEAD) || b.log.some((bytes) => indexes(bytes));
+    return [own([b.image]), b.log, b.logBytes, { ...as, deadAtImage: 0, graphs: made ? 0 : vectors }];
+  }
   let parts;
   try {
     parts = snapshot(s.fennec, b);
@@ -1005,8 +1148,11 @@ function imageOf(s, b, appendable) {
     b.image = null;
     return null;
   }
-  return [own(parts), dead, [], 0];
+  return [own(parts), [], 0, as];
 }
+
+/** `s` standing at the image just written: `at` where it is in storage, `as` the module as it was taken. */
+const imaged = (s, at, as) => Object.assign(s, at, as, { vectors: as.graphs, torn: false, paid: 0, imagedAt: clock(s.fennec) });
 
 /**
  * Cuts what it is handed into pieces of at most `size` -- `hint` bytes in
@@ -1063,7 +1209,9 @@ function generations(sql, key) {
 
 /**
  * Rows of `parts` into table `t`, after the `at` bytes it holds: the
- * image's (`image` 1) or the writes' (0). Returns how many, and their bytes.
+ * writes' (`image` 0) or the image's, `image` then one more than the vectors
+ * in its graphs, by which an opening knows how many it linked itself; a
+ * version before this one wrote 1. Returns how many rows, and their bytes.
  *
  * A row's id is where its bytes end, so the last one says how much there is
  * to load (`keptRows`). Asked of the rows themselves, the length read every
@@ -1096,7 +1244,8 @@ function flushRows(s, b, appendable) {
   }
   if (b.logBytes === 0) return 0;
   const [rows] = storage.transactionSync(() => insert(sql, table(key, s.gen), 0, b.log, s.piece, s.image + s.log, b.logBytes));
-  Object.assign(s, { log: s.log + b.logBytes, pieces: [s.pieces[0], s.pieces[1] + rows] });
+  s.log += b.logBytes;
+  s.pieces[1] += rows;
   return b.logBytes;
 }
 
@@ -1104,7 +1253,7 @@ function flushRows(s, b, appendable) {
  * A new generation in one transaction: the table made and filled, the
  * ones before dropped. Storage that stops part way holds the one before.
  */
-function imageRows(s, [parts, deadAtImage, after, afterBytes]) {
+function imageRows(s, [parts, after, afterBytes, as]) {
   const { storage, key } = s;
   const { sql } = storage;
   const at = storage.transactionSync(() => {
@@ -1112,12 +1261,12 @@ function imageRows(s, [parts, deadAtImage, after, afterBytes]) {
     const gen = (before.at(-1) ?? 0) + 1;
     const t = table(key, gen);
     sql.exec(`CREATE TABLE ${t} (id INTEGER PRIMARY KEY, image INTEGER NOT NULL, data BLOB NOT NULL)`);
-    const [images, image] = insert(sql, t, 1, parts, s.piece, 0);
+    const [images, image] = insert(sql, t, 1 + as.graphs, parts, s.piece, 0);
     const [logs, log] = insert(sql, t, 0, after, s.piece, image, afterBytes);
     for (const g of before) sql.exec(`DROP TABLE ${table(key, g)}`);
-    return { gen, image, log, pieces: [images, logs], deadAtImage };
+    return { gen, image, log, pieces: [images, logs] };
   });
-  Object.assign(s, at, { torn: false });
+  imaged(s, at, as);
   return at.image + at.log;
 }
 
@@ -1160,10 +1309,11 @@ function keptRows(sql, key) {
   const at = { gen };
   // Read a row at a time, each copied into the module as it comes.
   const parts = function* () {
-    Object.assign(at, { image: 0, log: 0, pieces: [0, 0] });
+    Object.assign(at, { image: 0, log: 0, pieces: [0, 0], graphs: 0 });
     for (const [image, data] of sql.exec(`SELECT image, data FROM ${t} ORDER BY id`).raw()) {
       at[image ? 'image' : 'log'] += data.byteLength;
       at.pieces[image ? 0 : 1]++;
+      if (image) at.graphs = image - 1;
       yield data;
     }
   };
@@ -1223,21 +1373,23 @@ async function flushValues(s, b, appendable) {
   }
   if (b.logBytes === 0) return 0;
   const log = await putAll(storage, key, s.gen, 'l', s.pieces[1], b.log, s.piece, b.logBytes);
-  const record = { v: 1, gen: s.gen, image: [s.pieces[0], s.image], log: [log[0], s.log + log[1]] };
+  const record = { v: 1, gen: s.gen, image: [s.pieces[0], s.image, s.graphs], log: [log[0], s.log + log[1]] };
   await storage.put(meta(key), record);
   Object.assign(s, { log: record.log[1], pieces: [s.pieces[0], log[0]] });
   return log[1];
 }
 
 /** The next generation, its image and the writes after it, then the record naming it. */
-async function imageValues(s, [parts, deadAtImage, after, afterBytes]) {
+async function imageValues(s, [parts, after, afterBytes, as]) {
   const { storage, key } = s;
   const gen = s.gen + 1;
   const image = await putAll(storage, key, gen, 'i', 0, parts, s.piece);
   const log = await putAll(storage, key, gen, 'l', 0, after, s.piece, afterBytes);
-  await storage.put(meta(key), { v: 1, gen, image, log });
+  // The vectors in the image's graphs beside its pieces and bytes, as a row's
+  // `image` says them (`insert`): a version before this one wrote the two.
+  await storage.put(meta(key), { v: 1, gen, image: [...image, as.graphs], log });
   const before = s.gen;
-  Object.assign(s, { gen, image: image[1], log: log[1], pieces: [image[0], log[0]], torn: false, deadAtImage });
+  imaged(s, { gen, image: image[1], log: log[1], pieces: [image[0], log[0]] }, as);
   // What the generation before held is nothing now: let it go.
   if (before > 0) await drop(storage, key, before);
   return image[1] + log[1];
@@ -1273,7 +1425,7 @@ async function keptValues(storage, key) {
       }
     }
   };
-  return { length: image[1] + log[1], parts, at: { gen, image: image[1], log: log[1], pieces: [image[0], log[0]] } };
+  return { length: image[1] + log[1], parts, at: { gen, image: image[1], log: log[1], pieces: [image[0], log[0]], graphs: image[2] ?? 0 } };
 }
 
 /**

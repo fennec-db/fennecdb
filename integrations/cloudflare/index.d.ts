@@ -86,7 +86,7 @@ export interface MaintenanceOptions extends Options {
   every?: number;
   /** Rows a `maintain` deletes at most, the rest left to the next alarm: 10 000. */
   sweep?: number;
-  /** Bytes the writes since the image reach before an image is worth writing: 64 KiB, as `checkpoint`'s. */
+  /** Bytes the writes since the image reach before their size owes another: 64 KiB, as `checkpoint`'s. */
   min?: number;
 }
 
@@ -115,9 +115,10 @@ export interface Maintained {
 
 /**
  * When `maintain` next has work, in milliseconds since the epoch: now when
- * an image or a reload is owed, else when the first row past its time is
- * `grace` past it (no sooner than `every` after the last sweep); null when
- * nothing will be.
+ * an image or a reload is owed, `every` after the last image where only what
+ * openings paid owes one, or when the first row past its time is `grace` past
+ * it (no sooner than `every` after the last sweep); null when nothing will
+ * be.
  */
 export function due(fennec: Fennec<any>, storage: Storage, options?: MaintenanceOptions): number | null;
 
@@ -125,20 +126,23 @@ export function due(fennec: Fennec<any>, storage: Storage, options?: Maintenance
  * Sets the object's alarm once `maintain` comes due, `quiet` after now at
  * the soonest (5 000 ms), unless one is set no later than `every` after
  * that: `setAlarm` is a row written. Resolves to the alarm set, or null
- * when nothing is due. Call it after a write. Called, a request folds the
- * writes into an image only once they outgrow the whole image, where it
- * did at half: `maintain` writes that image.
+ * when nothing is due. Call it after a write, and once after `restore`: an
+ * opening that read more writes than an image is worth sets the alarm that
+ * writes one, where a database only read would read them at every opening.
+ * Called, a request folds the writes into an image only once they outgrow
+ * the whole image, where it did at half: `maintain` writes that image.
  */
 export function schedule(fennec: Fennec<any>, storage: Storage, options?: MaintenanceOptions & { quiet?: number }): Promise<number | null>;
 
 /**
  * An alarm's work: deletes the rows past their time by `grace`, `sweep` at
  * most; writes a new image once the writes since the last reach half of
- * it (and `min`), or half of what storage holds is dead (and 1 MiB);
- * stores both; and sets the alarm again for what comes due next. Rejects
- * as `persist` does when storage fails, and the database must then be
- * opened again (`release`); an alarm it could not set is `error`, not a
- * rejection.
+ * it (and `min`), half of what storage holds is dead (and 1 MiB), or an
+ * opening read as many of them as an image is worth, 89 to 134 rows for a
+ * database of 1 to 10 MB; stores it all; and sets the alarm again for what
+ * comes due next. Rejects as `persist` does when storage fails, and the
+ * database must then be opened again (`release`); an alarm it could not set
+ * is `error`, not a rejection.
  */
 export function maintain(fennec: Fennec<any>, storage: Storage, options?: MaintenanceOptions): Promise<Maintained>;
 
