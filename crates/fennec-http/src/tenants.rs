@@ -4297,11 +4297,16 @@ fn passed_over(device: u32, dir: &Path, file: &str, name: &str) {
 mod tests {
     use super::*;
 
+    /// A directory of the caller's own, by a count beside the clock: a Mac's
+    /// clock steps by the microsecond, and two threads asking under one tag
+    /// in the same one were given one directory.
     pub(super) fn scratch(tag: &str) -> PathBuf {
+        static MADE: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "fennec-registry-{tag}-{}-{}",
+            "fennec-registry-{tag}-{}-{}-{}",
             std::process::id(),
-            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos(),
+            MADE.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         dir
