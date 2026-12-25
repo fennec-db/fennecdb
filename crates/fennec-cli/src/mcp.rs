@@ -12,7 +12,8 @@
 //! token comes from the environment, `FENNEC_TOKEN`, never from argv, which
 //! `ps` shows.
 
-use crate::exit::Code;
+use crate::exit::{self, Code};
+use fennec_abi::given;
 use fennec_http::mcp;
 use std::io;
 use std::sync::{Arc, RwLock};
@@ -30,8 +31,8 @@ answer a line on stdout, logs on stderr.
                           stood when the session began, beside a server
     --write               the write tool: put, insert, set and del
     --memory <collection> remember, recall and forget, in this collection
-    --max-rows <n>        the most rows a tool answers; past it the call is
-                          refused, never cut  default: 100
+    --max-rows <n>        the most rows a tool answers, 1 to 10000; past it
+                          the call is refused, never cut  default: 100
     --max-bytes <size>    the most bytes a tool answers  default: 64K
   --url <url>             a server started with --mcp: its endpoint,
                           http://127.0.0.1:8080/_mcp, or /t/<tenant>/_mcp. The
@@ -44,6 +45,11 @@ answer a line on stdout, logs on stderr.
 
 Claude Code: claude mcp add fennecdb -- fennec mcp --file notes.fennec --memory memories
 ";
+
+fn fail(msg: &str) -> ! {
+    eprintln!("fennec mcp: {msg}");
+    exit::now(Code::Refused);
+}
 
 pub fn main(args: &[String]) -> Code {
     let mut file: Option<String> = None;
@@ -66,73 +72,69 @@ pub fn main(args: &[String]) -> Code {
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
-        let mut value = || -> Option<String> {
+        if let Some(refused) = given::again(args, i, &[given::ONE_CA]) {
+            fail(&refused);
+        }
+        // No flag here has a use for an empty value: `--token-env ''` was a
+        // session with no token.
+        let mut value = || -> String {
             i += 1;
-            args.get(i).cloned()
+            let own = |word: &str| given::lists(USAGE, word);
+            given::value(args, i, flag, "fennec mcp", own)
+                .and_then(|v| given::filled(flag, &v).map(|()| v))
+                .unwrap_or_else(|e| fail(&e))
         };
-        let ok = match flag {
+        match flag {
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Code::Ok;
             }
-            "--file" => value().map(|v| file = Some(v)).is_some(),
-            "--url" => value().map(|v| url = Some(v)).is_some(),
+            "--file" => {
+                let path = value();
+                let instead = "a session is over a database on disk: name one";
+                given::on_disk(flag, &path, instead).unwrap_or_else(|e| fail(&e));
+                file = Some(path);
+            }
+            "--url" => url = Some(value()),
             "--tls-ca" => {
                 url_flag = Some("--tls-ca");
-                value().map(|v| tls_ca = Some(v)).is_some()
+                tls_ca = Some(value());
             }
             "--token-env" => {
                 url_flag = Some("--token-env");
-                value().map(|v| token_env = v).is_some()
+                token_env = value();
             }
-            "--read-only" => {
-                read_only = true;
-                true
-            }
+            "--read-only" => read_only = true,
             "--write" => {
                 local_flag = Some("--write");
                 opts.write = true;
-                true
             }
             "--memory" => {
                 local_flag = Some("--memory");
-                value().map(|v| opts.memory = Some(v)).is_some()
+                let c = value();
+                mcp::memory_named(flag, &c).unwrap_or_else(|e| fail(&e));
+                opts.memory = Some(c);
             }
             "--max-rows" => {
                 local_flag = Some("--max-rows");
-                value()
-                    .and_then(|v| v.parse::<usize>().ok().filter(|n| *n > 0))
-                    .map(|n| opts.max_rows = n.min(10_000))
-                    .is_some()
+                opts.max_rows = mcp::rows(flag, &value()).unwrap_or_else(|e| fail(&e));
             }
             "--max-bytes" => {
                 local_flag = Some("--max-bytes");
-                value()
-                    .and_then(|v| fennec_http::quota::size(&v).filter(|n| *n > 0))
-                    .map(|n| opts.max_bytes = n as usize)
-                    .is_some()
+                let v = value();
+                opts.max_bytes = match fennec_http::quota::size(&v) {
+                    Some(n) if n > 0 => n as usize,
+                    _ => fail(&format!(
+                        "--max-bytes expects a size above 0 (64K, 2M, bytes), got `{v}`"
+                    )),
+                };
             }
             other => {
                 eprintln!("fennec mcp: unknown option `{other}`\n\n{USAGE}");
                 return Code::Refused;
             }
-        };
-        if !ok {
-            eprintln!("fennec mcp: {flag} expects a value\n\n{USAGE}");
-            return Code::Refused;
         }
         i += 1;
-    }
-    if let Some(m) = &opts.memory {
-        let ok = m
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphabetic() || c == '_')
-            && m.chars().all(|c| c.is_alphanumeric() || c == '_');
-        if !ok {
-            eprintln!("fennec mcp: --memory names a collection, and `{m}` is not a name");
-            return Code::Refused;
-        }
     }
     // Every refusal of the line before `--tls-ca`'s file is read: one
     // of `--file` and `--url`, the flags each takes, the URL.
@@ -165,7 +167,7 @@ pub fn main(args: &[String]) -> Code {
                 );
                 return Code::Refused;
             }
-            let token = std::env::var(&token_env).ok().filter(|t| !t.is_empty());
+            let token = given::token(&token_env).unwrap_or_else(|e| fail(&e));
             match mcp::bridge::Upstream::parse(&url, token) {
                 Ok(up) => Session::Server(url, up),
                 Err(e) => {

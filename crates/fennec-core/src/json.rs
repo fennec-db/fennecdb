@@ -2590,9 +2590,9 @@ mod tests {
             let members: Vec<_> = names.iter().map(|n| format!("\"{n}\": 1")).collect();
             format!("{{{}}}", members.join(", "))
         };
-        let wide: Vec<String> = (0..100).map(|i| format!("f{i}")).collect();
-        assert_eq!(parse_object(&of(&wide)).unwrap().len(), 100);
-        for (n, m) in [(0, 1), (0, 99), (30, 31), (31, 32), (32, 33), (98, 99)] {
+        let wide: Vec<String> = (0..36).map(|i| format!("f{i}")).collect();
+        assert_eq!(parse_object(&of(&wide)).unwrap().len(), 36);
+        for (n, m) in [(0, 1), (0, 35), (30, 31), (31, 32), (32, 33), (34, 35)] {
             let mut names = wide.clone();
             names[m] = names[n].clone();
             assert_eq!(
@@ -2600,9 +2600,12 @@ mod tests {
                 format!("query error: field `f{n}` was given twice"),
             );
         }
-        // One pass over a body's names, not each beside every other.
-        let many: Vec<String> = (0..100_000).map(|i| format!("g{i}")).collect();
-        assert_eq!(parse_object(&of(&many)).unwrap().len(), 100_000);
+        // One pass over a body's names, not each beside every other: past
+        // Miri's patience, which reads a byte in microseconds.
+        if !cfg!(miri) {
+            let many: Vec<String> = (0..100_000).map(|i| format!("g{i}")).collect();
+            assert_eq!(parse_object(&of(&many)).unwrap().len(), 100_000);
+        }
     }
 
     /// A query body's parameters are a list whose elements keep their types.

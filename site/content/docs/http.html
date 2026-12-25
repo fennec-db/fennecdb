@@ -408,7 +408,8 @@ waits for it as after the first answer.</p>
   <code>compact</code> — which cannot be put back — does not; a read ignores
   it. An answer over 64 KB is kept as its status and a note.</li>
   <li>Keys are kept for <code>--idempotency-ttl</code> seconds, a day unless
-  given, in a <code>_idempotency</code> collection, the
+  given and 1 at least -- <code>0</code> is refused, since a key kept for no
+  time makes no write once -- in a <code>_idempotency</code> collection, the
   <a href="/docs/http-access#own-collections">server's own</a>: no rule
   reaches it, no statement changes it, and the change stream leaves it
   out. Its <code>at</code> is <a href="/docs/fennecql-indexes#ttl"><code>@ttl</code></a>:

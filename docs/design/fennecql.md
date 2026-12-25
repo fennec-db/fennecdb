@@ -131,8 +131,8 @@ beside every other -- 47 s of a thread for the 100 000 keys of 1 MB -- are
 looked up past 32 of them too, 0.1 s (`query::Met`). A document's key is moved out of its
 token now where it was copied, which paid for most of it: `ql-parse` counts
 0.2% more instructions than before the change (149 490 455 to 149 788 033
-for 200 rounds of its texts, callgrind, aarch64 musl), a `put` of 1 to 10
-fields 2 to 9% fewer, one of 40 22% more, and the module is 3.4 KB more, 1.5
+for 200 rounds of its texts, callgrind, aarch64 musl), a `put` of 1 to 16
+fields 4 to 9% fewer, one of 17 to 100 5 to 13% more, and the module is 3.4 KB more, 1.5
 KB of it by brotli.
 
 `create table` reads SQL's column words as they come, and refuses what

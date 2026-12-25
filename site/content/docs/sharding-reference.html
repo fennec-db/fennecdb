@@ -429,20 +429,20 @@ it.</p>
 <tr><td><code>--tls-cert &lt;pem&gt;</code></td><td>Serves clients HTTPS alone, with this certificate chain: the router's certificate first, then its intermediates. Needs <code>--tls-key</code>, both or neither; a file that cannot be read or parsed, or a key that is not the certificate's, is refused at the start. A plain HTTP request is answered 400, naming <code>https://</code>. Read again as the files change, as a node reads them, so a renewed certificate needs no restart; a renewal that cannot be served keeps the old certificate and is counted in <code>fennec_router_tls_reloads_total{outcome="failed"}</code> (<a href="server.html#tls">HTTPS</a>).</td></tr>
 <tr><td><code>--tls-key &lt;pem&gt;</code></td><td>The private key of that certificate, PKCS#8, PKCS#1 or SEC1. The router ends the clients' TLS with it; what the router dials itself does not need it.</td></tr>
 <tr><td><code>--tls-ca &lt;pem&gt;</code></td><td>The CAs every <code>https://</code> the router dials is held to &mdash; its nodes, a region's routers, <code>--replica-of</code> and <code>--global</code> &mdash; in place of Mozilla's roots, which it trusts without the flag. A file that cannot be read, or holds no certificate, is refused at the start (<a href="#https-nodes">Nodes that serve HTTPS</a>).</td></tr>
-<tr><td><code>--http-cors &lt;origin&gt;</code></td><td><code>Access-Control-Allow-Origin</code> on every answer the router gives, its own and the nodes' it forwards, whose CORS headers it replaces, and a browser's preflight answered here (<a href="#cors">the router's CORS rule</a>).</td></tr>
+<tr><td><code>--http-cors &lt;origin&gt;</code></td><td><code>Access-Control-Allow-Origin</code>, one origin or <code>*</code> for every one, on every answer the router gives, its own and the nodes' it forwards, whose CORS headers it replaces, and a browser's preflight answered here (<a href="#cors">the router's CORS rule</a>).</td></tr>
 <tr><td><code>--studio</code></td><td>Serves fennec studio, the admin pages, at <code>/_studio/</code>: a tenant's collections and rows in a browser, through this router, with the token pasted in. Keep it on a private network. Off by default.</td></tr>
 <tr><td><code>--entry-token &lt;value&gt;</code></td><td>The global entry's <code>ENTRY_TOKEN</code>: a request whose <code>Fennec-Client</code> header carries the entry's mark for its address, made within 60 s of this clock, is that client's (<a href="sharding-entry.html#global-entry">One URL for every region</a>). Past loopback 32 bytes at least.</td></tr>
 <tr><td><code>--audit &lt;path&gt;</code></td><td>Appends a JSON line to this file for each request refused for its token and each <code>/_shard/</code> request that changes something.</td></tr>
 <tr><td><code>--auth-delay &lt;ms&gt;</code></td><td>How long a request refused for its token waits, doubled for each one from the same address within a minute, 5 s at most; 0 turns it off. An IPv6 address counts as its /64. Default <code>100</code>.</td></tr>
-<tr><td><code>--max-connections &lt;n&gt;</code></td><td>Ceiling on concurrent connections. Default <code>1000</code>.</td></tr>
-<tr><td><code>--max-body &lt;MiB&gt;</code></td><td>Request body ceiling. Default <code>64</code>.</td></tr>
+<tr><td><code>--max-connections &lt;n&gt;</code></td><td>Ceiling on concurrent connections; <code>0</code> for none. Default <code>1000</code>.</td></tr>
+<tr><td><code>--max-body &lt;MiB&gt;</code></td><td>Request body ceiling, 1 at least. Default <code>64</code>.</td></tr>
 <tr><td><code>--http-max-answer-bytes &lt;size&gt;</code></td><td>The most bytes of a node's answer it reads whole to forward: past it the answer is copied to the client as it comes, never held whole. A size, <code>256M</code> or bytes; <code>0</code> for none. Default <code>256M</code>, a node's own default.</td></tr>
 <tr><td><code>--header-timeout &lt;s&gt;</code></td><td>A client's request must come within it of its first byte, and a second more for each KiB that came, head and body alike. Else the router answers 408, sends nothing on and closes the connection (0 = only the 60 s a read). Default <code>10</code>.</td></tr>
 <tr><td><code>--write-timeout &lt;s&gt;</code></td><td>The longest a write to a client &mdash; an answer, or a node's stream relayed to it &mdash; waits for it to take any of it: a client that reads nothing is let go within twice this (0 = never). Default <code>30</code>.</td></tr>
 <tr><td><code>--upstream-timeout &lt;s&gt;</code></td><td>Connect and read bound towards a node; to an <code>https://</code> node the TLS handshake is part of the connect, within the same bound. Default <code>60</code>.</td></tr>
 <tr><td><code>--fanout-timeout &lt;s&gt;</code></td><td>The longest a query across tenants runs, every call to a node within it; a request may ask for less (<code>timeout_ms</code>) (<a href="sharding-tenants.html#across-tenants">A query across tenants</a>). Default <code>30</code>.</td></tr>
-<tr><td><code>--fanout-max-rows &lt;n&gt;</code></td><td>Rows such a query gathers from its tenants at most: past it the query is refused (413), never answered with what fitted. Default <code>100000</code>.</td></tr>
-<tr><td><code>--fanout-max-bytes &lt;MiB&gt;</code></td><td>Bytes of the tenants' answers it gathers at most, refused past it likewise. Default <code>64</code>.</td></tr>
+<tr><td><code>--fanout-max-rows &lt;n&gt;</code></td><td>Rows such a query gathers from its tenants at most, 1 at least: past it the query is refused (413), never answered with what fitted. Default <code>100000</code>.</td></tr>
+<tr><td><code>--fanout-max-bytes &lt;MiB&gt;</code></td><td>Bytes of the tenants' answers it gathers at most, 1 at least, refused past it likewise. Default <code>64</code>.</td></tr>
 <tr><td><code>--fanout-concurrency &lt;n&gt;</code></td><td>Calls to the nodes it has out at once, the tenants taken node by node in turn. Default <code>16</code>.</td></tr>
 <tr><td><code>--replicas</code></td><td>Gives each tenant created on a node in no pair a replica on another node of its region &mdash; one in another zone first, then the one holding the fewest. The nodes need <code>--replication-token</code>, the same one (<a href="sharding-failover.html#replicas-of-their-own">Replicas of their own</a>). Off by default.</td></tr>
 <tr><td><code>--default-region &lt;name&gt;</code></td><td>The region a tenant created naming neither a region nor a node is placed in. Without it, such a tenant goes to the node with the fewest bytes whatever its region (<a href="sharding-regions.html#regions">Regions</a>).</td></tr>
@@ -464,6 +464,15 @@ it.</p>
 </tbody>
 </table>
 </div>
+
+<p>A flag given twice takes its last value, but for <code>--global</code> and
+<code>--otlp-header</code>, which add one more, and <code>--audit</code>,
+<code>--http-cors</code> and <code>--tls-ca</code>, which hold one thing and are
+refused a second time. A flag standing where another's value was left out
+(<code>--token $ROOT --insecure</code> with <code>ROOT</code> unset) is refused,
+never taken for the value, as is an empty <code>--directory</code> or <code>--listen</code>. The
+directory is kept on disk: <code>:memory:</code>, which would be a file of that
+name, is refused.</p>
 
 <h2 id="quota-bounds">Quotas: what each bounds and what a refusal says</h2>
 
@@ -654,7 +663,9 @@ from <code>FENNEC_HTTP_TOKEN</code>, <code>FENNEC_ADMIN_TOKEN</code> and
 and <code>FENNEC_SHARD_ENTRY_TOKEN</code>, an archiver's from
 <code>FENNEC_REPLICATION_TOKEN</code>. A variable set and empty, as an
 environment file leaves a line it does not use, is no token; a token given
-empty as a flag is refused at the start. A request carrying no
+empty as a flag is refused at the start, as is a variable that is not text
+and a token ending in white space, which no request can send. A request
+carrying no
 <code>Authorization</code> reads as the empty token, so an empty
 <code>FENNEC_SHARD_TOKEN</code>, taken for one, let anyone into
 <code>/_shard/</code> -- and past the check that keeps a router with no

@@ -1611,8 +1611,11 @@ mod tests {
         }
     }
 }
-// No files in the browser: compiled out of the module rather than left
-// for the linker to drop, since dead code still moved its inlining.
+// No files in the browser, nor a command line: compiled out of the module
+// rather than left for the linker to drop, since dead code still moved its
+// inlining.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod given;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod held;
 #[cfg(not(target_arch = "wasm32"))]
