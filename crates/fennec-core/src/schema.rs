@@ -762,6 +762,29 @@ pub fn one_expiry<'a>(collection: &str, fields: impl Iterator<Item = &'a Field>)
     }
 }
 
+/// Refuses what `create index if not exists` would call indexed already
+/// where the index there, `have`, does not keep the rule `want` is: a
+/// `@unique` refuses a value held twice and a `@ttl` takes a row away at its
+/// time, and a setup script told they stood went on over duplicates and rows
+/// that stayed. Any other kind, metric or tuning answers the same rows.
+pub(crate) fn rule_kept(at: &str, have: &IndexKind, want: &IndexKind) -> Result<()> {
+    let rule = |k: &IndexKind| {
+        matches!(
+            k,
+            IndexKind::Hash { unique: true } | IndexKind::Sorted { ttl: Some(_) }
+        )
+    };
+    if !rule(want) || have == want {
+        return Ok(());
+    }
+    let named = |k| crate::declared::index_text(k).unwrap_or_default();
+    Err(Error::Exists(format!(
+        "{at}: it holds {}, not the {} asked for",
+        named(have),
+        named(want)
+    )))
+}
+
 /// A ttl as `@ttl(..)` spells it: in the largest of days, hours, minutes
 /// and seconds -- or milliseconds -- it is a whole number of, so `ttl(30m)`
 /// reads back as it was written and a schema printed parses as the one it

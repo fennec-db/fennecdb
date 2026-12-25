@@ -13317,17 +13317,22 @@ impl Database {
             return Err(not_built("the index", "composite"));
         }
         let c = self.collection(collection)?;
-        match c.schema.check_composite(comp)? {
-            Some(_) if if_not_exists => Ok(Some(Response::Ok(format!(
-                "`{collection}` ({}) is already indexed",
-                comp.keys_text()
-            )))),
-            Some(_) => Err(Error::Exists(format!(
-                "an index on `{collection}` ({})",
-                comp.keys_text()
-            ))),
-            None => Ok(None),
+        let Some(held) = c.schema.check_composite(comp)? else {
+            return Ok(None);
+        };
+        let at = format!("an index on `{collection}` ({})", comp.keys_text());
+        if !if_not_exists {
+            return Err(Error::Exists(at));
         }
+        let kind = |c: &Composite| match c.unique {
+            true => IndexKind::Hash { unique: true },
+            false => IndexKind::Sorted { ttl: None },
+        };
+        crate::schema::rule_kept(&at, &kind(held), &kind(comp))?;
+        Ok(Some(Response::Ok(format!(
+            "`{collection}` ({}) is already indexed",
+            comp.keys_text()
+        ))))
     }
 
     /// Takes an index over several fields off, by its fields: undone in a

@@ -115,6 +115,18 @@ taking the index and reporting the duplicates would have left a `@unique`
 that did not hold, which a write after it could not tell from one that
 did.
 
+`create index if not exists` over an index of another kind answers "already
+indexed", with nothing done, but for a `@unique` or a `@ttl`
+(`schema::rule_kept`, one field's and several fields' alike): those are
+rules, not ways to read faster, and told a `@unique` stood over a `@hash`,
+or a `@ttl(2h)` over a `@ttl(1h)`, a setup script went on over duplicates,
+or rows gone early. It is the 409 the statement is without `if not exists`,
+saying what stands: `an index on field b: it holds @hash, not the @unique
+asked for`. SQL goes by the index's name, which fennecdb keeps none of, so
+the kind is all there is to go by. A `@hash` over a `@unique` or a
+`@sorted` gives what was asked; a metric or a tuning that differs is shown
+by `describe`, and refused would stop scripts whose rows are right.
+
 The corpus (`make fennecql-corpus`), 10 095 texts against main: 13 read
 as another tree and 2 are refused that parsed, every one this change's
 own `@unique @text`, `@hash @text` and `@unique @sorted` texts -- no text
