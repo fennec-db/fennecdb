@@ -728,7 +728,7 @@ fn a_promotion_and_a_follow_drop_no_check_they_are_sent() {
     let made = admin(copy.port, "PUT", "/_admin/tenants/acme", "");
     assert_eq!(made.status, 201, "{}", made.body);
     let url = format!("http://127.0.0.1:{}", primary.port);
-    let role = || {
+    let follows = || {
         let auth = format!("Bearer {TOKEN}");
         let target = "/t/acme/_replication/status";
         let r = call(copy.port, "GET", target, &[("Authorization", &auth)], b"");
@@ -755,7 +755,7 @@ fn a_promotion_and_a_follow_drop_no_check_they_are_sent() {
         &follow(r#","reader":"true""#),
         "`reader` is true or false",
     );
-    assert!(!role(), "a follow refused was made");
+    assert!(!follows(), "a follow refused was made");
     let more = r#","lineage":null,"reader":null,"later":{"n":1}"#;
     let r = admin(
         copy.port,
@@ -772,11 +772,11 @@ fn a_promotion_and_a_follow_drop_no_check_they_are_sent() {
     let other = r#"{"lineage":"00000001"}"#;
     let r = admin(copy.port, "POST", "/_admin/tenants/acme/promote", other);
     assert_eq!(r.status, 409, "{}", r.body);
-    assert!(role(), "a promotion refused was made");
+    assert!(follows(), "a promotion refused was made");
     let more = r#"{"lineage":null,"later":true}"#;
     let r = admin(copy.port, "POST", "/_admin/tenants/acme/promote", more);
     assert_eq!(r.status, 200, "{}", r.body);
-    assert!(!role());
+    assert!(!follows());
 }
 
 /// What a relay in front of a primary has passed on to the copy behind it,

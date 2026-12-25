@@ -3900,7 +3900,9 @@ impl Router {
     /// DELETE /_shard/nodes/<n>                 refused while it holds tenants
     /// GET    /_shard/tenants                   [{name, node, state, region}];
     ///                                       with ?bytes, each one's bytes on
-    ///                                       its node; ?region=<r>, that region's
+    ///                                       its node; ?quota, its quota and
+    ///                                       what it uses of it, its node's
+    ///                                       word; ?region=<r>, that region's
     /// GET    /_shard/tenants/<t>               {name, node, state, region, ..}
     /// PUT    /_shard/tenants/<t> [{region, node, schema, quota}]  place and
     ///                                       create; least disk in the region
@@ -3921,16 +3923,18 @@ impl Router {
     ///                                       the hook away
     /// GET    /_shard/tenants/<t>/hooks         the node's listing, no secret in
     ///                                       it, and the copies `behind`
-    /// DELETE /_shard/tenants/<t>               delete on the node, then forget
+    /// DELETE /_shard/tenants/<t>               delete on the node, then forget:
+    ///                                       no body and no query string
     /// POST   /_shard/tenants/<t>/move {to, region}  move to another node: in
     ///                                       its region, or across to the one
     ///                                       the body names
     /// PUT    /_shard/nodes/<n> {addr, token, standby}  standby: the node
     ///                                       whose --replica-of follows this
     ///                                       one, where its tenants are copied
-    /// POST   /_shard/nodes/<n>/failover      promote this node's tenants on
-    ///                                       its standby -- or each on its own
-    ///                                       replica -- and route them there
+    /// POST   /_shard/nodes/<n>/failover [{force}]  promote this node's
+    ///                                       tenants on its standby -- or each
+    ///                                       on its own replica -- and route
+    ///                                       them there
     /// POST   /_shard/replicas                  give every tenant in no pair
     ///                                       that has no replica one
     /// PUT    /_shard/tenants/<t>/read-replicas/<r>  a read replica of the
@@ -3968,6 +3972,8 @@ impl Router {
     ///                                       the first router and followed by the
     ///                                       rest; DELETE once no tenant is there
     /// ```
+    ///
+    /// A change says what its row names and nothing else ([`read_whole`]).
     ///
     /// Where regions keep their own directory ([`region`]), a change is
     /// relayed to the router keeping the directory it touches -- a region's
