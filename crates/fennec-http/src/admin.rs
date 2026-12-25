@@ -360,10 +360,6 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 )),
                 Err(kept) => judged(t, kept),
             }),
-        // The node's admin token, which the router holds, rather than its
-        // data token, which reaches every tenant: an app creating tenants
-        // needs the router's token alone.
-        // Asked of the lease again as it is answered, as a tenant's write is.
         // `?mode=plan` applied the schema, as `/_schema/apply`'s did.
         (Method::Post, ["tenants", t, "schema"]) if !req.query.is_empty() => Err(Refused(
             400,
@@ -371,6 +367,10 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 "`/_admin/tenants/{t}/schema` takes no query string: what it applies is its body"
             ),
         )),
+        // The node's admin token, which the router holds, rather than its
+        // data token, which reaches every tenant: an app creating tenants
+        // needs the router's token alone.
+        // Asked of the lease again as it is answered, as a tenant's write is.
         (Method::Post, ["tenants", t, "schema"]) => tenants.get(t).map(|tenant| {
             let _held = tenant.enter();
             match tenant.writable() {
