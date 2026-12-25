@@ -1397,6 +1397,18 @@ impl Access {
         // asked against. After the signature, so a token no key signed is
         // told nothing of what this server takes.
         self.demands.whom(&claims)?;
+        // RFC 7519 has each a number, and as anything else -- a text, a
+        // `null` -- it was no `nbf` and no `exp` at all: the token was taken
+        // before the time its issuer named, or after.
+        for (name, why) in [
+            ("exp", "the token's exp is not a number"),
+            ("nbf", "the token's nbf is not a number"),
+        ] {
+            let held = claims.iter().find(|(k, _)| k == name);
+            if held.is_some_and(|(_, v)| !matches!(v, Value::Int(_) | Value::Float(_))) {
+                return Err(why);
+            }
+        }
         #[cfg(test)]
         held::at(token);
         let mut kept = self.verified[shard(token)]
@@ -5226,6 +5238,36 @@ mod tests {
             capped.verify(&far, 1_000).unwrap_err(),
             "the token's exp is further ahead than this server takes"
         );
+    }
+
+    /// A token's `exp` and `nbf` are numbers (RFC 7519): as anything else
+    /// each was no such claim, and the token was taken before the time its
+    /// issuer named or, where none is asked for, after it.
+    #[test]
+    fn a_token_s_times_are_numbers() {
+        let a = access("").demanding(Demands {
+            require_exp: false,
+            ..Demands::default()
+        });
+        for (name, why) in [
+            ("exp", "the token's exp is not a number"),
+            ("nbf", "the token's nbf is not a number"),
+        ] {
+            for given in ["\"5000\"", "\"1970-01-02\"", "[5000]", "true", "null", "{}"] {
+                let token = signed(&format!(r#"{{"sub":"alice","{name}":{given}}}"#));
+                let said = a.verify(&token, 1_000);
+                assert_eq!(said.unwrap_err(), why, "{name}: {given}");
+            }
+        }
+        // By default too, where a token is asked for an `exp`.
+        let token = signed(r#"{"sub":"alice","exp":"5000"}"#);
+        let said = access("").verify(&token, 1_000);
+        assert_eq!(said.unwrap_err(), "the token's exp is not a number");
+        // A whole number or not, and one in milliseconds, far off.
+        for exp in ["5000", "5000.5", "1700000000000"] {
+            let token = signed(&format!(r#"{{"sub":"alice","nbf":999.5,"exp":{exp}}}"#));
+            assert!(access("").verify(&token, 1_000).is_ok(), "{exp}");
+        }
     }
 
     /// A JWKS as an identity provider publishes it -- an EC key on P-256
