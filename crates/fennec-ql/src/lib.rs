@@ -99,6 +99,19 @@ pub fn recorded_definition(
     }
 }
 
+/// The one statement of `text`, a collection's `create` made of a server's
+/// listing: read as it reads in a definition stored before ([`stored`]),
+/// since an older server lists settings no text may write now -- an
+/// `@text`'s `b` past 1 -- and a replica is upgraded before its primary. The
+/// schema holds them as they act (`TextIndexSpec::resolved`). The page's
+/// replica, whose module has no such reading, writes them so
+/// (`web/fennec.js`, `settled`).
+#[cfg(feature = "statements")]
+pub fn parse_listed(text: &str) -> Result<Statement> {
+    let _reading = StoredReading::begin(true);
+    parse_one(text)
+}
+
 /// This thread's texts read as a stored definition's ([`stored`]) while it is
 /// held, or afresh. What the thread's reading was is set back as it is let
 /// go, a panic's unwinding too: a text read afresh after it is refused again,

@@ -822,7 +822,7 @@ fn a_text_indexs_numbers_are_kept_or_refused() {
         ),
         (
             "prefix_min=2",
-            "`prefix=0` indexes no prefix: `prefix_min` is 2",
+            "`prefix_min` is a `prefix`'s: `@text(prefix=6, prefix_min=2)`",
         ),
         ("b=4", "`b` must be between 0 and 1, got 4"),
         ("b=1.01", "`b` must be between 0 and 1, got 1.01"),
@@ -846,6 +846,26 @@ fn a_text_indexs_numbers_are_kept_or_refused() {
         "k1=0, b=0",
     ] {
         read(&of(args));
+    }
+    // As an older server lists them, for its replica to make: the settings
+    // as they act, and refused again in the next text of the thread.
+    #[cfg(feature = "statements")]
+    for (listed, acts) in [
+        ("k1=0.9, b=4", "k1=0.9, b=1"),
+        ("k1=0.9, b=0.4, prefix=2", "k1=0.9, b=0.4"),
+        ("k1=0.9, b=0.4, prefix=4, prefix_min=5, chars", "chars"),
+        (
+            "k1=0.9, b=0.4, prefix=6, prefix_min=2",
+            "prefix=6, prefix_min=2",
+        ),
+    ] {
+        let made = fennec_ql::parse_listed(&of(listed)).expect(listed);
+        assert_eq!([made], read(&of(acts))[..], "{listed}");
+        assert_eq!(
+            parse(&of(listed)).is_ok(),
+            listed.contains("=6"),
+            "{listed}"
+        );
     }
     // Every hundredth is its own, read back as written.
     for n in 0..=100u16 {

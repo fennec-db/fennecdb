@@ -1690,7 +1690,7 @@ impl Sync {
                 ddl.push((
                     c.clone(),
                     held,
-                    fennec_ql::parse_one(&shape::schema_ddl(schema)?)?,
+                    fennec_ql::parse_listed(&shape::schema_ddl(schema)?)?,
                 ));
             }
             db.begin()?;

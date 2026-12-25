@@ -161,8 +161,9 @@ fn watermark_survives_a_file_restart() {
 
 /// What a release took and is refused now where it is written -- an
 /// `@text`'s `b` past 1 and a `prefix` under its `prefix_min`, a collection
-/// with no name -- opens as it was written and goes on: a schema read off
-/// the bytes is asked none of it.
+/// with no name -- opens and goes on: a schema read off the bytes is asked
+/// none of it. The index is listed as it acts, `b` 1 and no prefix, which a
+/// text may write: a replica makes its own of the listing.
 #[test]
 fn a_schema_a_release_took_opens_as_it_was() {
     let spec = TextIndexSpec {
@@ -170,8 +171,9 @@ fn a_schema_a_release_took_opens_as_it_was() {
         prefix_max: 2,
         ..TextIndexSpec::default()
     };
-    let body = Field::new("body", DataType::Text).indexed(IndexKind::Text(spec));
+    let body = Field::new("body", DataType::Text);
     let mut schema = Schema::new("t", vec![body]).expect("a schema");
+    schema.fields[0].index = IndexKind::Text(spec);
     let mut db = Database::new();
     for name in ["t", ""] {
         schema.name = name.into();
@@ -183,10 +185,24 @@ fn a_schema_a_release_took_opens_as_it_was() {
     }
     run(&mut db, "put t [{body: 'one fox'}, {body: 'two hens'}]");
 
+    let index = |db: &Database| {
+        db.collection("t").expect("t").schema.fields[0]
+            .index
+            .clone()
+    };
+    assert_eq!(index(&db), IndexKind::Text(spec), "as it was written");
+
     let mut db = reload(&db);
     assert_eq!(names(&mut db), ["t", ""]);
-    let index = &db.collection("t").expect("t").schema.fields[0].index;
-    assert_eq!(*index, IndexKind::Text(spec));
+    let acting = TextIndexSpec {
+        b_pct: 100,
+        ..TextIndexSpec::default()
+    };
+    assert_eq!(index(&db), IndexKind::Text(acting));
+    let listed =
+        fennec_core::declared::field_text(&db.collection("t").expect("t").schema.fields[0], true);
+    assert_eq!(listed, "body text @text(k1=0.9, b=1)");
+    run(&mut db, &format!("create collection again ({listed})"));
     run(&mut db, "put t {body: 'a fox and a hen'}");
     let found = fennec_ql::parse_one("get t match body 'fox' order id").expect("parse");
     let Response::Rows(rs) = db.execute(&found).expect("execute") else {

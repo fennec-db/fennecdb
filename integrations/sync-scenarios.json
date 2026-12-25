@@ -1979,6 +1979,22 @@
       ]
     },
     {
+      "name": "a server's @text listed with settings no text may write now is made as it acts",
+      "covers": "a replica is upgraded before its primary (compatibility.html): v0.2.0 took an @text's b past 1 and a prefix under its prefix_min, which a statement is refused for since",
+      "collections": [
+        {"name": "tasks", "fields": [
+          {"name": "key", "type": "text", "index": "unique", "also": "text(k1=1.2, b=1.5, prefix=4, prefix_min=5, chars)", "required": false},
+          {"name": "title", "type": "text", "index": "text(k1=0.9, b=4, prefix=2)", "required": false},
+          {"name": "note", "type": "text", "index": "text(k1=0.9, b=1, prefix=6, prefix_min=2)", "required": false}]}
+      ],
+      "shapes": [{"collection": "tasks", "key": "key"}],
+      "steps": [
+        {"do": "start", "expect": {"streams": [{"path": "/tasks/changes"}]}},
+        {"do": "seed", "seq": 3, "rows": [{"id": 1, "key": "a", "note": "x", "title": "one"}], "expect": {
+          "rows": {"tasks": [{"id": 1, "note": "x", "title": "one"}]}, "ready": true}}
+      ]
+    },
+    {
       "name": "a field renamed on the server is read from the new seed",
       "steps": [
         {"do": "start"},

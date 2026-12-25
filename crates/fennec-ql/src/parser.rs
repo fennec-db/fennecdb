@@ -2663,7 +2663,8 @@ impl Parser {
                 "k1" | "b" => {
                     // BM25's `b` is a share: past 1 a short text's length
                     // took its score below 0, and its row out of the answer.
-                    let most = if lowered == "b" { 1u32 } else { 100 };
+                    let share = lowered == "b" && !crate::stored();
+                    let most = if share { 1u32 } else { 100 };
                     if !(0.0..=most as f64).contains(&v) {
                         let mut got = String::new();
                         fennec_core::num::f64_into(&mut got, v);
@@ -2702,9 +2703,15 @@ impl Parser {
         }
         self.expect(Tok::RParen)?;
         // `prefix=0` is off, and says so; any other that is shorter than
-        // the shortest prefix indexed is a setting shown and not there.
-        let off = spec.prefix_max == 0 && seen & 48 != 16;
-        if !off && spec.prefix_max < spec.prefix_min {
+        // the shortest prefix indexed is a setting shown and not there, and
+        // so is a `prefix_min` of no `prefix`.
+        if crate::stored() {
+            return Ok(spec);
+        }
+        if seen & 48 == 16 {
+            return self.err("`prefix_min` is a `prefix`'s: `@text(prefix=6, prefix_min=2)`");
+        }
+        if spec.prefix_max > 0 && spec.prefix_max < spec.prefix_min {
             return self.err(format!(
                 "`prefix={}` indexes no prefix: `prefix_min` is {}{}",
                 spec.prefix_max,

@@ -251,8 +251,16 @@ text's score below 0 and its row out of the answer; and `k1` and `b` are kept
 to hundredths, a finer number refused where it was rounded ([a number is read
 as written](crates.md#limits)). The parser asks these and `declared::index`
 of a schema declared in code, and `Schema::decode` none of them, so a file
-holding such an index opens; what makes it again from its listing -- a sync
-shape's DDL, a dump -- is refused. A collection has a name (`Schema::new`). A
+holding such an index opens. Its schema holds the settings as they act, `b` 1
+and no prefix (`TextIndexSpec::resolved`, as an unset `ef_search` is settled
+there), so every listing of it is one a text may write: refused its own
+`create collection`, a page's replica of a collection listed `b=4` was never
+ready. A replica is upgraded before its primary, whose listing says them yet:
+the native core reads it as a stored definition's text is read
+(`fennec_ql::parse_listed`), and the page, whose module has no such reading,
+writes them as they act (`schemaDDL`); one scenario of
+`integrations/sync-scenarios.json` holds both. A collection has a name
+(`Schema::new`). A
 parameter's default is held to its type as the statement is defined, by the
 call's own check (`named::Param::read`): refused at the call that left it out,
 it was a schedule's failure weeks later. `j.*`, lexed since SQL's `o.*` was,
