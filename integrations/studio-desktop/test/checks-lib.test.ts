@@ -187,10 +187,11 @@ test("a page loaded again and lost each time says every file, and what its scrip
 });
 
 test("a window the app mended is named with the files it had lost, though its check passed; a healthy run names none", () => {
-	report([...before, fileLost("/_studio/app.js", "script", true, 40), fileLost("/_studio/dom.js", "modulepreload", false, 41), again(1), { ...again(1), key: "store:dropped" }]);
+	report([...before, fileLost("/_studio/app.js", "script", true, 40), fileLost("/_studio/dom.js", "modulepreload", false, 41), again(1), { ...again(1), key: "store:dropped" }, { ...again(1), key: "store:moved", moved: true }]);
 	assert.deepEqual(loadsAgain(), [
 		`${KEY}: its page was loaded again (1), having lost /_studio/app.js (script) at 40 ms, /_studio/dom.js (modulepreload) at 41 ms`,
 		"store:dropped: its page was loaded again (1), its first load ended with nothing committed",
+		"store:moved: its page was loaded again (1), an address of the machine changed before its first page came",
 	]);
 	report([...before, fileLost("", "script", false, 12)]);
 	assert.deepEqual(loadsAgain(), []);
