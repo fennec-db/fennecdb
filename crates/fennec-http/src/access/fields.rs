@@ -40,10 +40,15 @@
 //!   statement's own `where`, its parameters bound -- the courier's `get
 //!   orders ... where courier = $1 order delivered_at desc`, `$1` their
 //!   `sub`, reaches the orders the second rule above admits alone. The
-//!   terms are the policy's: what the server put beside an order in one, to
-//!   hold it to its value's kind, the statement is held to in its turn
-//!   ([`Reach::taken_as`]). Nothing finer is proved, and nothing guessed. A
-//!   disjunctive facet reaches its own filter's rows, not the `where`'s.
+//!   terms are the policy's, without what the server put beside one to
+//!   hold it to its value's kind ([`Reach::holds`]). Nothing finer is
+//!   proved, and nothing guessed. A disjunctive facet reaches its own
+//!   filter's rows, not the `where`'s.
+//! - A level let read `f` so is held to the rows that show it, before any
+//!   term of its `where` ([`View::narrow`]): what the `where` says of them
+//!   is not enough, since a term of it over a field some row withholds is
+//!   held to the rows showing that one, and under a `not` passes the rest
+//!   -- `dept not in ("board")` the board's own.
 //! - A computed column reading `f` is `case when showing_f then <it> end`,
 //!   null where the row does not show it and never worked out there.
 //! - An inner `get`'s column of `f` is made of the rows showing `f`: its
@@ -80,7 +85,7 @@
 use super::{denied, order_of, Bound, Scope, READ};
 use fennec_core::prelude::*;
 use fennec_core::query::{
-    eval, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess, MAX_EXPR_DEPTH,
+    eval, param_list, too_deep, truthy, EvalCtx, Lookup, Pick, RowAccess, MAX_EXPR_DEPTH,
 };
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -184,89 +189,106 @@ fn all_of(mut terms: Vec<Expr>) -> Option<Expr> {
 /// The rows a statement level reaches, as far as the server proves it: the
 /// `and` terms of its own `where`, its parameters bound, against which a
 /// rule's terms are matched one by one.
-struct Reach {
+struct Reach<'p> {
     terms: Vec<Expr>,
-    /// What the level is held to beside its `where` ([`Reach::narrow`]).
-    held: RefCell<Vec<Expr>>,
+    params: &'p [Value],
+    /// The fields the level was let read for the rule its `where` holds
+    /// ([`View::open`]), whose rows it is then held to ([`View::narrow`]).
+    relied: RefCell<Vec<String>>,
 }
 
-impl Reach {
-    fn of(filter: Option<&Expr>, params: &[Value]) -> Reach {
-        let mut refs = Vec::new();
-        if let Some(f) = filter {
-            and_terms(f, &mut refs);
-        }
-        let terms = refs
-            .into_iter()
-            .map(|t| {
-                let mut t = t.clone();
-                let _ = t.rewrite(&mut |x| {
-                    if let Expr::Param(i) = x {
-                        if let Some(v) = params.get(*i) {
-                            *x = Expr::Lit(v.clone());
-                        }
-                        return Ok(true);
-                    }
-                    // `in $n` as the `in [..]` its list is, matched as one
-                    // written out would be.
-                    if let Expr::InParam(lhs, i) = x {
-                        if let Ok(l) = fennec_core::query::param_list(params, *i) {
-                            let items = l.iter().cloned().map(Expr::Lit).collect();
-                            let lhs = std::mem::replace(lhs, Box::new(Expr::Lit(Value::Null)));
-                            *x = Expr::In(lhs, items);
-                        }
-                    }
-                    Ok(false)
-                });
-                t
-            })
-            .collect();
-        Reach {
-            terms,
-            held: RefCell::default(),
-        }
-    }
-
-    /// Whether every row reached passes `filter`: each of its `and` terms
-    /// is one of the `where`'s.
-    fn implies(&self, filter: &Expr) -> bool {
+impl<'p> Reach<'p> {
+    fn of(filter: Option<&Expr>, params: &'p [Value]) -> Reach<'p> {
         let mut terms = Vec::new();
-        and_terms(filter, &mut terms);
-        terms.iter().all(|t| self.terms.iter().any(|w| w == *t))
+        if let Some(f) = filter {
+            and_terms(f, &mut terms);
+        }
+        Reach {
+            terms: terms.into_iter().map(|t| written_in(t, params)).collect(),
+            params,
+            relied: RefCell::default(),
+        }
     }
 
     /// Whether the `where` holds `filter`, a rule's, as the policy writes
-    /// it, and the level then is held to the rest of it: what the server put
-    /// beside an order in it, to hold it to its value's kind
-    /// ([`super::kind_held`]), which no caller knows to write. The rows left
-    /// are the rule's -- over a field declared of that kind the rows the
-    /// `where` finds, over a json one none of another kind, whose place in
-    /// an `order` would tell what the rule does not show of them.
-    fn taken_as(&self, filter: &Expr) -> bool {
-        if !self.implies(&super::as_written(filter, true)) {
-            return false;
-        }
-        let mut terms = Vec::new();
-        and_terms(filter, &mut terms);
-        let mut held = self.held.borrow_mut();
-        for t in terms {
-            if !self.terms.contains(t) && !held.contains(t) {
-                held.push(t.clone());
-            }
-        }
-        true
+    /// it: each of its `and` terms one of the `where`'s. What the server
+    /// puts beside a comparison to hold it to its value's kind
+    /// ([`super::kind_held`]) no caller knows to write, and is left out.
+    fn holds(&self, filter: &Expr) -> bool {
+        let every = |f: &Expr| {
+            let mut terms = Vec::new();
+            and_terms(f, &mut terms);
+            terms.iter().all(|t| self.terms.contains(t))
+        };
+        every(filter) || every(&super::as_written(filter, true))
     }
 
-    /// `filter`, the level's own, held to what [`Self::taken_as`] took it
-    /// for.
-    fn narrow(self, filter: &mut Option<Expr>) -> Result<()> {
-        if let Some(held) = all_of(self.held.into_inner()) {
-            *filter = Some(deep_held(match filter.take() {
-                Some(f) => Expr::And(Box::new(held), Box::new(f)),
-                None => held,
-            })?);
+    /// Notes that the level is let read `f` for the rule its `where` holds.
+    fn rely(&self, f: &str) {
+        let mut relied = self.relied.borrow_mut();
+        if !relied.iter().any(|x| x == f) {
+            relied.push(f.to_string());
         }
-        Ok(())
+    }
+}
+
+/// `e`, a term of a caller's, its parameters written in: `in $n` as the
+/// `in [..]` its list is, matched as one written out would be.
+fn written_in(e: &Expr, params: &[Value]) -> Expr {
+    let mut e = e.clone();
+    let _ = e.rewrite(&mut |x| {
+        if let Expr::Param(i) = x {
+            if let Some(v) = params.get(*i) {
+                *x = Expr::Lit(v.clone());
+            }
+            return Ok(true);
+        }
+        if let Expr::InParam(lhs, i) = x {
+            if let Ok(l) = param_list(params, *i) {
+                let items = l.iter().cloned().map(Expr::Lit).collect();
+                let lhs = std::mem::replace(lhs, Box::new(Expr::Lit(Value::Null)));
+                *x = Expr::In(lhs, items);
+            }
+        }
+        Ok(false)
+    });
+    e
+}
+
+/// Whether `x`, a term of a caller's `where`, is the rule's `t`, its
+/// parameters written in. A list is written in only where it is as long as
+/// the rule's: a caller's holds up to 100 000 values.
+fn says(x: &Expr, t: &Expr, params: &[Value]) -> bool {
+    if x == t {
+        return true;
+    }
+    let may = match (x, t) {
+        (Expr::InParam(_, i), Expr::In(_, items)) => {
+            param_list(params, *i).is_ok_and(|l| l.len() == items.len())
+        }
+        (Expr::InParam(..), _) => false,
+        _ => x.max_param() > 0,
+    };
+    may && written_in(x, params) == *t
+}
+
+/// Whether an `and` term of `e`, a caller's `where`, is the rule's `t`.
+fn has_term(e: &Expr, t: &Expr, params: &[Value]) -> bool {
+    match e {
+        Expr::And(a, b) => has_term(a, t, params) || has_term(b, t, params),
+        x => says(x, t, params),
+    }
+}
+
+/// `e`, a caller's `where`, without the `and` terms that are the rule's
+/// `t`; `None` where it was nothing else.
+fn without_term(e: Expr, t: &Expr, params: &[Value]) -> Option<Expr> {
+    match e {
+        Expr::And(a, b) => match (without_term(*a, t, params), without_term(*b, t, params)) {
+            (Some(a), Some(b)) => Some(Expr::And(Box::new(a), Box::new(b))),
+            (a, b) => a.or(b),
+        },
+        x => (!says(&x, t, params)).then_some(x),
     }
 }
 
@@ -329,13 +351,93 @@ impl<'a> View<'a> {
         self.rules.iter().all(|r| Self::grants(r, f))
     }
 
-    /// Whether every row `reach` holds shows `f`: every read rule grants
-    /// it, or one granting it admits every such row.
+    /// Whether every row of the collection shows `f`, whatever a level's
+    /// `where`: every read rule grants it, or one with no filter does.
+    fn always(&self, f: &str) -> bool {
+        self.everywhere(f) || (self.rules.iter()).any(|r| Self::grants(r, f) && r.filter.is_none())
+    }
+
+    /// Whether every row `reach` holds shows `f`: each row of the
+    /// collection does, or the `where` holds the filter of a rule granting
+    /// it, which the level is then held to ([`Self::narrow`]).
     fn open(&self, f: &str, reach: &Reach) -> bool {
-        self.everywhere(f)
-            || self.rules.iter().any(|r| {
-                Self::grants(r, f) && r.filter.as_deref().is_none_or(|flt| reach.implies(flt))
-            })
+        if self.always(f) {
+            return true;
+        }
+        let held = self
+            .rules
+            .iter()
+            .any(|r| Self::grants(r, f) && r.filter.as_deref().is_some_and(|flt| reach.holds(flt)));
+        if held {
+            reach.rely(f);
+        }
+        held
+    }
+
+    /// `filter`, a level's `where` as [`Self::guard`] left it, held to the
+    /// rows that show each field the level was let read for what the `where`
+    /// holds ([`Self::open`]), before any term of the caller's.
+    ///
+    /// The `where` alone does not hold it there. Its terms over a field the
+    /// row does not show were held out in their turn, and one under a `not`
+    /// is then true of the very rows the rule keeps out: beside `read(name)`
+    /// and `read(amount) where dept not in ("board")`, the `max(amount)` of
+    /// a `where` saying so was the board's. Nor does it hold what the server
+    /// puts beside a comparison to hold it to its value's kind, without
+    /// which a value of another kind stood among the rule's rows. And a term
+    /// that may fail, written ahead of the rule's, ran over the rows the
+    /// rule keeps out and told of them by failing.
+    ///
+    /// The one rule's terms where the `where` holds them all or no other
+    /// rule grants the field, each asked once; else the `or` of the filters
+    /// of the rules that do, so that a row another shows it by is left in:
+    /// whether the one admits that row is no answer of this token's.
+    fn narrow(&self, reach: Reach, filter: &mut Option<Expr>) -> Result<()> {
+        let params = reach.params;
+        let mut first: Vec<Expr> = Vec::new();
+        let mut rest = filter.take();
+        for f in reach.relied.into_inner() {
+            let by: Vec<&Expr> = (self.rules.iter())
+                .filter(|r| Self::grants(r, &f))
+                .filter_map(|r| r.filter.as_deref())
+                .collect();
+            let whole = |flt: &Expr| {
+                let mut terms = Vec::new();
+                and_terms(flt, &mut terms);
+                terms.iter().all(|t| {
+                    first.contains(t) || rest.as_ref().is_some_and(|r| has_term(r, t, params))
+                })
+            };
+            let either;
+            let one = match by[..] {
+                [one] => one,
+                _ => match by.iter().find(|flt| whole(flt)) {
+                    Some(one) => one,
+                    None => {
+                        either = self.showing(&f);
+                        match &either {
+                            Some(either) => either,
+                            None => continue,
+                        }
+                    }
+                },
+            };
+            let mut terms = Vec::new();
+            and_terms(one, &mut terms);
+            for t in terms {
+                rest = rest.and_then(|r| without_term(r, t, params));
+                if !first.contains(t) {
+                    first.push(t.clone());
+                }
+            }
+        }
+        *filter = match (all_of(first), rest) {
+            (Some(first), Some(rest)) => {
+                Some(deep_held(Expr::And(Box::new(first), Box::new(rest)))?)
+            }
+            (first, rest) => first.or(rest),
+        };
+        Ok(())
     }
 
     /// The rows that show `f`: the `or` of the filters of the rules
@@ -370,18 +472,22 @@ impl<'a> View<'a> {
     /// `f` read by `what`, which says something of every row it reaches:
     /// shown on each of them, or refused.
     fn reached(&self, f: &str, reach: &Reach, what: &str) -> Result<()> {
+        self.reached_or(f, reach, what, "")
+    }
+
+    /// [`Self::reached`], its refusal saying first what to leave out.
+    fn reached_or(&self, f: &str, reach: &Reach, what: &str, leave: &str) -> Result<()> {
         let f = base(f);
         if !self.granted(f) {
             return Err(self.unread(f));
         }
-        let taken = |r: &&Bound| r.filter.as_deref().is_some_and(|flt| reach.taken_as(flt));
-        if self.open(f, reach) || self.rules.iter().any(|r| Self::grants(r, f) && taken(r)) {
+        if self.open(f, reach) {
             return Ok(());
         }
         Err(denied(format!(
             "this token sees `{f}` of `{}` on some rows alone, and {what} would tell it of \
-             the rest: a `where` holding the filter of a rule granting `{f}` reaches rows \
-             that all show it",
+             the rest: {leave}a `where` holding the filter of a rule granting `{f}` reaches \
+             rows that all show it",
             self.collection
         )))
     }
@@ -567,14 +673,18 @@ pub(super) fn hold(
             let reach = Reach::of(rest.as_ref(), params);
             let what = "a `disjunctive` facet of it, which leaves the `where`'s conditions on \
                         it out,";
-            v.reached(&f.field, &reach, what)?;
+            v.reached_or(&f.field, &reach, what, "leave `disjunctive` out, and ")?;
             if let Some(f) = rest.take() {
                 *rest = Some(deep_held(v.guard(f, &reach)?)?);
             }
-            reach.narrow(rest)?;
+            v.narrow(reach, rest)?;
         }
-        if let Some(m) = &sel.matcher {
+        if let Some(m) = &mut sel.matcher {
             v.reached(&m.field, &reach, "`match` over it")?;
+            // Scored over the rows found, as beside a rule that filters rows
+            // ([`Scope::select`]): over every row, a score told how many of
+            // those that do not show the text hold a word.
+            m.within |= !v.always(base(&m.field));
         }
         if let Some(n) = &sel.near {
             v.reached(&n.field, &reach, "`near` over it")?;
@@ -624,7 +734,9 @@ pub(super) fn hold(
         shown.push((0, f));
     }
     keyed(top.as_ref(), folds, sel.lookup.as_ref(), &reach)?;
-    reach.narrow(&mut sel.filter)?;
+    if let Some(v) = &top {
+        v.narrow(reach, &mut sel.filter)?;
+    }
     let mut depth = 0;
     let mut level = sel.lookup.as_mut();
     while let Some(l) = level {
@@ -665,7 +777,9 @@ pub(super) fn hold(
             shown.push((depth, f));
         }
         keyed(v.as_ref(), folds, l.next.as_deref(), &reach)?;
-        reach.narrow(&mut l.filter)?;
+        if let Some(v) = &v {
+            v.narrow(reach, &mut l.filter)?;
+        }
         level = l.next.as_deref_mut();
     }
     if let Some(f) = &mut sel.flat {
@@ -736,7 +850,7 @@ pub(super) fn write(
     if let Some(f) = filter.take() {
         *filter = Some(deep_held(v.guard(f, &reach)?)?);
     }
-    reach.narrow(filter)?;
+    v.narrow(reach, filter)?;
     let Some(Some(returning)) = pick.as_deref_mut().map(|p| &mut p.returning) else {
         return Ok(None);
     };
