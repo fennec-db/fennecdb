@@ -2752,6 +2752,10 @@ fn a_source_left_frozen_and_failed_over_is_its_tenants_replica_again() {
     assert!(frozen(&n1));
     let (status, body) = call(port, "POST", "/_shard/nodes/n1/failover", "");
     assert_eq!(status, 200, "{body}");
+    // The move's own, and those of the looks a router takes at it each second
+    // till the failover, which waits for one that is under way.
+    let thawed = p1.seen("/acme/thaw ");
+    assert!(thawed >= 1);
     assert_eq!(placed(port, "acme"), ("n2".into(), None));
     assert_eq!(write_acme(port, "two").0, 200);
     p1.disarm("/acme/thaw ");
@@ -2762,7 +2766,11 @@ fn a_source_left_frozen_and_failed_over_is_its_tenants_replica_again() {
         "{body}"
     );
     reads(n1.port, "acme", "get notes select title", "\"two\"");
-    assert_eq!(p1.seen("/acme/thaw "), 1, "thawed where it is not placed");
+    assert_eq!(
+        p1.seen("/acme/thaw "),
+        thawed,
+        "thawed where it is not placed"
+    );
 }
 
 /// That source's node failed over by hand as one of the router's own looks
