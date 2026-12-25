@@ -1165,10 +1165,10 @@ function odd(x, what, at) {
 const PARSED = Object.freeze({});
 
 /**
- * A page's `call`, held to the options a server's takes and refused those a
- * server alone keeps (`servers`): one component runs over both, and a
- * misspelt key passed over here was one passed over there. The builder's own
- * reads are not asked.
+ * A page's `call`, held to the options a server's client takes and refused
+ * those a server alone keeps (`servers`): one component runs over both, and
+ * `{ require: 5 }`, refused over HTTP, was passed over here. A builder's
+ * read is not asked.
  */
 function here(opts, call, takes = RUN) {
   if (opts === undefined || opts === PARSED || opts?.[BUILT]) return;

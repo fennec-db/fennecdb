@@ -196,17 +196,24 @@ await p;                                               // the server has it
 </pre>
 
 <ul>
-  <li><b>Inserts need a <code>key</code>,</b> a <code>text @hash</code> field,
-    to match the local row with the server's. Without one, an insert waits
-    for the server.</li>
+  <li><b>Inserts need a <code>key</code>,</b> a <code>text</code> field under
+    <code>@unique</code> or <code>@hash</code>, to match the local row with
+    the server's. Without one, an insert waits for the server.</li>
   <li><b>Updates and deletes need no key:</b> they work by the filter, by
     id or anything else -- a row an insert made before the server answered
-    included.</li>
+    included. Named by the id it is shown under until then, such a row is
+    reached on the server by its key, and a <code>require</code> beside that
+    id is refused.</li>
   <li><b>Writes go one at a time, in order,</b> each under an
     <code>Idempotency-Key</code> it keeps until it is answered. The key is
     the replica's own, so a write given an <code>idempotencyKey</code> or a
     <code>wait</code> is refused.</li>
-  <li id="if-absent"><b>A lock is taken once its write is answered.</b>
+  <li id="if-absent"><b>A lock is taken once its write is answered.</b> Its
+    name is the shape's <code>key</code>, under <code>@unique</code>: under
+    <code>@hash</code> two locks of one name are two rows, and both are
+    taken. A write behind it that says whose it is,
+    <code>where('owner', me)</code>, leaves another's lock alone; one by the
+    id the row is shown under goes by the name, so await the lock before it.
     <code>insert(lock, { ifAbsent: true })</code> passes over a document
     whose id or key a row of the replica holds at once. The server may hold
     one the replica knows nothing of, so await the promise: it is how many
@@ -248,10 +255,11 @@ client cannot know it in advance, so an optimistic row gets a temporary id
 starting at 2<sup>52</sup> — far from the server's range and below
 <code>Number.MAX_SAFE_INTEGER</code>. What matches the two is a <b>business
 key</b>: when a row with the same <code>key</code> arrives from the
-subscription, the temporary one is dropped. An update or a delete that
-reaches a row the server has not sent yet is sent a second way as well, by
-that key -- <code>set tasks {..} where key in [..]</code> beside the
-statement -- since the temporary id is the page's alone. An insert the shape
+subscription, the temporary one is dropped. An update or a delete that names
+the temporary id is sent a second way as well, by that key --
+<code>set tasks {..} where key in [..]</code> after the statement -- since
+that id is the page's alone. One that names the row by anything else finds
+the server's copy as it is written, and goes once. An insert the shape
 does not hold leaves its temporary row once the stream is past the change
 the server answered it at (<code>Fennec-Seq</code>).</p>
 
@@ -259,7 +267,8 @@ the server answered it at (<code>Fennec-Seq</code>).</p>
   <p><b>An insert into a keyless shape is not applied optimistically</b>,
   unless it names its id. With nothing to reconcile, the row would stay a
   local duplicate; one round trip of latency beats a silent copy.
-  <code>key</code> must be <code>text @hash</code>.</p>
+  <code>key</code> must be <code>text</code>, under <code>@unique</code> or
+  <code>@hash</code>.</p>
 </div>
 
 <p>Writes go one at a time because a write that landed after one written
