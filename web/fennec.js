@@ -43,6 +43,7 @@ import {
   only,
   plain,
   rowsOf,
+  schemaOf,
   sent,
   servers,
   statementOf,
@@ -2053,6 +2054,7 @@ export async function openFile(fennec, name = 'default.fennec', opts) {
   named(name, 'openFile(db, name, { dir })');
   // A `cryptoKey` passed over left a file any page of the origin reads.
   const o = only(opts, 'openFile', ['dir', 'schema', 'migrations', 'relations'], ": it seals nothing, the file is fennec-server's own");
+  schemaOf(o);
   return inTurn(fennec, () => openFileNow(fennec, name, o), 'openFile');
 }
 

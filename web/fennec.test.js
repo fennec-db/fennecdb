@@ -436,8 +436,8 @@ test('a write is held to the options it takes', async () => {
   refused(() => q().toInsert({ id: 1 }, { wait: 1 }), `insert takes \`ifAbsent\`, ${rest} and \`signal\`, not \`wait\``);
   for (const v of [1, 'true', 'false']) refused(() => q().toInsert({ id: 1 }, { ifAbsent: v }), `ifAbsent is true or false: ${JSON.stringify(v)}`);
   // Something else where the options go.
-  for (const [v, what] of [['all', 'string'], [true, 'boolean'], [['all'], 'list'], [new Map([['all', true]]), 'Map'], [new AbortController().signal, 'AbortSignal']]) {
-    refused(() => q().toDelete(v), `delete takes its options as an object, { all, require, reason, returning, idempotencyKey, signal, wait }, not a ${what}`);
+  for (const [v, what] of [['all', 'a string'], [true, 'a boolean'], [['all'], 'a list'], [new Map([['all', true]]), 'a Map'], [new AbortController().signal, 'an AbortSignal']]) {
+    refused(() => q().toDelete(v), `delete takes its options as an object, { all, require, reason, returning, idempotencyKey, signal, wait }, not ${what}`);
   }
   for (const write of [
     () => bound.insert({ id: 1 }, { ifabsent: true }),

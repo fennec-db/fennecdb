@@ -952,6 +952,46 @@ test('a sealed database restores with its key and nothing else', { skip: wasm ? 
   await assert.rejects(restore(await Fennec.open(wasm), 'other', { cryptoKey }), /other: record 0 does not open/);
 });
 
+// A `cryptokey`, or the key itself where the options go, stored the image in
+// the clear, and `restore` given the same read it back without a word: the
+// page went on believing its data sealed.
+test('a key given under another name, or in place of the options, stores nothing', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const idb = fakeIndexedDB();
+  globalThis.indexedDB = idb;
+  globalThis.IDBKeyRange = KeyRange;
+  const { Fennec, FennecError, persist, restore, sync } = await import('./fennec.js');
+  const cryptoKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const db = await Fennec.open(wasm);
+  db.run('create collection t (body text)');
+  db.run('put t {body: "secret"}');
+  const refused = (f, message) => assert.rejects(f, (e) => e instanceof FennecError && (assert.equal(e.message, message), true));
+  for (const [name, call] of [['persist', persist], ['restore', restore]]) {
+    await refused(call(db, 's', { cryptokey: cryptoKey }), `${name} takes \`cryptoKey\` alone, not \`cryptokey\` -- did you mean \`cryptoKey\`?`);
+    await refused(call(db, 's', { key: cryptoKey }), `${name} takes \`cryptoKey\` alone, not \`key\``);
+    await refused(call(db, 's', cryptoKey), `${name} takes its options as an object, { cryptoKey }, not a CryptoKey`);
+    // Never the text itself, which may be the passphrase.
+    await refused(call(db, 's', 'my passphrase'), `${name} takes its options as an object, { cryptoKey }, not a string`);
+    await refused(call(db, { cryptoKey }), `${name}(db, key, { cryptoKey }): the name is a text, not an Object`);
+  }
+  const shapes = [{ collection: 't' }];
+  for (const name of ['cryptokey', 'crypto_key', 'CryptoKey']) {
+    await refused(sync({ url: 'http://127.0.0.1:0', local: db, leader: false, shapes, persist: 's', [name]: cryptoKey }), `sync takes \`cryptoKey\`, not \`${name}\``);
+  }
+  assert.equal(idb.records.size, 0);
+  // Refused, a call takes no turn, and leaves the database as it was.
+  await persist(db, 's', { cryptoKey });
+  const back = await Fennec.open(wasm);
+  assert.equal(await restore(back, 's', { cryptoKey }), true);
+  assert.equal(back.rows('get t')[0].body, 'secret');
+  // None, `null` and an unset one: a page with no key yet says so.
+  for (const none of [undefined, null, {}, { cryptoKey: undefined }, { cryptoKey: null }]) {
+    const own = await Fennec.open(wasm);
+    own.run('create collection t (body text)');
+    assert.ok((await persist(own, 'clear', none)) > 0);
+    assert.equal(await restore(await Fennec.open(wasm), 'clear', none), true);
+  }
+});
+
 // Each chunk's tag covers the tag of the record before it. Without that, a
 // page that went on from a store cut short sealed its next chunks at the
 // places of those cut, under the same generation, and a chunk it cut

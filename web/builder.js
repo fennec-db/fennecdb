@@ -21,7 +21,10 @@ export class FennecError extends Error {}
 export const declared = new WeakMap();
 
 /** What stands where an object was meant, in a refusal's words: never the value, which may be a key or a token. */
-export const kindOf = (v) => `a ${typeof v !== 'object' ? typeof v : Array.isArray(v) ? 'list' : v.constructor?.name ?? 'object'}`;
+export function kindOf(v) {
+  const k = typeof v !== 'object' ? typeof v : Array.isArray(v) ? 'list' : v.constructor?.name ?? 'object';
+  return `${/^[AEIO]/i.test(k) ? 'an' : 'a'} ${k}`;
+}
 
 /** A literal, `Object.create(null)` or what JSON made, of any realm: no class's instance. */
 export function plain(v) {
