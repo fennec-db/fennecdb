@@ -1224,6 +1224,9 @@ pub struct SelectList {
     pub marks: Vec<Mark>,
     /// The items worked out over each row, `px * qty as notional`.
     pub computed: Vec<Column>,
+    /// Whether an item is an `o.*` ([`Tok::Every`]), whose table a `from`
+    /// names or nothing does ([`Parser::starred`]).
+    every: bool,
 }
 
 /// A select list on its own -- `status, sum(total), count(*)` -- as `get
@@ -1251,6 +1254,8 @@ pub fn parse_select_list(src: &str) -> Result<SelectList> {
     if !p.ended() {
         return p.err("a select list ends where the text does");
     }
+    // No `from` follows, whose table an `o.*` would name.
+    p.starred(&list.project)?;
     Ok(list)
 }
 
@@ -1539,6 +1544,14 @@ impl Parser {
                     self.pair_named(&s)?;
                 }
                 Ok(s)
+            }
+            Tok::Every(s) => {
+                // Back over the name `next` stepped past.
+                #[allow(clippy::arithmetic_side_effects)]
+                {
+                    self.i -= 1;
+                }
+                Err(self.star(&s))
             }
             other => self.err(format!("expected a name, found {}", other.describe())),
         }
@@ -3428,7 +3441,7 @@ impl Parser {
             && matches!(&self.toks[self.i - 1].tok, Tok::Ident(w) if w.eq_ignore_ascii_case("select"))
             && matches!(
                 self.toks.get(self.i + 1).map(|t| &t.tok),
-                Some(Tok::Ident(_) | Tok::Star)
+                Some(Tok::Ident(_) | Tok::Star | Tok::Every(_))
             );
         if listed {
             self.skip();
@@ -3644,6 +3657,7 @@ impl Parser {
     ) -> Result<Statement> {
         // Whether the list came first, SQL's order.
         let listed = seen != 0;
+        let mut every = list.every;
         let mut sel = Select {
             collection,
             project: list.project,
@@ -3660,7 +3674,7 @@ impl Parser {
                 Clause::Select => {
                     let l = self.select_list()?;
                     (sel.project, sel.aggregate, sel.marks) = (l.project, l.aggregate, l.marks);
-                    sel.computed = l.computed;
+                    (sel.computed, every) = (l.computed, l.every);
                 }
                 Clause::Facet => sel.facets = self.facet_list()?,
                 Clause::Group => {
@@ -3775,15 +3789,8 @@ impl Parser {
             }
         }
         // A JOIN's `o.*` is every column of its table by now.
-        let mut level = (&sel.project, sel.lookup.as_ref());
-        loop {
-            for name in level.0.iter().flatten() {
-                self.starred(name)?;
-            }
-            level = match level.1 {
-                Some(l) => (&l.project, l.next.as_deref()),
-                None => break,
-            };
+        if every {
+            self.starred(&sel.project)?;
         }
         if distinct {
             self.distinct(&mut sel)?;
@@ -4036,9 +4043,7 @@ impl Parser {
         }
         let mut cols = Vec::new();
         loop {
-            let name = self.path()?;
-            self.starred(&name)?;
-            cols.push(name);
+            cols.push(self.path()?);
             if !matches!(self.peek(), Tok::Comma) {
                 break;
             }
@@ -4047,27 +4052,28 @@ impl Parser {
         Ok(Some(cols))
     }
 
-    /// `name`, a list's, is no `j.*`: a json field's paths are no list of
-    /// columns, and it was one of nulls by that name. A stored definition's
-    /// text reads as it did (`crate::stored`).
-    #[inline(always)]
-    fn starred(&self, name: &str) -> Result<()> {
-        match name.as_bytes().last() {
-            Some(b'*') => self.star(name),
-            _ => Ok(()),
+    /// The names `list` holds are columns, none a `j.*` left where no
+    /// table of a JOIN is `j`: a name given with `as` holds no dot. Asked
+    /// of a list an `o.*` was read in ([`SelectList::every`]).
+    #[cold]
+    #[inline(never)]
+    fn starred(&self, list: &Option<Vec<String>>) -> Result<()> {
+        match list.iter().flatten().find(|name| name.ends_with(".*")) {
+            Some(name) => Err(self.star(name)),
+            None => Ok(()),
         }
     }
 
-    /// [`Self::starred`]'s refusal, out of line.
+    /// What `name`, a [`Tok::Every`], is refused with.
     #[cold]
     #[inline(never)]
-    fn star(&self, name: &str) -> Result<()> {
-        match name.strip_suffix(".*") {
-            Some(j) if !crate::stored() => self.err(format!(
-                "`{name}` is no column: every one is `*`, a json field's `{j}.k`"
-            )),
-            _ => Ok(()),
-        }
+    fn star(&self, name: &str) -> Error {
+        // Not `trim_end_matches`, whose searcher of a text was 10 KB of the
+        // browser module for this alone.
+        let j = name.strip_suffix(".*").unwrap_or(name);
+        self.error(&format!(
+            "`{name}` is no column: every one is `*`, a json field's `{j}.k`"
+        ))
     }
 
     /// `order year desc, title asc` -- keys in priority order. Over groups a
@@ -4278,6 +4284,9 @@ impl Parser {
                             "a `lookup` level selects its children's fields, or aggregates of \
                              them",
                         );
+                    }
+                    if list.every {
+                        self.starred(&list.project)?;
                     }
                     (l.project, l.aggregate) = (list.project, list.aggregate);
                 }
@@ -4542,7 +4551,16 @@ impl Parser {
                     return self.err(ITEM_QUERY);
                 }
                 let ti = self.i;
-                let e = self.expr()?;
+                // `o.*`, whose table the `from` names ([`Self::starred`]).
+                let every = matches!(self.peek(), Tok::Every(_));
+                let e = match self.peek() {
+                    Tok::Every(o) => {
+                        let o = Expr::Field(o.clone());
+                        self.skip();
+                        o
+                    }
+                    _ => self.expr()?,
+                };
                 // `select "name"`: SQL's column, text here.
                 if self.alone(ti) {
                     return Err(self.quoted(ti));
@@ -4552,7 +4570,11 @@ impl Parser {
                     true => self.item_alias(),
                     false => None,
                 };
-                items.push((e, name, at));
+                out.every |= every;
+                match &e {
+                    Expr::Field(o) if every && name.is_some() => return Err(self.star(o)),
+                    _ => items.push((e, name, at)),
+                }
             }
             if !matches!(self.peek(), Tok::Comma) {
                 break;
@@ -5620,7 +5642,7 @@ impl Parser {
         self.skip();
         let at = self.i;
         let source = match self.peek() {
-            Tok::Ident(path) | Tok::Keys(path) => event_part(path),
+            Tok::Ident(path) | Tok::Keys(path) | Tok::Every(path) => event_part(path),
             _ => Err(false),
         };
         match source {
@@ -7573,6 +7595,15 @@ impl Parser {
             // stand first, where a query string's list begins (`select=>`),
             // refused below as no value.
             Tok::Gt if matches!(self.before(), Some(Tok::Minus)) => self.err(JSON_PATH),
+            // A hook's condition says what its event holds.
+            #[cfg(feature = "statements")]
+            Tok::Every(o)
+                if (self.def.as_deref()).is_some_and(|d| d.hooked == Hooked::Condition) =>
+            {
+                self.skip();
+                self.hooked_field(o, true)
+            }
+            Tok::Every(o) => Err(self.star(&o)),
             other => self.err(format!("expected a value, found {}", other.describe())),
         }
     }

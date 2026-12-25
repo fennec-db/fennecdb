@@ -255,8 +255,10 @@ holding such an index opens; what makes it again from its listing -- a sync
 shape's DDL, a dump -- is refused. A collection has a name (`Schema::new`). A
 parameter's default is held to its type as the statement is defined, by the
 call's own check (`named::Param::read`): refused at the call that left it out,
-it was a schedule's failure weeks later. `j.*` in a list was a column of that
-name, null; a JOIN's `o.*` stays.
+it was a schedule's failure weeks later. `j.*`, lexed since SQL's `o.*` was,
+was the path of a key `*` wherever a path stands: a column of nulls in a list,
+a member of that name in a document. It is a token of its own (`Tok::Every`),
+which a list alone takes, for a JOIN to say which table's columns it is.
 
 A stored definition's text reads as it did when it was defined, refusals and
 the two changed readings alike (`crate::stored`): [the section

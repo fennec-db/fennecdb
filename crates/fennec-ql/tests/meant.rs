@@ -745,32 +745,58 @@ fn a_default_is_its_types() {
     }
 }
 
-/// `j.*` was a column of that name, and null.
+/// `j.*` was the path of a key `*`: a column of nulls, a filter no row
+/// passed, and in a document a member of that name.
 #[test]
 fn a_star_is_a_joins_tables() {
-    for (text, name) in [
-        ("get t select j.*", "j"),
-        ("get t select a, j.k.*", "j.k"),
-        ("select t.* from t", "t"),
-        ("get t lookup u on t_id select j.*", "j"),
-        (
-            "get t select a lookup u on t_id lookup w on id = w_id select j.*",
-            "j",
-        ),
-        ("set t {a: 1} returning j.*", "j"),
-        ("insert t {a: 1} returning a, j.*", "j"),
-        ("select o.j.* from t o join u on u.id = o.a", "j"),
-    ] {
+    let no_column = |text: &str, name: &str| {
         assert_eq!(
             refused(text).1,
             format!("`{name}.*` is no column: every one is `*`, a json field's `{name}.k`"),
             "{text}"
         );
+    };
+    for (clauses, name) in [
+        ("select j.*", "j"),
+        ("select a, j.k.*", "j.k"),
+        ("select j.* as all", "j"),
+        ("select lower(j.*) as x", "j"),
+        ("select count(j.*)", "j"),
+        ("select count(*) group j.*", "j"),
+        ("where j.* = 1", "j"),
+        ("where a = 1 and not j.k.* is null", "j.k"),
+        ("order a, j.* desc", "j"),
+        ("facet j.*", "j"),
+        ("lookup u on t_id select j.*", "j"),
+        (
+            "select a lookup u on t_id lookup w on id = w_id select j.*",
+            "j",
+        ),
+    ] {
+        no_column(&format!("get t {clauses}"), name);
     }
+    for (text, name) in [
+        ("select t.* from t", "t"),
+        ("select o.* every, a from t o", "o"),
+        ("select o.j.* from t o join u on u.id = o.a", "j"),
+        ("select o.* as every from t o join u on u.id = o.a", "o"),
+        ("set t {a: 1} returning j.*", "j"),
+        ("insert t {a: j.*}", "j"),
+        ("update t set j.* = 0", "j"),
+        ("create index on t (j.*) @hash", "j"),
+    ] {
+        no_column(text, name);
+    }
+    for text in ["put t {j.*: 5}", "set t {a: 1, j.*: 0} where a = 1"] {
+        let found = "expected a field name, found `j.*`".to_string();
+        assert_eq!(Some(refused(text)), text.find("j.*").map(|at| (at, found)));
+    }
+    fennec_ql::parse_select_list("lower(a) as x, j.*").unwrap_err();
     alike("select o.* from t o", "get t");
+    alike("select distinct o.* from t o", "select distinct * from t");
     read("select o.* from t o join u on u.id = o.a");
     read("select o.*, u.name as who from t o join u on u.id = o.a");
-    read("get t select j, j.k");
+    read("get t select j, j.k, a as \"every*\"");
     read("set t {a: 1} returning *");
 }
 
@@ -891,7 +917,9 @@ fn a_stored_definition_reads_as_it_did() {
             "get t select bucket(at, 1M) as m",
             Some("get t select bucket(at, 1m) as m"),
         ),
-        ("get t select j.*, a", None),
+        ("get t select j.*, a, j.* as b", None),
+        ("get t where j.* = 1 order j.* select a", None),
+        ("set t {j.*: 1} where a = 1", None),
     ] {
         let text = |body: &str| format!("create statement s($p text) public scans as {body}");
         let (digest, _) = stored_definition(&text(body)).unwrap_or_else(|e| panic!("{body}: {e}"));

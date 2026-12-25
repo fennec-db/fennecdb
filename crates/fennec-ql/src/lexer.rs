@@ -85,16 +85,22 @@ pub enum Tok {
     /// `"` was no token at all, so no text that lexed reads otherwise.
     /// Without named statements it is that error still. A `String`, as
     /// [`Tok::Ident`]'s: a list of keys made every token's copy and drop
-    /// an arm longer, the lexer's loop 0.9 KB. The last variant, so no
-    /// other token's discriminant moves.
+    /// an arm longer, the lexer's loop 0.9 KB. Last but the one after it,
+    /// so no other token's discriminant moves.
     #[cfg(feature = "statements")]
     Keys(String),
+    /// `o.*`, every column of the table a JOIN's `o` names, which a list
+    /// alone takes (`Parser::select_list`): no path, so nothing that takes
+    /// one takes it. It was the path of a key `*`: a list's `j.*` a column
+    /// of nulls, a document's `{j.*: 0}` a member `*`. A stored definition's
+    /// text reads as it did (`crate::stored`).
+    Every(String),
 }
 
 impl Tok {
     pub fn describe(&self) -> String {
         match self {
-            Tok::Ident(s) => format!("`{s}`"),
+            Tok::Ident(s) | Tok::Every(s) => format!("`{s}`"),
             Tok::Str(s) => format!("\"{s}\""),
             Tok::Single(s) => format!("'{s}'"),
             Tok::Int(i) => i.to_string(),
@@ -1708,7 +1714,7 @@ fn lex_with(
                     })?)
                 }
             }
-            c if c.is_alphabetic() || c == '_' => {
+            c if c.is_alphabetic() || c == '_' => 'name: {
                 let s = i;
                 // Past the character the arm matched at `i`.
                 #[allow(clippy::arithmetic_side_effects)]
@@ -1738,13 +1744,18 @@ fn lex_with(
                         Some(b'.') if i + 1 < b.len() => at(i + 1).0,
                         _ => break,
                     };
-                    // SQL's `o.*`, every column of the table `o` names: a
-                    // dot before a `*` was no token at all.
+                    // SQL's `o.*`, every column of the table `o` names, a
+                    // token of its own, made here so that a name pays
+                    // nothing for it: a dot before a `*` was no token at all.
                     if next == '*' {
                         // Past the dot and the `*` after it.
                         #[allow(clippy::arithmetic_side_effects)]
                         {
                             i += 2;
+                        }
+                        if !crate::stored() {
+                            let every = src.get(s..i).unwrap_or_default();
+                            break 'name Tok::Every(every.to_string());
                         }
                         break;
                     }
@@ -2404,7 +2415,13 @@ mod tests {
                             continue;
                         }
                     }
-                    Tok::Ident(b[s..i].iter().collect())
+                    // `j.*`, a token of its own since a path of it was read
+                    // as a key `*`.
+                    let name: String = b[s..i].iter().collect();
+                    match name.ends_with('*') {
+                        true => Tok::Every(name),
+                        false => Tok::Ident(name),
+                    }
                 }
                 other => {
                     return Err(Error::Query(format!(
