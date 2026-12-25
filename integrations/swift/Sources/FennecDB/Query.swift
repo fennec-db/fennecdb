@@ -427,7 +427,12 @@ enum Builder {
     /// line: over what the builder writes after it, it took an update's
     /// `require`, and the parenthesis a `raw` stands in.
     static func ended(_ text: String) -> String {
-        text.contains("--") || text.contains("#") ? text + "\n" : text
+        var dash = false
+        for b in text.utf8 {
+            if b == UInt8(ascii: "#") || (dash && b == UInt8(ascii: "-")) { return text + "\n" }
+            dash = b == UInt8(ascii: "-")
+        }
+        return text
     }
 
     static func direction(_ dir: String) throws -> Bool {
