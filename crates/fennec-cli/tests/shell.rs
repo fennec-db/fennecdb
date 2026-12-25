@@ -487,6 +487,14 @@ fn the_body_of_a_refused_definition_is_not_run() {
             "create procedure tidy()\nas\ndelete from notes;".into(),
             "a routine here is a named statement",
         ),
+        (
+            "create function tidy() returns trigger as $$\ndeclare\n  n int;\nbegin\n  delete from notes;\n  delete from notes;\nend $$ language plpgsql;".into(),
+            "a routine here is a named statement",
+        ),
+        (
+            "create trigger tidy after insert on notes\nfor each row execute function tidy();".into(),
+            "a trigger here is a statement",
+        ),
     ] {
         let out = piped(
             &f,
@@ -512,9 +520,29 @@ fn the_body_of_a_refused_definition_is_not_run() {
     );
     let said = text(&out.stderr);
     assert!(said.contains("found `wher`"), "{said}");
-    let rest = "not run either: the lines after it, since no `end` closes its body";
+    let rest = "not run either: the lines after it, read as the rest of its definition";
     assert!(said.contains(rest), "{said}");
     assert_eq!(count(&f, ""), 5);
+}
+
+/// The lines a definition with no `end` takes along are passed over: each
+/// read again with all before it, these took minutes.
+#[test]
+fn a_definition_with_no_end_takes_a_long_script_along_at_once() {
+    let d = Dir::new("no-end");
+    let f = d.notes();
+    let put = "put notes {body: \"a line as long as a script's are\", topic: 1}\n";
+    let script = format!(
+        "create statement tidy() as begin\n  del notes wher topic = 1;\n{}",
+        put.repeat(4000)
+    );
+    let before = std::time::Instant::now();
+    let out = piped(&f, &script);
+    let took = before.elapsed();
+    let said = text(&out.stderr);
+    assert!(said.contains("not run either: the lines after"), "{said}");
+    assert_eq!(count(&f, ""), 5);
+    assert!(took.as_secs() < 60, "{took:?}");
 }
 
 /// After a refused statement, a statement whose string runs over lines is
@@ -968,6 +996,27 @@ fn typed_a_value_waits_for_its_comparison_and_a_refused_line_for_none() {
         .collect();
     assert_eq!(counts, [["1"], ["6"], ["6"]], "{out}");
     assert_eq!(count(&f, "where body = \"z\""), 1);
+}
+
+/// Typed, a definition refused waits for its body's end as a piped one does,
+/// and none of it runs: a paste a terminal delivers slowly is read as typed.
+#[cfg(unix)]
+#[test]
+fn typed_a_refused_definition_takes_its_body_along() {
+    let d = Dir::new("typed-body");
+    let f = d.notes();
+    let mut t = pty::Shell::start(&f);
+    t.typed("create statement tidy() as begin del notes wher topic = 1;\n");
+    t.typed("  del notes where true;\n");
+    t.typed("  del notes where true;\n");
+    t.typed("end;\n");
+    t.wait_for("found `wher`", 1);
+    t.typed("get notes count\n");
+    t.wait_for("(1 rows", 1);
+    t.typed(".quit\n");
+    let out = t.end();
+    assert_eq!(out.matches("error: query error").count(), 1, "{out}");
+    assert_eq!(count(&f, ""), 5);
 }
 
 /// Pasted, the lines come at once: a statement over several lines is read

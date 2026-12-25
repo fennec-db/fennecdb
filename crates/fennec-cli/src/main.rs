@@ -32,7 +32,7 @@ mod types;
 
 use exit::Code;
 use fennec_core::prelude::*;
-use fennec_ql::{Body, Reading, Refusal, Rest};
+use fennec_ql::{Reading, Refusal, Rest};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -614,9 +614,17 @@ impl Reader {
         }
         self.buf.push_str(line);
         self.gate.feed(line);
-        if !self.gate.is_open() {
-            self.read(db);
+        if self.gate.is_open() {
+            return;
         }
+        if let Held::Refused(f, len) = &mut self.held {
+            // A line of a definition's body, which goes with it.
+            if f.goes_on(&self.buf[*len..]) {
+                *len = self.buf.len();
+                return;
+            }
+        }
+        self.read(db);
     }
 
     /// `buf` read again, a line or more added to it.
@@ -633,7 +641,7 @@ impl Reader {
                     else {
                         unreachable!()
                     };
-                    self.refused(&before, &self.buf[..len]);
+                    self.refused(&before, &self.buf[..len], false);
                     self.failed = true;
                     self.keep(len);
                     if !self.settled(db) || self.gate.is_open() || self.buf.trim().is_empty() {
@@ -733,7 +741,7 @@ impl Reader {
                     ..f
                 };
                 if !self.more() && f.stands_alone(&self.buf) {
-                    self.refused(&f, &self.buf);
+                    self.refused(&f, &self.buf, true);
                     self.failed = true;
                     self.clear();
                     self.settled(db);
@@ -771,14 +779,8 @@ impl Reader {
                 Rest::Nothing => {}
                 Rest::Last(at, _) => self.failed |= !run(db, &self.buf[*at..]),
                 Rest::Refused(f) => {
-                    self.refused(f, &self.buf);
+                    self.refused(f, &self.buf, true);
                     self.failed = true;
-                    // Its body's, for all the shell can tell.
-                    if f.body == Body::Open && self.buf[f.place..].trim_end().contains('\n') {
-                        eprintln!(
-                            "  not run either: the lines after it, since no `end` closes its body"
-                        );
-                    }
                 }
             }
         }
@@ -812,9 +814,13 @@ impl Reader {
 
     /// A refusal told, of `text`: and where what was refused begins no
     /// statement, the statement held back with it, or the one it may have
-    /// meant to go on with.
-    fn refused(&self, f: &Refusal, text: &str) {
+    /// meant to go on with. With no line to come (`last`), those after a
+    /// definition not come to its end went with it.
+    fn refused(&self, f: &Refusal, text: &str, last: bool) {
         eprintln!("error: {}", f.error);
+        if last && f.body.is_open() && text[f.place..].trim_end().contains('\n') {
+            eprintln!("  not run either: the lines after it, read as the rest of its definition");
+        }
         let Some(b) = f.begins else { return };
         let word = text[b..].split_whitespace().next().unwrap_or_default();
         if b > f.at {
