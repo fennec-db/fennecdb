@@ -7609,7 +7609,7 @@ impl Router {
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
             Err(TryLockError::WouldBlock) => return,
         };
-        let (marked, placed) = {
+        let (moving, placed) = {
             let dir = self.read_dir();
             let placed = dir.placed_instance(&m.tenant, &m.from);
             (dir.own_move(&m.tenant), placed)
@@ -7618,7 +7618,7 @@ impl Router {
             return;
         };
         // Ended since `m` was read.
-        if marked.as_ref() != Some(m) {
+        if moving.as_ref() != Some(m) {
             return;
         }
         let base = format!("/_admin/tenants/{}", m.tenant);
