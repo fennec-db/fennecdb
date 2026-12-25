@@ -6,9 +6,31 @@
   "type": "module",
   "main": "index.js",
   "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./object": {
+      "types": "./object.d.ts",
+      "default": "./object.js"
+    },
+    "./front": {
+      "types": "./front.d.ts",
+      "default": "./front.js"
+    },
+    "./index.js": "./index.js",
+    "./fennec.wasm": "./fennec.wasm",
+    "./package.json": "./package.json"
+  },
   "files": [
     "index.js",
     "index.d.ts",
+    "object.js",
+    "object.d.ts",
+    "front.js",
+    "front.d.ts",
+    "answers.js",
     "README.md"
   ],
   "peerDependencies": {
@@ -44,6 +66,6 @@
     "esbuild@0.28.2": true
   },
   "scripts": {
-    "test": "node --test test.js example.test.js worker.test.js entry.test.js"
+    "test": "node --test test.js example.test.js front.test.js object.test.js worker.test.js object.worker.test.js entry.test.js"
   }
 }

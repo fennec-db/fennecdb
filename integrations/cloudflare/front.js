@@ -67,6 +67,12 @@ const PASSED = /^(?:fennec-.*|if-.*|idempotency-key|content-type)$/;
 const UNDELIVERED = /^(?:Error: )?(?:Durable Object is overloaded\. |Your account is generating too much load on Durable Objects)/;
 
 /**
+ * What it throws for an object that ran for all the CPU time a request may
+ * take, 30 s: most likely this one's, which would take it again.
+ */
+const SPENT = /exceeded its CPU time limit/;
+
+/**
  * The Worker: `export default front({ object: 'TENANT', token: (env) =>
  * env.FENNEC_HTTP_TOKEN })`.
  *
@@ -216,7 +222,8 @@ async function stubOf({ object }, env, name) {
  * errors that say it was never handed over (`UNDELIVERED`). So:
  *
  * - a request that only reads, or carries a key and is made once however
- *   often it comes, goes again to a new stub, `TRIES` in all;
+ *   often it comes, goes again to a new stub, `TRIES` in all -- but not to
+ *   spend 30 s of CPU time once more (`SPENT`), here or from the client;
  * - one nothing of which can have been kept is a 503 the client comes back
  *   after, whatever it is;
  * - any other is a 500 whose outcome is unknown, which no client sends again
@@ -237,11 +244,14 @@ async function sent(site, env, name, { method, path, search, headers, body }) {
     } catch (e) {
       const why = said(e);
       if (UNDELIVERED.test(why)) return ran && !reads ? lost(ran, keyed) : later(`the database takes no request now: ${why}`);
-      reads ??= onlyReads(method, path, body);
+      // A poll reads whatever it names: the object refuses one that writes.
+      reads ??= 'if-none-match' in headers || onlyReads(method, path, body);
       ran = why;
-      if (n === TRIES || !(reads || keyed)) {
+      const spent = SPENT.test(why);
+      if (n === TRIES || spent || !(reads || keyed)) {
         console.error(`fennecdb: ${headers['x-request-id']}: ${name}: ${why}`);
-        return reads ? later(`the database was reset as it answered (${why})`) : lost(why, keyed);
+        if (!reads) return lost(why, keyed);
+        return spent ? refusal(500, `the database was reset as it answered (${why}): this read, or one beside it, asks for too much at once`) : later(`the database was reset as it answered (${why})`);
       }
     }
     // Apart from the others the reset caught, which all come back too.

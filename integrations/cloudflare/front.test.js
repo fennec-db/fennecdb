@@ -87,6 +87,9 @@ const RESETS = [
   thrown('undefined is not a function', { remote: true }),
 ];
 
+/** The one of them that running the request again would bring again. */
+const SPENT = RESETS[1];
+
 /** Errors that say the request never reached the object. */
 const UNSENT = [
   'Durable Object is overloaded. Too many requests queued.',
@@ -312,7 +315,7 @@ test('a write whose object was reset under it is sent once, by the Worker and by
 });
 
 test('a read or a keyed write goes again to a new stub, and its client is told nothing of the reset', async () => {
-  for (const reset of RESETS) {
+  for (const reset of RESETS.filter((r) => r !== SPENT)) {
     const tries = reset === RESETS[0] ? 3 : 2;
     const w = worker((request, name, n) => {
       if (n < tries) throw reset;
@@ -335,6 +338,34 @@ test('a read or a keyed write goes again to a new stub, and its client is told n
   const got = await w.client().run('insert d {n: 1}', [], { idempotencyKey: 'k1' });
   assert.deepEqual([got.count, got.seq, got.replayed, runs], [1, 4, true, 2]);
   assert.deepEqual(w.seen.map((s) => s.request.headers.get('idempotency-key')), ['k1', 'k1']);
+});
+
+test('a request that took all the CPU time there is runs once, and its client is not told to come back', async () => {
+  const w = worker(() => {
+    throw SPENT;
+  });
+  await logged('error', async () => {
+    const read = await w.client().run('get d').catch((e) => e);
+    assert.deepEqual([read.status, read.outcome, read.retryAfter], [500, undefined, undefined]);
+    assert.match(read.message, /asks for too much at once/);
+    assert.equal(w.seen.length, 1);
+    const keyed = await w.client().run('insert d {n: 1}', [], { idempotencyKey: 'k' }).catch((e) => e);
+    assert.deepEqual([keyed.status, keyed.outcome, w.seen.length], [500, 'unknown', 2]);
+  });
+});
+
+test('a poll goes again whatever it calls: the object refuses one that writes', async () => {
+  let n = 0;
+  const w = worker(() => {
+    if (++n === 1) throw RESETS[0];
+    return json([{ n }]);
+  });
+  const body = '{"query":"call my_notes $1","params":[{}]}';
+  assert.deepEqual(await (await w.post('/t/acme/query', body, { 'if-none-match': '"0"' })).json(), [{ n: 2 }]);
+  n = 0;
+  await logged('error', async () => {
+    assert.equal((await w.post('/t/acme/query', body)).status, 500);
+  });
 });
 
 test('past its tries a read is told to come back, and a keyed write to be sent again with its key', async () => {

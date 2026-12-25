@@ -310,7 +310,7 @@ test('through the Worker, every status, body and header is the one fennec-server
       await ask('POST', '/_schema/apply', code('text'), { 'if-match': '"1"' });
       await ask('DELETE', '/_schema');
       // Who asks, and from where.
-      for (const authorization of [null, '', 'Bearer nobody', 'Basic dDp0', token]) await ask('POST', '/query', '{"query":"get notes"}', { authorization });
+      for (const authorization of [null, '', 'Bearer', 'Bearer nobody', `bearer ${token}`, `Bearer  ${token}`, 'Basic dDp0', token]) await ask('POST', '/query', '{"query":"get notes"}', { authorization });
       await q('get notes count', undefined, { origin: PAGE });
       await q('get nowhere', undefined, { origin: PAGE });
       await ask('POST', '/query', '{}', { origin: PAGE, authorization: null });
@@ -560,7 +560,7 @@ test('a write the storage took nothing of is a 503, and sent again it is made on
         actor.faults.commit = 1;
         const r = await query('put notes {n: 1}', [], headers);
         assert.deepEqual([r.status, r.headers['retry-after'], r.json.retry_after, r.json.outcome], [503, '1', 1, undefined]);
-        assert.match(r.json.error, /storage failed \(the storage took nothing\), and nothing of this request was kept/);
+        assert.match(r.json.error, /could not store what it holds \(the storage took nothing\), and nothing of this request was kept/);
         const before = await rows('get notes count');
         assert.equal((await query('put notes {n: 1}', [], headers)).status, 200);
         assert.equal((await rows('get notes count'))[0].count, before[0].count + 1);
@@ -911,8 +911,9 @@ const UNSENT = 'Durable Object is overloaded. Requests queued for too long.';
 
 /**
  * One run: clients writing and reading through the Worker, unchanged, while
- * the storage fails, the module stops, the alarm rings and the object is
- * reset, what it had not confirmed kept or lost. Then everything heals, the
+ * the storage fails, the module stops, the alarm rings, its sweep failing at
+ * times with the storage sound, and the object is reset, what it had not
+ * confirmed kept or lost. Then everything heals, the
  * database is read, and read again by an object that opens it, and each
  * client's word held to it:
  *
@@ -959,6 +960,15 @@ async function run(seed, counts) {
   const token = 'server-token-of-forty-bytes-or-so-000000';
   const calm = { on: false };
   let unsent = 0;
+  // A sweep that fails lets go of a database that works, its writes on their
+  // way: the one way to it but a reload, which takes megabytes.
+  let unswept = false;
+  const { schemas } = Fennec.prototype;
+  Fennec.prototype.schemas = function () {
+    if (!unswept) return schemas.call(this);
+    unswept = false;
+    throw new Error('a sweep that failed');
+  };
   const TENANT = namespace(() => actor, () => (unsent && !calm.on ? (unsent--, Object.assign(new Error(UNSENT), { overloaded: true })) : null));
   const app = front({ object: 'TENANT', token: () => token, claims: (t) => (t.startsWith('user-') ? { sub: t.slice(5) } : null) });
   const client = (t = token) => new FennecHttp('https://db.example/t/acme', { token: t, fetch: (url, init) => app.fetch(new Request(url, init), { TENANT }) });
@@ -991,7 +1001,13 @@ async function run(seed, counts) {
         } else if (!calm.on && f < 0.05) actor.faults[d.pick(['commit', 'commit', 'sync', 'read'])] = 1 + d.upTo(2);
         else if (!calm.on && f < 0.065) trap.next = d.pick(['fennec_request', 'fennec_drain']);
         else if (!calm.on && f < 0.08) unsent = 1 + d.upTo(3);
-        else if (f < 0.12) track(actor.ring(clock.now));
+        else if (f < 0.14) {
+          unswept = !calm.on && d.chance(0.5);
+          if (disk.alarm !== null) clock.now = Math.max(clock.now, disk.alarm);
+          track(actor.ring(clock.now).then((rang) => (counts.alarms += rang)));
+          await settle();
+          unswept = false;
+        }
         else if (disk.awaited && d.chance(0.6)) disk.confirm();
         else if (!clock.next() && !disk.awaited) clock.pass(1000);
       }
@@ -1127,6 +1143,7 @@ async function run(seed, counts) {
     clock.restore();
     WebAssembly.instantiate = instantiate;
     crypto.subtle.digest = digest;
+    Fennec.prototype.schemas = schemas;
     trap.next = null;
     disk.db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1136,7 +1153,7 @@ async function run(seed, counts) {
 test('by seed: no write is made twice, lost or made unsaid, whatever fails beside it', { skip, timeout: 3_600_000 }, async () => {
   const from = Number(process.env.SEED ?? 1);
   const seeds = Number(process.env.SEEDS ?? 60);
-  const counts = { made: 0, not: 0, maybe: 0, reads: 0, resets: 0, again: 0, opened: 0 };
+  const counts = { made: 0, not: 0, maybe: 0, reads: 0, resets: 0, alarms: 0, again: 0, opened: 0 };
   for (let seed = from; seed < from + seeds; seed++) await run(seed, counts);
   if (process.env.SEEDS) console.log(JSON.stringify({ seeds, ...counts }));
   // A run in which nothing went wrong says nothing.

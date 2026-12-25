@@ -522,7 +522,7 @@ function unstored(e, did, key) {
   const why = said(e.cause ?? e);
   const unsure = did.replayed ? e instanceof Unsure || e.cause instanceof Unsure : did.wrote && e instanceof Unsure;
   if (!unsure) {
-    return later(`the object's storage failed (${why}), and nothing of this request was kept: the database is opened again as it was stored`);
+    return later(`the database could not store what it holds (${why}), and nothing of this request was kept: it is opened again as it was stored`);
   }
   const next = key ? 'Send it again with the same Idempotency-Key: it is made once' : 'Read it back before sending it again';
   return unknown(`the write was handed to the object's storage, which failed before it said the write is kept (${why}). ${next}`, did.seq == null ? {} : { seq: did.seq });
