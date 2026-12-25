@@ -91,6 +91,8 @@ public sealed class ClientTests(Servers servers)
 
     sealed record Holder(int N, Blob Meta, ReadOnlyMemory<byte> Rest, Memory<byte>[] Parts);
 
+    sealed record Memories(int N, ReadOnlyMemory<byte> Data, Memory<byte> Rest, ReadOnlyMemory<byte>? Meta);
+
     // System.Text.Json writes bytes as base64, whose letters a bytes field held: a byte[] by itself or in a
     // dictionary went right, one in an object and a Memory wrong, and neither read back.
     [Fact]
@@ -124,6 +126,11 @@ public sealed class ClientTests(Servers servers)
         Assert.Equal(hello, held.Rest.ToArray());
         Assert.Equal(hello, held.Parts[0].ToArray());
         Assert.Null(Assert.Single(await db.QueryAsync<Blob>($"get {name} where n = 8")).Data);
+        // A Memory has no null: a row holding none is an empty one, as System.Text.Json reads it.
+        var none = Assert.Single(await db.QueryAsync<Memories>($"get {name} select n, data, rest where n = 8"));
+        Assert.True(none is { Data.Length: 0, Rest.Length: 5, Meta: null });
+        none = Assert.Single(await db.QueryAsync<Memories>($"get {name} where n = 7"));
+        Assert.True(none is { Data.Length: 5, Rest.Length: 0, Meta: null });
         await db.ExecAsync($"put {name} {{n: 9, data: $1}}", [Array.Empty<byte>()]);
         Assert.Empty(Assert.Single(await db.QueryAsync<Blob>($"get {name} where n = 9")).Data!);
 
@@ -132,6 +139,9 @@ public sealed class ClientTests(Servers servers)
         await db.ExecAsync($"create collection {text} (n int, data text)");
         await db.ExecAsync($"put {text} {{n: 1, data: $1}}", [Convert.ToBase64String(hello)]);
         Assert.Equal(hello, Assert.Single(await db.QueryAsync<Blob>($"get {text}")).Data);
+        await db.ExecAsync($"put {text} {{n: 2}}");
+        var read = await db.QueryAsync<Memories>($"get {text} order n");
+        Assert.Equal([5, 0], read.Select(r => r.Data.Length));
     }
 
     [Fact]

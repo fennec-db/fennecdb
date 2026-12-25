@@ -109,8 +109,9 @@ static class Bytes
         w.WriteEndArray();
     }
 
-    // A bytes field's list, or the base64 a text field holds, which System.Text.Json reads.
-    static byte[] Read(ref Utf8JsonReader r)
+    // A bytes field's list, or the base64 a text field holds, which System.Text.Json reads. A null comes to a
+    // Memory's converter alone: System.Text.Json reads a byte[]'s itself.
+    static byte[]? Read(ref Utf8JsonReader r)
     {
         if (r.TokenType != JsonTokenType.StartArray) return r.GetBytesFromBase64();
         var bytes = new List<byte>();
@@ -120,9 +121,10 @@ static class Bytes
 
     sealed class OfArray : JsonConverter<byte[]>
     {
-        public override byte[] Read(ref Utf8JsonReader r, Type type, JsonSerializerOptions options) => Bytes.Read(ref r);
+        public override byte[]? Read(ref Utf8JsonReader r, Type type, JsonSerializerOptions options) => Bytes.Read(ref r);
         public override void Write(Utf8JsonWriter w, byte[] v, JsonSerializerOptions options) => Bytes.Write(w, v);
     }
+        if (r.TokenType == JsonTokenType.Null) return null;
 
     sealed class OfMemory : JsonConverter<Memory<byte>>
     {
@@ -136,3 +138,5 @@ static class Bytes
         public override void Write(Utf8JsonWriter w, ReadOnlyMemory<byte> v, JsonSerializerOptions options) => Bytes.Write(w, v.Span);
     }
 }
+        public override bool HandleNull => true; // a field holding none is an empty one, as System.Text.Json reads it
+        public override bool HandleNull => true;
