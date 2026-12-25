@@ -1017,10 +1017,16 @@ pub fn place(dropped: &[usize], pos: usize) -> usize {
 }
 
 impl Schema {
-    /// A collection's schema as a `create` declares it: no more fields
-    /// than [`MAX_PLACES`], each checked as [`Schema::checked`] checks it.
+    /// A collection's schema as a `create` declares it: a name, which every
+    /// route and policy finds it by, and no more fields than
+    /// [`MAX_PLACES`], each checked as [`Schema::checked`] checks it. A file
+    /// holding one with none opens: `decode` asks neither.
     pub fn new(name: impl Into<String>, fields: Vec<Field>) -> Result<Schema> {
-        Schema::checked(name.into(), fields, true)
+        let name = name.into();
+        if name.is_empty() {
+            return Err(Error::Query("a collection has a name".into()));
+        }
+        Schema::checked(name, fields, true)
     }
 
     /// Each field's name, type, collation and index checked, no two of one

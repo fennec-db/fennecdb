@@ -153,7 +153,8 @@ none is missed and it is 0.87.</p>
 
 <div class="note">
   <p><b><code>prefix=N</code> indexes each word's prefixes alongside it</b>
-  (3..N by default; <code>prefix_min</code> moves the lower bound). It is a
+  (3..N by default; <code>prefix_min</code> moves the lower bound, and an
+  <code>N</code> under it, which would index none, is refused). It is a
   stemmer that needs no dictionary and no language setting, and it is off
   unless asked for because it is a trade the corpus decides. Word-boundary
   matching suits English; it does not suit a language that inflects by gluing

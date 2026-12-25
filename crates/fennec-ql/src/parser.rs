@@ -2598,12 +2598,19 @@ impl Parser {
             let v = self.number()?;
             match lowered.as_str() {
                 "k1" | "b" => {
-                    if !(0.0..=100.0).contains(&v) {
+                    // BM25's `b` is a share: past 1 a short text's length
+                    // took its score below 0, and its row out of the answer.
+                    let most = if lowered == "b" { 1 } else { 100 };
+                    if !(0.0..=most as f64).contains(&v) {
                         let mut got = String::new();
                         fennec_core::num::f64_into(&mut got, v);
-                        return self.err(format!("`{key}` must be between 0 and 100, got {got}"));
+                        return self
+                            .err(format!("`{key}` must be between 0 and {most}, got {got}"));
                     }
                     let pct = (v * 100.0).round() as u16;
+                    if pct as f64 / 100.0 != v {
+                        return self.err(format!("`{key}` is kept to hundredths: 0.75, not 0.756"));
+                    }
                     if lowered == "k1" {
                         spec.k1_pct = pct;
                     } else {
@@ -2631,6 +2638,17 @@ impl Parser {
             self.skip();
         }
         self.expect(Tok::RParen)?;
+        // `prefix=0` is off, and says so; any other that is shorter than
+        // the shortest prefix indexed is a setting shown and not there.
+        let off = spec.prefix_max == 0 && seen & 48 != 16;
+        if !off && spec.prefix_max < spec.prefix_min {
+            return self.err(format!(
+                "`prefix={}` indexes no prefix: `prefix_min` is {}{}",
+                spec.prefix_max,
+                spec.prefix_min,
+                if seen & 16 == 0 { " unless given" } else { "" }
+            ));
+        }
         Ok(spec)
     }
 

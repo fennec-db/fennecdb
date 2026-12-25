@@ -6,7 +6,8 @@ description: Collections and types in FennecQL: json fields and paths, points, t
 <h1>Collections and types</h1>
 <p class="kicker">What a collection declares and what a field holds: json and paths, points, time, collation and case.</p>
 
-<p>A collection declares its fields and their types, and the type decides
+<p>A collection has a name, which <code>""</code> is not, and declares its
+fields and their types, and the type decides
 what a field holds, how it compares and which indexes it takes:
 <code>bool</code>, <code>int</code>, <code>float</code>, <code>text</code>,
 <code>bytes</code>, <code>timestamp</code>, lists such as <code>[text]</code>,

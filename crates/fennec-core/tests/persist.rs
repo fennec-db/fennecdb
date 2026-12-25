@@ -159,6 +159,42 @@ fn watermark_survives_a_file_restart() {
     cleanup(dir, path);
 }
 
+/// What a release took and is refused now where it is written -- an
+/// `@text`'s `b` past 1 and a `prefix` under its `prefix_min`, a collection
+/// with no name -- opens as it was written and goes on: a schema read off
+/// the bytes is asked none of it.
+#[test]
+fn a_schema_a_release_took_opens_as_it_was() {
+    let spec = TextIndexSpec {
+        b_pct: 400,
+        prefix_max: 2,
+        ..TextIndexSpec::default()
+    };
+    let body = Field::new("body", DataType::Text).indexed(IndexKind::Text(spec));
+    let mut schema = Schema::new("t", vec![body]).expect("a schema");
+    let mut db = Database::new();
+    for name in ["t", ""] {
+        schema.name = name.into();
+        let create = Statement::CreateCollection {
+            schema: schema.clone(),
+            if_not_exists: false,
+        };
+        db.execute(&create).expect("create");
+    }
+    run(&mut db, "put t [{body: 'one fox'}, {body: 'two hens'}]");
+
+    let mut db = reload(&db);
+    assert_eq!(names(&mut db), ["t", ""]);
+    let index = &db.collection("t").expect("t").schema.fields[0].index;
+    assert_eq!(*index, IndexKind::Text(spec));
+    run(&mut db, "put t {body: 'a fox and a hen'}");
+    let found = fennec_ql::parse_one("get t match body 'fox' order id").expect("parse");
+    let Response::Rows(rs) = db.execute(&found).expect("execute") else {
+        panic!("expected rows");
+    };
+    assert_eq!(rs.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 3]);
+}
+
 /// A crash in the middle of an append leaves the last record cut short, in
 /// its body or its header. The open loads what came before it and cuts it
 /// off the file: left there, it swallowed the first record appended after
