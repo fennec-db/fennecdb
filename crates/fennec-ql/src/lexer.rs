@@ -849,6 +849,13 @@ impl Unclosed {
     pub fn is_open(&self) -> bool {
         self.quote != 0 || self.depth > 0
     }
+
+    /// Whether a word fed next stands outside every string, bracket and
+    /// comment: past a `#` none does, a comment's or an operator's.
+    #[cfg(feature = "statements")]
+    pub(crate) fn is_outside(&self) -> bool {
+        !self.is_open() && !self.comment && self.hash == 0
+    }
 }
 
 /// At a `[` at byte `i`: the numbers alone up to the `]` that closes it,

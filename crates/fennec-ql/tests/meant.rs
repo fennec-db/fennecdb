@@ -354,6 +354,119 @@ fn a_statement_before_what_the_lexer_refuses_is_whole() {
     assert!(f.error.to_string().contains("`limit` takes a whole number"));
 }
 
+/// A definition refused goes on to the end of its body, whatever it was
+/// refused for: the lines after it are its own, where the shell ran them.
+#[cfg(feature = "statements")]
+#[test]
+fn a_refused_definition_goes_on_to_its_end() {
+    use fennec_ql::{reading, Body, Rest};
+    let refusal = |text: &str| match reading(text).rest {
+        Rest::Refused(r) => r,
+        r => panic!("{text}: {r:?}"),
+    };
+    let body = |text: &str| refusal(text).body;
+    let head = "create statement s($a int) public as begin\n  del t wher a = $a;\n";
+    // The body has not begun, or its `begin` has no `end`.
+    for text in [
+        "create statement s()",
+        "create or replace statement s($a int) clams (sub text)\n  check $a > 0",
+        "create statement s after\n  insert t\n  where a",
+        "create trigger g after insert,\n  update on t",
+        "create statement s after insert t",
+        "create statement s()\nbegin\n  del t where a = 1;",
+        "create statement call() as begin\n  del t where a = 1;",
+        "create procedure p()\nas",
+        "create trigger g before\n  insert on t\n  begin delete from t;",
+        // The word misspelt is the one it begins with.
+        "creat statement s() as begin\n  del t where a = 1;",
+        "get t;\ndel t\ncreat statement s() as begin\n  del t where a = 1;",
+        head,
+    ] {
+        assert_eq!(body(text), Body::Open, "{text}");
+    }
+    // What is no `end` of the body: a `case`'s, a field's, and in a string,
+    // a bracket or a comment.
+    for more in [
+        "del t where true;",
+        "set t {b: case when a then 1 else 2 end} where true;",
+        "get t select case when a then 1 else 2\n  end as b;",
+        "get t select case when a then 1 end;",
+        "get t order end;",
+        "get t select start, end;",
+        "get t select start,\n  end;",
+        "get t where b = $end;",
+        "get t where b > new.end;",
+        "insert t {start: 1, end: 2};",
+        "insert t {start: 1,\n  end: 2\n};",
+        "get end;",
+        "insert t {b: 'one\nend;\n'};",
+        "del t where true; -- end;",
+        "del t where true # and it is the\n -- end;\n",
+    ] {
+        let text = format!("{head}  {more}");
+        assert_eq!(body(&text), Body::Open, "{text}");
+        for end in [
+            "end",
+            "end;",
+            "END ;\n",
+            "end -- of it",
+            "end;\ndel t;",
+            "end\ndel t",
+        ] {
+            let text = format!("{head}  {more}\n{end}");
+            assert_eq!(body(&text), Body::Whole, "{text}");
+        }
+    }
+    // Ended on its own line, and with no `;` before its `end`.
+    for text in [
+        "create statement s() as begin del t wher a = 1; del t where b = 2 end",
+        "create statement s() as begin del t wher a = 1 end;\ndel t",
+        "create statement s() as begin del t wher a in (1, 2) end",
+        "create statement s() as begin del t wher a = 'x' end",
+        "create statement s() as begin get t wher a = 1 count end",
+        "create statement s() as begin wher end",
+        // One statement is its whole body, whatever follows it.
+        "create statement s() as del t wher a = 1",
+        "create statement s() as dle t",
+        "create statement s() as (get t)",
+        "create statement s() as\n'del t'",
+        "create statement s() as\ndel t wher a = 1",
+        "create statement s() del t",
+        "create statement s()\ndel t",
+        "create statement s after insert t\nset t {a: 1}",
+        "create procedure p()\nas\ndelete from t",
+        "create trigger g after insert on t for each row\ndelete from t",
+        // And no definition goes on.
+        "del t wher a = 1",
+        "create collection t (a int) begin",
+        "get t select a as x begin",
+    ] {
+        assert_eq!(body(text), Body::Whole, "{text}");
+    }
+    // A text the lexer refuses is read so too, before its place and after.
+    for (at, end) in [("2026-01-01", ""), ("?", "\nend"), ("'\\d'", "\nend;")] {
+        let text =
+            format!("create statement s() as begin\n  del t where at < {at};\n  del t;{end}");
+        let open = body(&text) == Body::Open;
+        assert_eq!(open, end.is_empty(), "{text}");
+    }
+    // A head refused before its `as`, and then another statement.
+    let broken = "create statement s on hook h where event.\"k";
+    for text in [broken, "create statement s($a int) clams (sub text)"] {
+        let text = format!("{text}\n");
+        assert_eq!(body(&text), Body::Open, "{text}");
+        let next = format!("{text}get t\n");
+        assert_eq!(body(&next), Body::Missing, "{text}");
+        assert!(refusal(&text).stands(&refusal(&next)), "{text}");
+        assert_eq!(body(&format!("{text}as get t\n")), Body::Whole, "{text}");
+        assert_eq!(body(&format!("{text}as begin\nget t;\n")), Body::Open);
+    }
+    // It stands once its end is read, and one with none never does.
+    let line = |text: &str| refusal(text).stands(&refusal(&format!("{text}\ndel t;\n")));
+    assert!(!line(head) && !line("create statement s()"));
+    assert!(line(&format!("{head}end;")) && line("create statement s()\ndel t"));
+}
+
 /// `#` begins a comment, and PostgreSQL's `#>`, `#>>` and `#-` began one too:
 /// `del docs where j #>> '{k}' = 'x'` was `del docs where j`, every row that
 /// has a `j`, and `update t set j = j #- '{k}' where id = 1` wrote them all.

@@ -825,6 +825,22 @@ pub struct Refusal {
     pub error: Error,
     /// Refused at the end of the text: what comes after may make it read.
     pub end: bool,
+    /// How much of its body the text holds, where a definition is refused.
+    pub body: Body,
+}
+
+/// How much of a refused definition's body a text holds ([`body_of`]), which
+/// is what the lines after the text are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Body {
+    /// All of it; or what was refused defines nothing.
+    Whole,
+    /// Its body has not begun, or its `begin` has no `end` yet: the lines to
+    /// come are its own.
+    Open,
+    /// None of it: another statement begins on a line of its own before its
+    /// `as` does.
+    Missing,
 }
 
 impl Refusal {
@@ -846,9 +862,13 @@ impl Refusal {
     /// token, still before it or just past it. Held to be two, the refusal
     /// never stood, and the statement on the next line was taken for a part
     /// of the refused one and dropped without a word.
+    ///
+    /// A definition's stands once its body has ended, whatever it was
+    /// refused for: the lines of the body are no statements to run.
     pub fn stands(&self, later: &Refusal) -> bool {
         let next = later.read.wrapping_sub(self.read) <= 1;
-        self.again(later, self.end && next)
+        let whole = self.body != Body::Open || later.body == Body::Missing;
+        whole && self.again(later, self.end && next)
     }
 
     /// Whether `later` is this refusal again, not at its end; `found`: what
@@ -921,10 +941,159 @@ fn placed(src: &str, error: &Error) -> Option<usize> {
 
 /// What [`Reading`] finds `src` to be.
 pub fn reading(src: &str) -> Reading {
-    match tokenize(src) {
+    let mut r = match tokenize(src) {
         Ok(toks) => read_tokens(src, toks),
         Err(error) => unlexed(src, error),
+    };
+    if let Rest::Refused(f) = &mut r.rest {
+        let place = f.place.saturating_sub(f.at);
+        f.body = body_of(src.get(f.at..).unwrap_or_default(), place);
     }
+    r
+}
+
+/// The words a field's name may follow, `end` among them: `order end`.
+#[cfg(feature = "statements")]
+const NAMING: [&str; 20] = [
+    "where",
+    "order",
+    "by",
+    "group",
+    "having",
+    "near",
+    "match",
+    "rerank",
+    "facet",
+    "lookup",
+    "returning",
+    "and",
+    "or",
+    "not",
+    "on",
+    "from",
+    "into",
+    "then",
+    "else",
+    "as",
+];
+
+/// How much of its body `text` holds, where a definition that it begins with
+/// is refused at byte `place`. The lines after an open one are its own,
+/// whatever it was refused for. Read as statements they ran on the rows
+/// themselves: `del b where true`, two lines under a misspelt `where`, and
+/// the whole body of a definition whose `as` was forgotten, where the parser
+/// stands at the body's first word. A routine or a trigger of SQL's, refused
+/// at its name, has a body too.
+///
+/// Its words are read with no token made, since the lexer may be what
+/// refused it: those outside strings, brackets and comments, and each `;`.
+/// Which `end` is the body's the words about it say -- a `case` ends with
+/// one, and a field may be named so -- and one in doubt is taken for none:
+/// taken for the body's, it left the lines after it to run.
+#[cfg(feature = "statements")]
+fn body_of(text: &str, place: usize) -> Body {
+    /// A word, a `;`, or `(` for what a string or a bracket holds.
+    struct Word<'a> {
+        at: usize,
+        is: &'a str,
+        /// The first of its line.
+        leads: bool,
+        /// After an operator, a comma or a `$`, whose word it is.
+        joined: bool,
+    }
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut words: Vec<Word> = Vec::new();
+    let mut gate = crate::lexer::Unclosed::default();
+    let (mut at, mut leads, mut joined) = (0usize, true, false);
+    // A word and the character after it at a time.
+    for piece in text.split_inclusive(|c| !part(c)) {
+        let outside = gate.is_outside();
+        gate.feed(piece);
+        let is = piece.trim_end_matches(|c| !part(c));
+        let mark = match piece.chars().next_back() {
+            Some(';') if gate.is_outside() => ";",
+            _ if gate.is_open() => "(",
+            _ => "",
+        };
+        for is in [is, mark] {
+            if outside && !is.is_empty() {
+                words.push(Word {
+                    at,
+                    is,
+                    leads,
+                    joined,
+                });
+                (leads, joined) = (false, false);
+            }
+        }
+        at = at.saturating_add(piece.len());
+        match piece.chars().next_back() {
+            // Inside a comment, a string or a bracket, which what follows
+            // it is not joined to.
+            _ if !gate.is_outside() => joined = false,
+            Some('\n') => leads = true,
+            Some(c) => joined |= outside && !part(c) && !c.is_whitespace() && c != ';',
+            None => {}
+        }
+    }
+    let is = |w: Option<&Word>, what: &str| w.is_some_and(|w| w.is.eq_ignore_ascii_case(what));
+    let named = match is(words.get(1), "or") {
+        true => 3,
+        false => 1,
+    };
+    let routine = |w: &Word| among(w.is, &["function", "procedure", "trigger"]);
+    let sql = words.get(named).is_some_and(routine);
+    let defines = is(words.first(), "create") && (sql || is(words.get(named), "statement"));
+    // Past its name, which may be any word.
+    let head = match defines {
+        true => named.saturating_add(2),
+        false => 0,
+    };
+    // Inside `begin`, the `case`s with no `end` yet.
+    let mut body: Option<usize> = None;
+    for (i, w) in words.iter().enumerate().skip(head) {
+        let before = i.checked_sub(1).and_then(|i| words.get(i));
+        let Some(cases) = &mut body else {
+            // A head may name a write on a line of its own: `after` over
+            // `insert notes`.
+            let listed = w.joined || ["after", "before", "or"].iter().any(|h| is(before, h));
+            let begins = w.leads && !listed && is_command(w.is);
+            if is(Some(w), "begin") && (defines || is(before, "as")) {
+                body = Some(0);
+            } else if !defines {
+                continue;
+            } else if is(before, "as") || begins && sql || w.at == place && is_command(w.is) {
+                // The one statement it is.
+                return Body::Whole;
+            } else if begins {
+                return Body::Missing;
+            }
+            continue;
+        };
+        if is(Some(w), "case") {
+            *cases = cases.saturating_add(1);
+        } else if is(Some(w), "end") {
+            let after = words.get(i.saturating_add(1));
+            let last = after.is_none_or(|a| a.is == ";" || a.leads);
+            let field =
+                |b: &Word| among(b.is, &NAMING) || is_command(b.is) && !is(Some(b), "begin");
+            match cases.checked_sub(1) {
+                Some(n) => *cases = n,
+                None if last && !w.joined && !before.is_some_and(field) => return Body::Whole,
+                None => {}
+            }
+        }
+    }
+    match defines || body.is_some() {
+        true => Body::Open,
+        false => Body::Whole,
+    }
+}
+
+/// A build with no named statement refuses each at its first word.
+#[cfg(not(feature = "statements"))]
+fn body_of(_: &str, _: usize) -> Body {
+    Body::Whole
 }
 
 /// A text the lexer refuses, read up to the token it refused: what stands
@@ -943,6 +1112,7 @@ fn unlexed(src: &str, error: Error) -> Reading {
             read: 0,
             error: error.clone(),
             end,
+            body: Body::Whole,
         })
     };
     // Up to the word its place is in or ends, since the token may begin
@@ -1063,6 +1233,7 @@ fn read_tokens(src: &str, toks: Vec<Token>) -> Reading {
                     read: p.i.wrapping_sub(from),
                     error,
                     end,
+                    body: Body::Whole,
                 });
             }
         }

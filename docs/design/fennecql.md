@@ -1177,7 +1177,16 @@ token, or a token past it (`Refusal::read`): held to be another, a value alone
 at a line's end never stood refused, and the statement on the next line was
 taken into it and dropped with no word said. What is left is a line that ends
 where any word may follow, `del notes order by` above an `insert`, whose first
-word it takes. A text the lexer refuses is read up to that
+word it takes. A definition refused goes on to the end of its body
+(`Refusal::body`, `body_of`), its one statement or its `begin`'s `end`. Read
+as statements, the lines under a misspelt `where` ran on the rows, `del notes
+where true` among them, and each text 1.0 refuses would have brought that to a
+definition v0.2.0 took. The words outside strings, brackets and comments say
+where the body ends, with no token made, since the lexer may be what refused
+it; an `end` in doubt, a `case`'s or a field's of that name, is none: at worst
+the lines to the input's end go with it, and the shell says so. A head refused
+before its `as`, with a statement on the next line, has no body, and the
+statement runs. A text the lexer refuses is read up to that
 token (`unlexed`): what stands whole before it is run, and the statement the
 token is in, or may go on with, is refused with it, where one date with no
 quotes took the statement waiting before it along. The text refused ends
@@ -1204,7 +1213,8 @@ mark in `Parser::cut` where the end of the text decides a reading the
 parser then backtracks over (the SQL order's list before its `from`,
 `alter field f` before its `@`) -- a check at the end of a list that a
 next line could satisfy belongs there too; `lexer::Unclosed` taught any
-new string, comment or bracket; and a line in the corpus of
+new string, comment or bracket; its words in `body_of` where it holds
+statements; and a line in the corpus of
 `a_statement_written_over_lines_reads_as_one`, which fails where a
 statement written over lines would be refused piped. A `;` is a token
 (`Tok::Semi`) that ends a statement in the parser, where it was white

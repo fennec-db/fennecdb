@@ -18,7 +18,7 @@ pub mod sqltypes;
 
 pub use parser::{
     no_column, parse, parse_exact, parse_facet_list, parse_for, parse_group_list, parse_one,
-    parse_one_for, parse_select_list, reading, spans, Reading, Refusal, Rest, SelectList,
+    parse_one_for, parse_select_list, reading, spans, Body, Reading, Refusal, Rest, SelectList,
     MAX_EXPR_DEPTH,
 };
 #[cfg(not(target_arch = "wasm32"))]
