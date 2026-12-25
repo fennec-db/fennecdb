@@ -788,6 +788,44 @@ fn what_the_server_alone_passes_over_is_taken_back() {
     assert!(w.refused.is_empty(), "{:?}", w.refused);
 }
 
+/// A write of no documents, a list an app hands over empty, is answered 0 as
+/// the server answers it, and nothing is sent: written out, `insert tasks []`
+/// or an empty `/batch`, it was refused there and the app told of a write it
+/// lost.
+#[test]
+fn a_write_of_no_documents_sends_nothing() {
+    let mut w = World::new();
+    let writes = |w: &World| {
+        let sent = |u: &&String| u.ends_with("/query") || u.ends_with("/batch");
+        w.requests.iter().filter(sent).count()
+    };
+    for sql in [
+        "insert tasks $1",
+        "put tasks $1",
+        "insert tasks $1 if absent",
+        "put tasks $1 if absent else set {title: 'x'}",
+    ] {
+        match w.write(sql, "[[]]") {
+            Ok(Response::Affected(0)) => {}
+            r => panic!("{sql}: {r:?}"),
+        }
+        assert_eq!((w.pending(), writes(&w)), (0, 0), "{sql}");
+    }
+    // Its count is judged as the server's is.
+    let e = w.write("insert tasks $1 require 1", "[[]]").unwrap_err();
+    assert!(
+        e.to_string().contains("wrote 0 rows, and requires 1"),
+        "{e}"
+    );
+    // Beside another statement, that one alone goes, and is put back alone.
+    let both = "insert tasks $1 if absent; set tasks {title: 'u'} where id = 1";
+    w.write(both, "[[]]").unwrap();
+    assert_eq!(writes(&w), 1);
+    let row = w.server.rows("get tasks select title where id = 1");
+    assert_eq!(row[0].values, [Value::Text("u".into())]);
+    assert!(w.refused.is_empty(), "{:?}", w.refused);
+}
+
 #[test]
 fn what_a_replica_cannot_take_is_refused() {
     let mut w = World::new();

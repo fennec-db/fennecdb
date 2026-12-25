@@ -2942,6 +2942,11 @@ impl Sync {
         };
         let lines: Vec<(String, Vec<Value>)> =
             applied.iter().flat_map(|a| a.lines.clone()).collect();
+        if lines.is_empty() {
+            // Nothing was written here either.
+            db.rollback();
+            return Ok(last);
+        }
         let (path, body) = match lines.as_slice() {
             [(t, p)] => ("/query".to_string(), query_body(t, p)),
             _ => (
@@ -2958,6 +2963,7 @@ impl Sync {
             applied
                 .iter()
                 .map(|a| a.undo.as_str())
+                .filter(|u| !u.is_empty())
                 .collect::<Vec<_>>()
                 .join(",")
         );
@@ -3328,6 +3334,17 @@ impl Sync {
                     for m in fennec_core::query::documents_in(&c, *i, params)? {
                         docs.push(m.to_vec());
                     }
+                }
+                // None at all: the server is sent nothing. Written out, an
+                // empty list is refused there, as an empty `/batch` is, and
+                // the app was told of a write it lost.
+                if docs.is_empty() {
+                    return Ok(Applied {
+                        lines: Vec::new(),
+                        undo: String::new(),
+                        response: db.execute_with(s, params)?,
+                        temps: Vec::new(),
+                    });
                 }
                 if let Some(set) = else_set {
                     let (key, set) = (key.as_deref(), set.as_slice());

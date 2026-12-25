@@ -465,7 +465,10 @@ but where the server sent that id since (`passed_over`, the undo's step
 naming its line): no change ever names a row that was never the server's,
 so one under an id of its own stayed on the device for good. A `require`
 beside several documents is all of them or 0, and refused otherwise: a line
-can be asked for its own count alone.
+can be asked for its own count alone. A write of no documents, a list an app
+handed over empty, answers 0 and sends nothing, as the page's does: written
+out, `insert tasks []` or an empty `/batch`, the server refused it (400), and
+the app was told of a write it lost.
 
 A refusal
 puts back what the replica held before the write, but never over what the
