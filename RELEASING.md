@@ -1343,13 +1343,13 @@ The advice they give: rewrite such values with v0.2.0 before upgrading.
 engine's tests that hold all four are named in
 `docs/design/compatibility.md#what-1x-does-not-read-of-020s-files`).
 
-They say, too, that no `--dir` node of v0.2.0 is restarted with a move left
-in its middle, for its upgrade among others (`fennec_router_tenants_moving`
-is 0 first): its freeze is its memory's, and the move's source took writes
-again beside the target's until the upgraded router's next look, ten seconds
-at most. And that a node rolled back to v0.2.0 passes over the freezes 1.x
-keeps beside its tenants' files: with no move left, `*.frozen` is removed
-before it is upgraded again
+They say, too, that no `--dir` node of v0.2.0 or v1.0.0-rc.1 is restarted
+with a move left in its middle, for its upgrade among others
+(`fennec_router_tenants_moving` is 0 first): its freeze is its memory's, and
+the move's source takes writes again beside the target's until the upgraded
+router's next look freezes it, ten seconds after the last or later. And that
+a node rolled back to either passes over the freezes kept beside its tenants'
+files: with no move left, `*.frozen` is removed before it is upgraded again
 (`docs/design/compatibility.md#a-020-node-and-a-freeze`; `compat.yml`'s k).
 
 The previous minor gets security fixes for six months after the next

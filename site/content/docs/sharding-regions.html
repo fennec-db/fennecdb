@@ -255,8 +255,8 @@ the tenant goes to took its image and that region holds it, back where it
 does not, its copy there deleted and the tenant thawed where it was. Until
 then the tenant stays frozen where it was, its node restarted or not: the
 image was taken, and a write after it would be lost with that copy. (A node
-of 0.2.0 keeps a freeze in memory only, so restart none with a move
-unfinished.) A move
+of 0.2.0 or 1.0.0-rc.1 keeps a freeze in memory only, so restart none with a
+move unfinished.) A move
 undone before the release whose copy cannot be deleted yet — its region cut
 off as its import went out — thaws the tenant and keeps the note for the
 repair, or for the same move asked again, to delete that copy. Until a

@@ -423,8 +423,9 @@ the middle of is its successor's to finish
 answered 503 while its node holds it frozen. A router that stopped in the
 middle of a move, or whose source was cut off as the move failed -- a move
 across regions that failed at its export too -- undoes the
-move itself once the nodes answer: it looks at its start, every ten seconds
-and at each repair, has the source take writes again and the target take
+move itself once the nodes answer: it looks at its start, each second for a
+minute after that or after such a failure, every ten seconds otherwise and
+at each repair, has the source take writes again and the target take
 back the image, and logs `tenant ... is undone: it takes writes there`. So
 the alert means a node that has not answered since, or a move it will not
 undo. A repair says which, under `failed`:
@@ -436,21 +437,32 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
 
 1. **A node does not answer**: bring it back ([A node lost](#a-node-lost)).
    Failed over meanwhile, the tenant goes on where its replica was, and the
-   node's file is made its replica again.
+   node's file is made its replica again: in a pair, as the pair is recorded
+   with the node as the standby.
 2. **Its target does not answer**: a router promoted from a standby asks the
    target before it opens the source, as the router before it may have
    finished the move. A target gone for good: `DELETE /_shard/nodes/<n>` once
    nothing is placed on it, and the next look undoes the move.
+
+   Until then the source stays as the router found it. Frozen, it refuses the
+   tenant's writes. Taking them, it goes on: the move's freeze never reached
+   it, or the move had been undone. A node of 0.2.0 or 1.0.0-rc.1 that started
+   again before the router looked goes on too, and there the target may hold
+   writes of the tenant's as well: once it answers, a repair names the move as
+   in 3.
 3. **`its move to ... may have been done by the router this one took over
    from`**: the two copies differ, and `why` names both. `eu-a` is the
    source, `eu-b` the target, `$NODE_ADMIN` each node's admin token.
 
    The source stays frozen until this is settled. Its node keeps the freeze
    beside the file (`acme.frozen`) over its restarts, its log saying so at each
-   (``tenant `acme` is frozen still, by the move ...``). A node of 0.2.0 keeps
-   it in memory: restart none before this is settled, for its upgrade or
-   otherwise. One restarted takes the tenant's writes again until the router's
-   next look has it frozen, ten seconds at most.
+   (``tenant `acme` is frozen still, by the move ...``). A node of 0.2.0 or
+   1.0.0-rc.1 keeps it in memory: restart none before this is settled, for its
+   upgrade or otherwise. One restarted takes the tenant's writes again until
+   the router's next look freezes it, ten seconds after its last or later,
+   where that one waits for another move's node, and the router's log says
+   (``tenant `acme` took writes on `eu-a`, the source of a move not undone:
+   frozen again``).
 
    A failover of `eu-a` ends it whatever its release, by hand or, under
    `--auto-failover`, where its node is down past the lease: the tenant's
@@ -459,9 +471,9 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
    other copy does`, [Files left on nodes](#files-left-on-nodes)). Settle this
    before `eu-a` is stopped for that long.
 
-   So where `eu-a` ran 0.2.0 at any moment since the move began, or its log
-   says the freeze is `in this process's memory alone` (its disk would not
-   keep it), first ask whether it is frozen, and since when it runs:
+   So where `eu-a` ran 0.2.0 or 1.0.0-rc.1 at any moment since the move began,
+   or its log says the freeze is `in this process's memory alone` (its disk
+   would not keep it), first ask whether it is frozen, and since when it runs:
 
    ```sh
    curl http://eu-a:8080/_admin/open -H "Authorization: Bearer $NODE_ADMIN"
@@ -509,8 +521,8 @@ curl -X POST http://10.1.0.21:8090/_shard/replicas -H "Authorization: Bearer $RO
    Keep `acme.image` until then. Where the source's copy is the one to keep,
    delete the target's alone, then repair. Thawing the source by hand instead
    settles nothing: while the target holds its copy the move stays marked, and
-   the router has a 0.2.0 node freeze the source again at its next look, any
-   other after its next start.
+   the router has a node of 0.2.0 or 1.0.0-rc.1 freeze the source again at its
+   next look, any other after its next start.
 4. **`its source ... holds no file of it, and ... the move's image`**: the
    target's file is the only copy, and the router deletes it on no account.
    Either the source lost its disk, or the router's own file was put back
@@ -555,15 +567,19 @@ about three ways:
 
 - a router promoted behind even the mark of a move the one before it began.
   The node keeps that freeze, and its log names the move at each start;
-- a node rolled back to 0.2.0 and upgraded again, whose freeze's move ended
-  meanwhile (Upgrading with no downtime);
+- a node rolled back to 0.2.0 or 1.0.0-rc.1 and upgraded again, whose
+  freeze's move ended meanwhile (Upgrading with no downtime);
 - a node of 0.2.0, which takes a freeze that reaches it late, after its move
   was given up. That one is its memory's, and its restart, its upgrade's among
   them, ends it as well.
 
 A node of 0.2.0 takes a thaw as any. One of its files frozen as its tenant
 was failed over is a replica again only once the node has restarted (`is
-frozen: a move is under way`).
+frozen: a move is under way`). A later node's follows frozen, by the identity
+the router recorded for it. Where a pair recorded answers a tenant
+`unreplicated` and the router's log gives those words of a later node, the
+router has none recorded: a hand put the file there. The tenant is served
+elsewhere by then, so thaw the file as in 5 and record the pair again.
 
 ## A move across regions not finished
 
@@ -1121,13 +1137,13 @@ alerts between steps:
    connection, not that the standby has read it: alone it is not enough.
    Not `FennecTenantsWithoutReplica`: it fires
    only for a tenant with no copy at all, after 15 minutes, never for a
-   standby that is behind after its restart. And restart no node of 0.2.0
-   with a move left in its middle: `fennec_router_tenants_moving` is 0 on the
-   region's router first, `fennec_router_tenants_unhomed` on the global one
-   ([A move left in its middle](#a-move-left-in-its-middle)). Such a node
-   keeps a move's freeze in memory, and restarted takes writes on a source
-   whose move's target may hold the tenant's; one of this release keeps it
-   beside the file.
+   standby that is behind after its restart. And restart no node of 0.2.0 or
+   1.0.0-rc.1 with a move left in its middle: `fennec_router_tenants_moving`
+   is 0 on the region's router first, `fennec_router_tenants_unhomed` on the
+   global one ([A move left in its middle](#a-move-left-in-its-middle)). Such
+   a node keeps a move's freeze in memory, and restarted takes writes on a
+   source whose move's target may hold the tenant's; one of this release keeps
+   it beside the file.
 4. **The entry Worker** last: it reads only the routers' answers.
 
 Every reader -- an archiver, a router, a node, the `fennec` that restores
@@ -1348,12 +1364,13 @@ node holds, or one made before its upgrade (Files left on nodes). Files go
 one way: a binary refuses record kinds newer than it, so once an upgraded
 node has written a tenant, that node cannot go back to the older binary --
 and an older node may not follow a newer primary's replication stream where
-the stream's version moved. A node that did go back to 0.2.0, nothing it
-cannot read written yet, passes over the freezes its directory keeps
-(`<t>.frozen`) and takes those tenants' writes: no move may be left as it goes
-back, and with none left, remove `*.frozen` there with the node stopped, before
-it is upgraded again. Kept, one holds a tenant that 0.2.0 did not write frozen,
-its move long ended, until `POST /_admin/tenants/<t>/thaw`. Upgrade every node
+the stream's version moved. A node that did go back to 0.2.0 or 1.0.0-rc.1,
+nothing it cannot read written yet, passes over the freezes its directory
+keeps (`<t>.frozen`) and takes those tenants' writes: no move may be left as it
+goes back, and with none left, remove `*.frozen` there with the node stopped,
+before it is upgraded again. Kept, one holds a tenant that the older node did
+not write frozen, its move long ended, until `POST
+/_admin/tenants/<t>/thaw`. Upgrade every node
 of a region within one window, and roll forward, not back. fennecdb is in
 alpha: read the release notes before each upgrade.
 
