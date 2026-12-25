@@ -1167,10 +1167,10 @@ function odd(x, what, at) {
 const PARSED = Object.freeze({});
 
 /**
- * A page's `call`, held to the options a server's takes and refused those a
- * server alone keeps (`servers`): one component runs over both, and a
- * misspelt key passed over here was one passed over there. The builder's own
- * reads are not asked.
+ * A page's `call`, held to the options a server's client takes and refused
+ * those a server alone keeps (`servers`): one component runs over both, and
+ * `{ require: 5 }`, refused over HTTP, was passed over here. A builder's
+ * read is not asked.
  */
 function here(opts, call, takes = RUN) {
   if (opts === undefined || opts === PARSED || opts?.[BUILT]) return;
@@ -2195,6 +2195,13 @@ async function openFileNow(fennec, name, opts) {
 /// store -- the right trade for a handful of pending rows.
 const TEMP_BASE = 2 ** 52;
 
+/**
+ * Whether a filter, its text and parameters, asks for rows by a temporary
+ * id: it names `id`, and a number from `TEMP_BASE` on. Read from the text,
+ * as a `raw` fragment says either too; more than it means costs a line.
+ */
+const byTemporary = (text, params) => /\bid\b/i.test(text) && (params.flat().some((v) => v >= TEMP_BASE) || /\d{16}/.test(text));
+
 // A read's `require n` as the builder writes it: after its clauses, before
 // a `lookup`'s.
 const GUARDED_READ = /^get .* require \d+( |$)/;
@@ -2488,6 +2495,8 @@ const BOUNDS = Symbol.for('fennecdb.sync.bounds');
 const TOKEN_EXPIRED = 'token_expired';
 /** `pushed()`'s refusal once the replica closed with writes unanswered. */
 const UNPUSHED = 'closed before its writes were answered';
+/** An insert `if absent` answered by a leader that does not say what the server wrote (`#passedOver`). */
+const UNSAID = 'the server answered, and the tab that leads, of an earlier version, did not say whether it wrote: load that tab again';
 
 /**
  * What an answer says beyond its words -- the tenant's quota and its wait,
@@ -3058,8 +3067,11 @@ export class FennecSync {
    *   `ifAbsent` is `#applyAbsent`'s.
    * - An update or a delete works by the filter, the rows it reaches read
    *   first: putting them back is the undo. A row of an insert the server
-   *   has not answered has a temporary id the server never saw, so it is
-   *   reached there by its key too, in a second line after the first.
+   *   has not answered has a temporary id the server never saw: a write
+   *   that names it (`byTemporary`) reaches the row there by its key, in a
+   *   second line. Any other reaches it as it is written, once the insert
+   *   before it landed; by its key too, an increment landed twice, and a
+   *   delete of `owner = 'b'` took the lock whoever held the name had.
    */
   #apply(verb, q, arg, opts) {
     const c = q.collection;
@@ -3114,13 +3126,18 @@ export class FennecSync {
     if (verb === 'upsert') return this.#applyUpsert(c, base, key, arg, opts);
     const stmt = verb === 'update' ? base.toUpdate(arg, opts) : base.toDelete(opts);
     // `select()` drops the projection: writing back needs every field.
-    const before = this.#local.run(...base.select().toFennecQL()).rows ?? [];
-    const ids = new Set(before.map((r) => r.id));
-    const keys = key ? this.#temps.filter((t) => t.collection === c && ids.has(t.temp)).map((t) => t.key) : [];
-    // `require` counts the rows the server's copy finds, and a row of an
-    // insert it has not answered is reached there by a second line, its
-    // key: the count would be split between two statements, the first
-    // naming a temporary id the server never saw.
+    const [read, held] = base.select().toFennecQL();
+    const before = this.#local.run(read, held).rows ?? [];
+    let keys = [];
+    if (key && byTemporary(read, held)) {
+      const ids = new Set(before.map((r) => r.id));
+      // Those of the batch being gathered are not in `#temps` yet.
+      const made = (this.#batch ?? []).flatMap((a) => a.temps).map(([collection, k, temp]) => ({ collection, key: k, temp }));
+      keys = [...this.#temps, ...made].filter((t) => t.collection === c && ids.has(t.temp)).map((t) => t.key);
+    }
+    // `require` counts the rows the server's copy finds, and a row named by
+    // a temporary id is reached there by a second line, its key: the count
+    // would be split between two statements, the first of which finds none.
     if (keys.length && opts?.require != null) {
       throw new FennecError('a write with `require` cannot reach a row whose insert the server has not answered yet');
     }
@@ -3702,7 +3719,7 @@ export class FennecSync {
     const at = this.#queue.indexOf(op);
     if (at < 0) return;
     this.#queue.splice(at, 1);
-    const wrote = this.#passedOver(op, body);
+    const wrote = op.undo.includes('"line":') ? this.#passedOver(op, body) : op.count;
     this.#local.run('del _sync_queue where id = $1', [op.n]);
     for (const t of this.#temps) {
       if (t.op !== op.n) continue;
@@ -3714,28 +3731,30 @@ export class FennecSync {
     // not hold the row.
     for (const s of this.#shapes.values()) this.#dropPassed(s.collection, s.cursor);
     this.#settled(op, { t: 'ans', key: op.key, status: 200, seq, body });
-    op.done?.resolve(wrote ?? op.count);
+    if (wrote === null) op.done?.reject(new FennecError(UNSAID));
+    else op.done?.resolve(wrote);
   }
 
   /**
    * What the server passed over of `op`'s inserts `if absent`, by the
    * count its answer gives each one's line: the row made here for it is
    * taken back as a refused write's is, but where the server sent that id
-   * since. Answers how many the server wrote -- null for an op with no such
-   * line, or an answer that does not say (a tab of an earlier version
-   * leads).
+   * since. Answers how many the server wrote, null where the answer does
+   * not say -- one relayed by a leader of 1.0.0-rc.1, which relays no body:
+   * every row made here is taken back then, the stream bringing those the
+   * server holds, and the write rejects, never answering that a lock
+   * another holds is taken.
    */
   #passedOver(op, body) {
-    if (!op.undo.includes('"line":')) return null;
-    let results;
+    let results = null;
     try {
       const b = JSON.parse(body);
       results = b.results ?? [b];
     } catch {
-      return null;
+      /* it does not say */
     }
     const steps = JSON.parse(op.undo).filter((s) => s.line !== undefined);
-    const over = steps.filter((s) => results[s.line]?.affected === 0);
+    const over = results ? steps.filter((s) => results[s.line]?.affected === 0) : steps;
     if (over.length) {
       this.#undo(over);
       this.#rebase({ undo: JSON.stringify(over) });
@@ -3743,7 +3762,7 @@ export class FennecSync {
       this.#deleteLocal('_sync_temps', gone);
       this.#temps = this.#temps.filter((t) => !gone.includes(t.temp));
     }
-    return steps.length - over.length;
+    return results && steps.length - over.length;
   }
 
   /**

@@ -681,7 +681,8 @@ export interface BatchResult {
  * request up, as `fetch`'s.
  *
  * A database in the page, and a replica (`sync`), refuse the key and the
- * wait: both are kept by a server.
+ * wait: both are kept by a server. A call whose signal is aborted runs
+ * nothing there, as no request would be sent.
  */
 export interface SendOptions {
   idempotencyKey?: string;
@@ -752,6 +753,7 @@ export declare class Query<
     At,
     Fa
   >;
+  /** Every field, as `'*'`; a list with none in it is refused. */
   select(): Query<F, Row<F>, L, Rel, At, Fa>;
   /** Fields and paths into json fields, each path answering under its text. */
   select<C extends (keyof Row<F> & string) | JsonPath<F>>(
@@ -1137,8 +1139,8 @@ export interface WriteOptions extends RequireOptions {
  * On a replica (`sync`) a document whose id or key a row of the replica
  * holds is passed over at once, and one the server alone finds held is
  * taken back once it answers: await the count before relying on a row, a
- * lock's most of all. A `require` beside several documents asks for all of
- * them, or 0.
+ * lock's most of all, whose name is the shape's `key` and `@unique`. A
+ * `require` beside several documents asks for all of them, or 0.
  */
 export interface InsertOptions extends UpsertOptions {
   ifAbsent?: boolean;
@@ -1857,7 +1859,7 @@ export function restore(fennec: Fennec<any, any>, key?: string, opts?: PersistOp
  * not reached, and goes on in chunks its `restore` does not find.
  */
 export function unpersist(key: string, opts?: { locks?: SyncOptions['locks'] }): Promise<void>;
-/** Free-form state (cursors) -- next to the image, under a separate key. */
+/** Free-form state (cursors) -- next to the image, under a separate key, and never sealed. */
 export function putState(key: string, value: unknown): Promise<void>;
 export function getState(key: string): Promise<unknown>;
 

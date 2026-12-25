@@ -177,10 +177,14 @@ its kind (`kindOf`), never by its value, which may be the key. An option a
 call gains goes in its list, in `fennec.d.ts` and on its page.
 
 Held so: the five writes, `lookup`, `near` and `match`; `run`, `batch` and
-`call` over HTTP; `persist`, `restore` and `openFile`; a sync shape; a
-relation and a vector's column of a schema in code; and by checks of their
-own, since they import nothing of the client, the LangChain store's
-constructor, `search` and `delete` and every call of `@fennecdb/cloudflare`.
+`call`, over HTTP and in the page (`here`), where a server's `read` and
+`after` are taken and mean nothing; a replica's `batch`, which takes none;
+`persist`, `restore`, `openFile` and `putState`; a sync shape; a relation and
+a vector's column of a schema in code; and by checks of their own, since they
+import nothing of the client, the LangChain store's constructor, `search` and
+`delete` and every call of `@fennecdb/cloudflare`. A refusal's hint goes by
+the name it answers (`hints`), never one for all a call does not take:
+`near(.., { limit: 5 })` was told that a filter is `where(...)`.
 Passed over still, which is the language's custom, where speed, order or a
 word is lost and never which rows are written, shown or sealed: `facet`,
 `order`, `fuse`, `rerank`, `highlight`, `snippet`, a read's `require`,
@@ -199,8 +203,13 @@ a key no request carried. That type came of two interfaces named
 `WriteOptions`, which TypeScript makes one: `run` and `batch` took a
 builder's `{ require: 1 }` beside a text and passed it over, the write made
 whatever it reached. How a statement is sent is `SendOptions` now, and
-`WriteOptions` the builder's own. An empty key is refused rather than sent
-bare (`#send`).
+`WriteOptions` the builder's own. A key is a text that is not empty or a
+number, `0` among them; `undefined` and `null` are no key; and an empty one,
+the `false` of `ready && key`, a NaN and an object are refused rather than
+sent bare or as their text (`keyed`). A `cryptoKey` is held the same way
+(`sealed`): `''` or `false` stored the image in the clear. And a call of the
+page's or a replica's whose `signal` is aborted throws before anything is
+run, where a request would not have been sent.
 
 **A filter is an object of fields** (`fieldsOf`) -- a condition, a lookup's
 `where`, a shape's, a subscription's -- and so are a replica's document and a
@@ -210,9 +219,18 @@ read as `{}` each was no filter, which is every row; on a replica a promise
 given `insert` was a row holding nothing but the key made for it. They are
 refused; an instance with fields of its own is read as them; and a plain `{}`
 (`plain`, of any realm) stays no condition, with `and()` and `or({})`, as a
-search form builds them. `or()` of nothing is refused, since of no
-conditions none holds: left out as `and()` is, `or(...teams.map(..))` of a
-user in no team was every row.
+search form builds them. A field named by a symbol, `{ [Op.or]: [..] }` as
+Sequelize writes one, is met by no walk of an object's keys either, and
+beside other fields nothing told it from a filter without it: refused in a
+condition, a field's operators, a shape, a subscription and a call's
+arguments (`namedIn`), an enumerable one alone, since MobX marks its objects
+by a hidden one; never in a document or among options, which Immer marks by
+one that shows, and where JSON's rule, to leave it out, writes no other row.
+`or()` of nothing is refused, since of no conditions none holds: left out as
+`and()` is, `or(...teams.map(..))` of a user in no team was every row. `not`
+takes one condition, a second refused but for a number, `map`'s place, so
+that `conds.map(not)` reads as it did; and `select` refuses an empty list,
+which was every field, where a `select()` of nothing asks for them.
 
 **What JSON has no text for is refused wherever a value goes** (`sent`).
 `JSON.stringify` writes `null` for a NaN, an infinity, a function and a
@@ -222,8 +240,15 @@ The builder meets it in `normalize`, a request's own parameters in
 `counted`, a shape in `restValue`, and the page's `run` in `written`, which
 refuses an invalid date, an object that shows no fields and a typed array
 inside a value too -- the module stored one as an object of its indices,
-where a server is sent its numbers. A stream's rows, which `JSON.parse`
-made, are walked by no one (`PARSED`).
+where a server is sent its numbers. A hole in a list is refused with them,
+which `map` skipped and JSON wrote `null`, and a list's element is named by
+its place, `e[1]`, with no `null` proposed: a vector holds none. An object
+that says how it is written, by a `toJSON` of its own, goes as that answers
+(`itself`), asked once as `JSON.stringify` asks: dinero.js's money is a
+literal of functions, refused for one of them over HTTP and stored by the
+page. What answers `null` there, as a library's invalid day does, is
+refused. A stream's rows, which `JSON.parse` made, are walked by no one
+(`PARSED`).
 
 **What it costs.** An app that connects and reads a query's rows went 37 578
 -> 40 332 bytes minified through the client entry, 12 389 -> 13 351 brotli,
@@ -1532,7 +1557,23 @@ refused write's is, the undos of the writes behind it told
 (`#passedOver`, `#rebase`), but where the server sent that id since. The
 promise answers how many lines wrote, 0 or 1 for a lock, which its caller
 awaits; until then the page shows the row, as it shows any optimistic write.
-An answer relayed to a tab that follows carries its body for this.
+The lock's name is a `@unique` field, since that is what a server's `if
+absent` looks at beside the id: under `@hash`, two replicas each took it.
+
+An answer relayed to a tab that follows carries its body for this. A leader
+of 1.0.0-rc.1, whose election this version's tabs share (v0.2.0's has another
+name), relays none: the write rejects then, its rows taken back, the stream
+bringing those the server holds (`UNSAID`). It answered the replica's own
+count, and a lock another held was taken for taken.
+
+What is written behind such an insert goes to the server as it is written,
+and by the row's key only where it names the temporary id
+([native-and-sync.md](native-and-sync.md#sync-core)): by the key beside it, a
+delete of `owner = 'b'` behind a lock not taken deleted a's. By that id it
+still does, the id saying nothing else of the row; the pages say to await the
+lock first. Weighed: taking the key out of the lines queued behind an insert
+that wrote nothing, which a leader would do for its followers' queues, for
+the one write that is left.
 
 `require n` beside several documents would be asked of each line, so it is
 all of them or 0, and refused otherwise. A document naming neither its id

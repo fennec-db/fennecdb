@@ -159,7 +159,7 @@ and a page ran a text's prefixes again to tell which had stopped it --
 over the native library, after the boundary's own 11-13; `unmet` in each
 SDK's errors, and `{ require: n }` in every builder, held to the golden
 file. A replica's sync sends it with the write and holds it locally too,
-and refuses one that would reach a row of an unanswered insert
+and refuses one naming a row of an unanswered insert by its temporary id
 (`REQUIRE_UNANSWERED`): that row is reached on the server by a second line,
 its key, which would split the count. `tests/require.rs` (both crates)
 moves money between few accounts from eight threads in process and eight
