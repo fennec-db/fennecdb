@@ -7541,32 +7541,43 @@ impl Router {
         Ok(())
     }
 
-    /// Whether `to` holds the image of `tenant`'s move `id`: asked to take
-    /// back a file of an identity none has, a node takes nothing and says
-    /// what the file there carries. One it cannot vouch for may be the
-    /// image; a node this directory no longer has holds none an operator
-    /// kept.
+    /// Whether `to` holds the image of `tenant`'s move `id`. A file its node
+    /// cannot vouch for may be the image; a node this directory no longer
+    /// has holds none an operator kept.
     fn holds_image(&self, tenant: &str, id: u64, to: &str) -> Outcome<bool> {
         let Ok(dst) = self.node(to) else {
             return Ok(false);
         };
+        match self.carried_on(tenant, to, &dst) {
+            Ok(carried) => Ok(carried.is_some_and(|ids| ids.is_empty() || ids.contains(&id))),
+            Err(w) => Err(Fail(
+                502,
+                format!("whether its move to `{to}` was done is not known: {w}"),
+            )),
+        }
+    }
+
+    /// What `tenant`'s file on `node`, `n`, carries: `None` where it holds
+    /// none, no identity where the node cannot vouch for the one there, and
+    /// the node's words where it did not say. Asked to take back a file of
+    /// an identity none has, a node takes nothing and says it -- to a router
+    /// no other has superseded.
+    fn carried_on(
+        &self,
+        tenant: &str,
+        node: &str,
+        n: &Node,
+    ) -> std::result::Result<Option<Vec<u64>>, String> {
         let none = fennec_http::instance::text(fennec_http::replication::fresh_id());
         let target = format!("/_admin/tenants/{tenant}/reclaim");
         let body = format!("{{\"instances\":[{}]}}", quote(&none));
-        let answer = self.as_holder(&dst, "POST", &target, None, body.as_bytes());
+        let answer = self.as_holder(n, "POST", &target, None, body.as_bytes());
         match &answer {
-            Ok((200, _)) => Ok(false),
+            Ok((200, _)) => Ok(None),
             Ok((409, b)) if fields_of(b).iter().any(|(k, _)| k == "instance") => {
-                let carried = instances_at(&fields_of(b));
-                Ok(carried.is_empty() || carried.contains(&id))
+                Ok(Some(instances_at(&fields_of(b))))
             }
-            _ => Err(Fail(
-                502,
-                format!(
-                    "whether its move to `{to}` was done is not known: {}",
-                    said(to, &answer)
-                ),
-            )),
+            _ => Err(said(node, &answer)),
         }
     }
 
@@ -7580,13 +7591,13 @@ impl Router {
     /// holding acknowledged writes the other lacks. Asked at every look, it
     /// takes them until the next, no longer.
     ///
-    /// Not where the file there is another than the directory names: one an
-    /// operator put in the source's place (`deploy/RUNBOOK.md`, *A move left
-    /// in its middle*), whose hook secrets are set next, or the tenant's
-    /// primary, moved back since where this directory is far behind. Its
-    /// node says which it is; one of 0.2.0 only as it freezes it, thawed at
-    /// once then. Nor of a move ended since `m` was read. What fails is
-    /// asked again at the next look, and what the look does next says why.
+    /// Only the file the directory names, as its node says which it holds --
+    /// one of 0.2.0 where it is asked to take a file back, saying so in its
+    /// log. Another is one an operator put in the source's place
+    /// (`deploy/RUNBOOK.md`, *A move left in its middle*), whose hook
+    /// secrets, set next, a frozen tenant refuses; or the tenant's primary,
+    /// moved back since where this directory is far behind. What is not
+    /// answered is asked again at the next look.
     fn hold_source(&self, m: &directory::OwnMove) {
         // Another look's hold, or an undo's thaw: this one's comes next.
         let Ok(_one) = self.holding.try_lock() else {
@@ -7600,20 +7611,25 @@ impl Router {
         let Ok(n) = self.node(&m.from) else {
             return;
         };
+        // Ended since `m` was read.
         if marked.as_ref() != Some(m) {
             return;
         }
-        let another = |answer: &std::io::Result<(u16, Vec<u8>)>| match answer {
-            Ok((200, body)) => (instances_at(&fields_of(body)).first())
-                .is_some_and(|id| placed.is_some_and(|placed| placed != *id)),
-            _ => false,
-        };
         let base = format!("/_admin/tenants/{}", m.tenant);
-        let ask = |method: &str, what: &str| {
-            self.as_holder(&n, method, &format!("{base}/{what}"), Some(m.id), b"")
+        let lineage = format!("{base}/lineage");
+        let named = match self.pool.call(&n.addr, "GET", &lineage, &n.token, b"") {
+            Ok((200, body)) => instances_at(&fields_of(&body)),
+            _ => Vec::new(),
         };
-        if !another(&ask("GET", "lineage")) && another(&ask("POST", "freeze")) {
-            let _ = ask("POST", "thaw");
+        let there = match named.is_empty() {
+            false => named,
+            true => match self.carried_on(&m.tenant, &m.from, &n) {
+                Ok(Some(ids)) => ids,
+                _ => return,
+            },
+        };
+        if there.is_empty() || placed.is_none_or(|id| there.contains(&id)) {
+            let _ = self.as_holder(&n, "POST", &format!("{base}/freeze"), Some(m.id), b"");
         }
     }
 
