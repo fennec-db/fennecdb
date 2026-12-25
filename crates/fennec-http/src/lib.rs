@@ -4592,7 +4592,7 @@ fn run_query(
     // `Fennec-Wait`: a `set` or a `del` that writes nothing is held until it
     // can ([`waits`]). Asked of the statement as the token runs it.
     let wait = match waits::asked(req) {
-        Err(why) => return Response::error(400, &why),
+        Err(why) => return Response::error(400, why),
         Ok(w) => w.is_some() && !stmt.is_read_only(),
     };
     if wait {
@@ -5233,7 +5233,7 @@ fn read_call(
         // call kept is answered as it was -- made once, as ever.
         if pin {
             if let Err(why) = waits::asked(req) {
-                return Some(Response::error(400, &why));
+                return Some(Response::error(400, why));
             }
             let ttl = cfg.idempotency_ttl.as_millis() as i64;
             if let Some(replay) =
@@ -5455,7 +5455,7 @@ fn handle_batch(db: &Arc<RwLock<Database>>, cfg: &Config, req: &Request, who: &W
     // `Fennec-Wait`: a batch whose writes are `set`s and `del`s, held while
     // it writes nothing ([`waits`]).
     let wait = match waits::asked(req) {
-        Err(why) => return Response::error(400, &why),
+        Err(why) => return Response::error(400, why),
         Ok(w) => w.is_some(),
     };
     if wait {
