@@ -361,18 +361,18 @@ every name; and none is equal to one of another, so `level != $jwt.no` and
 `level not in $jwt.hidden` given texts read every row there is, those they
 deny among them. The scope is bound per token with no schema at hand, and a
 `compare` ordering nothing across kinds would part the scan from
-`@sorted`'s ranges, so `bind` ANDs in the edges of the claim's kind, past
-which every other kind ranks: `> true` and `< ""` for a number, `>= ""` and
-`<` the byte `0xFF` for a text (above every text, whose UTF-8 never holds
+`@sorted`'s ranges, so `bind_held` ANDs in the edges of the claim's kind,
+past which every other kind ranks: `> true` and `< ""` for a number, `>= ""`
+and `<` the byte `0xFF` for a text (above every text, whose UTF-8 never holds
 it, and below every kind ranked above texts, bytes ranking with them; a
 vector literal, the next kind, is refused beside a json field), `<= true` for
 a bool, below which a `null` alone ranks. A value of another kind is then
 neither below the claim nor above it, and no other value than it. An order
 lets the kinds on one side through and is held on that side; a `!=`, and
-under a `not` an `=`, an `in` or a `has`, lets both through and is held on
-both, a list to each kind it holds. `=`, `in` and `has` find their own alone
-and ask nothing more. Polarity: ANDed in under a `not`, the guard became an
-`or` -- `not (score > $jwt.max)` admitted every text and list over a json
+under a `not` an `=`, an `in` or a list claim's `has`, lets both through and
+is held on both, a list to each kind it holds. `=`, `in` and `has` find their
+own alone and ask nothing more. Polarity: ANDed in under a `not`, the guard
+became an `or` -- `not (score > $jwt.max)` admitted every text and list over a json
 field, which the bare comparison left out -- so under an odd number of `not`s
 it is `cmp or <of another kind>`, which the `not` turns into `not cmp and not
 <of another kind>` (`bind_held`, `Kind::under`, `Kind::over`). A row with no
@@ -380,9 +380,12 @@ value is of no kind, passes no edge and answers as the rule written out, as
 the server token's `not (level > 5)` admits it (#415's review: a guard
 negated whole held those rows out). A `!=` over a call, `lower(state) !=
 $jwt.state`, is left as it is written: the call would be worked out three
-times a row. An inner `get`'s filter stands where its `in` does, so under `not
-... in` a row of another kind is in its list and held out -- and the read
-rules of the collection an inner `get` reads, ANDed into it
+times a row. So is what a row's own list or text is asked, `not (blocked has
+$jwt.uid)` and `not (name ~ $jwt.uid)`: no comparison tells of what kind a
+list's values are, and over a `[int]` the claim `"7"` keeps no row out, as in
+0.2.0, which the page says. An inner `get`'s filter stands where its `in`
+does, so under `not ... in` a row of another kind is in its list and held
+out -- and the read rules of the collection an inner `get` reads, ANDed into it
 (`Scope::held`), are bound for where it stands too: `hold` takes the rules
 bound for an odd number of `not`s under `not ... in`, which a token whose
 policy has an inner `get` gets beside the others at `scope`. Bound only for
@@ -456,53 +459,86 @@ claims, json, `nocase` and collated indexes against a scan, plans, counts,
 `not`s, rows with no value, `like` patterns, text fields under a time
 claim, indexes over several fields and deny lists.
 
-**A value the rule writes is held as a claim of its kind is** (`hold_written`,
-`kind_held`). Claims alone were, and a policy's own text failed open: `docs
-read,delete where level <= '3'` over an int read and deleted every row,
-`insert where level <= '3'` let in a level of 99, `tier >= 5` read every text,
-and `at < '2021'`, a year alone being no time, every time. A number in quotes
-is a habit and a year alone how people write a date, where the same texts in a
-claim gave no row. A literal meets the edges of its own kind now, under a
-`not` too, so over a field declared of another kind it gives none, and beside
-one of its own what it gave. Three are left as written: two literals, whose
-order is no row's; a number beside a `distance`, `cosine`, `l2`, `dot` or
-`len`, which is a number whatever the row holds (`measured`) and which an
-index over the point answers alone, where the edge would work the distance out
-again; and an order inside a value, `(level <= '3') = false`, which has no
-polarity to hold it by (above). There a claim is refused at startup and a
-literal is not: `case when level > 3 then ...` is a rule whose kinds agree
-more often than not, and what a policy means by it cannot be told until a
-collection says what `level` is. Once one does, the log names each field
-ordered by a value of another kind, its line, both kinds and what comes of it,
-no row or the same of every row (`misordered`, beside the lines above).
-`a_rule_s_own_value_is_held_as_a_claim_is` holds eight values against seven
-declared types, each order, each side and a `not`, to the plain comparison
-where the kinds agree and to nothing where they do not, and the log's words to
-the same table (`ordered_alike`). One thing passes beside a text, a claim or
-the rule's own: a list of numbers from 0 to 255, which a comparison reads as
-bytes and bytes rank with texts (`tags > 'a'` over `[1, 2]`), the one shape a
-list has no edge for.
+**A value the rule writes is held as a claim of its kind is, in an order**
+(`hold_written`, `kind_held`). Claims alone were, and a policy's own text
+failed open: `docs read,delete where level <= '3'` over an int read and
+deleted every row, `insert where level <= '3'` let in a level of 99, `tier >=
+5` read every text, and `at < '2021'`, a year alone being no time, every time.
+A number in quotes is a habit and a year alone how people write a date, where
+the same texts in a claim gave no row. A literal meets the edges of its own
+kind now, under a `not` too, so over a field declared of another kind it gives
+none, and beside one of its own what it gave. Four are left as written. Two
+literals, whose order is no row's. A number beside a `distance`, `cosine`,
+`l2`, `dot` or `len`, which is a number whatever the row holds (`measured`) and
+which an index over the point answers alone, where the edge would work the
+distance out again. An order inside a value, `(level <= '3') = false`, which
+has no polarity to hold it by (above): there a claim is refused at startup and
+a literal is not, since `case when level > 3 then ...` is a rule whose kinds
+agree more often than not, and what a policy means by it cannot be told until
+a collection says what `level` is. And a denial, `level != '3'` or `level not
+in ('3')`, which over an int denies nothing, as in 0.2.0: `status !=
+'draft'` is what such a rule nearly always says, and held on both sides, as a
+claim's is, each is a dozen allocations of every request that asks it. A
+claim's kind comes with each token, and nothing can tell of it; the rule's own
+is one text for every token, and the log tells of it.
 
-It is held once, as the policy is read, as it stands and as it is under a
-`not` (`Rule::held`). Every request binds every rule its token has, and held
-at each one a row by id under a policy with two such rules, neither asked,
-took 49.7 -> 56.6 thousand instructions; a rule that names no claim now shares
-its filter with every request (`Held::Policy`), where each took a copy of it,
-and that row takes 46.7. A rule asked pays what one ordering by a claim does,
-the edge read off each row beside the order: a scoped read of 1 000 rows under
-`level <= 5000`, answered as JSON, went 6.78 -> 7.01 million instructions
-(+3.3%, 227 a row; 7.01 where the 5000 is a claim), under `at < '2099-01-01'`
-6.90 -> 7.10 (+2.8%), and a count of the thousand, which reads nothing else of
-a row, 0.61 -> 0.84 (+37%). An ordered index takes the edge as no bound
-(`by_kind`, above), and no row is asked. A row by id took 44.9 -> 46.2
-thousand under the first and 46.6 -> 62.8 under the second, whose edge is the
-`or` a text that reads as a time has, folded in a copy of the select
-(`fold_kinds`), as beside a claim that reads as one. Under a policy ordering
-by no value of its own a row by id, a `set`, a `PATCH`, a `GET`, a `/batch`
-of two and an insert are within 0.4% of what they took, and so are the
-thousand rows under a claim and what the server's token asks (in process
-through `handle`, instructions as macOS counts them, the median of five runs
-each in turns, an Apple M1).
+The log names each field a rule compares with a value of another kind, its
+line, both kinds and which rows the condition then lets through -- none, all,
+or only those without the field -- once a collection says what the field is
+(`miskinded`, beside the lines above).
+`a_rule_s_own_value_is_held_as_a_claim_is` holds eight values against seven
+declared types, each comparison, each side and a `not`, to the plain
+comparison where the kinds agree and to nothing where they do not, and the
+log's words to the same table (`alike`). One thing passes beside a text, a
+claim or the rule's own: a list of numbers from 0 to 255, which a comparison
+reads as bytes and bytes rank with texts (`tags > 'a'` over `[1, 2]`), the one
+shape a list has no edge for.
+
+**A rule costs what it asks, and a request the rules it asks.** The policy's
+own values are held once, as the policy is read, as they stand and as they are
+under a `not` (`Rule::held`), and a rule that names no claim shares its filter
+with every request (`Held::Policy`). A token's claims are bound into a rule by
+the first that asks it (`Held::Claims`), once a request: a token is made anew
+for each, which reads a collection or two of those its rules name, and bound as
+it was made a policy of seven rules cost each request all seven, one `!=` held
+to its claim's kind 4 400 instructions of whatever was read. And an edge a
+field's declared type answers is asked of no row: the engine reads it away
+where it binds and plans the filter (`engine::kinds`, indexes.md). Asked of
+each, it was 227 instructions a row, as beside a claim it had been since
+v0.1.11.
+
+| Instructions | main | each edge asked | now |
+|---|---|---|---|
+| 1 000 rows as JSON, `level <= 5000` | 8.51 M | 8.72 M | 8.48 M |
+| the same, `level <= $jwt.c` | 8.73 M | 8.73 M | 8.49 M |
+| the same, `at < '2099-01-01'` | 8.63 M | 8.82 M | 8.79 M |
+| a count of the 1 000, `level <= 5000` | 638 k | 864 k | 617 k |
+| the same, `level <= $jwt.c` | 861 k | 861 k | 618 k |
+| the same, `at < '2099-01-01'` | 761 k | 954 k | 925 k |
+| the same, `at < $jwt.t` | 950 k | 950 k | 930 k |
+| a row by id, `owner = $jwt.sub` | 69.8 k | 69.7 k | 52.3 k |
+| the same, `level <= 5000` | 71.1 k | 71.0 k | 49.9 k |
+| the same, `at < '2099-01-01'` | 73.1 k | 87.9 k | 58.1 k |
+| the same, `level != $jwt.no` | 63.7 k | 64.0 k | 55.9 k |
+| a `set` by id, `owner = $jwt.sub` | 80.1 k | 80.3 k | 62.9 k |
+| an insert under it | 61.6 k | 61.8 k | 43.6 k |
+
+In process through `handle`, as macOS counts them, the median of five runs of
+each build in turns, an Apple M1, under a policy of seven rules by claims and
+under the same with three by values. What the server's own token asks of a
+thousand rows, a row by id or a `set` is what it was: single-stepped
+(`tools/instr/trace.py`), a row by id takes 24 fewer of the server's own
+instructions, and one with a second term beside the id 58 more, of 14 000.
+
+What stays is a time's. `at < '2099-01-01'` keeps `at >= "0000-01-01"` beside
+it, as a claim's did: to every comparison there is a time before year 0 is an
+int, and passes no edge an int does not, so no type answers it, and it is 165
+instructions a row, a fifth of a count and 2% of a row read out. By id the
+rule was 14 800 more than main's, 10 800 of them the copy of the statement its
+`or` was folded in, and its drop. It takes 8 300 beyond an int's now, where
+main's takes 1 900, the reading of its text as a time as the filter is bound:
+the edge's is read there too, a rule's text being a text until a field says
+otherwise, and the rest is the nodes the edge adds to the statement.
 
 **The rules are asked before the caller's terms, and a plan is the server
 token's** (`access::and`, `Hook::before_upsert`, `Scope::rewrite_with`).
@@ -813,13 +849,25 @@ sides) and a `set`'s or upsert's values are refused (403, naming the
 field) unless every row they reach shows it (`View::open`): every read
 rule grants it, or one granting it has no filter or one whose `and` terms
 are each an `and` term of the statement's own `where`, parameters bound
-(`Reach::implies`, structural: a courier's `where courier = $1` is their
+(`Reach::holds`, structural: a courier's `where courier = $1` is their
 rule's `courier = $jwt.sub`) -- nothing finer is proved. The terms are the
-policy's: what holds an order in one to its value's kind (`kind_held`), which
-no caller knows to write, is left out of the match (`as_written`) and ANDed
-into the level instead (`Reach::taken_as`, `narrow`), so `where level <= 5`
-orders by the door `read(door) where level <= 5` shows, over the rule's rows,
-a json `true` below every number not among them. And a disjunctive facet
+policy's: what holds a comparison in one to its value's kind (`kind_held`),
+which no caller knows to write, is left out of the match (`as_written`).
+
+A level let read a field so is then held to the rows that show it, ahead of
+every term of its `where` (`View::narrow`): the one rule's terms, each asked
+once, where the `where` holds them all, else the `or` of the rules granting
+the field, since whether the one admits a row the other shows is no answer of
+this token's. The `where` alone did not hold it there. Its term over a field
+the row does not show is `(showing_f and term)`, false of the row, and so true
+of it under the rule's own `not`: beside `pay read(name, level)` and `pay read
+where level <= 5 and dept not in ("board")`, `select max(amount)` with that
+`where` answered the board's, an `order` named its row and a `set` copied its
+department into a note the token reads, and where a rule filters by a field
+another grants so did 0.2.0 and 1.0.0-rc.1. Two more went the same way, each
+in 0.2.0 too: a term that fails, written ahead of the rule's, ran over the
+rows kept out and told their values by failing, and a `match` over a field
+some rows withhold was scored over every row's words. And a disjunctive facet
 reaches the rows of its own filter, the `where` less its conditions on the
 facet's field: up to 1.0.0-rc.1 the whole `where` was asked, so under
 `read(dept) where dept = $jwt.dept` a `get staff where dept = "ops" facet

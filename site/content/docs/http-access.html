@@ -815,7 +815,10 @@ messages   read,insert  where room in (get members select room where user = $jwt
     <code>level != $jwt.hidden</code>, <code>level not in
     $jwt.hidden</code> and <code>not (level = $jwt.hidden)</code> given a
     text show no row of an int, rather than each one they are there to
-    hide. Nor is a number below a text the
+    hide. What a row's own list holds is asked as it is written: beside a
+    list of ints, <code>not (blocked has $jwt.uid)</code> given the text
+    <code>"7"</code> hides nothing, so mint the claim as the list holds
+    it. Nor is a number below a text the
     rule writes itself: over an int, <code>level &lt;= '3'</code> gives no
     row, over a timestamp neither does <code>at &lt; '2021'</code>, which is
     no time (<code>'2021-01-01'</code> is). A rule denying by a value of

@@ -40,13 +40,14 @@ extension is understood](../../../../docs/design/access.md#a-header-naming-crit)
 A claim held as `null`, `""` or
 a value its rule cannot compare (`usable`) is one the token lacks: its rule
 does not apply, binding no filter. A claim a rule compares by -- in an order,
-a `!=`, and under a `not` an `=`, an `in` or a `has` -- and a value the rule
-writes in an order (once, as the policy is read, `hold_written`) hold the
-other side to their kind under any number of `not`s (`kind_held`,
-`listed_held`), a row with no value answering as the rule written out; the
-engine reads the edges a field's type answers away as it binds a filter
-(`engine::kinds`), so no row is asked them. The log names a declared field of
-another kind than its rule's value, and which rows the condition lets through
+a `!=`, and under a `not` an `=`, an `in` or a list claim's `has` -- and a
+value the rule writes in an order (once, as the policy is read,
+`hold_written`) hold the other side to their kind under any number of `not`s
+(`kind_held`, `listed_held`), a row with no value answering as the rule
+written out; the engine reads the edges a field's type answers away as it
+binds a filter (`engine::kinds`), so no row is asked them. The log names a
+declared field of another kind than its rule's value, and which rows the
+condition lets through
 (`miskinded`, `calls::log_unheld`), as it does an `append-only` line naming no
 collection, a tenant's lines once (`Access::unsaid`); an inner `get`'s rules
 are bound for the `not`s it stands under (`hold`). To a write's rule a field
