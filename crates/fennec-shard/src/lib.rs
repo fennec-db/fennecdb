@@ -8738,6 +8738,15 @@ fn read_whole(req: &Request, rest: &[&str]) -> Outcome<()> {
     if members.is_some() {
         let body = body_fields(req).map_err(|e| Fail(400, e))?;
         for (name, value) in &body {
+            // The object `GET /_shard/nodes` lists, sent back beside the
+            // token: the path's own name says nothing more.
+            if let (Put, ["nodes", n], "name", Value::Text(given)) =
+                (req.method, rest, name.as_str(), value)
+            {
+                if given == n {
+                    continue;
+                }
+            }
             if !known.contains(&name.as_str()) {
                 return Err(Fail(400, unread(name)));
             }

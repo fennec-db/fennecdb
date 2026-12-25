@@ -812,6 +812,8 @@ fn a_node_and_a_region_are_recorded_by_the_members_they_take() {
         (r#","standby":false"#, standby),
         (r#","standby":null"#, standby),
         (r#","zone":5"#, "`zone` is a name, a text"),
+        (r#","name":"n2""#, &not("name")),
+        (r#","name":null"#, &not("name")),
     ] {
         c.refuses("PUT", "/_shard/nodes/n1", &node(more), why);
     }
@@ -823,11 +825,13 @@ fn a_node_and_a_region_are_recorded_by_the_members_they_take() {
     );
     let r = c.call("GET", "/_shard/regions", "", None);
     assert_eq!(body(&r), "[]");
-    // Recorded again without the member, the pair stays; its standby taken
-    // out by its name alone ends it.
-    let r = c.call("PUT", "/_shard/nodes/n1", &node(""), None);
-    assert_eq!(r.0, 201, "{}", r.1);
-    assert_eq!(nodes(), paired);
+    // Recorded again without the member, the pair stays, its own name said
+    // as the list says it; its standby taken out by its name alone ends it.
+    for again in ["", r#","name":"n1""#] {
+        let r = c.call("PUT", "/_shard/nodes/n1", &node(again), None);
+        assert_eq!(r.0, 201, "{}", r.1);
+        assert_eq!(nodes(), paired);
+    }
     c.refuses(
         "DELETE",
         "/_shard/nodes/n2?force=true",
