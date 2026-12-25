@@ -1502,7 +1502,14 @@ code wins where they differ, and says so here:
 - *`--restore-from` alone opens a file that is there.* The design's table
   of 2.4 is the start that claims; without `--archive-to`, or naming another
   line, `--restore-from` restores only where the file is missing, and
-  claims nothing (a staging copy, whose history forks).
+  claims nothing (a staging copy, whose history forks). Where that line is
+  not there, or holds no image, the start fails (1), as `fennec restore`
+  from it does: it said so in the log and started empty, so a move to
+  another bucket with the old line's address mistyped served an empty
+  database and archived its writes as the new home's first
+  (`a_restore_from_a_line_not_there_starts_no_empty_server`). The line both
+  flags name -- compared as addresses, a `/` at the end of either aside --
+  is the one this server begins where none is there.
 - *A missing file with `--archive-to s3://` alone* and a line holding writes
   is refused (2), naming `--restore-from`: downloading a database is the
   user's word, and an empty file would be refused as behind the line.

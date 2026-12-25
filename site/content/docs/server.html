@@ -735,7 +735,9 @@ it from the bucket. A missing file with <code>--archive-to</code> alone and a
 line holding writes is refused too, naming <code>--restore-from</code>.
 <code>--restore-from</code> without <code>--archive-to</code>, or naming
 another line, restores a snapshot of the line where the file is missing and
-claims nothing: a staging copy, whose history forks.</p>
+claims nothing: a staging copy, whose history forks. Where that line is not
+there, or holds no image yet, the start fails (1) rather than serve an empty
+database: only the line both flags name is begun where there is none.</p>
 
 <p><b>The lease and the lag bound.</b> Writes close at the earlier of the
 lease's end and the lag bound: 30 s after the oldest write the server

@@ -630,7 +630,10 @@ s3://&lt;bucket&gt;/&lt;prefix&gt;</code> puts every write in an S3-compatible
 bucket within <code>--archive-every</code> (1 s) and a PUT while the bucket
 keeps up, and <code>--restore-from</code> the same line
 brings the file back at the next start (<a href="/docs/server#bucket">A home
-in a bucket</a> has every flag and guarantee). One server holds the line at a
+in a bucket</a> has every flag and guarantee). The first start finds no line
+there and begins it, which is why both flags name the one line: a
+<code>--restore-from</code> that names another, a letter mistyped, and finds
+nothing there fails the start. One server holds the line at a
 time, by a lease it renews every 10 s. A new instance restores the line while
 the old one still serves, asks it to hand over, and opens its port only once it
 holds the line, so a deploy that starts the new instance beside the old loses
