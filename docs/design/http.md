@@ -1979,10 +1979,11 @@ row, and the empty text is written `eq.`.
 is an equality, no operator standing before the dot, and so was
 `?title=fts.red`, with the text `fts.red`: no row, and a word no 1.x could
 have come to read. The operators PostgREST has and this server has not, and
-FennecQL's `between`, are one list (`KEPT`), each refused, and so is one of
-ours before a bracket, `eq(any)`; the text itself goes after `eq.`. An
-operator a 1.x adds takes its word from that list, or it changes what a text
-of 1.0's was looked for as.
+FennecQL's `between`, are one list (`KEPT`), each refused over a field that
+may hold such a text -- any other refuses the value by its own kind, a list
+saying `has` -- and so is one of ours before a bracket, `eq(any)`; the text
+itself goes after `eq.`. An operator a 1.x adds takes its word from that
+list, or it changes what a text of 1.0's was looked for as.
 
 *A field goes before the paths into it* (`check_fields`). An object's
 members are in no order (RFC 8259), and the engine writes a document's in

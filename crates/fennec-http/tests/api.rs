@@ -913,6 +913,12 @@ fn a_word_kept_for_an_operator_is_no_text() {
         let r = get(h.port, &format!("/remarks?body=eq.{}", enc(value)));
         assert_eq!((r.status, r.body.as_str()), (200, "[]"));
     }
+    // A field that holds no text says what it takes.
+    let list = "`tags` is a list: use `tags=has.<value>` to look for an element";
+    let int = "`year` expects an integer, got `between.2023`";
+    for (filter, words) in [("tags=cs.%7Brust%7D", list), ("year=between.2023", int)] {
+        assert_eq!(why(get(h.port, &format!("/articles?{filter}"))), words);
+    }
     for value in [
         "v1.2",
         "matches.solid",

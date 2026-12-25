@@ -931,7 +931,7 @@ fn condition(schema: &Schema, key: &str, name: &str, raw: &str) -> Result<(Expr,
     let ty = field(schema, name)?;
     let (mut op, mut rest) = match split_op(raw) {
         Some(split) => split,
-        None => ("eq", bare(key, raw)?),
+        None => ("eq", bare(key, ty, raw)?),
     };
     let mut nots = 0;
     while op == "not" {
@@ -1234,9 +1234,11 @@ const KEPT: [&str; 16] = [
 /// A value with no operator before its first dot, an equality with the
 /// whole of it -- but where a word kept for one stands there, or a bracket
 /// after one of ours, PostgREST's `eq(any).{1,2}`: read as the text it is,
-/// `title=fts.red` was of no row, and no 1.x could come to read it.
-fn bare<'a>(key: &str, raw: &'a str) -> Result<&'a str> {
-    let Some((head, _)) = raw.split_once('.') else {
+/// `title=fts.red` was of no row, and no 1.x could come to read it. A field
+/// that holds no text refuses it by its own kind, a list saying `has`.
+fn bare<'a>(key: &str, ty: &DataType, raw: &'a str) -> Result<&'a str> {
+    let text = matches!(ty, DataType::Text | DataType::Json | DataType::Bytes);
+    let Some((head, _)) = raw.split_once('.').filter(|_| text) else {
         return Ok(raw);
     };
     let word = head.split('(').next().unwrap_or(head);
