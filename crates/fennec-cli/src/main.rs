@@ -227,6 +227,15 @@ fn main() {
             "-c" | "--command" => {
                 i += 1;
                 match args.get(i) {
+                    // The last of two was the one run, a write in the first
+                    // dropped without a word.
+                    Some(_) if command.is_some() => {
+                        eprintln!(
+                            "{} a second time: one text holds several statements, `;` between them",
+                            args[i - 1]
+                        );
+                        exit::now(Code::Refused);
+                    }
                     Some(text) => command = Some(text.clone()),
                     None => {
                         eprintln!("{} expects a statement", args[i - 1]);
@@ -249,18 +258,28 @@ fn main() {
                 println!("fennec {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
-            // `fennec "$DATA"` with DATA unset: refused at its open, a file
-            // named `.lock` made first.
-            "" => {
-                eprintln!(
-                    "the file's name is empty -- a variable given it unset? Name a file, or none \
-                     for a database in memory"
-                );
-                exit::now(Code::Refused);
-            }
             other if !other.starts_with('-') => {
-                let instead = "name no file for a database in memory";
-                if let Err(why) = fennec_abi::given::on_disk("fennec", other, instead) {
+                let named = match (&path, other) {
+                    // The last word was the file: `fennec app.fennec 'get
+                    // docs'`, as sqlite3 is asked, made a file named `get
+                    // docs`, answered nothing and exited 0.
+                    (Some(file), _) => Err(format!(
+                        "extra argument: {other}: the file is {file}, and a statement goes after -c \
+                         (fennec <file> -c \"<statement>\")"
+                    )),
+                    // `fennec "$DATA"` with DATA unset: refused at its open, a
+                    // file named `.lock` made first.
+                    (None, "") => Err(
+                        "the file's name is empty -- a variable given it unset? Name a file, or \
+                         none for a database in memory"
+                            .to_string(),
+                    ),
+                    (None, name) => {
+                        let instead = "name no file for a database in memory";
+                        fennec_abi::given::on_disk("fennec", name, instead)
+                    }
+                };
+                if let Err(why) = named {
                     eprintln!("{why}");
                     exit::now(Code::Refused);
                 }

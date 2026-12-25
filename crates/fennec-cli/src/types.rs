@@ -119,7 +119,12 @@ pub fn main(args: &[String]) -> Code {
                     None => return fail("--name expects a name"),
                 }
             }
-            other if !other.starts_with('-') => path = Some(other),
+            other if !other.starts_with('-') => {
+                if path.is_some() {
+                    return fail(&format!("extra argument: {other}"));
+                }
+                path = Some(other);
+            }
             other => return fail(&format!("unknown option: {other}")),
         }
         i += 1;

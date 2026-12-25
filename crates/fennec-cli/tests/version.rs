@@ -147,6 +147,12 @@ fn a_name_that_is_no_file_is_refused() {
         (&["--read-only", "", "-c", "collections"], empty),
         (&[":memory:", "-c", "collections"], memory),
         (&["--read-only", ":memory:", "-c", "collections"], memory),
+        // Past the file a word is one more than the shell takes, whatever
+        // it holds: `fennec app.fennec "$SQL"` with SQL unset.
+        (
+            &["app.fennec", ""],
+            "extra argument: : the file is app.fennec,",
+        ),
     ] {
         let out = fennec(&dir.0, args);
         let said = text(&out.stderr);
