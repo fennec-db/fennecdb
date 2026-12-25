@@ -389,6 +389,21 @@ def test_a_flag_is_true_or_false():
         assert what.replace("_", " ") not in made(False)[0]
 
 
+def test_select_of_an_empty_list_is_refused_and_of_none_is_every_field():
+    """The list of the fields a user may see, empty, showed them all."""
+    seen: list = []
+    for made in (
+        lambda: collection("t").where("id", 1).select(seen),
+        lambda: collection("t").select(seen, ()),
+        lambda: collection("t").lookup("n", on="t_id", select=seen),
+    ):
+        with pytest.raises(FennecError, match=r"^select names the fields it answers, one at least: '\*' is every one$"):
+            made()
+    for cols in ((), ("*",), (["*"],)):
+        assert collection("t").select("title").select(*cols).to_fennecql() == ("get t", [])
+    assert collection("t").lookup("n", on="t_id", select=None).to_fennecql() == ("get t lookup n on t_id", [])
+
+
 def test_what_is_the_statements_text_is_no_value():
     """Inside a value there is no text for it to be."""
     where = "where a plain value goes"

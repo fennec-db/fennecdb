@@ -306,6 +306,9 @@ String _exprText(Computed v, _Bind bind, String what) {
   return _ended((out..write(pieces.last)).toString());
 }
 
+/// The fields a user may see, none of them, were every one.
+const _noField = "select names the fields it answers, one at least: '*' is every one";
+
 /// A raw's or an expr's text, a comment at its end closed with its line: over
 /// what the builder writes after it, it took an update's `require`, and the
 /// parenthesis a raw stands in.
@@ -728,7 +731,8 @@ class Query {
     return out.toList();
   }
 
-  /// `select a, b`; none, or `'*'`, is every field. Aggregates go in the same
+  /// `select a, b`; `'*'` is every field, and a list that holds none is
+  /// refused. Aggregates go in the same
   /// list as FennecQL spells them and answer under that name:
   /// `select(['status', 'count(*)', 'sum(total)']).group('status')`. An
   /// expression -- [Computed.expr], [Computed.bucket],
@@ -736,7 +740,8 @@ class Query {
   /// under the name its [Computed.as] gives it:
   /// `select(['sym', Computed.expr('sum(px * qty) / sum(qty)').as('vwap')]).group('sym')`.
   Query select(List<Object> columns) {
-    if (columns.isEmpty || columns.contains('*')) return _with(project: null, aggregate: false);
+    if (columns.isEmpty) throw _refuse(_noField);
+    if (columns.contains('*')) return _with(project: null, aggregate: false);
     final cs = columns.map(_column).toList();
     return _with(project: [for (final c in cs) c.$1], aggregate: cs.any((c) => c.$2));
   }
@@ -924,6 +929,7 @@ class Query {
     if ((child.length > 1 || parentKey != null) && parent.length != child.length) {
       throw _refuse('lookup pairs ${child.length} child fields with ${parent.length} parent fields');
     }
+    if (select != null && select.isEmpty) throw _refuse(_noField);
     final cs = select == null || select.contains('*') ? null : select.map(_column).toList();
     final aggregate = cs?.any((c) => c.$2) ?? false;
     List<Object>? keys;

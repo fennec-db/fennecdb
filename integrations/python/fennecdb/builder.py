@@ -372,6 +372,9 @@ class Cond:
         return f"Cond({self.t})"
 
 
+_NO_FIELD = "select names the fields it answers, one at least: '*' is every one"
+
+
 def _flat(conds: Iterable[Any]) -> list:
     out = []
     for c in conds:
@@ -799,13 +802,17 @@ class _Builder:
         return self._s["collection"]
 
     def select(self: Q, *cols: Any) -> Q:
-        """`select a, b`; none, or `"*"`, is every field. Aggregates go in the
+        """`select a, b`; none, or `"*"`, is every field, and a list that
+        holds none is refused. Aggregates go in the
         same list as FennecQL spells them and answer under that name:
         `select("status", "count(*)", "sum(total)").group("status")`; an
         expression -- `expr()`, `bucket()`, `count_distinct()`, `first()`,
         `last()` -- under the name its `as_` gives it:
         `select("sym", expr("sum(px * qty) / sum(qty)").as_("vwap")).group("sym")`."""
         flat = _flat(cols)
+        # The fields a user may see, none of them, were every one.
+        if cols and not flat:
+            raise _err(_NO_FIELD)
         if not flat or any(isinstance(c, str) and c == "*" for c in flat):
             return self._with(project=None, aggregate=False)
         cs = [_column(c) for c in flat]
@@ -1019,6 +1026,8 @@ class _Builder:
         if (len(child) > 1 or parent_key is not None) and len(above) != len(child):
             raise _err(f"lookup pairs {len(child)} child fields with {len(above)} parent fields")
         cols = None if select is None else _flat((select,))
+        if cols is not None and not cols:
+            raise _err(_NO_FIELD)
         listed = None if cols is None or "*" in cols else [_column(c) for c in cols]
         aggregate = any(a for _, a in listed or [])
         keys = None if group is None else _group_keys(_flat((group,)))

@@ -417,6 +417,7 @@ c('lookup is terminal: its clauses bind to the child', ['from', 'products'], ['w
 c('lookup names the parent key', ['from', 'products'], ['lookup', 'reviews', { on: 'sku', parentKey: 'code' }], Q);
 c('lookup required', ['from', 'products'], ['lookup', 'reviews', { on: 'product_id', required: true, where: { stars: 5 } }], Q);
 c('lookup select of one name, or a star', ['from', 'products'], ['lookup', 'reviews', { on: 'product_id', select: 'stars' }], ['lookup', 'votes', { on: 'review_id', select: ['*'] }], Q);
+c('a lookup of a list of no field is refused', ['from', 'products'], ['lookup', 'reviews', { on: 'product_id', select: [] }], Q);
 c('lookup order as a name, and pairs with a collation', ['from', 'articles'], ['lookup', 'remarks', { on: 'article_id', order: [['body', 'asc', { collate: 'tr' }], 'id', ['at', 'DESC']] }], Q);
 c('lookup order as one name', ['from', 'articles'], ['lookup', 'remarks', { on: 'article_id', order: 'created' }], Q);
 c('lookup where takes or', ['from', 'products'], ['lookup', 'reviews', { on: 'product_id', where: { $or: [{ stars: 5 }, { verified: true }] } }], Q);

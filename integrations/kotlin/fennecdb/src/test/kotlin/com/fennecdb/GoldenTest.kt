@@ -353,6 +353,18 @@ class GoldenTest {
         assertEquals("this object cannot be used as a fennecdb value (a query is one only as an `in`'s list)", e.message)
     }
 
+    /** The list of the fields a user may see, empty, showed them all. */
+    @Test
+    fun selectOfAnEmptyListIsRefused() {
+        val docs = Query.from("docs").select("title")
+        val none = emptyList<String>()
+        for (made in listOf({ docs.select(none) }, { docs.lookup("notes", on = "doc_id", select = none) })) {
+            val e = kotlin.test.assertFailsWith<FennecException> { made() }
+            assertEquals("select names the fields it answers, one at least: '*' is every one", e.message)
+        }
+        for (all in listOf(docs.select(), docs.select("*"), docs.select(listOf("*")))) assertEquals("get docs", all.toFennecQL().text)
+    }
+
     /**
      * Inside a value there is no text for it to be, nor as a filter's: each
      * is refused by the word a caller wrote, by the builder and by a run's

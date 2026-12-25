@@ -414,6 +414,20 @@ import Testing
         #expect(try docs.where(.and([])).toFennecQL().text == "get docs where owner = $1")
     }
 
+    /// The list of the fields a user may see, empty, showed them all.
+    @Test func selectOfAnEmptyListIsRefused() throws {
+        let docs = try Query.from("docs").select("title")
+        let none: [String] = [], columns: [Column] = []
+        for made in [
+            { try docs.select(none) }, { try docs.select(columns) }, { try docs.lookup("notes", on: "doc_id", select: []) },
+        ] {
+            #expect(throws: FennecError.builder("select names the fields it answers, one at least: '*' is every one")) { _ = try made() }
+        }
+        for all in [try docs.select(), try docs.select("*"), try docs.select(["*"])] {
+            #expect(try all.toFennecQL().text == "get docs")
+        }
+    }
+
     /// Inside a value there is no text for them to be, nor as a filter's:
     /// a json field held the object each is made of, its NUL key and all,
     /// and `run` sent it as any other.

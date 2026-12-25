@@ -965,6 +965,28 @@ func TestAStepRefusesAnOptionItDoesNotTake(t *testing.T) {
 	}
 }
 
+// The list of the fields a user may see, empty, showed them all. A
+// variadic alone, `Select(seen...)`, is `Select()`, every field, but in a
+// lookup, where none given is no option.
+func TestSelectOfAnEmptyListIsRefused(t *testing.T) {
+	seen := []string{}
+	q := fennecdb.From("docs")
+	for i, b := range []*fennecdb.Builder{
+		q.Where("id", "=", 1).Select(seen),
+		q.Lookup("notes", fennecdb.On("doc_id"), fennecdb.Select(seen)),
+		q.Lookup("notes", fennecdb.On("doc_id"), fennecdb.Select()),
+	} {
+		if _, _, err := b.ToFennecQL(); err == nil || err.Error() != "fennecdb: select names the fields it answers, one at least: '*' is every one" {
+			t.Errorf("%d: %v", i, err)
+		}
+	}
+	for i, b := range []*fennecdb.Builder{q.Select("title").Select(), q.Select("title").Select("*")} {
+		if text, _, err := b.ToFennecQL(); err != nil || text != "get docs" {
+			t.Errorf("%d: %q %v", i, text, err)
+		}
+	}
+}
+
 // What the statement's text is made of is no value: inside a json one, and
 // among an Exec's parameters, each went out as the {} its unexported fields
 // marshal to, and a filter by an Expr compared with one.

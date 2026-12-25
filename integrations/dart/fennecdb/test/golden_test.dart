@@ -435,6 +435,18 @@ void main() {
     await db.close();
   });
 
+  // The list of the fields a user may see, empty, showed them all.
+  test('select of an empty list is refused', () {
+    final docs = Query.from('docs').select(['title']);
+    for (final made in [() => docs.select([]), () => docs.lookup('notes', on: 'doc_id', select: [])]) {
+      expect(
+          made,
+          throwsA(isA<FennecException>().having(
+              (e) => e.message, 'message', "select names the fields it answers, one at least: '*' is every one")));
+    }
+    expect(docs.select(['*']).toFennecQL().text, 'get docs');
+  });
+
   // Inside a value there is no text for it to be, nor as a filter's: each is
   // refused by the word a caller wrote, by the builder and by a run's
   // parameters, and nothing is written.

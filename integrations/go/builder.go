@@ -294,6 +294,9 @@ func columns(list []any, key bool) ([]selectItem, bool, error) {
 	return out, aggregate, nil
 }
 
+// The fields a user may see, none of them, were every one.
+var noField = refuse("select names the fields it answers, one at least: '*' is every one")
+
 // flat takes a slice among Select's or Group's arguments for its items,
 // as the JS builder's flat() does.
 func flat(args []any) []any {
@@ -1183,7 +1186,7 @@ func Ellipsis(text any) Opt {
 	return opt(optEllipsis, func(o *opts) { o.ellipsis, o.ellipsisSet = text, true })
 }
 
-// Select names a lookup's fields; "*" or none is every field. It may
+// Select names a lookup's fields, one at least; "*" is every field. It may
 // aggregate, as the query's own list does -- Select("count(*)",
 // "sum(total)"), an Expr(...).As(name) -- each parent's children folded,
 // one row a parent, or with Group one a group, ordered and paged a parent
@@ -1361,7 +1364,8 @@ func (b *Builder) Err() error { return b.err }
 // Collection is the collection the query is over.
 func (b *Builder) Collection() string { return b.collection }
 
-// Select names the fields; none, or "*", is every field. Aggregates go in
+// Select names the fields; none, or "*", is every field, and a slice that
+// holds none is refused. Aggregates go in
 // the same list as FennecQL spells them and answer under that name:
 // Select("status", "count(*)", "sum(total)").Group("status"); an expression
 // -- Expr, Bucket, CountDistinct, First, Last -- under the name its As
@@ -1371,6 +1375,9 @@ func (b *Builder) Select(cols ...any) *Builder {
 	return b.step(func(d *Builder) error {
 		list := flat(cols)
 		star := func(c any) bool { s, ok := c.(string); return ok && s == "*" }
+		if len(cols) > 0 && len(list) == 0 {
+			return noField
+		}
 		if len(list) == 0 || slices.ContainsFunc(list, star) {
 			d.project, d.aggregate = nil, false
 			return nil
@@ -1761,7 +1768,11 @@ func (b *Builder) Lookup(name string, options ...Opt) *Builder {
 		aggregate := false
 		star := func(c any) bool { s, ok := c.(string); return ok && s == "*" }
 		if o.selSet && !slices.ContainsFunc(o.sel, star) {
-			if l.project, aggregate, err = columns(flat(o.sel), false); err != nil {
+			list := flat(o.sel)
+			if len(list) == 0 {
+				return noField
+			}
+			if l.project, aggregate, err = columns(list, false); err != nil {
 				return err
 			}
 		}

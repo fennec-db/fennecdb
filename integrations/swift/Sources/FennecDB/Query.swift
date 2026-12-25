@@ -423,6 +423,9 @@ enum Builder {
         return ended(out + pieces[pieces.count - 1])
     }
 
+    /// The fields a user may see, none of them, were every one.
+    static let noField = "select names the fields it answers, one at least: '*' is every one"
+
     /// A `raw`'s or an `expr`'s text, a comment at its end closed with its
     /// line: over what the builder writes after it, it took an update's
     /// `require`, and the parenthesis a `raw` stands in.
@@ -899,10 +902,11 @@ public struct Query: Sendable {
         return out
     }
 
-    /// `select a, b`; none, or `"*"`, is every field. Aggregates go in the
+    /// `select a, b`; none, or `"*"`, is every field, and a list that holds
+    /// none is refused. Aggregates go in the
     /// same list as FennecQL spells them and answer under that name:
     /// `.select("status", "count(*)", "sum(total)").group("status")`.
-    public func select(_ columns: String...) throws -> Query { try select(columns) }
+    public func select(_ columns: String...) throws -> Query { try select(columns.isEmpty ? ["*"] : columns) }
 
     public func select(_ columns: [String]) throws -> Query { try select(columns.map { Column($0) }) }
 
@@ -912,7 +916,8 @@ public struct Query: Sendable {
     public func select(_ column: Column, _ more: Column...) throws -> Query { try select([column] + more) }
 
     public func select(_ columns: [Column]) throws -> Query {
-        if columns.isEmpty || columns.contains(where: { if case .name("*") = $0.kind { true } else { false } }) {
+        if columns.isEmpty { throw FennecError.builder(Builder.noField) }
+        if columns.contains(where: { if case .name("*") = $0.kind { true } else { false } }) {
             return with { $0.project = nil; $0.aggregate = false }
         }
         let cs = try columns.map(Builder.column)
@@ -1234,6 +1239,7 @@ public struct Query: Sendable {
         var aggregate = false
         let star = { (c: Column) -> Bool in if case .name("*") = c.kind { true } else { false } }
         if let select, !select.contains(where: star) {
+            if select.isEmpty { throw FennecError.builder(Builder.noField) }
             let cs = try select.map(Builder.column)
             project = cs.map(\.column)
             aggregate = cs.contains { $0.aggregate }

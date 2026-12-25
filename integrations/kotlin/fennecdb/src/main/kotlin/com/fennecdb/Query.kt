@@ -342,6 +342,9 @@ internal object Builder {
         return ended(out.append(pieces.last()).toString())
     }
 
+    /** The fields a user may see, none of them, were every one. */
+    const val NO_FIELD = "select names the fields it answers, one at least: '*' is every one"
+
     /**
      * A raw's or an expr's text, a comment at its end closed with its line:
      * over what the builder writes after it, it took an update's `require`,
@@ -702,7 +705,8 @@ class Query private constructor(private val s: State) {
         }
 
     /**
-     * `select a, b`; none, or `"*"`, is every field. Aggregates go in the same
+     * `select a, b`; none, or `"*"`, is every field, and a list that holds
+     * none is refused. Aggregates go in the same
      * list as FennecQL spells them and answer under that name:
      * `select("status", "count(*)", "sum(total)").group("status")`. A column
      * is a name or an expression -- [Computed.expr], [Computed.bucket],
@@ -710,10 +714,11 @@ class Query private constructor(private val s: State) {
      * answers under the name its [Computed.alias] gives it:
      * `select("sym", Computed.expr("sum(px * qty) / sum(qty)").alias("vwap")).group("sym")`.
      */
-    fun select(vararg columns: Any): Query = select(columns.toList())
+    fun select(vararg columns: Any): Query = select(if (columns.isEmpty()) listOf("*") else columns.toList())
 
     fun select(columns: List<Any>): Query {
-        if (columns.isEmpty() || "*" in columns) return Query(s.copy(project = null, aggregate = false))
+        if (columns.isEmpty()) throw refuse(Builder.NO_FIELD)
+        if ("*" in columns) return Query(s.copy(project = null, aggregate = false))
         val cs = columns.map { Builder.column(it) }
         return Query(s.copy(project = cs.map { it.first }, aggregate = cs.any { it.second }))
     }
@@ -884,6 +889,7 @@ class Query private constructor(private val s: State) {
         if ((child.size > 1 || parentKey != null) && parent.size != child.size) {
             throw refuse("lookup pairs ${child.size} child fields with ${parent.size} parent fields")
         }
+        if (select != null && select.isEmpty()) throw refuse(Builder.NO_FIELD)
         val cs = if (select == null || "*" in select) null else select.map { Builder.column(it) }
         val aggregate = cs?.any { it.second } ?: false
         val keys = group?.let { g ->
