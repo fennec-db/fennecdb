@@ -25,6 +25,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // The benchmarkIndex of the runner the budgets were measured on, 0 while it
 // is not known: scaling is off then (multiplier 4, every budget judged) and
@@ -56,13 +57,17 @@ export function plan(index, reference = Number(process.env.LHCI_REFERENCE_INDEX 
 // of three, one Chrome launch each); NaN when it gave none.
 // Async: the caller serves the pages from its own event loop.
 export async function measure(url, runs = 3) {
+  // Started by its file, as lhci starts it, not through npx, which hands the
+  // timeout's signal to a shell: Linux's dies of it alone, and Lighthouse
+  // and its Chrome run on beside the audit. Given it, Lighthouse ends both.
+  const lighthouse = fileURLToPath(new URL('node_modules/lighthouse/cli/index.js', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'lh-bench-'));
   const xs = [];
   try {
     for (let i = 0; i < runs; i++) {
       const out = join(dir, `${i}.json`);
       await new Promise((ok) =>
-        spawn('npx', ['lighthouse', url, '--only-audits=viewport', '--output=json', `--output-path=${out}`, '--quiet', '--chrome-flags=--headless=new --no-sandbox'], { stdio: 'ignore', timeout: 120_000 }).on('exit', ok),
+        spawn(process.execPath, [lighthouse, url, '--only-audits=viewport', '--output=json', `--output-path=${out}`, '--quiet', '--chrome-flags=--headless=new --no-sandbox'], { stdio: 'ignore', timeout: 120_000 }).on('exit', ok),
       );
       try {
         xs.push(JSON.parse(readFileSync(out, 'utf8')).environment.benchmarkIndex);
