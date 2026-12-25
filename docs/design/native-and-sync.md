@@ -806,9 +806,10 @@ first where it begins with a bracket or its last where it ends with one,
 which that server cut off. This server reads another of three more, which
 are quoted for it: a text that begins with a quote; the empty text where it
 is all the list holds, `in.()` being a list of nothing; and the texts whose
-brackets do not pair in them where as many open as close in all, which it
-refuses. Every other goes bare, `Smith (Jr)` before another text and `a)
-first` wherever it stands. fennec-http's
+brackets do not pair in them where they read two ways, which it refuses --
+`f(a` before `b)`, one text or two, and `a)` before `(b`, a list and the
+next. Every other goes bare, as `Smith (Jr)` does before another text and
+`a) first` after one. fennec-http's
 `a_shapes_list_goes_between_the_releases` holds each release's lists to each
 release's reading, one scenario both runners to the same quotes, and
 `web/fennec.sync.test.js` a replica of a live server.

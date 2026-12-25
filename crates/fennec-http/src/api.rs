@@ -1087,16 +1087,17 @@ fn boxed(v: Value) -> Box<Expr> {
 /// The list's brackets are its first and its last, and one in a bare value
 /// is the value's, `Smith (Jr)` or `a) first`: the replicas of 0.2.0 and
 /// 1.0.0-rc.1 quote nothing, and a list refused ends their whole
-/// subscription. Refused is what reads two ways ([`Brackets`]).
+/// subscription. Refused is what reads two ways ([`two_ways`]).
 fn listed(raw: &str, ty: &DataType, name: &str) -> Result<Vec<Expr>> {
+    const BRACKET: &str = "a value holding a bracket goes in double quotes";
     let bad = |why: &str| {
         Error::Query(format!(
             "`in` takes a list in brackets, `in.(a,\"b,c\")`: {why} (field: {name})"
         ))
     };
     let held = (raw.trim().strip_prefix('(')).ok_or_else(|| bad("no bracket opens it"))?;
-    let mut rest = (held.strip_suffix(')')).ok_or_else(|| bad("no bracket closes it"))?;
-    let mut brackets = Brackets::default();
+    let held = (held.strip_suffix(')')).ok_or_else(|| bad("no bracket closes it"))?;
+    let (mut rest, mut bracket) = (held, false);
     let mut out = Vec::new();
     loop {
         rest = rest.trim_start();
@@ -1112,20 +1113,22 @@ fn listed(raw: &str, ty: &DataType, name: &str) -> Result<Vec<Expr>> {
                 after.trim_start()
             }
             None => {
-                let mut bracket = false;
                 let ends = |b: u8| {
                     bracket |= matches!(b, b'(' | b')');
                     b == b','
                 };
                 let end = rest.bytes().position(ends).unwrap_or(rest.len());
                 let (item, after) = rest.split_at(end);
-                let (first, last) = (out.is_empty(), after.is_empty());
                 let item = item.trim_end();
-                if first && last && item.is_empty() {
-                    return Err(bad("the list is empty (`\"\"` is the empty text)"));
-                }
-                if bracket {
-                    brackets.read(item, first, last);
+                // One value alone: nothing, or what is as often a list
+                // bracketed twice, `not.in.((old))`, which was read as the
+                // list, and as the text `(old)` would be every row.
+                if out.is_empty() && after.is_empty() {
+                    match item.bytes().next() {
+                        None => return Err(bad("the list is empty (`\"\"` is the empty text)")),
+                        Some(b'(') => return Err(bad(BRACKET)),
+                        Some(_) => {}
+                    }
                 }
                 out.push(Expr::Lit(lit(item, ty, name)?));
                 after
@@ -1136,51 +1139,59 @@ fn listed(raw: &str, ty: &DataType, name: &str) -> Result<Vec<Expr>> {
             None if !after.is_empty() => {
                 return Err(bad("a comma or the bracket comes after a closing quote"))
             }
-            None if brackets.read_two_ways() => {
-                return Err(bad("a value holding a bracket goes in double quotes"))
-            }
+            None if bracket && two_ways(held) => return Err(bad(BRACKET)),
             None => return Ok(out),
         }
     }
 }
 
-/// The brackets of a list's bare values, for whose they are ([`listed`]).
-#[derive(Default)]
-struct Brackets {
-    /// How many more open than close, over every value.
-    open: i64,
-    /// A value's do not pair in it.
-    unpaired: bool,
-    /// The first value begins with one, or the last ends with one.
-    at_an_end: bool,
-}
-
-impl Brackets {
-    #[cold]
-    fn read(&mut self, value: &str, first: bool, last: bool) {
-        let begins = first && value.starts_with('(');
-        let mut open = 0;
-        for b in value.bytes() {
-            open += i64::from(b == b'(') - i64::from(b == b')');
-            self.unpaired |= open < 0;
+/// Whether the brackets of a list's bare values read two ways, `held` being
+/// what the list holds, read already ([`listed`]). A pair in a value is its
+/// own. Of the rest, one that a value opens and a later one closes may hold
+/// the comma between them, `f(a,b)` one text or two; one closed and another
+/// opened with nothing between them may end a list and begin the next,
+/// `in.(old),(new)`; and one at an end of the list may be the list's,
+/// written twice. Any other is its value's, as a server from before the
+/// quotes read it.
+#[cold]
+fn two_ways(held: &str) -> bool {
+    // The list without the pairs its values hold, a quoted one a quote.
+    let mut left = String::new();
+    let mut values = Some(held);
+    while let Some(rest) = values {
+        let mut rest = rest.trim_start();
+        if let Some(Ok((_, after))) = rest.strip_prefix('"').map(unquoted) {
+            left.push('"');
+            rest = after;
         }
-        // A list of one value that begins with one is as often a list
-        // bracketed twice: `not.in.((old))` was read as the list, and as
-        // the text `(old)` would be every row.
-        self.unpaired |= open != 0 || (begins && last);
-        self.at_an_end |= begins || (last && value.ends_with(')'));
-        self.open += open;
+        let (value, next) = match rest.split_once(',') {
+            Some((value, next)) => (value, Some(next)),
+            None => (rest, None),
+        };
+        let mut opened = Vec::new();
+        for c in value.trim_end().chars() {
+            match c {
+                '(' => opened.push(left.len()),
+                ')' => {
+                    if let Some(at) = opened.pop() {
+                        left.truncate(at);
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            left.push(c);
+        }
+        if next.is_some() {
+            left.push(',');
+        }
+        values = next;
     }
-
-    /// Whether they read two ways. Where each value's pair in it, they are
-    /// the value's. Where one's do not and as many open as close in all,
-    /// they pair across a comma, `f(a,b)` one text or two, and
-    /// `in.(old),(new)` a list and another; and at an end of the list the
-    /// one may be the list's, written twice. Any other a server from before
-    /// the quotes read as its value's, and so does this one.
-    fn read_two_ways(&self) -> bool {
-        self.unpaired && (self.open == 0 || self.at_an_end)
-    }
+    let blank = |c: char| c == ',' || c.is_whitespace();
+    (left.split_once('(')).is_some_and(|(_, after)| after.contains(')'))
+        || (left.split(')').skip(1)).any(|after| after.trim_start_matches(blank).starts_with('('))
+        || left.starts_with('(')
+        || left.ends_with(')')
 }
 
 /// The text up to the double quote that closes it, and what follows the
@@ -3130,7 +3141,7 @@ mod tests {
     /// read that right.
     #[test]
     fn a_shapes_list_goes_between_the_releases() {
-        const TEXTS: [&str; 21] = [
+        const TEXTS: [&str; 23] = [
             "a",
             "",
             "b c",
@@ -3142,6 +3153,8 @@ mod tests {
             "f(g(a)) (b)",
             "a (b",
             "a) b",
+            "a) (b) c",
+            "(a) (b",
             "b) (a",
             ")(",
             " a",
@@ -3165,12 +3178,24 @@ mod tests {
             let held = held.trim().trim_start_matches('(').trim_end_matches(')');
             held.split(',').map(|v| v.trim().to_string()).collect()
         };
-        let pairs = |text: &str| {
-            let mut open = 0;
-            text.chars().all(|c| {
-                open += i32::from(c == '(') - i32::from(c == ')');
-                open >= 0
-            }) && open == 0
+        // A text with its own pairs of brackets, and what they hold, taken out.
+        let odd = |text: &String| {
+            let (mut left, mut from) = (text.clone(), 0);
+            while let Some(closes) = left[from..].find(')').map(|at| from + at) {
+                match left[from..closes].rfind('(') {
+                    Some(opens) => left.replace_range(from + opens..=closes, ""),
+                    None => from = closes + 1,
+                }
+            }
+            left
+        };
+        // One text's bracket closed in a later one, or a list that seems to
+        // end and another to begin.
+        let reads_two_ways = |list: &[String]| {
+            let left = list.iter().map(odd).collect::<Vec<_>>().join(",");
+            let ends = |at: &str| at.trim_start_matches([',', ' ']).starts_with('(');
+            (left.split_once('(')).is_some_and(|(_, after)| after.contains(')'))
+                || left.split(')').skip(1).any(ends)
         };
         let one = TEXTS.map(|t| vec![t.to_string()]).to_vec();
         let longer = |lists: &[Vec<String>]| -> Vec<Vec<String>> {
@@ -3186,12 +3211,10 @@ mod tests {
             let bare = format!("({})", list.join(","));
             let right = before(&bare) == *list;
             if !list.iter().any(|t| t.starts_with('"')) {
-                let all = list.concat();
-                let even = all.matches('(').count() == all.matches(')').count();
                 let read = here(&bare);
-                if right && (list.concat().is_empty() && list.len() == 1) {
+                if right && *list == [""] {
                     assert_eq!(read, None, "{bare}");
-                } else if right && even && !list.iter().all(|t| pairs(t)) {
+                } else if right && reads_two_ways(list) {
                     assert_eq!(read, None, "{bare}");
                     two_ways += 1;
                 } else if right {

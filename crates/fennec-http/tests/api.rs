@@ -1006,6 +1006,7 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
         ("name=in.(a) first,old)", vec![0, 9]),
         ("name=in.(old,last (of)", vec![0, 10]),
         ("name=in.(a) first)", vec![9]),
+        ("name=in.(a) first,last (of)", vec![9, 10]),
         (r#"name=in.("a) first","last (of",old)"#, vec![0, 9, 10]),
         (
             r#"name=not.in.("old","new")"#,
@@ -1038,8 +1039,8 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
             "a comma or the bracket comes after a closing quote",
         ),
         // Brackets that read two ways: a list bracketed twice or a text in
-        // brackets, one bracketed once too often, a comma between two or a
-        // text's own, two lists or two texts.
+        // brackets, one bracketed once too often, a comma between two texts
+        // or a text's own, two lists or a list of what stands between them.
         ("in.((old))", BRACKET),
         ("in.((old,new))", BRACKET),
         ("in.((old,new)", BRACKET),
@@ -1047,7 +1048,8 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
         ("in.(old))", BRACKET),
         ("in.(old (a,b),new)", BRACKET),
         ("in.(old),(new)", BRACKET),
-        ("in.(a) first,last (of)", BRACKET),
+        ("in.(old) (new)", BRACKET),
+        ("in.(old),(new),(\"x\")", BRACKET),
     ] {
         for op in [op.to_string(), format!("not.{op}")] {
             let r = call(

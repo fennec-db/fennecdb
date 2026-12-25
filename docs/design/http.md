@@ -2004,19 +2004,20 @@ which is how every sync client sends one; alone it is refused, being a list
 of nothing as often.
 
 *A bracket in a bare value is the value's, where that can be told*
-(`Brackets`). The list's own are its first and its last. The replicas of
+(`two_ways`). The list's own are its first and its last. The replicas of
 0.2.0 and 1.0.0-rc.1 quote nothing: they send `Smith (Jr)` and `a) first` as
 they are, their servers split at the commas and cut whatever brackets the
 list began or ended with, and a list refused here ends such a replica's
 whole subscription, every other name's rows with it. So what those servers
 read rightly is read so still, and `Smith (Jr)` at the list's end, which
-they cut, as itself. Refused is what reads two ways: where a value's
-brackets do not pair in it but as many open as close in all, they pair
-across a comma -- `in.(f(a,b),c)` two texts or three, `in.(old),(new)` a
-list and another -- and at an end of the list one may be the list's own,
-written twice, `in.(old,new))`. So is a list of one value that begins with
-one: a template that brackets a list twice, `not.in.((old))`, was read as
-the list within, and read as the one text it would be every row.
+they cut, as itself. Refused is what reads two ways, by the brackets that do
+not pair in their value: one value opens what a later one closes,
+`in.(f(a,b),c)`, two texts or three; one is closed and another opened with
+nothing between them, `in.(old),(new)`, a list and the next; and at an end
+of the list one may be the list's own, written twice, `in.(old,new))`. So is
+a list of one value that begins with one: a template that brackets a list
+twice, `not.in.((old))`, was read as the list within, and read as the one
+text it would be every row.
 
 Held by fennec-http's `tests/api.rs` (`a_write_by_a_filter_takes_no_clause`,
 `a_where_holds_no_clause_past_its_condition`,

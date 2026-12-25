@@ -2205,15 +2205,14 @@ function listed(texts) {
   const last = texts.length - 1;
   const quoted = (v, i) => /,|^["\p{space}]|\p{space}$/u.test(v) || (!i && v[0] === '(')
     || (i === last && v.endsWith(')')) || (!last && !v);
-  // How many more brackets a text opens than it closes, and whether any has no pair in it.
-  const brackets = (v) => {
-    let open = 0;
-    let odd = false;
-    for (const c of v) if ((open += (c === '(') - (c === ')')) < 0) odd = true;
-    return [open, odd || open];
-  };
-  const even = !texts.reduce((n, v, i) => n + (quoted(v, i) ? 0 : brackets(v)[0]), 0);
-  return texts.map((v, i) => (quoted(v, i) || (even && brackets(v)[1])
+  // Each without the pairs of brackets in it, a quoted one a quote.
+  const left = texts.map((v, i) => {
+    if (quoted(v, i)) return '"';
+    for (let was; was !== v; v = v.replace(/\([^()]*\)/g, '')) was = v;
+    return v;
+  });
+  const two = /\([^()]*\)|\)[\p{space},]*\(/u.test(left.join());
+  return texts.map((v, i) => (left[i] === '"' || (two && /[()]/.test(left[i]))
     ? `"${v.replace(/["\\]/g, '\\$&')}"` : v)).join();
 }
 

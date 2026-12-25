@@ -173,9 +173,10 @@ fn op(k: &str, v: &Value, field: &str) -> Result<String> {
 /// It split the list at its commas, took the blanks off each text and cut
 /// every bracket the list began or ended with. Beside those, this release's
 /// reads another of a text that begins with a quote and of the empty one
-/// alone, `in.()`, a list of nothing, and refuses texts whose brackets do
-/// not pair where as many open as close in all: they read two ways. As
-/// `web/fennec.js` quotes them.
+/// alone, `in.()`, a list of nothing, and refuses texts whose brackets read
+/// two ways, by those that do not pair in their text (`api::two_ways`): one
+/// that a later text closes, `f(a,b)`, or a list that seems to end and
+/// another to begin, `a),(b`. As `web/fennec.js` quotes them.
 fn listed(texts: &[String]) -> String {
     let last = texts.len().saturating_sub(1);
     let quoted = |i: usize, t: &str| {
@@ -186,23 +187,42 @@ fn listed(texts: &[String]) -> String {
             || (i == last && t.ends_with(')'))
             || (last == 0 && t.is_empty())
     };
-    // How many more brackets a text opens than it closes, and whether they
-    // pair in it.
-    let brackets = |t: &str| {
-        let (mut open, mut pair) = (0i64, true);
-        for b in t.bytes() {
-            open += i64::from(b == b'(') - i64::from(b == b')');
-            pair &= open >= 0;
+    // Each without the pairs of brackets in it, a quoted one a quote.
+    let without = |(i, t): (usize, &String)| {
+        if quoted(i, t) {
+            return "\"".to_string();
         }
-        (open, pair && open == 0)
+        let (mut left, mut opened) = (String::new(), Vec::new());
+        for c in t.chars() {
+            match c {
+                '(' => opened.push(left.len()),
+                ')' => {
+                    if let Some(at) = opened.pop() {
+                        left.truncate(at);
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            left.push(c);
+        }
+        left
     };
-    let bare = (texts.iter().enumerate()).filter(|(i, t)| !quoted(*i, t));
-    let even = bare.map(|(_, t)| brackets(t).0).sum::<i64>() == 0;
-    let written = |(i, t): (usize, &String)| match quoted(i, t) || (even && !brackets(t).1) {
-        true => format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\"")),
-        false => t.clone(),
+    let left: Vec<String> = texts.iter().enumerate().map(without).collect();
+    let all = left.join(",");
+    let begins = |after: &str| {
+        let past = after.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+        past.starts_with('(')
     };
-    let each: Vec<String> = texts.iter().enumerate().map(written).collect();
+    let two_ways = all.split(')').skip(1).any(begins)
+        || (all.split_once('(')).is_some_and(|(_, after)| after.contains(')'));
+    let written = |(t, left): (&String, &String)| {
+        if left != "\"" && !(two_ways && left.contains(['(', ')'])) {
+            return t.clone();
+        }
+        format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
+    };
+    let each: Vec<String> = texts.iter().zip(&left).map(written).collect();
     each.join(",")
 }
 
@@ -374,16 +394,19 @@ mod tests {
             assert_eq!(sent(&[text, "x"]), format!("({},x)", held(before)));
             assert_eq!(sent(&["x", text]), format!("(x,{})", held(after)));
         }
-        // Between two, brackets that pair are a text's own.
-        assert_eq!(sent(&["x", "(one)", "y"]), "(x,(one),y)");
-        // As many open as close, and not in each: `x) a,b (y` is one text or
-        // two, so each such goes in quotes; but for one more of either, bare.
-        let both = r#"("x) a","b (y","(z)",w)"#;
-        assert_eq!(
-            sent(&["x) a", "b (y", "(z)", "w"]),
-            both.replace(r#""(z)""#, "(z)")
-        );
-        assert_eq!(sent(&["x) a", "b (y", "c (z"]), "(x) a,b (y,c (z)");
+        // Between two, brackets that pair are a text's own, and so is one of
+        // no pair but where it reads two ways: a later text closes it, or a
+        // list seems to end and another to begin.
+        for (texts, held) in [
+            (&["x", "(one)", "y"][..], "(x,(one),y)"),
+            (&["x) a", "b (y", "(z)", "w"], "(x) a,b (y,(z),w)"),
+            (&["f(a", "b)", "(z)", "w"], r#"("f(a","b)",(z),w)"#),
+            (&["x)", "(z)", "(y", "w"], r#"("x)",(z),"(y",w)"#),
+            (&["x", "b) (a", "w"], r#"(x,"b) (a",w)"#),
+            (&["x)", "a,b", "(y", "w"], r#"(x),"a,b",(y,w)"#),
+        ] {
+            assert_eq!(sent(texts), held);
+        }
     }
 
     /// `like` is SQL's pattern and `contains` what `~` is, as in FennecQL. A
