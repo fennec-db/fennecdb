@@ -39,7 +39,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
-  APP, CONTROL, D, EXE, LINUX, MAC, R, REPORT, WIN, assertClean, closeProgram, closeWindowOf, cmd, data, describe, dimWindows, doubleClick, forgetRegistration, lines, logName, mine, procs, quit, registration, startApp, step, until, waitFor, waitNotice, waitStudio, log,
+  APP, CONTROL, D, EXE, LINUX, MAC, R, REPORT, WIN, assertClean, closeProgram, closeWindowOf, cmd, data, describe, dimWindows, doubleClick, dropReport, forgetRegistration, lines, logName, mine, procs, quit, registration, startApp, step, until, waitFor, waitNotice, waitStudio, log,
 } from './lib.mjs';
 
 assertClean('before');
@@ -67,7 +67,7 @@ if (MAC) {
    */
   async function launch(hold) {
     logName('finder');
-    rmSync(REPORT, { force: true });
+    dropReport();
     writeFileSync(CONTROL, '');
     const env = ['--env', `FENNEC_DESKTOP_REPORT=${REPORT}`, '--env', `FENNEC_DESKTOP_CONTROL=${CONTROL}`, ...(hold ? ['--env', 'FENNEC_DESKTOP_HOLD_OPEN_URL=launcher'] : [])];
     const r = spawnSync('open', ['-a', APP, ...env, FILE], { encoding: 'utf8' });
@@ -114,7 +114,7 @@ const mains = () => mine().filter((p) => /main\.js/.test(p.command));
  * no dimming window it brought is left over the screen for the checks after.
  */
 async function refused(path, why) {
-  rmSync(REPORT, { force: true });
+  dropReport();
   const before = new Set(WIN ? procs().map((p) => p.pid) : []);
   const dimBefore = WIN ? dimWindows().filter((w) => w.visible) : [];
   const r = doubleClick(path);
@@ -151,7 +151,7 @@ async function registerFrom(name, exe = EXE) {
 /** A launcher other than the installed one, started as startApp starts that one. */
 function startCopy(name, exe) {
   logName(name);
-  rmSync(REPORT, { force: true });
+  dropReport();
   writeFileSync(CONTROL, '');
   const fd = openSync(`${D}/logs/${name}.app.log`, 'w');
   const child = spawn(exe, [], { env: { ...process.env, FENNEC_DESKTOP_REPORT: REPORT, FENNEC_DESKTOP_CONTROL: CONTROL }, stdio: ['ignore', fd, fd] });
@@ -189,7 +189,7 @@ assert.deepEqual((await registerFrom('finder-register-again')).wrote, []);
 
 step('a double-click, the app not running: it starts with the file');
 logName('finder-double-click');
-rmSync(REPORT, { force: true });
+dropReport();
 writeFileSync(CONTROL, '');
 const first = doubleClick(FILE);
 assert.equal(first.status, 0, `the double-click: ${first.said}`);
@@ -250,7 +250,7 @@ if (LINUX) {
     const there = await registerFrom('finder-odd', exe);
     assert.ok(there.wrote.some((w) => w.endsWith('.desktop')), 'the entry is pointed at the copy');
     log('Exec:', /^Exec=.*$/m.exec(registration(null).desktop ?? '')?.[0]);
-    rmSync(REPORT, { force: true });
+    dropReport();
     writeFileSync(CONTROL, '');
     assert.equal(doubleClick(FILE).status, 0);
     const l = await waitFor((x) => x.what === 'launch', 60000, 'the copy, started by the double-click');
