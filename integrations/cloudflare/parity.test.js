@@ -1110,6 +1110,51 @@ test("near the memory's end", { skip }, async () => {
   assert.ok(stops < 7, 'some of them are answered');
 });
 
+// Many small rows, and rows whose texts are most of them: what a read makes
+// of each -- a key to order by, a group, a facet's value -- comes to the
+// memory's end a row at a time or in one list, and is refused either way,
+// the module answering on.
+test("reads near the memory's end are refused in words", { skip }, async () => {
+  for (const [schema, by, doc] of [
+    ['a int @unique, s text', 1000, (i) => ({ a: i })],
+    ['a int, s text', 1000, (i) => ({ a: i })],
+    ['a int @unique, s text', 100, (i) => ({ a: i, s: `${i} ${'x'.repeat(200)}` })],
+  ]) {
+    const db = await Fennec.open(wasm, { memory: 24 << 20 });
+    const q = (query, params) => {
+      const a = db.request('query', line(query, params));
+      return [a.status, text(a.body)];
+    };
+    q(`create collection t (${schema})`);
+    let rows = 0;
+    for (;; rows += by) {
+      const [status, said] = q('insert t $1', JSON.stringify([Array.from({ length: by }, (_, i) => doc(rows + i))]));
+      if (status === 200) continue;
+      assert.equal(status, 507, said);
+      break;
+    }
+    const met = {};
+    for (const query of [
+      'get t order a',
+      'get t order s, a desc limit 5',
+      'get t limit 0 facet a top 5',
+      'get t limit 0 facet s top 5',
+      'get t select a, count(*) as n group a order n desc limit 5',
+      'get t select s, count(*) as n group s order n desc limit 5',
+      'get t select id, count(distinct s) as n group id',
+      'set t {s: s} where id > 0 returning *',
+      'del t where id > 0 returning *',
+    ]) {
+      const [status, said] = q(query);
+      assert.ok(status === 200 || status === 507, `${query}: ${said.slice(0, 200)}`);
+      met[status] = (met[status] ?? 0) + 1;
+      if (query.startsWith('del') && status === 200) rows = 0;
+      assert.deepEqual(q('get t count'), [200, `[{"count":${rows}}]`], query);
+    }
+    assert.ok(met[507] > 0, `${schema}: none of them came to its end`);
+  }
+});
+
 test("a schema compared as the server's follow compares it", { skip }, async () => {
   const p = await pair();
   try {

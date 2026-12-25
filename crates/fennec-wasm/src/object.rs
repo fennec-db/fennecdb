@@ -456,6 +456,7 @@ impl<'a> Asked<'a> {
         let stmt = fennec_ql::parse_one(&text).map_err(unparsed)?;
         // As `fennec_abi::prepare`: refused where reading it gave the
         // reserve up, the statement never run.
+        #[cfg(target_arch = "wasm32")]
         engine::read_on()?;
         Ok(Asked {
             body,
@@ -674,7 +675,7 @@ fn written(r: std::result::Result<Answer, Unwritten>, most: usize) -> Result<Ans
 /// The refusal of an answer the module's memory has no room for.
 #[cfg(target_arch = "wasm32")]
 fn no_room() -> Error {
-    engine::no_room_for_answer()
+    engine::no_room_to_read()
 }
 
 /// Natively a `String` has the room or the process none.
@@ -1159,7 +1160,12 @@ fn stmt(which: usize) -> &'static Statement {
         "put _idempotency {key: $1, request: $2, status: $3, body: $4, at: $5}",
     ];
     static PARSED: std::sync::OnceLock<Vec<Statement>> = std::sync::OnceLock::new();
-    let read = |s: &&str| fennec_ql::parse_one(s).expect("the keys' statements parse");
+    // Not `expect`: it writes the error as `Debug` does, 7 KB of the standard
+    // library's with it (docs/design/browser-module.md#one-copy-of-a-generic).
+    let read = |s: &&str| match fennec_ql::parse_one(s) {
+        Ok(stmt) => stmt,
+        Err(_) => unreachable!("the keys' statements parse"),
+    };
     &PARSED.get_or_init(|| SQL.iter().map(read).collect())[which]
 }
 

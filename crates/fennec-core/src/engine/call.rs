@@ -461,6 +461,8 @@ impl Database {
     /// request's (`--request-max-rows`).
     #[inline]
     pub(super) fn examine(&self, n: usize) -> Result<()> {
+        #[cfg(target_arch = "wasm32")]
+        super::room::holds_more()?;
         if !ARMED.load(Relaxed) {
             return Ok(());
         }
@@ -492,6 +494,8 @@ impl Database {
     /// `rows` rows charged what each is asked besides ([`Self::weight`]).
     #[inline]
     pub(super) fn weighed(&self, rows: usize, units: impl FnOnce() -> usize) -> Result<()> {
+        #[cfg(target_arch = "wasm32")]
+        super::room::holds_more()?;
         match self.weight(units) {
             0 => Ok(()),
             each => self.examine(rows.saturating_mul(each)),
@@ -849,6 +853,9 @@ impl Ordered {
 /// `uses` says, told where what they hold is long: each a copy.
 #[inline(always)]
 pub(super) fn slots(row: DocId, uses: &[(usize, usize)], env: &[Value]) -> Result<()> {
+    // Asked of each group's row as it is made.
+    #[cfg(target_arch = "wasm32")]
+    super::room::holds_more()?;
     // A name's length alone is asked, and the rest where one is long.
     let short = |&(at, _): &(usize, usize)| match env.get(at) {
         Some(Value::Text(t)) => t.len() < LONG,

@@ -1888,7 +1888,7 @@ fn params(src: &str, exact: bool) -> Result<Vec<Value>> {
 #[cfg(all(target_arch = "wasm32", feature = "statements"))]
 pub(crate) fn room_for_row(out: &mut String) -> Result<()> {
     if out.capacity().saturating_sub(out.len()) < ROW_ROOM && room_for_rows(out).is_none() {
-        return Err(crate::engine::no_room_for_answer());
+        return Err(crate::engine::no_room_to_read());
     }
     Ok(())
 }

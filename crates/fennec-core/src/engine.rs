@@ -68,13 +68,13 @@ pub use hooked::{ArmedHooks, Event, HeldKey, Judged, Took, HOOK_EVENTS};
 mod maintenance;
 mod room;
 #[cfg(target_arch = "wasm32")]
-pub use room::no_room_for_answer;
-#[cfg(target_arch = "wasm32")]
 #[cfg_attr(not(feature = "vector"), allow(unused_imports))]
 pub(crate) use room::short;
 pub use room::{asked_back, read_on, refused, set_short};
 #[cfg(not(target_arch = "wasm32"))]
 pub use room::{charge, give_back, Charged, Values, PAST_VALUES};
+#[cfg(target_arch = "wasm32")]
+pub use room::{no_room_for_answer, no_room_to_read};
 mod stored;
 use stored::REC_STATEMENT;
 #[cfg(feature = "statements")]
@@ -13910,7 +13910,10 @@ impl Database {
             self.examine(n.saturating_mul(1 + self.apart(c)))?;
             return Ok(match cap {
                 Some(k) => c.store.iter_ids().take(k).collect(),
+                #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
                 None => c.store.ids(),
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                None => room::every(&c.store)?,
             });
         };
 
@@ -16317,6 +16320,8 @@ impl Database {
                 if group.len() >= limit {
                     break;
                 }
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                room::one_more(&mut group)?;
                 let mut values = Vec::with_capacity(sources.len());
                 for src in &sources {
                     values.push(match src {
@@ -16570,6 +16575,8 @@ impl Database {
             if rows.len() >= limit {
                 break;
             }
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::one_more(&mut rows)?;
             let mut values = Vec::with_capacity(columns.len());
             if in_one_pass {
                 read.clear();
@@ -16870,8 +16877,10 @@ impl Database {
             });
         }
         let n = keys.len();
-        let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
+        let mut flat: Vec<Value> = room::holding!(ids.len() * n);
         for &id in ids {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::holds_more()?;
             let found = rd.read(id, &self.registry, self.clock)?;
             for (&at, &given) in slots.iter().zip(&given) {
                 flat.push(match found {
@@ -16898,6 +16907,8 @@ impl Database {
             }
         };
         plan(|| format!("order: keys worked out of each row, {} matches", ids.len()));
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::ordering(ids.len(), k)?;
         let idx = order_rows(&flat, n, ids.len(), keys, k, true);
         Ok(idx.into_iter().map(|i| ids[i]).collect())
     }
@@ -17115,7 +17126,7 @@ impl Database {
                 };
                 if !exact {
                     let test = Filter::new(c, f, ctx);
-                    let mut out = Vec::with_capacity(ids.len());
+                    let mut out = room::holding!(ids.len());
                     test_each::<false>(ids.into_iter(), usize::MAX, 0, &test, ctx, &mut out)?;
                     ids = out;
                 }
@@ -17266,7 +17277,13 @@ impl Database {
                     *member = Some(Members::of(ids));
                 }
                 let mut held = 0u64;
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                {
+                    counted = room::holding!(ix.len() + 1);
+                }
                 for (key, docs) in ix.iter() {
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    room::holds_more()?;
                     let mut n = docs.len() as u64;
                     if let (Some(set), false) = (&*member, all) {
                         n = set.count(docs.iter());
@@ -17310,7 +17327,14 @@ impl Database {
                 let mut index: crate::maps::Map<Vec<u8>, Bucket> = Default::default();
                 let mut last: Vec<usize> = Vec::new();
                 let mut key = Vec::new();
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                let mut full = false;
                 let mut count = |row: usize, v: &Value| {
+                    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                    if full || !room::counts(&mut counted, &mut index, &mut last) {
+                        full = true;
+                        return;
+                    }
                     key.clear();
                     encode_folded(&mut key, v, fold);
                     let at = match index.get(&key) {
@@ -17333,6 +17357,10 @@ impl Database {
                 // scan of 100 000 rows went 4.8 -> 5.2 ms.
                 #[cfg(target_arch = "wasm32")]
                 each_value(c, (pos, keys), ids, all, &mut count)?;
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                if full {
+                    return Err(room::no_room_to_read());
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let every;
@@ -17389,14 +17417,18 @@ impl Database {
                 (None, false, TextOrder::BYTES, None),
                 (None, true, text, None),
             ];
-            let mut flat = Vec::with_capacity(n * 2);
+            let mut flat = room::holding!(n * 2);
             for (v, k) in &counted {
+                #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+                room::holds_more()?;
                 flat.push(Value::Int(*k as i64));
                 flat.push(v.clone());
             }
             let k = f.top.map_or(n, |t| t.at(params)).min(n);
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::ordering(n, k)?;
             let picked = order_rows(&flat, 2, n, &order, k, true);
-            let mut values = Vec::with_capacity(picked.len());
+            let mut values = room::holding!(picked.len());
             for i in picked {
                 values.push(std::mem::replace(&mut counted[i], (Value::Null, 0)));
             }
@@ -17617,9 +17649,11 @@ impl Database {
         // Each row decoded whole, once: a page of them, where `select`'s
         // reading by places (`one_pass`) was 1.4 KB more of the browser
         // module, and took `one_pass` out of line from `select`.
-        let mut rows = Vec::with_capacity(ids.len());
+        let mut rows = room::holding!(ids.len());
         self.weighed(ids.len(), || weigh::COLUMN * columns.len())?;
         for (i, &id) in ids.iter().enumerate() {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::holds_more()?;
             // A row the write did not find is not answered: the count and
             // the rows agree.
             let Some(doc) = c.store.read(&c.schema, id)? else {
@@ -17711,6 +17745,8 @@ impl Database {
         }
 
         let (mut n, mut made) = (0, Made::default());
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.remembering(ids.len())?;
         for &id in ids {
             let row = (id, wake);
             let over = (None, &mut made);
@@ -17876,7 +17912,11 @@ impl Database {
         };
         let hooks: Vec<_> = self.registry.hooks().to_vec();
         let n = ids.len();
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.remembering(n)?;
         for id in ids {
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            room::takes_away()?;
             self.erase(collection, &schema, (id, wake), &hooks)?;
         }
         Ok(match rows {
@@ -18217,7 +18257,7 @@ fn hash_of(
         };
         if let Some(v) = v {
             if !ix.map.try_reserve(1) || room::short() {
-                return Err(room::no_room_for_answer());
+                return Err(room::no_room_to_read());
             }
             ix.add(ix.key(&v), id);
         }
@@ -18283,7 +18323,7 @@ fn refuse_shared(c: &Collection, field: &str) -> Result<()> {
 pub(crate) fn stops() -> Result<()> {
     #[cfg(target_arch = "wasm32")]
     if room::short() {
-        return Err(room::no_room_for_answer());
+        return Err(room::no_room_to_read());
     }
     Ok(())
 }
@@ -18307,7 +18347,7 @@ fn build_ids(store: &Store) -> impl Iterator<Item = DocId> + '_ {
 fn rows_for<T>(n: usize) -> Result<Vec<T>> {
     // Refused as a read is, not as the write `list` refuses.
     #[cfg(target_arch = "wasm32")]
-    return room::list(n).map_err(|_| room::no_room_for_answer());
+    return room::list(n).map_err(|_| room::no_room_to_read());
     #[cfg(not(target_arch = "wasm32"))]
     Ok(Vec::with_capacity(n))
 }
@@ -20128,7 +20168,14 @@ fn each_value(
     let every;
     let ids = match all {
         true => {
-            every = c.store.ids();
+            #[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
+            {
+                every = c.store.ids();
+            }
+            #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+            {
+                every = room::every(&c.store)?;
+            }
             &every
         }
         false => ids,
@@ -22532,10 +22579,12 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
         return Ok(Vec::new());
     }
     let n = keys.len();
-    let mut flat: Vec<Value> = Vec::with_capacity(ids.len() * n);
+    let mut flat: Vec<Value> = room::holding!(ids.len() * n);
     // The read stays inline: behind a closure returning `Result<Value>` the
     // same query measured 39 ms.
     for &id in ids {
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        room::holds_more()?;
         for (pos, _, _, path) in keys {
             flat.push(match (pos, path) {
                 (None, _) => Value::Int(id as i64),
@@ -22552,6 +22601,8 @@ fn order_ids(store: &Store, ids: &[DocId], keys: &[OrderKey], k: usize) -> Resul
             &unfolded
         }
     };
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    room::ordering(ids.len(), k)?;
     let idx = order_rows(&flat, n, ids.len(), keys, k, true);
     Ok(idx.into_iter().map(|i| ids[i]).collect())
 }
