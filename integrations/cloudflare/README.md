@@ -20,11 +20,14 @@ import wasm from '@fennecdb/web/fennec.wasm';
 export class Tenant extends DurableObject {
   #db = null;
 
-  db() {
-    // Opened once, with every other event held back while it restores.
+  db(ringing = false) {
+    // Opened once, with every other event held back while it restores. One
+    // that read more writes than an image is worth sets the alarm that
+    // writes it -- the alarm itself sees to it below.
     return (this.#db ??= this.ctx.blockConcurrencyWhile(async () => {
       const db = await Fennec.open(wasm);
-      await restore(db, this.ctx.storage);
+      const kept = await restore(db, this.ctx.storage);
+      if (kept && !ringing) await schedule(db, this.ctx.storage).catch((e) => console.error(e));
       return db;
     }));
   }
@@ -53,7 +56,7 @@ export class Tenant extends DurableObject {
   }
 
   async alarm() {
-    const opened = this.db();
+    const opened = this.db(true);
     const db = await opened;
     // Rows past their time deleted, an image when one is worth it, the
     // alarm set again for what comes due next -- or none.
@@ -80,11 +83,11 @@ the object's single thread is the single writer.
   are durable.
 - `restore(fennec, storage, { key })` loads what `persist` kept, and later
   `persist` calls go on from it.
-- `schedule(fennec, storage, { quiet, every })`, after a write, sets the
-  object's alarm when maintenance has come due, and `maintain(fennec,
-  storage, { grace, every, sweep, min })` is the alarm's work
-  ([Maintenance](#maintenance)). `due(fennec, storage)` says when it next
-  has any, for an object that sets its alarm itself.
+- `schedule(fennec, storage, { quiet, every })`, after a write and once
+  after `restore`, sets the object's alarm when maintenance has come due,
+  and `maintain(fennec, storage, { grace, every, sweep, min, rebuild })` is
+  the alarm's work ([Maintenance](#maintenance)). `due(fennec, storage)`
+  says when it next has any, for an object that sets its alarm itself.
 - `release(fennec)` lets a database go before the object opens it again:
   nothing it holds is stored after -- one never kept, too, and a `restore`
   into it is refused -- and it resolves once a flush under way has
@@ -94,8 +97,12 @@ the object's single thread is the single writer.
 - `checkpoint(fennec, storage, { key, min })` writes a new image now, the
   graphs in it, when the writes since the last one reach `min` bytes (64
   KiB by default). A start then restores the graph rather than link every
-  vector written since -- 157 ms against 175 for the first `near` over
-  50 000 rows of 128 dimensions -- and reads the image's rows alone.
+  vector written since -- 0.15 s against 4.1 for the first `near` over 15 000
+  rows of 128 dimensions, 5 500 of them written since, on Cloudflare -- and
+  reads the image's rows alone.
+- `copyTo(fennec, storage, bucket, object)` keeps the stored database as
+  one object in R2, and `takeFrom(fennec, storage, bucket, object)` takes
+  one into an empty object ([Copies in R2](#copies-in-r2)).
 
 ## A whole database behind HTTP
 
@@ -288,7 +295,16 @@ and the table before it dropped, in one `transactionSync`: storage that
 stops part way holds the generation before, whole. workerd counts a
 dropped table as no rows written where a `DELETE` counts each, so a new
 image costs its rows and two for the table: 16 for that image, where its
-values took 479 with the deletes of the ones before.
+values took 479 with the deletes of the ones before. Cloudflare takes a
+row of 8 MB now, and rows that size are not worth their buffers: an image
+of 10 MB would be two of them for six, $0.000004 less.
+
+An object is billed by the row read too, a thousandth as much, and an
+opening reads each stored row once: a row's `id` is where its bytes end,
+so the last one says how much there is to load. By workerd's count a
+database of 1 005 rows is opened with 1 009 read, where summing their
+lengths first took 2 012. A table an earlier version wrote, its rows
+numbered 1, 2, 3, is summed until its next image.
 
 Requests that land while a flush is on its way to being durable go out
 together, in one row, after it: a Durable Object takes the next request in
@@ -340,7 +356,9 @@ was evicted -- each time it rings. So the work is one call the alarm makes,
   come due -- a row that will expire, an image owed -- `quiet` (5 s) after
   the write at the soonest, and not when one is set no later than `every`
   (60 s) after that. A write that brings nothing due sets none, and nor
-  does a read: an idle object costs nothing.
+  does a read: an idle object costs nothing. Called once after `restore`
+  too, it has the image written that a database only read would otherwise
+  pay for at every opening.
 - `maintain(fennec, storage)` deletes the rows a minute (`grace`) past their
   time, 10 000 a call (`sweep`), as ordinary deletes stored as any write
   is; until then `expired()` reads them, as on a server, for a reaper to
@@ -351,6 +369,17 @@ was evicted -- each time it rings. So the work is one call the alarm makes,
   half of what storage holds is dead and a mebibyte: what a sweep or
   deletes leave, which the writes' size alone does not see. Woken to sweep
   and nothing more, it stores the deletes, one row, and no image.
+- Or once an opening read as many rows of writes as an image is worth
+  ([below](#what-an-image-is-worth)), a minute (`every`) after the last at
+  the soonest.
+- It builds a vector index's graph again once the vectors written over or
+  deleted since have worn it: they stay in the graph, and in every image,
+  until then. A server does this on a thread; here the object answers
+  nothing while each live vector is linked anew, about 4 s for 10 000 of
+  128 dimensions on Cloudflare, once three quarters as many have been
+  written over at the soonest. `rebuild` bounds it (12 000 vectors of 128
+  dimensions, one of 768 counting for two; 0 for never): past it, the graph
+  grows until you run `compact`.
 - Once `schedule` has been called, a request folds the writes into an
   image only past the whole image, not half: the alarm takes that image,
   and no request waits for it.
@@ -373,6 +402,36 @@ since the last, 5 to 7 rows of a 5.7 MB image and up each time. With
 `every` shortened to a second, 2 000 rows expiring a second for ten took 10
 alarms, and 34 rows with their writes'.
 
+### What an image is worth
+
+An object that sleeps between its writes opens its database for each, and
+reads every row of writes since the image again: after a thousand writes,
+the thousand-and-first reads a thousand rows. A row read costs a thousandth
+of a row written, and an image is its own rows, two for its table and one
+for the alarm; so it is written once an opening reads
+`sqrt(2000 x (its rows + 3))` rows of writes, where the openings since the
+last one have cost what it does: 89 for a database of 1 MB, 110 at 5 and
+134 at 10. A vector among them counts for a row, as linking it into its graph
+costs about that. And a vector index made over rows already there has its
+image in the same flush: without it, each opening links them all again, 4.3
+s for 10 000 of 128 dimensions.
+
+A month of updates of a kilobyte each, in dollars, with images written at
+half their size alone and by this rule (`node rows.mjs prices`):
+
+| updates a day | 10 | 100 | 1 000 | 10 000 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MB, asleep between them | 0.0005 -> **0.0003** | 0.004 -> **0.003** | 0.04 -> **0.03** | 0.45 -> **0.33** |
+| 5 MB | 0.0010 -> **0.0003** | 0.010 -> **0.003** | 0.10 -> **0.03** | 0.99 -> **0.33** |
+| 10 MB | 0.0016 -> **0.0003** | 0.016 -> **0.003** | 0.16 -> **0.03** | 1.64 -> **0.34** |
+| any of them, awake all day | 0.0003 | 0.003 | 0.03 | 0.30 |
+
+The updates' own rows are the last line. A database that stays awake reads
+its rows once, however many it writes, so it is asked for no image but by
+their size: one stops it for about 25 ms a megabyte.
+
+### Opening it again
+
 The module's memory never shrinks, and holds every version of a record
 written since it was opened: what only a new instance gives back. Once the
 dead versions reach half of what the module holds (between 4 and 16 MiB),
@@ -386,27 +445,88 @@ write waited to be durable and another's waited behind it: the next
 request restored a second database and wrote, the first then stored the
 waiting write under the same id, and the second's answered write was gone
 on the next restore. An alarm that cannot be set is `maintain`'s `error`,
-no failure: what it did is stored. In Node (memory.mjs), 50 000 rows of 128 dimensions with three
-in five past their time held 42.7 MB of module, as each of two sweeps of
-10 000 left it, the JavaScript 0.1 MB above; the third left half of
-storage dead, and its image took the module to 51.6 MB -- making one costs
-what a checkpoint's does -- and asked for a reload: the module restored
-from it held 19.2 MB. The 20 000 rows left, written over 1 000 a request,
-brought an image due once more, at 46.9 MB, and the reload after it held
-19.9.
+no failure: what it did is stored. In Node
+(memory.mjs), 25 000 rows of 128 dimensions with three in five past their
+time opened at 44.5 MB of module; a sweep of 10 000 and the image due after
+it left it at 66.3, the last 5 000 and theirs at 68.5, the JavaScript 8 MB
+above at the most, and asked for a reload: the module restored from it held
+14.9 MB. The 10 000 rows left, written over a request at a time, came to
+40.8 MB at the next image and the reload after it, 15.1 from there.
 
 ## Memory
 
-An object holds about 60 000 rows of 128 dimensions, or 12 000 of 768,
-within a Worker's 128 MB: the module's memory grows and never gives back,
-so it keeps an index's vectors in chunks of a mebibyte rather than one
-array doubled as it grows, reads a restored image's documents where they
-lie, and makes an image a mebibyte at a time as storage takes it. A
-restore copies each row or value into the module's memory as it reads it
-(`loadParts`): read whole and joined first, a 27.6 MB image (50 000 rows
-of 128) held 60 MB of JavaScript beside the module's 42 at the peak, and
-holds 4. See [Serverless and
-Cloudflare](https://fennecdb.com/docs/serverless).
+Keep a database in an object to about 10 MB: 10 000 rows with a vector of 128
+dimensions, 3 000 of 768, or 60 000 of an application's table with four
+indexes. An isolate has 128 MB, the module's memory in it, and objects of one
+class share one: 2.4 on average on Cloudflare with 1 000 awake, nine at most.
+Where it overflows, every database in it is opened again, no answered write
+lost. The module's memory grows and never gives back, so what counts is the
+most a database reaches while it is written. In MB, in Node (`node
+--expose-gc memory.mjs held`), 100 rows a request:
+
+| rows | the image | restored | written, then a checkpoint | every row written over, the most |
+| --- | ---: | ---: | ---: | ---: |
+| 10 000 x 128 | 6 | 14 | 33 | 46 |
+| 20 000 x 128 | 12 | 32 | 55 | 83 |
+| 3 000 x 768 | 9 | 25 | 43 | 86 |
+| 5 000 x 768 | 16 | 37 | 63 | 103 |
+| 10 000 of a kilobyte | 10 | 16 | 32 | 38 |
+| 30 000 of a kilobyte | 30 | 37 | 77 | 90 |
+| 60 000 of an application's, four indexes | 6 | 19 | 39 | 48 |
+
+It leaves out the JavaScript beside the module, the answers it makes -- one
+statement reading a table of 20 MB whole took it from 28 to 118 MB on
+Cloudflare -- and the databases next to it. On Cloudflare 20 000 rows of 128
+dimensions, written over for four minutes, came to 138 MB, before a worn
+graph was built again; plain rows are safe up to about 30 MB where nothing
+else shares the isolate.
+
+A restore copies each row or value into the module's memory as it reads it
+(`loadParts`): read whole and joined first, a 27.6 MB image held 60 MB of
+JavaScript beside the module's 42 at the peak, and holds 4. See [Serverless
+and Cloudflare](https://fennecdb.com/docs/serverless#limits).
+
+## Copies in R2
+
+The rows storage holds are, end to end, the bytes of a `.fennec` file. So a
+copy of the database is one object in an R2 bucket, which `fennec` and
+`fennec-server` open as any file, and which an object takes in as its own.
+Storage goes with its class: a copy outlives both.
+
+```js
+// wrangler.jsonc: "r2_buckets": [{ "binding": "COPIES", "bucket_name": "copies" }]
+import { copyTo, takeFrom } from '@fennecdb/cloudflare';
+
+  // In the class above.
+  async copy(object) {
+    const db = await this.db();
+    return (await copyTo(db, this.ctx.storage, this.env.COPIES, object)).size;
+  }
+
+  async take(object) {
+    const db = await this.db();
+    // Every other event held back. Caught in there: a rejection thrown out
+    // of the callback resets the object.
+    const took = await this.ctx.blockConcurrencyWhile(() =>
+      takeFrom(db, this.ctx.storage, this.env.COPIES, object).catch((e) => e));
+    if (took instanceof Error) throw took;
+    return took; // false: the bucket holds no such object
+  }
+```
+
+- A copy holds every write made before the call. Requests run on while it
+  goes, the rows read one at a time as the bucket takes them; one a new
+  image drops from under it begins again. An object of that name in the
+  bucket stands until the whole copy is in its place. Copying 9 MB took 0.3 s
+  under `wrangler dev`.
+- `takeFrom` takes a copy into an empty object alone: a database just opened
+  with nothing written into it, nothing kept under its key. Any `.fennec`
+  file will do, a server's too. One that is no database, or is cut short, is
+  refused with nothing stored.
+- The database taken in has a history of its own from there on, as a backup
+  a server restores has: of two objects that took one copy in, or one that
+  did while the first writes on, a replica or a cursor of the one is refused
+  by the other instead of going on with the wrong writes.
 
 ## The example
 
