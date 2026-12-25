@@ -21,7 +21,7 @@ refuses writes (`Error::ReadOnly`). `POST /_replication/promote` reads
 nothing past its path and refuses what is sent there (400, `promoting`),
 nothing taking a promotion back; a tenant's, and a follow, come from a
 router, upgraded before its nodes: a member they do not know is passed
-over, one they do of another kind refused (`admin::expected`, `from`,
+over, one they do of another kind refused (`admin::members`,
 [what a route takes](../../../../docs/design/router.md#what-an-admin-route-takes)).
 The follower's session looks at a halt
 before each message it reads, as an archiver's does, never at the

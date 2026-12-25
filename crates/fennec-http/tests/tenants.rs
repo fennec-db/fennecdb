@@ -483,6 +483,56 @@ fn a_superseded_routers_freeze_is_refused() {
     }
 }
 
+/// What a freeze's body says is read or refused, as a follow's and a
+/// promotion's are: a `hold` that was a text took over the freeze it was to
+/// leave as it is. A member this node has never heard of is a newer
+/// router's, passed over.
+#[test]
+fn a_freeze_is_held_to_what_its_body_says() {
+    let n = start("freeze-body", admin_cfg());
+    create(n.port, "acme");
+    let frozen = || n.tenants.get("acme").unwrap().is_frozen();
+    let of_move = |what: &str, id: &str, body: &str| {
+        let target = format!("/_admin/tenants/acme/{what}");
+        let auth = format!("{ADMIN}\r\nFennec-Instance: 00000000000000{id}");
+        let r = call(n.port, "POST", &target, body.as_bytes(), Some(&auth));
+        (r.status, r.text())
+    };
+    let refused = |body: &str, why: &str| {
+        let (status, said) = of_move("freeze", "a1", body);
+        assert_eq!(status, 400, "{body}: {said}");
+        assert!(said.contains(why), "{body}: {said}");
+    };
+    refused(r#"{"hold":"true"}"#, "`hold` is true or false");
+    refused(r#"{"hold":1}"#, "`hold` is true or false");
+    refused("hold", "the body is not a JSON object");
+    assert!(!frozen());
+    // `null` is none given, and none given a freeze whatever stands, which
+    // its move's thaw ends.
+    for (id, body) in [
+        ("a2", ""),
+        ("a3", r#"{"hold":null}"#),
+        ("a4", r#"{"hold":false}"#),
+    ] {
+        assert_eq!(of_move("freeze", "ff", "").0, 200);
+        assert_eq!(of_move("freeze", id, body).0, 200, "{body}");
+        let thawed = (200, r#"{"frozen":false}"#.to_string());
+        assert_eq!(of_move("thaw", id, ""), thawed, "{body}");
+    }
+    assert_eq!(of_move("freeze", "ff", "").0, 200);
+    for (id, body) in [
+        ("a5", r#"{"hold":true}"#),
+        ("a6", r#"{"later":{"n":1},"hold":true}"#),
+    ] {
+        assert_eq!(of_move("freeze", id, body).0, 200, "{body}");
+        let left = (200, r#"{"frozen":true}"#.to_string());
+        assert_eq!(of_move("thaw", id, ""), left, "{body}");
+    }
+    refused(r#"{"hold":"true"}"#, "`hold` is true or false");
+    let (status, said) = of_move("thaw", "ff", "");
+    assert_eq!((status, frozen()), (200, false), "{said}");
+}
+
 /// The admin's `schema` is a write of the tenant's as any is: refused, to
 /// come back, while a move holds it frozen. It asked the node's lease alone,
 /// and landed on a move's source after its export, lost at the flip.

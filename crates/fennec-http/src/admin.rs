@@ -91,6 +91,7 @@ use crate::http::{Method, Request, Response};
 use crate::instance;
 use crate::tenants::{Kept, Refused, Tenants};
 use crate::{crypto::ct_eq, Config};
+use fennec_core::prelude::Value;
 use std::io::{BufWriter, Write};
 
 /// Whether `req` carries the admin `token`, compared in constant time.
@@ -416,8 +417,8 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
         // superseded router's freeze is refused: kept past this process, it
         // would hold the tenant for a move that router's directory alone has.
         (Method::Post, ["tenants", t, "freeze"]) => superseded(tenants, req)
-            .and_then(|_| proposed(req))
-            .and_then(|of| match holds(&req.body) {
+            .and_then(|_| Ok((proposed(req)?, holds(&req.body)?)))
+            .and_then(|(of, hold)| match hold {
                 true => tenants.hold_as(t, of),
                 false => tenants.freeze_as(t, of),
             })
@@ -568,13 +569,35 @@ fn proposed(req: &Request) -> Result<Option<u64>, Refused> {
     }
 }
 
+/// The members of the body a router sends with a freeze, a follow or a
+/// promotion: none of an empty one, as a router from before a member says
+/// nothing. Each says what the call is held to, so one of another kind is
+/// refused, `null` none given: dropped, a `lineage` that was a number
+/// promoted a copy of another tenant. A member this node does not know is
+/// passed over: a router is upgraded before its nodes, and a move or a
+/// failover must not stop half way at one that reads less than it is sent.
+fn members(body: &[u8]) -> Result<Vec<(String, Value)>, Refused> {
+    let text = String::from_utf8_lossy(body);
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    fennec_core::json::parse_object(&text)
+        .map_err(|e| Refused(400, format!("the body is not a JSON object: {e}")))
+}
+
 /// Whether a freeze's body asks it to leave another's freeze as it is
-/// (`"hold": true`, [`Tenants::hold_as`]). A body was read by none before
-/// and is refused by none: whatever it says, a freeze is one.
-fn holds(body: &[u8]) -> bool {
-    let fields = fennec_core::json::parse_object(&String::from_utf8_lossy(body));
-    let held = |(k, v)| k == "hold" && v == fennec_core::prelude::Value::Bool(true);
-    fields.is_ok_and(|f| f.into_iter().any(held))
+/// (`"hold": true`, [`Tenants::hold_as`]).
+fn holds(body: &[u8]) -> Result<bool, Refused> {
+    let mut hold = false;
+    for (k, v) in members(body)? {
+        match (k.as_str(), v) {
+            ("hold", Value::Bool(b)) => hold = b,
+            ("hold", Value::Null) => {}
+            ("hold", _) => return Err(Refused(400, "`hold` is true or false".into())),
+            _ => {}
+        }
+    }
+    Ok(hold)
 }
 
 /// A reclaim's or a follow's refusal: the node's judgment that the file is
@@ -621,28 +644,17 @@ fn hooked(t: &str, h: Option<&str>, v: Option<u64>) -> String {
 /// copies, the identities the file must carry (`"instances"`), a router's
 /// word on a file it placed and finds there, and `"reader": true`, a read
 /// replica's copy, which no hook's answer at its primary waits for.
-///
-/// Each is what holds the follow to the file meant, so one of another kind
-/// is refused, `null` none given. A member this node does not know is
-/// passed over: a router is upgraded before its nodes, and one that says
-/// more than its node reads must not be refused a failover for it.
 type FollowBody = (Option<String>, Option<u32>, Option<Vec<u64>>, bool);
 
 fn from(body: &[u8]) -> Result<FollowBody, Refused> {
-    let text = String::from_utf8_lossy(body);
-    if text.trim().is_empty() {
-        return Ok((None, None, None, false));
-    }
-    let fields = fennec_core::json::parse_object(&text)
-        .map_err(|e| Refused(400, format!("the body is not a JSON object: {e}")))?;
     let (mut from, mut lineage, mut named, mut reader) = (None, None, None, false);
-    for (k, v) in fields {
+    for (k, v) in members(body)? {
         match (k.as_str(), v) {
-            ("from", fennec_core::prelude::Value::Text(url)) => from = Some(url),
+            ("from", Value::Text(url)) => from = Some(url),
             ("lineage", v) => lineage = lineage_in(v)?,
             ("instances", v) => named = Some(instance::ids_of(v).map_err(|e| Refused(400, e))?),
-            ("reader", fennec_core::prelude::Value::Bool(b)) => reader = b,
-            (_, fennec_core::prelude::Value::Null) => {}
+            ("reader", Value::Bool(b)) => reader = b,
+            (_, Value::Null) => {}
             ("from", _) => return Err(Refused(400, "`from` is a URL, a text".into())),
             ("reader", _) => return Err(Refused(400, "`reader` is true or false".into())),
             _ => {}
@@ -651,10 +663,8 @@ fn from(body: &[u8]) -> Result<FollowBody, Refused> {
     Ok((from, lineage, named, reader))
 }
 
-/// A body's `"lineage": "<8 hex>"`, `null` none given: dropped where it was
-/// a number, a copy of another tenant was promoted unchecked.
-fn lineage_in(v: fennec_core::prelude::Value) -> Result<Option<u32>, Refused> {
-    use fennec_core::prelude::Value;
+/// A body's `"lineage": "<8 hex>"`, `null` none given.
+fn lineage_in(v: Value) -> Result<Option<u32>, Refused> {
     let said = match v {
         Value::Null => return Ok(None),
         Value::Text(l) => crate::replication::parse_lineage(&l),
@@ -667,19 +677,10 @@ fn lineage_in(v: fennec_core::prelude::Value) -> Result<Option<u32>, Refused> {
 /// A promotion's body: the lineage the tenant is of (`"lineage": "<8
 /// hex>"`), the history its primary forked at its last failover
 /// (`"history": "<16 hex>"`), and `"force": true` for an operator promoting
-/// it whatever it holds. Empty, nothing is said, as a router from before
-/// lineages says nothing; one of another kind and a member it does not know
-/// as a follow's ([`FollowBody`]).
+/// it whatever it holds.
 fn expected(body: &[u8]) -> Result<crate::tenants::Expected, Refused> {
-    use fennec_core::prelude::Value;
     let mut want = crate::tenants::Expected::default();
-    let text = String::from_utf8_lossy(body);
-    if text.trim().is_empty() {
-        return Ok(want);
-    }
-    let fields = fennec_core::json::parse_object(&text)
-        .map_err(|e| Refused(400, format!("the body is not a JSON object: {e}")))?;
-    for (k, v) in fields {
+    for (k, v) in members(body)? {
         match (k.as_str(), v) {
             ("lineage", v) => want.lineage = lineage_in(v)?,
             ("history", Value::Text(h)) if h.len() == 16 => {
@@ -737,7 +738,6 @@ fn no_lease() -> Refused {
 /// when the node does not hold that one -- after a restart -- the answer is
 /// 412 and the router sends it again with the list.
 fn lease(tenants: &Tenants, body: &[u8]) -> Result<Response, Refused> {
-    use fennec_core::prelude::Value;
     let lease = tenants.lease().ok_or_else(no_lease)?;
     let text = String::from_utf8_lossy(body);
     let fields = fennec_core::json::parse_object(&text)

@@ -1019,12 +1019,13 @@ router asks it again of what it is relayed, its own build's table.
 **What is passed over.** What a router asks a router -- `placements`,
 `traces`, a move's `export`, `file`, `thaw` and `release` -- goes as it
 came: two regions' routers are upgraded one after another, and a later one
-may say what this one does not know. So do a tenant's promotion and follow
-at a node (`admin::from`, `expected`), a router being upgraded before its
-nodes: a failover must not stop half way at a node that has not heard of a
-member. A member they do know is held to its kind all the same -- `lineage`
-as a number promoted a copy of another tenant unchecked, where as a text it
-was 409 -- and a `null` lineage is none given, as a router sends one it does
+may say what this one does not know. So do a tenant's promotion, follow and
+freeze at a node (`admin::members`), a router being upgraded before its
+nodes: a failover or a move must not stop half way at a node that has not
+heard of a member. A member they do know is held to its kind all the same --
+`lineage` as a number promoted a copy of another tenant unchecked, where as a
+text it was 409, and a `hold` that is a text would take over the freeze it was
+to leave -- and a `null` lineage is none given, as a router sends one it does
 not know. A read passes over its query string, as a load balancer's probe or
 a cache buster sends one, but for the list of tenants, whose answer is acted
 on.
