@@ -174,6 +174,55 @@ fn a_killed_servers_archive_goes_on_from_where_it_stands() {
     assert_eq!(restored(&dir, None, &out), file_rows, "{log}\n{log2}");
 }
 
+/// A server told to archive into another database's archive stops (1), the
+/// archive as it was, wherever its file stands: past that archive's end its
+/// image was taken as the database going on.
+#[test]
+fn a_server_is_refused_another_databases_archive() {
+    let tag = "archive-self-other";
+    let (file, other) = (tmp(tag, "data.fennec"), tmp(tag, "other.fennec"));
+    let dir = tmp(tag, "archive");
+    let (f, o, d) = (
+        file.to_str().unwrap(),
+        other.to_str().unwrap(),
+        dir.to_str().unwrap(),
+    );
+    let s = start(&["--file", f, "--archive-to", d]);
+    s.http().run(MADE);
+    put(&s, 1, 5, 10);
+    let (code, log) = s.terminate();
+    assert_eq!(code, 0, "{log}");
+    let whole = || -> Vec<(String, Vec<u8>)> {
+        let mut all: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| {
+                (
+                    e.file_name().into_string().unwrap(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let before = whole();
+    let s = start(&["--file", o]);
+    s.http().run(MADE);
+    for id in 1..20 {
+        put(&s, id, 1, 10);
+    }
+    s.terminate();
+    let mut s = start(&["--file", o, "--archive-to", d]);
+    let (code, log) = s.exited(Duration::from_secs(30)).expect("it went on");
+    assert_eq!(code, 1, "{log}");
+    assert!(
+        log.contains(": it is another database, and this archive holds one; archive it into"),
+        "{log}"
+    );
+    assert!(whole() == before, "a refusal changed the archive");
+}
+
 /// A start refused: its flags, its environment and what it says.
 type Refused<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
 

@@ -477,6 +477,86 @@ fn window_clauses_are_rejected() {
     }
 }
 
+/// A shape holds one collection's rows by a condition, and reads what it is
+/// sent or refuses it: a `lookup` was taken and no child ever sent, a
+/// `where=` with a clause past its condition was the condition, of two
+/// `select`s or `since`s the last was read, and an operator over a field of
+/// another kind followed no row or, behind a `not.`, every one.
+#[test]
+fn a_shape_reads_what_it_is_sent_or_is_refused() {
+    let h = start(Config::default());
+    for (query, words) in [
+        (
+            "lookup=tasks&tasks.on=status",
+            "`lookup` cannot be used on a subscription: a stream sends one collection's rows",
+        ),
+        (
+            "where=status%20%3D%20'open'%20require%201",
+            "`where` takes only a condition, no clauses",
+        ),
+        (
+            "select=title&select=status",
+            "`select` is given twice: write `select=a,b`",
+        ),
+        ("since=1&since=2", "`since` is given twice"),
+        (
+            "status=not.open",
+            "`not.` goes before an operator, as in `status=not.eq.old`",
+        ),
+        (
+            "title=not.has.a",
+            "`title` is text, not a list: use `title=contains.<text>`",
+        ),
+    ] {
+        // The head alone first: a stream that opened would never end.
+        let mut s = Sub::open(h.port, &format!("/tasks/changes?{query}"));
+        assert_eq!(s.status, 400, "{query}: {}", s.head);
+        let words = format!("{{\"error\":\"{words}\"}}");
+        let body = s.read_until(&words, Duration::from_secs(3));
+        assert_eq!(body.as_deref(), Some(""), "{query}: {}, not {words}", s.buf);
+    }
+}
+
+/// A shape's `like` is SQL's pattern and its `contains` any part of a text,
+/// in the seed and in each change after it.
+#[test]
+fn a_shape_follows_a_pattern_and_a_part() {
+    let h = start(Config::default());
+    for title in ["old", "bold", "OLD", "new"] {
+        let doc = format!(r#"{{"key":"{title}","title":"{title}","status":"open"}}"#);
+        post(h.port, "/tasks", &doc);
+    }
+    for (filter, seeded, came) in [
+        ("title=like.old%25", vec!["old"], "older"),
+        ("title=ilike.old%25", vec!["old", "OLD"], "Older"),
+        ("title=contains.LD", vec!["old", "bold", "OLD"], "cold"),
+    ] {
+        let target = format!("/tasks/changes?select=title&{filter}");
+        let mut s = Sub::open(h.port, &target);
+        assert_eq!(s.status, 200, "{filter}: {}", s.head);
+        let (name, data) = s.next().expect("seed");
+        assert_eq!(name, "seed", "{data}");
+        for title in ["old", "bold", "OLD", "new"] {
+            let there = data.contains(&format!("\"title\":\"{title}\""));
+            assert_eq!(there, seeded.contains(&title), "{filter}, {title}: {data}");
+        }
+        // A row the shape does not hold, then one it does: that one alone comes.
+        for title in ["anew", came] {
+            let doc = format!(r#"{{"key":"{came}-{title}","title":"{title}"}}"#);
+            post(h.port, "/tasks", &doc);
+        }
+        let mut heard = String::new();
+        while !heard.contains(&format!("\"title\":\"{came}\"")) {
+            let (_, data) = s.next().unwrap_or_else(|| panic!("{filter}: {heard}"));
+            heard.push_str(&data);
+        }
+        assert!(!heard.contains("\"title\":\"anew\""), "{filter}: {heard}");
+        let gone = format!("/tasks?where=title%20=%20'{came}'%20or%20title%20=%20'anew'");
+        let (status, body) = call(h.port, "DELETE", &gone, None, &[]);
+        assert_eq!((status, body.as_str()), (200, "{\"deleted\":2}"));
+    }
+}
+
 #[test]
 fn unknown_collection_is_404() {
     let h = start(Config::default());

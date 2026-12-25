@@ -50,3 +50,10 @@ func newYearsText() -> String {
     let first = utc.date(from: DateComponents(year: utc.component(.year, from: now), month: 1, day: 1, hour: 2))!
     return iso(now < first ? first : utc.date(byAdding: .year, value: 1, to: first)!)
 }
+
+/// What is a part of a statement's text, or a parameter of its own, and no
+/// plain value, each with the refusal's word for it.
+let noValues: [(Value, String)] = [
+    (.expr("now()"), "an expr() where a plain value goes"), (.inc(1), "an inc() where a plain value goes"),
+    (.param(1), "a param() inside a value"),
+]

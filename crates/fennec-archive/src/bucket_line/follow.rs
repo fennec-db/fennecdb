@@ -23,7 +23,7 @@ use super::read::{line_end, View};
 use super::records::{End, Kind, Start};
 use super::writer::{self, Images, LineWriter};
 use super::{damaged, fetch_small, Line, Timings, PLAIN_MOST};
-use crate::archive;
+use crate::archive::{self, Took};
 use crate::seal::{self, Role};
 use fennec_core::history::History;
 use fennec_http::replication::{Message, Upstream};
@@ -501,16 +501,11 @@ fn session(
             return Err(io::Error::other("the primary promised an image"));
         };
         let at = w.at();
-        if at > 0 && seq <= at && !theirs.continues(history.current(), at, seq) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "the primary is at change {seq} on a history that does not lead from the \
-                     line's change {at}: it was restored to an earlier moment, or is another \
-                     database. Its writes would land among those the line holds; archive it \
-                     under a prefix of its own"
-                ),
-            ));
+        // A line past no change yet takes any; its histories are its
+        // objects', no image's own asked.
+        let place = (at, &*history, at > 0);
+        if Took::judge(place, &theirs, seq, true, &mut || Ok(None))? == Took::Diverged {
+            return Err(Took::refused(seq, at, ("the line", "under a prefix")));
         }
         if seq < at {
             return Err(io::Error::new(

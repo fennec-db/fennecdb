@@ -561,6 +561,32 @@ void main() {
       keyed.execute('put tasks {key: "i"}'),
       throwsA(isA<FennecException>().having((e) => e.status, 'status', 422).having((e) => e.at, 'at', isNull)),
     );
+    // An empty key is refused, here or by the server, never sent as a write
+    // that may run twice; a NaN is refused before a request is made, where
+    // `null` went in its place.
+    expect(() => db.withIdempotencyKey(''),
+        throwsA(isA<FennecException>().having((e) => e.code, 'code', FennecCode.misuse)));
+    await expectLater(
+        db.batch(stmts, idempotencyKey: ''),
+        throwsA(isA<FennecException>()
+            .having((e) => e.status, 'status', 400)
+            .having((e) => e.message, 'message', contains('an Idempotency-Key is 1 to 255 bytes'))));
+    Matcher nan(String what) => throwsA(isA<FennecException>()
+        .having((e) => e.code, 'code', FennecCode.builder)
+        .having((e) => e.message, 'message', "$what is NaN, a number JSON cannot carry -- did you mean 'null'?"));
+    await expectLater(db.run(r'del tasks where priority != $1', [double.nan]), nan('value'));
+    await expectLater(
+        db.batch([
+          (
+            text: r'put tasks $1',
+            params: [
+              {'key': 'k', 'priority': double.nan}
+            ]
+          )
+        ]),
+        nan('priority'));
+    await expectLater(tasks.where('priority', double.nan).delete(), nan('priority'));
+    expect(await tasks.count(), 6);
     db.close();
   });
 

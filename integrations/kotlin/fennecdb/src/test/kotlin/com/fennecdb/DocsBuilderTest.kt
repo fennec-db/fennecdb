@@ -690,7 +690,7 @@ class DocsBuilderTest {
             .where("t", ">=", "2026-01-01")
             .where(Cond.raw("t < now()"))
             .rows()
-        db.sends("get events where t >= \$1 and t < now()", "[\"2026-01-01\"]")
+        db.sends("get events where t >= \$1 and (t < now())", "[\"2026-01-01\"]")
     }
 
     /** docs: people in the root collation */
@@ -1247,7 +1247,7 @@ class DocsBuilderTest {
             .limit(1)
             .require(1, reason = "coupon used up")
             .rows()
-        db.sends("get coupons where code = \$1 and uses < max_uses limit \$2 require 1 else 'coupon used up'", "[\"X1\", 1]")
+        db.sends("get coupons where code = \$1 and (uses < max_uses) limit \$2 require 1 else 'coupon used up'", "[\"X1\", 1]")
     }
 
     /** docs: a product that must be there at its price */
@@ -1273,7 +1273,7 @@ class DocsBuilderTest {
             .limit(1)
             .require(1)
             .rows()
-        db.sends("get coupons where code = \$1 and uses < max_uses limit \$2 require 1", "[\"X1\", 1]")
+        db.sends("get coupons where code = \$1 and (uses < max_uses) limit \$2 require 1", "[\"X1\", 1]")
     }
 
     /** docs: no hold that must be there */

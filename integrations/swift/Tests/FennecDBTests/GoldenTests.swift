@@ -85,8 +85,8 @@ import Testing
     }
 
     static func cond(_ v: Value) throws -> Cond {
-        if let or = v["$or"]?.array { return Cond(.or(try or.map(cond))) }
-        if let and = v["$and"]?.array { return Cond(.and(try and.map(cond))) }
+        if let or = v["$or"]?.array { return .or(try or.map(cond)) }
+        if let and = v["$and"]?.array { return .and(try and.map(cond)) }
         if let not = v["$not"] { return .not(try cond(not)) }
         if let raw = v["$raw"]?.array {
             return Cond(.raw(raw[0].string!, raw.dropFirst().map { value($0) as any FennecValue }))
@@ -295,6 +295,8 @@ import Testing
 
     // ------------------------------------------------- against the engine
 
+    struct Folded: Codable, Equatable { let count: Int }
+
     @Test func theBuilderAnswersAsTheText() async throws {
         let db = try Fennec.memory()
         try await db.execute(
@@ -336,6 +338,19 @@ import Testing
         #expect(try await shelf.order("year").first()?["title"] == "Dunes")
         #expect(try await shelf.where("lang", "xx").first() == nil)
         #expect(!(try await shelf.near("embed", v).limit(1).explain()).isEmpty)
+        // Bare, the `or` of the raw took the English rows with the Turkish one.
+        #expect(try await shelf.where("lang", "tr").where(.raw("year = ? or year = ?", 2023, 2021)).count() == 1)
+        // `D%` is what begins with a D; `contains` finds the text anywhere.
+        for (op, text, n) in [("like", "D%", 1), ("like", "d%", 0), ("contains", "D%", 0), ("contains", "D", 1), ("~", "u", 2)] {
+            #expect(try await shelf.where("title", op, text).count() == n, "\(op) \(text)")
+        }
+        // A limit picks the rows an ungrouped aggregate folds, so the one
+        // `first` added counted one row of three; one the caller wrote stays theirs.
+        let folded = try shelf.select("count(*)", "sum(year)")
+        #expect(try await folded.first() == ["count": 3, "sum(year)": 6068])
+        #expect(try await folded.first(as: Folded.self) == Folded(count: 3))
+        #expect(try await folded.order("year", "desc").limit(2).first() == ["count": 2, "sum(year)": 4047])
+        #expect(try await shelf.select("lang", "count(*)").group("lang").order("lang").first() == ["lang": "en", "count": 2])
         #expect(try await shelf.where("lang", "tr").update(["year": 2025] as Value) == 1)
         await #expect(throws: FennecError.self) { try await shelf.delete() }
         #expect(try await shelf.where("year", "<", 2022).delete() == 1)
@@ -379,6 +394,66 @@ import Testing
             try await jobs.where("n", 1).where("owner", "w2").delete(require: 1)
         }
         #expect(try await jobs.where("n", 1).where("owner", "w1").delete(require: 1) == 1)
+        try await db.close()
+    }
+
+    /// An `or` of a list the code makes, as one of a user's teams is: a
+    /// variadic alone took no list, and a fold from `.or()` holds one of none.
+    @Test func orAndAndTakeAList() throws {
+        let docs = try Query.from("docs").where("owner", "ada")
+        func seen(_ teams: [String]) throws -> (text: String, params: [Value]) {
+            try docs.where(.or(teams.map { ["team": .string($0)] })).toFennecQL()
+        }
+        #expect(try seen(["a", "b"]).text == "get docs where owner = $1 and (team = $2 or team = $3)")
+        #expect(try seen(["a"]).params == ["ada", "a"])
+        for none in [{ try seen([]) }, { try docs.where(.or()).toFennecQL() }, { try docs.where(.or([])).toDelete() }] {
+            #expect(throws: FennecError.builder("`or` takes at least one condition")) { _ = try none() }
+        }
+        #expect(try docs.where(.and([.cmp("a", ">", 1), .raw("b = 2")])).toFennecQL().text == "get docs where owner = $1 and a > $2 and (b = 2)")
+        // Of none, `and` is no condition.
+        #expect(try docs.where(.and([])).toFennecQL().text == "get docs where owner = $1")
+    }
+
+    /// The list of the fields a user may see, empty, showed them all.
+    @Test func selectOfAnEmptyListIsRefused() throws {
+        let docs = try Query.from("docs").select("title")
+        let none: [String] = [], columns: [Column] = []
+        for made in [
+            { try docs.select(none) }, { try docs.select(columns) }, { try docs.lookup("notes", on: "doc_id", select: []) },
+        ] {
+            #expect(throws: FennecError.builder("select names the fields it answers, one at least: '*' is every one")) { _ = try made() }
+        }
+        for all in [try docs.select(), try docs.select("*"), try docs.select(["*"])] {
+            #expect(try all.toFennecQL().text == "get docs")
+        }
+    }
+
+    /// Inside a value there is no text for them to be, nor as a filter's:
+    /// a json field held the object each is made of, its NUL key and all,
+    /// and `run` sent it as any other.
+    @Test func whatIsTheStatementsTextIsNoValue() async throws {
+        let db = try Fennec.memory()
+        try await db.execute("create collection docs (n int, at timestamp, tags [text], meta json)")
+        let docs = try db.from("docs")
+        #expect(try await docs.insert(["id": 1, "n": 1] as Value) == 1)
+        let kept = try await db.query("get docs")
+        for (v, what) in noValues {
+            let words = FennecError.builder("this object cannot be used as a fennecdb value (\(what))")
+            let made: [() async throws -> Any] = [
+                { try docs.toInsert(["meta": [v]] as Value) },
+                { try docs.where("id", 1).toUpdate(["meta": ["at": v]] as Value) },
+                { try docs.where("tags", "has", [v]).toDelete() },
+                { try docs.near("v", [v]).toFennecQL() },
+                { try await db.run("put docs {id: 1, meta: $1}", v) },
+                { try await db.run("put docs $1", [["id": 1, "meta": [v]]] as Value) },
+            ]
+            for (i, make) in made.enumerated() { await #expect(throws: words, "\(i)") { _ = try await make() } }
+        }
+        #expect(throws: FennecError.builder("this object cannot be used as a fennecdb value (an expr() where a plain value goes)")) {
+            try docs.where("at", ">=", .expr("now()") as Value).toDelete()
+        }
+        #expect(try await db.query("get docs") == kept)
+        #expect(try await docs.where("id", 1).update(["n": .inc(1), "at": .expr("now()")] as Value) == 1)
         try await db.close()
     }
 

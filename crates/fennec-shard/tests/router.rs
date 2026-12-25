@@ -172,6 +172,15 @@ impl Cluster {
         body.push('}');
         self.call("POST", &format!("/t/{tenant}/query"), &body, None)
     }
+
+    /// `method target` with `sent` is refused, 400, in the words `why`.
+    fn refuses(&self, method: &str, target: &str, sent: &str, why: &str) {
+        let r = self.call(method, target, sent, None);
+        let mut said = String::from("{\"error\":");
+        fennec_core::json::escape_into(&mut said, why);
+        said.push('}');
+        assert_eq!((r.0, body(&r)), (400, &*said), "{method} {target} {sent}");
+    }
 }
 
 fn call(port: u16, method: &str, target: &str, body: &str, auth: Option<&str>) -> (u16, String) {
@@ -688,6 +697,35 @@ fn deleting_a_tenant_removes_it_from_node_and_directory() {
     assert_eq!(c.call("DELETE", "/_shard/nodes/n1", "", None).0, 204);
 }
 
+/// A write under `/_shard/` answers no tag, so a precondition is refused
+/// there as on a node's every route but a row's: `DELETE
+/// /_shard/tenants/acme` under an `If-Match` naming nothing took the
+/// tenant and its file.
+#[test]
+fn a_precondition_holds_no_write_of_the_router_s() {
+    let c = cluster("precondition", 1, None);
+    c.create("acme", None);
+    let quota = "/_shard/tenants/acme/quota";
+    for (method, target, headers, body) in [
+        ("DELETE", "/_shard/tenants/acme", "If-Match: \"x\"\r\n", ""),
+        ("PUT", "/_shard/tenants/b", "If-None-Match: *\r\n", ""),
+        ("PUT", quota, "If-Match: *\r\n", r#"{"rows":5}"#),
+        ("DELETE", "/_shard/nodes/n1", "if-match: *\r\n", ""),
+    ] {
+        let out = ask(c.port, method, target, headers, body, None);
+        assert!(out.starts_with("HTTP/1.1 400"), "{method} {target}: {out}");
+        assert!(
+            out.ends_with("PATCH, PUT or DELETE /<name>/<id>, never /_shard\"}"),
+            "{out}"
+        );
+    }
+    // A read is answered whatever it is sent, and the tenant is there.
+    let any = "If-None-Match: \"x\"\r\n";
+    let out = ask(c.port, "GET", "/_shard/tenants/acme", any, "", None);
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    assert_eq!(c.call("DELETE", "/_shard/tenants/acme", "", None).0, 204);
+}
+
 #[test]
 fn refusals() {
     let c = cluster("refuse", 1, Some("root"));
@@ -726,6 +764,218 @@ fn refusals() {
         Some("root"),
     );
     assert_eq!(r.0, 404);
+}
+
+/// A create says no more than it means: a member the route does not read, or
+/// one of another kind, is refused with the members it does, and nothing is
+/// placed. Passed over, `regoin` placed the tenant in another region, `qouta`
+/// left it with no quota, a node or a schema that is no text was none given.
+#[test]
+fn a_create_takes_its_members_alone() {
+    let c = cluster("create", 2, None);
+    let not =
+        |name: &str| format!("a tenant takes `node`, `region`, `schema` and `quota`, not `{name}`");
+    for (sent, why) in [
+        (r#"{"regoin":"eu"}"#, not("regoin")),
+        (r#"{"node":"n1","qouta":{"rows":1}}"#, not("qouta")),
+        (r#"{"node":5}"#, "`node` is a name, a text".into()),
+        (
+            r#"{"schema":["create collection t (n int)"]}"#,
+            "`schema` is FennecQL, a text".into(),
+        ),
+        (r#"{"region":5}"#, "`region` is a name, a text".into()),
+        (
+            r#"{"quota":5}"#,
+            r#"`quota` is an object: {"bytes": .., "rows": .., ...}"#.into(),
+        ),
+    ] {
+        c.refuses("PUT", "/_shard/tenants/acme", sent, &why);
+    }
+    c.refuses(
+        "PUT",
+        "/_shard/tenants/acme?region=eu",
+        "",
+        "a tenant takes `region` in its body, not in its query string",
+    );
+    assert!(c.nodes.iter().all(|n| n.tenants.names().is_empty()));
+    let r = c.call("GET", "/_shard/tenants", "", None);
+    assert_eq!(body(&r), "[]");
+    // The members it takes, a `null` none given; `{}` is an empty body.
+    let sent =
+        r#"{"node":"n2","region":null,"schema":"create collection t (n int)","quota":{"rows":1}}"#;
+    let r = c.call("PUT", "/_shard/tenants/acme", sent, None);
+    assert_eq!(r.0, 201, "{}", r.1);
+    assert_eq!(c.nodes[1].tenants.names(), ["acme"]);
+    assert_eq!(c.query("acme", "put t {n: 1}").0, 200);
+    // A quota is cleared by `{}` alone, an empty body refused.
+    let clears = "the body is a JSON object of quotas; {} clears them";
+    c.refuses("PUT", "/_shard/tenants/acme/quota", "", clears);
+    assert_eq!(c.query("acme", "put t {n: 2}").0, 507);
+    let r = c.call("PUT", "/_shard/tenants/globex", "{}", None);
+    assert_eq!(r.0, 201, "{}", r.1);
+}
+
+/// A node's record too: with `stanby` passed over the node had no copy to
+/// fail over to, and a `null` left the pair it looked to end recorded. A
+/// region keeping its own directory is recorded by its routers alone.
+#[test]
+fn a_node_and_a_region_are_recorded_by_the_members_they_take() {
+    let c = cluster("record", 2, None);
+    let node = |more: &str| {
+        let addr = &c.nodes[0].addr;
+        format!(r#"{{"addr":"{addr}","token":"adm-record1"{more}}}"#)
+    };
+    let nodes = || body(&c.call("GET", "/_shard/nodes", "", None)).to_string();
+    let r = c.call("PUT", "/_shard/nodes/n1", &node(r#","standby":"n2""#), None);
+    assert_eq!(r.0, 201, "{}", r.1);
+    let paired = nodes();
+    assert!(paired.contains(r#""standby":"n2""#), "{paired}");
+    let not = |name: &str| {
+        format!("a node takes `addr`, `token`, `region`, `zone` and `standby`, not `{name}`")
+    };
+    let standby = "`standby` is a node's name, a text: DELETE /_shard/nodes/<standby> ends a pair";
+    for (more, why) in [
+        (r#","regoin":"eu""#, not("regoin").as_str()),
+        (r#","stanby":"n2""#, &not("stanby")),
+        (r#","standby":["n2"]"#, standby),
+        (r#","standby":false"#, standby),
+        (r#","standby":null"#, standby),
+        (r#","zone":5"#, "`zone` is a name, a text"),
+        (r#","name":"n2""#, &not("name")),
+        (r#","name":null"#, &not("name")),
+    ] {
+        c.refuses("PUT", "/_shard/nodes/n1", &node(more), why);
+    }
+    c.refuses(
+        "PUT",
+        "/_shard/regions/us",
+        r#"{"routers":["http://127.0.0.1:1"],"dry_run":true}"#,
+        "a region takes `routers` alone, not `dry_run`",
+    );
+    let r = c.call("GET", "/_shard/regions", "", None);
+    assert_eq!(body(&r), "[]");
+    // Recorded again without the member, the pair stays, its own name said
+    // as the list says it; its standby taken out by its name alone ends it.
+    for again in ["", r#","name":"n1""#] {
+        let r = c.call("PUT", "/_shard/nodes/n1", &node(again), None);
+        assert_eq!(r.0, 201, "{}", r.1);
+        assert_eq!(nodes(), paired);
+    }
+    c.refuses(
+        "DELETE",
+        "/_shard/nodes/n2?force=true",
+        "",
+        "a node is taken out by its name: the request takes no query string and no body",
+    );
+    assert_eq!(nodes(), paired);
+    let r = c.call("DELETE", "/_shard/nodes/n2", "{}", None);
+    assert_eq!(r.0, 204, "{}", r.1);
+    assert!(!nodes().contains("standby"), "{}", nodes());
+}
+
+/// A failover, a move and a repair are carried out as they are written or
+/// not at all: `{"dry_run": true}` failed over a node that was up, and a
+/// tenant named to a repair, which takes none, was one of them all.
+#[test]
+fn a_failover_a_move_and_a_repair_take_what_they_read_alone() {
+    let c = cluster("steps", 2, None);
+    // An empty object is no body, as some HTTP libraries send one.
+    let r = c.call("POST", "/_shard/replicas", "{}", None);
+    assert_eq!(r.0, 200, "{}", r.1);
+    c.create("acme", Some("n1"));
+    let failover = "/_shard/nodes/n1/failover";
+    let force = "a failover takes `force` alone, not `dry_run`";
+    let repair = "a repair looks at every tenant: the request takes no query string and no body";
+    let move_ = "/_shard/tenants/acme/move";
+    for (target, sent, why) in [
+        (failover, r#"{"dry_run":true}"#, force),
+        (&*format!("{failover}?dry_run=1"), "", force),
+        (
+            &*format!("{failover}?force=true"),
+            "",
+            "a failover takes `force` in its body, not in its query string",
+        ),
+        (failover, r#"{"force":"true"}"#, "`force` is true or false"),
+        (move_, r#"{"to":5,"region":""}"#, "`to` is a name, a text"),
+        (
+            move_,
+            r#"{"to":"n2","dry_run":true}"#,
+            "a move takes `to` and `region`, not `dry_run`",
+        ),
+        ("/_shard/replicas", r#"{"tenant":"acme"}"#, repair),
+        ("/_shard/replicas?tenant=acme", "", repair),
+        (
+            "/_shard/query?timeout_ms=5",
+            r#"{"query":"get notes"}"#,
+            "a query across tenants is what its body says: it takes no query string, not \
+             `timeout_ms`",
+        ),
+    ] {
+        c.refuses("POST", target, sent, why);
+    }
+    assert_eq!(c.nodes[0].tenants.names(), ["acme"]);
+    assert!(c.nodes[1].tenants.names().is_empty());
+    let r = c.call("POST", move_, r#"{"to":"n2","region":null}"#, None);
+    assert_eq!(r.0, 200, "{}", r.1);
+}
+
+/// A tenant is deleted by its name and nothing else: a `?forget` one path
+/// segment short of the read replica it was meant for, or a condition put
+/// in the body, was passed over and the tenant deleted with its file.
+#[test]
+fn a_tenant_s_delete_takes_no_query_string_and_no_body() {
+    let c = cluster("bare", 1, None);
+    c.create("acme", None);
+    let target = "/_shard/tenants/acme";
+    let bare = "a tenant is deleted by its name: the request takes no query string and no body";
+    let forget = "this request deletes tenant `acme` and its file, and takes no query string and \
+                  no body: `forget` lets go of a read replica's record and leaves its file, with \
+                  DELETE /_shard/tenants/acme/read-replicas/<region>?forget";
+    for (query, sent, why) in [
+        ("?forget", "", forget),
+        ("", r#"{"forget":true}"#, forget),
+        ("?dry_run=1", "", bare),
+        ("", r#"{"if_empty":true}"#, bare),
+        ("", r#"{"instance":"0000000000000001"}"#, bare),
+    ] {
+        c.refuses("DELETE", &format!("{target}{query}"), sent, why);
+    }
+    assert_eq!(c.nodes[0].tenants.names(), ["acme"]);
+    let r = c.call("GET", target, "", None);
+    assert_eq!(r.0, 200, "{}", r.1);
+    // What some HTTP libraries send with every request is no body.
+    let r = c.call("DELETE", target, "{}", None);
+    assert_eq!(r.0, 204, "{}", r.1);
+    assert!(c.nodes[0].tenants.names().is_empty());
+}
+
+/// The list of tenants is what a script moves or deletes them by: a filter
+/// it does not have is refused, where it answered every node's tenants. The
+/// reads a probe asks pass over a parameter of its own.
+#[test]
+fn the_list_of_tenants_takes_its_parameters_alone() {
+    let c = cluster("list", 2, None);
+    c.create("acme", Some("n1"));
+    c.create("globex", Some("n2"));
+    let not =
+        |name: &str| format!("`/_shard/tenants` takes `region`, `bytes` and `quota`, not `{name}`");
+    for (query, why) in [
+        ("node=n2", not("node").as_str()),
+        ("regoin=eu", &not("regoin")),
+        ("bytes&limit=1", &not("limit")),
+        ("region=&region=eu", "`region` is given twice"),
+    ] {
+        c.refuses("GET", &format!("/_shard/tenants?{query}"), "", why);
+    }
+    for query in ["region=", "bytes&quota", "region=&bytes=1"] {
+        let r = c.call("GET", &format!("/_shard/tenants?{query}"), "", None);
+        assert_eq!(r.0, 200, "{query}: {}", r.1);
+        assert!(r.1.contains("acme") && r.1.contains("globex"), "{}", r.1);
+    }
+    for target in ["/_shard/nodes?cb=1", "/_shard/tenants/acme?cb=1"] {
+        let r = c.call("GET", target, "", None);
+        assert_eq!(r.0, 200, "{target}: {}", r.1);
+    }
 }
 
 /// A node nothing listens on is the router's 503 at once -- the request

@@ -87,6 +87,63 @@ public sealed class ClientTests(Servers servers)
     // System.Text.Json's default encoder -- the client's Utf8JsonWriter's and JsonSerializer's -- escapes every
     // character past ASCII, one past the BMP as its UTF-16 pair: the server reads the pair as the one character it
     // says, in a parameter and in a REST document alike, where it once stored each half as U+FFFD.
+    sealed record Blob(int N, byte[]? Data);
+
+    sealed record Holder(int N, Blob Meta, ReadOnlyMemory<byte> Rest, Memory<byte>[] Parts);
+
+    sealed record Memories(int N, ReadOnlyMemory<byte> Data, Memory<byte> Rest, ReadOnlyMemory<byte>? Meta);
+
+    // System.Text.Json writes bytes as base64, whose letters a bytes field held: a byte[] by itself or in a
+    // dictionary went right, one in an object and a Memory wrong, and neither read back.
+    [Fact]
+    public async Task BytesAreAFieldsOwnAndComeBack()
+    {
+        using var db = Root();
+        var name = Fresh("bytes");
+        await db.ExecAsync($"create collection {name} (n int, data bytes, meta json, rest bytes, parts json)");
+        byte[] hello = [104, 101, 108, 108, 111];
+        const string list = "[104,101,108,108,111]";
+        await db.ExecAsync($"put {name} {{n: 0, data: $1}}", [hello]);
+        await db.ExecAsync($"put {name} {{n: 1, data: $1}}", [new ReadOnlyMemory<byte>(hello)]);
+        await db.ExecAsync($"put {name} {{n: 2, data: $1}}", [new Memory<byte>(hello)]);
+        await db.ExecAsync($"put {name} $1", [new Dictionary<string, object?> { ["n"] = 3, ["data"] = hello }]);
+        await db.ExecAsync($"put {name} $1", [new[] { new { n = 4, data = hello } }]);
+        await db.From(name).InsertAsync(new object[]
+        {
+            new { n = 5, data = hello }, new { n = 6, data = new ReadOnlyMemory<byte>(hello) },
+            new Dictionary<string, object?> { ["n"] = 7, ["data"] = hello },
+        });
+        await db.ExecAsync($"put {name} $1", [new { n = 8, meta = new { N = 1, Data = hello }, rest = (Memory<byte>)hello, parts = new[] { hello } }]);
+        foreach (var r in await db.QueryAsync($"get {name} select data where n < 8"))
+            Assert.Equal(list, r.GetProperty("data").GetRawText());
+        Assert.Equal(8, (await db.QueryAsync($"get {name} where data = $1", [(ReadOnlyMemory<byte>)hello])).Count);
+
+        // Into a byte[], and a Memory; a field holding none is null, and one holding no bytes empty.
+        Assert.All(await db.QueryAsync<Blob>($"get {name} where n < 8"), b => Assert.Equal(hello, b.Data));
+        Assert.All(await db.From(name).Where("n", "<", 8).RowsAsync<Blob>(), b => Assert.Equal(hello, b.Data));
+        var held = Assert.Single(await db.QueryAsync<Holder>($"get {name} where n = 8"));
+        Assert.Equal(hello, held.Meta.Data);
+        Assert.Equal(hello, held.Rest.ToArray());
+        Assert.Equal(hello, held.Parts[0].ToArray());
+        Assert.Null(Assert.Single(await db.QueryAsync<Blob>($"get {name} where n = 8")).Data);
+        // A Memory has no null: a row holding none is an empty one, as System.Text.Json reads it.
+        var none = Assert.Single(await db.QueryAsync<Memories>($"get {name} select n, data, rest where n = 8"));
+        Assert.True(none is { Data.Length: 0, Rest.Length: 5, Meta: null });
+        none = Assert.Single(await db.QueryAsync<Memories>($"get {name} where n = 7"));
+        Assert.True(none is { Data.Length: 5, Rest.Length: 0, Meta: null });
+        await db.ExecAsync($"put {name} {{n: 9, data: $1}}", [Array.Empty<byte>()]);
+        Assert.Empty(Assert.Single(await db.QueryAsync<Blob>($"get {name} where n = 9")).Data!);
+
+        // A text's base64 still reads into one, as System.Text.Json reads it.
+        var text = Fresh("base64");
+        await db.ExecAsync($"create collection {text} (n int, data text)");
+        await db.ExecAsync($"put {text} {{n: 1, data: $1}}", [Convert.ToBase64String(hello)]);
+        Assert.Equal(hello, Assert.Single(await db.QueryAsync<Blob>($"get {text}")).Data);
+        await db.ExecAsync($"put {text} {{n: 2}}");
+        var read = await db.QueryAsync<Memories>($"get {text} order n");
+        Assert.Equal([5, 0], read.Select(r => r.Data.Length));
+    }
+
     [Fact]
     public async Task ACharacterPastTheBmpReadsBackAsItself()
     {
@@ -382,6 +439,12 @@ public sealed class ClientTests(Servers servers)
         Assert.Equal(1, count[0].GetProperty("count").GetInt32());
         var e = await Assert.ThrowsAsync<FennecException>(() => keyed.ExecAsync($"put {name} {{t: $1}}", ["another"]));
         Assert.Equal((422, "key_reused"), (e.Status, e.Code));
+
+        // An empty key is one the server refuses, never a write sent as one that may run twice.
+        var empty = await Assert.ThrowsAsync<FennecException>(
+            () => db.WithIdempotencyKey("").ExecAsync($"put {name} {{t: $1}}", ["bare"]));
+        Assert.Equal(400, empty.Status);
+        Assert.Contains("an Idempotency-Key is 1 to 255 bytes", empty.Message);
 
         // A batch under a key of its own lands once as well.
         var batch = db.WithIdempotencyKey(name + "-2");

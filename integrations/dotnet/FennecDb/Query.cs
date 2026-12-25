@@ -66,8 +66,11 @@ public sealed class Cond
     /// <summary>The fields' conditions, joined with <c>and</c>.</summary>
     public static implicit operator Cond(Dictionary<string, object?> fields) => Fields(fields);
 
-    /// <summary>Joins conditions with <c>or</c>.</summary>
-    public static Cond Or(params Cond[] conds) => new(new Node("or") { Items = conds.Select(c => c.Node).ToList() });
+    /// <summary>Joins conditions with <c>or</c>: one at least. Of none, <c>or</c> is false -- left out as an empty
+    /// condition is, the list of teams of a user who has none answered every row.</summary>
+    public static Cond Or(params Cond[] conds) => conds.Length == 0
+        ? throw Builder.Refuse("`or` takes at least one condition")
+        : new(new Node("or") { Items = conds.Select(c => c.Node).ToList() });
 
     /// <summary>Joins conditions with <c>and</c>: Where already ands, so this is only needed inside Or.</summary>
     public static Cond And(params Cond[] conds) => new(new Node("and") { Items = conds.Select(c => c.Node).ToList() });
@@ -76,7 +79,8 @@ public sealed class Cond
     public static Cond Not(Cond cond) => new(new Node("not") { Items = [cond.Node] });
 
     /// <summary>Everything the builder cannot express (a function call): each <c>?</c> is bound to the next
-    /// parameter -- a literal <c>?</c> goes in as one too. <c>Cond.Raw("cosine(embed, ?) &gt; ?", vec, 0.5)</c></summary>
+    /// parameter -- a literal <c>?</c> goes in as one too. <c>Cond.Raw("cosine(embed, ?) &gt; ?", vec, 0.5)</c> It
+    /// is one condition, in parentheses beside another, and never a clause.</summary>
     public static Cond Raw(string sql, params object?[] parameters) =>
         new(new Node("raw") { Sql = sql, Values = parameters.ToList() });
 
@@ -191,7 +195,7 @@ public sealed class Computed
             out_.Append(pieces[i]).Append(bind.Bind(Values[i]));
         }
         if (pieces.Length - 1 != Values.Count) throw Builder.Refuse("expr(): too many parameters given");
-        return out_.Append(pieces[^1]).ToString();
+        return Builder.Ended(out_.Append(pieces[^1]).ToString());
     }
 }
 
@@ -249,7 +253,9 @@ internal static class Builder
         ["<="] = "<=", ["lte"] = "<=", ["le"] = "<=",
         [">"] = ">", ["gt"] = ">",
         [">="] = ">=", ["gte"] = ">=", ["ge"] = ">=",
-        ["~"] = "~", ["like"] = "~", ["contains"] = "~",
+        // like is SQL's pattern, % and _, as FennecQL reads the word; contains finds the text anywhere, whatever
+        // the case.
+        ["~"] = "~", ["contains"] = "~", ["like"] = "like",
         ["has"] = "has",
         ["in"] = "in",
     };
@@ -390,6 +396,9 @@ internal static class Builder
         return false;
     }
 
+    // The fields a user may see, none of them, were every one.
+    public const string NoField = "select names the fields it answers, one at least: '*' is every one";
+
     /// <summary>Select's and Group's arguments, a list among them taken for its items as the JS builder's
     /// flat() takes it.</summary>
     public static List<object?> Flat(object?[] args)
@@ -466,12 +475,25 @@ internal static class Builder
         IDictionary dict => Entries(dict).ToDictionary(
             e => Convert.ToString(e.Key, CultureInfo.InvariantCulture)!, e => Normalize(e.Value)),
         IEnumerable list => list.Cast<object?>().Select(Normalize).ToList(),
-        // A param is bound where a value stands, never from inside a list or a json value; a query is a value
-        // only as an `in`'s list. Either would otherwise go out as its properties.
-        Param => throw Refuse("this object cannot be used as a fennecdb value (a param() inside a value)"),
-        Query => throw Refuse("this object cannot be used as a fennecdb value (a query is one only as an `in`'s list)"),
-        _ => v,
+        _ => NotText(v),
     };
+
+    /// <summary><paramref name="v"/>, unless it is a part of the statement's text, which is no value: an expression
+    /// went out as <c>{}</c> and a param or a query as its properties. A param is bound where a whole value stands,
+    /// never from inside a list or a json value, and a query is a value only as an <c>in</c>'s list. Every builder
+    /// refuses them in these words (builder-golden.json).</summary>
+    public static object? NotText(object? v)
+    {
+        var what = v switch
+        {
+            Param => "a param() inside a value",
+            Query => "a query is one only as an `in`'s list",
+            Computed c => $"an {c.Kind}() where a plain value goes",
+            Cond => "a condition where a plain value goes",
+            _ => null,
+        };
+        return what is null ? v : throw Refuse($"this object cannot be used as a fennecdb value ({what})");
+    }
 
     public static Node CondOf(string field, string op, object? value)
     {
@@ -533,7 +555,7 @@ internal static class Builder
             var k = Convert.ToString(e.Key, CultureInfo.InvariantCulture) ?? "";
             if (k == "from") continue;
             var number = Param.Of(e.Value) is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal;
-            if (!Ops.TryGetValue(k, out var op) || op is "in" or "has" or "~" || !number)
+            if (!Ops.TryGetValue(k, out var op) || op is "in" or "has" or "~" or "like" || !number)
                 throw Refuse($"distance compares metres with lt, lte, gt, gte, eq or ne: {k} (field: {field})");
             items.Add(new Node("dist") { Field = field, Op = op, Value = e.Value, Values = [from] });
         }
@@ -558,7 +580,8 @@ internal static class Builder
         return new Node("in") { Field = field, Values = items };
     }
 
-    // `= null` is never true in FennecQL; what is meant is `is null`.
+    // `= null` and `is null` find the same rows in FennecQL; SQL's `= null` finds none, so the text says the one
+    // both read alike.
     static Node CmpNode(string field, string op, object? value) => value is not null
         ? new Node("cmp") { Field = field, Op = op, Value = value }
         : op switch
@@ -614,8 +637,16 @@ internal static class Builder
             out_.Append(pieces[i]).Append(bind.Bind(c.Values[i]));
         }
         if (pieces.Length - 1 != c.Values.Count) throw Refuse("raw(): too many parameters given");
-        return out_.Append(pieces[^1]).ToString();
+        var text = Ended(out_.Append(pieces[^1]).ToString());
+        // Beside another condition it is one of its own: an `or` in it, bare, took the rows the other had left out
+        // -- `del docs where owner = $1 and x = $2 or x = $3` was every owner's -- and a clause in it is refused
+        // where the parenthesis closes.
+        return parent is null ? text : $"({text})";
     }
+
+    /// <summary>A raw's or an expr's text, a comment at its end closed with its line: over what the builder writes
+    /// after it, it took an update's <c>require</c>, and the parenthesis a raw stands in.</summary>
+    public static string Ended(string text) => text.Contains("--") || text.Contains('#') ? text + "\n" : text;
 
     /// <summary>A document's fields in order: a dictionary's, or an object's public properties as declared,
     /// named as System.Text.Json names them by default -- <c>[JsonPropertyName]</c>, else the property's name.</summary>
@@ -631,7 +662,7 @@ internal static class Builder
                 throw Refuse("expected a document object");
         }
         // A number, a date, a text is no document; a struct of fields is.
-        if (Type.GetTypeCode(doc.GetType()) != TypeCode.Object) throw Refuse("expected a document object");
+        if (Type.GetTypeCode(NotText(doc)!.GetType()) != TypeCode.Object) throw Refuse("expected a document object");
         return doc.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.GetIndexParameters().Length == 0 && p.GetCustomAttribute<JsonIgnoreAttribute>() is null)
             .OrderBy(p => p.MetadataToken)
@@ -767,7 +798,8 @@ public sealed class Query
     /// <summary>The collection the query is over.</summary>
     public string Collection => _s.Collection;
 
-    /// <summary><c>select a, b</c>; none, or <c>"*"</c>, is every field. Aggregates go in the same list as
+    /// <summary><c>select a, b</c>; none, or <c>"*"</c>, is every field, and a list that holds none is refused.
+    /// Aggregates go in the same list as
     /// FennecQL spells them and answer under that name: <c>Select("status", "count(*)", "sum(total)").Group("status")</c>;
     /// an expression -- <see cref="Computed.Expr"/>, <see cref="Computed.Bucket"/>, <see cref="Computed.CountDistinct"/>,
     /// <see cref="Computed.First"/>, <see cref="Computed.Last"/> -- under the name its <see cref="Computed.As"/> gives
@@ -775,6 +807,8 @@ public sealed class Query
     public Query Select(params object?[] columns)
     {
         var flat = Builder.Flat(columns);
+        // An empty `string[]` is `columns` itself, told from none given by its type.
+        if (flat.Count == 0 && (columns.Length > 0 || columns is string[])) throw Builder.Refuse(Builder.NoField);
         if (flat.Count == 0 || flat.Contains("*")) return new(_s with { Project = null, Aggregate = false });
         var (items, aggregate) = Builder.Columns(flat, false);
         return new(_s with { Project = items, Aggregate = aggregate });
@@ -793,8 +827,9 @@ public sealed class Query
     /// <summary><c>field op value</c>, joined to the conditions before with <c>and</c>. The op is a symbol or its
     /// word: <c>=</c>, <c>!=</c>, <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&gt;=</c>, <c>~</c>, <c>has</c>,
     /// <c>in</c> (a list, or a query selecting one column, <c>customer in (get customers select id ...)</c>), or
-    /// <c>eq</c>, <c>ne</c>, <c>lt</c>, <c>gte</c>, <c>like</c>, <c>contains</c> ... A null
-    /// with <c>=</c> or <c>!=</c> is <c>is null</c> and <c>is not null</c>.</summary>
+    /// <c>eq</c>, <c>ne</c>, <c>lt</c>, <c>gte</c>, <c>contains</c> (<c>~</c>, the text anywhere whatever its case),
+    /// <c>like</c> (SQL's pattern, <c>%</c> and <c>_</c>) ... A null with <c>=</c> or <c>!=</c> is <c>is null</c>
+    /// and <c>is not null</c>.</summary>
     public Query Where(string field, string op, object? value) => And(Builder.CondOf(field, op, value));
 
     /// <summary>The field held to a spec: a value is equality, null is null, a dictionary its operators.</summary>
@@ -1017,6 +1052,7 @@ public sealed class Query
         if ((child.Count > 1 || parentKey is not null) && parent.Count != child.Count)
             throw Builder.Refuse($"lookup pairs {child.Count} child fields with {parent.Count} parent fields");
         var cols = select is null ? null : Builder.Flat(select.ToArray());
+        if (cols is { Count: 0 }) throw Builder.Refuse(Builder.NoField);
         List<SelectItem>? project = null;
         var aggregate = false;
         if (cols is not null && !cols.Contains("*")) (project, aggregate) = Builder.Columns(cols, false);
@@ -1444,17 +1480,23 @@ public sealed class Query
         (await RowsAsync(cancellationToken).ConfigureAwait(false))
         .Select(r => r.Deserialize<T>(FennecClient.ByName)!).ToList();
 
-    /// <summary>The first row of the query with <c>limit 1</c>, or null.</summary>
+    // What First sends. A limit over an ungrouped aggregate picks the rows it folds -- Select("count(*)") under
+    // `limit 1` counted one -- so its one row is asked for as it is.
+    Query One => _s.Aggregate && _s.Group is null ? this : Limit(1);
+
+    /// <summary>The first row of the query with <c>limit 1</c>, or null; an ungrouped aggregate's one row as it
+    /// is.</summary>
     public async Task<JsonElement?> FirstAsync(CancellationToken cancellationToken = default)
     {
-        var rows = await Limit(1).RowsAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await One.RowsAsync(cancellationToken).ConfigureAwait(false);
         return rows.Count > 0 ? rows[0] : null;
     }
 
-    /// <summary>The first row of the query with <c>limit 1</c> as a <typeparamref name="T"/>, or its default.</summary>
+    /// <summary>The first row of the query with <c>limit 1</c> as a <typeparamref name="T"/>, or its default; an
+    /// ungrouped aggregate's one row as it is.</summary>
     public async Task<T?> FirstAsync<T>(CancellationToken cancellationToken = default)
     {
-        var rows = await Limit(1).RowsAsync<T>(cancellationToken).ConfigureAwait(false);
+        var rows = await One.RowsAsync<T>(cancellationToken).ConfigureAwait(false);
         return rows.Count > 0 ? rows[0] : default;
     }
 

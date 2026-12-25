@@ -61,7 +61,7 @@ impl Primary {
         }
     }
 
-    fn seq(&self) -> u64 {
+    pub(crate) fn seq(&self) -> u64 {
         self.db.read().unwrap().change_seq()
     }
 }
@@ -1391,6 +1391,24 @@ fn older_sealed_archives_still_open() {
         assert_eq!(archive::unseal(&backup, &key, &opened).unwrap(), 7);
         assert_eq!(values(&fennec_core::fs::open(&opened).unwrap()), want);
         assert!(archive::unseal(&backup, &wrong, &d.join("wrong.fennec")).is_err());
+        // A backup of the database it holds goes on from its image alone,
+        // whose history is read off its first frame.
+        let alone = d.join("alone");
+        std::fs::create_dir_all(&alone).unwrap();
+        for image in named(&arch, "image-") {
+            std::fs::copy(&image, alone.join(image.file_name().unwrap())).unwrap();
+        }
+        let from = d.join("from.fennec");
+        let b = Archive::with_key(&alone, Some(key.clone())).unwrap();
+        assert_eq!(b.restore(&from, Target::End).unwrap().seq, 1);
+        let p = primary(&from, replication::DEFAULT_BUFFER);
+        p.exec("put c {x: 0, t: \"after\"}");
+        let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+        assert_eq!(
+            archive::backup(&upstream, &alone, Some(&key)).unwrap(),
+            p.seq()
+        );
+        assert_eq!(b.verify().unwrap().images, 2);
         // An image of its end taken beside the older files is version 3,
         // and the archive reads them all.
         assert_eq!(a.consolidate().unwrap(), Some(7));
@@ -1584,6 +1602,90 @@ fn an_image_and_a_backup_do_not_stand_in_for_each_other() {
     assert!(shared.restore(&d.join("end.fennec"), Target::End).is_err());
 }
 
+/// An archive is sealed or it is not, and whatever writes one is held to
+/// what it is before it writes: a backup, and an archiver as it opens it --
+/// with no key into a sealed one, its rows went out in the clear and no
+/// restore read it after; with a key into a plain one, no restore did
+/// either. An archiver's archive says it by its `history`, one of backups
+/// alone by its newest image, which the archiver looked at no more than the
+/// backup did.
+#[test]
+fn an_archive_is_written_sealed_or_plain_as_it_is() {
+    let key = fennec_archive::seal::Key::from_hex(&"5a".repeat(32)).unwrap();
+    let d = dir("one-kind");
+    let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x text)");
+    p.exec("put c {x: \"kept to itself\"}");
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    let follow = |arch: &Path, key: Option<&fennec_archive::seal::Key>| {
+        Archive::with_key(arch, key.cloned())
+            .unwrap()
+            .follow(&upstream, &AtomicBool::new(false), &|line| {
+                panic!("went on: {line}")
+            })
+            .unwrap_err()
+    };
+    for sealed in [true, false] {
+        let (own, wrong) = match sealed {
+            true => (Some(&key), None),
+            false => (None, Some(&key)),
+        };
+        let said = |e: std::io::Error, arch: &Path| {
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+            let e = e.to_string();
+            match sealed {
+                true => assert!(
+                    e.starts_with(&format!("{}", arch.display()))
+                        && e.ends_with(
+                            ": sealed; give the key it was sealed with (--key-file, or a server's \
+                             --archive-key-file)"
+                        ),
+                    "{e}"
+                ),
+                false => assert_eq!(
+                    e,
+                    format!(
+                        "{}: not sealed, and a key was given: an archive is sealed whole or not \
+                         at all, so make a directory of its own (mkdir) for a sealed one",
+                        arch.display()
+                    )
+                ),
+            }
+        };
+        let alone = d.join(format!("alone-{sealed}"));
+        std::fs::create_dir_all(&alone).unwrap();
+        archive::backup(&upstream, &alone, own).unwrap();
+        let arch = d.join(format!("archive-{sealed}"));
+        let done = Arc::new(AtomicBool::new(false));
+        let a = {
+            let (arch, flag, url, key) =
+                (arch.clone(), Arc::clone(&done), p.url.clone(), own.cloned());
+            std::thread::spawn(move || {
+                let upstream = Upstream::new(&url, TOKEN.into()).unwrap();
+                Archive::with_key(&arch, key)?.follow(&upstream, &flag, &|_| {})
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !arch.join("history").exists() {
+            assert!(Instant::now() < deadline, "no history written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done.store(true, Ordering::SeqCst);
+        a.join().unwrap().unwrap();
+        for arch in [&alone, &arch] {
+            let before = whole(arch);
+            said(archive::backup(&upstream, arch, wrong).unwrap_err(), arch);
+            said(follow(arch, wrong), arch);
+            assert!(whole(arch) == before, "a refusal changed the archive");
+            archive::backup(&upstream, arch, own).unwrap();
+            Archive::with_key(arch, own.cloned())
+                .unwrap()
+                .verify()
+                .unwrap();
+        }
+    }
+}
+
 /// An archiver of `arch` sealing with `key` on its own thread, the archive
 /// it writes through shared: what it takes images of is its own.
 fn sealed_follow(
@@ -1643,6 +1745,318 @@ fn a_primary_restored_to_an_earlier_moment_is_refused_not_mixed_in() {
     assert_eq!(Archive::new(&arch).unwrap().verify().unwrap().images, 1);
 }
 
+/// Every file of an archive, and what it holds.
+fn whole(arch: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(arch)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            let name = e.file_name().into_string().unwrap();
+            (name, std::fs::read(e.path()).unwrap())
+        })
+        .collect()
+}
+
+/// An archive holds one database: an archiver given another's primary is
+/// refused wherever that one stands, the archive as it was. Past the
+/// archive's end its image was taken as the database going on: a restore to
+/// the end gave the other database, and the one archived was refused from
+/// then on. An archive an archiver wrote tells it by its `history`, one of
+/// backups alone by the image it ends on. The database it holds, forked
+/// short of its end, goes on past it from an image -- a primary restored to
+/// an earlier moment here, a replica promoted short of the archive's last
+/// writes where the primary is lost.
+#[test]
+fn an_archiver_of_another_database_is_refused_wherever_it_stands() {
+    let d = dir("another");
+    let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x int)");
+    let (arch, alone) = (d.join("archive"), d.join("alone"));
+    let a = archiver(&arch, &p.url);
+    first_image(&arch);
+    for i in 0..5 {
+        p.exec(&format!("put c {{x: {i}}}"));
+    }
+    archived(&arch, p.seq());
+    a.finish();
+    std::fs::create_dir_all(&alone).unwrap();
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    archive::backup(&upstream, &alone, None).unwrap();
+    let end = p.seq();
+
+    let other = primary(&d.join("other.fennec"), replication::DEFAULT_BUFFER);
+    other.exec("create collection u (w int)");
+    let refused = |arch: &Path, why: &str| {
+        let before = whole(arch);
+        let upstream = Upstream::new(&other.url, TOKEN.into()).unwrap();
+        let e = Archive::new(arch)
+            .unwrap()
+            .follow(&upstream, &AtomicBool::new(false), &|line| {
+                panic!("went on: {line}")
+            })
+            .unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "the primary is at change {} on a history that does not lead from this \
+                 archive's change {end}: {why}; archive it into a directory of its own",
+                other.seq()
+            )
+        );
+        assert!(whole(arch) == before, "a refusal changed the archive");
+    };
+    assert!(other.seq() < end);
+    for arch in [&arch, &alone] {
+        refused(
+            arch,
+            "it was restored to an earlier moment, or is another database. Its writes would \
+             land among those this archive holds",
+        );
+    }
+    while other.seq() <= end {
+        other.exec("put u {w: 1}");
+    }
+    for arch in [&arch, &alone] {
+        refused(arch, "it is another database, and this archive holds one");
+    }
+
+    let back = d.join("back.fennec");
+    drop(restored(&arch, &back, Target::Change(end - 2)));
+    let q = primary(&back, replication::DEFAULT_BUFFER);
+    while q.seq() <= end {
+        q.exec("put c {x: 100}");
+    }
+    let then = rows(&p.db.read().unwrap(), "get c");
+    for (arch, at) in [(&arch, "arch"), (&alone, "alone")] {
+        let a = archiver(arch, &q.url);
+        archived(arch, q.seq());
+        a.finish();
+        let (db, _) = restored(arch, &d.join(format!("{at}-end.fennec")), Target::End);
+        assert_eq!(rows(&db, "get c"), rows(&q.db.read().unwrap(), "get c"));
+        let out = d.join(format!("{at}-then.fennec"));
+        let (db, _) = restored(arch, &out, Target::Change(end));
+        assert_eq!(rows(&db, "get c"), then);
+    }
+}
+
+/// A backup into `arch`, refused for a history that does not lead from its
+/// change `end`, with nothing of the archive changed.
+fn not_led(p: &Primary, arch: &Path, end: u64) {
+    let before = whole(arch);
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    let e = archive::backup(&upstream, arch, None).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "the primary is at change {} on a history that does not lead from this archive's \
+             change {end}: it was restored to an earlier moment, or is another database; make a \
+             directory of its own (mkdir) and back it up into that",
+            p.seq()
+        )
+    );
+    assert!(
+        whole(arch) == before,
+        "the refused backup changed the archive"
+    );
+}
+
+/// A backup into an archive's directory is an image of the database the
+/// archive holds, going on from its end, or it is refused before a byte of
+/// it is read: another database's, behind the archive or past it, was the
+/// one the next restore gave, and one of the same database restored to an
+/// earlier moment had the writes the archive held after it laid over it by
+/// a restore, `verify` finding nothing wrong. The archive an archiver
+/// wrote, going on or stopped, and one of backups alone, which holds no
+/// `history`, hold it alike; the database's own backups go on through each
+/// history it forks, as an open after an unclean stop does.
+#[test]
+fn a_backup_into_an_archive_goes_on_from_its_end() {
+    let d = dir("backup-leads");
+    let file = d.join("p.fennec");
+    let p = primary(&file, replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x int)");
+    let backup = |p: &Primary, arch: &Path| {
+        let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+        assert_eq!(archive::backup(&upstream, arch, None).unwrap(), p.seq());
+    };
+    let alone = d.join("alone");
+    std::fs::create_dir_all(&alone).unwrap();
+    backup(&p, &alone);
+    let arch = d.join("archive");
+    let a = archiver(&arch, &p.url);
+    first_image(&arch);
+    for i in 0..10 {
+        p.exec(&format!("put c {{x: {i}}}"));
+    }
+    archived(&arch, p.seq());
+    // Beside the archiver, and again where it goes on.
+    backup(&p, &arch);
+    p.exec("put c {x: 10}");
+    archived(&arch, p.seq());
+    a.finish();
+    backup(&p, &alone);
+    let end = p.seq();
+
+    // Another database, behind the archive, then past it.
+    let other = primary(&d.join("other.fennec"), replication::DEFAULT_BUFFER);
+    other.exec("create collection u (w int)");
+    for past in [false, true] {
+        while past && other.seq() <= end {
+            other.exec("put u {w: 1}");
+        }
+        for arch in [&arch, &alone] {
+            not_led(&other, arch, end);
+        }
+    }
+
+    // The database restored to an earlier moment: as it was then, the
+    // archive holds it; written since, nothing of it goes on.
+    let back = d.join("back.fennec");
+    drop(restored(&arch, &back, Target::Change(end - 5)));
+    let q = primary(&back, replication::DEFAULT_BUFFER);
+    let was = d.join("was");
+    std::fs::create_dir_all(&was).unwrap();
+    for name in whole(&arch).keys() {
+        std::fs::copy(arch.join(name), was.join(name)).unwrap();
+    }
+    backup(&q, &was);
+    q.exec("put c {x: 100}");
+    for arch in [&arch, &alone] {
+        not_led(&q, arch, end);
+    }
+    while q.seq() <= end {
+        q.exec("put c {x: 101}");
+    }
+    for arch in [&arch, &alone] {
+        not_led(&q, arch, end);
+    }
+
+    // A replica of the primary promoted, the archive gone on to it, and the
+    // old primary still up, writing its own: that one's image would stand
+    // among the new one's writes, and a restore lay them over it. The
+    // archive's last image is on the history the old primary is on still,
+    // but the new one's writes go past it, so it says nothing of the end.
+    let (at, promoted) = (d.join("old.fennec"), d.join("promoted.fennec"));
+    std::fs::copy(&file, &at).unwrap();
+    let old = primary(&at, replication::DEFAULT_BUFFER);
+    let two = d.join("two");
+    let a = archiver(&two, &old.url);
+    first_image(&two);
+    old.exec("put c {x: 300}");
+    archived(&two, old.seq());
+    a.finish();
+    std::fs::copy(&at, &promoted).unwrap();
+    let new = primary(&promoted, replication::DEFAULT_BUFFER);
+    let a = archiver(&two, &new.url);
+    for i in 0..4 {
+        new.exec(&format!("put c {{x: {}}}", 301 + i));
+    }
+    archived(&two, new.seq());
+    a.finish();
+    assert_eq!(files(&two, "image-"), 1);
+    for i in 0..5 {
+        old.exec(&format!("put c {{x: {}}}", 400 + i));
+        not_led(&old, &two, new.seq());
+    }
+
+    // The database opened again on a history of its own from its end, twice
+    // over: its nightly backup goes on, the archive's `history` a fork
+    // behind the image before it.
+    let mut last = file;
+    for night in 0..3 {
+        let copy = d.join(format!("night-{night}.fennec"));
+        std::fs::copy(&last, &copy).unwrap();
+        let p = primary(&copy, replication::DEFAULT_BUFFER);
+        p.exec(&format!("put c {{x: {}}}", 200 + night));
+        for arch in [&arch, &alone] {
+            backup(&p, arch);
+            let (db, r) = restored(arch, &d.join("night.fennec"), Target::End);
+            assert_eq!(r.seq, p.seq());
+            assert_eq!(rows(&db, "get c"), rows(&p.db.read().unwrap(), "get c"));
+            drop(db);
+            Archive::new(arch).unwrap().verify().unwrap();
+        }
+        last = copy;
+    }
+}
+
+/// What of an archive does not read refuses the backup into it by its own
+/// name, as `verify` names it: a `history` cut short said "corrupt: history
+/// record", of which archive a nightly job's log did not say.
+#[test]
+fn a_damaged_history_is_named_by_the_backup_it_refuses() {
+    let d = dir("history-named");
+    let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x int)");
+    let arch = d.join("archive");
+    let a = archiver(&arch, &p.url);
+    archived(&arch, p.seq());
+    a.finish();
+    let history = arch.join("history");
+    let bytes = std::fs::read(&history).unwrap();
+    std::fs::write(&history, &bytes[..bytes.len() - 1]).unwrap();
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    let e = archive::backup(&upstream, &arch, None).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("{}: corrupt: history record", history.display())
+    );
+}
+
+/// A copy is written beside its file at the file's whole name and a suffix
+/// of ours, no other file's name: a backup into `app.fennec` was written at
+/// `app.tmp`, and removed the file of that name, a database another server
+/// had open among them. What a copy cut short left at the side file's name
+/// is written anew; one with a lock file beside it, a database a user named
+/// so, is kept and the copy refused, the file it was to replace as it was --
+/// a backup's `.copying`, and a restore's `.restoring` from an archive and
+/// from a sealed backup.
+#[test]
+fn a_copy_leaves_the_files_beside_its_own_as_they_are() {
+    let key = fennec_archive::seal::Key::from_hex(&"5a".repeat(32)).unwrap();
+    let d = dir("copy-beside");
+    let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x int)");
+    p.exec("put c {x: 1}");
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    let (arch, sealed) = (d.join("archive"), d.join("sealed"));
+    std::fs::create_dir_all(&arch).unwrap();
+    archive::backup(&upstream, &arch, None).unwrap();
+    archive::backup(&upstream, &sealed, Some(&key)).unwrap();
+    type Copy<'a> = &'a dyn Fn(&Path) -> std::io::Result<u64>;
+    let copies: [(&str, Copy); 3] = [
+        ("copying", &|out| archive::backup(&upstream, out, None)),
+        ("restoring", &|out| {
+            let restored = Archive::new(&arch)?.restore(out, Target::End)?;
+            Ok(restored.seq)
+        }),
+        ("restoring", &|out| archive::unseal(&sealed, &key, out)),
+    ];
+    for (i, (suffix, copy)) in copies.into_iter().enumerate() {
+        let d = d.join(format!("copy-{i}"));
+        std::fs::create_dir_all(&d).unwrap();
+        let out = d.join("app.fennec");
+        let side = d.join(format!("app.fennec.{suffix}"));
+        std::fs::write(d.join("app.tmp"), b"another's").unwrap();
+        std::fs::write(&side, b"cut short").unwrap();
+        assert_eq!(copy(&out).unwrap(), p.seq());
+        assert!(!side.exists());
+        std::fs::write(&side, b"a database").unwrap();
+        std::fs::write(d.join(format!("app.fennec.{suffix}.lock")), b"").unwrap();
+        let before = whole(&d);
+        let e = copy(&out).unwrap_err().to_string();
+        assert!(
+            e.starts_with(&format!("{}: kept: a lock file beside it", side.display())),
+            "{e}"
+        );
+        assert!(whole(&d) == before, "{suffix}: a refused copy left a mark");
+        assert_eq!(before["app.tmp"], b"another's");
+        let db = fennec_core::fs::open_read_only(&out).unwrap();
+        assert_eq!(rows(&db, "get c"), rows(&p.db.read().unwrap(), "get c"));
+    }
+}
+
 /// An archiver behind the primary's feed is sent an image; with no write
 /// after it, no segment follows the gap it leaves, and verify names that
 /// gap all the same -- counted only before a segment, it said none.
@@ -1667,6 +2081,69 @@ fn verify_names_a_gap_an_image_alone_ends() {
     a.finish();
     let v = Archive::new(&arch).unwrap().verify().unwrap();
     assert_eq!(v.gaps, vec![(stopped + 1, p.seq())], "{v:?}");
+}
+
+/// A restore to a moment past a gap is answered by the image that ends it: a
+/// backup put into an archive its archiver had stopped in, here. Answered by
+/// the last write kept, it gave the database as it was when the archiver
+/// stopped, hours or days before, and said nothing of the image. A moment in
+/// the gap is the last write's still, and an image of a change the segments
+/// hold decides nothing by its time, this machine's clock where the writes'
+/// are the primary's: named before a write it holds, as a clock behind names
+/// one, it brings that write into no restore before it. Mutations: the write
+/// kept first whatever image stands; an image taken by then first whatever
+/// the segments hold.
+#[test]
+fn a_moment_past_a_gap_is_answered_by_the_image_that_ends_it() {
+    let moment = || {
+        std::thread::sleep(Duration::from_millis(5));
+        let t = now_ms();
+        std::thread::sleep(Duration::from_millis(5));
+        t
+    };
+    let d = dir("moment-past-a-gap");
+    let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x int)");
+    let arch = d.join("archive");
+    let a = archiver(&arch, &p.url);
+    first_image(&arch);
+    p.exec("put c {x: 0}");
+    let early = moment();
+    p.exec("put c {x: 1}");
+    archived(&arch, p.seq());
+    a.finish();
+    let stopped = p.seq();
+    let archive = Archive::new(&arch).unwrap();
+    assert_eq!(archive.consolidate().unwrap(), Some(stopped));
+    let at = |to: u64| {
+        let (db, r) = restored(&arch, &d.join("out.fennec"), Target::Time(to));
+        (r.seq, rows(&db, "get c").len())
+    };
+    // The image of the end, as a clock behind would have named it.
+    let image = named(&arch, "image-").pop().unwrap();
+    let name = image.file_name().unwrap().to_str().unwrap().to_string();
+    let (change, _) = name.rsplit_once('-').unwrap();
+    std::fs::rename(&image, arch.join(format!("{change}-{early}.fennec"))).unwrap();
+    assert_eq!(at(early), (stopped - 1, 1));
+    assert_eq!(at(now_ms()), (stopped, 2));
+
+    p.exec("put c {x: 2}");
+    p.exec("put c {x: 3}");
+    let gap = moment();
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    let backed = archive::backup(&upstream, &arch, None).unwrap();
+    assert_eq!(backed, stopped + 2);
+    let after = moment();
+    assert_eq!(at(gap), (stopped, 2));
+    assert_eq!(at(after), (backed, 4));
+    // Gone on with from there: the moment before the next write too.
+    let a = archiver(&arch, &p.url);
+    p.exec("put c {x: 4}");
+    archived(&arch, p.seq());
+    a.finish();
+    assert_eq!(at(gap), (stopped, 2));
+    assert_eq!(at(after), (backed, 4));
+    assert_eq!(at(now_ms()), (p.seq(), 5));
 }
 
 /// A hello's image is renamed in, then the `history` naming its lineage,
@@ -1723,7 +2200,7 @@ fn an_image_whose_history_a_crash_lost_goes_on() {
 }
 
 /// The image the archive ends at is held to its change before its history
-/// is read for a hello (`ends_on_image_of`), as `verify` holds every image:
+/// is read for a hello (`ends_on_image`), as `verify` holds every image:
 /// one holding another change than its name says is refused as the corrupt
 /// file it is, never read for what it does not vouch for.
 #[test]

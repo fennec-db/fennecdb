@@ -26,11 +26,13 @@ impl Code {
     pub fn means(self) -> &'static str {
         match self {
             Code::Ok => {
-                "done: the session, every statement of -c, or the subcommand did what it was \
-                 asked; --help or --version printed"
+                "done: a session typed at a terminal ended, or every statement of -c, every \
+                 statement and `.` command of a script on stdin, or the subcommand did what it \
+                 was asked; --help or --version printed"
             }
             Code::Failed => {
-                "failed: a statement of -c, the file's open or its sync, its lock another's, or \
+                "failed: a statement of -c, a statement or a `.` command of a script on stdin, \
+                 which runs on to its end, the file's open or its sync, its lock another's, or \
                  the subcommand's work (an import, a backup, a restore, a verify finding what \
                  cannot be restored, a key `fennec key` cannot make or write, the file `fennec \
                  types` reads or the one it writes)"

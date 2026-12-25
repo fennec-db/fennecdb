@@ -380,6 +380,31 @@ fn read_slot(objects: &dyn Objects, gen: u64, n: u64) -> io::Result<Option<Slot>
     }
 }
 
+/// Refuses a key the line does not open with before anything of it is
+/// claimed, by its newest `.start`, the one record every reader begins at.
+/// A claim is made before the line's end is read, so a writer given another
+/// key claimed a generation, read that end again and again with no way on,
+/// and the writer with the right key waited behind it as a standby. What a
+/// failing store answers, and a listing refused, are left to the protocol,
+/// which asks again and says why it waits.
+fn opens(line: &Line) -> io::Result<()> {
+    if line.key().is_none() {
+        return Ok(());
+    }
+    let Ok(view) = View::read(line) else {
+        return Ok(());
+    };
+    match view.newest_start() {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(io::Error::new(
+            e.kind(),
+            format!(
+                "the line does not open with the key given, and nothing of it was claimed: {e}"
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Where the protocol's thread stands.
 enum Step {
     Look,
@@ -406,8 +431,10 @@ enum Step {
 impl Fence {
     /// The fence of `line`, started: its generations read, then a claim of
     /// the next where the newest is over, or a watch of its holder as a
-    /// candidate -- asking it nothing until [`Self::ask`].
+    /// candidate -- asking it nothing until [`Self::ask`]. A key the line
+    /// does not open with is refused before either ([`opens`]).
     pub fn start(line: Arc<Line>, t: Timings, o: Options) -> io::Result<Fence> {
+        opens(&line)?;
         let me = holder_id()?;
         let now = Moment::now();
         let shared = Arc::new(Shared {

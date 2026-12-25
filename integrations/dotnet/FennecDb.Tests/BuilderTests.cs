@@ -473,9 +473,73 @@ public sealed class BuilderTests(Servers servers)
             Refused(() => Query.From("t").Require(1).ToInsertNew(new { a = 1 })));
     }
 
+    // The list of the fields a user may see, empty, showed them all.
+    [Fact]
+    public void SelectOfAnEmptyListIsRefused()
+    {
+        var docs = Query.From("docs").Select("title");
+        foreach (var made in new Func<Query>[]
+        {
+            () => docs.Select(new List<string>()),
+            () => docs.Select(Array.Empty<string>()),
+            () => docs.Select(new List<object?>(), Array.Empty<int>()),
+            () => docs.Lookup("notes", on: "doc_id", select: []),
+        })
+            Assert.Equal("select names the fields it answers, one at least: '*' is every one",
+                Assert.Throws<FennecQueryException>(made).Message);
+        foreach (var all in new[] { docs.Select(), docs.Select("*"), docs.Select(new List<string> { "*" }) })
+            Assert.Equal("get docs", all.ToFennecQL().Text);
+    }
+
+    // Inside a value there is no text for it to be: an expression went out as {}, a param and a query as their
+    // properties, a json field holding what each was made of.
+    [Fact]
+    public async Task WhatIsTheStatementsTextIsNoValue()
+    {
+        using var db = new FennecClient("http://golden.invalid"); // refused before anything is sent
+        var q = db.From("docs");
+        foreach (var (v, what) in new (object, string)[]
+        {
+            (Computed.Expr("now()"), "an expr() where a plain value goes"),
+            (Computed.CountDistinct("a").As("n"), "an expr() where a plain value goes"),
+            (Computed.Inc(1), "an inc() where a plain value goes"),
+            (Cond.Raw("a = 1"), "a condition where a plain value goes"),
+            (new Param(1), "a param() inside a value"),
+            (Query.From("own"), "a query is one only as an `in`'s list"),
+        })
+        {
+            var words = $"this object cannot be used as a fennecdb value ({what})";
+            foreach (var made in new Action[]
+            {
+                () => q.ToInsert(new { meta = new[] { v } }),
+                () => q.Where("id", 1).ToUpdate(new { meta = new Dictionary<string, object?> { ["at"] = v } }),
+                () => q.Where("tags", "has", new[] { v }).ToDelete(),
+                () => Query.Call("stamp", new { at = new[] { v } }),
+                () => Query.Call("stamp", v),
+                () => q.ToInsert(v),
+            })
+                Assert.Equal(words, Assert.Throws<FennecQueryException>(made).Message);
+            // A member of an object's own, and a statement's parameter.
+            foreach (var sent in new Func<Task>[]
+            {
+                () => q.InsertAsync(new { meta = new { at = v } }),
+                () => db.ExecAsync("put docs {meta: $1}", [v]),
+                () => db.ExecAsync("put docs $1", [new[] { new { at = v } }]),
+            })
+                Assert.Equal(words, (await Assert.ThrowsAsync<FennecQueryException>(sent)).Message);
+        }
+        Assert.EndsWith("(an expr() where a plain value goes)",
+            Assert.Throws<FennecQueryException>(() => q.Where("at", ">=", Computed.Expr("now()")).ToFennecQL()).Message);
+        // A field's own value in a write is each one's place.
+        Assert.Equal("set docs {at: now(), n: coalesce(n, 0) + $1} where id = $2",
+            q.Where("id", 1).ToUpdate(new { at = Computed.Expr("now()"), n = Computed.Inc(1) }).Text);
+    }
+
     // ---------------------------------------------------------- against the primary
 
     sealed record Title(string title);
+
+    sealed record Folded(long Count);
 
     [Fact]
     public async Task TheNewFormsAnswerAsTheirTexts()
@@ -569,6 +633,19 @@ public sealed class BuilderTests(Servers servers)
         Assert.Equal("Dunes", (await shelf.Order("year").FirstAsync<Title>())!.title);
         Assert.Null(await shelf.Where("lang", "xx").FirstAsync());
         Assert.NotEmpty(await shelf.Near("embed", v).Limit(1).ExplainAsync());
+        // Bare, the `or` of the raw took the English rows with the Turkish one.
+        var tr = shelf.Where("lang", "tr").Where(Cond.Raw("year = ? or year = ?", 2023, 2021));
+        Assert.Equal(1, await tr.CountAsync());
+        // `D%` is what begins with a D; `contains` finds the text anywhere.
+        foreach (var (op, text, n) in new[] { ("like", "D%", 1), ("like", "d%", 0), ("contains", "D%", 0), ("contains", "D", 1), ("~", "u", 2) })
+            Assert.Equal((op, text, (long)n), (op, text, await shelf.Where("title", op, text).CountAsync()));
+        // A limit picks the rows an ungrouped aggregate folds, so the one First added counted one row of three; one
+        // the caller wrote stays theirs.
+        var folded = shelf.Select("count(*)", "sum(year)");
+        Assert.Equal("{\"count\":3,\"sum(year)\":6068}", (await folded.FirstAsync())!.Value.GetRawText());
+        Assert.Equal(new Folded(3), await folded.FirstAsync<Folded>());
+        Assert.Equal(new Folded(2), await folded.Order("year", "desc").Limit(2).FirstAsync<Folded>());
+        Assert.Equal(new Folded(2), await shelf.Select("lang", "count(*)").Group("lang").Order("lang").FirstAsync<Folded>());
 
         Assert.Equal(1, (await shelf.Where("lang", "tr").UpdateAsync(new { year = 2025 })).Affected);
         await Assert.ThrowsAsync<FennecQueryException>(() => shelf.DeleteAsync());

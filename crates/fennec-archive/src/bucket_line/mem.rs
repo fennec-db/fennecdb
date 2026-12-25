@@ -85,6 +85,8 @@ struct Faults {
     held_deletes: Mutex<Vec<String>>,
     /// A `HEAD` refused, as a stretch of 503s is.
     heads_fail: AtomicBool,
+    /// How many listings fail.
+    lists_fail: AtomicU32,
     /// How many sweeps of uploads in progress fail, nothing aborted.
     aborts_fail: AtomicU32,
     /// Requests made, and creates and heads refused.
@@ -93,6 +95,12 @@ struct Faults {
     /// know a put is on its way.
     held_now: AtomicU64,
     wake: Condvar,
+}
+
+/// Whether this request is one of the `n` told to fail: one fewer to.
+fn one_fails(n: &AtomicU32) -> bool {
+    n.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .is_ok()
 }
 
 impl MemObjects {
@@ -203,6 +211,11 @@ impl Client {
     /// aborting none: a store down as a takeover lists them.
     pub fn fail_aborts(&self, n: u32) {
         self.faults.aborts_fail.store(n, Ordering::SeqCst);
+    }
+
+    /// Its next `n` listings fail: a store down as a line is looked at.
+    pub fn fail_lists(&self, n: u32) {
+        self.faults.lists_fail.store(n, Ordering::SeqCst);
     }
 
     /// Its `HEAD`s refused while `on`.
@@ -426,6 +439,9 @@ impl Objects for Client {
         each: &mut dyn FnMut(&str, u64) -> bool,
     ) -> io::Result<()> {
         self.pass(prefix, None)?;
+        if one_fails(&self.faults.lists_fail) {
+            return Err(io::Error::other("the store failed a listing (a fault)"));
+        }
         use std::ops::Bound;
         let order = self.store.order();
         let mut page: Vec<(String, u64)> = {
@@ -482,17 +498,10 @@ impl Objects for Client {
 
     fn abort_uploads(&self, prefix: &str, stale: &dyn Fn(&str) -> bool) -> io::Result<usize> {
         self.pass(prefix, None)?;
-        let fails = &self.faults.aborts_fail;
-        let mut n = fails.load(Ordering::SeqCst);
-        while n > 0 {
-            match fails.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
-                Ok(_) => {
-                    return Err(io::Error::other(
-                        "the store failed the listing of uploads (a fault)",
-                    ))
-                }
-                Err(now) => n = now,
-            }
+        if one_fails(&self.faults.aborts_fail) {
+            return Err(io::Error::other(
+                "the store failed the listing of uploads (a fault)",
+            ));
         }
         let mut uploads = lock(&self.store.uploads);
         let before = uploads.len();

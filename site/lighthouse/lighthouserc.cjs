@@ -15,14 +15,16 @@ const site = (process.env.SITE_URL || 'http://localhost:8788').replace(/\/$/, ''
 // sends it -- brotli for text, as the edge does, so what CI sees -- read from
 // Lighthouse's own `total-byte-weight` and `resource-summary` on 2026-11-15
 // at b6b89e02 (identical over two runs; a very slow runner can read them
-// low, speed.mjs), plus 10%, rounded up to a whole KiB. In bytes -> budget
-// in KiB:
+// low, speed.mjs), plus 10%, rounded up to a whole KiB; the playground's on
+// 2026-12-26, its scripts 82 487 bytes before the client, which it runs
+// whole, refused what it cannot read (docs/design/js-client.md#options). In
+// bytes -> budget in KiB:
 //
 //   page             total (budget)     script (budget)   stylesheet (budget)
 //   /                117761 (127)       10884 (12)        11227 (13)
 //   /docs/            77858 (84)         6150 (7)         11227 (13)
 //   /docs/fennecql    91796 (99)         6150 (7)         11227 (13)
-//   /playground      463031 (498)       82487 (89)        19864 (22)
+//   /playground      489582 (526)       91946 (99)        19864 (22)
 //   /download        206058 (222)        6150 (7)         11227 (13)
 //
 // When a budget fails, measure the page again (`node run.mjs` in this
@@ -38,7 +40,7 @@ const budgets = [
   ['^https?://[^/]+/$', 127, 12, 13],
   ['/docs/$', 84, 7, 13],
   ['/docs/fennecql$', 99, 7, 13],
-  ['/playground$', 498, 89, 22],
+  ['/playground$', 526, 99, 22],
   ['/download$', 222, 7, 13],
 ];
 

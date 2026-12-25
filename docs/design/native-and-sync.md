@@ -408,14 +408,30 @@ after the second
 ([access.md](access.md#expired-tokens)) -- a
 507 naming a tenant's quota and any other 4xx are a refusal put
 back (below). A
-replica reopened sends its queue before opening its streams. An update of
-an unanswered insert reaches the server's copy by its key as well
-(`fennec_ql::spans` keeps each statement's own text for the `/batch` lines,
-an insert rendered as the builders render it, every value a parameter); an
-insert the shape does not hold loses its temporary row once a stream passes
-the write's `Fennec-Seq`; a seed writes over and deletes the rest, keeping
-unanswered writes' rows, rather than clearing first (a row that stayed
-keeps its vector's node). A change with `"schema": true`, or rows naming a
+replica reopened sends its queue before opening its streams. An update or a
+delete naming an unanswered insert's temporary id, which the server never saw,
+reaches the server's copy by its key as well (`fennec_ql::spans` keeps each
+statement's own text for the `/batch` lines, an insert rendered as the builders
+render it, every value a parameter), in a line after its own: `id` in its
+filter and a number from 2^52 on beside it (`by_temporary`, the browser's
+`byTemporary`). Any other goes as it is written alone, the insert before it
+landed by then. Sent by the key beside every write that reached such a row, as
+both runners did up to 1.0.0-rc.1, the page's increment by another field landed
+twice -- its replica at 2, the server at 3 -- and behind an insert the server
+refused, or passed over, for a key another row holds, a write of either's
+reached that row. A `require` that reaches such a row is refused whatever names
+it, though one line would count it: tried lifted, a guarded edit behind an
+insert the server refused came back refused for its own reason, and the example
+board of `examples/collab` told a writer that someone else had edited a card
+nobody had. A patch that reads its row, `n + 1`, goes by the key in the text it
+came in, up to its filter (`unfiltered`), its parameters in their places; the
+core sent the first line alone, which finds nothing by such an id, and an app's
+increment was lost. A range over ids, `id > 5`, names none and finds the
+server's copy as it stands. An insert the shape does not hold loses its
+temporary row once a stream passes the write's `Fennec-Seq`; a seed writes over
+and deletes the rest, keeping unanswered writes' rows, rather than clearing
+first (a row that stayed keeps its vector's node). A change with `"schema":
+true`, or rows naming a
 field the replica has not got, has the collection made again from `GET
 /collections`, its rows kept in the fields left (`remake`), and the shape
 seeded whole (`Shape::fresh`): applied as they came, the rows of an alter
@@ -737,7 +753,7 @@ person was granted, or its server's token rotated.
 **The browser's sync and the native core are held to one scenario file.**
 Moving `FennecSync` onto `fennec_abi::sync` was measured at +21 KB brotli of
 the browser module, so the two are written apart, and
-`integrations/sync-scenarios.json` says what both do: 134 scenarios, each a
+`integrations/sync-scenarios.json` says what both do: 140 scenarios, each a
 script of shapes, app writes and server events -- a seed, a change, a
 stream dropped, the status each write's request is answered with, a seed
 past the horizon, a seed in parts and a stream dropped between them, the
@@ -769,7 +785,7 @@ in alphabetical order (the native runner's JSON sorts them, JavaScript
 keeps them as given); `<name>` binds a value made at run time -- a key, an
 `Idempotency-Key` -- and `@name` is a fixture. Where the platforms differ
 on purpose a scenario says why in `differs` and a step holds
-`expect_js`/`expect_native`; none does now. What is left between them is
+`expect_js`/`expect_native`. What is left between them is
 the platforms': a JS write's promise settles with the server's answer
 where a native write returns once kept, JS has `batch()` where a native
 text of several statements is one write, tabs elect a leader, and the
@@ -791,6 +807,43 @@ without which a page on another origin could not send the one or read the
 other. `fennec.js` grew 113.3 -> 132.5 KB, 31.1 -> 35.8 KB brotli -- 3.1 KB
 of it code, the rest the comments -- and the browser module did not change
 by a byte.
+
+*A shape's list quotes a text a server would read as another*
+(`sync::shape::listed`, `web/fennec.js`'s `listed`). A shape's `in` goes as
+`in.(open,new)`, which the server split at every comma: `in: ['Doe, Jane']`
+followed the rows of `Doe` and of `Jane` and none of its own, in both
+runners alike. Such a text goes in double quotes, `\` before each quote and
+backslash in it, which the server reads as PostgREST does
+([http.md](http.md#what-a-route-takes)). A server from before the quotes
+looks for a text with them on, and an app's clients meet it until it is
+upgraded, so a text is quoted only where that server read another of it
+anyway: one that holds a comma, one with a blank at an end, and the list's
+first where it begins with a bracket or its last where it ends with one,
+which that server cut off. This server reads another of three more, which
+are quoted for it: a text that begins with a quote; the empty text where it
+is all the list holds, `in.()` being a list of nothing; and the texts whose
+brackets do not pair in them where they read two ways, which it refuses --
+`f(a` before `b)`, one text or two, and `a)` before `(b`, a list and the
+next. Every other goes bare, as `Smith (Jr)` does before another text and
+`a) first` after one. fennec-http's
+`a_shapes_list_goes_between_the_releases` holds each release's lists to each
+release's reading, one scenario both runners to the same quotes, and
+`web/fennec.sync.test.js` a replica of a live server.
+
+*A shape's `like` is SQL's pattern, its `contains` and `~` a text anywhere*,
+as the query string's are, where all three were contains. The pattern is
+FennecQL's, with no escape, so both runners write a `\` before each `\` and
+`*` of it, which the query string would read as its own.
+
+*A text compared with a whole `json` field is the value JSON reads in it.* A
+shape of `{rank: '5'}` over `rank json` follows the rows of the number 5:
+the query string has no type to read `rank=eq.5` by, and a shape is written
+into one before the client has read the server's schema. Written `"5"` it
+would be the text there and, over a `text` field, a text with quotes. Left
+so and said on the page: quoting it takes the schema at every stream's
+opening in both runners, and a replica kept under the old filter would go on
+from its cursor with the other rows in it; such a field nearly always holds
+an object, and a path into one is no shape's filter.
 
 ## Seeds in parts
 

@@ -398,12 +398,15 @@ fn a_guarded_read_plans_as_the_server_tokens() {
     let put_people = format!("put people [{}]", people.join(","));
     let n = start(
         "files read where level <= $jwt.clearance\n\
-         people read where name >= $jwt.from\n",
+         people read where name >= $jwt.from\n\
+         fixed read where level <= 5\n",
         &[
             "create collection files (name text, level int @sorted)",
             &put_files,
             "create collection people (name text @sorted)",
             &put_people,
+            "create collection fixed (name text, level int @sorted)",
+            &put_files.replace("files", "fixed"),
         ],
     );
     let clearance = n.token(r#"{"clearance":5}"#);
@@ -416,6 +419,9 @@ fn a_guarded_read_plans_as_the_server_tokens() {
             &clearance,
         ),
         ("get people where name >= \"n01995\"", "get people", &from),
+        // A value the rule writes, held as a claim is.
+        ("get fixed where level <= 5", "get fixed", &from),
+        ("get fixed where level <= 5 count", "get fixed count", &from),
     ] {
         let (root, scoped) = (n.plan(ROOT, root), n.plan(token, scoped));
         assert!(root.contains("the ordered index on"), "{root}");
@@ -752,6 +758,183 @@ fn a_deny_list_over_an_ordered_rule_holds_out_what_main_did() {
         n.rows(min, "get shown select body order id"),
         r#"[{"body":"no"}]"#
     );
+}
+
+/// A value the rule writes is held as a claim of its kind is: quoted, `level
+/// <= '3'` was below every int's rank and read every row, and a year alone,
+/// which reads as no time, was past every time. To read, to delete and to
+/// insert, over a declared field, a path and a call.
+#[test]
+fn a_rule_ordering_by_a_value_of_another_kind_gives_no_row() {
+    let rows = "[{level: 1, at: \"2020-05-01\", tier: \"a\", meta: {level: 1}}, \
+                {level: 9, at: \"2022-05-01\", tier: \"b\", meta: {level: 9}}, \
+                {meta: {level: \"x\"}}]";
+    let one = "{level: 2, at: \"2020-01-01\", tier: \"c\", meta: {level: 2}}";
+    // Each: its collection, the rule, how many of the rows it gives and
+    // whether `one` is a row it lets in. The row with no `level` passes the
+    // `not`, as `not (level > 3)` lets it through.
+    let rules = [
+        ("quoted", "level <= '3'", 0, false),
+        ("bare", "level <= 3", 1, true),
+        ("turned", "'3' >= level", 0, false),
+        ("negated", "not (level > '3')", 1, false),
+        ("year", "at < '2021'", 0, false),
+        ("day", "at < '2021-01-01'", 1, true),
+        ("rank", "tier >= 5", 0, false),
+        ("word", "tier >= 'b'", 1, true),
+        ("path", "meta.level <= '3'", 0, false),
+        ("deep", "meta.level <= 3", 1, true),
+        ("called", "coalesce(level, 0) <= '3'", 0, false),
+    ];
+    let (mut policy, mut setup) = (String::new(), Vec::new());
+    for (c, rule, ..) in rules {
+        policy.push_str(&format!("{c} read,insert,delete where {rule}\n"));
+        let fields = "level int @sorted, at timestamp, tier text, meta json";
+        setup.push(format!("create collection {c} ({fields})"));
+        setup.push(format!("put {c} {rows}"));
+    }
+    let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
+    let n = start(&policy, &setup);
+    let t = n.token(r#"{"sub":"alice"}"#);
+    for (c, rule, given, lets_in) in rules {
+        let count = n.query(&t, &format!("get {c} count")).1;
+        assert_eq!(count, format!(r#"[{{"count":{given}}}]"#), "{rule}");
+        let (status, body) = n.query(&t, &format!("del {c} where id > 0"));
+        let gone = format!(r#"{{"affected":{given}}}"#);
+        assert_eq!((status, body), (200, gone), "{rule}");
+        let (status, body) = n.query(&t, &format!("insert {c} {one}"));
+        assert_eq!(status, if lets_in { 200 } else { 403 }, "{rule}: {body}");
+    }
+}
+
+/// Denied by a claim of another kind, a rule gives none of the rows it was
+/// to deny among, but those with no value, which it gives written out:
+/// `level != $jwt.c`, the claim `"3"`, let every row through, the 3s among
+/// them. In a `!=`, in an `=` under a `not` and of a list's values. A value
+/// the rule writes itself is compared as it is written, which the start logs
+/// (fennec-server's `tests/calls.rs`).
+#[test]
+fn a_rule_denying_by_a_claim_of_another_kind_gives_no_value() {
+    let rows = "[{level: 1, at: \"2020-05-01\", tier: \"a\", gone: false, meta: {level: 1}}, \
+                {level: 3, at: \"2021-01-01\", tier: \"3\", gone: true, meta: {level: 3}}, \
+                {meta: {level: \"x\"}}]";
+    let one = "{level: 2, at: \"2020-01-01\", tier: \"c\", gone: false, meta: {level: 2}}";
+    // Each: the rule, a value for its `@`, how many of the rows it gives,
+    // the one with no `level` among them, and whether it lets `one` in.
+    let rules = [
+        ("level != @", "\"3\"", 1, false),
+        ("level != @", "3", 2, true),
+        ("@ != level", "\"3\"", 1, false),
+        ("not (level = @)", "\"3\"", 1, false),
+        ("not (level = @)", "3", 2, true),
+        ("level not in [@, 4]", "\"3\"", 1, false),
+        ("level not in [@, 4]", "3", 2, true),
+        ("gone != @", "1", 1, false),
+        ("gone != @", "true", 2, true),
+        ("at != @", "\"2021\"", 1, false),
+        ("at != @", "\"2021-01-01\"", 2, true),
+        ("tier != @", "3", 1, false),
+        ("tier != @", "\"3\"", 2, true),
+        ("meta.level != @", "\"3\"", 1, false),
+        ("meta.level != @", "3", 1, true),
+        ("meta.level not in [@]", "3", 1, true),
+    ];
+    let (mut policy, mut setup, mut claims) = (String::new(), Vec::new(), Vec::new());
+    for (i, (rule, value, ..)) in rules.iter().enumerate() {
+        let claimed = format!("$jwt.c{i}");
+        claims.push(format!("\"c{i}\":{value}"));
+        for (c, value) in [("w", *value), ("c", &claimed)] {
+            let rule = rule.replace('@', value);
+            policy.push_str(&format!("{c}{i} read,insert,delete where {rule}\n"));
+            let fields = "level int, at timestamp, tier text, gone bool, meta json";
+            setup.push(format!("create collection {c}{i} ({fields})"));
+            setup.push(format!("put {c}{i} {rows}"));
+        }
+    }
+    let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
+    let n = start(&policy, &setup);
+    let t = n.token(&format!("{{{}}}", claims.join(",")));
+    let counted = |token: &str, sql: &str| n.query(token, sql).1;
+    for (i, (rule, value, given, lets_in)) in rules.into_iter().enumerate() {
+        let said = format!("{rule} {value}");
+        let written = rule.replace('@', value);
+        assert_eq!(
+            counted(&t, &format!("get w{i} count")),
+            counted(ROOT, &format!("get w{i} where {written} count")),
+            "{said}"
+        );
+        let count = counted(&t, &format!("get c{i} count"));
+        assert_eq!(count, format!(r#"[{{"count":{given}}}]"#), "{said}");
+        let (status, body) = n.query(&t, &format!("del c{i} where id > 0"));
+        let gone = format!(r#"{{"affected":{given}}}"#);
+        assert_eq!((status, body), (200, gone), "{said}");
+        let (status, body) = n.query(&t, &format!("insert c{i} {one}"));
+        assert_eq!(status, if lets_in { 200 } else { 403 }, "{said}: {body}");
+    }
+}
+
+/// A rule's list of numbers is read as written, as a statement's is over a
+/// point, a list and a json field: read into a vector's `f32`s, the server
+/// started and refused every read and write held to the rule, 0.2.0 too.
+/// Beside a vector field it is those `f32`s, of a row read, written or shown.
+#[test]
+fn a_rule_s_list_of_numbers_is_read_as_written() {
+    let rules = [
+        "distance(loc, [13, 38]) <= 1000",
+        "loc = [13, 38]",
+        "tags = [16777217, 2]",
+        "meta.at = [16777217, 2.5]",
+        "[1, 3] has level",
+        "cosine(vec, [1, 0]) > 0.5",
+        "vec = [1, 0]",
+        "not ([0, 1] = vec)",
+        "vec != [0, 1] and level > 0",
+        "vec in ([1, 0], [2, 2])",
+    ];
+    let (mut policy, mut setup) = (String::new(), Vec::new());
+    for (i, rule) in rules.iter().enumerate() {
+        policy.push_str(&format!("c{i} read,insert where {rule}\n"));
+        let fields = "loc geo, tags [int], meta json, level int, vec vector<2>";
+        setup.push(format!("create collection c{i} ({fields})"));
+    }
+    let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
+    let n = start(&policy, &setup);
+    let t = n.token(r#"{"sub":"u"}"#);
+    for (i, rule) in rules.iter().enumerate() {
+        let (status, body) = n.query(
+            ROOT,
+            &format!(
+                "put c{i} [{{loc: [13, 38], tags: [16777217, 2], meta: {{at: [16777217, 2.5]}}, \
+                 level: 1, vec: [1, 0]}}, {{loc: [14, 39], tags: [16777216, 2], \
+                 meta: {{at: [16777216, 2.5]}}, level: 2, vec: [0, 1]}}]"
+            ),
+        );
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = n.query(&t, &format!("get c{i} select id"));
+        assert_eq!((status, body.as_str()), (200, r#"[{"id":1}]"#), "{rule}");
+        for (at, status) in [("16777217", 200), ("16777216", 403)] {
+            let (loc, level, vec) = match status {
+                200 => ("[13, 38]", 3, "[1, 0]"),
+                _ => ("[14, 39]", 2, "[0, 1]"),
+            };
+            let row = format!(
+                "insert c{i} {{loc: {loc}, tags: [{at}, 2], meta: {{at: [{at}, 2.5]}}, \
+                 level: {level}, vec: {vec}}}"
+            );
+            let (given, body) = n.query(&t, &row);
+            assert_eq!(given, status, "{rule}: {body}");
+        }
+    }
+    let n = start(
+        "c read(level) where vec = [1, 0]\nc read(tags)\n",
+        &[
+            "create collection c (tags [int], level int, vec vector<2>)",
+            "put c [{level: 1, vec: [1, 0]}, {level: 2, vec: [0, 1]}]",
+        ],
+    );
+    let (status, body) = n.query(&n.token(r#"{"sub":"u"}"#), "get c select level");
+    let shown = r#"[{"level":1},{"level":null}]"#;
+    assert_eq!((status, body.as_str()), (200, shown));
 }
 
 /// Forms that hold no row of another kind: a claim against a claim,

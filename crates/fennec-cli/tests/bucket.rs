@@ -50,7 +50,12 @@ struct Primary {
 }
 
 fn primary(file: &Path) -> Primary {
-    let (mut db, feed) = replication::open(file.to_str().unwrap(), 8 << 20).unwrap();
+    primary_keeping(file, 8 << 20)
+}
+
+/// [`primary`], keeping `buffer` bytes of writes for an archiver behind.
+fn primary_keeping(file: &Path, buffer: usize) -> Primary {
+    let (mut db, feed) = replication::open(file.to_str().unwrap(), buffer).unwrap();
     db.fork(fresh_id()).unwrap();
     let db = Arc::new(RwLock::new(db));
     let cfg = Config {
@@ -594,6 +599,78 @@ fn archive_verify_restore_prune_over_a_bucket() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// An archiver stopped, its primary's writes past what it keeps for one, and
+/// the archiver started again: it goes on from an image, and the line it
+/// leaves verifies, naming the changes it lacks as a directory's does, and
+/// restores to the last change before them. The segment before the gap was
+/// refused from then on -- "its writes end at change 3, where the line says
+/// 41" -- by every verify, and by every restore to a change it held.
+#[test]
+fn a_line_whose_archiver_was_away_verifies_and_restores_before_the_gap() {
+    let d = scratch("away");
+    let s = store();
+    let p = primary_keeping(&d.join("p.fennec"), 512);
+    let line = s.url("away");
+    p.exec("create collection notes (n int)");
+    let a = Archiver::start(&s, &p.url, &line, &[]);
+    a.said("holding generation 1");
+    line_reaches(&s, "away", p.seq());
+    for n in 1..=2 {
+        p.exec(&format!("put notes {{n: {n}}}"));
+        line_reaches(&s, "away", p.seq());
+    }
+    assert_eq!(a.stop(), 0);
+    let before = p.seq();
+    for n in 3..=40 {
+        p.exec(&format!("put notes {{n: {n}}}"));
+    }
+    let image = p.seq();
+    let a = Archiver::start(&s, &p.url, &line, &[]);
+    line_reaches(&s, "away", image);
+    p.exec("put notes {n: 41}");
+    line_reaches(&s, "away", p.seq());
+    assert_eq!(a.stop(), 0);
+    let images = s.keys().iter().filter(|k| k.contains("/image-")).count();
+    assert_eq!(images, 2, "{:?}", s.keys());
+
+    let (code, text) = run(&s, &["verify", &line]);
+    assert_eq!(code, 0, "{text}");
+    let gap = format!(
+        "changes {} to {image} are in no segment: no restore to a moment among them",
+        before + 1
+    );
+    assert!(text.contains(&gap), "{text}");
+    let restore = |to: u64| {
+        let out = d.join(format!("to-{to}.fennec"));
+        let to = to.to_string();
+        let (code, text) = run(
+            &s,
+            &["restore", &line, out.to_str().unwrap(), "--to-change", &to],
+        );
+        (code, text, out)
+    };
+    for (to, notes) in [(before, 2), (image, 40), (p.seq(), 41)] {
+        let (code, text, out) = restore(to);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(restored_ns(&out), (1..=notes).collect::<Vec<_>>());
+    }
+    let (code, text, out) = restore(before + 2);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains(&format!("the line lacks change {}:", before + 1))
+            && text.contains(&format!("with --to-change {before})")),
+        "{text}"
+    );
+    let named = out.file_name().unwrap().to_string_lossy().into_owned();
+    let left: Vec<String> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(&named))
+        .collect();
+    assert!(left.is_empty(), "a refused restore left {left:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The archiver's image beside its stream comes on a connection of its
 /// own: where another database answers at the primary's address while the
 /// stream stays on the one the line holds, that image is not put, and the
@@ -687,6 +764,31 @@ fn a_backup_goes_into_an_object_or_a_line_and_is_restored_from_either() {
         assert_eq!(code, 0, "{text}");
         assert_eq!(restored_ns(&out), vec![1, 2, 3]);
         assert_eq!(fetched(&d), Vec::<String>::new());
+        if sealed {
+            continue;
+        }
+        // In the clear, and `--key-file` says it is sealed: refused, where
+        // the key was passed over. The variable, a machine's for its
+        // archives, says nothing of this object.
+        let again = d.join("again.fennec");
+        let args = ["restore", url, again.to_str().unwrap()];
+        let (code, text) = run(&s, &[&args[..], &["--key-file", k]].concat());
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains(&format!(
+                "--key-file opens a sealed file, and {url} is not one"
+            )),
+            "{text}"
+        );
+        assert!(!again.exists());
+        assert_eq!(fetched(&d), Vec::<String>::new());
+        let done = fennec_cmd(&s)
+            .env("FENNEC_KEY_FILE", k)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+        assert_eq!(restored_ns(&again), vec![1, 2, 3]);
     }
     // Into a line that holds nothing: a generation of its own, ended at
     // the image, which a restore starts from and an archiver goes on from.
@@ -825,6 +927,21 @@ fn every_refusal_of_the_line_comes_before_a_lock_or_a_request() {
             "--s3-endpoint",
         ),
         (vec!["restore", "dir", "s3://bucket/out"], "on this machine"),
+        // One backup holds one moment, and gave the whole of it for any.
+        (
+            vec![
+                "restore",
+                "s3://bucket/b/x.fennec",
+                o,
+                "--to",
+                "2026-01-01T00:00:00Z",
+            ],
+            "s3://bucket/b/x.fennec is one backup, restored whole",
+        ),
+        (
+            vec!["restore", "s3://bucket/b/x.fennec", o, "--to-change", "2"],
+            "s3://bucket/b/x.fennec is one backup, restored whole",
+        ),
         (
             vec!["restore", "s3://bucket/x", o, "--s3-endpoint", "ftp://h"],
             "no http:// or https://",
@@ -1166,6 +1283,16 @@ fn the_shell_archives_a_nodes_tenants_into_a_bucket() {
         restored_ns(&then.join("acme.fennec")),
         (1..=5).collect::<Vec<_>>()
     );
+    // Before the first of them, none is restored: a failure.
+    let none = d.join("none");
+    let to = ["--to", "2001-01-01T00:00:00Z"];
+    let args = ["restore", "--tenants", &root, none.to_str().unwrap()];
+    let (code, text) = run(&s, &[&args[..], &to].concat());
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("every tenant was passed over, none restored"),
+        "{text}"
+    );
 
     // One tenant's line alone: the first, said not to be its newest.
     let first = d.join("first.fennec");
@@ -1267,7 +1394,13 @@ fn a_root_given_another_node_is_refused_until_told_it_moved() {
     );
     let a = Archiver::start(&s, &y, &root, &["--tenants", "--node-moved"]);
     a.said("told it moved");
-    line_reaches(&s, "moved/acme", tenant_seq(&ay));
+    // Another database under the name, whatever the operator said: a line of
+    // its own, the first left as it stood.
+    line_reaches(&s, "moved/acme.000002", tenant_seq(&ay));
+    assert_eq!(
+        line_end(&line, &View::read(&line).unwrap()).unwrap().0,
+        tenant_seq(&ax)
+    );
     assert_eq!(a.stop(), 0);
     // A directory's root, by its `archiving.node`.
     let dir = d.join("dir-root");

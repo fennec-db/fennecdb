@@ -410,10 +410,85 @@ void main() {
     expect(await shelf.where('lang', 'en').count(), 2);
     expect((await shelf.order('year').first())?['title'], 'Dunes');
     expect(await shelf.near('embed', v).limit(1).explain(), isNotEmpty);
+    // Bare, the `or` of the raw took the English rows with the Turkish one.
+    expect(await shelf.where('lang', 'tr').where(Cond.raw('year = ? or year = ?', [2023, 2021])).count(), 1);
+    // `D%` is what begins with a D; `contains` finds the text anywhere.
+    for (final (op, text, n) in [
+      ('like', 'D%', 1),
+      ('like', 'd%', 0),
+      ('contains', 'D%', 0),
+      ('contains', 'D', 1),
+      ('~', 'u', 2)
+    ]) {
+      expect(await shelf.where('title', op, text).count(), n, reason: '$op $text');
+    }
+    // A limit picks the rows an ungrouped aggregate folds, so the one `first`
+    // added counted one row of three; one the caller wrote stays theirs.
+    final folded = shelf.select(['count(*)', 'sum(year)']);
+    expect(await folded.first(), {'count': 3, 'sum(year)': 6068});
+    expect(await folded.order('year', 'desc').limit(2).first(), {'count': 2, 'sum(year)': 4047});
+    expect(await shelf.select(['lang', 'count(*)']).group('lang').order('lang').first(), {'lang': 'en', 'count': 2});
     expect(await shelf.where('lang', 'tr').update({'year': 2025}), 1);
     expect(() => shelf.delete(), throwsA(isA<FennecException>()));
     expect(await shelf.where('year', '<', 2022).delete(), 1);
     expect(await shelf.delete(all: true), 2);
+    await db.close();
+  });
+
+  // The list of the fields a user may see, empty, showed them all.
+  test('select of an empty list is refused', () {
+    final docs = Query.from('docs').select(['title']);
+    for (final made in [() => docs.select([]), () => docs.lookup('notes', on: 'doc_id', select: [])]) {
+      expect(
+          made,
+          throwsA(isA<FennecException>().having(
+              (e) => e.message, 'message', "select names the fields it answers, one at least: '*' is every one")));
+    }
+    expect(docs.select(['*']).toFennecQL().text, 'get docs');
+  });
+
+  // Inside a value there is no text for it to be, nor as a filter's: each is
+  // refused by the word a caller wrote, by the builder and by a run's
+  // parameters, and nothing is written.
+  test("what is the statement's text is no value", () async {
+    final db = await Fennec.memory();
+    await db.execute('create collection docs (n int, at timestamp, meta json)');
+    final docs = db.from('docs');
+    expect(await docs.insert({'id': 1, 'n': 1}), 1);
+    final kept = await db.query('get docs');
+    for (final (v, what) in <(Object, String)>[
+      (Computed.expr('now()'), 'an expr() where a plain value goes'),
+      (Computed.countDistinct('n').as('c'), 'an expr() where a plain value goes'),
+      (Computed.inc(1), 'an inc() where a plain value goes'),
+      (Cond.raw('n = 1'), 'a condition where a plain value goes'),
+      (Param(1), 'a param() inside a value'),
+      (Query.from('docs'), "a query is one only as an `in`'s list"),
+    ]) {
+      final refused = throwsA(isA<FennecException>()
+          .having((e) => e.message, 'message', 'this object cannot be used as a fennecdb value ($what)'));
+      for (final (i, make) in <Future<Object?> Function()>[
+        () async => docs.toInsert({
+              'meta': [v]
+            }),
+        () async => docs.where('id', 1).toUpdate({
+              'meta': {'at': v}
+            }),
+        () async => docs.where('at', '=', [v]).toDelete(),
+        () async => Call('stamp', args: {
+              'at': [v]
+            }),
+        () => db.run('put docs {id: 1, meta: \$1}', [v]),
+        () => db.run('put docs \$1', [
+              [
+                {'id': 1, 'meta': v}
+              ]
+            ]),
+      ].indexed) {
+        await expectLater(make, refused, reason: '$what $i');
+      }
+    }
+    expect(await db.query('get docs'), kept);
+    expect(await docs.where('id', 1).update({'n': Computed.inc(1), 'at': Computed.expr('now()')}), 1);
     await db.close();
   });
 

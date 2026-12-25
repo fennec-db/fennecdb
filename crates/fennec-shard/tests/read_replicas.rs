@@ -1914,13 +1914,37 @@ fn a_read_replica_s_record_goes_only_with_its_copy() {
         "",
     );
     assert_eq!(status, 201, "{body}");
+    // By `?forget` alone: `?forget=false` let go of the record too, and the
+    // copy followed on with nothing to stop it, a deleted tenant's rows read
+    // there. Nor in the body, where it was passed over.
+    let target = "/_shard/tenants/acme/read-replicas/us";
+    for (query, sent, why) in [
+        ("?forget=false", "", "`forget` takes no value"),
+        ("?forget=true", "", "`forget` takes no value"),
+        (
+            "?force",
+            "",
+            "a read replica's DELETE takes `forget` alone, not `force`",
+        ),
+        (
+            "",
+            r#"{"forget":true}"#,
+            "a read replica's DELETE takes `forget` in its query string, not in its body",
+        ),
+    ] {
+        let (status, body) = shard(w.primary, "DELETE", &format!("{target}{query}"), sent);
+        assert_eq!(status, 400, "{query} {sent}: {body}");
+        assert!(body.contains(why), "{query} {sent}: {body}");
+    }
+    let (status, body) = shard(w.primary, "PUT", target, r#"{"node":"us1"}"#);
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("takes no query string and no body"), "{body}");
+    let (_, list) = shard(w.primary, "GET", "/_shard/tenants/acme/read-replicas", "");
+    assert!(list.contains("us1"), "{list}");
+    let (_, names) = admin(us1, "drop-us1", "GET", "/_admin/tenants", "");
+    assert!(names.contains("acme"), "{names}");
     w.links[2].cut();
-    let (status, body) = shard(
-        w.primary,
-        "DELETE",
-        "/_shard/tenants/acme/read-replicas/us?forget",
-        "",
-    );
+    let (status, body) = shard(w.primary, "DELETE", &format!("{target}?forget"), "");
     assert_eq!(status, 204, "{body}");
     let (_, list) = shard(w.primary, "GET", "/_shard/tenants/acme/read-replicas", "");
     assert!(list.contains(r#""read_replicas":[]"#), "{list}");
@@ -3721,8 +3745,8 @@ fn a_marked_read_whose_body_the_replica_does_not_read_goes_home_by_the_replica_t
     w.tenant("a");
     w.us_link.hang();
     // 24 MB, past loopback's buffers on both ends; the node takes 64.
-    let pad = "x".repeat(24 << 20);
-    let body = format!(r#"{{"query":"get notes select body","pad":"{pad}"}}"#);
+    let pad = " ".repeat(24 << 20);
+    let body = format!(r#"{{"query":"get notes select body{pad}"}}"#);
     // A client of its own: `request`'s refusal would print the body.
     let mut s = TcpStream::connect(("127.0.0.1", w.port)).unwrap();
     s.set_read_timeout(Some(UPSTREAM)).unwrap();

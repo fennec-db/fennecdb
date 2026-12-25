@@ -17,7 +17,13 @@ the primary's status saying which it waits for now (`waited`,
 process's, `SENT_WAITS_OUT`, never its open tenants' summed), read off
 what the wait keeps, a write's way adding only a timed-out wait's count; a
 promotion halts the follower before it forks, and a following database
-refuses writes (`Error::ReadOnly`). The follower's session looks at a halt
+refuses writes (`Error::ReadOnly`). `POST /_replication/promote` reads
+nothing past its path and refuses what is sent there (400, `promoting`),
+nothing taking a promotion back; a tenant's, and a follow, come from a
+router, upgraded before its nodes: a member they do not know is passed
+over, one they do of another kind refused (`admin::members`,
+[what a route takes](../../../../docs/design/router.md#what-an-admin-route-takes)).
+The follower's session looks at a halt
 before each message it reads, as an archiver's does, never at the
 socket's cut alone: on Windows a cut ends only a read already waiting. A
 panic in a session is its failure (`Follower::session_caught`), one
@@ -88,8 +94,13 @@ whatever the stream does that can block sets `Sender::held` first, which
 no durable write waits for; a sync waits for no stream
 (`replication::unwaited`). Whatever makes, installs, deletes, promotes or
 makes a tenant follow touches the stream, and an image on a history not
-leading from an archive's end never lands among its changes
-(`archive::Took::Diverged`).
+leading from an archive's end never lands among its changes, the stream's
+(`archive::Took::Diverged`) or a backup's (`Archive::leads`), nor another
+database's after them, told by its lineage's first id wherever an archive is
+kept (`Took::judge`). A root that
+holds neither a line nor its node's name is none, never one of no tenants
+(`node_archive::root_lines`), and no directory is a root and one database's
+archive both (`Archive::no_root`, `node_archive::no_databases`).
 
 **[`/_changes` reads the writes on disk, documents and all](../../../../docs/design/replication.md#change-data-capture)**
 (`Database::changes_in`): only what an fsync covered, never with writes

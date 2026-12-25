@@ -28,8 +28,9 @@ impl Code {
             }
             Code::Failed => {
                 "a failure: the file could not be opened or its history settled, a file's server \
-                 could not have its HTTP port, or what runs beside the database stopped it (the \
-                 listener, --follow's mirror, the scheduler); --ping: no server answered"
+                 could not have its HTTP port, what runs beside the database stopped it (the \
+                 listener, --follow's mirror, the scheduler), or the final sync failed, a file's \
+                 or a tenant's of a node; --ping: no server answered"
             }
             Code::Refused => {
                 "refused at the start: a flag, its value or what they configure, a --user it could \

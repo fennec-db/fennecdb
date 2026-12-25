@@ -47,7 +47,7 @@ from llama_index.core.vector_stores.utils import (
     node_to_metadata_dict,
 )
 
-from fennecdb import Client, FennecError, placeholders
+from fennecdb import Client, FennecError, _listed, _only, _whole, placeholders
 
 __all__ = ["FennecVectorStore"]
 
@@ -110,6 +110,15 @@ class FennecVectorStore(BasePydanticVectorStore):
                 raise ValueError(f"not a metadata field this store can index: {name!r}")
             if ty not in _TYPES:
                 raise ValueError(f"{name}: a field is one of {sorted(_TYPES)}, not {ty!r}")
+        # The base class drops a name it has no field for: two stores given
+        # `collection_name` shared the one collection of the default. A dump
+        # says its class.
+        stray = {k: v for k, v in kwargs.items() if k != "class_name" and k not in type(self).model_fields}
+        _only(
+            "FennecVectorStore",
+            "collection, url, token, metric, metadata_fields, client, quant and full_text",
+            stray,
+        )
         super().__init__(
             collection=collection,
             url=url,
@@ -135,6 +144,8 @@ class FennecVectorStore(BasePydanticVectorStore):
     def add(self, nodes: Sequence[BaseNode], **kwargs: Any) -> List[str]:
         """Writes the nodes; a node id already there is replaced, the old
         row out and the new one in as one batch under one write lock."""
+        # `kwargs` stays open: an index hands what its `insert` was given to
+        # the transformations it runs first and then here, all of it.
         nodes = list(nodes)
         if not nodes:
             return []
@@ -172,6 +183,7 @@ class FennecVectorStore(BasePydanticVectorStore):
 
     def delete(self, ref_doc_id: str, **delete_kwargs: Any) -> None:
         """Deletes every node of a document."""
+        _only("delete", "ref_doc_id", delete_kwargs, ": nothing was deleted")
         self._run(f"del {self.collection} where ref_doc_id = $1", [ref_doc_id])
 
     def delete_nodes(
@@ -181,10 +193,16 @@ class FennecVectorStore(BasePydanticVectorStore):
         **delete_kwargs: Any,
     ) -> None:
         """Deletes these nodes, or those the filters pass. Given neither it
-        deletes nothing: everything is `clear`, and asked for by name."""
+        deletes nothing: everything is `clear`, and asked for by name --
+        never by filters that hold no condition, which every node passes."""
+        _only("delete_nodes", "node_ids and filters", delete_kwargs, ": nothing was deleted")
         if node_ids is None and filters is None:
             return
         where, params = self._where(node_ids, None, filters, first=1)
+        if not where:
+            raise ValueError(
+                "delete_nodes: the filters hold no condition, which is every node: clear() deletes them all"
+            )
         self._run(f"del {self.collection}{where}", params)
 
     def clear(self) -> None:
@@ -209,6 +227,7 @@ class FennecVectorStore(BasePydanticVectorStore):
         return [self._node(r) for r in rows]
 
     def query(self, query: VectorStoreQuery, **kwargs: Any) -> VectorStoreQueryResult:
+        _only("query", "a VectorStoreQuery", kwargs)
         mode = query.mode
         if mode not in (VectorStoreQueryMode.DEFAULT, *_WORDS):
             raise NotImplementedError(f"query mode {mode} is not supported")
@@ -229,7 +248,7 @@ class FennecVectorStore(BasePydanticVectorStore):
         rows = self._run(
             f"get {self.collection} select node_id, content, metadata{where} "
             f"{rank} limit ${len(ahead) + len(params) + 1}",
-            [*ahead, *params, int(query.similarity_top_k)],
+            [*ahead, *params, _whole(query.similarity_top_k, "similarity_top_k")],
         )
         return VectorStoreQueryResult(
             nodes=[self._node(r) for r in rows],
@@ -246,7 +265,7 @@ class FennecVectorStore(BasePydanticVectorStore):
             return "match content $1", [query.query_str]
         if query.mode == VectorStoreQueryMode.HYBRID:
             depth = query.hybrid_top_k or query.sparse_top_k
-            deep = f" candidates {int(depth)}" if depth else ""
+            deep = f" candidates {_whole(depth, 'hybrid_top_k, or sparse_top_k,')}" if depth else ""
             return f"match content $1 near embedding $2 fuse{deep}", [query.query_str, vector]
         return "near embedding $1", [vector]
 
@@ -285,11 +304,12 @@ class FennecVectorStore(BasePydanticVectorStore):
         first: int,
     ) -> tuple[str, list]:
         terms, params = [], []
-        for field, values in (("node_id", node_ids), ("ref_doc_id", doc_ids)):
+        for field, what, values in (("node_id", "node_ids", node_ids), ("ref_doc_id", "doc_ids", doc_ids)):
             if values is not None:
+                values = _listed(values, f"{what} is")
                 n = first + len(params)
                 terms.append(f"{field} in [{placeholders(n, len(values))}]")
-                params += list(values)
+                params += values
         if filters is not None and filters.filters:
             terms.append(self._filters(filters, params, first))
         if not terms:
@@ -319,7 +339,7 @@ class FennecVectorStore(BasePydanticVectorStore):
             params.append(f.value)
             return f"{f.key} {_COMPARE[f.operator]} ${first + len(params) - 1}"
         if f.operator in (FilterOperator.IN, FilterOperator.NIN):
-            values = list(f.value)
+            values = _listed(f.value, f"{f.key}: {f.operator.value} takes")
             n = first + len(params)
             params += values
             term = f"{f.key} in [{placeholders(n, len(values))}]"

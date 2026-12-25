@@ -1166,9 +1166,9 @@ a compact*).
 `compat.yml` drives steps 2 and 3 with
 the last release's `fennec-server` and `fennec` and its router -- built
 from the release's tag with its `Cargo.lock` by the tree's toolchain, a
-debug build, since no release publishes one -- weekly and on every
-release tag: a router restarted, then a standby's node, then its
-primary's, under durable writes, waiting on the condition above before
+debug build, since no release publishes one -- and with 0.2.0's, weekly
+and on every release tag: a router restarted, then a standby's node, then
+its primary's, under durable writes, waiting on the condition above before
 each node, every acknowledged write read back from both nodes and none the
 router said it did not send landed. A file 0.2.0 wrote holding a value
 1.x does not read whole is RELEASING.md's *The first 1.x release's notes*.
@@ -1407,8 +1407,8 @@ by the same address (`FENNEC_NODE_URL`, the same host and port): **a root
 follows one node**, and an archiver given another address than the one the
 root's last holder followed archives nothing, says both addresses in its
 journal and exits 2, which stops the unit rather than restarting it
-(`RestartPreventExitStatus=2`): another node's tenant of a name the root
-holds would be taken as that tenant's line going on. When the node itself
+(`RestartPreventExitStatus=2`): another node's tenants would take the place
+of those the root holds, their lines ended or noted gone. When the node itself
 answers at a new address -- a new machine given its disk, a new name or IP
 -- stop the node's archiver on every machine first, the one holding the
 root last: one left running follows the old address, and a standby takes

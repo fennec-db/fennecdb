@@ -2695,6 +2695,175 @@ fn a_rule_over_a_path_checks_writes_by_the_path() {
     );
 }
 
+/// A rule reading a field its collection does not hold refuses a write as
+/// it refuses a read, 404 naming the field: read as `null`, `ownr != 'ann'`
+/// let in the row it was to keep out, and nothing ever said so of a rule
+/// granting `insert` alone. A field the row leaves out is `null`, as it was.
+#[test]
+fn a_write_under_a_rule_naming_no_field_is_refused_as_a_read_is() {
+    let n = start_with(
+        "notes read,write where ownr != 'ann'\n\
+         docs  insert     where lockd is null\n\
+         tags  insert     where not (ownr = 'ann')\n\
+         metas insert     where title.owner != 'ann'\n\
+         logs  read,write where owner != 'ann' and meta.team is null\n\
+         moves read\n\
+         moves update     where new.stat = 'done'\n",
+        &[
+            "create collection notes (owner text)",
+            "create collection docs (locked bool)",
+            "create collection tags (owner text)",
+            "create collection metas (title text)",
+            "create collection logs (owner text, meta json)",
+            "create collection moves (state text)",
+            "put notes {owner: \"bob\"}",
+            "put moves {state: \"new\"}",
+        ],
+    );
+    let bob = n.token(r#"{"sub":"bob"}"#);
+    let said = |sql: &str| n.query(&bob, sql);
+    let missing = |field: &str, c: &str| {
+        let error = format!(r#"{{"error":"field `{field}` in collection `{c}`"}}"#);
+        (404, error)
+    };
+    assert_eq!(
+        said("insert notes {owner: \"ann\"}"),
+        missing("ownr", "notes")
+    );
+    assert_eq!(said("get notes").0, 404);
+    assert_eq!(said("insert docs {locked: true}"), missing("lockd", "docs"));
+    assert_eq!(
+        said("insert tags {owner: \"ann\"}"),
+        missing("ownr", "tags")
+    );
+    assert_eq!(said("set moves {state: \"x\"}"), missing("stat", "moves"));
+    let (status, body) = said("insert metas {title: \"a\"}");
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("`title.owner` is a path"), "{body}");
+    for (c, held) in [("notes", 1), ("docs", 0), ("tags", 0), ("metas", 0)] {
+        let count = n.query(ROOT, &format!("get {c} count")).1;
+        assert_eq!(count, format!(r#"[{{"count":{held}}}]"#), "{c}");
+    }
+    let state = n.query(ROOT, "get moves select state").1;
+    assert_eq!(state, r#"[{"state":"new"}]"#);
+    // Left out of the row, a field and a path of a json one are `null`.
+    assert_eq!(said("insert logs {meta: {}}").0, 200);
+    assert_eq!(said("insert logs {owner: \"bob\"}").0, 200);
+    assert_eq!(said("insert logs {owner: \"ann\"}").0, 403);
+    assert_eq!(said("insert logs {meta: {team: 1}}").0, 403);
+}
+
+/// A field a rule fixes is filled in where a row leaves it out, a path into
+/// a json field too, and never written over: `meta: {owner: "bob"}` was
+/// stored as the token's own, answered 200, where a plain field's is
+/// refused.
+#[test]
+fn a_path_a_rule_fixes_is_filled_in_and_never_written_over() {
+    let n = start_with(
+        "notes read,insert where meta.owner = $jwt.sub and team = 'red'\n",
+        &["create collection notes (n int, team text, meta json)"],
+    );
+    let alice = n.token(r#"{"sub":"alice"}"#);
+    let put =
+        |doc: &str, params: &str| n.query_with(&alice, &format!("insert notes {doc}"), params);
+    // Left out: with its field, in the object given, and a `null` there.
+    let filled = [
+        ("{n: 1}", "[]"),
+        ("{n: 2, meta: {title: 'x'}}", "[]"),
+        ("{n: 3, meta: $1}", r#"[{"title":"x"}]"#),
+        ("{n: 4, meta: {owner: null, title: 'x'}}", "[]"),
+        ("{n: 5, meta.title: 'x'}", "[]"),
+        ("$1", r#"[[{"n":6,"meta":{"title":"x"}}]]"#),
+        ("{n: 7, meta: {owner: 'alice', title: 'x'}}", "[]"),
+    ];
+    for (doc, params) in filled {
+        assert_eq!(put(doc, params).0, 200, "{doc}");
+    }
+    let of = |n| format!(r#"{{"n":{n},"team":"red","meta":{{"owner":"alice","title":"x"}}}}"#);
+    let mut want = vec![r#"{"n":1,"team":"red","meta":{"owner":"alice"}}"#.to_string()];
+    want.extend((2..=7).map(of));
+    let rows = "get notes select n, team, meta order id";
+    assert_eq!(n.query(ROOT, rows).1, format!("[{}]", want.join(",")));
+    // Given as another's: refused, whichever way it is given.
+    for (doc, params) in [
+        ("{meta: {owner: 'bob', title: 'x'}}", "[]"),
+        ("{meta: {owner: {id: 'alice'}}}", "[]"),
+        ("{meta: $1}", r#"[{"owner":"bob"}]"#),
+        ("{meta.owner: 'bob'}", "[]"),
+        ("$1", r#"[[{"meta":{"owner":"bob"}}]]"#),
+        ("{team: 'blue'}", "[]"),
+    ] {
+        let (status, body) = put(doc, params);
+        assert_eq!(status, 403, "{doc}: {body}");
+    }
+    let doc = r#"{"meta":{"owner":"bob"}}"#;
+    let (status, body) = n.call(Some(&alice), "POST", "/notes", doc);
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(n.query(ROOT, "get notes count").1, r#"[{"count":7}]"#);
+}
+
+/// A row is written by any rule that admits it, whatever the others name
+/// and whichever line stands first: a `*` rule over a field one collection
+/// does not have refused every row another rule let in there, where it was
+/// written first. Where none admits the row, the field is told of.
+#[test]
+fn a_rule_that_cannot_answer_keeps_out_nothing_another_admits() {
+    let lines = [
+        "* insert where tenant = $jwt.tid",
+        "* insert where kind.tenant = $jwt.tid",
+        "events insert where kind = 'click'",
+        "events insert where owner = $jwt.sub",
+        "events read",
+    ];
+    let mut back = lines;
+    back.reverse();
+    for policy in [lines.join("\n"), back.join("\n")] {
+        let n = start_with(
+            &policy,
+            &["create collection events (kind text, owner text)"],
+        );
+        let t = n.token(r#"{"sub":"u","tid":"t"}"#);
+        for sql in [
+            "insert events {kind: 'click', owner: 'x'}",
+            "insert events {kind: 'view', owner: 'u'}",
+        ] {
+            let (status, body) = n.query(&t, sql);
+            let given = (status, body.as_str());
+            assert_eq!(given, (200, r#"{"affected":1}"#), "{sql}: {policy}");
+        }
+        let (status, body) = n.query(&t, "insert events {kind: 'view'}");
+        assert!(matches!(status, 400 | 404), "{body}: {policy}");
+        assert!(body.contains("tenant"), "{body}: {policy}");
+        let rows = n.query(ROOT, "get events select kind order id").1;
+        assert_eq!(rows, r#"[{"kind":"click"},{"kind":"view"}]"#);
+    }
+    // A row changed, which one rule lets out of what it was and another into
+    // what it is, by their filters alone and by the fields they name.
+    for last in ["update", "update(kind)"] {
+        let n = start_with(
+            &format!(
+                "events update where kind = 'click'\n\
+                 * update where tenant = $jwt.tid\n\
+                 events {last} where owner = $jwt.sub\n\
+                 events read\n"
+            ),
+            &[
+                "create collection events (kind text, owner text)",
+                "put events [{kind: 'click', owner: 'u'}, {kind: 'click', owner: 'x'}]",
+            ],
+        );
+        let t = n.token(r#"{"sub":"u","tid":"t"}"#);
+        let (status, body) = n.query(&t, "set events {kind: 'view'} where id = 1");
+        let given = (status, body.as_str());
+        assert_eq!(given, (200, r#"{"affected":1}"#), "{last}");
+        let (status, body) = n.query(&t, "set events {kind: 'view'} where id = 2");
+        assert_eq!(status, 404, "{last}: {body}");
+        assert!(body.contains("field `tenant`"), "{last}: {body}");
+        let rows = n.query(ROOT, "get events select kind order id").1;
+        assert_eq!(rows, r#"[{"kind":"view"},{"kind":"click"}]"#);
+    }
+}
+
 /// `--jwt-keys`' file read again as it changes, through a request: a
 /// rotation put in place by a rename is taken at a look, the key it took
 /// out refusing its tokens from then on; a file that does not parse leaves

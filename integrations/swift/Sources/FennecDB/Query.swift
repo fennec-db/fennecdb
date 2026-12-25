@@ -41,19 +41,29 @@ public struct Cond: Sendable, ExpressibleByDictionaryLiteral {
     /// The fields' conditions, joined with `and`.
     public static func fields(_ row: Row) -> Cond { Cond(.fields(Array(zip(row.keys, row.values)))) }
 
-    /// Joins conditions with `or`.
+    /// Joins conditions with `or`: one at least. Of none, `or` is false --
+    /// left out as an empty condition is, the list of teams of a user who has
+    /// none answered every row -- and the step taking it throws.
     public static func or(_ conds: Cond...) -> Cond { Cond(.or(conds)) }
+
+    /// `or` of a list's conditions, refused of an empty one as `or` of none is:
+    /// `.or(teams.map { ["team": .string($0)] })`.
+    public static func or(_ conds: [Cond]) -> Cond { Cond(.or(conds)) }
 
     /// Joins conditions with `and`: `where` already ands, so this is only
     /// needed inside `or`.
     public static func and(_ conds: Cond...) -> Cond { Cond(.and(conds)) }
+
+    /// `and` of a list's conditions.
+    public static func and(_ conds: [Cond]) -> Cond { Cond(.and(conds)) }
 
     /// Negates a condition.
     public static func not(_ cond: Cond) -> Cond { Cond(.not(cond)) }
 
     /// What the builder cannot express (a function call): each `?` is bound
     /// to the next parameter -- a literal `?` goes in as one too.
-    /// `.raw("cosine(embed, ?) > ?", vector, 0.5)`
+    /// `.raw("cosine(embed, ?) > ?", vector, 0.5)` It is one condition, in
+    /// parentheses beside another, and never a clause.
     public static func raw(_ sql: String, _ params: any FennecValue...) -> Cond { Cond(.raw(sql, params)) }
 
     /// One comparison, `where`'s three arguments as a condition.
@@ -121,6 +131,18 @@ extension Value {
             let id = r["id"]?.string, let value = r["value"]
         else { return nil }
         return (id, value)
+    }
+
+    /// The refusal of what `param`, `inc` and `expr` make where a plain value
+    /// goes, in every builder's words (builder-golden.json); nil for any other
+    /// value. There it would go out as the object it is made of, its NUL key
+    /// and all: a param is bound where a whole value stands, never from inside
+    /// a list or a json value, and the others are the statement's text.
+    var noValue: FennecError? {
+        guard case .object(let r) = self, r.keys.first == Value.computedKey, let kind = r[Value.computedKey]?.string
+        else { return nil }
+        let what = kind == "param" ? "a param() inside a value" : "an \(kind)() where a plain value goes"
+        return .builder("this object cannot be used as a fennecdb value (\(what))")
     }
 }
 
@@ -252,7 +274,9 @@ enum Builder {
         "<=": "<=", "lte": "<=", "le": "<=",
         ">": ">", "gt": ">",
         ">=": ">=", "gte": ">=", "ge": ">=",
-        "~": "~", "like": "~", "contains": "~",
+        // `like` is SQL's pattern, `%` and `_`, as FennecQL reads the word;
+        // `contains` finds the text anywhere, whatever the case.
+        "~": "~", "contains": "~", "like": "like",
         "has": "has",
         "in": "in",
     ]
@@ -381,21 +405,37 @@ enum Builder {
         switch c.kind {
         case .name(let text): return text
         case .expr(let sql, let params, let name):
-            let text = try exprText(sql, params, bind)
+            let text = try exprText(sql, params, bind, "select")
             return name.map { "\(text) as \($0)" } ?? text
         }
     }
 
-    /// An expression's text, each `?` bound to the next of its parameters.
-    static func exprText(_ sql: String, _ params: [Value], _ bind: Binder) throws -> String {
+    /// An expression's text, each `?` bound to the next of its parameters;
+    /// `what` names one that is refused.
+    static func exprText(_ sql: String, _ params: [Value], _ bind: Binder, _ what: String) throws -> String {
         let pieces = sql.split(separator: "?", omittingEmptySubsequences: false)
         var out = ""
         for i in 0..<pieces.count - 1 {
             guard i < params.count else { throw FennecError.builder("expr(): more `?` placeholders than parameters") }
-            out += pieces[i] + bind.bind(params[i])
+            out += pieces[i] + bind.bind(params[i], what)
         }
         guard pieces.count - 1 == params.count else { throw FennecError.builder("expr(): too many parameters given") }
-        return out + pieces[pieces.count - 1]
+        return ended(out + pieces[pieces.count - 1])
+    }
+
+    /// The fields a user may see, none of them, were every one.
+    static let noField = "select names the fields it answers, one at least: '*' is every one"
+
+    /// A `raw`'s or an `expr`'s text, a comment at its end closed with its
+    /// line: over what the builder writes after it, it took an update's
+    /// `require`, and the parenthesis a `raw` stands in.
+    static func ended(_ text: String) -> String {
+        var dash = false
+        for b in text.utf8 {
+            if b == UInt8(ascii: "#") || (dash && b == UInt8(ascii: "-")) { return text + "\n" }
+            dash = b == UInt8(ascii: "-")
+        }
+        return text
     }
 
     static func direction(_ dir: String) throws -> Bool {
@@ -452,7 +492,9 @@ enum Builder {
 
     static func node(_ c: Cond) throws -> Node {
         switch c.spec {
-        case .or(let items): return .or(try items.map(node))
+        case .or(let items):
+            guard !items.isEmpty else { throw FennecError.builder("`or` takes at least one condition") }
+            return .or(try items.map(node))
         case .and(let items): return .and(try items.map(node))
         case .not(let item): return .not(try node(item))
         case .raw(let sql, let params): return .raw(sql, try params.map { try $0.fennecValue() })
@@ -517,7 +559,7 @@ enum Builder {
             case .int, .double: number = true
             default: number = false
             }
-            guard let op = ops[k], !["in", "has", "~"].contains(op), number else {
+            guard let op = ops[k], !["in", "has", "~", "like"].contains(op), number else {
                 throw FennecError.builder("distance compares metres with lt, lte, gt, gte, eq or ne: \(k) (field: \(field))")
             }
             items.append(.distance(field, from, op, v))
@@ -547,7 +589,8 @@ enum Builder {
         return .in(field, items)
     }
 
-    /// `= null` is never true in FennecQL; what is meant is `is null`.
+    /// `= null` and `is null` find the same rows in FennecQL; SQL's `= null`
+    /// finds none, so the text says the one both read alike.
     static func cmp(_ field: String, _ op: String, _ value: Value) throws -> Node {
         guard value.isNull else { return .cmp(field, op, value) }
         switch op {
@@ -584,24 +627,30 @@ enum Builder {
             return s
         case .not(let item): return "not (\(try render(item, bind)))"
         case .null(let field, let negated): return "\(field) is \(negated ? "not " : "")null"
-        case .in(let field, let values): return "\(field) in [\(values.map(bind.bind).joined(separator: ", "))]"
+        case .in(let field, let values):
+            return "\(field) in [\(values.map { bind.bind($0, field) }.joined(separator: ", "))]"
         // Its parameters numbered where its text stands, after the outer
         // query's before it.
         case .sub(let field, let query): return "\(field) in (\(try query.inner(bind)))"
-        case .cmp(let field, let op, let value): return "\(field) \(op) \(bind.bind(value))"
-        case .within(let field, let box): return "within(\(field), \(bind.bind(box)))"
+        case .cmp(let field, let op, let value): return "\(field) \(op) \(bind.bind(value, field))"
+        case .within(let field, let box): return "within(\(field), \(bind.bind(box, field)))"
         case .distance(let field, let from, let op, let metres):
-            let point = bind.bind(from)
-            return "distance(\(field), \(point)) \(op) \(bind.bind(metres))"
+            let point = bind.bind(from, field)
+            return "distance(\(field), \(point)) \(op) \(bind.bind(metres, field))"
         case .raw(let sql, let params):
             let pieces = sql.split(separator: "?", omittingEmptySubsequences: false)
             var out = ""
             for i in 0..<pieces.count - 1 {
                 guard i < params.count else { throw FennecError.builder("raw(): more `?` placeholders than parameters") }
-                out += pieces[i] + bind.bind(params[i])
+                out += pieces[i] + bind.bind(params[i], "raw")
             }
             guard pieces.count - 1 == params.count else { throw FennecError.builder("raw(): too many parameters given") }
-            return out + pieces[pieces.count - 1]
+            out = ended(out + pieces[pieces.count - 1])
+            // Beside another condition it is one of its own: an `or` in it,
+            // bare, took the rows the other had left out -- `del docs where
+            // owner = $1 and x = $2 or x = $3` was every owner's -- and a
+            // clause in it is refused where the parenthesis closes.
+            return parent == nil ? out : "(\(out))"
         }
     }
 
@@ -618,8 +667,8 @@ enum Builder {
 
     /// A document's value: `inc`'s and `expr`'s text, or a parameter.
     static func value(_ key: String, _ v: Value, _ bind: Binder, _ insert: Bool) throws -> String {
-        guard case .object(let r) = v, let kind = r[Value.computedKey]?.string else { return bind.bind(v) }
-        if kind == "param" { return bind.bind(v) }
+        guard case .object(let r) = v, let kind = r[Value.computedKey]?.string else { return bind.bind(v, key) }
+        if kind == "param" { return bind.bind(v, key) }
         if kind == "inc" {
             let by = r["by"] ?? .null
             let finite: Bool
@@ -634,7 +683,7 @@ enum Builder {
             }
             return "coalesce(\(key), 0) + \(bind.bind(by))"
         }
-        return try exprText(r["sql"]?.string ?? "", r["params"]?.array ?? [], bind)
+        return try exprText(r["sql"]?.string ?? "", r["params"]?.array ?? [], bind, key)
     }
 
     /// Whether a condition reads only the collections it names: a `raw`
@@ -661,12 +710,13 @@ enum Builder {
 final class Binder {
     private(set) var params: [Value] = []
     private var once: [String: String] = [:]
-    /// The first `param` refused, from whatever ends the chain (`finish`).
+    /// The first value refused, from whatever ends the chain (`finish`).
     private var refused: FennecError?
 
-    func bind(_ v: Value) -> String {
+    /// `v` as the next parameter, `what` -- its field -- naming one refused.
+    func bind(_ v: Value, _ what: String = "value") -> String {
         guard let p = v.param else {
-            refuseInside(v)
+            refuseInside(v, what)
             params.append(v)
             return "$\(params.count)"
         }
@@ -675,36 +725,38 @@ final class Binder {
             refused = refused ?? FennecError.builder("param() takes a value, not another param()")
             return "$0"
         }
-        refuseInside(p.value)
+        refuseInside(p.value, what)
         params.append(p.value)
         let at = "$\(params.count)"
         once[p.id] = at
         return at
     }
 
-    /// A `param` -- or an `inc` or an `expr` -- inside a list or a json
-    /// value would go out as the object it is made of, its NUL key and its
-    /// id, as a value: each is bound where a whole value stands, and refused
-    /// from inside one, a param in every builder's words
-    /// (builder-golden.json).
-    private func refuseInside(_ v: Value) {
+    /// What is no value (`Value.noValue`), itself or inside a list or a json
+    /// value; a NaN and an infinity are refused by their field here, which
+    /// `Value.sent` does not know.
+    private func refuseInside(_ v: Value, _ what: String) {
         let members: [Value]
         switch v {
         case .array(let list): members = list
-        case .object(let r): members = Array(r.values)
-        default: return
-        }
-        for m in members {
-            if case .object(let r) = m, let kind = r[Value.computedKey]?.string {
-                let what = kind == "param" ? "a param() inside a value" : "\(kind)() inside a value"
-                refused = refused ?? FennecError.builder("this object cannot be used as a fennecdb value (\(what))")
+        case .object(let r):
+            if let no = v.noValue {
+                refused = refused ?? no
                 return
             }
-            refuseInside(m)
+            members = Array(r.values)
+        default:
+            if let n = v.unsendable { refused = refused ?? Value.refusal(what, n) }
+            return
+        }
+        for m in members {
+            // A list of numbers is a vector's, hundreds of them.
+            if case .double(let d) = m, d.isFinite { continue }
+            refuseInside(m, what)
         }
     }
 
-    /// The parameters, once the text is made: refused where a `param` in it
+    /// The parameters, once the text is made: refused where a value in it
     /// was, so a text with a `$0` in it never leaves the builder.
     func finish() throws -> [Value] {
         if let refused { throw refused }
@@ -850,10 +902,11 @@ public struct Query: Sendable {
         return out
     }
 
-    /// `select a, b`; none, or `"*"`, is every field. Aggregates go in the
+    /// `select a, b`; none, or `"*"`, is every field, and a list that holds
+    /// none is refused. Aggregates go in the
     /// same list as FennecQL spells them and answer under that name:
     /// `.select("status", "count(*)", "sum(total)").group("status")`.
-    public func select(_ columns: String...) throws -> Query { try select(columns) }
+    public func select(_ columns: String...) throws -> Query { try select(columns.isEmpty ? ["*"] : columns) }
 
     public func select(_ columns: [String]) throws -> Query { try select(columns.map { Column($0) }) }
 
@@ -863,7 +916,8 @@ public struct Query: Sendable {
     public func select(_ column: Column, _ more: Column...) throws -> Query { try select([column] + more) }
 
     public func select(_ columns: [Column]) throws -> Query {
-        if columns.isEmpty || columns.contains(where: { if case .name("*") = $0.kind { true } else { false } }) {
+        if columns.isEmpty { throw FennecError.builder(Builder.noField) }
+        if columns.contains(where: { if case .name("*") = $0.kind { true } else { false } }) {
             return with { $0.project = nil; $0.aggregate = false }
         }
         let cs = try columns.map(Builder.column)
@@ -989,7 +1043,8 @@ public struct Query: Sendable {
 
     /// `field op value`, joined to the conditions before with `and`. The op
     /// is a symbol or its word: `=`, `!=`, `<`, `<=`, `>`, `>=`, `~`, `has`,
-    /// `in` (a list), or `eq`, `ne`, `lt`, `gte`, `like`, `contains` ... A
+    /// `in` (a list), or `eq`, `ne`, `lt`, `gte`, `contains` (`~`, the text
+    /// anywhere whatever its case), `like` (SQL's pattern, `%` and `_`) ... A
     /// `.null` with `=` or `!=` is `is null` and `is not null`.
     public func `where`(_ field: String, _ op: String, _ value: any FennecValue) throws -> Query {
         let n = try Builder.condOf(field, op, value.fennecValue())
@@ -1184,6 +1239,7 @@ public struct Query: Sendable {
         var aggregate = false
         let star = { (c: Column) -> Bool in if case .name("*") = c.kind { true } else { false } }
         if let select, !select.contains(where: star) {
+            if select.isEmpty { throw FennecError.builder(Builder.noField) }
             let cs = try select.map(Builder.column)
             project = cs.map(\.column)
             aggregate = cs.contains { $0.aggregate }
@@ -1372,7 +1428,7 @@ public struct Query: Sendable {
         if let group { sql += " group " + (try group.map { try Builder.columnText($0, bind) }).joined(separator: ", ") }
         let nearText = { (bind: Binder) -> String in
             guard let near else { return "" }
-            var s = " near \(near.field) \(bind.bind(near.vector))"
+            var s = " near \(near.field) \(bind.bind(near.vector, near.field))"
             if let ef = near.n { s += " ef \(ef)" }
             if near.exact { s += " exact" }
             return s
@@ -1387,7 +1443,7 @@ public struct Query: Sendable {
         }
         if matchFirst { sql += nearText(bind) }
         if let rerank {
-            sql += " rerank \(rerank.field) \(bind.bind(rerank.vector))"
+            sql += " rerank \(rerank.field) \(bind.bind(rerank.vector, rerank.field))"
             if let c = rerank.n { sql += " candidates \(c)" }
         }
         if let fuse {
@@ -1438,7 +1494,7 @@ public struct Query: Sendable {
         var out = ""
         for (i, k) in keys.enumerated() {
             out += (i == 0 ? " order " : ", ")
-            if let e = k.expr { out += try Builder.exprText(e.sql, e.params, bind) } else { out += k.field }
+            if let e = k.expr { out += try Builder.exprText(e.sql, e.params, bind, "order") } else { out += k.field }
             if let c = k.collate { out += " collate \(c)" }
             out += k.asc ? " asc" : " desc"
         }
@@ -1670,11 +1726,18 @@ public struct Query: Sendable {
     /// Runs the query and decodes its rows as `T`, field by field.
     public func rows<T: Decodable>(as type: T.Type) async throws -> [T] { try decoded(try await rows()) }
 
-    /// The first row with `limit 1`, or `nil`.
-    public func first() async throws -> Row? { try await limit(1).rows().first }
+    /// The first row with `limit 1`, or `nil`; an ungrouped aggregate's one
+    /// row as it is.
+    public func first() async throws -> Row? { try await one().rows().first }
 
-    /// The first row with `limit 1` as a `T`, or `nil`.
-    public func first<T: Decodable>(as type: T.Type) async throws -> T? { try await limit(1).rows(as: T.self).first }
+    /// The first row with `limit 1` as a `T`, or `nil`; an ungrouped
+    /// aggregate's one row as it is.
+    public func first<T: Decodable>(as type: T.Type) async throws -> T? { try await one().rows(as: T.self).first }
+
+    // What `first` sends. A limit over an ungrouped aggregate picks the rows
+    // it folds -- `select("count(*)")` under `limit 1` counted one -- so its
+    // one row is asked for as it is.
+    private func one() throws -> Query { aggregate && group == nil ? self : try limit(1) }
 
     /// How many rows match: `get ... count`, no row decoded.
     public func count() async throws -> Int {

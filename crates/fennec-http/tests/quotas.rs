@@ -865,6 +865,21 @@ fn a_tenants_quota_outlives_its_close_and_goes_with_it() {
         "/_admin/tenants/beta/quota",
         "{\"rows\": 9}",
     ));
+    // By `{}` and no other way: an empty body, a script's whose variable was
+    // unset, lifted the tenant's quota and answered 200.
+    for none in ["", "\n"] {
+        let r = admin(n.port, "PUT", "/_admin/tenants/beta/quota", none);
+        assert_eq!(r.status, 400, "{}", r.body);
+        let why = "the body is a JSON object of quotas; {} clears them";
+        assert!(r.body.contains(why), "{}", r.body);
+    }
+    let r = ok(admin(n.port, "GET", "/_admin/tenants/beta/quota", ""));
+    assert_eq!(number(&r.body, &["set", "rows"]), Some(9), "{}", r.body);
+    // A file beside the tenant's is not a request: empty, it has always been
+    // nothing set, and the tenant opens.
+    n.tenants.close_idle(Duration::ZERO);
+    std::fs::write(n.dir.join("gamma.quota"), "").unwrap();
+    ok(query(n.port, "gamma", "get notes"));
     assert_eq!(
         admin(n.port, "DELETE", "/_admin/tenants/beta", "").status,
         204
