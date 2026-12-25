@@ -1195,8 +1195,10 @@ pub mod freed {
             let mut at = s.as_bytes().windows(secret.len());
             at.any(|w| super::ct_eq(w, secret))
         };
+        // The other runs of these looks hold it: a walk of the three files is
+        // ten minutes of Miri.
         assert!(
-            !SOURCES.iter().any(stands),
+            cfg!(miri) || !SOURCES.iter().any(stands),
             "a source file holds what this look seeks: write a byte of it as an escape"
         );
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
