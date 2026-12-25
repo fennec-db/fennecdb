@@ -288,6 +288,10 @@ def _normalize(v: Any, what: str = "value") -> Any:
     # (builder-golden.json).
     if isinstance(v, Param):
         raise _err("this object cannot be used as a fennecdb value (a param() inside a value)")
+    # Nor do these go as one, in the same words: they are the statement's text.
+    if isinstance(v, (Computed, Cond)):
+        what = f"an {v.kind}()" if isinstance(v, Computed) else "a condition"
+        raise _err(f"this object cannot be used as a fennecdb value ({what} where a plain value goes)")
     tolist = getattr(v, "tolist", None)
     if callable(tolist):
         return _normalize(tolist(), what)
@@ -511,6 +515,13 @@ def _pick(fn: str, field: str, by: str | None) -> Computed:
     return Computed("expr", sql=f"{fn}({_path(field)}{'' if by is None else f' by {_path(by)}'})")
 
 
+def _ended(text: str) -> str:
+    """A `raw`'s or an `expr`'s text, a comment at its end closed with its
+    line: over what the builder writes after it, it took an update's
+    `require`, and the parenthesis a `raw` stands in."""
+    return text + "\n" if "--" in text or "#" in text else text
+
+
 def _value(k: str, v: Any, bind: "_Binder", write: str) -> str:
     """A document's value: `inc`'s and `expr`'s text, or a parameter."""
     if not isinstance(v, Computed):
@@ -529,7 +540,7 @@ def _value(k: str, v: Any, bind: "_Binder", write: str) -> str:
     if i != len(v.params):
         raise _err("expr(): too many parameters given")
     out.append(parts[-1])
-    return "".join(out)
+    return _ended("".join(out))
 
 
 def _to_cond(x: Any) -> Cond:
@@ -706,11 +717,12 @@ def _render(c: Cond, bind: _Binder, parent: str | None = None) -> str:
     if i != len(c.params):
         raise _err("raw(): too many parameters given")
     out.append(c.sql.split("?")[-1])
+    text = _ended("".join(out))
     # Beside another condition it is one of its own: an `or` in it, bare,
     # took the rows the other had left out -- `del docs where owner = $1 and
-    # x = $2 or x = $3` was every owner's -- and a clause or a comment in it
-    # ends at the parenthesis.
-    return f"({''.join(out)})" if parent else "".join(out)
+    # x = $2 or x = $3` was every owner's -- and a clause in it is refused
+    # where the parenthesis closes.
+    return f"({text})" if parent else text
 
 
 # ---------------------------------------------------------------- the query

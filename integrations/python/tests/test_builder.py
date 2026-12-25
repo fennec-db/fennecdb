@@ -389,6 +389,26 @@ def test_a_flag_is_true_or_false():
         assert what.replace("_", " ") not in made(False)[0]
 
 
+def test_what_is_the_statements_text_is_no_value():
+    """Inside a value there is no text for it to be."""
+    where = "where a plain value goes"
+    for given, what in [(expr("now()"), "an expr()"), (inc(1), "an inc()"), (raw("a = 1"), "a condition")]:
+        words = re.escape(f"this object cannot be used as a fennecdb value ({what} {where})")
+        for made in (
+            lambda: collection("t").to_insert({"meta": [given]}),
+            lambda: collection("t").where("id", 1).to_update({"meta": {"at": given}}),
+            lambda: collection("t").where("at", ">=", given).to_fennecql(),
+            lambda: call("t", {"at": given}).to_call(),
+        ):
+            with pytest.raises(FennecError, match=words):
+                made()
+    # A field's own value in a write is where each goes.
+    assert collection("t").where("id", 1).to_update({"at": expr("now()"), "n": inc(1)}) == (
+        "set t {at: now(), n: coalesce(n, 0) + $1} where id = $2",
+        [1, 1],
+    )
+
+
 def test_insert_new_sends_insert_and_takes_no_if_absent():
     rec = Recorder()
     q = Query("docs", rec)
@@ -489,6 +509,19 @@ def test_builder_answers_are_the_texts_answers(client, shelf):
     assert docs.order("year").first()["title"] == "Dunes"
     assert docs.where("lang", "xx").first() is None
     assert any("near" in line or "hnsw" in line.lower() for line in docs.near("embed", v).limit(1).explain())
+
+
+def test_a_comment_at_the_end_of_a_raw_or_an_expr_ends_there(client, shelf):
+    """It took the `require` after it, and both English rows were written
+    where one was to be."""
+    name, _ = shelf
+    docs = client.collection(name)
+    english = docs.where(raw("lang = ? -- the English ones", "en"))
+    with pytest.raises(FennecError) as e:
+        english.update({"year": expr("year + 1 -- a year on"), "title": "x"}, require=1)
+    assert e.value.status == 412
+    assert english.count() == 2 and docs.where("title", "x").count() == 0
+    assert english.where("year", "<", 2022).select("title").rows() == [{"title": "Dunes"}]
 
 
 def test_a_raw_narrows_like_is_a_pattern_and_first_counts_every_row(client, shelf):
