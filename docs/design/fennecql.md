@@ -213,14 +213,13 @@ would have made one tree mean two things. A plain item beside the aggregate is
 told first, in the words it is refused with where there is no `limit`. A query
 string says neither order, so `?select=count(*)&limit=1` is refused there too,
 as `?count` beside one was, and taken with an `order` (`api::one_row_unpaged`,
-of a `lookup` level's list too).
-`in (select distinct a ..)` passes
-the word over, which changes nothing until a `limit` counts the rows it would
-have made one: beside a `limit` or an `offset` it is the group it is outside a
-subquery. A key its list does not name orders nothing then, the rows made one
-each holding no other, and is refused as it is read, as SQL refuses it: the
-engine's refusal of it came at the run, naming no `distinct`.
-Not where a ranking orders the rows (`join::ranked`): `in (select
+of a `lookup` level's list too). `in (select distinct a ..)` passes the word
+over, which changes nothing until a `limit` counts the rows it would have made
+one: beside a `limit` or an `offset` it is the group it is outside a subquery.
+A key its list does not name orders nothing then, the rows made one each
+holding no other, and is refused as it is read, as SQL refuses it: the
+engine's refusal of it came at the run, naming no `distinct`. Where a ranking
+orders the rows the word is passed over still (`join::ranked`): `in (select
 distinct doc from chunks match body $1 limit 20)` is the documents of the
 twenty best chunks, and as a group, which comes in its keys' order, was the
 twenty least of every document that matched, a `near`'s refused for an
@@ -232,17 +231,16 @@ and `#>>`: `del docs where j #>> '{k}' = 'x'` was `del docs where j`. So did
 wrote every row. They are refused in `->>`'s words (`lexer::json_operator`),
 `#-` where a quote, a `$` or an `array[` follows it on its line, a path, so
 that `#-----` and `#- a note` stay the comments they look like. The two other
-readers of a `#` leave them
-to the lexer: the shell's `Unclosed`, neither making a comment of it,
-nor pgvector's `<#>`, and a `--policy` file's (`access::uncommented`),
-where `notes read where meta #>> '{owner}' = $jwt.sub` granted every row with
-a `meta`. `2026-01-01` with no quotes was 2024, two seconds into 1970; the
-shape alone is refused, where a number ends at a `-`, and `2026 - 1 - 1` is
-the subtraction it says. A letter after a `\` was the letter, so `C:\Users`
-lost its `\` and what `json.dumps` wrote for `é` was stored as `u00e9`: JSON's
-escapes are read as the JSON reader reads them, a `\u` by its own code
-(`json::unicode_escape`), and any other letter or digit is refused; a mark
-after one stays the mark, `\%`, which the SQL page tells.
+readers of a `#` leave them to the lexer: the shell's `Unclosed`, neither
+making a comment of it, nor pgvector's `<#>`, and a `--policy` file's
+(`access::uncommented`), where `notes read where meta #>> '{owner}' =
+$jwt.sub` granted every row with a `meta`. `2026-01-01` with no quotes was
+2024, two seconds into 1970; the shape alone is refused, where a number ends
+at a `-`, and `2026 - 1 - 1` is the subtraction it says. A letter after a `\`
+was the letter, so `C:\Users` lost its `\` and what `json.dumps` wrote for `é`
+was stored as `u00e9`: JSON's escapes are read as the JSON reader reads them,
+a `\u` by its own code (`json::unicode_escape`), and any other letter or digit
+is refused; a mark after one stays the mark, `\%`, which the SQL page tells.
 
 **What `create table` takes.** SQLite reads a column's type out of any words,
 looking for `INT`, `CHAR` or `TEXT` anywhere in them, and so did `create
@@ -251,13 +249,13 @@ was lost for good while the answer said the table was made. One word is read
 so still, as a SQLite file's column of it imports; several are read where each
 is one of SQL's, SQLite's or MySQL's (`sqltypes::declared`, `WORDS`) or the
 whole is PostgreSQL's name. A type's parentheses hold numbers, and SQL
-Server's and Oracle's word of a length, `nvarchar(max)`, `varchar2(80 byte)`; a
-vector's its dimension
-alone -- `vector(3, f16)` was 32-bit floats -- and a column's `as (..)` is the
-computed value `generated always as (..)` was refused as. SQL Server's
-`identity`, with `(1, 1)` or alone, is `serial`'s sequence, a row's `id`'s; any
-other count is refused, no row being given it. `fennec import`
-keeps reading a file's declarations as SQLite does, whatever they are.
+Server's and Oracle's word of a length, `nvarchar(max)`, `varchar2(80 byte)`;
+a vector's its dimension alone -- `vector(3, f16)` was 32-bit floats -- and a
+column's `as (..)` is the computed value `generated always as (..)` was
+refused as. SQL Server's `identity`, with `(1, 1)` or alone, is `serial`'s
+sequence, a row's `id`'s; any other count is refused, no row being given it.
+`fennec import` keeps reading a file's declarations as SQLite does, whatever
+they are.
 
 **Units, numbers and names.** `1M` is a month to whoever writes one and was a
 minute, so `@ttl(1M)` deleted a row 43 200 times too soon: the lone capital is
