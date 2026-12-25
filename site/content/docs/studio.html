@@ -43,7 +43,7 @@ open http://127.0.0.1:8080/_studio/
 <code>@fennecdb/web/client</code> beside them — no framework and no build
 step. The server embeds the files, gzipped when it is built, so the binary
 is all you deploy and carries each file once, compressed. Its first load is
-81 KB of JavaScript and CSS, gzipped, its modules preloaded together from the
+82 KB of JavaScript and CSS, gzipped, its modules preloaded together from the
 page; the query editor, the schema, the live rows and the admin view are
 fetched the first time each is opened: the first with what the views share,
 18 to 24 KB, each after it 3 to 9 KB more. A browser is sent the gzip as it

@@ -32,12 +32,12 @@
         "budget": 912498
       },
       "gzip": {
-        "measured": 377169,
-        "budget": 379998
+        "measured": 377165,
+        "budget": 379994
       },
       "brotli": {
-        "measured": 311156,
-        "budget": 313490
+        "measured": 311357,
+        "budget": 313693
       }
     },
     "fennec-lite.wasm": {
@@ -73,45 +73,45 @@
     "client": {
       "of": "web/fennec.js, builder.js and http.js, which a page loads with the module and no build step",
       "raw": {
-        "measured": 343303,
-        "budget": 345878
+        "measured": 345681,
+        "budget": 348274
       },
       "gzip": {
-        "measured": 107381,
-        "budget": 108405
+        "measured": 108333,
+        "budget": 109357
       },
       "brotli": {
-        "measured": 89918,
-        "budget": 90942
+        "measured": 90735,
+        "budget": 91759
       }
     },
     "app-client": {
       "of": "an app that connects to a server through @fennecdb/web/client (web/client.js), bundled by esbuild 0.28.2 --bundle --minify (site/build.py's APP)",
       "raw": {
-        "measured": 42168,
-        "budget": 43192
+        "measured": 42351,
+        "budget": 43375
       },
       "gzip": {
-        "measured": 15193,
-        "budget": 16217
+        "measured": 15279,
+        "budget": 16303
       },
       "brotli": {
-        "measured": 13827,
-        "budget": 14851
+        "measured": 13864,
+        "budget": 14888
       }
     },
     "app": {
       "of": "the same app through @fennecdb/web (web/fennec.js), bundled the same way, the module not counted",
       "brotli": {
-        "measured": 18355,
-        "budget": 19379
+        "measured": 18455,
+        "budget": 19479
       }
     },
     "studio": {
       "of": "fennec studio's first load: studio/index.html and each stylesheet and module it names, as fennec-server sends each to a browser -- the gzip crates/fennec-http/build.rs embeds (site/build.py's studio_sent)",
       "gzip": {
-        "measured": 83083,
-        "budget": 84107
+        "measured": 83528,
+        "budget": 84552
       }
     }
   },
