@@ -252,12 +252,12 @@ Linux the install script installs it instead of the two programs:</p>
 <pre data-lang="bash">curl -fsSL https://fennecdb.com/install.sh | sh -s -- --app</pre>
 
 <p>On a Mac it downloads the release's
-<code>fennec-studio-v{{app_version}}-macos-arm64.dmg</code>, checks it against
+<code>fennec-studio-v{{latest}}-macos-arm64.dmg</code>, checks it against
 <code>SHA256SUMS</code> before it opens it, and copies the app into
 <code>~/Applications</code>, no <code>sudo</code>. The app is unsigned (no
 Developer ID, not notarized). What <code>curl</code> downloads is not
 quarantined, so the app opens at once; the same DMG downloaded from the <a
-href="https://github.com/fennec-db/fennecdb/releases/tag/v{{app_version}}">release</a>
+href="https://github.com/fennec-db/fennecdb/releases/tag/v{{latest}}">release</a>
 by a browser is, and its first open is stopped once: press <b>Done</b> in
 macOS's prompt (Move to Trash deletes the app), then in System Settings,
 Privacy &amp; Security, click <b>Open Anyway</b>. To remove it, delete
@@ -271,7 +271,7 @@ one is missing it says what to install and installs nothing:</p>
 <pre data-lang="bash">sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1   # Ubuntu, Debian
 sudo dnf install webkit2gtk4.1 libayatana-appindicator-gtk3       # Fedora</pre>
 
-<p>Then it downloads <code>fennec-studio-v{{app_version}}-linux-x64.tar.xz</code>
+<p>Then it downloads <code>fennec-studio-v{{latest}}-linux-x64.tar.xz</code>
 (or <code>-arm64</code>), checks it the same way, and puts the app in
 <code>~/.local/share/dev.fennecdb.studio/stable/app</code> and its entry in
 your applications menu in
@@ -287,7 +287,7 @@ a script block and called with <code>-App</code>:</p>
 
 <pre data-lang="powershell">&amp; ([scriptblock]::Create((irm https://fennecdb.com/install.ps1))) -App</pre>
 
-<p>It downloads <code>fennec-studio-v{{app_version}}-windows-x64.zip</code> (or
+<p>It downloads <code>fennec-studio-v{{latest}}-windows-x64.zip</code> (or
 <code>-arm64</code>, the machine's processor's, as for the programs), checks
 it against <code>SHA256SUMS</code> before it unpacks it, and puts the app in
 <code>%LOCALAPPDATA%\dev.fennecdb.studio\stable\app</code> and a shortcut,

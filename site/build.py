@@ -632,7 +632,11 @@ def filled(raw, page=None):
     docs index's map of every page; `{{latest}}`, the release GitHub calls
     Latest, which the scripts, Homebrew and a package manager asked for no
     version give and whose number their programs print -- the workspace's
-    own, or at a candidate the release before it; the HTTP endpoint page's
+    own, or at a candidate the release before it; `{{app_version}}`, the
+    release whose app the download page links, the notes that say which is
+    which (`{{app_note}}`, `{{app_sums}}`, `{{install_note}}`), and the
+    variable an install line of the app takes where that release is not
+    Latest (`{{app_pin}}`, `{{app_pin_ps}}`); the HTTP endpoint page's
     tabs of languages; and, for a page that was split (`page` is its NAV key), the
     script that sends a reader to where a section went (`{{moved_script}}`);
     and a FennecQL example's tabs of the same query in each SDK's builder
@@ -648,24 +652,29 @@ def filled(raw, page=None):
                   .replace("{{moved}}", moved_map(page)))
     if "{{measured:" in raw:
         raw = re.sub(r"\{\{measured: *([\w, ]+?) *\}\}", lambda m: measured_note(m.group(1)), raw)
-    app, candidate = app_release(), is_candidate(workspace_version())
-    note = ('<p class="dl-note">fennec studio is from release %s: the app comes with the release, not with its '
-            'candidates. The tarballs, the .deb and .rpm packages and the image tag below are the %s candidate\'s; '
-            'the install commands and Homebrew give release %s, GitHub\'s Latest.</p>' % (app, workspace_version(), app)
-            ) if candidate else ""
-    sums = (f" (in release {app}'s, not the candidate's: the first line takes "
-            f"<code>https://github.com/fennec-db/fennecdb/releases/download/v{app}/SHA256SUMS</code>)") if candidate else ""
     v = workspace_version()
-    install = (f"The scripts, Homebrew and a package manager asked for no version install release <b>{app}</b>, "
+    candidate, (last, app) = is_candidate(v), named_releases()
+    files = "the tarballs, the .deb and .rpm packages and the image tag below are"
+    note = (f'<p class="dl-note">'
+            + (f"fennec studio, {files}" if app == v else
+               f"fennec studio is from release {app}, the newest whose files carry the app; {files}")
+            + f" the {v} candidate's. Homebrew, and an install command that names no version, give release {last}, "
+              f"GitHub's Latest.</p>") if candidate else ""
+    sums = (f" (in release {app}'s, not {v}'s: the first line takes "
+            f"<code>https://github.com/fennec-db/fennecdb/releases/download/v{app}/SHA256SUMS</code>)") if app != v else ""
+    install = (f"The scripts, Homebrew and a package manager asked for no version install release <b>{last}</b>, "
                f"GitHub's Latest, and print its number. The .deb, .rpm, tarball and image lines here are "
                f"<b>{v}</b>'s, a release candidate, which the script installs too: "
-               f"<code>curl -fsSL https://fennecdb.com/install.sh | FENNEC_VERSION={v} sh</code>.") if candidate else (
+               f"<code>curl -fsSL https://fennecdb.com/install.sh | FENNEC_VERSION={v} sh</code>"
+               + (", its studio app with <code>sh -s -- --app</code>" if app == v else "") + ".") if candidate else (
                f"The commands here install release <b>{v}</b>, so what they print is what that release prints.")
     return (raw.replace("{{app_note}}", note).replace("{{app_sums}}", sums)
                .replace("{{install_note}}", install)
-               .replace("{{latest}}", app)
+               .replace("{{app_pin}}", f"FENNEC_VERSION={app} " if app != last else "")
+               .replace("{{app_pin_ps}}", f"$env:FENNEC_VERSION = '{app}'; " if app != last else "")
+               .replace("{{latest}}", last)
                .replace("{{app_version}}", app)
-               .replace("{{version}}", workspace_version())
+               .replace("{{version}}", v)
                .replace("{{docs_map}}", docs_map()))
 
 
@@ -1575,13 +1584,20 @@ def workspace_version():
     return re.search(r'^version = "([^"]+)"', body, re.MULTILINE).group(1)
 
 
-# The newest release whose files carry fennec studio's app. A candidate's
-# release has none (RELEASING.md, step 5: the app comes with the release), so
-# while the workspace's version is a candidate's the download page links the
-# app of this release, and at a full release of the workspace's own. A
-# constant, not a git tag: the site job checks out no tags, and the network is
-# no input of a build. `app_release` holds it: at a full release it must be
-# that release, so the pull request writing its version moves it.
+# The two releases a page names beside the workspace's own. Constants, not git
+# tags: the site job checks out no tags, and the network is no input of a
+# build. `named_releases` holds them: at a full release each must be that
+# release, so the pull request writing its version moves both, and a
+# candidate's moves neither.
+#
+# GitHub's Latest, which the install scripts and Homebrew give: never a
+# candidate, so at one the release before it.
+LATEST = "0.2.0"
+# The newest release whose files carry fennec studio's app, which the download
+# page links. A candidate's do (1.0.0-rc.1's alone do not), but only once
+# desktop.yml has attached them, after its release is published: at a candidate
+# a pull request of its own moves this then (RELEASING.md, step 5), and until
+# then the page links the app of a release before it.
 APP_RELEASE = "0.2.0"
 
 
@@ -1589,20 +1605,28 @@ def is_candidate(version):
     return re.fullmatch(r"\d+\.\d+\.\d+", version) is None
 
 
-def app_release():
-    """The release the download page's app links name: the workspace's own
-    version, or at a candidate `APP_RELEASE`, which must be a release before
-    it."""
+def release_order(version):
+    """A key that sorts versions as their releases come: a candidate before
+    the release it is of, rc.2 before rc.10."""
+    core, _, rc = version.partition("-rc.")
+    return (*map(int, core.split(".")), not rc, int(rc or 0))
+
+
+def named_releases():
+    """`(LATEST, APP_RELEASE)`, held to the workspace's version: both are it
+    at a full release; at a candidate Latest is a full release before it, and
+    the app's a release from Latest to the candidate itself."""
     v = workspace_version()
     if not is_candidate(v):
-        if v != APP_RELEASE:
-            raise SystemExit(f"site/build.py: the workspace is at release {v}, which carries the app: "
-                             f"move APP_RELEASE ({APP_RELEASE}) to it")
-        return v
-    core = tuple(int(n) for n in v.partition("-")[0].split("."))
-    if is_candidate(APP_RELEASE) or tuple(int(n) for n in APP_RELEASE.split(".")) >= core:
-        raise SystemExit(f"site/build.py: APP_RELEASE {APP_RELEASE} is no release before the candidate {v}")
-    return APP_RELEASE
+        for name, release in (("LATEST", LATEST), ("APP_RELEASE", APP_RELEASE)):
+            if release != v:
+                raise SystemExit(f"site/build.py: the workspace is at release {v}: move {name} ({release}) to it")
+    elif is_candidate(LATEST) or release_order(LATEST) >= release_order(v):
+        raise SystemExit(f"site/build.py: LATEST {LATEST} is no full release before the candidate {v}")
+    elif not release_order(LATEST) <= release_order(APP_RELEASE) <= release_order(v):
+        raise SystemExit(f"site/build.py: APP_RELEASE {APP_RELEASE} is no release from {LATEST}, GitHub's Latest, "
+                         f"to the candidate {v}")
+    return LATEST, APP_RELEASE
 
 
 BUDGETS = os.path.join(REPO, "tools", "size-budgets.json")
