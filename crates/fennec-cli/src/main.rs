@@ -223,6 +223,15 @@ fn main() {
             "-c" | "--command" => {
                 i += 1;
                 match args.get(i) {
+                    // The last of two was the one run, a write in the first
+                    // dropped without a word.
+                    Some(_) if command.is_some() => {
+                        eprintln!(
+                            "{} a second time: one text holds several statements, `;` between them",
+                            args[i - 1]
+                        );
+                        exit::now(Code::Refused);
+                    }
                     Some(text) => command = Some(text.clone()),
                     None => {
                         eprintln!("{} expects a statement", args[i - 1]);
@@ -245,7 +254,19 @@ fn main() {
                 println!("fennec {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
-            other if !other.starts_with('-') => path = Some(other.to_string()),
+            // The last word was the file: `fennec app.fennec 'get docs'`, as
+            // sqlite3 is asked, made a file named `get docs`, answered
+            // nothing and exited 0.
+            other if !other.starts_with('-') => {
+                if let Some(file) = &path {
+                    eprintln!(
+                        "extra argument: {other}: the file is {file}, and a statement goes after -c \
+                         (fennec <file> -c \"<statement>\")"
+                    );
+                    exit::now(Code::Refused);
+                }
+                path = Some(other.to_string());
+            }
             other => {
                 eprintln!("unknown option: {other}");
                 exit::now(Code::Refused);

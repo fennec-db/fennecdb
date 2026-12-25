@@ -16,7 +16,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_DATA, D, HERE, POWERSHELL, WIN, clearDimming, describe, screenNow, forgetRegistration, freshState, keepEvidence, mine, now, procs, sleep } from './lib.mjs';
+import { APP_DATA, D, HERE, POWERSHELL, WIN, clearDimming, describe, screenNow, forgetRegistration, freshState, keepEvidence, loadsAgain, mine, now, procs, sleep } from './lib.mjs';
 
 /**
  * Every check, in the order they run, and the systems one does not run on:
@@ -51,6 +51,7 @@ const CHECKS = [
       win32: 'Linux alone: the one system a first load WebKit dropped was seen on; Electrobun drops a WebView2 navigation that failed, raising no event',
     },
   },
+  { name: 'lostfile' },
   { name: 'pages' },
   { name: 'storage' },
   { name: 'environment' },
@@ -151,6 +152,12 @@ for (const { name, skip } of chosen) {
   }, LIMIT_MS);
   const code = await new Promise((r) => child.on('exit', (c) => r(c)));
   clearTimeout(timer);
+  // For reading after, as the evidence is: a report that cannot be read fails no check.
+  try {
+    for (const l of loadsAgain()) echo(`${l}\n`);
+  } catch (e) {
+    echo(`the windows loaded again were not read: ${e.message}\n`);
+  }
   closeSync(log);
   if (code !== 0) {
     // What it keeps is for reading after; a report that went or a full disk fails no check.
