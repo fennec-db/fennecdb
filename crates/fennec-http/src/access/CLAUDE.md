@@ -39,19 +39,28 @@ whatever it lists, is refused before the signature (`Access::check`, [no
 extension is understood](../../../../docs/design/access.md#a-header-naming-crit)).
 A claim held as `null`, `""` or
 a value its rule cannot compare (`usable`) is one the token lacks: its rule
-does not apply, binding no filter. A claim a rule orders by, or a value the
-rule writes there (once, as the policy is read, `hold_written`), holds the
-other side to its kind under any number of `not`s (`kind_held`), a row with
-no value answering as the rule written out, and the log names a declared
-field of another kind than its rule's value (`misordered`,
-`calls::log_unheld`), as it does an `append-only` line naming no collection;
-an inner `get`'s rules are bound
-for the `not`s it stands under (`hold`). To a write's rule a field the row
-leaves out is `null` and one its collection does not have a 404, as to a
-read's (`read`): a `!=` over a misspelt name let in every row. Refused at
+does not apply, binding no filter. A claim a rule compares by -- in an order,
+a `!=`, and under a `not` an `=`, an `in` or a `has` -- and a value the rule
+writes in an order (once, as the policy is read, `hold_written`) hold the
+other side to their kind under any number of `not`s (`kind_held`,
+`listed_held`), a row with no value answering as the rule written out; the
+engine reads the edges a field's type answers away as it binds a filter
+(`engine::kinds`), so no row is asked them. The log names a declared field of
+another kind than its rule's value, and which rows the condition lets through
+(`miskinded`, `calls::log_unheld`), as it does an `append-only` line naming no
+collection, a tenant's lines once (`Access::unsaid`); an inner `get`'s rules
+are bound for the `not`s it stands under (`hold`). To a write's rule a field
+the row leaves out is `null` and one its collection does not have a 404, as to
+a read's (`read`): a `!=` over a misspelt name let in every row; a rule that
+cannot answer admits nothing, and keeps out nothing another admits
+(`Unanswered`). What a rule fixes, a field or a path, is filled in where a
+document leaves it out and never written over (`gives`). A rule's list of
+numbers is kept as written, so a row is asked a rule through `over`, never
+`eval` alone. Refused at
 startup, each a line read as less than it says: a claim inside a text
-(`unquoted`), a whole grant beside its field list, a list of collections or
-a quoted one (`one_collection`) and a byte order mark; and a claim in a
+(`unquoted`), a whole grant beside its field list, anything but one
+collection's name or `*` (`one_collection`), a list of roles (`role_of`) and a
+byte order mark; and a claim in a
 call or arithmetic (`like`'s pattern aside) or compared in order inside a
 value (`claims_held`), an inner `get` standing anywhere but under `and`,
 `or` and `not` -- `(... in (get ...)) = false`, a call's argument, which
@@ -65,7 +74,9 @@ subject, a refusal needing one saying which (`sub_not_text`).
 does.](../../../../docs/design/access.md#field-lists)** `fields::hold` and
 `fields::write` guard or refuse (403) each use of it before the rules are
 ANDed in, by the rows the use reaches (`Reach`: a disjunctive facet's, its
-own filter's); it is `null` in a row (`Scope::shown`), absent from every schema
+own filter's), a level let read one for the rule its `where` holds then held
+to the rows showing it, ahead of every term of the `where` (`View::narrow`);
+it is `null` in a row (`Scope::shown`), absent from every schema
 answer (`Scope::shown_schema`) and refused by name as a missing one, and a
 stream sends no row a write left showing the same (`sse::Seen`). A
 stream's own `select` opens nothing a rule withholds: its digests are kept
