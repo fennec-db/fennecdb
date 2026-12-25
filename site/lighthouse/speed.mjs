@@ -2,36 +2,40 @@
 //
 // Lighthouse's mobile profile slows the CPU by `cpuSlowdownMultiplier` 4,
 // calibrated on a host of a typical speed, and its own `benchmarkIndex`
-// (a loop it times in the page, reported in every result's `environment`)
-// says how fast the host was: it warns when that is below 1 000 and leaves
-// the multiplier to whoever runs it. The slowdown is added to the host's
-// own, so a runner six times slower than usual reads six times the TBT of
-// the same page: site-lighthouse.yml failed once in some 200 runs that way
-// (a build step of 9 minutes for 1.5, TBT 220 to 3 130 ms where 0 to 38 on
-// every other run, performance 0.64 to 0.97), and a job that fails and
-// passes on a rerun is a bug (docs/design/conventions.md, "Reruns"). So the
-// index is measured first and the multiplier scaled by it, against the
-// index the budgets were measured at (REFERENCE_INDEX):
+// (two loops it times in the page, reported in every result's
+// `environment`) says how fast the host was: it warns when that is below
+// 1 000 and leaves the multiplier to whoever runs it. The slowdown comes on
+// top of the host's own, and TBT counts only what a task takes past 50 ms,
+// so a slow runner reads many times the TBT of the same page:
+// site-lighthouse.yml failed once in some 270 runs that way (a build step
+// of 9 minutes for 1.6, TBT 220 to 3 130 ms where 149 green runs read 0 to
+// 126, performance 0.63 to 0.97), and a job that fails and passes on a
+// rerun is a bug (docs/design/conventions.md, "Reruns"). So the index is
+// measured first and the multiplier scaled by it, against the index the
+// budgets were measured at (REFERENCE_INDEX):
 //
 //   multiplier = min(4, 4 * index / reference)
 //
 // never above 4: a faster runner is not held to a harder test than the
-// budgets' own. A page that really blocks fails at any multiplier: its TBT
-// is its own, scaled.
+// budgets' own. The index stands for a page's work only roughly (at one
+// index GitHub's CPUs differ in TBT by up to 1.5 times,
+// examples/shop/lighthouserc.cjs), so a scaled run holds the timed budgets
+// (performance, LCP, TBT) less firmly: a page that got slower can pass one
+// it is near. The multiplier printed says which kind of run it was.
 //
 // Where the multiplier would be under 2, a runner more than twice as slow
-// (GitHub's ordinary ones are less than that apart, 2 350 to 4 410 in
-// examples/shop/lighthouserc.cjs), the timed budgets (performance, LCP,
-// TBT) are not judged, which run.mjs says in a warning, while everything
-// that does not depend on speed (accessibility, best practices, SEO, bytes,
-// CLS) still is. The simulation would take any multiplier, but much of such
-// a host stays in: the Speed Index in the performance score is mostly read
+// (GitHub's ordinary ones are less than that apart, 2 350 to 4 410 in the
+// shop's file), the timed budgets are not judged, which run.mjs says in a
+// warning, while the rest (accessibility, best practices, SEO, bytes, CLS)
+// still are. The simulation would take any multiplier, but much of such a
+// host stays in: the Speed Index in the performance score is mostly read
 // off its own frames, which none scales, and it holds some tasks up far
 // longer than others, all scaled alike. On an M1's efficiency cores, a
 // third of its index, this job at the multiplier that asks for, 1.28,
 // failed the playground as it is and passed it on the next run: one load
 // read TBT 451 ms and performance 76, its own index 246 where the others'
-// were 771 to 1 020.
+// were 771 to 1 020. Bytes can read low there, never high: another load of
+// the playground ended with 31 of its 37 requests.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

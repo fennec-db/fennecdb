@@ -692,10 +692,12 @@ runner, a little under. A floor is raised, never lowered to pass.
 The runner is judged by its own speed first (`speed.mjs`): Lighthouse's
 `benchmarkIndex` is measured before the audit and `cpuSlowdownMultiplier`
 (4) scaled by it against `REFERENCE_INDEX`, the index the budgets were
-measured at, never above 4. On a runner more than twice as slow no timing
-is judged, too much of it being the runner's own at any multiplier: the
-job says so in a warning in the pull request's checks and judges only what
-does not depend on speed (accessibility, best practices, SEO, bytes, CLS).
+measured at, never above 4. The index stands for a page's work only
+roughly, so a scaled run holds the timings less firmly: the multiplier it
+prints says which kind of run it was. On a runner more than twice as slow
+no timing is judged, too much of it being the runner's own at any
+multiplier: the job says so in a warning in the pull request's checks and
+judges the rest (accessibility, best practices, SEO, bytes, CLS).
 The budgets themselves do not move, and the index is in the summary's
 table. `REFERENCE_INDEX` is 0 (no scaling) until it is set from the median
 index of the job's own green runs on `ubuntu-latest`.
@@ -703,5 +705,7 @@ index of the job's own green runs on `ubuntu-latest`.
 Each page also has a byte budget: `total-byte-weight` and the script and
 stylesheet transfer sizes, 10% above what Lighthouse measured, as the
 local server sends them (brotli, the edge's encoding), so the same on every
-run. A page that grows past one fails the audit by name; measure it again
-and raise the budget in the same pull request, saying why the page grew.
+run, except that on a very slow runner a page can end before its last
+requests and read low. A page that grows past one fails the audit by name;
+measure it again and raise the budget in the same pull request, saying why
+the page grew.

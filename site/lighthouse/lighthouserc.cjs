@@ -14,8 +14,9 @@ const site = (process.env.SITE_URL || 'http://localhost:8788').replace(/\/$/, ''
 // Byte budgets, each page's transfer size as the local server (serve.mjs)
 // sends it -- brotli for text, as the edge does, so what CI sees -- read from
 // Lighthouse's own `total-byte-weight` and `resource-summary` on 2026-11-15
-// at b6b89e02 (identical over two runs: bytes do not depend on speed), plus
-// 10%, rounded up to a whole KiB. In bytes -> budget in KiB:
+// at b6b89e02 (identical over two runs; a very slow runner can read them
+// low, speed.mjs), plus 10%, rounded up to a whole KiB. In bytes -> budget
+// in KiB:
 //
 //   page             total (budget)     script (budget)   stylesheet (budget)
 //   /                117761 (127)       10884 (12)        11227 (13)
