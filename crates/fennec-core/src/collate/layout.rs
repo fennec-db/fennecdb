@@ -104,10 +104,11 @@ pub(super) const CONTINUES: [(u32, u32); 27] = [
 /// The tailorings, by number.
 pub(super) const TAILORINGS: [&str; 1] = ["tr"];
 
-/// Every chunk's bytes the build carries: all of them natively, `latin`
+/// Every chunk's bytes the build carries: all of them natively and in a
+/// Durable Object's module, whose request is answered in one call, `latin`
 /// alone in the browser module, which is handed the rest as a page
 /// needs them.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub(super) static EMBEDDED: [&[u8]; 12] = [
     include_bytes!("latin.bin"),
     include_bytes!("greek.bin"),
@@ -122,7 +123,11 @@ pub(super) static EMBEDDED: [&[u8]; 12] = [
     include_bytes!("other.bin"),
     include_bytes!("smp.bin"),
 ];
-#[cfg(all(target_arch = "wasm32", feature = "collate"))]
+#[cfg(all(
+    target_arch = "wasm32",
+    feature = "collate",
+    not(feature = "statements")
+))]
 pub(super) static EMBEDDED: [&[u8]; 12] = [
     include_bytes!("latin.bin"),
     &[],
@@ -139,7 +144,11 @@ pub(super) static EMBEDDED: [&[u8]; 12] = [
 ];
 
 /// A browser module without the `collate` feature carries none.
-#[cfg(all(target_arch = "wasm32", not(feature = "collate")))]
+#[cfg(all(
+    target_arch = "wasm32",
+    not(feature = "collate"),
+    not(feature = "statements")
+))]
 pub(super) static EMBEDDED: [&[u8]; 12] = [&[]; 12];
 
 /// The tailorings' bytes, which every build carries.

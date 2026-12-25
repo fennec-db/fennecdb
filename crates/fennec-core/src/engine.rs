@@ -38,9 +38,9 @@ pub use digest::Digest;
 mod garbage;
 #[cfg(not(target_arch = "wasm32"))]
 mod handover;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 mod limit;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
 pub use limit::{Landing, Limit};
 #[cfg(feature = "statements")]
 mod bound;
@@ -7341,7 +7341,7 @@ pub struct Database {
     fence: Option<Fence>,
     /// What a block of writes is held to as it lands, on a server holding
     /// a tenant to a quota ([`Self::set_limit`]).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     limit: Option<Limit>,
     /// The block of writes running, if one is: its writes are held back
     /// from the sink and the feed until it lands, and put back if it does
@@ -7656,7 +7656,7 @@ impl Database {
             watcher: None,
             #[cfg(not(target_arch = "wasm32"))]
             fence: None,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
             limit: None,
             block: None,
             spare: Block::default(),
@@ -11296,18 +11296,18 @@ impl Database {
         if !self.statements.is_empty() {
             self.statements_hold(b)?;
         }
-        // The lease may have lapsed since the block's first write was let
-        // through: a block that lands after it would be a write the tenant's
-        // next primary never sees.
+        // The lease may have lapsed since the block's first write was let through: a block that
+        // lands after it would be a write the tenant's next primary never sees.
         self.fenced()?;
+        #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+        self.held_live(b)?;
         // Its last change number short of `u64::MAX` ([`numbered`]): a
         // check and a branch a block, its refusal putting the block back.
         let seq = numbered(self.changes.seq(), b.heads.len() as u64)?;
         #[cfg(not(target_arch = "wasm32"))]
         let at = *self.appended.get_mut();
-        // How far the file was durable as the record goes in, asked once:
-        // an fsync that completes meanwhile on another thread would make
-        // the quota's length another than the record's.
+        // How far the file was durable as the record goes in, asked once: an fsync that completes
+        // meanwhile on another thread would make the quota's length another than the record's.
         #[cfg(not(target_arch = "wasm32"))]
         let claim = self.claim(at);
         #[cfg(target_arch = "wasm32")]
@@ -11893,7 +11893,7 @@ impl Database {
     /// fennec-server took 66 us to decode and 44 to write out in Docker,
     /// where musl gave the blocks back to the system after each and
     /// faulted them in again the next time.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     pub fn query_json(
         &self,
         stmt: &Statement,
@@ -11909,7 +11909,7 @@ impl Database {
     /// never cut, `out` holding `most` bytes and the row that passed them
     /// at the most -- what a `get` with no `limit` over a large collection
     /// holds of the server's memory while it is refused.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     pub fn query_json_within(
         &self,
         stmt: &Statement,
@@ -12032,6 +12032,8 @@ impl Database {
                 out.push(',');
             }
             n += 1;
+            #[cfg(target_arch = "wasm32")]
+            crate::json::room_for_row(out)?;
             out.push('{');
             let doc = c.store.raw(id)?.unwrap_or_default();
             let (mut pos, mut at) = (0usize, 0usize);
@@ -12047,12 +12049,10 @@ impl Database {
                 }
                 // Past the payload's end nothing is skipped: a field added
                 // after the document was written reads as `null`.
-                // A dropped place is passed as any value: a test here for
-                // its `null` (`codec::skip_passing`) cost every other
-                // collection's page of 100 rows 150 to 518 instructions,
-                // held across the rows or asked of the collection, where a
-                // page passing one pays 47 a row without it
-                // (docs/design/storage.md#dropped-places).
+                // A dropped place is passed as any value: a test here for its `null`
+                // (`codec::skip_passing`) cost every other collection's page of 100 rows 150 to 518
+                // instructions, held across the rows or asked of the collection, where a page passing
+                // one pays 47 a row without it (docs/design/storage.md#dropped-places).
                 while at < want {
                     crate::codec::skip_field(doc, &mut pos)?;
                     at += 1;

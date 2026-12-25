@@ -581,7 +581,7 @@ pub fn read(request: &str) -> Result<declared::Declared> {
     // The bindings a JSON description lists beside their collections, as
     // `GET /_schema` writes them: native alone, since the module reads a
     // description as FennecQL.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "statements"))]
     fennec_ql::bound_into(&mut d)?;
     Ok(d)
 }

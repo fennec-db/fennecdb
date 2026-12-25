@@ -102,6 +102,37 @@ function whyNoModule(err) {
 }
 
 /**
+ * What a module is linked with where `open` was told no `memory`: the
+ * page's imports nothing, and reads none of it.
+ */
+const UNBOUND = {
+  get env() {
+    throw new FennecError('this fennec.wasm imports its memory: say how far it may grow, `Fennec.open(wasm, { memory: 64 << 20 })`');
+  },
+};
+
+/**
+ * `src` -- a module, its bytes or its URL -- and the memory it imports, made
+ * here so that it grows to `most` bytes at most: a Durable Object's
+ * (`make wasm-object`), whose runtime ends every object of an isolate that
+ * holds more than its 128 MB. What that memory begins at is in the module's
+ * bytes, which a compiled one shows only by a section of its own
+ * (`fennec.memory`, crates/fennec-wasm/src/object.rs).
+ */
+async function linked(src, most) {
+  const from = typeof src === 'string' ? await (await fetch(src)).arrayBuffer() : src;
+  const module = from instanceof WebAssembly.Module ? from : await WebAssembly.compile(from);
+  const [own] = WebAssembly.Module.customSections(module, 'fennec.memory');
+  if (!own) throw new FennecError('this fennec.wasm makes its own memory, which `memory` cannot bound: it is for a Durable Object\'s module, which imports it');
+  const initial = new DataView(own).getUint32(0, true);
+  const page = 65536;
+  if (!Number.isInteger(most) || most < initial * page || most > page * page) {
+    throw new FennecError(`memory is a whole number of bytes from ${initial * page} to ${page * page}, not ${String(most)}`);
+  }
+  return [module, { env: { memory: new WebAssembly.Memory({ initial, maximum: Math.floor(most / page) }) } }];
+}
+
+/**
  * The most bytes the module is handed at once. It reads a length as an
  * `i32`, which JavaScript makes of any number by ToInt32: 2^32 + 8 went
  * over as 8 and `NaN` or `undefined` as 0, an allocation smaller than what
@@ -238,6 +269,36 @@ const GUARDS = [
   },
 ];
 
+/** What a page's module answers a call only a Durable Object's has. */
+const OBJECTS = (call) => `${call} is a Durable Object's: this fennec.wasm was built without it (make wasm-object)`;
+
+/** `opts`, refused for a name `call` does not take. */
+function taking(call, opts, names) {
+  for (const k of Object.keys(opts)) {
+    if (!names.includes(k)) throw new FennecError(`${call} takes ${names.join(', ')}, not ${k}`);
+  }
+}
+
+/**
+ * What goes with a request's body: its key, its length in front of it --
+ * all ones for none -- and the claims as JSON; null for neither.
+ */
+function carried({ key, claims }) {
+  // A header not sent is null.
+  if (key != null && typeof key !== 'string') throw new FennecError('request: the key is a text');
+  if (claims !== undefined && (claims === null || typeof claims !== 'object' || Array.isArray(claims))) {
+    throw new FennecError("request: the claims are an object, or left out for the server's own token");
+  }
+  if (key == null && claims === undefined) return null;
+  const k = enc.encode(key ?? '');
+  const c = enc.encode(claims === undefined ? '' : jsonOf(claims));
+  const out = new Uint8Array(4 + k.length + c.length);
+  new DataView(out.buffer).setUint32(0, key == null ? 0xffffffff : k.length, true);
+  out.set(k, 4);
+  out.set(c, 4 + k.length);
+  return out;
+}
+
 export class Fennec {
   #wasm; #handle; #collation;
   /** The live queries (`live`), made with the first; and whether a run of them is due. */
@@ -248,6 +309,8 @@ export class Fennec {
    * `in $1`'s list of ids, a json field's numbers. Made at the first ask.
    */
   #asked = null;
+  /** What `hold` said last: `fennec_hold`'s arguments. */
+  #held = null;
 
   /**
    * The time, in milliseconds since the epoch, a statement is answered at:
@@ -274,6 +337,7 @@ export class Fennec {
     emptied = (f) => {
       f.#wasm.fennec_close(f.#handle);
       f.#handle = f.#wasm.fennec_open();
+      if (f.#held) f.#wasm.fennec_hold(f.#handle, ...f.#held);
     };
     met = (f) => f.#wasm.fennec_wide?.();
     stoppedOf = (f) => halted.has(f.#wasm);
@@ -311,13 +375,16 @@ export class Fennec {
    *   data the module does not carry comes from (`collation()`): the URL of
    *   the directory holding `<name>.bin`, or a function handed the name and
    *   returning its bytes or a `Response`. By default `collate/` beside the
-   *   module, when `src` is a URL.
+   *   module, when `src` is a URL. `memory`, for a Durable Object's module
+   *   alone, the most bytes its memory may grow to.
    */
   static async open(src = './fennec.wasm', opts = {}) {
     let mod;
     try {
-      if (typeof src !== 'string') {
-        mod = await WebAssembly.instantiate(src, {});
+      if (opts.memory !== undefined) {
+        mod = await WebAssembly.instantiate(...(await linked(src, opts.memory)));
+      } else if (typeof src !== 'string') {
+        mod = await WebAssembly.instantiate(src, UNBOUND);
       } else {
         try {
           mod = await WebAssembly.instantiateStreaming(fetch(src), {});
@@ -587,17 +654,20 @@ export class Fennec {
    * `'apply'` runs the migrations not yet recorded and makes what only
    * adds, one block, or nothing while anything is refused. Answers
    * `{applied, ran, migrations, statements, refusals}`; `Fennec.open`'s
-   * `schema` is this, and throws on a refusal.
+   * `schema` is this, and throws on a refusal. `'follow'`, in a Durable
+   * Object's module, compares as `POST /_schema/plan?mode=follow` does: a
+   * client's schema with a server's, whose own the changes are.
    */
   checkSchema(description, mode = 'plan') {
     const call = this.#wasm.fennec_schema;
-    if (!call || mode === 'follow') {
+    const as = mode === 'apply' ? 1 : mode === 'follow' ? 2 : 0;
+    if (!call || (as === 2 && !this.#wasm.fennec_request)) {
       throw new FennecError(call ? 'a database in the page is its own: it plans or applies' : 'this fennec.wasm was built without the schema check');
     }
     const [p, l] = this.#write(typeof description === 'string' ? description : JSON.stringify(description));
     let out;
     try {
-      out = JSON.parse(this.#readString(call(this.#handle, p, l, mode === 'apply' ? 1 : 0, this.now())));
+      out = JSON.parse(this.#readString(call(this.#handle, p, l, as, this.now())));
     } finally {
       this.#wasm.fennec_free(p, l || 1);
     }
@@ -618,6 +688,81 @@ export class Fennec {
     const out = JSON.parse(this.#readString(this.#wasm.fennec_schema(this.#handle, 0, 0, as === 'fennecql' ? 4 : 3, this.now())));
     if (out.kind === 'error') throw new FennecError(out.message);
     return out;
+  }
+
+  /**
+   * What the database is held to, in a Durable Object's module: a read's
+   * answer to `answer` bytes, the rows the statements of one `request`
+   * examine to `rows`, and its live records to `data` bytes, past which a
+   * write that adds is refused while a delete, a drop and a read go on.
+   * Each a whole number from 1, or left out for none; said again, all three
+   * are.
+   */
+  hold(limits = {}) {
+    const names = ['answer', 'rows', 'data'];
+    if (!this.#wasm.fennec_hold) throw new FennecError(OBJECTS('hold'));
+    taking('hold', limits, names);
+    this.#held = names.map((name) => {
+      const n = limits[name];
+      if (n !== undefined && !(Number.isSafeInteger(n) && n > 0)) throw new FennecError(`hold: ${name} is a whole number from 1, or left out for no limit, not ${String(n)}`);
+      return n ?? 0;
+    });
+    this.#wasm.fennec_hold(this.#handle, ...this.#held);
+  }
+
+  /**
+   * What `fennec-server` answers the body of a `POST /query` or `/batch`
+   * (`kind`, `'query'` or `'batch'`), in a Durable Object's module: the same
+   * status and the same bytes, no number of either ever JavaScript's, which
+   * holds none past 2^53. `{status, body, seq, wrote, replayed}`: `body` a
+   * `Uint8Array` of its own, `seq` what the server sends as `Fennec-Seq` or
+   * null, `wrote` whether anything landed that has to be stored before the
+   * answer goes, `replayed` whether it is the one kept for its key.
+   *
+   * `key` is an `Idempotency-Key`: the write and its answer land in one
+   * block. Without `claims` the body runs with the authority of the server's
+   * own token. With them -- a token's, which the caller has verified -- it
+   * is one `call <name> $1`, or `call <name>`, run with these claims, and
+   * anything else is refused, 403. So an option misspelt is refused here:
+   * `claim` would have run its body as the server's own.
+   */
+  request(kind, body, opts = {}) {
+    const call = this.#wasm.fennec_request;
+    if (!call) throw new FennecError(OBJECTS('request'));
+    taking('request', opts, ['key', 'claims']);
+    const which = ['query', 'batch'].indexOf(kind);
+    if (which < 0) throw new FennecError(`request: 'query' or 'batch', not ${String(kind)}`);
+    const besides = carried(opts);
+    const text = body instanceof ArrayBuffer ? new Uint8Array(body) : body;
+    if (typeof text !== 'string' && !(text instanceof Uint8Array)) throw new FennecError('request: the body is a text or its bytes');
+    const [bp, bl] = this.#write(text);
+    let sp = 0;
+    let sl = 0;
+    let at;
+    try {
+      if (besides) [sp, sl] = this.#write(besides);
+      at = call(this.#handle, which, bp, bl, sp, sl, this.now()) >>> 0;
+    } finally {
+      this.#wasm.fennec_free(bp, bl || 1);
+      if (sp) this.#wasm.fennec_free(sp, sl || 1);
+    }
+    const len = this.#len(at);
+    const { buffer } = this.#wasm.memory;
+    // The head an answer comes behind (`HEAD`, object.rs).
+    const head = new DataView(buffer, at, 16);
+    const status = head.getUint16(4, true);
+    const flags = head.getUint8(6);
+    const seq = flags & 4 ? head.getFloat64(8, true) : null;
+    const answer = new Uint8Array(buffer, at + 16, len - 12).slice();
+    this.#wasm.fennec_free(at, 4 + len);
+    // Of no database, or of claims it could not read: nothing ran.
+    if (!status) throw new FennecError(JSON.parse(dec.decode(answer)).error);
+    const wrote = (flags & 1) !== 0;
+    if (wrote) {
+      if (this.#lives?.size) this.#touch();
+      kept.get(this)?.flush();
+    }
+    return { status, body: answer, seq, wrote, replayed: (flags & 2) !== 0 };
   }
 
   /**

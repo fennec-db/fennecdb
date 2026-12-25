@@ -22,8 +22,11 @@
 //! as growing it would be refused at a full quota. Such a block does add its
 //! tombstones to the file; a compact gives them back.
 //!
-//! Native only, as the fence is: a page has no server holding it to a
-//! quota, and the module carries none of it.
+//! Not the browser module's, as the fence is not: a page has no server
+//! holding it to a quota, and the module carries none of it. A Durable
+//! Object's module (fennec-wasm's `object`) holds its database to the bytes of
+//! its live records so ([`Database::live_bytes`]), which its host may count
+//! ahead, where the bytes of a file it does not keep are nothing to it.
 
 use super::*;
 
@@ -78,6 +81,27 @@ impl Database {
             .sum()
     }
 
+    /// The bytes of the documents as the stores hold them, every collection's,
+    /// the server's own among them: what a compact would write of them. A sum
+    /// over the collections, no document read.
+    pub fn live_bytes(&self) -> u64 {
+        self.collections
+            .values()
+            .map(|c| c.store.live_bytes() as u64)
+            .sum()
+    }
+
+    /// An object's block asked of its limit as it lands, its documents in the
+    /// stores: the one check a module makes, which spills nothing and charges
+    /// no rate.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn held_live(&self, b: &Block) -> Result<()> {
+        match self.limit.is_some() {
+            true => self.limited(self.grows(b, 0), b.frames.len() as u64, 0),
+            false => Ok(()),
+        }
+    }
+
     /// The limit's answer to `adds` more bytes holding `writes` writes,
     /// where one is set.
     pub(super) fn limited(&self, grows: bool, adds: u64, writes: u64) -> Result<()> {
@@ -98,6 +122,7 @@ impl Database {
     /// The writes of `b` from its `from`th on to a collection of the app's,
     /// not the server's own (`declared::own`): a keyed write's key in
     /// `_idempotency` is not a row the tenant wrote.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn app_writes(&self, b: &Block, from: usize) -> u64 {
         let mut last: Option<(u32, bool)> = None;
         let mut n = 0;
@@ -128,6 +153,7 @@ impl Database {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Block {
     /// The length of the record [`Block::record`] makes, worked out without
     /// making it: a block across collections would be copied once more.

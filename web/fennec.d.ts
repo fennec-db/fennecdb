@@ -1571,6 +1571,49 @@ export function connect<S extends AnySchema<S> = Schema>(
   opts?: HttpOptions,
 ): FennecHttp<S>;
 
+/** What `Fennec.hold` holds a Durable Object's database to. */
+export interface ObjectLimits {
+  /** The bytes of a read's answer, past which it is a 413. */
+  answer?: number;
+  /** The rows the statements of one `request` may examine, past which it is a 400. */
+  rows?: number;
+  /**
+   * The bytes of the live records, past which a write that adds is a 507
+   * while a delete, a drop and a read go on.
+   */
+  data?: number;
+}
+
+/** What came with the body `Fennec.request` answers. */
+export interface ObjectRequest {
+  /**
+   * The request's `Idempotency-Key`, null as a header not sent: the write
+   * and its answer land in one block, and the key sent again is answered
+   * as it was. With another body it is a 422.
+   */
+  key?: string | null;
+  /**
+   * The claims of a token the caller has verified: the body is then one
+   * `call <name> $1`, or `call <name>`, with no `as` of its own, and runs
+   * with these; anything else is a 403. Left out, the body runs with the
+   * authority of the server's own token.
+   */
+  claims?: { readonly [name: string]: unknown };
+}
+
+/** What `Fennec.request` answers. */
+export interface ObjectAnswer {
+  status: number;
+  /** The server's bytes, an array of its own. */
+  body: Uint8Array;
+  /** What the server sends as `Fennec-Seq`, null where it sends none. */
+  seq: number | null;
+  /** Whether anything landed that has to be stored before the answer goes. */
+  wrote: boolean;
+  /** Whether it is the answer kept for its key, the server's `Idempotent-Replayed`. */
+  replayed: boolean;
+}
+
 export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relations = {}> {
   /** Connects to a remote HTTP endpoint. */
   static connect<T extends Tables, R extends Relations = {}>(
@@ -1592,11 +1635,14 @@ export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relatio
    * module as the Worker imports it, compiled:
    * `import wasm from './fennec.wasm'; Fennec.open(wasm)`. `collation` says
    * where the collation data it does not carry comes from: by default
-   * `collate/` beside the module, when `src` is a URL.
+   * `collate/` beside the module, when `src` is a URL. `memory` is the most
+   * bytes the memory of a Durable Object's module may grow to
+   * (`make wasm-object`), which imports it; the page's makes its own, and is
+   * refused one.
    */
   static open<T extends Tables, R extends Relations = {}>(
     src: string | BufferSource | WebAssembly.Module | undefined,
-    opts: { collation?: CollationSource } & SchemaOptions<T, R>,
+    opts: { collation?: CollationSource; memory?: number } & SchemaOptions<T, R>,
   ): Promise<Fennec<SchemaOf<T>, R>>;
   /**
    * With `schema` -- tables declared in code -- the database is checked
@@ -1609,7 +1655,7 @@ export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relatio
    */
   static open<S extends AnySchema<S> = Schema>(
     src?: string | BufferSource | WebAssembly.Module,
-    opts?: { collation?: CollationSource } & Partial<SchemaText>,
+    opts?: { collation?: CollationSource; memory?: number } & Partial<SchemaText>,
   ): Promise<Fennec<S>>;
 
   readonly version: string;
@@ -1633,9 +1679,26 @@ export declare class Fennec<S extends AnySchema<S> = Schema, Rel extends Relatio
    * `describe(...)` -- in the engine: `'plan'` says what an apply would do
    * and writes nothing, `'apply'` runs the migrations not yet recorded and
    * makes what only adds, one block, or nothing while anything is refused.
-   * `Fennec.open`'s `schema` is this, throwing on a refusal.
+   * `Fennec.open`'s `schema` is this, throwing on a refusal. `'follow'`, in
+   * a Durable Object's module, compares as `POST /_schema/plan?mode=follow`
+   * does.
    */
-  checkSchema(description: SchemaDescription | string, mode?: 'plan' | 'apply'): SchemaOutcome;
+  checkSchema(description: SchemaDescription | string, mode?: 'follow' | 'plan' | 'apply'): SchemaOutcome;
+
+  /**
+   * What the database is held to, in a Durable Object's module; each a whole
+   * number from 1, or left out for no limit. Said again, all three are.
+   */
+  hold(limits?: ObjectLimits): void;
+
+  /**
+   * What `fennec-server` answers the body of a `POST /query` or `/batch`, in
+   * a Durable Object's module: the same status and the same bytes, no number
+   * of either ever JavaScript's, which holds none past 2^53. A trap stops the
+   * module: this and every later call throws, and the database is opened
+   * again from what was stored.
+   */
+  request(kind: 'query' | 'batch', body: string | Uint8Array | ArrayBuffer, opts?: ObjectRequest): ObjectAnswer;
 
   /**
    * The database's schema as the engine describes a server's (`GET

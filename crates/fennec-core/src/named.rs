@@ -415,6 +415,14 @@ pub const SCHEDULED_UNRUN: &str = "no scheduler runs this database's statements,
                                    runs by the clock here: a scheduled statement is defined \
                                    on a file's server (`fennec-server <file>`), which runs it";
 
+/// What a statement bound to a collection's writes is refused with where no
+/// binding runs: a Durable Object's module (fennec-wasm's `object`), which
+/// opens a file holding one as the browser module does, its collection's
+/// writes refused ([`Definition::after`]).
+pub const BOUND_UNRUN: &str = "no statement bound to a collection's writes runs in this module, \
+                               so none is defined here: one is defined on a server \
+                               (`fennec-server <file>`), whose writes wake it";
+
 /// What a parameter, a claim, `check`, `public` or parentheses in a
 /// scheduled statement are refused with.
 pub const SCHEDULED_VALUES: &str = "a scheduled statement is called by no one: it takes no \
