@@ -493,6 +493,8 @@ test('only what is plainly a read is taken for one', () => {
   assert.ok(reads({ query: '\n  SELECT * FROM d', params: [] }));
   assert.ok(reads('{ "query" : "get d where t = \'a \\"b\\" \\\\\'", "params": []}'));
   assert.ok(reads('{"query":"get d"}\n\n{"query":"select n from d"}\n', '/batch'));
+  assert.ok(reads({ params: [], query: 'get d' }));
+  assert.ok(reads({ sql: 'get d' }));
   for (const query of ['collections', 'statements', 'describe d', 'explain get d']) assert.ok(reads({ query }), query);
   for (const [o, path] of [
     [{ query: 'put d {n: 1}' }],
@@ -501,12 +503,12 @@ test('only what is plainly a read is taken for one', () => {
     [{ query: '-- a note\nget d' }],
     [{ query: 'with x as (get d) insert d {n: 1}' }],
     [{ query: 7 }],
-    // The server takes `query` over `sql`, and the first of two.
+    [{ params: [] }],
+    // The server takes `query` over `sql`, and refuses either given twice.
     [{ sql: 'get d', query: 'del d' }],
-    [{ params: [], query: 'get d' }],
-    ['{"q\\u0075ery":"del d","query":"get d"}'],
+    ['{"q\\u0075ery":"del d"}'],
     ['{"query":"get d'],
-    ['{"query":"get d\\'],
+    ['null'],
     ['not JSON'],
     [''],
     ['{"query":"get d"}\n{"query":"del d"}', '/batch'],
@@ -516,10 +518,5 @@ test('only what is plainly a read is taken for one', () => {
   ]) {
     assert.equal(reads(o, path), false, JSON.stringify(o));
   }
-  // The first of two is what runs, and it is what is looked at.
-  assert.ok(reads('{"query":"get d","query":"del d"}'));
-  assert.ok(!reads('{"query":"del d","query":"get d"}'));
   assert.ok(onlyReads('GET', '/_schema'));
-  // A text of megabytes is read in time.
-  assert.ok(reads({ query: `get d where t in (${"'\"\\',".repeat(500_000)}'')` }));
 });

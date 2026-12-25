@@ -102,28 +102,23 @@ export function idOf(request) {
 export const READS = /^\s*(?:get|select|explain|collections|statements|describe)\b/i;
 
 /**
- * The text of each statement a `/query` or `/batch` body holds, or null
- * where one is not plainly there. `query` has to be the body's first member:
- * the server runs the first of two, where `JSON.parse` keeps the last, so a
- * body read whole here could have shown a read and run a write.
+ * The text of each statement a `/query` or `/batch` body holds, or null where
+ * one cannot be read: `query`, or else `sql`, as the server takes them. Of a
+ * member given twice `JSON.parse` shows the last alone, and the server
+ * refuses it, running nothing.
  */
 export function textsOf(path, body) {
   const text = new TextDecoder().decode(body);
-  const texts = path === '/query' ? [text] : text.split('\n').filter((line) => line.trim());
-  const read = texts.map((line) => {
-    const from = /^\s*\{\s*"query"\s*:\s*"/.exec(line)?.[0].length;
-    if (!from) return null;
-    // To its closing quote by hand: a pattern over a text of a megabyte kept
-    // a place to go back to for every character of it.
-    let to = from;
-    while (to < line.length && line[to] !== '"') to += line[to] === '\\' ? 2 : 1;
-    try {
-      return JSON.parse(line.slice(from - 1, to + 1));
-    } catch {
-      return null;
-    }
-  });
-  return read.length && !read.includes(null) ? read : null;
+  const lines = path === '/query' ? [text] : text.split('\n').filter((line) => line.trim());
+  try {
+    const texts = lines.map((line) => {
+      const { query, sql } = JSON.parse(line);
+      return query === undefined ? sql : query;
+    });
+    return texts.length && texts.every((t) => typeof t === 'string') ? texts : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
