@@ -715,8 +715,8 @@ async function waking(storage, clock, fn, { alarms = true } = {}) {
 // A row written costs a thousand read, and an image of one row four: its
 // table two, its alarm one. An object that sleeps between its writes reads
 // one more at each opening, so the image is due once an opening reads
-// sqrt(2 x 4000), 89: written at half the image alone, these 2 MB waited
-// for 10 000 writes, 5 000 rows read an opening. As values an image costs a
+// sqrt(2 x 4000), 89: written at half the image alone, it waited for 2 000
+// writes here, each opening reading them all. As values an image costs a
 // delete of each piece before it too.
 each('an object that sleeps between its writes has an image once its openings paid for one', async (make, kind) => {
   for (const alarms of [true, false]) {
@@ -724,7 +724,7 @@ each('an object that sleeps between its writes has an image once its openings pa
     const clock = { now: T0 };
     const db = await at(clock);
     db.run('create collection t (n int, s text, e vector<8>)');
-    db.run(many(4000, 0, 'a', 500));
+    db.run(many(400, 0, 'a', 500));
     await persist(db, storage);
     /** The rows of writes an opening reads before the image stored now is worth writing again. */
     const worth = async () => {
@@ -747,7 +747,7 @@ each('an object that sleeps between its writes has an image once its openings pa
       before = now;
       next = i + 1 + (await worth());
     }
-    assert.equal(rows(await backAt(storage, clock)).length, 4000 + i);
+    assert.equal(rows(await backAt(storage, clock)).length, 400 + i);
     assert.equal(storage.alarms, alarms ? 2 : 0);
   }
 });
