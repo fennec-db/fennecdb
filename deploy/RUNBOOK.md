@@ -1166,9 +1166,9 @@ a compact*).
 `compat.yml` drives steps 2 and 3 with
 the last release's `fennec-server` and `fennec` and its router -- built
 from the release's tag with its `Cargo.lock` by the tree's toolchain, a
-debug build, since no release publishes one -- weekly and on every
-release tag: a router restarted, then a standby's node, then its
-primary's, under durable writes, waiting on the condition above before
+debug build, since no release publishes one -- and with 0.2.0's, weekly
+and on every release tag: a router restarted, then a standby's node, then
+its primary's, under durable writes, waiting on the condition above before
 each node, every acknowledged write read back from both nodes and none the
 router said it did not send landed. A file 0.2.0 wrote holding a value
 1.x does not read whole is RELEASING.md's *The first 1.x release's notes*.
