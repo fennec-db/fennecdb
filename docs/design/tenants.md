@@ -1352,7 +1352,10 @@ write landing on a source after its export: it asks both.
 
 **Only a freeze naming its move is kept.** Whoever names one is bound to end
 it. One naming none -- a hand's, a 0.2.0 router's -- has nobody, and a restart
-stays the way out of one that came late. A freeze the disk would not keep is
+stays the way out of one that came late, one laid over a kept freeze too: the
+move's own thaw takes its note and leaves the other standing. (Leaving both,
+as this was first written, a restart ended the hand's and had the tenant
+frozen for a move undone.) A freeze the disk would not keep is
 answered all the same, the log saying it is memory's: a node whose disk is
 full is one tenants are moved off, and a refusal would keep them there.
 

@@ -474,10 +474,11 @@ mod tests {
     }
 
     /// A freeze naming no move -- by hand, a 0.2.0 router's -- is its
-    /// process's: nobody is bound to end it, and a restart does. Over one
-    /// kept for a move it leaves that one to the next process, and a thaw
-    /// naming none ends both, a freeze of that move after it refused as
-    /// after one naming it.
+    /// process's: nobody is bound to end it, and a restart does. Laid over
+    /// one kept for a move, it leaves that one to the next process until the
+    /// move's own thaw, which ends that one alone: its note left there, the
+    /// restart that ends the hand's froze the tenant for a move ended, with
+    /// nobody to thaw it.
     #[test]
     fn a_freeze_naming_no_move_is_its_processs() {
         let (dir, reg) = made("frozen-unnamed");
@@ -486,15 +487,42 @@ mod tests {
         reg.thaw("t").unwrap();
         reg.freeze_as("t", Some(0xa1)).unwrap();
         reg.freeze("t").unwrap();
+        assert_eq!(restarted(&dir), FROZEN, "its move's under way");
+        assert!(reg.thaw_as("t", Some(0xb2)).unwrap(), "another move's");
+        assert_eq!(restarted(&dir), FROZEN, "ended by another move's thaw");
         assert!(reg.thaw_as("t", Some(0xa1)).unwrap(), "left to its hand");
-        assert_eq!(restarted(&dir), FROZEN);
-        reg.thaw("t").unwrap();
-        assert_eq!(restarted(&dir), FREE);
-        reg.freeze_as("t", Some(0xb2)).unwrap();
-        reg.thaw("t").unwrap();
-        let late = reg.freeze_as("t", Some(0xb2));
-        assert!(matches!(late, Err(Refused(409, _))), "{late:?}");
-        assert_eq!(restarted(&dir), FREE);
+        assert!(reg.get("t").unwrap().is_frozen());
+        assert_eq!(restarted(&dir), FREE, "for a move ended");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A thaw naming no move, and a delete, end whatever freezes they met, a
+    /// move's and one laid over it: each as that move's own thaw does, a
+    /// freeze of it landing after them refused.
+    #[test]
+    fn what_ends_a_freeze_unnamed_ends_its_move_here() {
+        let (dir, reg) = made("frozen-ended");
+        let mut of = 0xa1;
+        for deleted in [false, true] {
+            for over in [false, true] {
+                of += 1;
+                reg.freeze_as("t", Some(of)).unwrap();
+                if over {
+                    reg.freeze("t").unwrap();
+                }
+                match deleted {
+                    true => {
+                        reg.delete("t").unwrap();
+                        reg.create("t").unwrap();
+                    }
+                    false => reg.thaw("t").unwrap(),
+                }
+                let late = reg.freeze_as("t", Some(of));
+                let what = format!("deleted: {deleted}, over: {over}: {late:?}");
+                assert!(matches!(late, Err(Refused(409, _))), "{what}");
+                assert_eq!(restarted(&dir), FREE, "{what}");
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

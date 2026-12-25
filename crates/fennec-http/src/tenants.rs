@@ -3033,9 +3033,13 @@ impl Tenants {
         self.undone.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Notes the move `id` ended here: a freeze of it after is refused.
+    /// Notes the move `id` ended here, 0 for none, once: a freeze of it after
+    /// is refused.
     fn move_ended(&self, id: u64) {
         let mut undone = self.undone();
+        if id == 0 || undone.contains(&id) {
+            return;
+        }
         if undone.len() >= UNDONE_KEPT {
             undone.pop_front();
         }
@@ -3057,31 +3061,36 @@ impl Tenants {
     /// The note of a freeze kept ([`frozen`]) is gone, on disk, before the
     /// tenant takes a write, and one that would not go refuses the thaw
     /// (500), the tenant frozen still, its router to ask again: thawed over
-    /// it, a restart would have frozen the tenant for a move long ended.
+    /// it, a restart would have frozen the tenant for a move long ended. So
+    /// is this move's where another's freeze stands over it, one naming none
+    /// among them: that one is left, and ends with this process.
     pub fn thaw_as(&self, name: &str, of: Option<u64>) -> std::result::Result<bool, Refused> {
         let t = self.get(name)?;
         {
             let _turn = t.fence.noting();
-            let by = t.fence.frozen_by();
+            let (by, kept) = (t.fence.frozen_by(), self.freezes.by(name));
+            let anothers = of.is_some() && by.is_some() && by != of;
             if let Some(id) = of {
                 self.move_ended(id);
-                if by.is_some_and(|by| by != id) {
-                    return Ok(true);
-                }
             }
-            self.freezes.end(name).map_err(|e| {
-                Refused(
-                    500,
-                    format!("tenant `{name}` is frozen still: {name}.frozen was not removed: {e}"),
-                )
-            })?;
+            if !anothers || kept == of {
+                self.freezes.end(name).map_err(|e| {
+                    let why = format!("{name}.frozen was not removed: {e}");
+                    Refused(500, format!("tenant `{name}` is frozen still: {why}"))
+                })?;
+            }
+            if anothers {
+                return Ok(true);
+            }
             t.fence.frozen.store(false, Ordering::SeqCst);
-            // A thaw naming no move ends the one it met as one naming it
+            // A thaw naming no move ends the ones it met as one naming each
             // does: a router freezing the source again for a move it holds
             // for an operator (`fennec-shard`'s `undo_moves`) is told so, and
             // undoes nothing the operator did.
-            if let (None, Some(by)) = (of, by.filter(|by| *by != 0)) {
-                self.move_ended(by);
+            if of.is_none() {
+                for id in [by, kept].into_iter().flatten() {
+                    self.move_ended(id);
+                }
             }
         }
         // A move undone leaves the source to run the slot it passed over
@@ -3562,8 +3571,9 @@ impl Tenants {
     fn delete_unfrozen(&self, name: &str, held: &mut Held) -> std::result::Result<(), Refused> {
         let by = match &*held {
             Held::Open(t) => t.fence.frozen_by(),
-            Held::Closed => self.freezes.by(name),
+            Held::Closed => None,
         };
+        let moves = [by, self.freezes.by(name)];
         if let Held::Open(t) = &*held {
             self.release(t, name)?;
             // The last `Arc`: dropping it syncs, and the file is closed
@@ -3604,8 +3614,8 @@ impl Tenants {
         // Its move ended with it: a router that looks after the move goes on
         // freezing its source until it is told, and a file an operator put
         // in this one's place (`deploy/RUNBOOK.md`) is none of the move's.
-        if let Some(by) = by.filter(|by| *by != 0) {
-            self.move_ended(by);
+        for id in moves.into_iter().flatten() {
+            self.move_ended(id);
         }
         // Once the file is gone: a delete that failed is no departure --
         // noted before, a removal refused had the archive say the tenant
