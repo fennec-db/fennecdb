@@ -3251,9 +3251,9 @@ impl Sync {
                 // temporary id the server never saw: a write that names it
                 // reaches the row there by its key, in a line after its own.
                 // Any other reaches it as it is written, once the insert
-                // before it landed. By its key too, an increment landed
-                // twice, and behind an insert the server passed over or
-                // refused, a delete took the row of whoever holds the key.
+                // before it landed: by its key too, behind an insert the
+                // server passed over or refused, a delete took the row of
+                // whoever holds the key.
                 let waiting: Vec<Value> = match key {
                     Some(_) => self
                         .temps
