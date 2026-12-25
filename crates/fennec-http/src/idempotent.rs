@@ -65,16 +65,15 @@ const CALLER: u8 = 0xfe;
 /// The request's key, if it has one: `None` without, a refusal for one
 /// that cannot be kept.
 pub fn key(req: &Request, who: &Who) -> std::result::Result<Option<Key>, Response> {
-    let mut sent = (req.headers.iter())
-        .filter(|(k, _)| k.eq_ignore_ascii_case("idempotency-key"))
-        .map(|(_, v)| v.as_str());
-    let Some(given) = sent.next() else {
+    let Some(given) = req.header("idempotency-key") else {
         return Ok(None);
     };
     // One key, as one `Authorization`: a proxy adding its own beside the
     // client's had the first kept, and the client's retry under its own
-    // alone was the write made twice.
-    if sent.next().is_some() {
+    // alone was the write made twice. Asked where there is one, so a write
+    // with none pays nothing.
+    let sent = |(k, _): &&(String, String)| k.eq_ignore_ascii_case("idempotency-key");
+    if req.headers.iter().filter(sent).nth(1).is_some() {
         return Err(Response::error(400, "two Idempotency-Key fields"));
     }
     if given.is_empty() || given.len() > 255 {
