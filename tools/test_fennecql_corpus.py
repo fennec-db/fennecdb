@@ -334,8 +334,13 @@ class Compare(unittest.TestCase):
         self.assertNotIn("same_meaning", corpus.entry_for("q", head, base, 1))
 
     def test_a_base_is_1x_by_its_version(self):
-        self.assertEqual([corpus.major(v) for v in ("v0.2.0", "0.2.0", "1.0.0-rc.1", "v1.4.2", "2.0.0")],
-                         [0, 0, 1, 1, 2])
+        self.assertEqual([corpus.major(v) for v in ("v0.2.0", "0.2.0", "1.0.0", "v1.4.2", "2.0.0", "")],
+                         [0, 0, 1, 1, 2, 0])
+        # A candidate of a major's first release promises nothing yet; one
+        # of a later minor comes after it.
+        self.assertEqual([corpus.major(v) for v in ("1.0.0-rc.1", "v1.0.0-rc.12", "2.0.0-rc.1", "1.1.0-rc.1", "1.0.1-rc.1",
+                                                    "0.3.0-rc.1")],
+                         [0, 0, 1, 1, 1, 0])
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "Cargo.toml"), "w") as f:
                 f.write('[workspace]\nmembers = []\n\n[workspace.package]\nversion = "1.0.0-rc.2"\n')

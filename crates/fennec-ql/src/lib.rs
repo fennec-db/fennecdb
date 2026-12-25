@@ -104,6 +104,16 @@ thread_local! {
     pub(crate) static STORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether a stored definition's text is being read ([`stored_definition`]):
+/// it reads as it was defined, a word written twice in it too, whose last
+/// stood before a second was refused (`parser::Parser::twice`).
+pub(crate) fn stored() -> bool {
+    #[cfg(feature = "statements")]
+    return STORED.with(std::cell::Cell::get);
+    #[cfg(not(feature = "statements"))]
+    false
+}
+
 /// The number `text` past a float's range (`why`) as a stored definition's
 /// text reads it: as it read before one was refused, `1e400` an infinity
 /// and `1e-400` 0, each with its sign; `None` in a text read afresh, which
@@ -117,8 +127,7 @@ thread_local! {
 /// words (`near_vector`, `sparse::parse`).
 #[inline]
 pub(crate) fn stored_float(text: &str, why: fennec_core::num::Unread) -> Option<f64> {
-    #[cfg(feature = "statements")]
-    if STORED.with(std::cell::Cell::get) {
+    if stored() {
         use fennec_core::num::Unread;
         let neg = text.starts_with('-');
         return match why {

@@ -23,6 +23,12 @@ a chain where it fits and balanced past it (`join::joined`,
 `Parser::laid_out`). Past it refused in `TOO_DEEP`'s words, never a tree
 a reader overflows on, and a new builder of an `Expr` from a caller's
 input owes the same.
+[Each thing is written once](../../docs/design/fennecql.md#written-once)
+-- a clause, an option of one, a field's word, an index's parameter, a
+field of a document -- a second refused at its word, never the last taken:
+a new clause is a `Clause` with its word in `CLAUSES` and a place in the
+masks of the loops taking it, read by `Parser::clause`, never an `eat_kw`
+in a loop; a stored definition's text reads as it did (`crate::stored`).
 
 **[No text that parsed reads as another statement, held in CI by canonical
 digest.](../../docs/design/fennecql.md#the-corpus)** `make fennecql-corpus`

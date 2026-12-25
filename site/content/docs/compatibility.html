@@ -90,6 +90,13 @@ as a break:</p>
     trigger move a little too, a file an older build wrote counting its dead
     records' heads short until its next compact. The shell's
     <code>.stats</code> says the live and the dead bytes apart.</li>
+  <li><b>Nothing in a statement is written twice.</b> v0.2.0 read a second
+    <code>where</code>, <code>limit</code> or any other clause in the
+    first's place, and the last of two values for one field, and said
+    nothing: <code>del notes where owner = 1 where id = 2</code> deleted
+    row 2 whoever owned it. Now the second is refused where it stands
+    (<a href="fennecql.html#statements">Statements</a>). A named statement
+    defined so before reads as it did.</li>
   <li><b>A number past a float's range is refused.</b> v0.2.0 read
     <code>1e400</code> as an infinity, which JSON writes back as
     <code>null</code>, and <code>1e-400</code> as 0. Now a statement, a

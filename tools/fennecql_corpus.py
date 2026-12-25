@@ -98,8 +98,9 @@ LISTED = "integrations/fennecql-corpus/kinds.txt"
 # grammar epoch it raised `GRAMMAR_EPOCH` to, past BASE's: a major version
 # (docs/design/compatibility.md#the-grammar-epoch), and the epoch's comment
 # in crates/fennec-core/src/named.rs names its texts as 2 to 4 did. Against
-# a 0.x BASE -- a 0.x tag's frozen corpus, or main before 1.0 -- a refusal
-# whose stored reading holds needs no epoch: 0.x promised nothing.
+# a 0.x BASE -- a 0.x tag's frozen corpus, or main before 1.0.0, its
+# candidates among them (`major`) -- a refusal whose stored reading holds
+# needs no epoch: 0.x promised nothing, nor does a candidate.
 #
 # A statement no definition holds read otherwise against a 1.x BASE -- a
 # `d` word moved -- is either: the word hashes a tree's form, which moves
@@ -134,6 +135,42 @@ ACCEPTED = [
     {"text": "put t {x: -1e-400}", "base": ["ok c54855b06b0f291ae", "ok c54855b06b0f291ae", "-"], "head": ["err", "err", "-"], "pr": "#632", "why": "a number past a float's range, read before as an infinity or as 0: refused now naming the range"},
     {"text": "put t {xs: [0.5, 2e999]}", "base": ["ok cb849c38c41074a00", "ok cf71828d404f330a1", "-"], "head": ["err", "err", "-"], "pr": "#632", "why": "a number past a float's range, read before as an infinity or as 0: refused now naming the range"},
     {"text": "get t where x > 1e309", "base": ["ok c0b69f2627a9549bc", "ok c0b69f2627a9549bc", "-"], "head": ["err", "err", "-"], "pr": "#632", "why": "a number past a float's range, read before as an infinity or as 0: refused now naming the range"},
+    {"text": "del docs where owner = $1 where id = $2", "base": ["ok c7b5ffe3befbddce3", "ok c7b5ffe3befbddce3", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "get t where id in (get u where a = 1 select t where b = 2) limit 2", "base": ["ok c2ace8da0272fedea", "ok c2ace8da0272fedea", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "create collection t (v vector<3> @hnsw(cosine, m=8, l2))", "base": ["ok d75c66d5927a72242", "ok d75c66d5927a72242", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "create index on t using hnsw (v vector_l2_ops) with (m = 8, M = 16)", "base": ["ok d411f5db42a70fbc5", "ok d411f5db42a70fbc5", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "del t where owner = $1 where id = $2", "base": ["ok c276d73f61aa7f2cf", "ok c276d73f61aa7f2cf", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "get t order a order b desc", "base": ["ok c45a262441375837b", "ok c45a262441375837b", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "get t limit 5 limit 10", "base": ["ok c7052b2e01447f086", "ok c7052b2e01447f086", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "get t where a = 1 where b = 2 limit 1 limit 5 select a select b", "base": ["ok c54f24ed293536900", "ok c54f24ed293536900", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "del t where owner = 1 where id = 2 require 1 require 2", "base": ["ok c2118271e01fcbbbc", "ok c2118271e01fcbbbc", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "get t select a order a order b desc", "base": ["ok c9e5fb9e381d61942", "ok c9e5fb9e381d61942", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "get t select a near v [1, 0] ef 10 ef 20 limit 3", "base": ["ok c090d3b07d09ec9b1", "ok ccbdb4d4467c98fad", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "get t select a lookup u on k select c where c = 1 where d = 2", "base": ["ok c58a8f85051506abc", "ok c58a8f85051506abc", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "insert t {a: 1} returning a returning b", "base": ["ok c0050be83532f230a", "ok c0050be83532f230a", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "put t {a: 7, a: 8}", "base": ["ok c3fe7bfb35d6bdfe0", "ok c3fe7bfb35d6bdfe0", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "insert t {a: 1}, {b: 2, c: 3, b: 4}", "base": ["ok cd88534e6942731e5", "ok cd88534e6942731e5", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "set t {w: w + 1, w: w + 5} where id = 1", "base": ["ok c2c94409f689264d1", "ok c2c94409f689264d1", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "put t {id: 9, \"id\": 10}", "base": ["ok c5c7635ba108af099", "ok c5c7635ba108af099", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "put t {j.k: 1, j.k: 2}", "base": ["ok cd44fcea444b88d30", "ok cd44fcea444b88d30", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "put t {j.k: 1, j: {k: 2}}", "base": ["ok c061b1e7acee8f568", "ok c061b1e7acee8f568", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "put t {j: {k: 2}, j.k: 1}", "base": ["ok c2cb674091af1f8d3", "ok c2cb674091af1f8d3", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "set t {j.k.l: 1, a: 1, j.k: null}", "base": ["ok cafc6a770b57a853a", "ok cafc6a770b57a853a", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "insert t {a: 1} if absent else set {b: 1, b: 2}", "base": ["ok c942ef49f050d47b1", "ok c942ef49f050d47b1", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "update t set a = 1, b = 2, a = 3", "base": ["ok cfff7640482095334", "ok cfff7640482095334", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "update t set j.k = 1, j = null", "base": ["ok cd45ace8e267dc972", "ok cd45ace8e267dc972", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "insert into t (a, b, a) values (1, 2, 3)", "base": ["ok c3dd15b2efb5f6a02", "ok c3dd15b2efb5f6a02", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "insert into t (a) values (1) on conflict (a) do update set b = 1, b = excluded.b", "base": ["ok cd33f86f9e9a58d01", "ok cd33f86f9e9a58d01", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "insert into t values {a: 1, a: 2}", "base": ["ok c6da0b48953f6e365", "ok c6da0b48953f6e365", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "create table t (id text, id int primary key, a int)", "base": ["ok d8c4aa6c1e6aa37c7", "ok d8c4aa6c1e6aa37c7", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "create table t (a text collate und collate tr)", "base": ["ok d1947136966b6cbca", "ok d1947136966b6cbca", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "create table t (a int not null null)", "base": ["ok dc97ac17cb2d86692", "ok dc97ac17cb2d86692", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "create table t (a int null unique not null, b int)", "base": ["ok d1bf7b68cf5925022", "ok d1bf7b68cf5925022", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "set c {w: w + 1, w: w + 5}", "base": ["ok c086f955f3bc06dc1", "ok c086f955f3bc06dc1", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "update t set a = 1, a = 2", "base": ["ok c1e0c0f80a7936c46", "ok c1e0c0f80a7936c46", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "del notes where owner = 1 where id = 2", "base": ["ok ce97bc901c702dc73", "ok ce97bc901c702dc73", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "del notes where owner = 1 where id =\n    2", "base": ["ok ce97bc901c702dc73", "ok ce97bc901c702dc73", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
+    {"text": "set notes {n: n + 1,\n    n: n + 5}", "base": ["ok c2a33d233a168655e", "ok c2a33d233a168655e", "-"], "head": ["err", "err", "-"], "pr": "#1014", "why": "written twice, the last of the two read before and the first dropped (an `order`'s keys added to it): refused now at the second; a stored definition reads as it did"},
 ]
 
 # The words a statement begins with: FennecQL's, SQL's that it reads, and
@@ -589,10 +626,16 @@ def cargo_version(tree):
 
 
 def major(version):
-    """A version's or a tag's major: `v0.2.0` 0, `1.0.0-rc.1` 1 -- a
-    release candidate of 1.0 is held to 1.0's contract."""
-    m = re.match(r"v?(\d+)", version)
-    return int(m.group(1)) if m else 0
+    """The major whose contract a version or a tag is held to: `v0.2.0` 0,
+    `1.4.2` 1. A candidate of a major's first release is still the major
+    before's, `1.0.0-rc.1` 0 and `2.0.0-rc.1` 1: its API carries no promise
+    (RELEASING.md, "1.0"), so what a candidate shows to be a trap is refused
+    before its release, by an entry, as against any 0.x base --
+    `1.1.0-rc.1` comes after 1.0 and is 1."""
+    m = re.match(r"v?(\d+)(\.0\.0-)?", version)
+    if not m:
+        return 0
+    return max(int(m.group(1)) - (m.group(2) is not None), 0)
 
 
 # ------------------------------------------------------------------ a frozen corpus

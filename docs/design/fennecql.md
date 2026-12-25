@@ -87,6 +87,66 @@ engine's calls of them 0.7). The trap's error first found by
 `str::contains` brought the standard library's two-way searcher and a
 slice's panic, 4.1 KB, where `ends_with` brings none. Part 2 below.
 
+## Written once
+
+**A clause, an option, a field's word, an index's parameter and a field of
+a document are each written once.** Until 1.0's candidates a second took the
+first's place without a word: every clause loop was `if self.eat_kw("where")
+{ filter = Some(self.expr()?) }`, so `del docs where owner = $1 where id =
+$2` -- a filter appended to a text that already had one -- deleted any
+owner's row, `limit 5 limit 100` gave 100, `@hnsw(cosine, l2)` measured by
+`l2`, `set c {w: w + 1, w: w + 5}` was one increment of two, and `order a
+order b` alone added up. Named statements' own clauses refused it already
+(`` `public` is written once ``), and a last look at what 1.0 would freeze
+found the statements' did not: after 1.0 no text a 1.x read can be refused,
+so it was then or never.
+
+The clauses are one table, `CLAUSES`, a word and its bit; `Parser::clause`
+reads the next one of those the loop takes (`GETS`, `LOOKUPS`, `WRITES`,
+`PUTS`, a near's, a match's and a fuse's options, a field's words), holds it
+to not being among those seen, and answers it for the loop's `match`. A
+clause the language gains is a `Clause`, its word and a place in each mask
+that takes it, and cannot be read twice by forgetting to ask. The word is
+found by a key of its length and first two letters, compared whole only
+where the key matches: compared with each word in turn it cost `ql-parse`
+1.6% of its instructions, with the key 0.9%. The refusal stands at the
+second word and names the form holding both where there is one: a `where`'s
+and a `having`'s conditions go together with `and`, a list's names with a
+`,`.
+
+A document's fields are held to it by `Parser::field_once` as each is read
+-- the field itself, a path into it, or one it is a path into, `{j.k: 1, j:
+{..}}` having lost the path -- for the first 32 of them, one by one, and
+past those by a sort of them all (`fields_once`), as a text of 100 000
+fields would compare 5 000 million pairs; the browser module, whose text is
+its own page's, reads them one by one however many they are, a sort of its
+own being bytes. An object's members are left to `Value::object`, which
+refused a key given twice from the start: a `.` in a member's name is no
+path. Its two other writers are an insert's columns, `insert into t (a, a)`,
+and SQL's `update t set a = 1, a = 2`. A document's key is moved out of its
+token now where it was copied, which paid for the whole: `ql-parse` counts
+0.2% more instructions than before the change (149 490 455 to 149 777 156
+for 200 rounds of its texts, callgrind, aarch64 musl), and the module is
+3.3 KB more, 1.5 KB of it by brotli.
+
+`create table` reads SQL's column words as they come, and says no word
+twice where the two differ: `collate`, `null` beside `not null`, as
+PostgreSQL refuses them, and a second column `id`, which stood for the
+first. `not null not null` is the same said twice, and stays.
+
+A stored definition's text reads as it did when it was defined, the last
+standing (`crate::stored`, the flag a number past a float's range is read
+under too): its record holds the digest of that tree, and an open that read
+another, or none, would mark the statement broken. Defining such a text
+again is refused. The corpus's entries for these texts are the test's own
+(`tests/once.rs`); no text of the docs, the SDKs, the examples or v0.2.0's
+frozen corpus writes anything twice.
+
+*Rejected.* Joining two `where`s with `and`: right for a filter appended to
+another, wrong for one meant to replace it, and nothing in the text says
+which; as a refusal it can still be given that meaning in a 1.x. A warning
+beside the answer: no client reads one.
+
 ## SQL joins, subqueries and schema
 
 **A JOIN on a key is a `lookup` answered flat, or one table's `get` with
@@ -1190,7 +1250,9 @@ the failure names the file (`entries_path`): a change of precedence failed
 56 texts, three rounds of pasting 20.
 
 Against a 0.x BASE -- a 0.x tag's frozen corpus, or main while its version
-is below 1.0 (`major`, a 1.0 release candidate being 1.x) -- an entry alone
+is below 1.0 (`major`; a candidate of 1.0 among them, whose API carries no promise, as
+RELEASING.md's *1.0* says, so that what one shows to be a trap can still be
+refused) -- an entry alone
 lets through a statement no definition holds read otherwise and a text
 refused now whose stored reading holds: 0.x promised nothing. Where a
 digest moves -- a `c`, `e` or `s` word read otherwise, word by word, so a
