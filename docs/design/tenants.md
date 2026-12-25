@@ -1489,11 +1489,13 @@ and 40, the last run's two noisy turns left out). A tenant's open pays a map's
 look, and a request nothing: its fence is asked as before. A move that fails as
 its source's node is started again refuses the tenant's writes for a second
 more, 1.0 to 1.1 s from the node's answer in four runs, where the restart had
-let them go at once. While a move is left for a router promoted since, its
-source's node answers one `GET /_admin/open` a look. `fennec-server`'s
-release binary grew 16 544 bytes (7 954.5 -> 7 971.1 KB,
-aarch64-apple-darwin), its code 20.0 KB; `fennec-shard`'s 16 bytes, its code
-4.2 KB. The browser module and the native library hold none of it.
+let them go at once. A move whose source's identity the directory did not
+have, or had as another, pays one sync more, the directory's. While a move is
+left for a router promoted since, its source's node answers one `GET
+/_admin/open` a look. `fennec-server`'s release binary grew 33 088 bytes
+(7 954.5 -> 7 987.6 KB, aarch64-apple-darwin), its code 23.2 KB;
+`fennec-shard`'s 16 544 (6 511.5 -> 6 528.0 KB), its code 16.2 KB. The browser
+module and the native library hold none of it.
 
 *Held by* `tenants/frozen.rs`'s tests, a node killed at each step of a freeze,
 a thaw and a delete, the note over a stop with a graph, a compact, a sidecar
