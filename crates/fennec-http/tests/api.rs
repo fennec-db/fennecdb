@@ -876,11 +876,12 @@ fn like_is_a_pattern_and_contains_a_part() {
     assert_eq!(r.body, "{\"deleted\":8}");
 }
 
-/// PostgREST's operators this server has not are refused where one stands:
-/// each was an equality with the text it begins, of no row, and no 1.x
-/// could have come to read it. Any other word before a dot is the text's.
+/// The operators PostgREST and FennecQL have and the query string has not
+/// are refused where one stands: each was an equality with the text it
+/// begins, of no row, and no 1.x could have come to read it. Any other word
+/// before a dot is the text's.
 #[test]
-fn an_operator_of_postgrest_s_is_no_text() {
+fn a_word_kept_for_an_operator_is_no_text() {
     let h = start(Config::default());
     for (value, word) in [
         ("fts.solid", "fts"),
@@ -893,20 +894,33 @@ fn an_operator_of_postgrest_s_is_no_text() {
         ("cs.{solid}", "cs"),
         ("cd.{solid}", "cd"),
         ("ov.{solid}", "ov"),
+        ("sl.(1,2)", "sl"),
+        ("sr.(1,2)", "sr"),
+        ("nxl.(1,2)", "nxl"),
+        ("nxr.(1,2)", "nxr"),
+        ("adj.(1,2)", "adj"),
         ("isdistinct.solid", "isdistinct"),
+        ("between.a.b", "between"),
         ("eq(any).{solid,thin}", "eq(any)"),
     ] {
         assert_eq!(
             why(get(h.port, &format!("/remarks?body={}", enc(value)))),
             format!(
-                "`{word}` is PostgREST's, no operator here: ask it of /query, or write \
-                 `body=eq.{value}` for the text itself"
+                "`{word}` is no operator here, though the word is kept for one: write \
+                 `body=eq.{value}` for the text itself, or a FennecQL condition in `where=`"
             )
         );
         let r = get(h.port, &format!("/remarks?body=eq.{}", enc(value)));
         assert_eq!((r.status, r.body.as_str()), (200, "[]"));
     }
-    for value in ["v1.2", "matches.solid", "CS.solid", "f(x).y", "solid"] {
+    for value in [
+        "v1.2",
+        "matches.solid",
+        "CS.solid",
+        "f(x).y",
+        "match",
+        "solid",
+    ] {
         let r = get(h.port, &format!("/remarks?body={}", enc(value)));
         assert_eq!(r.status, 200, "{value}: {}", r.body);
     }

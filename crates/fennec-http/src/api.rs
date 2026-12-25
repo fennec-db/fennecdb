@@ -1209,9 +1209,10 @@ const OPS: [&str; 15] = [
     "in", "is",
 ];
 
-/// PostgREST's operators this server has not, refused where one stands
-/// ([`bare`]).
-const LACKED: [&str; 10] = [
+/// The words kept for operators: those PostgREST has and this server has
+/// not, and FennecQL's `between`. Refused where one stands ([`bare`]), so
+/// that a 1.x may take it; one the server comes to read moves to [`OPS`].
+const KEPT: [&str; 16] = [
     "fts",
     "plfts",
     "phfts",
@@ -1221,23 +1222,29 @@ const LACKED: [&str; 10] = [
     "cs",
     "cd",
     "ov",
+    "sl",
+    "sr",
+    "nxl",
+    "nxr",
+    "adj",
     "isdistinct",
+    "between",
 ];
 
 /// A value with no operator before its first dot, an equality with the
-/// whole of it -- but where one of PostgREST's stands there, or a bracket
-/// after one of ours, `eq(any).{1,2}`: read as the text it is,
+/// whole of it -- but where a word kept for one stands there, or a bracket
+/// after one of ours, PostgREST's `eq(any).{1,2}`: read as the text it is,
 /// `title=fts.red` was of no row, and no 1.x could come to read it.
 fn bare<'a>(key: &str, raw: &'a str) -> Result<&'a str> {
     let Some((head, _)) = raw.split_once('.') else {
         return Ok(raw);
     };
     let word = head.split('(').next().unwrap_or(head);
-    match LACKED.contains(&word) || (word.len() < head.len() && OPS.contains(&word)) {
+    match KEPT.contains(&word) || (word.len() < head.len() && OPS.contains(&word)) {
         false => Ok(raw),
         true => Err(Error::Query(format!(
-            "`{head}` is PostgREST's, no operator here: ask it of /query, or write \
-             `{key}=eq.{raw}` for the text itself"
+            "`{head}` is no operator here, though the word is kept for one: write \
+             `{key}=eq.{raw}` for the text itself, or a FennecQL condition in `where=`"
         ))),
     }
 }
