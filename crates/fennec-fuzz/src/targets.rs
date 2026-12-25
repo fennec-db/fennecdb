@@ -3391,6 +3391,7 @@ fn bucket_object(sealed: bool, bytes: &[u8]) {
     let first = u64::from_le_bytes(bytes[..8].try_into().unwrap()).max(1);
     let said = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
     let last = (bytes[16] & 1 == 1).then_some(said);
+    let short = bytes[16] & 2 == 2;
     let body = &bytes[17..];
     let name = Name::Segment { first, gen: 1 };
     let pick = Pick {
@@ -3399,6 +3400,7 @@ fn bucket_object(sealed: bool, bytes: &[u8]) {
         size: body.len() as u64,
         first,
         last,
+        short,
     };
     // The body as a head, its object's size the one the input says: taken,
     // that size is at least what the first write's head accounts for, its
@@ -3413,7 +3415,7 @@ fn bucket_object(sealed: bool, bytes: &[u8]) {
     if let Ok((end, _)) = checked(bucket_line(sealed), &pick, body.to_vec()) {
         assert!(end >= first);
         if let Some(l) = last {
-            assert_eq!(end, l);
+            assert!(end == l || short && end < l);
         }
     }
 }
@@ -4267,6 +4269,7 @@ mod tests {
                 size: body.len() as u64,
                 first,
                 last: Some(last),
+                short: false,
             };
             let opened = checked(bucket_line(true), &pick, body.to_vec());
             // Seeds of a first change one past the object's are refused.

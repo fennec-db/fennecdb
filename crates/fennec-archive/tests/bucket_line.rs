@@ -11,6 +11,7 @@ use fennec_archive::bucket_line::mem::{Client, MemObjects};
 use fennec_archive::bucket_line::names::Name;
 use fennec_archive::bucket_line::read;
 use fennec_archive::bucket_line::records::{End, Kind, Slot, Start};
+use fennec_archive::bucket_line::root;
 use fennec_archive::bucket_line::writer::LineWriter;
 use fennec_archive::bucket_line::{prune, Judged, Line, Timings};
 use fennec_archive::seal::Key;
@@ -736,6 +737,7 @@ fn start_is_the_lines_end() {
         size: bytes.len() as u64,
         first: end + 1,
         last: Some(src.at()),
+        short: false,
     };
     assert_eq!(
         read::checked(&line, &pick, bytes).unwrap(),
@@ -1250,6 +1252,126 @@ fn a_restore_goes_on_with_the_segments_put_since() {
         let db = fennec_core::fs::open(&out).unwrap();
         assert_eq!(db.collection("notes").unwrap().store.len(), 8, "{sealed}");
         drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// An archiver away past what its primary kept goes on from an image, the
+/// changes between in no object. The segment before such a gap ends where
+/// its own writes do, not where the next one begins, and the line is read
+/// as a directory's archive of the same is: it verifies, naming each gap;
+/// a restore to the end, to a moment in a gap or after it, and to a change
+/// some object holds answers; only one to a change in a gap is refused,
+/// before its file is begun. Held to the next segment's first change, that
+/// segment was refused from the archiver's return on: no verify of the
+/// line, no restore to a change of the segment. Gaps after a segment, after
+/// an image with no write since, after a rollup and at the line's end,
+/// across two generations. Mutations: no segment short (`checked` refuses
+/// the first); the chain ended at a gap no segment reaches into (the
+/// verify); the image a gap ends at not fetched (the directory's verify:
+/// missing changes); the line's end read off the last segment alone.
+#[test]
+fn a_gap_an_image_ends_is_named_and_restored_around() {
+    let moment = || {
+        std::thread::sleep(Duration::from_millis(3));
+        let t = now_ms();
+        std::thread::sleep(Duration::from_millis(3));
+        t
+    };
+    for sealed in [false, true] {
+        let m = MemObjects::new();
+        let line = line_of(m.client(), sealed.then(key));
+        let mut src = Source::new();
+        src.run("create collection notes (n int)");
+        let mut n = 0;
+        let mut note = || {
+            n += 1;
+            format!("put notes {{n: {n}}}")
+        };
+        // What the line held at each change it holds, and the moments.
+        let mut at: Vec<(Target, u64)> = Vec::new();
+        m.put_raw(&Name::Claim(1).key(), b"");
+        let mut w = writer(&line, 1, 0, 0, &src, true);
+        for _ in 0..2 {
+            put(&mut w, &mut src, &note(), now_ms());
+        }
+        at.extend([(Target::Change(2), 2), (Target::Change(3), 3)]);
+        // Away for 4 and 5, back within the generation.
+        src.run(&note());
+        src.run(&note());
+        at.push((Target::Time(moment()), 3));
+        put_image(&mut w, &src);
+        at.extend([(Target::Time(moment()), 5), (Target::Change(5), 5)]);
+        put(&mut w, &mut src, &note(), now_ms());
+        at.push((Target::Change(6), 6));
+        // The next generation, away for 7 and 8, then for 9 at once.
+        m.put_raw(&Name::Claim(2).key(), b"");
+        let below = read::View::read(&line).unwrap().below(2);
+        let (end, time) = read::line_end(&line, &below).unwrap();
+        assert_eq!(end, 6);
+        let mut w = writer(&line, 2, end, time, &src, false);
+        src.run(&note());
+        src.run(&note());
+        put_image(&mut w, &src);
+        at.push((Target::Change(8), 8));
+        src.run(&note());
+        at.push((Target::Time(moment()), 8));
+        put_image(&mut w, &src);
+        at.push((Target::Change(9), 9));
+        for _ in 0..3 {
+            put(&mut w, &mut src, &note(), now_ms());
+        }
+        at.push((Target::Change(11), 11));
+        // Rolled up, and away for 13 and 14.
+        w.roll().unwrap();
+        assert_eq!(w.rollups, 1);
+        src.run(&note());
+        src.run(&note());
+        at.push((Target::Time(moment()), 12));
+        put_image(&mut w, &src);
+        at.push((Target::Time(moment()), 14));
+        put(&mut w, &mut src, &note(), now_ms());
+        at.extend([(Target::Change(12), 12), (Target::Change(15), 15)]);
+        // Away for 16, killed before a write after it.
+        src.run(&note());
+        put_image(&mut w, &src);
+        drop(w);
+        at.extend([(Target::Time(moment()), 16), (Target::End, 16)]);
+        let view = read::View::read(&line).unwrap();
+        assert_eq!(read::line_end(&line, &view).unwrap().0, 16);
+
+        let d = dir("gaps");
+        let v = root::verify_line(&line, &d.join("verify")).unwrap();
+        assert_eq!((v.first, v.last), (1, 15));
+        // The last gap, before no write, is known by the image alone, which
+        // `fennec verify` of one line reads beside the rest.
+        assert_eq!(v.gaps, [(4, 5), (7, 9), (13, 14)]);
+        assert_eq!(v.images, 4, "the oldest, and those the gaps end at");
+        let whole = d.join("whole");
+        read::fetch_whole(&line, &whole, true).unwrap();
+        let v = read::scratch_archive(&line, &whole)
+            .unwrap()
+            .verify()
+            .unwrap();
+        assert_eq!((v.first, v.last, v.images), (1, 16, 5));
+        assert_eq!(v.gaps, [(4, 5), (7, 9), (13, 14), (16, 16)]);
+        for (to, change) in at {
+            let (got, ns) = restored(&line, to, "around").unwrap_or_else(|e| panic!("{to:?}: {e}"));
+            assert_eq!(got, change, "{to:?}");
+            assert_eq!(ns, (1..change as i64).collect::<Vec<_>>(), "{to:?}");
+        }
+        for (change, before) in [(4, 3), (7, 6), (13, 12)] {
+            let e = restored(&line, Target::Change(change), "in-a-gap").unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "the line lacks change {}: writes after it are kept, none holds it (a \
+                     restore can reach the change before it on purpose, with --to-change \
+                     {before})",
+                    before + 1
+                )
+            );
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }

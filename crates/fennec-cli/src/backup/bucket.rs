@@ -19,8 +19,7 @@
 use crate::exit::Code;
 use fennec_archive::archive::{Target, Verified};
 use fennec_archive::bucket_line::follow::{self, Archiving};
-use fennec_archive::bucket_line::names::{self, Name};
-use fennec_archive::bucket_line::read::{self, Selected, View};
+use fennec_archive::bucket_line::read::{self, View};
 use fennec_archive::bucket_line::records::{Kind, LineKind};
 use fennec_archive::bucket_line::root::{self, Root, RootKey};
 use fennec_archive::bucket_line::{fence::Options, prune, Line, Timings};
@@ -540,30 +539,11 @@ pub fn scratch_beside(out: &Path) -> PathBuf {
     ))
 }
 
-/// The oldest image a restore may start from: its time.
-fn oldest_image(line: &Line, view: &View) -> io::Result<Option<u64>> {
-    let mut images = Vec::new();
-    line.objects.list(names::IMAGES, "", &mut |k, _| {
-        if let Some(Name::Image { seq, time, gen }) = Name::parse(k) {
-            images.push((seq, time, gen));
-        }
-        true
-    })?;
-    // Each image's generation's range read down the line's chain.
-    let mut oldest: Option<(u64, u64)> = None;
-    for (seq, time, gen) in images {
-        if view.holds_image(gen, seq)? && oldest.is_none_or(|o| (seq, time) < o) {
-            oldest = Some((seq, time));
-        }
-    }
-    Ok(oldest.map(|o| o.1))
-}
-
 /// `fennec verify s3://…`: the objects a restore from the line's oldest
 /// image to its end reads -- that image, every rollup and segment after
-/// it, the history -- and its newest image, fetched into a directory of
-/// the system's temporary one, each held to its listed size and its range,
-/// and the directory's own verify run on them.
+/// it, the history -- its newest image, and those its gaps end at, fetched
+/// into a directory of the system's temporary one, each held to its listed
+/// size and its range, and the directory's own verify run on them.
 pub fn verify(p: &Place, key: Option<Key>) -> Code {
     let tmp = std::env::temp_dir().join(format!(
         "fennec-verify-{}-{:016x}",
@@ -571,29 +551,8 @@ pub fn verify(p: &Place, key: Option<Key>) -> Code {
         fennec_http::crypto::id_u64()
     ));
     let checked = (|| -> io::Result<(Verified, usize)> {
-        let line = line(p, key.clone())?;
-        let view = View::read(&line)?;
-        let newest = read::select(&line, &view, Target::End)?;
-        let Some(oldest) = oldest_image(&line, &view)? else {
-            return Err(io::Error::other("the line holds no image to start from"));
-        };
-        let sel = read::select(&line, &view, Target::Time(oldest))?;
-        let mut objects = read::fetch(&line, &sel, &tmp)?.objects;
-        if newest.image != sel.image {
-            let alone = Selected {
-                image: newest.image.clone(),
-                writes: Vec::new(),
-                history: None,
-                began: None,
-            };
-            let beside = tmp.join("newest");
-            objects += read::fetch(&line, &alone, &beside)?.objects;
-            for e in std::fs::read_dir(&beside)? {
-                let e = e?;
-                std::fs::rename(e.path(), tmp.join(e.file_name()))?;
-            }
-            std::fs::remove_dir(&beside)?;
-        }
+        let line = line(p, key)?;
+        let objects = read::fetch_whole(&line, &tmp, true)?;
         let v = read::scratch_archive(&line, &tmp)?.verify()?;
         Ok((v, objects))
     })();
