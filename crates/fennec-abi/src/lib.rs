@@ -23,6 +23,7 @@ use fennec_core::collate;
 use fennec_core::engine::Places;
 use fennec_core::json;
 use fennec_core::prelude::*;
+use fennec_core::query::none_spare;
 
 /// A text and its parameters, read and not yet run.
 pub struct Prepared {
@@ -337,6 +338,11 @@ fn run_text(
     p: &Prepared,
     mut run: impl FnMut(&mut Database, &Statement, &[Value], usize) -> Result<Response>,
 ) -> std::result::Result<Response, Refused> {
+    // Inside a block the text is one of a page's batch, whose statements may
+    // share a list (`Fennec.batch`).
+    if !db.in_block() {
+        none_spare(&p.stmts, &p.params)?;
+    }
     let block = p.stmts.len() > 1 && p.stmts.iter().all(|s| s.fits_block());
     if block {
         db.begin()?;

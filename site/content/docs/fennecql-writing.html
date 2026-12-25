@@ -319,6 +319,10 @@ curl -s -X POST localhost:8080/batch -H "Idempotency-Key: t1" --data-binary @-
 # no account to credit: the same at 1, "reason":"no account to credit"
 </pre>
 
+<p>The three share one list of parameters, each naming what it needs of it.
+A batch's statements may; a text sent alone, to <code>/query</code> or as a
+page's <code>run</code>, is refused more than it names.</p>
+
 <ul>
   <li><b>Amounts are whole minor units</b> in an <code>int</code>, so a
     sum is exact.</li>

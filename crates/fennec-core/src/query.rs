@@ -4833,6 +4833,39 @@ impl Expr {
     }
 }
 
+/// A text's parameters held to those it names: a list longer than its
+/// highest `$n` is refused, where `insert docs $1` handed `[a, b]` wrote `a`
+/// and said nothing of `b`, and `del docs where s != '$1'`, whose `$1` is a
+/// text, took every row. Asked once of a whole text, by each way in that is
+/// handed one with a list of its own -- `/query`, a page's and an app's run
+/// -- and never of one of its statements, which name each a part of it, nor
+/// of a batch's, whose statements may share a list.
+pub fn none_spare(text: &[Statement], params: &[Value]) -> Result<()> {
+    if params.is_empty() {
+        return Ok(());
+    }
+    let named = text.iter().map(Statement::max_param).max().unwrap_or(0);
+    match params.len() > named {
+        true => Err(spare(params.len(), named)),
+        false => Ok(()),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn spare(given: usize, named: usize) -> Error {
+    let given = match given {
+        1 => "1 parameter was".to_string(),
+        n => format!("{n} parameters were"),
+    };
+    Error::Query(match named {
+        0 => format!("{given} given and the text names none: in quotes, `'$1'` is a text"),
+        n => format!(
+            "{given} given and the text names {n}: a list of documents is one parameter, `[docs]`"
+        ),
+    })
+}
+
 /// The documents parameter `i` holds for `put <collection> $i`: an object,
 /// or a list of objects, each a document's members.
 pub fn documents_in<'p>(

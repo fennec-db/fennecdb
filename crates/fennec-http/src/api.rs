@@ -32,7 +32,7 @@
 use crate::http::{Method, Request, Response};
 use fennec_core::json;
 use fennec_core::prelude::*;
-use fennec_core::query::{too_deep, AndChain, Pick, MAX_EXPR_DEPTH};
+use fennec_core::query::{none_spare, too_deep, AndChain, Pick, MAX_EXPR_DEPTH};
 use std::sync::Arc;
 
 /// Query keys that are read as clauses rather than as filters. A field with
@@ -1429,6 +1429,16 @@ struct Hit {
     stmt: Option<Arc<Statement>>,
     exact: Option<Arc<Statement>>,
     hint: Option<Arc<[usize]>>,
+}
+
+/// A text sent alone with its list -- a `POST /query` body, or the one MCP's
+/// tools make of theirs -- read as a json field needs it ([`exactly`]), and
+/// refused a parameter it does not name (`none_spare`): a `/batch`'s lines
+/// may share a list, and are read without.
+pub fn alone(db: &std::sync::RwLock<Database>, body: &str) -> Result<(Arc<Statement>, Vec<Value>)> {
+    let q = parse_query(body)?;
+    none_spare(std::slice::from_ref(&*q.stmt), &q.params)?;
+    exactly(db, body, q)
 }
 
 /// The statement and parameters of a `POST /query` body as a json field

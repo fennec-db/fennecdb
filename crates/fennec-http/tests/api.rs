@@ -2405,6 +2405,60 @@ fn a_json_field_is_native_over_http() {
     assert_eq!(r.body.trim(), r#"[{"title":"l"},{"title":"p"}]"#);
 }
 
+/// More parameters than a text names are refused at `/query` with nothing
+/// written: `put articles $1` handed two documents wrote the first and
+/// answered 200, and `'$1'` in quotes is a text, which every row differs
+/// from. A `/batch`'s lines may share one list, each naming its part of it.
+#[test]
+fn a_parameter_no_text_names_is_refused_but_in_a_batch() {
+    let h = start(Config::default());
+    let post = |body: &str| call(h.port, "POST", "/query", Some(body));
+    let before = post(r#"{"query":"get articles order id"}"#).body;
+    for (sql, params, says) in [
+        (
+            "put articles $1",
+            r#"[{"title":"a"},{"title":"b"},{"title":"c"}]"#,
+            "3 parameters were given and the text names 1: a list of documents is one parameter, \
+             `[docs]`",
+        ),
+        (
+            "del articles where title != '$1'",
+            r#"["a"]"#,
+            "1 parameter was given and the text names none: in quotes, `'$1'` is a text",
+        ),
+        (
+            "get articles where year > $2 limit 1",
+            "[1, 2, 3, 4]",
+            "4 parameters were given and the text names 2",
+        ),
+    ] {
+        let r = post(&format!(r#"{{"query":"{sql}","params":{params}}}"#));
+        assert_eq!(r.status, 400, "{sql}: {}", r.body);
+        assert!(r.body.contains(says), "{sql}: {}", r.body);
+    }
+    assert_eq!(post(r#"{"query":"get articles order id"}"#).body, before);
+    // As many as the highest named, whichever it names; and none.
+    for body in [
+        r#"{"query":"get articles where year > $2 limit 1","params":["", 0]}"#,
+        r#"{"query":"get articles limit 1","params":[]}"#,
+        r#"{"query":"put articles $1","params":[[{"title":"a"},{"title":"b"}]]}"#,
+    ] {
+        let r = post(body);
+        assert_eq!(r.status, 200, "{body}: {}", r.body);
+    }
+    let list = r#""params":["a", 2001, "b"]"#;
+    let r = call(
+        h.port,
+        "POST",
+        "/batch",
+        Some(&format!(
+            "{{\"query\":\"set articles {{year: $2}} where title = $1 require 1\",{list}}}\n\
+             {{\"query\":\"set articles {{year: $2}} where title = $3 require 1\",{list}}}\n"
+        )),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
 /// `limit $n`, `offset $n` and `top $n` over `/query` and a `/batch` line
 /// answer what the numbers written answer, through the plain `get`'s JSON
 /// path, `near`, a `lookup` level and a facet; a parameter the number
