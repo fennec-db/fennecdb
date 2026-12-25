@@ -167,7 +167,7 @@ impl Database {
     /// a call's, or a scheduled run's ([`Self::run_slot`]): the one write
     /// loop both run, a scheduled body's out of line where it reads a slot.
     pub(super) fn run_callee(&mut self, callee: &Callee) -> Result<Response> {
-        self.body_kinds(&callee.def, &callee.values)?;
+        self.body_kinds(&callee.def, &callee.values, false)?;
         match callee.slot {
             None => self.run_body(&callee.def.body, &callee.values, None),
             Some(slot) => self.run_slotted(&callee.def.body, &callee.values, slot),
@@ -255,7 +255,7 @@ impl Database {
                 callee.def.name
             )));
         }
-        self.body_kinds(&callee.def, &callee.values)?;
+        self.body_kinds(&callee.def, &callee.values, false)?;
         let _bound = Bound::new(self);
         let mut last = Ok(Response::Affected(0));
         for s in &callee.def.body {
@@ -294,7 +294,7 @@ impl Database {
         if callee.def.writes() {
             return self.read_call(callee).map(CallRead::Answer);
         }
-        self.body_kinds(&callee.def, &callee.values)?;
+        self.body_kinds(&callee.def, &callee.values, false)?;
         let _bound = Bound::new(self);
         for s in guards {
             self.query(s, &callee.values)?;
@@ -400,15 +400,64 @@ impl Database {
     /// Each statement of `def`'s body held to the kinds of the fields it
     /// compares by order ([`Database::kinds_held`]), `values` its
     /// arguments, its claims and what a binding reads of a row: asked as it
-    /// is defined, of a value of each one's type, and before a call or a run
-    /// of it runs anything, since a definition stored before was not asked
-    /// and a text names a time or none by what it holds.
-    fn body_kinds(&self, def: &Definition, values: &[Value]) -> Result<()> {
+    /// is defined ([`Self::definition_kinds`], `declared`), and before a call
+    /// or a run of it runs anything, since a definition stored before was not
+    /// asked and a text names a time or none by what it holds.
+    fn body_kinds(&self, def: &Definition, values: &[Value], declared: bool) -> Result<()> {
         for (i, st) in def.body.iter().enumerate() {
-            self.kinds_named(st, values, &|i| argument(def, i))
+            self.kinds_named(st, values, &|i| argument(def, i), declared)
                 .map_err(|e| in_body(def, i, e))?;
         }
         Ok(())
+    }
+
+    /// `def`'s comparisons by order, its conditions' and its body's, held to
+    /// their kinds as it is defined: `typed` a value of the type of each
+    /// parameter, claim and place of a row it reads ([`Self::sampled`]).
+    fn definition_kinds(&self, def: &Definition, typed: &[Value]) -> Result<()> {
+        self.conditions_held(def, typed, &|i| argument(def, i))
+            .map_err(|e| match e {
+                Error::Query(why) => Error::Query(format!("statement `{}`: {why}", def.name)),
+                e => e,
+            })?;
+        self.body_kinds(def, typed, true)
+    }
+
+    /// A value of the type of each thing `def`'s body is handed: its
+    /// parameters and its claims, or, a binding's, the places of a row it
+    /// reads, which stand where those do.
+    fn sampled(&self, def: &Definition) -> Vec<Value> {
+        let Some(b) = &def.after else {
+            return (def.params.iter().map(|p| &p.ty))
+                .chain(def.claims.iter().map(|c| &c.ty))
+                .map(sample)
+                .collect();
+        };
+        let schema = self.collections.get(&b.collection).map(|c| &*c.schema);
+        let ty = |f: &str| schema?.field(f).map(|f| &f.ty);
+        (b.places.iter())
+            .map(|p| match &*p.field {
+                "id" => Value::Int(0),
+                f => ty(f).map_or(Value::Null, sample),
+            })
+            .collect()
+    }
+
+    /// Each statement stored that a definition of it would now be refused
+    /// for how it compares by order, in the refusal's words: stored before
+    /// it was asked. One a call, the clock or a hook runs is refused as it
+    /// runs; one bound to writes, or a `check`, goes on as it did, and asked
+    /// here alone, for whoever opens the database to say.
+    pub fn misordered(&self) -> Vec<String> {
+        (self.statements.iter())
+            .filter(|s| s.broken.is_none())
+            .filter_map(|s| s.tree.as_deref())
+            .filter_map(|def| self.definition_kinds(def, &self.sampled(def)).err())
+            .map(|e| match e {
+                Error::Query(why) => why,
+                e => e.to_string(),
+            })
+            .collect()
     }
 
     /// What a definition's body is held to against the schema, beside its
@@ -423,24 +472,8 @@ impl Database {
     /// the cost out of the definitions that never meant it.
     pub(super) fn body_checked(&self, def: &Definition) -> Result<()> {
         let schema_of = |c: &str| self.collections.get(c).map(|c| &*c.schema);
-        // A binding's places stand where a callable one's parameters do.
-        let typed: Vec<Value> = match &def.after {
-            None => (def.params.iter().map(|p| &p.ty))
-                .chain(def.claims.iter().map(|c| &c.ty))
-                .map(sample)
-                .collect(),
-            Some(b) => {
-                let schema = schema_of(&b.collection);
-                let ty = |f: &str| schema?.field(f).map(|f| &f.ty);
-                (b.places.iter())
-                    .map(|p| match &*p.field {
-                        "id" => Value::Int(0),
-                        f => ty(f).map_or(Value::Null, sample),
-                    })
-                    .collect()
-            }
-        };
-        self.body_kinds(def, &typed)?;
+        let typed = self.sampled(def);
+        self.definition_kinds(def, &typed)?;
         let holes = vec![Value::Null; typed.len()];
         for (i, st) in def.body.iter().enumerate() {
             let at = |why: String| in_body(def, i, Error::Query(why));

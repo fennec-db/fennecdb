@@ -1056,17 +1056,31 @@ given a text having read every row
 ([access.md](access.md)); REST's `?a=lt.abc` and a named statement's typed
 argument refused the same value.
 
-What is asked is one side whose type is known -- a declared field, `id`, a
-column a `having` or an `order` names, `new.f` in an upsert's pairs, and a
-function whose answer is a number or a time whatever it is given (`len`,
-`distance`, the counts, `now()`: `Asked::typed`'s small table) -- beside a
-value written or handed over. The numbers and a time are one kind, a text
+What is asked is one side whose kinds are known (`Asked::kinds`, a set of
+them) -- a declared field, `id`, a column a `having` or an `order` names,
+`new.f` in an upsert's pairs, a function whose answers are of one kind
+whatever it is given (`ANSWERS`: `len`, `distance`, the counts, `now()`),
+one whose answer is one of its arguments' (`coalesce`, `max`, `lower`,
+`bucket`, a `case`'s values), and a sum, a difference, a product or a
+quotient of such sides as `query::arith` works it out: `a * 2` a number, `at
++ 1000` a time, `t + 'x'` a text -- beside a value written or handed over,
+which must be of one of them. The numbers and a time are one kind, a text
 and bytes one, every list one; a text beside a time must name one. What
-stays, each since it answers something: `=`, `!=` and `in`, which find a
-value of another kind equal to none (`a = $1 or b = $1` is written so); a
-json field and a path into one, which hold any kind and need an order
-between them; a text field beside a time, read row by row; two fields, and
-an expression worked out of a row; a `null`, ordered beside nothing.
+stays: `=`, `!=` and `in`, which find a value of another kind equal to none,
+an answer (`a = $1 or b = $1` is written so); a json field and a path into
+one, which hold any kind and need an order between them; what may be of
+several kinds, `coalesce(n, t)`, or of any, a function an embedder
+registered; a text field beside a time, read row by row; a `null`, ordered
+beside nothing. And two sides both read off a row, `n < t`: every row or
+none too, but no form or URL hands either over, and the schema tells whoever
+writes it.
+
+Arithmetic and `coalesce` stayed at first, as of a kind not known: `a * 2 <
+$1` handed `"5"` was every row, as `a < $1` had been. A side naming a field
+that is not there is left whole to the run, whose 404 says so. The kinds of a
+list's columns are worked out once a level, not at each name of one: a
+`having` of many comparisons naming one long column would have walked it as
+often.
 
 It is asked once a statement, over its trees, by each way one comes in --
 `/query`, a line of `/batch`, REST, a stream's shape, MCP's tools, the
@@ -1100,15 +1114,27 @@ part of either: the names a `set` reads held to its collection
 `Database::execute`, the `get` is what it was. In the browser module the
 walk is 3.8 KB of code.
 
-A definition is asked as it is made, of a value of each parameter's,
-claim's or row's place's type (`body_checked`, `call.rs`'s `sample`), a
-binding's condition with it, and again at each call, scheduled run and
-webhook event with the values handed (`body_kinds`): a text argument names
-a time or none by what it holds. So a definition stored before opens as it
-was, and its call, its run or its event is refused in the words its
-definition now is, nothing of it run -- a purge that took every row had
-better say so than go on. One bound to writes, stored before, runs as it
-did, nothing being asked a row; defined again, it is refused.
+A definition is asked as it is made (`definition_kinds`), of a value of the
+type of each parameter, claim and place of a row it reads (`call.rs`'s
+`sample`): its body, what an `insert` of it writes among it, a binding's
+condition and a `check`. There such a place beside a literal is asked as a
+field is (`Asked::declared`) -- `case when new.a < 'x'` writes one value for
+every row, and `check $n < '100'` lets every call through -- where a
+statement's own two values are one answer whatever row is read, and are asked
+nothing. It is asked again at each call, scheduled run and webhook event with
+the values handed (`body_kinds`): a text argument names a time or none by
+what it holds. So a definition stored before opens as it was, and its call,
+its run or its event is refused in the words its definition now is, nothing
+of it run -- a purge that took every row had better say so than go on. One
+bound to writes, stored before, runs as it did, nothing being asked a row,
+and a `check` passes as it did; defined again, either is refused. So the
+server says each stored statement it would now refuse as it opens the file,
+and a node as it opens the tenant (`Database::misordered`,
+`calls::log_misordered`), by its name and its refusal: a `del kids where n <
+new.w` went on taking every row at each write, and nothing told of it.
+Marking it broken was the other way, and refuses every write that would wake
+it: an upgrade that stops an app's writes over a definition that ran as its
+author last saw it.
 
 Rejected: reading a text as the number it writes, as SQL types a literal
 of no type by what it meets -- a value would then be a number under `<` and

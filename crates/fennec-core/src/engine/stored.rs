@@ -1454,8 +1454,7 @@ impl super::Database {
     /// What a binding's definition is held to beside a callable one's: its
     /// collection held, bound by at most `named::MAX_BOUND` statements,
     /// `after del` refused where its rows expire, each field `new.` and
-    /// `old.` read held by it, and compared by order with its own kind alone
-    /// ([`Self::condition_kinds`]), and depth one kept whole: no collection it
+    /// `old.` read held by it, and depth one kept whole: no collection it
     /// is bound to written by it, none another statement is bound to, and
     /// none another binding writes bound by it ([`chained`]).
     #[cfg(feature = "statements")]
@@ -1490,12 +1489,6 @@ impl super::Database {
             return Err(Error::Query(format!(
                 "statement `{name}`: `{c}` holds no field `{f}`"
             )));
-        }
-        if let Some(e) = &b.condition {
-            self.condition_kinds(c, e).map_err(|e| match e {
-                Error::Query(why) => Error::Query(format!("statement `{name}`: {why}")),
-                e => e,
-            })?;
         }
         match chained(&self.statements, def, c) {
             Some(why) => Err(Error::Query(why)),

@@ -356,8 +356,9 @@ starts with <code>_</code> is refused as the definition is read. Defining a
 statement also checks that each field a body writes or filters on is one its
 collection holds, that none is <a href="fennecql-schema.html#kinds">ordered
 beside a value of another kind</a> — an <code>int</code> field under
-<code>&lt;</code> beside a <code>$name text</code>, asked again at a call of
-a text beside a time — and that a writing body reads its rows through an index
+<code>&lt;</code> beside a <code>$name text</code>, a <code>$name int</code>
+beside <code>'100'</code>, in its <code>check</code> too; asked again at a call
+of a text beside a time — and that a writing body reads its rows through an index
 (an equality, an <code>in</code> or a range over <code>id</code> or an
 indexed field, a pick an ordered index walks, <code>near</code>,
 <code>match</code>, <code>fuse</code>) unless the definition says

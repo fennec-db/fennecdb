@@ -257,7 +257,8 @@ fn a_condition_over_a_nocase_field_wakes_where_a_get_finds() {
 
 /// A binding's condition and its body are held to the kinds of the fields
 /// they compare by order as it is defined, `new.f` and `old.f` by the
-/// field's own type: `new.total < '100'` woke it for each row, or for none.
+/// field's own type, beside a literal in what its body writes too:
+/// `new.total < '100'` woke it for each row, or for none.
 #[test]
 fn a_binding_compares_a_field_with_its_own_kind() {
     let mut db = database();
@@ -271,6 +272,22 @@ fn a_binding_compares_a_field_with_its_own_kind() {
             "after insert orders where new.status = 'paid' as set items {n: 1} where n < new.status",
             format!("statement `s`, statement 1 of its body: `n` is int, and new.status {every}"),
         ),
+        (
+            "after set orders where new.total * 2 < 'x' as insert log {n: new.id}",
+            format!("statement `s`: `new.total * 2` is a number, and 'x' {every}"),
+        ),
+        (
+            "after insert orders as insert log {n: case when new.total < 'x' then 1 else 2 end}",
+            format!("statement `s`, statement 1 of its body: `new.total` is int, and 'x' {every}"),
+        ),
+        (
+            "after set orders as set items {n: case when 'x' > old.total + 1 then 1 else 2 end} \
+             where n = new.total",
+            format!(
+                "statement `s`, statement 1 of its body: `old.total + 1` is a number, and 'x' {}",
+                every.replace('<', ">")
+            ),
+        ),
     ] {
         let e = run(&mut db, &format!("create statement s {text}")).unwrap_err();
         assert_eq!(e, Error::Query(why), "{text}");
@@ -280,6 +297,17 @@ fn a_binding_compares_a_field_with_its_own_kind() {
         "create statement s after set orders where new.total < old.total and new.total > 5 \
          and old.status < 'x' as del ledger where id = new.id and at < now() \
          and amount < old.total",
+    )
+    .unwrap();
+    // Two places beside each other are left as two fields are, and a path
+    // into a json field as one.
+    run(
+        &mut db,
+        "create statement p after set orders as insert log {n: case when new.total < 5 and
+           new.status < 'x' and new.total < new.status then 1 else 2 end};
+         create collection notes (j json);
+         create statement q after insert notes where new.j.n < 'x' as insert log {n: case when
+           new.j.n < 'x' and new.j.n < 5 and coalesce(new.j.n, 0) < 'x' then 1 else 2 end}",
     )
     .unwrap();
 }

@@ -296,9 +296,10 @@ fn a_definition_is_held_to_its_fields_and_its_plan() {
 
 /// A body's comparisons by order are held to the kinds of their fields as
 /// it is defined, an argument and a claim by the type each declares: one of
-/// an int with a text reached every row at each call, or none. A text beside
-/// a time is asked at the call, by what it holds, before anything of the
-/// body runs.
+/// an int with a text reached every row at each call, or none. So is a
+/// `check`'s, over those alone: `check $n < '100'` let every call through. A
+/// text beside a time is asked at the call, by what it holds, before
+/// anything of the body runs.
 #[test]
 fn a_definition_compares_a_field_with_its_own_kind() {
     let mut db = ledger();
@@ -338,6 +339,45 @@ fn a_definition_compares_a_field_with_its_own_kind() {
         let want = format!("statement `s`, statement {at} of its body: {why}");
         assert_eq!(e, Error::Query(want), "{body}");
     }
+    let get = "as get accounts select id where id = 1";
+    for (check, why) in [
+        (
+            "($n int) check $n < '100'",
+            format!("`$n` is int, and '100' {every}"),
+        ),
+        (
+            "($n int) check '100' > $n * 2 and $n > 0",
+            format!(
+                "`$n * 2` is a number, and '100' {}",
+                every.replace('<', ">")
+            ),
+        ),
+        (
+            "($t text) check $t < 5",
+            "`$t` is text, and 5 is int: `<` between them holds for every row or for none".into(),
+        ),
+        (
+            "($at timestamp) check $at < 'yesterday'",
+            format!("`yesterday` {time}").replace("`at`", "`$at`"),
+        ),
+        (
+            "() claims (level int) check $jwt.level < 'x'",
+            format!("`$jwt.level` is int, and 'x' {every}"),
+        ),
+    ] {
+        let e = run(&mut db, &format!("create statement s{check} {get}")).unwrap_err();
+        assert_eq!(e, Error::Query(format!("statement `s`: {why}")), "{check}");
+    }
+    run(
+        &mut db,
+        &format!(
+            "create statement s($n int, $t text, $at timestamp) check $n < 100 and $t < 'x' \
+             and $n < $t and $at < now() and $at < '2030-01-01' {get};
+             create statement j($d json) check $d < 'x' and coalesce($d, 0) < 'x' \
+             and lower($d) < 5 {get}"
+        ),
+    )
+    .unwrap();
     run(
         &mut db,
         "create statement kept($n int, $f float, $t text, $at timestamp, $d json) public scans
@@ -415,9 +455,14 @@ fn a_statement_stored_before_is_held_to_its_kinds_at_its_call() {
             "statement `{name}`, statement {at} of its body: `balance` is int, and 'x' is text: \
              `<` between them holds for every row or for none"
         );
-        assert_eq!(e, Error::Query(want));
+        assert_eq!(e, Error::Query(want.clone()));
+        // And told to whoever opens the file.
+        assert!(db.misordered().contains(&want), "{:?}", db.misordered());
     }
+    assert_eq!(db.misordered().len(), 2);
     assert_eq!((balances(&db).len(), entries(&db)), (2, 0));
+    run(&mut db, "drop statement purge; drop statement low").unwrap();
+    assert_eq!(db.misordered(), [""; 0]);
 }
 
 /// `near`, `match` and a `lookup`'s children are charged to a call's rows

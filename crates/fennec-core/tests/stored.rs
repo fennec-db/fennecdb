@@ -1812,3 +1812,33 @@ fn the_fixture_s_binding_is_read_and_runs() {
     assert_eq!(Database::bound_counts().1, kept + 1, "the row woke it");
     run(&mut db, "del entries where src = 1").unwrap();
 }
+
+/// A binding stored before its comparisons were asked opens unbroken and
+/// runs on as it did, nothing being asked a row: a `del kids where n <
+/// new.w`, an int beside a text, takes every one. So it is told to whoever
+/// opens the database (`Database::misordered`), and defined again it is
+/// refused.
+#[test]
+fn a_binding_stored_before_its_order_was_refused_runs_on_and_is_told() {
+    let text = "create statement b after set docs as del kids where n < new.w";
+    let mut db = opened(&Database::new().snapshot());
+    run(
+        &mut db,
+        "create collection docs (w text); create collection kids (n int @sorted);
+         put docs {w: 'a'}; put kids [{n: 1}, {n: 2}]",
+    )
+    .unwrap();
+    assert_eq!(db.misordered(), [""; 0]);
+    let mut file = db.snapshot();
+    file.extend_from_slice(&bound_record("b", text, "docs", 2, db.change_seq() + 1));
+    let mut db = opened(&file);
+    let b = db.statements().get("b").expect("the binding");
+    assert!(b.tree.is_some() && b.broken.is_none());
+    let why = "statement `b`, statement 1 of its body: `n` is int, and new.w is text: `<` \
+               between them holds for every row or for none";
+    assert_eq!(db.misordered(), [why]);
+    run(&mut db, "set docs {w: 'b'} where id = 1").unwrap();
+    assert_eq!(db.collection("kids").unwrap().store.len(), 0);
+    let e = run(&mut db, &text.replace("create", "create or replace")).unwrap_err();
+    assert_eq!(e, Error::Query(why.into()));
+}

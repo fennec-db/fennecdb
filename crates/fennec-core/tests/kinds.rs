@@ -821,11 +821,11 @@ fn a_typed_field_is_ordered_beside_its_kind_alone() {
 }
 
 /// Each place a statement compares in is asked by the fields of the
-/// collection it stands over, a function whose answer is a number or a time
-/// whatever it is given as a field of that type is, and a column by what it
-/// is worked out of; a json path, two fields and what is worked out of a row
-/// are left to order as they do. A statement over a collection that is not
-/// there is refused for that, as it runs.
+/// collection it stands over, a function whose answers are of one kind
+/// whatever it is given as a field of that kind is, and a column by what it
+/// is worked out of; a json path and two fields are left to order as they
+/// do. A statement over a collection that is not there is refused for that,
+/// as it runs.
 #[test]
 fn every_place_a_statement_compares_in_is_asked() {
     fennec_ql::install();
@@ -854,8 +854,9 @@ fn every_place_a_statement_compares_in_is_asked() {
         ("get w select sum(case when n < 'x' then 1 else 0 end) as low", int.into()),
         ("get w select count(*) as k group case when n < 'x' then 1 else 0 end", int.into()),
         ("get w select n, count(*) as k group n having n < 'x'", int.into()),
-        ("get w select t, max(n) as m group t having m < 'x'", int.replace("`n`", "`m`")),
-        ("get w select t, count(*) as k group t having k < 'x'", int.replace("`n`", "`k`")),
+        ("get w select t, max(n) as m group t having m < 'x'", format!("`m` {number}")),
+        ("get w select t, count(*) as k group t having k < 'x'", format!("`k` {number}")),
+        ("get w select t, sum(n) + 1 as s group t having s < 'x'", format!("`s` {number}")),
         ("get w select t, count(*) as k group t having count(*) < 'x'", format!("`count(...)` {number}")),
         ("get w order case when n < 'x' then 0 else 1 end", int.into()),
         // Another collection's, by its own fields.
@@ -883,7 +884,7 @@ fn every_place_a_statement_compares_in_is_asked() {
     for text in [
         "get w where n < 5 and t < 'x' and at < '2026-01-01' and at < now() and t < now()",
         "get w where j.n < 'x' and j.n < 5 and j < 'x' and j.at < 'yesterday'",
-        "get w where n < t and n + 1 < 'x' and coalesce(n, 0) < 'x' and greatest(at, 'x') < 'y'",
+        "get w where n < t and n * 2 < len(t) and greatest(at, 'x') < 'y'",
         "get w select t, max(n) as m group t having m < 5 and t < 'x' and max(n) < 5",
         // `n` is a key of the group and a column of its own: left to it.
         "get w select n as k, max(t) as n group k having n < 'x' and n < 5",
@@ -894,8 +895,158 @@ fn every_place_a_statement_compares_in_is_asked() {
     ] {
         assert_eq!(held(&db, text, &[]), Ok(()), "{text}");
     }
+    // A name that is a key's and another column's is of either's kind.
+    let both = "get w select n as k, max(t) as n group k having n < true";
+    let why = "`n` is a number or a text, and true is bool: `<` between them holds for every \
+               row or for none";
+    assert_eq!(held(&db, both, &[]), Err(Error::Query(why.into())));
     // A long text is named by its first characters, cut between two.
     let long = Value::Text("ü".repeat(1000));
     let e = held(&db, "get w where at < $1", &[long]).unwrap_err();
     assert_eq!(e, Error::Query(format!("`{}...` {time}", "ü".repeat(40))));
+}
+
+/// What is worked out of a row is of the kind its parts tell -- a product a
+/// number, a time moved a time, two texts joined a text, a `coalesce` and a
+/// `case` one of their values' -- and is ordered beside that kind alone, as
+/// a field is: `n * 2 < $1` handed a form's `"5"` was every row. What the
+/// refusal says of the answer holds below the check. One whose parts may be
+/// of any kind, or are of two, and one that is an error whatever it meets,
+/// are left to the run.
+#[test]
+fn what_is_worked_out_of_a_row_is_ordered_beside_its_own_kind() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(
+        &mut db,
+        "create collection w (n int, f float, t text, at timestamp, b bool, v vector<2>, j json);
+         put w [{n: 1, f: 1.5, t: 'a', at: '2026-01-01', b: true, v: [1, 2], j: {n: 5, t: 'k'}}, \
+         {n: 9, f: 0.5, t: 'z', at: '2025-01-01', b: false, v: [3, 4], j: {n: 0, t: ''}}]",
+    );
+    // Beside what it is, and beside another kind.
+    let numbers = (
+        ["5", "0.5", "now()"],
+        ["'5'", "true", "'2026-01-01'"],
+        "a number",
+    );
+    let times = (
+        ["5", "'2026-01-01'", "now()"],
+        ["'yesterday'", "true", "''"],
+        "a time",
+    );
+    let texts = (["'m'", "'5'", "now()"], ["5", "true", "0.5"], "a text");
+    let truths = (["true", "false", "null"], ["5", "'x'", "now()"], "a bool");
+    let kind = |v: &str| match v {
+        "true" => "bool",
+        "5" => "int",
+        "0.5" => "float",
+        "now()" => "timestamp",
+        _ => "text",
+    };
+    for (side, called, (takes, refuses, is)) in [
+        ("n * 2", "n * 2", numbers),
+        ("n / f", "n / f", numbers),
+        ("n + 0", "n + 0", numbers),
+        ("-n", "-n", numbers),
+        ("(n + 1) * 2", "(...) * 2", numbers),
+        ("now() - at", "now(...) - at", numbers),
+        ("j.n + 1", "j.n + 1", numbers),
+        ("j.n * j.n", "j.n * j.n", numbers),
+        ("coalesce(n, 0)", "coalesce(...)", numbers),
+        ("greatest(n, f)", "greatest(...)", numbers),
+        ("least(n, null, 3)", "least(...)", numbers),
+        ("case when b then n else 0 end", "case ... end", numbers),
+        (
+            "case when n < 5 then n when b then f else 1 end",
+            "case ... end",
+            numbers,
+        ),
+        ("norm(v) + 1", "norm(...) + 1", numbers),
+        ("bucket(n, 1d)", "bucket(...)", numbers),
+        ("at + 1000", "at + 1000", times),
+        ("1000 + at", "1000 + at", times),
+        ("at - n", "at - n", times),
+        ("bucket(at, 1d)", "bucket(...)", times),
+        ("bucket(at, 1d, 'Europe/Berlin')", "bucket(...)", times),
+        ("coalesce(at, now())", "coalesce(...)", times),
+        ("t + 'x'", "t + 'x'", texts),
+        ("j.t + 'x'", "j.t + 'x'", texts),
+        ("lower(t)", "lower(...)", texts),
+        ("coalesce(upper(t), '')", "coalesce(...)", texts),
+        ("(n = 1)", "(...)", truths),
+        ("coalesce(b, false)", "coalesce(...)", truths),
+    ] {
+        for (op, _) in OPS {
+            for v in takes {
+                let sql = format!("get w where {side} {op} {v}");
+                assert_eq!(held(&db, &sql, &[]), Ok(()), "{sql}");
+            }
+            for v in refuses {
+                let sql = format!("get w where {side} {op} {v}");
+                // The time of now, a value once the statement runs, is
+                // handed over here as the one it is.
+                let param = [Value::Timestamp(MS)];
+                let (sql, given) = match v {
+                    "now()" => (sql.replace("now()", "$1"), "$1"),
+                    v => (sql, v),
+                };
+                let answer = held(&db, &sql, &param);
+                if matches!(op, "=" | "!=") {
+                    assert_eq!(answer, Ok(()), "{sql}");
+                    continue;
+                }
+                let why = match (is, v.strip_prefix('\'')) {
+                    ("a time", Some(t)) => format!(
+                        "`{}` names no time: `{called}` is compared with an ISO time, \
+                         `2026-12-25T07:00:00Z`, or epoch milliseconds",
+                        t.trim_end_matches('\'')
+                    ),
+                    _ => format!(
+                        "`{called}` is {is}, and {given} is {}: `{op}` between them holds for \
+                         every row or for none",
+                        kind(v)
+                    ),
+                };
+                assert_eq!(answer, Err(Error::Query(why)), "{sql}");
+                let n = ids(&db, &sql, &param).len();
+                assert!(n == 0 || n == 2, "{sql}: {n} rows");
+            }
+        }
+    }
+    for text in [
+        "get w where j.n < 'x' and coalesce(j.n, 0) < 'x' and lower(j.t) < 5",
+        "get w where coalesce(n, t) < 'x' and coalesce(n, t) < 5 and greatest(at, 'x') < 'y'",
+        "get w where n * 2 < len(t) and n + 1 < f",
+        "get w where nope + 1 < 'x' and bucket(nope, 1d) < 'x'",
+        "get w where t + 1 < 'x' and at * 2 < 5 and null + 1 < 'x'",
+    ] {
+        assert_eq!(held(&db, text, &[]), Ok(()), "{text}");
+    }
+}
+
+/// Each function the language calls answers a kind the check knows, or one
+/// of its arguments': one added with neither (`ANSWERS`, `Asked::kinds`)
+/// would be ordered beside anything, every row or none.
+#[test]
+fn every_function_s_answer_is_of_a_kind_the_check_knows() {
+    fennec_ql::install();
+    let mut db = Database::new();
+    run(&mut db, "create collection w (n int)");
+    let mut names = db.registry().function_names();
+    names.extend(fennec_core::query::AGGREGATES.map(String::from));
+    names.extend(["case", "like", "ilike", "slot", "expired"].map(String::from));
+    assert!(names.len() > 20, "{names:?}");
+    for name in names {
+        let n = || Expr::Field("n".into());
+        let call = Expr::Call(name.clone(), vec![n(), n(), n()]);
+        // Beside an object, which no function answers.
+        let object = Expr::Lit(Value::Object(vec![("k".into(), Value::Int(1))]));
+        let asked = Statement::Select(Select {
+            collection: "w".into(),
+            filter: Some(Expr::Cmp(CmpOp::Lt, Box::new(call), Box::new(object))),
+            ..Select::default()
+        });
+        let e = db.kinds_held(&asked, &[]).expect_err(&name).to_string();
+        assert!(e.contains("is object: `<` between them"), "{name}: {e}");
+    }
 }

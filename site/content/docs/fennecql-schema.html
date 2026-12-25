@@ -86,11 +86,13 @@ field's: a field of another type under <code>&lt;</code>,
 <code>between</code> beside a value never of its kind — an int beside a
 text, as <code>where a &lt; $1</code> is with a form's <code>"5"</code> in
 <code>$1</code> — would hold for every row or for none, and the statement
-is refused (400) before a row is read. So is a function whose answer is a
-number or a time: <code>len</code>, <code>distance</code>,
-<code>count</code>. <code>=</code>, <code>!=</code> and <code>in</code>
-are asked of any two kinds, and two fields or an expression worked out of
-a row are compared as they come. <code>greatest</code> and
+is refused (400) before a row is read. So is what is worked out of a row,
+by the kind it comes to: <code>a * 2</code>, <code>len(t)</code> and
+<code>count(*)</code> are numbers, <code>at + 1000</code> and
+<code>bucket(at, 1d)</code> times, <code>t + 'x'</code> a text,
+<code>coalesce(a, 0)</code> what its values are. <code>=</code>,
+<code>!=</code> and <code>in</code> are asked of any two kinds, and two
+fields are compared as they come. <code>greatest</code> and
 <code>least</code> choose as a comparison does: beside a
 <code>timestamp</code> field, <code>greatest(at, $1)</code> with
 <code>$1</code> an ISO text is the later of the two times. What the
