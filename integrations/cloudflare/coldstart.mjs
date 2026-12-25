@@ -38,8 +38,9 @@ async function serve(state) {
 
 let seed = 7;
 // The generator of memory.mjs, for its reason: the one before made 5 265
-// vectors of 10 000, so an opening found those written after the image in its
-// graph already and linked none of them, 39 ms on a page that promised it.
+// vectors of 10 000, so an opening found the 3 000 written after the image in
+// its graph already and linked none: 351 ms for the first `near` where these
+// take 7 422, on one Mac under load.
 function rand() {
   seed = (seed + 0x6d2b79f5) | 0;
   let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);

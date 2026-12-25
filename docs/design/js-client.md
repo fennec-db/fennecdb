@@ -1214,7 +1214,9 @@ written after the image, 0.15 with all in it. (The docs said linking no
 longer cost a start much, 39 ms over 10 000 as written and 47 after a
 checkpoint, 50 000 175 and 157: `make cloudflare-bench`, whose generator
 went round after 14 470 numbers, so that the vectors after the image were in
-its graph already, and a vector written again is linked once. It runs under
+its graph already, and a vector written again is linked once. On one Mac
+under load the 10 000 took 351 ms so and 7 422 with every vector its own, 204
+and 357 with all in the image. It runs under
 `wrangler dev` from the example Worker's own `--config`: below the repository
 it took the site's `wrangler.jsonc`.) A restore copies each row or value
 into the allocation the module keeps the image in as it reads it
