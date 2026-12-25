@@ -1702,7 +1702,8 @@ has.
   where the main process does not answer, what each of its threads waits on (no
   stack: the runners have no tool that reads another process's). A window
   loaded again is named after its check with every file it had lost, since that
-  check passes.
+  check passes; a check that drops a report says them first (`dropReport`:
+  `finder` dropped five unsaid).
 
 Desktop integration (phase 3 of #578). A `.fennec` opens from Explorer and a
 file manager, the app registers itself for that, the menus' keys, the last

@@ -8,7 +8,7 @@
 // for what PowerShell asks.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -68,6 +68,7 @@ test("a window that committed late: when, where its first state says its request
 
 const whoAnswers: (key: string, after?: number, ms?: number) => Promise<string> = lib.whoAnswers;
 const loadsAgain: () => string[] = lib.loadsAgain;
+const dropReport: () => void = lib.dropReport;
 const isMain: (p: { command: string }) => boolean = lib.isMain;
 
 /** The app's half of what a check asks (testhooks.ts): each command it sends handed to `answer`, whose reports are written. */
@@ -193,6 +194,16 @@ test("a window the app mended is named with the files it had lost, though its ch
 	]);
 	report([...before, fileLost("", "script", false, 12)]);
 	assert.deepEqual(loadsAgain(), []);
+});
+
+test("a report dropped between two starts of the app names the windows mended in it first: run.mjs reads the last one alone", (t) => {
+	const log = t.mock.method(console, "log", () => {});
+	report([...before, fileLost("", "script", true, 12), again(1)]);
+	dropReport();
+	assert.deepEqual(log.mock.calls.map((c) => c.arguments), [[`${KEY}: its page was loaded again (1), having lost a script of its own text (script) at 12 ms`]]);
+	assert.equal(existsSync(lib.REPORT), false);
+	dropReport();
+	assert.equal(log.mock.callCount(), 1, "with none there, nothing");
 });
 
 test("a wait for a studio that failed says where its load stood, before it asks anyone, then who answered", async (t) => {

@@ -412,7 +412,7 @@ const lostIn = (its) => its.filter((l) => l.detail?.type === 'file-lost').map((l
  * What each studio window's page was loaded again for, in the reports there
  * are, a line a window. The app mends such a window, so its check passes: said
  * by none, how often it comes and which files go with it would not be known
- * (`startApp` says it of the app before, run.mjs of a check's last).
+ * (`dropReport` says it of what it drops, run.mjs of what a check leaves).
  */
 export function loadsAgain() {
   const all = lines();
@@ -421,6 +421,16 @@ export function loadsAgain() {
     const lost = lostIn(its);
     return `${key}: its page was loaded again (${its.filter((l) => l.what === 'load-again').length}), ${lost ? `having lost ${lost}` : 'its first load ended with nothing committed'}`;
   });
+}
+
+/**
+ * The app's reports so far, gone: before a check starts it again, or needs it
+ * not to start. Which windows it had loaded again is said first, as run.mjs
+ * reads a check's last report alone.
+ */
+export function dropReport() {
+  for (const l of loadsAgain()) log(l);
+  rmSync(REPORT, { force: true });
 }
 
 /** The first report `pred` accepts, or null once `ms` have passed: an answer that may never come, which fails nothing. */
@@ -659,8 +669,7 @@ export async function pressNotice(notice, id) {
  */
 export function startApp(name, env = {}) {
   current = name;
-  for (const l of loadsAgain()) log(l);
-  rmSync(REPORT, { force: true });
+  dropReport();
   writeFileSync(CONTROL, '');
   if (!existsSync(EXE)) throw new Error(`no app at ${APP}: build it with \`make studio-desktop-test\`${MAC ? '' : ' (on Windows and Linux the warmup check installs it)'}`);
   const fd = openSync(`${D}/logs/${name}.app.log`, 'w');
