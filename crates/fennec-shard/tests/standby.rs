@@ -308,6 +308,8 @@ fn a_standby_router_in_another_region_forwards_every_tenant_and_changes_none() {
             r#"{"to":"us1","region":"us"}"#,
         ),
         ("PUT", "/_shard/nodes/us1", node_body.as_str()),
+        // What it does not read, the primary may.
+        ("PUT", "/_shard/tenants/gamma", r#"{"later":true}"#),
     ] {
         let (status, answer) = call(standby, method, target, body, None);
         assert_eq!(status, 409, "{method} {target}: {answer}");

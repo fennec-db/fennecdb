@@ -3982,7 +3982,10 @@ impl Router {
         // router answers it from the placements it follows.
         if req.segments().get(1) == Some(&"query") {
             return match fanout::asked(req) {
-                true => self.fanout(req),
+                true => match read_whole(req, &req.segments()[1..]) {
+                    Ok(()) => self.fanout(req),
+                    Err(Fail(status, why)) => Response::error(status, &why),
+                },
                 false => Response::error(
                     405,
                     "a query across tenants is sent with POST to /_shard/query",
@@ -4010,6 +4013,12 @@ impl Router {
                  or promote this one (POST /_replication/promote)",
             )
             .header(region::FOLLOWS_HEADER, "1");
+        }
+        // Past the standby's 409 above, whose primary may read more than
+        // this router does, and before the request is relayed or a step of
+        // it done.
+        if let Err(Fail(status, why)) = read_whole(req, &segs[1..]) {
+            return Response::error(status, &why);
         }
         // What regions keeping their own directory change: relayed to the
         // router keeping the directory it touches, or carried out here
@@ -4070,7 +4079,7 @@ impl Router {
                     to => self.relocate(t, At { node: to, region }),
                 })
             }
-            _ => Err(Fail(404, "no such endpoint under /_shard/".into())),
+            _ => Err(Fail(404, NO_ROUTE.into())),
         };
         result.unwrap_or_else(|Fail(status, msg)| Response::error(status, &msg))
     }
@@ -7080,9 +7089,9 @@ impl Router {
             return Err(Fail(
                 409,
                 format!(
-                    "`{to}` is a standby: its tenants follow another node's. Record it \
-                     without one (PUT /_shard/nodes/<node> without \"standby\") to move \
-                     tenants onto it"
+                    "`{to}` is a standby: its tenants follow another node's. It takes none \
+                     until the pair ends: taken out (DELETE /_shard/nodes/{to}), the copies \
+                     it holds deleted on it (DELETE /_admin/tenants/<t>), recorded again"
                 ),
             ));
         }
@@ -8383,6 +8392,146 @@ fn unreached(
         }
     };
     region::homed(resp, home)
+}
+
+/// The 404 of a path under `/_shard/` no route takes.
+const NO_ROUTE: &str = "no such endpoint under /_shard/";
+
+/// Refuses (400) what `req` says that its route under `/_shard/`, `rest`,
+/// does not read -- a member of its body, a name in its query string, a
+/// value of another kind -- before anything of it is done, here, on a node
+/// or at the router it is relayed to. Passed over, each was carried out
+/// without what it said: `{"dry_run": true}` failed over a node that was
+/// up, `{"regoin": "eu"}` placed a tenant in another region, `?forget`,
+/// which lets go of a read replica's record and leaves its file, deleted
+/// the tenant and its file one path segment short of it, and `?node=n2`
+/// gave a script about to move one node's tenants every node's.
+///
+/// Each route has its line: a change without one is the 404 of a path no
+/// route takes, so one added says here what it reads. An empty body and
+/// `{}`, which some HTTP libraries send with every request, say nothing. A
+/// read passes over its query string and its body, as a probe sends what it
+/// likes, but for the list of tenants, which a script acts on
+/// (docs/design/router.md#what-an-admin-route-takes).
+fn read_whole(req: &Request, rest: &[&str]) -> Outcome<()> {
+    use Method::{Delete, Get, Post, Put};
+    const NONE: &[&str] = &[];
+    // What a refusal calls the request, the members its body takes -- `None`
+    // where what reads the body refuses what it does not know -- and the
+    // names its query string does.
+    let (what, members, params): (&str, Option<&[&str]>, &[&str]) = match (req.method, rest) {
+        // A router's requests to a router, never a client's: upgraded one
+        // after another, a later one may say what this one does not know.
+        (Post, ["placements"])
+        | (Put | Delete, ["tenants", _, "traces", _])
+        | (Post, ["tenants", _, "export" | "thaw" | "release"])
+        | (Put, ["tenants", _, "file"]) => return Ok(()),
+        (Get, ["tenants"]) => ("`/_shard/tenants`", None, &["region", "bytes", "quota"]),
+        (Get, _) => return Ok(()),
+        (Post, ["query"]) => ("a query across tenants", None, NONE),
+        (Put, ["nodes", _]) => {
+            let members = &["addr", "token", "region", "zone", "standby"];
+            ("a node", Some(members), NONE)
+        }
+        (Delete, ["nodes", _]) => ("a node is taken out by its name", Some(NONE), NONE),
+        (Post, ["nodes", _, "failover"]) => ("a failover", Some(&["force"]), NONE),
+        (Post, ["replicas"]) => ("a repair looks at every tenant", Some(NONE), NONE),
+        (Put, ["tenants", _]) => {
+            let members = &["node", "region", "schema", "quota"];
+            ("a tenant", Some(members), NONE)
+        }
+        (Delete, ["tenants", _]) => ("a tenant is deleted by its name", Some(NONE), NONE),
+        (Post, ["tenants", _, "move"]) => ("a move", Some(&["to", "region"]), NONE),
+        (Put, ["tenants", _, "quota"]) => ("a quota", None, NONE),
+        (Put, ["tenants", _, "hooks", _]) => ("a hook", None, NONE),
+        (Delete, ["tenants", _, "hooks", _]) => {
+            ("a hook is taken away by its name", Some(NONE), NONE)
+        }
+        (Put, ["tenants", _, "read-replicas", _]) => {
+            let what = "a read replica is placed by its tenant and its region";
+            (what, Some(NONE), NONE)
+        }
+        (Delete, ["tenants", _, "read-replicas", _]) => {
+            ("a read replica's DELETE", Some(NONE), &["forget"])
+        }
+        (Put, ["regions", _]) => ("a region", Some(&["routers"]), NONE),
+        (Delete, ["regions", _]) => ("a region is let go of by its name", Some(NONE), NONE),
+        _ => return Err(Fail(404, NO_ROUTE.into())),
+    };
+    let known = members.unwrap_or(NONE);
+    let unread = |name: &str| {
+        if let (Delete, ["tenants", t], "forget") = (req.method, rest, name) {
+            return format!(
+                "this request deletes tenant `{t}` and its file, and takes no query string and \
+                 no body: `forget` lets go of a read replica's record and leaves its file, with \
+                 DELETE /_shard/tenants/{t}/read-replicas/<region>?forget"
+            );
+        }
+        if known.contains(&name) {
+            return format!("{what} takes `{name}` in its body, not in its query string");
+        }
+        if params.contains(&name) {
+            return format!("{what} takes `{name}` in its query string, not in its body");
+        }
+        match (known, params) {
+            ([], []) if members.is_none() => {
+                format!("{what} is what its body says: it takes no query string, not `{name}`")
+            }
+            ([], []) => format!("{what}: the request takes no query string and no body"),
+            ([], names) | (names, _) => {
+                format!("{what} takes {}, not `{name}`", together(names))
+            }
+        }
+    };
+    if members.is_some() {
+        let body = body_fields(req).map_err(|e| Fail(400, e))?;
+        for (name, value) in &body {
+            if !known.contains(&name.as_str()) {
+                return Err(Fail(400, unread(name)));
+            }
+            let kind = match (name.as_str(), value) {
+                (_, Value::Text(_)) => continue,
+                // Read as none given, a `null` looked as if it ended the
+                // pair and left it recorded.
+                ("standby", _) => {
+                    "a node's name, a text: DELETE /_shard/nodes/<standby> ends a pair"
+                }
+                (_, Value::Null) => continue,
+                ("node" | "to", _) => "a name, a text",
+                ("schema", _) => "FennecQL, a text",
+                _ => continue,
+            };
+            return Err(Fail(400, format!("`{name}` is {kind}")));
+        }
+        // The rest by what their routes read them with.
+        place_field(&body, "region")?;
+        place_field(&body, "zone")?;
+        forced(&body)?;
+        quota_member(&body).map_err(|e| Fail(400, e))?;
+    }
+    for (i, (name, value)) in req.query.iter().enumerate() {
+        if !params.contains(&name.as_str()) {
+            return Err(Fail(400, unread(name)));
+        }
+        if req.query[..i].iter().any(|(before, _)| before == name) {
+            return Err(Fail(400, format!("`{name}` is given twice")));
+        }
+        // `?forget=false` let go of the record and left the copy following.
+        if name == "forget" && !value.is_empty() {
+            return Err(Fail(400, "`forget` takes no value".into()));
+        }
+    }
+    Ok(())
+}
+
+/// `names` as a refusal lists them: `` `a` alone ``, `` `a`, `b` and `c` ``.
+fn together(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => format!("{one} alone"),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 fn body_fields(req: &Request) -> std::result::Result<Vec<(String, Value)>, String> {

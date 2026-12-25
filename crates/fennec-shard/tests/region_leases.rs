@@ -2161,6 +2161,38 @@ fn a_homed_tenant_deleted_goes_from_the_global_directorys_nodes_too() {
     assert_eq!(w.files_of("acme"), [false, false, false]);
 }
 
+/// A request is read whole where it arrives, before the router keeping the
+/// directory it touches is asked: a homed tenant's read replicas were taken
+/// off first, and a create's name taken, for one that router then refuses.
+#[test]
+fn a_change_of_a_region_is_read_whole_before_it_is_relayed() {
+    let w = World::new("readwhole");
+    let target = "/_shard/tenants/acme";
+    let sent = r#"{"region":"us","qouta":{"rows":1}}"#;
+    let why = "a tenant takes `node`, `region`, `schema` and `quota`, not `qouta`";
+    for port in [w.global, w.us] {
+        let (status, body) = shard(port, "PUT", target, sent);
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains(why), "{body}");
+        assert_eq!(shard(port, "GET", target, "").0, 404);
+    }
+    let sent = r#"{"region":"us","schema":"create collection notes (title text)"}"#;
+    let (status, body) = shard(w.global, "PUT", target, sent);
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = shard(w.global, "PUT", &format!("{target}/read-replicas/eu"), "");
+    assert_eq!(status, 201, "{body}");
+    for port in [w.global, w.us] {
+        let (status, body) = shard(port, "DELETE", &format!("{target}?forget"), "");
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("read-replicas/<region>?forget"), "{body}");
+    }
+    let (_, list) = shard(w.global, "GET", &format!("{target}/read-replicas"), "");
+    assert!(list.contains("eu1"), "{list}");
+    assert!(w.files_of("acme")[0]);
+    let (status, body) = shard(w.global, "DELETE", target, "");
+    assert_eq!(status, 204, "{body}");
+}
+
 /// The identity the node at `port` says its file of `tenant` carries.
 fn carried(port: u16, token: &str, tenant: &str) -> Option<u64> {
     let target = format!("/_admin/tenants/{tenant}/lineage");

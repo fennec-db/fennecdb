@@ -1125,17 +1125,13 @@ impl Router {
         let body = body_fields(req).map_err(|e| Fail(400, e))?;
         let mut routers = Vec::new();
         for (k, v) in &body {
-            match (k.as_str(), v) {
-                ("routers", fennec_core::prelude::Value::List(list)) => {
-                    for u in list {
-                        match u {
-                            fennec_core::prelude::Value::Text(u) => routers.push(u.clone()),
-                            _ => return Err(Fail(400, "`routers` holds URLs".into())),
-                        }
+            if let ("routers", fennec_core::prelude::Value::List(list)) = (k.as_str(), v) {
+                for u in list {
+                    match u {
+                        fennec_core::prelude::Value::Text(u) => routers.push(u.clone()),
+                        _ => return Err(Fail(400, "`routers` holds URLs".into())),
                     }
                 }
-                ("router", fennec_core::prelude::Value::Text(u)) => routers.push(u.clone()),
-                _ => {}
             }
         }
         if routers.is_empty() {
