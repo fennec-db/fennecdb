@@ -184,11 +184,11 @@ impl Set {
 
     /// A JSON object of kinds to whole numbers or `null`. A key that is no
     /// kind is refused rather than passed over: `"byte": 10` would set
-    /// nothing, and the tenant would go on unbounded.
+    /// nothing, and the tenant would go on unbounded. So is no text at all,
+    /// a script's whose variable was unset, which lifted the tenant's quota.
     pub fn parse(text: &str) -> Result<Set, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Ok(Set::default());
+        if text.trim().is_empty() {
+            return Err("the body is a JSON object of quotas; {} clears them".into());
         }
         let fields = fennec_core::json::parse_object(text)
             .map_err(|e| format!("a quota is a JSON object: {e}"))?;
@@ -752,6 +752,11 @@ mod tests {
         assert!(Set::parse(r#"{"byte": 10}"#).is_err());
         assert!(Set::parse(r#"{"bytes": -1}"#).is_err());
         assert!(Set::parse(r#"{"bytes": 1.5}"#).is_err());
+        assert_eq!(Set::parse("{}").unwrap(), Set::default());
+        for none in ["", " \n"] {
+            let why = Set::parse(none).unwrap_err();
+            assert_eq!(why, "the body is a JSON object of quotas; {} clears them");
+        }
         let defaults = Quota::default().with(Kind::Rows, 10).with(Kind::Writes, 5);
         let q = s.over(&defaults);
         assert_eq!(q.get(Kind::Bytes), 1 << 20);

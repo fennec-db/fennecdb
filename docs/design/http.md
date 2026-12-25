@@ -301,8 +301,11 @@ under the default `--http-gzip` and `off`: the identity answer the file, the
 gzip answer the embedded bytes, inflated by Python's zlib to the file (an
 inflater not ours, as a browser's is), each tag its own representation's,
 the four conditional requests, `HEAD`, `Vary`, and the first load at most
-80 000 bytes; `the_studio_is_served_with_its_headers` holds the identity
-answers as main sent them.
+86 000 bytes (80 000 until the client's refusals of what it cannot read,
+[js-client.md](js-client.md#options), took the modules the page shares with
+it from 78 913 to 83 528; `tools/size-budgets.json` holds the figure itself);
+`the_studio_is_served_with_its_headers` holds the identity answers as main
+sent them.
 
 **The inflater's input.** It reads only the members `build.rs` made in the
 same build, each inflated with it there and held to its file before it is

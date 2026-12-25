@@ -17,7 +17,13 @@ the primary's status saying which it waits for now (`waited`,
 process's, `SENT_WAITS_OUT`, never its open tenants' summed), read off
 what the wait keeps, a write's way adding only a timed-out wait's count; a
 promotion halts the follower before it forks, and a following database
-refuses writes (`Error::ReadOnly`). The follower's session looks at a halt
+refuses writes (`Error::ReadOnly`). `POST /_replication/promote` reads
+nothing past its path and refuses what is sent there (400, `promoting`),
+nothing taking a promotion back; a tenant's, and a follow, come from a
+router, upgraded before its nodes: a member they do not know is passed
+over, one they do of another kind refused (`admin::members`,
+[what a route takes](../../../../docs/design/router.md#what-an-admin-route-takes)).
+The follower's session looks at a halt
 before each message it reads, as an archiver's does, never at the
 socket's cut alone: on Windows a cut ends only a read already waiting. A
 panic in a session is its failure (`Follower::session_caught`), one

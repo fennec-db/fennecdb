@@ -28,6 +28,7 @@ mod crash;
 mod damage;
 mod derived;
 mod digest;
+mod edges;
 mod exact_lists;
 mod exact_places;
 mod explain;

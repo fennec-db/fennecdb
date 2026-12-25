@@ -18,8 +18,9 @@ or a node's, looks every `LOOK` whatever `--sync` is, syncs, checkpoints
 (only once `serving`, and exiting 0, `checkpoints`), lets the sync log go
 and ends the file with its close's mark, for its next open to keep its
 history (`Database::close_log`: held, the database is never dropped) and exits
-holding the write lock. A new way down sets that flag and never exits on
-its own. What fails before anything writes the file or runs beside it -- a
+holding the write lock, with 1 where the last sync failed or a storage error
+had stopped the writes, a tenant's of a node too (`exit_with`). A new way down
+sets that flag and never exits on its own. What fails before anything writes the file or runs beside it -- a
 flag, the open, a port, both listeners bound straight after the open --
 exits where it fails, having written only `<file>.lock` and what the open
 does.

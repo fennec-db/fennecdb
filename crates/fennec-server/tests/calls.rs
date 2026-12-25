@@ -5,7 +5,7 @@
 //! a typo grants nothing, silently, otherwise.
 
 use crate::support::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SECRET: &str = "thirty-two bytes and a few more, for HS256";
 
@@ -28,6 +28,11 @@ fn star_call_is_refused_at_the_start() {
         ("* call for admin\n", "`* call` grants no statement"),
         ("transfer read,call\n", "`call` stands alone"),
         ("transfer call where $from = 1\n", "`call` takes no filter"),
+        // Behind a mark no editor shows, the line held nothing.
+        (
+            "\u{feff}ledger append-only\n",
+            "the file begins with a byte order mark: save it as UTF-8 without one",
+        ),
     ]
     .iter()
     .enumerate()
@@ -87,6 +92,84 @@ fn a_call_line_naming_no_statement_is_logged() {
     assert!(server.logged(mine, Duration::from_secs(10)));
 }
 
+/// So are an `append-only` line naming no collection of the database's,
+/// which held nothing while every row of the one it meant was changed, and a
+/// rule comparing a field with a value of another kind, by which rows its
+/// condition lets through: none, those without the field, or, where nothing
+/// holds it, every one.
+#[test]
+fn a_line_that_holds_nothing_or_gives_no_row_is_logged() {
+    let file = tmp("calls", "nothing.fennec");
+    let f = file.to_str().unwrap();
+    {
+        let server = start(&["--file", f, "--http-token", "root"]);
+        let mut http = server.http().with_token("root");
+        http.run("create collection ledger (amount int, at timestamp, owner text)");
+        http.run("create collection held (level float, tags [int], gone bool, name text)");
+        server.terminate();
+    }
+    let (secret, policy) = policy(
+        "nothing",
+        "ledger read,write where amount <= '3' and (at < '2021' or not (owner > 5))\n\
+         ledgr append-only\n\
+         held append-only\n\
+         held read where level > 3 and level < 9.5 and id < 10 and tags has 2 and name != '3'\n\
+         held insert where (level > true) = false\n\
+         held read where level not in (3, '4') or level in (3, '4') or level = '3' or gone != 1\n\
+         held read where not (tags has '2') or not (level ~ '3%') or not (['2'] has level)\n\
+         held read where id not in (get ledger select id where amount <= '3')\n\
+         * read where owner != 7 for admin\n",
+    );
+    let server = start(&[
+        "--file",
+        f,
+        "--http-token",
+        "root",
+        "--jwt-secret-file",
+        &secret,
+        "--policy",
+        &policy,
+    ]);
+    // The last of them, the rules in their order.
+    let last = "policy line 9: `owner` of `ledger` is a text and 7 is an int: the condition \
+                lets every row through";
+    assert!(server.logged(last, Duration::from_secs(10)));
+    let log = server.log.lock().unwrap().clone();
+    let said: Vec<&str> = (log.lines())
+        .filter_map(|l| l.find("policy line ").map(|at| &l[at + 12..]))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "2: `ledgr append-only` names a collection the database does not hold: it holds \
+             nothing until it does",
+            "1: `amount` of `ledger` is an int and \"3\" is a text: the condition lets no row \
+             through",
+            "1: `at` of `ledger` is a timestamp and \"2021\" is a text no time is written as: \
+             the condition lets no row through",
+            "1: `owner` of `ledger` is a text and 5 is an int: the condition lets through only \
+             the rows without `owner`",
+            "5: `level` of `held` is a float and true is a bool: the comparison says the same of \
+             every row that has `level`",
+            "6: `level` of `held` is a float and \"4\" is a text: no row is kept out by it",
+            "6: `level` of `held` is a float and \"4\" is a text: no row is found by it",
+            "6: `level` of `held` is a float and \"3\" is a text: the condition lets no row \
+             through",
+            "6: `gone` of `held` is a bool and 1 is an int: the condition lets every row through",
+            "7: `tags` of `held` is a [int] and \"2\" is a text: the condition lets every row \
+             through",
+            "7: `level` of `held` is a float and \"3%\" is a text: the condition lets every row \
+             through",
+            "7: `level` of `held` is a float and \"2\" is a text: the condition lets every row \
+             through",
+            "8: `amount` of `ledger` is an int and \"3\" is a text: the condition lets through \
+             every row that has `amount`",
+            &last["policy line ".len()..],
+        ],
+        "{log}"
+    );
+}
+
 /// A tenant made with its schema, as a router makes one, is opened empty
 /// first: its open says nothing of the policy's lines, and the schema's
 /// landing says those whose statement is still missing. Said at the open
@@ -124,6 +207,52 @@ fn a_tenant_made_with_its_schema_logs_only_what_it_still_misses() {
     let log = server.log.lock().unwrap().clone();
     assert!(!log.contains("statement `ring`"), "{log}");
     assert_eq!(log.matches(ghost).count(), 1, "{log}");
+}
+
+/// A node says each of those lines once a tenant, however often the tenant
+/// is closed idle and opened again at its next request: said at every open,
+/// a policy of one typo filled the node's log with it. One made under the
+/// name of a tenant deleted is told of anew.
+#[test]
+fn a_node_says_a_tenant_s_lines_once() {
+    let dir = tmp("calls", "once-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (secret, policy) = policy("once", "ghost call\nledgr append-only\n");
+    let server = start(&[
+        "--admin-token",
+        "adm",
+        "--idle-close",
+        "1",
+        "--dir",
+        dir.to_str().unwrap(),
+        "--jwt-secret-file",
+        &secret,
+        "--policy",
+        &policy,
+    ]);
+    let mut admin = server.http().with_token("adm");
+    for opens in [2, 1] {
+        let made = admin.ask("PUT", "/_admin/tenants/acme", "");
+        assert_eq!(made.status, 201, "{}", made.body);
+        for _ in 0..opens {
+            let until = Instant::now() + Duration::from_secs(60);
+            while admin.ask("GET", "/_admin/open", "").body != "[]" {
+                assert!(Instant::now() < until, "the tenant is not closed");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let read = admin.ask("GET", "/_admin/tenants/acme/lineage", "");
+            assert_eq!(read.status, 200, "{}", read.body);
+        }
+        let gone = admin.ask("DELETE", "/_admin/tenants/acme", "");
+        assert_eq!(gone.status, 204, "{}", gone.body);
+    }
+    let (_, log) = server.terminate();
+    for line in [
+        "tenant `acme`: policy line 1 grants calling statement `ghost`",
+        "tenant `acme`: policy line 2: `ledgr append-only`",
+    ] {
+        assert_eq!(log.matches(line).count(), 2, "{log}");
+    }
 }
 
 /// A `call` line naming a scheduled statement is logged, as one naming a

@@ -61,6 +61,10 @@ mod due;
 pub(crate) use due::slot_now;
 #[cfg(feature = "statements")]
 pub use due::{Due, HeldSlot};
+mod edges;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub use edges::seen;
 #[cfg(feature = "statements")]
 mod hooked;
 #[cfg(feature = "statements")]
@@ -12322,9 +12326,7 @@ impl Database {
         };
         // The walk first: the collection looked up by name for every write
         // took a `set` by id 1.09 -> 1.14 us.
-        let asks = |f: &Expr| {
-            f.has_subquery() || (f.calls_now() && self.ordered(collection)) || kind_splits(f)
-        };
+        let asks = |f: &Expr| f.has_subquery() || (f.calls_now() && self.ordered(collection));
         if !filter.as_ref().is_some_and(asks) && self.ttl_of(collection).is_none() {
             return Ok(Cow::Borrowed(stmt));
         }
@@ -12540,15 +12542,7 @@ impl Database {
                 }
             }
         }
-        // A kind's edge to fold (`kind_split`), its own or a level's:
-        // natively alone, where a scoped token's rule writes one.
-        let kinded = || {
-            let opt = |f: &Option<Expr>| f.as_ref().is_some_and(kind_splits);
-            cfg!(not(target_arch = "wasm32"))
-                && (opt(&sel.filter)
-                    || (sel.lookup.as_ref()).is_some_and(|l| l.chain().any(|s| opt(&s.filter))))
-        };
-        if !expiring && !sel.has_subquery() && !unsplit && !timed() && !kinded() {
+        if !expiring && !sel.has_subquery() && !unsplit && !timed() {
             return Ok(std::borrow::Cow::Borrowed(sel));
         }
         let mut sel = sel.clone();
@@ -12659,10 +12653,6 @@ impl Database {
             let folds = f.calls_now() && self.ordered(collection);
             if let Some(now) = folds.then(|| self.now_value(params)).flatten() {
                 f.fold_now(&now, params);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(c) = self.collections.get(collection).filter(|_| kind_splits(f)) {
-                fold_kinds(f, &c.schema);
             }
         }
         if let Some(Expr::Not(past)) = self.alive(collection)? {
@@ -14261,7 +14251,7 @@ impl Database {
                 let Some(ix) = c.composite(at)? else {
                     continue;
                 };
-                let p = composed(comp, ix, Some(f), params);
+                let p = composed(&c.schema, comp, ix, Some(f), params);
                 if p.fixed == 0 && !p.ranged {
                     continue;
                 }
@@ -14313,7 +14303,7 @@ impl Database {
                 let Some(fd) = c.schema.indexed(field) else {
                     continue;
                 };
-                let Some((range, exact)) = sorted_range(fd, field, f, params) else {
+                let Some((range, exact)) = sorted_range(&c.schema, fd, field, f, params) else {
                     continue;
                 };
                 let Some(ix) = c.sorted_index(field)? else {
@@ -14336,7 +14326,7 @@ impl Database {
                     candidates = Some(ids);
                     source = ("the ordered index on", field);
                     given = None;
-                    bare_range = exact && f.only_ranges_on(field, params);
+                    bare_range = exact && edges::only_ranges_on(&c.schema, f, field, params);
                     bare_in = false;
                     (composed_exact, composed_said) = (None, None);
                 } else {
@@ -14731,7 +14721,7 @@ impl Database {
             let Some(ix) = c.composite(at)? else {
                 continue;
             };
-            let p = composed(&c.composites[at].0, ix, Some(f), params);
+            let p = composed(&c.schema, &c.composites[at].0, ix, Some(f), params);
             if p.fixed > 0 {
                 take(p.spans.iter().map(|s| ix.count(s)).sum::<usize>() + ix.apart().len());
             }
@@ -14832,7 +14822,7 @@ impl Database {
                 if !other.answers() {
                     continue;
                 }
-                if let Some((r, _)) = sorted_range(fd, name, f, params) {
+                if let Some((r, _)) = sorted_range(&c.schema, fd, name, f, params) {
                     if other.range_ids(&r, 4096).is_some() {
                         plan(|| {
                             format!(
@@ -14848,8 +14838,9 @@ impl Database {
                 .schema
                 .indexed(field)
                 .expect("an ordered index has its field");
-            let own = sorted_range(fd, field, f, params);
-            bare = matches!(&own, Some((_, true))) && f.only_ranges_on(field, params);
+            let own = sorted_range(&c.schema, fd, field, f, params);
+            bare = matches!(&own, Some((_, true)))
+                && edges::only_ranges_on(&c.schema, f, field, params);
             range = own.map(|(r, _)| r);
         }
         let mut out = Vec::with_capacity(want.min(4096));
@@ -14965,7 +14956,7 @@ impl Database {
                 });
                 continue;
             }
-            let p = composed(comp, ix, sel.filter.as_ref(), params);
+            let p = composed(&c.schema, comp, ix, sel.filter.as_ref(), params);
             let Some((back, next)) = walks(comp, p.fixed, p.inlisted, &sel.order, &c.schema) else {
                 continue;
             };
@@ -15069,7 +15060,7 @@ impl Database {
             let Some(ix) = c.composite(at)? else {
                 continue;
             };
-            let p = composed(comp, ix, Some(f), params);
+            let p = composed(&c.schema, comp, ix, Some(f), params);
             if p.exact && (p.fixed > 0 || p.ranged) {
                 let n = p.spans.iter().map(|s| ix.count(s)).sum();
                 plan(|| format!("count: {}, counted off its chunks", composed_text(comp, &p)));
@@ -20967,6 +20958,7 @@ impl<'q> Chain<'q> {
         positions: &mut Vec<usize>,
         paths: &mut Paths<'q>,
     ) {
+        let e = edges::seen(&c.schema, e);
         if let Expr::And(a, b) = e {
             self.place(c, a, ctx, positions, paths);
             self.place(c, b, ctx, positions, paths);
@@ -21002,6 +20994,7 @@ impl<'q> Chain<'q> {
         paths: &mut Paths<'q>,
         held: &mut Option<(&str, &Value)>,
     ) {
+        let e = edges::seen(&c.schema, e);
         if let Expr::And(a, b) = e {
             self.place_but(c, a, ctx, positions, paths, held);
             self.place_but(c, b, ctx, positions, paths, held);
@@ -21203,6 +21196,9 @@ impl<'q> Filter<'q> {
         paths: &mut Paths<'q>,
         mut taking: Option<&mut Taking>,
     ) -> Test<'q> {
+        // Of what holds a comparison to its value's kind, what the field's
+        // type leaves to ask.
+        let e = edges::seen(&c.schema, e);
         let mut slot = |e: &'q Expr| match e {
             Expr::Field(name) if name == "id" => Some(Slot::Id),
             // A path is bound as a field is: its field's position and its
@@ -22095,6 +22091,7 @@ const MAX_SPANS: usize = 256;
 /// far as one is fixed, and the part after them narrowed by the chain's
 /// comparisons on it. Every term it did not take is tested row by row.
 fn composed(
+    schema: &Schema,
     comp: &Composite,
     ix: &CompositeIndex,
     filter: Option<&Expr>,
@@ -22102,7 +22099,7 @@ fn composed(
 ) -> Composed {
     let mut terms = Vec::new();
     if let Some(f) = filter {
-        f.conjuncts(&mut terms);
+        edges::conjuncts(schema, f, &mut terms);
     }
     let mut used = vec![false; terms.len()];
     let mut prefixes: Vec<Vec<u8>> = vec![Vec::new()];
@@ -22339,6 +22336,7 @@ fn composed_text(comp: &Composite, p: &Composed) -> String {
 /// cannot express exactly -- `price < 12.5` on an `int` field -- is left out
 /// of the range, which then only narrows, and the filter is evaluated.
 fn sorted_range(
+    schema: &Schema,
     fd: &crate::schema::Field,
     field: &str,
     f: &Expr,
@@ -22346,7 +22344,7 @@ fn sorted_range(
 ) -> Option<(SortRange, bool)> {
     let ty = &fd.ty;
     let mut ranges = Vec::new();
-    f.conjunct_ranges(params, &mut ranges);
+    edges::ranges(schema, f, params, &mut ranges);
     let mut range = SortRange::all(fd.collate);
     let (mut any, mut exact) = (false, true);
     for (name, op, v) in ranges {
@@ -22406,77 +22404,6 @@ fn by_kind(ty: &DataType, op: CmpOp, v: &Value) -> Option<bool> {
 #[cfg(target_arch = "wasm32")]
 fn by_kind(_: &DataType, _: CmpOp, _: &Value) -> Option<bool> {
     None
-}
-
-/// The field `e` holds to the edge below a text that reads as a time,
-/// `x >= "" or x >= "<text>"`: what a scoped token's rule ANDs in beside
-/// `x <= $jwt.until` (`fennec_http::access`), whose claim a time compares
-/// with as the time it reads and a text as the text it is. No two
-/// comparisons ANDed said both -- an int and a time order alike against
-/// every value but such a text -- so it is an `or`, true of every text by
-/// the first and of every time from the second's on.
-#[cfg(not(target_arch = "wasm32"))]
-fn kind_split(e: &Expr) -> Option<&str> {
-    let Expr::Or(a, b) = e else {
-        return None;
-    };
-    match (a.as_ref(), b.as_ref()) {
-        (Expr::Cmp(CmpOp::Ge, x, t), Expr::Cmp(CmpOp::Ge, y, u)) => {
-            match (&**x, &**t, &**y, &**u) {
-                (
-                    Expr::Field(f),
-                    Expr::Lit(Value::Text(t)),
-                    Expr::Field(g),
-                    Expr::Lit(Value::Text(_)),
-                ) if f == g && t.is_empty() => Some(f),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Whether [`kind_split`] is in `e`'s conditions.
-#[cfg(not(target_arch = "wasm32"))]
-fn kind_splits(e: &Expr) -> bool {
-    match e {
-        Expr::Or(..) if kind_split(e).is_some() => true,
-        Expr::And(a, b) | Expr::Or(a, b) => kind_splits(a) || kind_splits(b),
-        Expr::Not(a) => kind_splits(a),
-        _ => false,
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn kind_splits(_: &Expr) -> bool {
-    false
-}
-
-/// Each [`kind_split`] in `e` made the side its field's declared type
-/// reads: a `timestamp` field's values are times, which no text but one
-/// reading as a time ranks with, so the second; any other field's -- a
-/// json one's among them, whose times are their ISO texts -- are no
-/// time, and every one the second takes the first takes too, `""` being
-/// below every text. Either way the same rows, `null`s left out by both,
-/// and a comparison an ordered index says as a key, where the `or` was
-/// tested row by row through every row of its range.
-#[cfg(not(target_arch = "wasm32"))]
-fn fold_kinds(e: &mut Expr, schema: &Schema) {
-    if let Some(f) = kind_split(e) {
-        let time = schema.field(f).is_some_and(|f| f.ty == DataType::Timestamp);
-        if let Expr::Or(a, b) = std::mem::replace(e, Expr::Lit(Value::Null)) {
-            *e = if time { *b } else { *a };
-        }
-        return;
-    }
-    match e {
-        Expr::And(a, b) | Expr::Or(a, b) => {
-            fold_kinds(a, schema);
-            fold_kinds(b, schema);
-        }
-        Expr::Not(a) => fold_kinds(a, schema),
-        _ => {}
-    }
 }
 
 /// Sort keys: a field position (`None` for `id`), whether it ascends, how

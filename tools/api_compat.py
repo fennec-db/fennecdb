@@ -169,6 +169,9 @@ BREAKS = [
     {"surface": "fennec.d.ts", "symbol": "Exec", "change": "declaration changed",
      "before": "bd109ba8c7ec", "after": "8a0c82fffa51", "release": "1.0",
      "reason": "freeze-web: a builder's write hands an executor its idempotencyKey beside its wait and its signal, SendOptions: over HTTP the key was typed and never sent. A member added to what an executor is handed: one written for the two type-checks and is called as before, and a caller changes nothing"},
+    {"surface": "cli", "symbol": "fennec-server exit 1", "change": "exit code meaning changed",
+     "before": "c45050a54e1e", "after": "9212dadcbac6", "release": "1.0",
+     "reason": "freeze-nodes: a file's server, or a node, whose final sync fails as it stops exits 1, where both exited 0 under their own `sync error` and a supervisor read a clean stop over writes no disk holds. What exited 1 still does"},
 ]
 
 

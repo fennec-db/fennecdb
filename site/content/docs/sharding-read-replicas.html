@@ -97,7 +97,8 @@ older one never after a newer. <code>DELETE</code> takes it out of the directory
 the standby routers have been sent that, off its node; a node that does not
 take it off keeps it recorded (<code>502</code>) — a copy following its
 primary unrecorded would never be stopped — and
-<code>DELETE ...?forget</code> lets go of the record of a node gone for good.
+<code>DELETE ...?forget</code>, which takes no value, lets go of the record of
+a node gone for good.
 A node holding a read replica is not removed (<code>409</code>) until it is
 taken off. <code>GET /_shard/tenants/&lt;t&gt;/read-replicas</code> lists
 them, <code>{tenant, read_replicas: [{region, node, follows}], failed,

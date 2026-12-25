@@ -1241,6 +1241,9 @@ impl Tenants {
     /// none.
     fn quota_set(&self, name: &str) -> std::result::Result<Set, Refused> {
         match std::fs::read_to_string(self.quota_path(name)) {
+            // An empty file has always been nothing set, unlike a request's
+            // empty body: a tenant that opened with one still opens.
+            Ok(text) if text.trim().is_empty() => Ok(Set::default()),
             Ok(text) => Set::parse(&text).map_err(|e| {
                 Refused(
                     500,
@@ -2374,8 +2377,9 @@ impl Tenants {
             // (`admin`'s schema), what is still missing. Said here too,
             // every line naming a statement was logged at every create, a
             // tenant a match on a node making them a second.
-            if !made {
-                crate::calls::log_unheld(calls.1.as_deref(), &db, Some(name));
+            match calls.1.as_deref() {
+                Some(access) if made => access.unknown(name),
+                access => crate::calls::log_unheld(access, &db, Some(name)),
             }
         }
         // The node's scheduler runs its schedules: it takes a definition,
@@ -3805,15 +3809,18 @@ impl Tenants {
     /// lock are **kept** -- the caller exits with them held, so no write is
     /// accepted between the last sync and exit. Returns how many were open.
     pub fn shutdown(&self) -> usize {
-        self.shutdown_with(true)
+        self.shutdown_with(true).0
     }
 
     /// [`Tenants::shutdown`], checkpointing only where `checkpoint` and the
     /// node's own setting both say so: a node that stops before it served,
     /// or on a failure, writes none, since a checkpoint rewrites a tenant's
     /// whole file, and a node failing to start under a supervisor's
-    /// restarts rewrote its tenants' files at each one.
-    pub fn shutdown_with(&self, checkpoint: bool) -> usize {
+    /// restarts rewrote its tenants' files at each one. Beside how many were
+    /// open, how many hold writes no disk does: their last sync failed, or
+    /// one before it, after which none is tried. `1 open tenant(s) synced`
+    /// stood under that sync's error, and the node exited 0.
+    pub fn shutdown_with(&self, checkpoint: bool) -> (usize, usize) {
         // The flag first, the snapshot after: an open that got past the flag
         // inserted its slot before the snapshot, and is waited for below.
         self.shutting_down.store(true, Ordering::SeqCst);
@@ -3836,7 +3843,7 @@ impl Tenants {
         // Before any lock is kept: a sync thread reaching for one after
         // waited for it for good.
         self.syncs.close();
-        let mut count = 0;
+        let (mut count, mut unsynced) = (0, 0);
         let mut kept = Vec::new();
         let mut keep = |held: MutexGuard<'_, Held>| {
             if let Held::Open(t) = &*held {
@@ -3845,9 +3852,12 @@ impl Tenants {
                 // slice beginning after passes it over.
                 crate::held::kept_to_exit(&t.db);
                 let mut g = t.write();
-                if g.is_dirty() {
+                let mut whole = true;
+                if g.is_dirty() || g.failure().is_some() {
                     if let Err(e) = g.sync() {
                         crate::log!("sync error ({}): {e}", t.name);
+                        whole = false;
+                        unsynced += 1;
                     }
                 }
                 // A run in flight landed whole before this lock was had, or
@@ -3857,7 +3867,7 @@ impl Tenants {
                     kept.push((t.name.clone(), crate::schedule::closing(&g, false)));
                 }
                 let graphs = g.stats().iter().any(|s| !s.vector_indexes.is_empty());
-                if checkpoint && self.checkpoint && graphs {
+                if checkpoint && self.checkpoint && graphs && whole {
                     if let Err(e) = g.keep_graphs() {
                         crate::log!("could not write the checkpoint ({}): {e}", t.name);
                     }
@@ -3897,7 +3907,7 @@ impl Tenants {
         if let Some(node) = self.scheduler.get() {
             node.shutdown(kept);
         }
-        count
+        (count, unsynced)
     }
 }
 

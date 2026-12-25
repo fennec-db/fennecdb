@@ -34,7 +34,9 @@ curl -X POST replica:8081/_replication/promote -H "Authorization: Bearer $REPL"
   <li><b>Every read works on a replica,</b> subscriptions included, and a
     call of a <a href="/docs/fennecql#named-statements">named statement</a>
     whose body only reads.</li>
-  <li><b>Writes are refused</b> until it is promoted, by hand.</li>
+  <li><b>Writes are refused</b> until it is promoted, by hand. The promotion
+    takes no body and no query string: one that asks for a dry run, or names
+    a lineage, is refused (<code>400</code>) and promotes nothing.</li>
   <li><b>A failover can lose</b> only what the primary's <code>--sync</code>
     had not yet put on disk.</li>
   <li><b>The stream can run over HTTPS.</b> Give the replica

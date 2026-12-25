@@ -540,6 +540,57 @@ fn a_superseded_routers_freeze_is_refused() {
     }
 }
 
+/// What a freeze's body says is read or refused, as a follow's and a
+/// promotion's are: a `hold` that was a text took over the freeze it was to
+/// leave as it is. A member this node has never heard of is a newer
+/// router's, passed over.
+#[test]
+fn a_freeze_is_held_to_what_its_body_says() {
+    let n = start("freeze-body", admin_cfg());
+    create(n.port, "acme");
+    let frozen = || n.tenants.get("acme").unwrap().is_frozen();
+    let of_move = |what: &str, id: &str, body: &str| {
+        let target = format!("/_admin/tenants/acme/{what}");
+        let auth = format!("{ADMIN}\r\nFennec-Instance: 00000000000000{id}");
+        let r = call(n.port, "POST", &target, body.as_bytes(), Some(&auth));
+        (r.status, r.text())
+    };
+    let refused = |body: &str, why: &str| {
+        let (status, said) = of_move("freeze", "a1", body);
+        assert_eq!(status, 400, "{body}: {said}");
+        assert!(said.contains(why), "{body}: {said}");
+    };
+    refused(r#"{"hold":"true"}"#, "`hold` is true or false");
+    refused(r#"{"hold":1}"#, "`hold` is true or false");
+    refused("hold", "the body is not a JSON object");
+    assert!(!frozen());
+    // `null` is none given, and none given a freeze whatever stands, which
+    // its move's thaw ends.
+    for (id, body) in [
+        ("a2", ""),
+        ("a3", r#"{"hold":null}"#),
+        ("a4", r#"{"hold":false}"#),
+        ("a7", "null"),
+    ] {
+        assert_eq!(of_move("freeze", "ff", "").0, 200);
+        assert_eq!(of_move("freeze", id, body).0, 200, "{body}");
+        let thawed = (200, r#"{"frozen":false}"#.to_string());
+        assert_eq!(of_move("thaw", id, ""), thawed, "{body}");
+    }
+    assert_eq!(of_move("freeze", "ff", "").0, 200);
+    for (id, body) in [
+        ("a5", r#"{"hold":true}"#),
+        ("a6", r#"{"later":{"n":1},"hold":true}"#),
+    ] {
+        assert_eq!(of_move("freeze", id, body).0, 200, "{body}");
+        let left = (200, r#"{"frozen":true}"#.to_string());
+        assert_eq!(of_move("thaw", id, ""), left, "{body}");
+    }
+    refused(r#"{"hold":"true"}"#, "`hold` is true or false");
+    let (status, said) = of_move("thaw", "ff", "");
+    assert_eq!((status, frozen()), (200, false), "{said}");
+}
+
 /// The admin's `schema` is a write of the tenant's as any is: refused, to
 /// come back, while a move holds it frozen. It asked the node's lease alone,
 /// and landed on a move's source after its export, lost at the flip.
@@ -1110,6 +1161,133 @@ fn stream_on(port: u16, tenant: &str) -> TcpStream {
         buf.push_str(&String::from_utf8_lossy(&chunk[..k]));
     }
     s
+}
+
+/// A tenant is made and deleted by its name alone: a schema, a quota or the
+/// file meant, which the calls beside these read, was passed over in the
+/// body of one -- the tenant ran on unbounded, or another's file went.
+#[test]
+fn a_tenant_is_made_and_deleted_with_no_body_and_no_query_string() {
+    let n = start("bare", admin_cfg());
+    let target = "/_admin/tenants/acme";
+    let admin = |method: &str, query: &str, body: &str| {
+        let target = format!("{target}{query}");
+        call(n.port, method, &target, body.as_bytes(), Some(ADMIN))
+    };
+    let made = "`PUT /_admin/tenants/acme` takes no query string and no body: the schema goes to \
+                POST /_admin/tenants/acme/schema, the quota to PUT /_admin/tenants/acme/quota";
+    for (query, body) in [
+        ("", r#"{"schema":"create collection t (n int)"}"#),
+        ("", r#"{"quota":{"rows":1}}"#),
+        ("?dry_run=1", ""),
+    ] {
+        let r = admin("PUT", query, body);
+        assert_eq!(r.status, 400, "{query} {body}: {}", r.text());
+        assert!(r.text().contains(made), "{}", r.text());
+    }
+    assert!(n.tenants.names().is_empty());
+    // What some HTTP libraries send with every request is no body.
+    assert_eq!(admin("PUT", "", "{}").status, 201);
+    assert_eq!(admin("DELETE", "", "null").status, 204);
+    assert_eq!(admin("PUT", "", "null").status, 201);
+    let gone = "`DELETE /_admin/tenants/acme` takes no query string and no body: \
+                POST /_admin/tenants/acme/reclaim deletes the file of the instances it names";
+    for (query, body) in [
+        ("", r#"{"instances":["0000000000000001"]}"#),
+        ("", "acme"),
+        ("?dry_run=1", ""),
+    ] {
+        let r = admin("DELETE", query, body);
+        assert_eq!(r.status, 400, "{query} {body}: {}", r.text());
+        assert!(r.text().contains(gone), "{}", r.text());
+    }
+    assert_eq!(n.tenants.names(), ["acme"]);
+    assert_eq!(admin("DELETE", "", " {} ").status, 204);
+    assert!(n.tenants.names().is_empty());
+}
+
+/// Every change of a tenant is told in its body, or by its path alone, and
+/// one sent more is refused before anything of it is done: a promotion's
+/// `?lineage=` was passed over and another tenant's copy promoted, a
+/// `?dry_run=1` deleted the file it asked about, and a thaw naming its move
+/// in a body ended whichever move's freeze stood.
+#[test]
+fn a_change_of_a_tenant_is_told_in_its_body_alone() {
+    let n = start("told", admin_cfg());
+    let made = call(n.port, "PUT", "/_admin/tenants/acme", b"", Some(ADMIN));
+    let id = instance_of(&made).expect("an identity");
+    let ask = |method: &str, what: &str, body: &[u8]| {
+        let target = format!("/_admin/tenants/{what}");
+        let r = call(n.port, method, &target, body, Some(ADMIN));
+        (r.status, r.text())
+    };
+    let hook = |c: &str| format!(r#"{{"scheme":"github","secrets":["{}"]}}"#, c.repeat(32));
+    let (status, said) = ask("PUT", "acme/hooks/pay", hook("s").as_bytes());
+    assert_eq!(status, 200, "{said}");
+    let (_, set) = ask("GET", "acme/hook-secrets", b"");
+    let all = || {
+        let frozen = n.tenants.get("acme").unwrap().is_frozen();
+        let read = |what: &str| ask("GET", what, b"");
+        let (quota, hooks) = (read("acme/quota"), read("acme/hooks"));
+        let held = query(n.port, "acme", "collections").text();
+        (n.tenants.names(), frozen, quota, hooks, held)
+    };
+    let before = all();
+    let image = image_of(&[1]);
+    let named = format!(r#"{{"instances":["{id}"]}}"#);
+    let schema = r#"{"format":1,"fennecql":"create collection t (n int)"}"#;
+    let from = r#"{"from":"http://127.0.0.1:1"}"#;
+    for (method, what, body) in [
+        ("PUT", "acme/quota", &br#"{"rows":1}"#[..]),
+        ("PUT", "acme/hooks/pay", hook("t").as_bytes()),
+        ("PUT", "acme/hook-secrets", b"{}"),
+        ("POST", "acme/reclaim", named.as_bytes()),
+        ("POST", "acme/freeze", b""),
+        ("POST", "acme/promote", b""),
+        ("POST", "acme/follow", from.as_bytes()),
+        ("PUT", "copy/file", &image),
+    ] {
+        let why = format!(
+            r#"{{"error":"`{method} /_admin/tenants/{what}` takes no query string, not `dry_run`: what it is told goes in its body"}}"#
+        );
+        let answer = ask(method, &format!("{what}?dry_run=1"), body);
+        assert_eq!(answer, (400, why), "{method} {what}");
+    }
+    let why = "`/_admin/tenants/acme/schema` takes no query string: what it applies is its body";
+    let answer = ask("POST", "acme/schema?mode=plan", schema.as_bytes());
+    assert_eq!(answer, (400, format!(r#"{{"error":"{why}"}}"#)));
+    // An image is read as it comes by its length, and whole where chunked.
+    let copy = "/_admin/tenants/copy/file?dry_run=1";
+    let r = chunked_call(n.port, "PUT", copy, &image, ADMIN, 4096);
+    assert_eq!(r.status, 400, "{}", r.text());
+    let hook_gone = "`DELETE /_admin/tenants/acme/hooks/pay` takes no query string and no body: \
+                     it takes the hook away with every secret of it";
+    for (query, body) in [("?dry_run=1", ""), ("", r#"{"dry_run":true}"#), ("", "pay")] {
+        let what = format!("acme/hooks/pay{query}");
+        let (status, said) = ask("DELETE", &what, body.as_bytes());
+        assert_eq!(status, 400, "{query} {body}: {said}");
+        assert!(said.contains(hook_gone), "{said}");
+    }
+    assert_eq!(all(), before);
+
+    assert_eq!(ask("POST", "acme/freeze", b"null").0, 200);
+    let thaw = "`POST /_admin/tenants/acme/thaw` takes no query string and no body: the move \
+                whose freeze it ends is the one `Fennec-Instance` names";
+    let of = format!(r#"{{"instance":"{id}"}}"#);
+    for (query, body) in [("?dry_run=1", ""), ("", &*of), ("", r#"{"dry_run":true}"#)] {
+        let (status, said) = ask("POST", &format!("acme/thaw{query}"), body.as_bytes());
+        assert_eq!(status, 400, "{query} {body}: {said}");
+        assert!(said.contains(thaw), "{said}");
+        assert!(n.tenants.get("acme").unwrap().is_frozen());
+    }
+    let thawed = (200, r#"{"frozen":false}"#.to_string());
+    assert_eq!(ask("POST", "acme/thaw", b"null"), thawed);
+    // A read passes over what it does not know, as `/query` does.
+    let read = ask("POST", "acme/query?trace=1", br#"{"query":"collections"}"#);
+    assert_eq!(read.0, 200, "{}", read.1);
+    // What a set answers whole is taken whole, and the hook goes by its path.
+    assert_eq!(ask("PUT", "acme/hook-secrets", set.as_bytes()).0, 200);
+    assert_eq!(ask("DELETE", "acme/hooks/pay", b" {} ").0, 200);
 }
 
 /// A file a router left is taken back by the identity its node gave it,

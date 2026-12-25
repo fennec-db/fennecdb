@@ -2289,8 +2289,18 @@ fn serve_dir(
                     }
                 );
             }
-            let open = tenants.shutdown_with(durability::checkpoints());
-            fennec_http::log!("\nshutting down: {open} open tenant(s) synced");
+            let (open, unsynced) = tenants.shutdown_with(durability::checkpoints());
+            // As a file's server whose last sync failed (`durability`).
+            if unsynced > 0 {
+                durability::exit_with(Code::Failed);
+            }
+            match unsynced {
+                0 => fennec_http::log!("\nshutting down: {open} open tenant(s) synced"),
+                n => fennec_http::log!(
+                    "\nshutting down: the last writes of {n} of {open} open tenant(s) are not on \
+                     disk"
+                ),
+            }
             exit::now(durability::exit_code());
         }
         tenants.rebind_hooks();
