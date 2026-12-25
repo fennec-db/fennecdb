@@ -1727,7 +1727,9 @@ has.
   machine's addresses once a second (`os.networkInterfaces()`) and loads the
   page again once they are others, at most three times (`loadAgainIfMoved`,
   firstload.ts): never on a time alone, a cold browser having taken 26 s to
-  send its first request.
+  send its first request. The same loop with an address changing every 3 to 9 s
+  (run 51763585167) then drew all 800 windows of 160 rounds, 238 of them loaded
+  again, each once.
 
 Desktop integration (phase 3 of #578). A `.fennec` opens from Explorer and a
 file manager, the app registers itself for that, the menus' keys, the last

@@ -419,7 +419,9 @@ export function loadsAgain() {
   return [...new Set(all.filter((l) => l.what === 'load-again').map((l) => l.key))].map((key) => {
     const its = all.filter((l) => l.key === key);
     const lost = lostIn(its);
-    return `${key}: its page was loaded again (${its.filter((l) => l.what === 'load-again').length}), ${lost ? `having lost ${lost}` : 'its first load ended with nothing committed'}`;
+    const again = its.filter((l) => l.what === 'load-again');
+    const why = again.some((l) => l.moved) ? 'an address of the machine changed before its first page came' : 'its first load ended with nothing committed';
+    return `${key}: its page was loaded again (${again.length}), ${lost ? `having lost ${lost}` : why}`;
   });
 }
 
