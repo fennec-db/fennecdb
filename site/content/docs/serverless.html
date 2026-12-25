@@ -394,17 +394,18 @@ that outlives the class its storage goes with, a database handed to another
 object, or one moved to a server, as the copy is a <code>.fennec</code>
 file.</p>
 
-<pre data-lang="ts" data-label="In the class, with COPIES: R2Bucket in Env">async copy(name: string): Promise&lt;number&gt; {
-  const db = await this.#open();
-  return (await copyTo(db, this.ctx.storage, this.env.COPIES, name)).size;
+<pre data-lang="ts" data-label="Called by the class's methods with its db, this.ctx and this.env.COPIES">import { copyTo, takeFrom } from '@fennecdb/cloudflare';
+import type { Fennec } from '@fennecdb/web';
+
+export async function copy(db: Fennec, ctx: DurableObjectState, copies: R2Bucket, name: string): Promise&lt;number&gt; {
+  return (await copyTo(db, ctx.storage, copies, name)).size;
 }
 
-async take(name: string): Promise&lt;boolean&gt; {
-  const db = await this.#open();
+export async function take(db: Fennec, ctx: DurableObjectState, copies: R2Bucket, name: string): Promise&lt;boolean&gt; {
   // Every other event held back. Caught in there: a rejection thrown out of
   // the callback resets the object.
-  const took = await this.ctx.blockConcurrencyWhile(() =&gt;
-    takeFrom(db, this.ctx.storage, this.env.COPIES, name).catch((e: Error) =&gt; e));
+  const took = await ctx.blockConcurrencyWhile(() =&gt;
+    takeFrom(db, ctx.storage, copies, name).catch((e: Error) =&gt; e));
   if (took instanceof Error) throw took;
   return took;                                    // false: the bucket holds no such object
 }</pre>
