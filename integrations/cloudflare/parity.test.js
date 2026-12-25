@@ -1053,12 +1053,12 @@ test('statements that nothing here would run', { skip }, async () => {
 // and the database goes on, or a trap stops the module, which says so at
 // every later call; the database is then opened again from what was stored.
 test("near the memory's end", { skip }, async () => {
-  // Under 20 MiB nothing is held aside to refuse a write from.
-  for (const memory of [2 << 20, (20 << 20) - 1, NaN, 2 ** 33, '64', null]) {
-    await assert.rejects(Fennec.open(wasm, { memory }), /memory is a whole number of bytes from 20971520 to 4294967296/, String(memory));
+  // Under 24 MiB it may hold nothing aside to refuse a write from.
+  for (const memory of [2 << 20, (24 << 20) - 1, NaN, 2 ** 33, '64', null]) {
+    await assert.rejects(Fennec.open(wasm, { memory }), /memory is a whole number of bytes from 25165824 to 4294967296/, String(memory));
   }
   await assert.rejects(Fennec.open(wasm), /imports its memory: say how far it may grow/);
-  const open = () => Fennec.open(wasm, { memory: 20 << 20 });
+  const open = () => Fennec.open(wasm, { memory: 24 << 20 });
   let db = await open();
   const q = (query, params) => {
     const a = db.request('query', line(query, params));
@@ -1080,7 +1080,7 @@ test("near the memory's end", { skip }, async () => {
   assert.match(last.text, /the module's memory, \d+ MiB, has no room for the write: it is put back/);
   assert.equal(last.wrote, false);
   // A body the memory has no room for: nothing ran.
-  const wide = db.request('query', line('get t where s = $1', JSON.stringify(['y'.repeat(20 << 20)])));
+  const wide = db.request('query', line('get t where s = $1', JSON.stringify(['y'.repeat(24 << 20)])));
   assert.deepEqual([wide.status, wide.wrote, wide.seq], [507, false, null]);
   assert.match(text(wide.body), /the module's memory has no room for the request/);
   assert.equal(q('get t count').text, `[{"count":${rows}}]`);
@@ -1108,6 +1108,55 @@ test("near the memory's end", { skip }, async () => {
     assert.equal(q('get t count').text, `[{"count":${rows}}]`, query);
   }
   assert.ok(stops < 7, 'some of them are answered');
+});
+
+// Many small rows, and rows whose texts are most of them: what a read makes
+// of each -- a key to order by, a group, a facet's value -- comes to the
+// memory's end a row at a time or in one list, and is refused either way,
+// the module answering on.
+test("reads near the memory's end are refused in words", { skip }, async () => {
+  for (const [schema, by, doc] of [
+    ['a int @unique, s text', 1000, (i) => ({ a: i })],
+    ['a int, s text', 1000, (i) => ({ a: i })],
+    ['a int @unique, s text', 100, (i) => ({ a: i, s: `${i} ${'x'.repeat(200)}` })],
+  ]) {
+    const db = await Fennec.open(wasm, { memory: 24 << 20 });
+    const q = (query, params) => {
+      const a = db.request('query', line(query, params));
+      return [a.status, text(a.body)];
+    };
+    q(`create collection t (${schema})`);
+    q('create collection u (b int @hash)');
+    let rows = 0;
+    for (;; rows += by) {
+      const [status, said] = q('insert t $1', JSON.stringify([Array.from({ length: by }, (_, i) => doc(rows + i))]));
+      if (status === 200) continue;
+      assert.equal(status, 507, said);
+      break;
+    }
+    const met = {};
+    for (const query of [
+      'get t order a',
+      'get t order s, a desc limit 5',
+      'get t limit 0 facet a top 5',
+      'get t limit 0 facet s top 5',
+      'get t select a, count(*) as n group a order n desc limit 5',
+      'get t select s, count(*) as n group s order n desc limit 5',
+      'get t select id, count(distinct s) as n group id',
+      // Past some 262 144 rows it still stops the module: the page's list, 16
+      // bytes a row at once (docs/design/js-client.md#an-objects-own-module).
+      ...(rows > 262_144 ? [] : ['get t lookup u on b = a']),
+      'set t {s: s} where id > 0 returning *',
+      'del t where id > 0 returning *',
+    ]) {
+      const [status, said] = q(query);
+      assert.ok(status === 200 || status === 507, `${query}: ${said.slice(0, 200)}`);
+      met[status] = (met[status] ?? 0) + 1;
+      if (query.startsWith('del') && status === 200) rows = 0;
+      assert.deepEqual(q('get t count'), [200, `[{"count":${rows}}]`], query);
+    }
+    assert.ok(met[507] > 0, `${schema}: none of them came to its end`);
+  }
 });
 
 test("a schema compared as the server's follow compares it", { skip }, async () => {

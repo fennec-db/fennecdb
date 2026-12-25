@@ -13,7 +13,16 @@ run.](../docs/design/js-client.md#the-module-and-the-client)** `fennec-lite` and
 (`web/fennec.client.test.js`), and `FennecHttp` calls `fetch` on its own
 (`#request`), never as its method. On a client reading near (`reads:
 'nearest'`), `FennecHttp.live`'s streams and polls stay home and its runs
-read near.
+read near. A Durable Object's module is another, in no page (`make
+wasm-object`, [an object's own
+module](../docs/design/js-client.md#an-objects-own-module)):
+`Fennec.request` answers a body as `fennec-server` answers it, status and
+bytes, from an envelope of its own (`crates/fennec-wasm/src/object.rs`), and
+an answer, a refusal or a limit either gains is a case of
+`integrations/cloudflare/parity.test.js`, which holds the two together. A
+caller's claims are judged on the statement read, never on its text. What
+only that module has is behind `statements` on wasm32, the page's code left to
+the byte as it was.
 
 **[A Durable Object keeps a database as a file
 would.](../docs/design/js-client.md#durable-objects)** `persist` writes an

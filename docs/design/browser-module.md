@@ -122,7 +122,8 @@ language's collation, `bucket` and the HLL sketches. Held to that rule
 the core is about 284 KB brotli and the extras about 20 together (`geo`
 5.6, `collate` 8.0, `sparse` 1.0, `bucket` and the sketches 4.9), 6% of
 the full module's 304: too little to pay for modules built ahead
-for sets of features and a choice of one per page, let alone a module a
+for sets of features and a choice of one per page (a Durable Object, which
+no page loads, has one of its own: [js-client.md](js-client.md#an-objects-own-module)), let alone a module a
 plugin loaded beside the engine, which would carry its own copy of the
 standard library's allocator and panic machinery and reach into the write
 path, the undo, the file and replication through a boundary. So

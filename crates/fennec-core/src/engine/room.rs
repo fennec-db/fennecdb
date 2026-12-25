@@ -334,6 +334,143 @@ pub fn no_room_for_answer() -> Error {
     )
 }
 
+/// What a read is refused where the module's memory has no room for what it
+/// reads: the browser module's words are [`no_room_for_answer`]'s.
+#[cfg(all(target_arch = "wasm32", not(feature = "statements")))]
+pub use no_room_for_answer as no_room_to_read;
+
+/// What a read, or a request to a Durable Object's module, is refused where
+/// its memory has no room for what it reads or for its answer: a request
+/// refused so has written nothing (fennec-wasm's `object.rs`), so the words
+/// say nothing of what stands.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[cold]
+#[inline(never)]
+pub fn no_room_to_read() -> Error {
+    Error::Quota(format!(
+        "the module's memory, {} MiB, has no room for what the statement reads: ask for less of it",
+        core::arch::wasm32::memory_size(0) / 16
+    ))
+}
+
+/// What a statement in a Durable Object's module holds of the rows it reads,
+/// asked as it reads on (`Database::examine`, and each row, group or value a
+/// list is made of): refused once the reserve was given up. A key's children
+/// are copied for each row naming it, a few bytes at a time, from the reserve
+/// where the memory had no more, and then the copy trapped: 65 798 orders,
+/// each with its shop's 1 000 items, in a memory capped at 64 MiB or at 96.
+/// Any client that reads could stop the module so, for every request after it
+/// until the database was opened again. A module still short from a call
+/// before has no reserve to give up, and is asked for a row's room instead.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn holds_more() -> Result<()> {
+    match SPENT.load(Relaxed) || SHORT.load(Relaxed) && !holds_a_row() {
+        true => Err(no_room_to_read()),
+        false => Ok(()),
+    }
+}
+
+/// What a `del` keeps of each row it takes away, asked before the row while
+/// the module is short: it goes on through the reserve, as what only takes
+/// away does, and is put back once that has no room for a row either.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn takes_away() -> Result<()> {
+    match SHORT.load(Relaxed) && !holds_a_row() {
+        true => Err(refused()),
+        false => Ok(()),
+    }
+}
+
+/// Whether the memory has 64 KiB in one piece, a row's room but for the
+/// largest: made and let go of. Looked at, or the compiler makes none.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[cold]
+#[inline(never)]
+fn holds_a_row() -> bool {
+    let mut room: Vec<u8> = Vec::new();
+    let held = room.try_reserve_exact(64 << 10).is_ok();
+    std::hint::black_box(&room);
+    held
+}
+
+/// A list for `n` of what a read makes at once, `Vec::with_capacity`: in a
+/// Durable Object's module asked of its memory, the read refused where it has
+/// no room for it. A macro, for every other build to compile what it did: by
+/// a function that never failed there the page's module was 14 bytes more.
+#[cfg(not(all(target_arch = "wasm32", feature = "statements")))]
+macro_rules! holding {
+    ($n:expr) => {
+        Vec::with_capacity($n)
+    };
+}
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+macro_rules! holding {
+    ($n:expr) => {
+        room::held($n)?
+    };
+}
+pub(super) use holding;
+
+/// `holding!`'s list, or the read's refusal.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn held<T>(n: usize) -> Result<Vec<T>> {
+    list(n).map_err(|_| no_room_to_read())
+}
+
+/// Whether the memory holds the two lists `order_rows` and its caller put `n`
+/// rows in order with, the place of each and the id of each of the `k` kept:
+/// a read refused before they are made where it does not. A read's keys fit
+/// and these, 1.8 and 3.7 MB of 458 000 rows, went past the reserve together.
+/// Looked at, or the compiler makes neither list and asks nothing.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(never)]
+pub(super) fn ordering(n: usize, k: usize) -> Result<()> {
+    holds_more()?;
+    let lists = (held::<usize>(n)?, held::<DocId>(k.min(n))?);
+    std::hint::black_box(&lists);
+    Ok(())
+}
+
+/// Room for a facet's next value, new or not: its count, its key's slot and
+/// the row it was counted for last, each list doubled here where it is full.
+/// `false` where the memory has none.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn counts(
+    counted: &mut Vec<(Value, u64)>,
+    index: &mut crate::maps::Map<Vec<u8>, Bucket>,
+    last: &mut Vec<usize>,
+) -> bool {
+    holds_more().is_ok()
+        && counted.try_reserve(1).is_ok()
+        && index.try_reserve(1).is_ok()
+        && last.try_reserve(1).is_ok()
+}
+
+/// Room in a read's `rows` for one more, doubled here where they are full, and
+/// for what it holds. 65 798 orders read for their shop's items doubled past
+/// the reserve, given up a few texts before, under 48 MiB and less.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+#[inline(always)]
+pub(super) fn one_more(rows: &mut Vec<Row>) -> Result<()> {
+    holds_more()?;
+    rows.try_reserve(1).map_err(|_| no_room_to_read())
+}
+
+/// Every id of a collection, which a read with no filter reads: listed at
+/// once, eight bytes an id, and in a Durable Object's module asked of its
+/// memory first. A module filled to its end had no such piece left, nor its
+/// reserve, and `get t count` over 200 000 rows stopped it.
+#[cfg(all(target_arch = "wasm32", feature = "statements"))]
+pub(super) fn every(store: &Store) -> Result<Vec<DocId>> {
+    let mut ids = held(store.len())?;
+    ids.extend(store.iter_ids());
+    Ok(ids)
+}
+
 /// A block's frames grown to hold `more` bytes more, and the claim and the
 /// sum [`Block::record`] closes them with in place, as they double -- or the
 /// write refused, put back, where the memory has no room to double them.
@@ -542,6 +679,22 @@ pub(super) fn batch_holds(c: &mut Collection, docs: &[Document]) -> Result<()> {
 }
 
 impl Database {
+    /// Room for what the block keeps of each of the `n` rows a statement in a
+    /// Durable Object's module is about to set or take away, to put it back
+    /// and to say it was written: refused where the memory has none. Grown a
+    /// row at a time those lists doubled from 4 MiB to 8 at 262 144 rows, past
+    /// the reserve, and a `del` of a full database's rows stopped the module.
+    #[cfg(all(target_arch = "wasm32", feature = "statements"))]
+    pub(super) fn remembering(&mut self, n: usize) -> Result<()> {
+        if let Some(b) = &mut self.block {
+            let held = b.was.try_reserve(n).is_ok() && b.notes.try_reserve(n).is_ok();
+            if !held || b.heads.try_reserve(n).is_err() {
+                return Err(refused());
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the writes of `b` from its `from`th on -- those whose frames
     /// it still holds -- write a document into a collection of the app's or
     /// change a schema other than by a drop. Stops at the first that does:

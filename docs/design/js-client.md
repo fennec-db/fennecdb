@@ -1,6 +1,6 @@
 # The JS client and Cloudflare
 
-The long form of the invariants [web/CLAUDE.md](../../web/CLAUDE.md) lists under *The JS client and Cloudflare*: the module and the client entry, live queries, Durable Objects and their alarms, and what the HTTP clients send again. Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
+The long form of the invariants [web/CLAUDE.md](../../web/CLAUDE.md) lists under *The JS client and Cloudflare*: the module and the client entry, live queries, Durable Objects, the module of their own and their alarms, and what the HTTP clients send again. Each section below is a paragraph moved word for word from CLAUDE.md, which keeps its rule in a few sentences and links here; "above" and "below" in them refer to the order the invariants had there, which [README.md](README.md#the-original-order) lists.
 
 ## The module and the client
 
@@ -1233,6 +1233,162 @@ as it stood when begun): 83 MB, and a checkpoint of 10 000 x 768 holds no
 more than the rows, for 0.6 KB brotli; puts and the image as fast. About
 60 000 rows of 128 dimensions or 12 000 of 768 fit, 97 and 102 MB at the
 most; `wrangler dev` does not hold a Worker to it.
+
+## An object's own module
+
+**A Durable Object's module answers a request's body as `fennec-server`
+answers it.** `make wasm-object` writes `integrations/cloudflare/fennec.wasm`,
+which `@fennecdb/cloudflare` ships and no page loads: the browser's module
+with fennec-wasm's `object` feature. It has named statements, which the
+page's leaves out for their size
+([named-statements.md](named-statements.md#the-browser-module-and-embedded)),
+a request's body answered in the module (`fennec_request`, `Fennec.request`),
+what a database is held to (`fennec_hold`, `Fennec.hold`), a schema compared
+as `POST /_schema/plan?mode=follow` compares it, and its memory imported, so
+that its host says how far it may grow (`Fennec.open`'s `memory`). In the
+crates it is `cfg(all(target_arch = "wasm32", feature = "statements"))`,
+which no other build is, and the page's module holds none of it: built from
+one path before and after, the two are one file but for the line numbers of the
+panics below what `engine.rs` gained, 158 bytes of the 905 705.
+
+*Why the body goes in and the answer comes out.* An object that parsed a
+body in JavaScript and ran its text with `run` lost what JavaScript cannot
+hold: an int past 2^53 rounded both ways, a list's `1.0` made `1`. Its
+statuses and its words were a second reading of the server's besides. The
+module reads the bytes the client sent and writes those it is sent, so a
+client meets one server wherever its database is. What decides an answer is
+shared already -- the parser, the engine, the rows' JSON, the schema's plan;
+`fennec-http`'s envelope around it is not, being written into a connection's
+buffers under a server's locks, with its headers, spans and counts, on paths
+held to instructions an op. So `object.rs` writes the envelope again, and
+`parity.test.js` sends one list of requests to a real `fennec-server` and to
+the module and compares every status and every byte: 646 requests by hand, and
+statements written by a seed (`SEED`, `ROUNDS`; 24 seeds of 600 before it was
+committed). An answer, a refusal or a limit either side gains is a case there.
+
+What the list found to differ, and stays so: `match`'s `_score` in its last
+digit, a logarithm being its platform's as it is between two servers of two
+systems; the bytes a compact says it won; the rows a request may examine,
+which its calls share, where a server gives each call `--call-max-rows` of
+its own; and the bytes a database is held to, which are its live records' and
+not a file's.
+
+*Claims.* With `claims` -- of a token its host has verified -- a body is one
+`call <name> $1`, or `call <name>`, and runs with them; anything else is a 403,
+a `/batch` too. It is judged on the statement the parser read, never on the
+text: a comment, a second `query` member, a quoted name or an `as` of the
+caller's own each write around a text looked at. The arguments come as a
+parameter alone, since an app that spliced a user's words into them would have
+spliced them into the statement. The caller hears of a statement what a scoped
+token hears (`access::judged`, `told_call`). There is no policy to list who may
+call what, so a statement that reads no claim is open to every verified caller;
+a writing one has to say `public` to be defined so.
+
+*A key* (`Idempotency-Key`) lands with its write in one block, in
+`_idempotency`, laid out as a server's, so a file moved to a server goes on
+replaying what was made here: a key of the server's own token, behind `0xff`.
+A caller's with claims is kept behind `0xfe` and the caller itself -- its
+issuer, its subject and the claims the statement reads -- ended by a byte no
+text holds, where a server writes sixteen bytes of a digest of the claims its
+policy names: an object has no policy, and a caller past a move to one sends a
+new key.
+
+*What nothing here would run is refused as it is defined*: a statement bound to
+writes, one the clock runs, a webhook consumer. A file a server left holding
+one opens; a write its bound statements wait for is refused, as in a page, and
+the rest go on.
+
+*What a database is held to.* `answer`, a read's bytes, is a server's 413;
+`rows` its 400; `data`, the live records' bytes, a 507 in the shape of a
+tenant's quota, asked as a block lands. A block that only takes away lands
+whatever the bytes, as under a quota (`Landing::grows`), and so does one that
+leaves no more than there was: a database restored over its limit, or taken
+there by its keys, is emptied by the same requests as any other.
+
+*Its memory.* A Worker's isolate holds 128 MB, the module's memory among them,
+which grows and never gives back, and one past it ends every object beside it.
+Bounded, the module meets its own end first. It refuses what it can in words,
+from 4 MiB it holds aside ([browser-module.md](browser-module.md#past-the-memory)),
+and stops where one allocation asks for more than that at once. It holds the
+4 MiB once it takes 16, and grows by some a call, so `memory` is 24 MiB at the
+least: filled until it was refused and then asked what an application asks, 42
+ways, under 20 MiB it stopped 24 times, one filling it, and under 24 only where
+every row was then deleted at once.
+
+A read met the end more often than a write. Each block that adds asks before it
+grows, while a read held what it made of its rows unasked: 65 798 orders, each
+with its shop's 1 000 items, copied the items for every order until the module
+stopped, under 64 MiB and under 96, and any caller who reads could send it. In
+this module a read asks as well (`room::holds_more`): what it examines, then
+each row, group or value it keeps, refused, 507, once the 4 MiB were given up;
+and what it makes at once before it is made -- a collection's ids, the keys of
+an order, the places it sorts, a facet's values, a group's folds
+(`room::holding`, `ordering`, `counts`, `one_more`, `Folding::fold_all`). One refusal may
+leave the module *short*, no 4 MiB of it in one piece to hold aside again: the
+next read then had nothing to be refused from, and stopped at its first text.
+Short, it is asked for 64 KiB in one piece before each row, a delete too
+(`takes_away`). `parity.test.js` fills modules of 24 MiB until they refuse and
+asks ten statements of each in turn, none of which may stop it; without these
+asks they did.
+
+Each statement alone, over a database of 10 MB opened again from the same
+storage and asked three small reads first -- 65 798 orders under five indexes,
+one of them of words, and 30 000 items; then 19 094 rows of 128 dimensions --
+held to an object's `answer` of 1 MB, `rows` of a million and `data` of 10 MB:
+
+| Statement | 32 MiB | 64 MiB | 96 MiB |
+|---|---|---|---|
+| a row by its key, 1 000 rows, the newest 50, a count and a sum by customer, 3 items each for 1 000 orders, `in (get ...)` of every id | answered | answered | answered |
+| a search for 20, fuzzy or not, 10 000 marked, `in $1` of 100 000 | 507 | answered | answered |
+| the first 5 by a text or an expression, a facet by a text, distinct texts counted, one a group | 507 | answered | answered |
+| a count by a text no two rows share, the first 5 | 507 | 507 | answered |
+| every row, in an order or not | 413 | 413 | 413 |
+| every order with its shop's 1 000 items, or as a join | 507 | 507 | 507 |
+| the same, the first 200 | 507 | 507 | 413 |
+| 20 000 rows put again | 507 | answered | answered |
+| 20 000 rows, or 5 000 in a batch, past `data` | 507 | 507 | 507 |
+| every row set, a `compact` | 507 | 507 | answered |
+| every row deleted, the half, the collection dropped | answered | answered | answered |
+| every row deleted, `returning` them | 507 | 507 | answered |
+| a `@hash` or a `@sorted` index made | answered | answered | answered |
+| an `@hnsw` made over the vectors, `int8` | answered | answered | answered |
+| an `@hnsw` made over the vectors as they are | 507 | answered | answered |
+| a row, a text or a million numbers of some 9 MB | 507 | stops | 507, answered |
+
+What is refused has written nothing, the next statement is answered, and the
+rows are those stored, hashed; so they are, opened again, after a stop. The
+indexes of the orders take 35 MiB once read: under 32 the index of words is
+never made, and every search is refused. A refusal costs what the statement did
+until it, and what takes every row out of the index of words is slow whether it
+is refused or not: `set` of every order's text took 17 s of processor to its
+refusal under 64 MiB and 11 to its answer under 96, a `del` of them all 10 s
+under either, where a `set` of a field with no index took half a second.
+
+*What still stops it*, met by filling and asking, each left as it is:
+
+- *A write into a `@text` field at the memory's end.* The index's table of
+  words doubles whole, 2.4 MB to 4.7 at 393 000 words -- 196 000 rows of two
+  words of their own each, 62.6 MiB of 64 -- and so do the lists of the words
+  a row holds, all at that row where every row holds them: 131 072 rows of two
+  common words, under 24 MiB. What each word of a text would grow is known only
+  once the text is read, and asked of every write it would be an application's
+  commonest path.
+- *A `lookup` for every row of a collection of some 262 144 or more*, with no
+  `limit`, `in` or filter to bring them under it: `select` lists the page at
+  once, 16 bytes a row, 8 MB of 524 000 rows of an int under 24 MiB.
+- *A body of some 9 MB*, a text, a row or a million numbers, read at 35 MiB of
+  64: past the 1 MB an object reads (`body`), so no caller of one can send it.
+
+A module that stopped is dropped with whatever it held: every later call throws,
+nothing of it can be stored (`persist` throws too), and the database is opened
+again from what was, which holds every write answered before it.
+
+*What it weighs.* 1 276 562 bytes, 557 182 as gzip and 463 526 as brotli,
+against 905 705, 377 169 and 311 156 of the page's: named statements, a
+request's reading and its answer's writing, and every language's order (159 KB,
+which a page fetches as it needs it). An object's memory begins at the 2 MiB its
+host makes, the page's at 1.2. Compiled in 4.6 ms and opened in 2.0, the page's
+in 4.2 and 1.7, the least of 25 processes in Node 26 on a laptop at other work.
 
 ## Alarms
 

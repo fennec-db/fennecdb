@@ -24,6 +24,7 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "fennec.wasm",
     "index.js",
     "index.d.ts",
     "object.js",
@@ -66,6 +67,6 @@
     "esbuild@0.28.2": true
   },
   "scripts": {
-    "test": "node --test test.js example.test.js front.test.js object.test.js worker.test.js object.worker.test.js entry.test.js"
+    "test": "node --test test.js parity.test.js example.test.js front.test.js object.test.js worker.test.js object.worker.test.js entry.test.js"
   }
 }

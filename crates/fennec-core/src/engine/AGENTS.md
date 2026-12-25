@@ -72,7 +72,12 @@ for no database. A load replaces the database, emptied before it begins
 and by any refusal (`emptied`, `took`), never a swap holding both. A read's answer is an error (`rows_array_into`) and
 `boxed` answers null (`#len`), never an abort. `fennec_alloc` hands out the
 system's memory, never the reserve's, so a text or a seed the memory cannot
-hold is refused before it runs (`roomIn`). `web/fennec.sync.test.js` holds a
+hold is refused before it runs (`roomIn`). In a Durable Object's module, where any caller
+who reads may ask it, what a read makes of its rows is asked too: once the
+reserve was given up it is refused at its next row, group or value
+(`room::holds_more`), and its lists are asked before they are made
+(`room::holding`, `ordering`, `counts`; [what still stops
+it](../../../../docs/design/js-client.md#an-objects-own-module)). `web/fennec.sync.test.js` holds a
 seed and a write past a capped memory, `web/fennec.test.js` a statement
 read past it, a module at 4 GiB, and an answer, a compact, a table and a
 graph a `put` or a `set` grows, a graph's compact, a snapshot's graph
