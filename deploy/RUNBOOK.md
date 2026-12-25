@@ -948,18 +948,18 @@ replica's attach meeting one notes `... by an attach of its replica ...`
 and the replica goes elsewhere. It is looked at as below, and the move is
 run again once it is gone.
 
-**Remove `<t>.instance` when you replace a tenant's file by hand.** The
-identity is bound to the file's inode and birth time (on Windows its
-volume too; on Linux and macOS never its device number, which a restart
-may change -- a volume attached again, disks probed in another order);
-where the node reads no birth time -- every Linux release binary, and file
-systems keeping none -- or the node that wrote the sidecar read none, to
-its inode alone, and a file copied into place after an `rm`, or one of
-another file system a link is pointed at, may be given
-the inode of the one it replaced -- and with the sidecar kept, its
-identity, which a router's reclaim or follow would then act on. Every way
-the node removes or replaces a file, and `fennec restore` and `fennec
-backup --force`, remove the sidecar first; a hand, the shell's `save` and a
+**Remove `<t>.instance`, and `<t>.frozen` where a move left one, when you
+replace a tenant's file by hand.** The identity is bound to the file's inode
+and birth time (on Windows its volume too; on Linux and macOS never its device
+number, which a restart may change -- a volume attached again, disks probed in
+another order); where the node reads no birth time -- every Linux release
+binary, and file systems keeping none -- or the node that wrote the sidecar
+read none, to its inode alone, and a file copied into place after an `rm`, or
+one of another file system a link is pointed at, may be given the inode of the
+one it replaced -- and with the sidecar kept, its identity, which a router's
+reclaim or follow would then act on, or its freeze, which refuses the tenant's
+writes. Every way the node removes or replaces a file, and `fennec restore`
+and `fennec backup --force`, remove both; a hand, the shell's `save` and a
 binary from before identities do not.
 
 **Look at the file before removing it.** A row names where the router may

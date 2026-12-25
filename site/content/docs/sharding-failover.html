@@ -278,7 +278,9 @@ crash has its copy taken up again from the file it holds. A router may propose o
 header, which is what it notes for a call that went unanswered. A file put
 in place while the node did not hold it — a restore, a hand, an older
 binary making it again — carries none, and so does a standby's copy of a
-tenant. <b>Remove <code>&lt;tenant&gt;.instance</code> when you replace a
+tenant. <b>Remove <code>&lt;tenant&gt;.instance</code>, and
+<code>&lt;tenant&gt;.frozen</code> where a <a
+href="sharding-tenants.html#moving-a-tenant">move</a> left one, when you replace a
 tenant's file by hand.</b> Where the node reads no birth time — every Linux
 release binary of fennecdb, and file systems keeping none — or the node
 that wrote the sidecar read none, the identity is bound to the file's

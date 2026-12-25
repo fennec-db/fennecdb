@@ -1306,21 +1306,21 @@ Where a freeze has to outlive its node's process, and what a restart did:
   router promoted since found the two copies to differ, though, and left to an
   operator what it would have undone.
 
-**The note.** `<t>.frozen` beside the tenant's file, a line: `1`, the move, the
-file's identity, its device, inode and birth time, and the change it stands
-at. Written beside and synced, with `<t>.instance`, whose own writes sync
-nothing, then renamed in and the directory synced before the freeze is
-answered. A node
-reads its notes as it starts, in the pass that sweeps what a crash left
-(`sweep_left`), and an open asks the map: read there, a side file cost 15-20
-us of the 67 an empty tenant's open takes. The note is met before the sweeper,
-the scheduler or a request holds the opened tenant, and the node opens each
-tenant it keeps a freeze for as it starts, so that `GET /_admin/open` lists
-it and the log says it, naming the move and the way out. Another move's
-freeze takes its place in one rename; the same one asked again writes nothing.
+**The note.** `<t>.frozen` beside the tenant's file, a line: `1`, the move,
+the file's identity, its device, inode and birth time, and the change it
+stands at. Written beside and synced, with `<t>.instance`, whose own writes
+sync nothing, then renamed in and the directory synced before the freeze is
+answered. A node reads its notes as it starts, in the pass that sweeps what a
+crash left (`sweep_left`), and an open asks the map: read there, a side file
+cost 15-20 us of the 67 an empty tenant's open takes. The note is met before
+the sweeper, the scheduler or a request holds the opened tenant, and the node
+opens each tenant it keeps a freeze for as it starts, so that `GET
+/_admin/open` lists it and the log says it, naming the move and the way out.
+Another move's freeze takes its place in one rename; the same one asked again
+writes nothing.
 
-**It is one file's, at one change.** The note names the file by the identity it
-carried frozen (`instance::whose`): a tenant made again, installed, told to
+**It is one file's, at one change.** The note names the file by the identity
+it carried frozen (`instance::whose`): a tenant made again, installed, told to
 follow or promoted carries another, and one a hand or a restore put there is
 not the file the sidecar names. A delete puts the identity away before it
 removes the file, and stopped or refused between the two leaves a move's
@@ -1328,10 +1328,10 @@ source with none: there the note holds it by its inode and birth time. A
 compact runs beside a frozen tenant, and each image renamed over the file
 carries its identity on, the sidecar synced before the rename where a note is
 kept (`Freezes::swapping`); the delete names the image in the note first
-(`Freezes::rebind`). And nothing writes a frozen tenant, so a file
-further on was written by a server that keeps no freeze: the note is let go. A
-file that follows is held by none, a copy taking no write but its primary's: a
-failover would have promoted it frozen.
+(`Freezes::rebind`). And nothing writes a frozen tenant, so a file further on
+was written by a server that keeps no freeze: the note is let go. A file that
+follows is held by none, a copy taking no write but its primary's: a failover
+would have promoted it frozen.
 
 **It goes with what ended the freeze.** A thaw unlinks it and syncs the
 directory before the tenant takes a write, and is refused (500), the tenant
@@ -1355,9 +1355,9 @@ it. One naming none -- a hand's, a 0.2.0 router's -- has nobody, and a restart
 stays the way out of one that came late, one laid over a kept freeze too: the
 move's own thaw takes its note and leaves the other standing. (Leaving both,
 as this was first written, a restart ended the hand's and had the tenant
-frozen for a move undone.) A freeze the disk would not keep is
-answered all the same, the log saying it is memory's: a node whose disk is
-full is one tenants are moved off, and a refusal would keep them there.
+frozen for a move undone.) A freeze the disk would not keep is answered all
+the same, the log saying it is memory's: a node whose disk is full is one
+tenants are moved off, and a refusal would keep them there.
 
 **The router asks again** (`hold_source`), since a node of 0.2.0 keeps no
 freeze whoever asks. At every look, before anything is judged and whether or
