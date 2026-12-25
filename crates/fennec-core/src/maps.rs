@@ -566,9 +566,9 @@ impl Hasher for Fx {
 /// that lie outside their arrays (`store.rs`).
 pub type ById<V> = HashMap<DocId, V, IdKeys>;
 
-/// What builds a [`ById`]'s hashers. An id is one word, which one multiply
-/// spreads over every bit: SipHash took 10 of the 17 ns a row's location
-/// took among 60 000, and a `match` looks an id up a posting. An id is
+/// What builds a [`ById`]'s hashers. An id is one word, which two
+/// multiplies spread over every bit: SipHash took 10 of the 17 ns a row's
+/// location took among 60 000, and a `match` looks an id up a posting. An id is
 /// whatever its writer gives, so what it is xored with and what it is
 /// multiplied by come of a number drawn at random for the map, as a facet's
 /// table's is (`members.rs`): ids to collide are chosen blind. One number
@@ -606,11 +606,17 @@ pub struct IdHash(u64);
 impl Hasher for IdHash {
     /// Both halves of the product, so that a map's bucket, its low bits,
     /// and its tag, the top seven, hear every bit of the id: of ids a
-    /// multiple of 4 096 apart a product's own low bits are all one.
+    /// multiple of 4 096 apart a product's own low bits are all one. Then
+    /// multiplied again and turned half way round: ids a stride apart leave
+    /// the first product a stride apart too, and for one number drawn in a
+    /// hundred that stride came back on itself after a few steps, a `get`
+    /// of an id looking at 15 groups of buckets where it looks at one.
     #[inline(always)]
     fn write_u64(&mut self, id: u64) {
-        let m = (id ^ self.0) as u128 * (self.0.rotate_left(32) | 1) as u128;
-        self.0 = m as u64 ^ (m >> 64) as u64;
+        let by = self.0.rotate_left(32) | 1;
+        let m = (id ^ self.0) as u128 * by as u128;
+        let folded = m as u64 ^ (m >> 64) as u64;
+        self.0 = folded.wrapping_mul(by).rotate_left(32);
     }
     /// Never asked: an id is written as the one word it is.
     fn write(&mut self, bytes: &[u8]) {
@@ -663,29 +669,41 @@ mod tests {
     /// Ids as writers give them -- one after another, a stride apart, a
     /// clock's, from 2^52 on -- fall evenly over a table's buckets, a
     /// hash's low bits, and over the tags they are told apart by there, the
-    /// top seven of the word a map reads.
+    /// top seven of the word a map reads: whatever number a map draws. One
+    /// in a hundred laid some stride's ids in a few of the buckets, which a
+    /// test of the one number it drew met one run in a hundred.
     #[test]
     fn ids_fall_evenly_whatever_lies_between_them() {
         use std::hash::BuildHasher;
-        const N: u64 = 1 << 14;
-        for (from, step) in [
-            (1, 1),
-            (64, 64),
-            (300, 300),
-            (4_096, 4_096),
-            (1 << 52, 1 << 20),
-            (1_766_000_000_000 << 22, 1 << 22),
-        ] {
-            let keys = IdKeys::default();
-            let (mut tags, mut buckets) = ([0u32; 128], [0u32; 256]);
-            for i in 0..N {
-                let h = keys.hash_one(from + i * step) as usize;
-                tags[h >> (usize::BITS - 7)] += 1;
-                buckets[h & 255] += 1;
+        const N: u64 = 1 << 12;
+        // The browser's and a simulation's draw none: once is every one.
+        #[cfg(any(target_arch = "wasm32", fennec_sim))]
+        let keys = [IdKeys::default()];
+        #[cfg(not(any(target_arch = "wasm32", fennec_sim)))]
+        let keys = (1..=500u64).map(|i| {
+            let x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            IdKeys(x ^ (x >> 27))
+        });
+        for keys in keys {
+            for (from, step) in [
+                (1, 1),
+                (64, 64),
+                (300, 300),
+                (4_096, 4_096),
+                (1 << 52, 1 << 20),
+                (1_766_000_000_000 << 22, 1 << 22),
+            ] {
+                let (mut tags, mut buckets) = ([0u32; 128], [0u32; 128]);
+                for i in 0..N {
+                    let h = keys.hash_one(from + i * step) as usize;
+                    tags[h >> (usize::BITS - 7)] += 1;
+                    buckets[h & 127] += 1;
+                }
+                // 32 each were they thrown there.
+                assert!(tags.iter().all(|&n| n < 96), "{step}: {tags:?}");
+                assert!(buckets.iter().all(|&n| n < 96), "{step}: {buckets:?}");
             }
-            // 128 and 64 each were they thrown there.
-            assert!(tags.iter().all(|&n| n < 512), "{step}: {tags:?}");
-            assert!(buckets.iter().all(|&n| n < 256), "{step}: {buckets:?}");
         }
     }
 

@@ -86,7 +86,9 @@ started with reaches it, each taken out of the process's environment block
 not reach WebView2. On Linux a studio window's first load that WebKitGTK
 ended with nothing committed (a cancel, which Electrobun reports as a load
 finished) is loaded again on that event, never a timer, at most three times
-(`loadAgainIfDropped`, `checks/firstload.mjs`). On Windows one that lost its
+(`loadAgainIfDropped`, `checks/firstload.mjs`); on Windows, where nothing
+says so, once an address of the machine changed before the first page came,
+which ends its request (`loadAgainIfMoved`), as bounded. There one that lost its
 script or its stylesheet as it loaded, blank for good, is loaded again on that
 file's own `error`, as bounded, and only for a file of the studio's own that
 the page's HTML names, never one a proxy wrote into it nor a view's stylesheet,
