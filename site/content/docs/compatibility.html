@@ -181,8 +181,9 @@ as a break:</p>
     x = ?", 1, 2))</code> took every owner's rows. A builder's
     <code>like</code> is SQL's pattern, as FennecQL's is; the text anywhere,
     which it found, is <code>contains</code>. An <code>or</code> of no
-    condition is refused, and <code>first</code> over a total answers the
-    total. An <code>expr</code>, an <code>inc</code> or a condition inside a
+    condition is refused, and a <code>select</code> of an empty list of
+    fields, which was every row and every field; <code>first</code> over a
+    total answers the total. An <code>expr</code>, an <code>inc</code> or a condition inside a
     value is refused, where JavaScript, Go, .NET and Swift stored the object
     it is made of. Swift, Kotlin and Dart refuse a NaN and an infinity, which
     went as <code>null</code>; Python a text where a statement's parameters

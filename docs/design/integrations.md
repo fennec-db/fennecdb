@@ -240,7 +240,10 @@ these, one rule each in every language it touches.
 - **An `or` of nothing is refused, and `first` asks an aggregate as it is.**
   `or(...teams)` of a user in no team was left out with its parentheses, and
   the query answered every row. `and()`, `{}` and `or({})` are still no
-  condition, as a search form builds them. `first` over a list that
+  condition, as a search form builds them. A `select` of an empty list, the
+  query's or a lookup's, is refused so too: the fields a user may see, none of
+  them, were every one. `select()` alone is every field still, so an empty list
+  spread into it, Python's `select(*seen)`, is not told from it. `first` over a list that
   aggregates without `group` adds no `limit 1`: a limit there picks the rows
   folded, and `select('count(*)').first()` counted one.
 - **A number JSON has no word for is refused by its field.** `null` went for
@@ -304,7 +307,8 @@ these, one rule each in every language it touches.
   was no filter, every document.
 - **An empty idempotency key goes to the server,** which refuses it (400).
   Python and Go took it for none, so a write asked to run once was one that
-  may run twice.
+  may run twice. A bool is no key either, `retried and key` where nothing was
+  retried: Python sent the text `False`, one key for every such write.
 - **The relay's line is held to what it does** before the server is asked for
   anything. `--to` is an http(s) URL: empty, as an unset variable leaves it,
   it was a traceback once a batch was read, and a `file:` was opened, its

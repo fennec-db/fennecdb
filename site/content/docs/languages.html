@@ -621,11 +621,13 @@ no row the others keep out. <code>contains</code> (<code>~</code>) finds the
 text anywhere, whatever its case, and <code>like</code> is SQL's pattern,
 <code>%</code> and <code>_</code>, as FennecQL reads the word. An
 <code>or</code> of no condition — the teams of a user who has none — is
-refused, where left out it would be every row; an <code>and</code> of none is
-no condition. A list of conditions goes in as the language hands one over:
+refused, where left out it would be every row, and so is a <code>select</code>
+of an empty list, a <code>lookup</code>'s too — the fields a user may see, none
+of them — which would be every field; an <code>and</code> of none is no
+condition. A list of conditions goes in as the language hands one over:
 <code>or_(*conds)</code> in Python, <code>Or(conds...)</code> in Go, Swift's
-<code>.or(conds)</code>. <code>first</code> is the first row, and over a list that
-aggregates without <code>group</code> the one row it answers, every row
+<code>.or(conds)</code>. <code>first</code> is the first row, and over a list
+that aggregates without <code>group</code> the one row it answers, every row
 folded.</p>
 
 <p>A value goes as JSON carries it: a date as its ISO text, a vector as its
