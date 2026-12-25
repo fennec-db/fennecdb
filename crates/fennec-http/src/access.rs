@@ -4399,12 +4399,7 @@ impl Scope {
             registry,
             clock: None,
         };
-        let admits = |f: Option<&Expr>, d: &Document| -> Result<bool> {
-            match f {
-                None => Ok(true),
-                Some(f) => Ok(truthy(&eval(f, &mut Written(d, schema), &ctx)?)),
-            }
-        };
+        let mut failed = Unanswered(None);
         let covers = |r: &Bound| {
             r.fields
                 .as_ref()
@@ -4412,22 +4407,24 @@ impl Scope {
         };
         let (mut before, mut after) = (false, false);
         for r in self.rules.iter().filter(here).filter(|r| covers(r)) {
+            let Some(f) = r.filter.as_deref() else {
+                return Ok(());
+            };
             if r.transition {
                 // `new.` reads the row after, a bare name the row before.
-                let pair = |f: &Expr| eval(f, &mut Pair(old, doc, schema), &ctx);
-                if r.filter
-                    .as_deref()
-                    .map_or(Ok(true), |f| pair(f).map(|v| truthy(&v)))?
-                {
+                if failed.admits(eval(f, &mut Pair(old, doc, schema), &ctx)) {
                     return Ok(());
                 }
                 continue;
             }
-            before = before || admits(r.filter.as_deref(), old)?;
-            after = after || admits(r.filter.as_deref(), doc)?;
+            before = before || failed.admits(eval(f, &mut Written(old, schema), &ctx));
+            after = after || failed.admits(eval(f, &mut Written(doc, schema), &ctx));
             if before && after {
                 return Ok(());
             }
+        }
+        if let Some(e) = failed.0 {
+            return Err(e);
         }
         // Name a field no rule lets it change, where there is one.
         let granted = |c: &&str| {
@@ -4477,14 +4474,35 @@ impl Scope {
             registry,
             clock: None,
         };
-        for r in granting() {
-            if let Some(f) = r.using() {
-                if truthy(&eval(f, &mut Written(doc, schema), &ctx)?) {
-                    return Ok(true);
-                }
+        let mut failed = Unanswered(None);
+        for f in granting().filter_map(Bound::using) {
+            if failed.admits(eval(f, &mut Written(doc, schema), &ctx)) {
+                return Ok(true);
             }
         }
-        Ok(false)
+        failed.0.map_or(Ok(false), Err)
+    }
+}
+
+/// The first error a rule's filter failed with over a row written, kept
+/// while the write's other rules are asked: a rule that cannot answer admits
+/// nothing, and keeps nothing out that another admits. `* insert where
+/// tenant = $jwt.tid` beside `events insert where kind = "click"` refused
+/// every event, whose collection has no `tenant` ([`read`]), or took it by
+/// which line stood first. It is the write's refusal where no rule admits
+/// the row, so that a field misspelt is told of.
+struct Unanswered(Option<Error>);
+
+impl Unanswered {
+    /// Whether a rule admits a row, by what its filter came to there.
+    fn admits(&mut self, asked: Result<Value>) -> bool {
+        match asked {
+            Ok(v) => truthy(&v),
+            Err(e) => {
+                self.0.get_or_insert(e);
+                false
+            }
+        }
     }
 }
 

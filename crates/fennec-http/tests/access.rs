@@ -2753,6 +2753,68 @@ fn a_write_under_a_rule_naming_no_field_is_refused_as_a_read_is() {
     assert_eq!(said("insert logs {meta: {team: 1}}").0, 403);
 }
 
+/// A row is written by any rule that admits it, whatever the others name
+/// and whichever line stands first: a `*` rule over a field one collection
+/// does not have refused every row another rule let in there, where it was
+/// written first. Where none admits the row, the field is told of.
+#[test]
+fn a_rule_that_cannot_answer_keeps_out_nothing_another_admits() {
+    let lines = [
+        "* insert where tenant = $jwt.tid",
+        "* insert where kind.tenant = $jwt.tid",
+        "events insert where kind = 'click'",
+        "events insert where owner = $jwt.sub",
+        "events read",
+    ];
+    let mut back = lines;
+    back.reverse();
+    for policy in [lines.join("\n"), back.join("\n")] {
+        let n = start_with(
+            &policy,
+            &["create collection events (kind text, owner text)"],
+        );
+        let t = n.token(r#"{"sub":"u","tid":"t"}"#);
+        for sql in [
+            "insert events {kind: 'click', owner: 'x'}",
+            "insert events {kind: 'view', owner: 'u'}",
+        ] {
+            let (status, body) = n.query(&t, sql);
+            let given = (status, body.as_str());
+            assert_eq!(given, (200, r#"{"affected":1}"#), "{sql}: {policy}");
+        }
+        let (status, body) = n.query(&t, "insert events {kind: 'view'}");
+        assert!(matches!(status, 400 | 404), "{body}: {policy}");
+        assert!(body.contains("tenant"), "{body}: {policy}");
+        let rows = n.query(ROOT, "get events select kind order id").1;
+        assert_eq!(rows, r#"[{"kind":"click"},{"kind":"view"}]"#);
+    }
+    // A row changed, which one rule lets out of what it was and another into
+    // what it is, by their filters alone and by the fields they name.
+    for last in ["update", "update(kind)"] {
+        let n = start_with(
+            &format!(
+                "events update where kind = 'click'\n\
+                 * update where tenant = $jwt.tid\n\
+                 events {last} where owner = $jwt.sub\n\
+                 events read\n"
+            ),
+            &[
+                "create collection events (kind text, owner text)",
+                "put events [{kind: 'click', owner: 'u'}, {kind: 'click', owner: 'x'}]",
+            ],
+        );
+        let t = n.token(r#"{"sub":"u","tid":"t"}"#);
+        let (status, body) = n.query(&t, "set events {kind: 'view'} where id = 1");
+        let given = (status, body.as_str());
+        assert_eq!(given, (200, r#"{"affected":1}"#), "{last}");
+        let (status, body) = n.query(&t, "set events {kind: 'view'} where id = 2");
+        assert_eq!(status, 404, "{last}: {body}");
+        assert!(body.contains("field `tenant`"), "{last}: {body}");
+        let rows = n.query(ROOT, "get events select kind order id").1;
+        assert_eq!(rows, r#"[{"kind":"view"},{"kind":"click"}]"#);
+    }
+}
+
 /// `--jwt-keys`' file read again as it changes, through a request: a
 /// rotation put in place by a rename is taken at a look, the key it took
 /// out refusing its tokens from then on; a file that does not parse leaves
