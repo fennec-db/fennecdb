@@ -1407,8 +1407,8 @@ by the same address (`FENNEC_NODE_URL`, the same host and port): **a root
 follows one node**, and an archiver given another address than the one the
 root's last holder followed archives nothing, says both addresses in its
 journal and exits 2, which stops the unit rather than restarting it
-(`RestartPreventExitStatus=2`): another node's tenant of a name the root
-holds would be taken as that tenant's line going on. When the node itself
+(`RestartPreventExitStatus=2`): another node's tenants would take the place
+of those the root holds, their lines ended or noted gone. When the node itself
 answers at a new address -- a new machine given its disk, a new name or IP
 -- stop the node's archiver on every machine first, the one holding the
 root last: one left running follows the old address, and a standby takes

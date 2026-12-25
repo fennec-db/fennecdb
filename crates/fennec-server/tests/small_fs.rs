@@ -137,9 +137,10 @@ fn a_full_disk_refuses_writes_answers_reads_and_keeps_every_answered_write() {
     );
     assert_eq!(sample(&mut c, "fennec_storage_failed"), 1.0);
     std::fs::remove_file(dir.0.join("ballast")).expect("room made");
-    // Its stop's sync meets the failure it stopped writes for: what it
-    // exits with is no part of this.
-    let _ = server.terminate();
+    // Its stop's sync meets the failure it stopped writes for, and the room
+    // made since makes it no clean one.
+    let (code, log) = server.terminate();
+    assert_eq!(code, 1, "{log}");
 
     let server = start(&args);
     let mut c = server.http();

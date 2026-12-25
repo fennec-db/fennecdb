@@ -219,6 +219,38 @@ func TestParamsOfEveryType(t *testing.T) {
 	}
 }
 
+// A []byte is a bytes field's own bytes, however it goes in, and reads back
+// into one: base64 was stored as the text it is, and its letters read back.
+func TestBytesAreAFieldsOwnAndComeBack(t *testing.T) {
+	ctx := context.Background()
+	db := root()
+	type file struct {
+		N    int    `json:"n"`
+		Data []byte `json:"data"`
+	}
+	name := fresh("bytes")
+	must(db.Exec(ctx, "create collection "+name+" (n int, data bytes)")).of(t)
+	hello := []byte("hello")
+	must(db.Exec(ctx, "put "+name+" {n: 0, data: $1}", hello)).of(t)
+	must(db.Exec(ctx, "put "+name+" $1", []file{{1, hello}})).of(t)
+	must(db.From(name).Insert(ctx, file{2, hello}, map[string]any{"n": 3, "data": hello}, fennecdb.D("n", 4, "data", hello), file{N: 5})).of(t)
+	must(db.Exec(ctx, "put "+name+" {n: 6, data: $1}", []byte{0, 255})).of(t)
+	rows := must(db.Query(ctx, "get "+name+" select data order n")).of(t)
+	for i, r := range rows[:5] {
+		if !reflect.DeepEqual(r["data"], []any{104.0, 101.0, 108.0, 108.0, 111.0}) {
+			t.Fatalf("row %d holds %v", i, r["data"])
+		}
+	}
+	if n := must(db.From(name).Where("data", "=", hello).Count(ctx)).of(t); n != 5 {
+		t.Fatalf("the bytes found %d rows", n)
+	}
+	back := must(fennecdb.RowsAs[file](ctx, db.From(name).Order("n", "asc"))).of(t)
+	want := []file{{0, hello}, {1, hello}, {2, hello}, {3, hello}, {4, hello}, {N: 5}, {6, []byte{0, 255}}}
+	if !reflect.DeepEqual(back, want) {
+		t.Fatalf("read back %v", back)
+	}
+}
+
 // The float64 2^60 goes as every digit of the int it is, and finds the
 // rows holding it: encoding/json's 1152921504606847000 is another number
 // to the server, which compares an int and a float by their true values.
@@ -638,6 +670,18 @@ func TestAnIdempotencyKeyIsReplayed(t *testing.T) {
 	_, err := key.Exec(ctx, "put "+name+" {t: $1}", "another")
 	if e := statusOf(t, err); e.Status != 422 || e.Code != fennecdb.CodeKeyReused {
 		t.Fatalf("a key with another request: %+v", e)
+	}
+	// An empty key is one the server refuses, never a write sent as one that
+	// may run twice.
+	empty := db.IdempotencyKey("")
+	for _, err := range []error{
+		must(empty.Exec(ctx, "put "+name+" {t: $1}", "bare")).err,
+		must(empty.Batch(ctx, fennecdb.Stmt("put "+name+" {t: $1}", "bare"))).err,
+		must(empty.From(name).Insert(ctx, fennecdb.D("t", "bare"))).err,
+	} {
+		if e := statusOf(t, err); e.Status != 400 || !strings.Contains(e.Message, "an Idempotency-Key is 1 to 255 bytes") {
+			t.Fatalf("an empty key: %+v", e)
+		}
 	}
 	// A batch under a key of its own lands once as well.
 	batch := db.IdempotencyKey(name + "-2")

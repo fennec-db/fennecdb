@@ -52,8 +52,12 @@ export async function retrieve(db, { collection, model, query, k = 4, hybrid = f
   return q.limit(k).rows();
 }
 
-/** A tool a model calls to look things up: `retrieve` behind it. */
-export function searchTool(db, { collection, model, k = 4, hybrid = true }) {
+/**
+ * A tool a model calls to look things up: `retrieve` behind it. `source`
+ * keeps it to one, by the code that makes the tool and never by the model,
+ * which is told of none.
+ */
+export function searchTool(db, { collection, model, k = 4, hybrid = true, source }) {
   return tool({
     description: `Searches the ${collection} documents for passages relevant to a question.`,
     inputSchema: jsonSchema({
@@ -62,6 +66,6 @@ export function searchTool(db, { collection, model, k = 4, hybrid = true }) {
       required: ['query'],
     }),
     execute: async ({ query }) =>
-      (await retrieve(db, { collection, model, query, k, hybrid })).map((r) => ({ text: r.text, source: r.source })),
+      (await retrieve(db, { collection, model, query, k, hybrid, source })).map((r) => ({ text: r.text, source: r.source })),
   });
 }

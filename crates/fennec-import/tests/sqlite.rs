@@ -976,6 +976,37 @@ fn a_generated_column_is_named_in_the_summary() {
     assert!(virtuals[0].starts_with("`b`") && virtuals[1].starts_with("`f`"));
 }
 
+/// A flag that names a VIRTUAL generated column is refused by what the
+/// column is, in the summary's words: told that the source has no such
+/// column, a user looks for a misspelt name the table holds.
+#[test]
+fn a_flag_naming_a_virtual_column_is_told_why_it_is_not_there() {
+    let db = kept("generated.sqlite");
+    for (flag, value) in [
+        ("--cast", "b=int"),
+        ("--vector", "b:4"),
+        ("--id", "b"),
+        ("--cast", "nosuch=int"),
+    ] {
+        let mut src = Reader::open(&db, "t").unwrap();
+        let mut o = Options::new("g");
+        fennec_import::args::option(&mut o, flag, value)
+            .unwrap()
+            .unwrap();
+        let mut target = Database::new();
+        let e = load::run(&mut src, &mut target, &o).unwrap_err();
+        let said = match value {
+            "nosuch=int" => "not found: the source has no `nosuch` column (--cast)".to_string(),
+            _ => format!(
+                "type error: `b` is a VIRTUAL generated column, which SQLite computes as a row \
+                 is read and never stores: left out, so no {flag} can name it"
+            ),
+        };
+        assert_eq!(e.to_string(), said);
+        assert!(target.collection("g").is_err(), "{flag}");
+    }
+}
+
 /// A column `ALTER TABLE ADD COLUMN` added is in no record written before
 /// it: SQLite reads it there as its default made a value of the column's
 /// affinity, `NULL` where it has none. Every one read as `NULL`, a `NOT
@@ -1299,7 +1330,7 @@ fn a_constant_default_read_by_sqlites_formatting_is_refused_where_a_row_needs_it
 #[test]
 fn a_files_names_reach_the_terminal_escaped() {
     let mut r = Reader::open(kept("escapes.sqlite"), "t").unwrap();
-    let lines = r.left_out();
+    let lines: Vec<String> = r.left_out().into_iter().map(|(_, said)| said).collect();
     let e = r.next_row().unwrap_err().to_string();
     assert_eq!(lines.len(), 1);
     for line in lines.iter().chain([&e]) {

@@ -52,6 +52,22 @@ test('documents embedded with the SDK are found again', { skip }, async () => {
   await assert.rejects(index(db, { collection: 'no-dash', model, documents }), /collection name/);
 });
 
+// `retrieve` takes a source and the tool around it dropped it: the model
+// read what it was to be kept from.
+test('a tool made for one source finds in that one alone', { skip }, async () => {
+  const db = await Fennec.open(wasm);
+  await index(db, { collection: 'docs', model, documents });
+  const found = async (opts) => {
+    const search = searchTool(db, { collection: 'docs', model, k: 4, ...opts });
+    assert.deepEqual(Object.keys(search.inputSchema.jsonSchema.properties), ['query'], 'the model is told of no source');
+    return (await search.execute({ query: 'compact the database' }, {})).map((r) => r.source).sort();
+  };
+  for (const hybrid of [true, false]) {
+    assert.deepEqual(await found({ source: 'handbook', hybrid }), ['handbook', 'handbook']);
+    assert.deepEqual(await found({ hybrid }), ['blog', 'handbook', 'handbook', 'zoo']);
+  }
+});
+
 test('a model calls the search tool and answers from what it found', { skip }, async () => {
   const db = await Fennec.open(wasm);
   await index(db, { collection: 'docs', model, documents });

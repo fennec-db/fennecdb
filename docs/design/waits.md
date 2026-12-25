@@ -175,6 +175,15 @@ holds a held batch's read to `over`, the round written while it waited
 5 s, where its last run read `play`, with one run at its end, and a batch
 held again with nothing written since to no run at all.
 
+*A REST write is not held, and says so* (`conditional::off_write`). A
+`PATCH`, `PUT`, `DELETE` or `POST` of rows sent with `Fennec-Wait` ran at
+once and answered `{"deleted":0}` to a caller that believed it was held; it
+is 400 now, naming the routes that hold one. A wait of 0 asks for none and
+passes, and so does the header beside `Fennec-After`, whose wait it is.
+`waits::named` reads it for every route, so a value that is no whole number
+of milliseconds is 400 beside `Fennec-After` too, where it was the default
+wait without a word (`a_rest_write_is_not_held`).
+
 ## Waking held writes
 
 **A write wakes the held writes that read what it wrote, and a row several

@@ -1081,6 +1081,69 @@ fn store_ignoring_if_none_match_is_refused() {
     );
 }
 
+/// `--restore-from` a line that is not there, or that holds no image, starts
+/// no server (1), unless `--archive-to` names the same line, which this
+/// server then begins: started empty over an address mistyped, it answered
+/// reads with nothing and took writes, `--archive-to` a new home archiving
+/// them as its first. The file, and the new home's line, are not made. The
+/// two flags name one line whatever `/` ends either.
+#[test]
+fn a_restore_from_a_line_not_there_starts_no_empty_server() {
+    let s = stand_in();
+    let endpoint = s.url();
+    let env = env_of("AKIDA");
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let started = |name: &str, flags: &[&str]| {
+        let f = file("bh-no-line", name);
+        let given = ["--file", &f, "--s3-endpoint", &endpoint];
+        let args = [&given[..], &["--http", "127.0.0.1:0"], flags].concat();
+        let (code, log) = ended(command_env(&args, &env), SPARE);
+        assert!(!std::path::Path::new(&f).exists(), "{flags:?}: {log}");
+        (code, log)
+    };
+    let new = ["--archive-to", "s3://fennec/new"];
+    for more in [&[][..], &new] {
+        let (code, log) = started(
+            "none",
+            &[&["--restore-from", "s3://fennec/ap"], more].concat(),
+        );
+        assert_eq!(code, 1, "{log}");
+        assert!(
+            log.contains("could not restore from s3://fennec/ap: no line there (no fennec-line)"),
+            "{log}"
+        );
+    }
+    assert_eq!(s.keys(BUCKET), Vec::<String>::new());
+    // A line begun and given no image yet.
+    let objects = {
+        let var = |n: &str| {
+            env.iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, v)| v.to_string())
+        };
+        fennec_bucket::Bucket::open(LINE, Some(&endpoint), &var).unwrap()
+    };
+    fennec_archive::bucket_line::Line::open_or_make(Arc::new(objects), None, 1).unwrap();
+    let was = s.keys(BUCKET);
+    let (code, log) = started("begun", &["--restore-from", LINE]);
+    assert_eq!(code, 1, "{log}");
+    assert!(
+        log.contains(&format!(
+            "could not restore from {LINE}: the line holds no image to start from"
+        )),
+        "{log}"
+    );
+    assert_eq!(s.keys(BUCKET), was);
+    // Both flags naming it, this server begins it.
+    let f = file("bh-no-line", "own");
+    let mut args = vec!["--file", &f, "--s3-endpoint", &endpoint];
+    args.extend(["--restore-from", "s3://fennec/new/"]);
+    args.extend(new);
+    let own = start_env(&args, &env);
+    made(&mut Client::of(&own));
+    assert_eq!(Client::of(&own).insert(1), 200);
+}
+
 /// The bucket's flags refused where they cannot hold, before anything is
 /// opened (2).
 #[test]

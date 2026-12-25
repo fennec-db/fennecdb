@@ -28,11 +28,50 @@ const RESERVED = new Set(['id', 'lc_id', 'content', 'metadata', 'embedding']);
 const METRICS = new Set(['cosine', 'l2', 'dot']);
 const QUANT = new Set([undefined, null, 'int8', 'bit']);
 
+/** What stands where an object was meant, in a refusal's words: its kind, never its value. */
+function kindOf(v) {
+  const k = typeof v !== 'object' ? typeof v : Array.isArray(v) ? 'list' : (v.constructor?.name ?? 'object');
+  return `${/^[AEIO]/i.test(k) ? 'an' : 'a'} ${k}`;
+}
+
+/**
+ * The names an object holds, null for what is none of names: a text, a
+ * list, a function, or a Set and a promise, which show none and read as
+ * `{}`. A plain `{}`, of any realm, is one of none.
+ */
+function namesIn(v) {
+  if (typeof v !== 'object' || Array.isArray(v)) return null;
+  const names = Object.keys(v);
+  const proto = Object.getPrototypeOf(v);
+  return names.length || proto === null || Object.getPrototypeOf(proto) === null ? names : null;
+}
+
+/**
+ * Refuses an option nobody reads: a `collectionName` wrote to the
+ * collection every store without a name shares, a `filters` answered every
+ * tenant's documents, and a `delete({ filter })` deleted none of them -- as
+ * did a function where `search`'s options go, and a Set of ids.
+ */
+function only(opts, takes, words) {
+  const names = namesIn(opts ?? {});
+  if (!names) throw new Error(`${words}, not ${kindOf(opts)}`);
+  const k = names.find((n) => !takes.includes(n) && opts[n] !== undefined);
+  if (k !== undefined) throw new Error(`${words}, not \`${k}\``);
+}
+
+/** One of `b` beside each of `a`, or none: a list cut to the shorter lost documents whose ids came back as stored. */
+function each(a, what, b, beside) {
+  if (b !== undefined && b !== null && a !== b.length) throw new Error(`${a} ${what} and ${b.length} ${beside}: one each, or none`);
+}
+
 /** `$first, $first+1, ...`: `n` of them, for an `in [...]`. */
 const placeholders = (first, n) => Array.from({ length: n }, (_, i) => `$${first + i}`).join(', ');
 
 export class FennecVectorStore extends VectorStore {
   /**
+   * `metric` and `quant` make the collection: over one made before, with
+   * others, a store searches and scores by the collection's own.
+   *
    * @param {import('@langchain/core/embeddings').EmbeddingsInterface} embeddings
    * @param {{client: {run(sql: string, params?: unknown[]): unknown}, collection?: string,
    *   metric?: 'cosine'|'l2'|'dot', metadataFields?: Record<string, string>,
@@ -40,6 +79,11 @@ export class FennecVectorStore extends VectorStore {
    */
   constructor(embeddings, args) {
     super(embeddings, args);
+    only(
+      args,
+      ['client', 'collection', 'metric', 'metadataFields', 'quant', 'fullText'],
+      'FennecVectorStore takes `client`, `collection`, `metric`, `metadataFields`, `quant` and `fullText`',
+    );
     const { client, collection = 'langchain', metric = 'cosine', metadataFields = {}, quant, fullText = false } = args ?? {};
     if (!client || typeof client.run !== 'function') {
       throw new Error('client: a Fennec or FennecHttp from @fennecdb/web, or anything with run(sql, params)');
@@ -76,10 +120,13 @@ export class FennecVectorStore extends VectorStore {
 
   /**
    * Writes the documents with their vectors. An id already there is
-   * replaced: its row taken out, then the new one put. On a `Fennec` the two
-   * run as one block; over HTTP they are two requests.
+   * replaced: its row taken out, then the new one put, one block where the
+   * client has a `batch`, as a `Fennec` and a `FennecHttp` have. A vector a
+   * document, and in `ids` an id a document, or none.
    */
   async addVectors(vectors, documents, options = {}) {
+    each(documents.length, 'documents', vectors, 'vectors');
+    each(documents.length, 'documents', options.ids, 'ids');
     if (!documents.length) return [];
     const ids = documents.map((d, i) => options.ids?.[i] ?? d.id ?? crypto.randomUUID());
     await this.#ensure(vectors[0].length);
@@ -96,13 +143,27 @@ export class FennecVectorStore extends VectorStore {
     });
     const del = `del ${this.collection} where lc_id in [${placeholders(1, ids.length)}]`;
     const put = `put ${this.collection} [${docs.join(', ')}]`;
-    await this.client.run(del, ids);
-    await this.client.run(put, params);
+    // Two runs, a put refused left neither the document it was to replace nor the new one.
+    if (typeof this.client.batch === 'function') await this.client.batch([[del, ids], [put, params]]);
+    else {
+      await this.client.run(del, ids);
+      await this.client.run(put, params);
+    }
     return ids;
   }
 
-  /** Deletes these ids, or with `deleteAll` every document. */
-  async delete({ ids, deleteAll } = {}) {
+  /** Deletes these ids, or with `deleteAll: true` every document. */
+  async delete(args = {}) {
+    only(args, ['ids', 'deleteAll'], 'delete takes { ids } or { deleteAll: true }');
+    const { ids, deleteAll } = args ?? {};
+    // The text 'false' is true to JavaScript, and emptied the store.
+    if (deleteAll !== undefined && deleteAll !== null && typeof deleteAll !== 'boolean') {
+      throw new Error(`deleteAll is true or false: ${JSON.stringify(deleteAll)}`);
+    }
+    if (ids !== undefined && ids !== null) {
+      if (!Array.isArray(ids)) throw new Error('delete takes ids as a list');
+      if (deleteAll) throw new Error('delete takes ids or deleteAll, not both');
+    }
     if (deleteAll) return void (await this.#run(`del ${this.collection}`, []));
     if (!ids?.length) return;
     await this.#run(`del ${this.collection} where lc_id in [${placeholders(1, ids.length)}]`, ids);
@@ -135,7 +196,7 @@ export class FennecVectorStore extends VectorStore {
     const [where, params] = this.#where(filter, 2);
     const rows = await this.#run(
       `get ${this.collection} select lc_id, content, metadata${where} near embedding $1 limit $${params.length + 2}`,
-      [Array.from(query, Number), ...params, k | 0],
+      [Array.from(query, Number), ...params, k],
     );
     return rows.map((r) => [this.#document(r), r._score]);
   }
@@ -146,7 +207,9 @@ export class FennecVectorStore extends VectorStore {
    * own depth and fuses the rankings. The scores are BM25's, or the
    * fusion's. `'similarity'` is `similaritySearchWithScore`.
    */
-  async search(query, k = 4, { mode = 'similarity', filter } = {}) {
+  async search(query, k = 4, options) {
+    only(options, ['mode', 'filter'], 'search takes `mode` and `filter`');
+    const { mode = 'similarity', filter } = options ?? {};
     if (mode === 'similarity') return this.similaritySearchWithScore(query, k, filter);
     if (!this.fullText) throw new Error(`mode ${mode} needs the store made with fullText`);
     let rank;
@@ -162,12 +225,14 @@ export class FennecVectorStore extends VectorStore {
     const [where, params] = this.#where(filter, ahead.length + 1);
     const rows = await this.#run(
       `get ${this.collection} select lc_id, content, metadata${where} ${rank} limit $${ahead.length + params.length + 1}`,
-      [...ahead, ...params, k | 0],
+      [...ahead, ...params, k],
     );
     return rows.map((r) => [this.#document(r), r._score]);
   }
 
+  /** `metadatas`: one a text, one for all of them, or none (`[]`). */
   static async fromTexts(texts, metadatas, embeddings, args) {
+    if (Array.isArray(metadatas) && metadatas.length) each(texts.length, 'texts', metadatas, 'metadatas');
     const docs = texts.map(
       (text, i) => new Document({ pageContent: text, metadata: Array.isArray(metadatas) ? (metadatas[i] ?? {}) : (metadatas ?? {}) }),
     );
@@ -213,7 +278,16 @@ export class FennecVectorStore extends VectorStore {
 
   /** ` where f = $n and g in [$m, ...]` over the indexed fields. */
   #where(filter, first) {
-    if (!filter || !Object.keys(filter).length) return ['', []];
+    if (filter === undefined || filter === null) return ['', []];
+    // LangChain.js's store in memory takes a function, and code moved here
+    // from it showed every tenant's documents: it has no keys to read.
+    const names = namesIn(filter);
+    if (!names) throw new Error(`filter is an object of metadataFields, { tenant: 'a' }, not ${kindOf(filter)}`);
+    // Nor does any walk of its keys meet a name that is a symbol.
+    for (const k of Object.getOwnPropertySymbols(filter)) {
+      if (Object.prototype.propertyIsEnumerable.call(filter, k)) throw new Error(`${String(k)} is not in metadataFields: only those can be filtered on`);
+    }
+    if (!names.length) return ['', []];
     const terms = [];
     const params = [];
     for (let [name, want] of Object.entries(filter)) {
@@ -223,7 +297,13 @@ export class FennecVectorStore extends VectorStore {
       if (want && typeof want === 'object' && !Array.isArray(want)) {
         const keys = Object.keys(want);
         if (keys.length === 1 && keys[0] === '$eq') want = want.$eq;
-        else if (keys.length === 1 && keys[0] === '$in') want = [...want.$in];
+        else if (keys.length === 1 && keys[0] === '$in') {
+          // A text spreads into its letters, which no row holds.
+          if (typeof want.$in === 'string' || typeof want.$in?.[Symbol.iterator] !== 'function') {
+            throw new Error(`${name}: $in takes a list of values, not ${JSON.stringify(want.$in)}`);
+          }
+          want = [...want.$in];
+        }
         else throw new Error(`${name}: only $eq and $in are supported`);
       }
       if (Array.isArray(want)) {

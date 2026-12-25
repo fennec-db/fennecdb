@@ -156,14 +156,15 @@ Statements over several lines
   (where, order, and ...): an empty line runs them, and so does a `;` after
   them; a `.` command leaves them waiting. Piped or pasted, a statement runs
   once the next one begins, and a `.` command waits behind it; -c reads its
-  text whole. A `;` ends a statement: no clause goes on past one.
+  text whole. A `;` ends a statement: no clause goes on past one. A script
+  runs to its end, and exits 1 where a statement or a command of it failed.
 
 Shell commands
   .help        this text
   .tables      collections
   .stats       storage statistics
   .functions   registered functions and plugins
-  .save <path> write a snapshot to a file
+  .save <path> write a snapshot to a file, over a database there already
   .checkpoint  rewrite the file (saves the HNSW graph too -> fast open)
   .quit        exit
 "#;
@@ -392,14 +393,27 @@ fn main() {
             let _ = io::stdout().flush();
         }
         let mut line = String::new();
-        if stdin.lock().read_line(&mut line).unwrap_or(0) == 0 {
+        match stdin.lock().read_line(&mut line) {
+            Ok(1..) => {}
+            // What waits is not run either: the line that does not read may
+            // go on with it. Taken for the script's end, a byte that is no
+            // UTF-8 in the `where` under `del notes` had the `del` delete
+            // every row, the rest of the script unread and 0 its exit.
+            Err(e) if !interactive => {
+                eprintln!("error: the script could not be read: {e}");
+                reader.failed = true;
+                reader.abandon();
+                break;
+            }
             // A script's last statement runs at its end; typed, the end is
             // the user leaving, as `.quit` is.
-            match interactive {
-                true => reader.abandon(),
-                false => reader.finish(&mut db),
+            _ => {
+                match interactive {
+                    true => reader.abandon(),
+                    false => reader.finish(&mut db),
+                }
+                break;
             }
-            break;
         }
         if !reader.line(&mut db, &line) {
             break;
@@ -422,6 +436,14 @@ fn main() {
     let pushed = if read_only { Ok(()) } else { db.sync() };
     if let Err(e) = pushed {
         eprintln!("could not push the writes to disk: {e}");
+        exit::now(Code::Failed);
+    }
+    // A script runs to its end, and says by its exit that something of it
+    // failed, as `-c` does: 0 told the script that ran it that a seed whose
+    // `put` was refused had seeded. Typed, its user read the refusal.
+    if reader.failed && !interactive {
+        // Closed first, as `-c`'s is: the exit drops nothing.
+        drop(db);
         exit::now(Code::Failed);
     }
 }
@@ -495,6 +517,9 @@ struct Reader {
     told: bool,
     /// A `.quit` ran: no line more is read.
     quit: bool,
+    /// A statement or a `.` command was refused or failed: what a script
+    /// exits 1 for at its end.
+    failed: bool,
 }
 
 /// What [`Reader::buf`] holds, once its strings and brackets are closed.
@@ -528,6 +553,7 @@ impl Reader {
             ran_before: false,
             told: false,
             quit: false,
+            failed: false,
         }
     }
 
@@ -608,6 +634,7 @@ impl Reader {
                         unreachable!()
                     };
                     self.refused(&before, &self.buf[..len]);
+                    self.failed = true;
                     self.keep(len);
                     if !self.settled(db) || self.gate.is_open() || self.buf.trim().is_empty() {
                         return;
@@ -624,9 +651,13 @@ impl Reader {
     /// statement read past the quit runs.
     fn settled(&mut self, db: &mut Database) -> bool {
         for cmd in std::mem::take(&mut self.deferred) {
-            if !meta(db, &cmd) {
-                self.quit = true;
-                return false;
+            match meta(db, &cmd) {
+                Did::Run => {}
+                Did::Fail => self.failed = true,
+                Did::Quit => {
+                    self.quit = true;
+                    return false;
+                }
             }
         }
         true
@@ -651,7 +682,7 @@ impl Reader {
         // The first statement is the one that waited, whose `.` commands
         // come after it and before the rest.
         for &(a, b) in whole {
-            run(db, &self.buf[a..b]);
+            self.failed |= !run(db, &self.buf[a..b]);
             if !self.settled(db) {
                 return;
             }
@@ -673,7 +704,7 @@ impl Reader {
                 // statement`, with a name to come -- waits, whatever its
                 // kind, as a write does.
                 if !r.open && self.runs_now(&s) {
-                    run(db, &self.buf);
+                    self.failed |= !run(db, &self.buf);
                     self.clear();
                     self.settled(db);
                     self.ran = true;
@@ -703,6 +734,7 @@ impl Reader {
                 };
                 if !self.more() && f.stands_alone(&self.buf) {
                     self.refused(&f, &self.buf);
+                    self.failed = true;
                     self.clear();
                     self.settled(db);
                 } else {
@@ -730,17 +762,18 @@ impl Reader {
         if !self.buf.trim().is_empty() {
             let r = fennec_ql::reading(&self.buf);
             for &(a, b) in &r.whole {
-                run(db, &self.buf[a..b]);
+                self.failed |= !run(db, &self.buf[a..b]);
                 if !self.settled(db) {
                     return self.clear();
                 }
             }
             match &r.rest {
                 Rest::Nothing => {}
-                Rest::Last(at, _) => {
-                    run(db, &self.buf[*at..]);
+                Rest::Last(at, _) => self.failed |= !run(db, &self.buf[*at..]),
+                Rest::Refused(f) => {
+                    self.refused(f, &self.buf);
+                    self.failed = true;
                 }
-                Rest::Refused(f) => self.refused(f, &self.buf),
             }
         }
         self.clear();
@@ -900,10 +933,22 @@ fn quits(word: &str) -> bool {
     matches!(word, ".quit" | ".exit" | ".q")
 }
 
-fn meta(db: &mut Database, cmd: &str) -> bool {
+/// What a `.` command did.
+enum Did {
+    Run,
+    /// Refused, or its work failed: said on stderr.
+    Fail,
+    Quit,
+}
+
+fn meta(db: &mut Database, cmd: &str) -> Did {
+    let failed = |why: String| {
+        eprintln!("{why}");
+        Did::Fail
+    };
     let mut parts = cmd.splitn(2, char::is_whitespace);
     match parts.next().unwrap_or("") {
-        w if quits(w) => return false,
+        w if quits(w) => return Did::Quit,
         ".help" | ".h" => println!("{HELP}{IMPORT_HELP}{TYPES_HELP}{SHELL_HELP}"),
         ".tables" => {
             let names = db.collection_names();
@@ -962,21 +1007,23 @@ fn meta(db: &mut Database, cmd: &str) -> bool {
                 println!("  {n:<14} {doc}");
             }
         }
-        ".checkpoint" if opened_read_only() => eprintln!("error: {READ_ONLY_REFUSAL}"),
+        ".checkpoint" if opened_read_only() => {
+            return failed(format!("error: {READ_ONLY_REFUSAL}"))
+        }
         ".checkpoint" => match db.checkpoint() {
             Ok(()) => println!("checkpoint written"),
-            Err(e) => eprintln!("could not write it: {e}"),
+            Err(e) => return failed(format!("could not write it: {e}")),
         },
         ".save" => match parts.next() {
             Some(p) => match save(db, p.trim()) {
                 Ok(()) => println!("{} written", p.trim()),
-                Err(e) => eprintln!("could not write it: {e}"),
+                Err(e) => return failed(format!("could not write it: {e}")),
             },
-            None => eprintln!("usage: .save <path>"),
+            None => return failed("usage: .save <path>".into()),
         },
-        other => eprintln!("unknown command `{other}` (try .help)"),
+        other => return failed(format!("unknown command `{other}` (try .help)")),
     }
-    true
+    Did::Run
 }
 
 /// `.save <path>`: a snapshot of the database written into `path` as a

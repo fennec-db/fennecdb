@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { needs } from './ci-prereq.mjs';
-import { from, call, Call, or, not, raw, inc, expr, distance, param, Query, FennecError } from './fennec.js';
+import { from, call, Call, or, and, not, raw, inc, expr, distance, param, Query, FennecError } from './fennec.js';
 
 const q = () => from('articles');
 
@@ -42,7 +42,10 @@ test('two-argument where is equality', () => {
 
 test('word operators match the symbols', () => {
   assert.equal(q().where('year', 'gte', 1).toFennecQL()[0], q().where('year', '>=', 1).toFennecQL()[0]);
-  assert.equal(q().where('b', 'like', 'x').toFennecQL()[0], 'get articles where b ~ $1');
+  assert.equal(q().where('b', 'contains', 'x').toFennecQL()[0], 'get articles where b ~ $1');
+  // SQL's pattern and its case: `old%` is what begins with `old`, and was
+  // sent as the text to find.
+  assert.deepEqual(q().where('b', 'like', 'old%').toDelete(), ['del articles where b like $1', ['old%']]);
 });
 
 test('an object condition joins with and', () => {
@@ -417,6 +420,257 @@ test('an unfiltered delete is rejected, all: true lets it through', async () => 
   assert.equal(seen[0], 'del articles');
 });
 
+/** Refused in these words, by the client: never a raw TypeError. */
+const refused = (f, words) => assert.throws(f, (e) => e instanceof FennecError && (assert.equal(e.message, words), true));
+
+// A name a write does not read is a guard its caller believes in: `{ where }`
+// beside `all` deleted every row, `{ ifabsent: true }` wrote over the row it
+// was to keep. Refused before anything goes, naming the one meant.
+test('a write is held to the options it takes', async () => {
+  const sent = [];
+  const bound = q().bind((sql, params, held) => (sent.push([sql, params, held]), { kind: 'affected', count: 1 }));
+  const rest = '`require`, `reason`, `returning`, `idempotencyKey`';
+  refused(() => q().toDelete({ where: { x: 9 }, all: true }), `delete takes \`all\`, ${rest}, \`signal\` and \`wait\`, not \`where\``);
+  refused(() => q().toUpdate({ year: 1 }, { all: true, limit: 1 }), `update takes \`all\`, ${rest}, \`signal\` and \`wait\`, not \`limit\``);
+  refused(() => q().toInsert({ id: 1 }, { ifabsent: true }), `insert takes \`ifAbsent\`, ${rest} and \`signal\`, not \`ifabsent\` -- did you mean \`ifAbsent\`?`);
+  refused(() => q().toInsertNew({ id: 1 }, { requires: 1 }), `insertNew takes ${rest} and \`signal\`, not \`requires\` -- did you mean \`require\`?`);
+  refused(() => q().toUpsert({ id: 1 }, { n: 1 }, { ifAbsent: true }), `upsert takes ${rest} and \`signal\`, not \`ifAbsent\``);
+  // What a server holds is a `set` or a `del`, never a `put`.
+  refused(() => q().toInsert({ id: 1 }, { wait: 1 }), `insert takes \`ifAbsent\`, ${rest} and \`signal\`, not \`wait\``);
+  for (const v of [1, 'true', 'false']) refused(() => q().toInsert({ id: 1 }, { ifAbsent: v }), `ifAbsent is true or false: ${JSON.stringify(v)}`);
+  // Something else where the options go.
+  for (const [v, what] of [['all', 'a string'], [true, 'a boolean'], [['all'], 'a list'], [new Map([['all', true]]), 'a Map'], [new AbortController().signal, 'an AbortSignal']]) {
+    refused(() => q().toDelete(v), `delete takes its options as an object, { all, require, reason, returning, idempotencyKey, signal, wait }, not ${what}`);
+  }
+  for (const write of [
+    () => bound.insert({ id: 1 }, { ifabsent: true }),
+    () => bound.insertNew({ id: 1 }, { returnin: true }),
+    () => bound.upsert({ id: 1 }, { n: 1 }, { where: 1 }),
+    () => bound.update({ n: 1 }, { where: 1, all: true }),
+    () => bound.delete({ where: 1, all: true }),
+  ]) await assert.rejects(write, FennecError);
+  assert.deepEqual(sent, []);
+  // None, `null`, and a name whose value is `undefined`: options not given.
+  for (const none of [undefined, null, {}, { ifAbsent: undefined, wher: undefined }, Object.assign(Object.create(null), { ifAbsent: false })]) {
+    assert.equal(q().toInsert({ id: 1 }, none)[0], 'put articles {id: $1}');
+  }
+  assert.equal(await bound.delete({ all: true, require: 1, reason: 'one' }), 1);
+  assert.equal(sent.pop()[0], "del articles require 1 else 'one'");
+});
+
+// `near(field, vector, { filter })` and `match(.., { where })` showed every
+// owner's rows, and a lookup's `filter` the children it was to hide.
+test('near, match and lookup are held to the options they take', () => {
+  refused(() => q().near('e', [1], { filter: { owner: 1 }, limit: 1 }), 'near takes `ef` and `exact`, not `filter`: a filter is where(...)');
+  refused(() => q().near('e', [1], { exct: true }), 'near takes `ef` and `exact`, not `exct` -- did you mean `exact`?');
+  refused(() => q().near('e', [1], 100), 'near takes its options as an object, { ef, exact }, not a number');
+  // Each name is told where it is written, and no other's place.
+  const many = ': how many rows it answers is limit(n)';
+  refused(() => q().near('e', [1], { limit: 5 }), `near takes \`ef\` and \`exact\`, not \`limit\`${many}`);
+  refused(() => q().near('e', [1], { k: 5 }), `near takes \`ef\` and \`exact\`, not \`k\`${many}`);
+  refused(() => q().match('body', 'red', { limit: 5 }), `match takes \`fuzzy\` and \`prefix\`, not \`limit\`${many}`);
+  refused(() => q().near('e', [1], { metric: 'cosine' }), 'near takes `ef` and `exact`, not `metric`');
+  refused(() => q().near('e', [1], { constructor: 1 }), 'near takes `ef` and `exact`, not `constructor`');
+  for (const v of ['false', 1]) refused(() => q().near('e', [1], { exact: v }), `exact is true or false: ${JSON.stringify(v)}`);
+  refused(() => q().match('body', 'red', { where: { owner: 1 } }), 'match takes `fuzzy` and `prefix`, not `where`: a filter is where(...)');
+  refused(() => q().match('body', 'red', 'fuzzy'), 'match takes its options as an object, { fuzzy, prefix }, not a string');
+  const lookup = 'lookup takes `on`, `parentKey`, `select`, `group`, `where`, `required`, `order`, `limit` and `offset`, not';
+  refused(() => q().lookup('reviews', { on: 'doc', filter: { ok: true } }), `${lookup} \`filter\``);
+  refused(() => q().lookup('reviews', { on: 'doc', orderBy: 'stars' }), `${lookup} \`orderBy\` -- did you mean \`order\`?`);
+  for (const v of ['false', 1]) refused(() => q().lookup('reviews', { on: 'doc', required: v }), `required is true or false: ${JSON.stringify(v)}`);
+  assert.equal(q().near('e', [1], { ef: undefined, exact: true }).toFennecQL()[0], 'get articles near e $1 exact');
+  for (const exact of [undefined, null, false]) assert.equal(q().near('e', [1], { exact }).toFennecQL()[0], 'get articles near e $1');
+  assert.equal(
+    q().lookup('reviews', { on: 'doc', where: { ok: true }, required: false, limit: undefined }).toFennecQL()[0],
+    'get articles lookup reviews on doc where ok = $1',
+  );
+});
+
+// What shows no fields of its own read as `{}`, no condition: a promise not
+// awaited, a Map and a URLSearchParams each answered every row, and beside
+// another condition an update or a delete reached the rows it was to spare.
+test('a condition is an object of fields, never one that shows none', () => {
+  const words = (what) => `expected an object of fields as a condition, not a ${what}`;
+  class Filter {
+    owner = 'ada';
+  }
+  for (const [v, what] of [
+    [Promise.resolve({ owner: 'ada' }), 'Promise: await it first'],
+    [new Map([['owner', 'ada']]), 'Map'],
+    [new Set(['owner']), 'Set'],
+    [new URLSearchParams('owner=ada'), 'URLSearchParams'],
+    [/ada/, 'RegExp'],
+    [from('others').where('owner', 'ada'), 'Query'],
+  ]) {
+    refused(() => q().where(v), words(what));
+    refused(() => q().where('x', 1).where(v).toDelete(), words(what));
+    refused(() => q().where(not(v)), words(what));
+    refused(() => q().orWhere(v), words(what));
+    refused(() => q().lookup('reviews', { on: 'doc', where: v }), words(what));
+  }
+  // A call's arguments and claims went out as `{}` the same way.
+  const given = (what, not) => `expected an object of fields as a call's ${what}, not a ${not}`;
+  for (const [v, what] of [[Promise.resolve({ id: 1 }), 'Promise: await it first'], [new Map([['id', 1]]), 'Map']]) {
+    refused(() => call('stamp', v), given('arguments', what));
+    refused(() => call('stamp', {}, { claims: v }), given('claims', what));
+  }
+  assert.deepEqual(call('stamp', {}, { claims: { sub: 'ada' } }).toCall(), ['call stamp $1 as $2', [{}, { sub: 'ada' }]]);
+  // Sequelize names its operators by symbols, `{ [Op.or]: [..] }`, which no
+  // walk of an object's keys meets: every row, and beside another condition
+  // the rows it was to spare.
+  const Op = { or: Symbol.for('or'), ne: Symbol.for('ne') };
+  const by = (what) => `expected an object of fields as ${what}: Symbol(or) is no field's name`;
+  const either = { [Op.or]: [{ owner: 'ada' }, { owner: 'bo' }] };
+  for (const v of [either, { x: 1, ...either }]) {
+    refused(() => q().where(v), by('a condition'));
+    refused(() => q().where('x', 1).where(v).toDelete(), by('a condition'));
+    refused(() => q().where(not(v)), by('a condition'));
+    refused(() => q().where(or(v, { y: 1 })), by('a condition'));
+    refused(() => q().lookup('reviews', { on: 'doc', where: v }), by('a condition'));
+    refused(() => call('stamp', v), by("a call's arguments"));
+    refused(() => call('stamp', {}, { claims: v }), by("a call's claims"));
+  }
+  for (const spec of [{ gte: 1, [Op.ne]: 5 }, { [Op.ne]: 5 }]) refused(() => q().where({ year: spec }), 'unknown operator `Symbol(ne)` (field: year)');
+  // One its owner hides is not shown, and a document's is left out as JSON
+  // leaves it out: a library marks its own objects so.
+  const marked = Object.defineProperty({ owner: 'ada' }, Symbol('mobx'), { value: 1, enumerable: false });
+  assert.deepEqual(q().where(marked).toFennecQL(), ['get articles where owner = $1', ['ada']]);
+  assert.deepEqual(q().toInsert({ owner: 'ada', [Symbol('immer')]: true, meta: { [Symbol('immer')]: true } }), ['put articles {owner: $1, meta: $2}', ['ada', {}]]);
+  // A plain `{}` is no condition, and an instance with fields its fields.
+  for (const none of [{}, Object.create(null)]) assert.equal(q().where(none).toFennecQL()[0], 'get articles');
+  assert.deepEqual(q().where(new Filter()).toFennecQL(), ['get articles where owner = $1', ['ada']]);
+});
+
+// Of a user in no team, `or(...teams.map(...))` was no condition: every row.
+test('or takes at least one condition', () => {
+  const words = '`or` takes at least one condition';
+  const teams = [];
+  refused(() => q().where(or(...teams.map((t) => ({ team: t })))), words);
+  refused(() => q().where('owner', 'ada').where(or([])).toDelete(), words);
+  refused(() => q().where(not(or())), words);
+  // Those which plainly are none stay none, as a search form builds them.
+  for (const none of [and(), or({}), {}]) assert.equal(q().where(none).toFennecQL()[0], 'get articles');
+  assert.equal(q().where(or({ team: 1 })).toFennecQL()[0], 'get articles where team = $1');
+});
+
+// `not(a, b)` was `not(a)`: a delete of every owner's rows but two took the second's.
+test('not takes one condition', () => {
+  const [ada, bo] = [{ owner: 'ada' }, { owner: 'bo' }];
+  for (const other of [bo, or(bo), [bo], null, 'bo']) {
+    refused(() => q().where(not(ada, other)).toDelete(), '`not` takes one condition: not(or(a, b)), or not(and(a, b))');
+  }
+  assert.deepEqual(q().where(not(or(ada, bo))).toDelete(), ['del articles where not (owner = $1 or owner = $2)', ['ada', 'bo']]);
+  // `map` hands it a place and the list beside, and an argument not given is none.
+  assert.deepEqual(q().where(and(...[ada, bo].map(not))).toDelete(), ['del articles where not (owner = $1) and not (owner = $2)', ['ada', 'bo']]);
+  assert.equal(q().where(not(ada, undefined)).toDelete()[0], 'del articles where not (owner = $1)');
+});
+
+// The list of the fields a user may see, empty, showed them all.
+test('select of an empty list is refused, and of none is every field', () => {
+  const words = "select names the fields it answers, one at least: '*' is every one";
+  const seen = [];
+  for (const cols of [[seen], [seen, seen]]) refused(() => q().where('id', 1).select(...cols), words);
+  refused(() => q().lookup('reviews', { on: 'doc', select: seen }), words);
+  for (const cols of [[], ['*'], [['*']]]) assert.equal(q().select('title').select(...cols).toFennecQL()[0], 'get articles');
+  assert.equal(q().select([], 'title').toFennecQL()[0], 'get articles select title');
+  assert.equal(q().lookup('reviews', { on: 'doc', select: undefined }).toFennecQL()[0], 'get articles lookup reviews on doc');
+});
+
+// `JSON.stringify` writes them `null`, or leaves a member out: an update put
+// it over the value stored, and a filter by one found the rows of a null.
+test('a NaN, an infinity, a function and a symbol are refused where a null was sent', () => {
+  const num = (what, v) => `${what} is ${v}, a number JSON cannot carry -- did you mean 'null'?`;
+  const now = Date.now;
+  const each = [
+    [NaN, num('x', 'NaN')],
+    [Infinity, num('x', 'Infinity')],
+    [-Infinity, num('x', '-Infinity')],
+    [now, 'x is a function -- did you mean to call it?'],
+    [Symbol('x'), 'x is a symbol, which is no value'],
+  ];
+  for (const [v, words] of each) {
+    refused(() => q().where('id', 1).toUpdate({ x: v }), words);
+    refused(() => q().toInsert({ x: v }), words);
+    // In a list by its place, where no `null` is meant: a vector holds none.
+    refused(() => q().toInsert({ x: [1, v] }), words.replace('x is', 'x[1] is').replace(" -- did you mean 'null'?", ''));
+    refused(() => q().toInsert({ x: { a: { b: v } } }), words);
+    refused(() => q().where('x', v).toDelete(), words);
+    refused(() => q().where('x', '!=', v).toDelete(), words);
+    refused(() => q().where({ x: { in: [v, 3] } }).toDelete(), words);
+    refused(() => q().where({ x: param(v) }).toDelete(), words);
+    refused(() => call('stamp', { x: v }).toCall(), words.replace('x is', 'argument is'));
+  }
+  refused(() => q().toInsert({ x: Float32Array.of(1, NaN) }), 'x[1] is NaN, a number JSON cannot carry');
+  refused(() => q().near('e', [1, NaN, 2]).toFennecQL(), 'e[1] is NaN, a number JSON cannot carry');
+  // A hole is no `null` either, which JSON writes it.
+  refused(() => q().toInsert({ x: [1, , 2] }), 'x[1] is undefined');
+  refused(() => q().toInsert({ x: new Array(3) }), 'x[0] is undefined');
+  refused(() => q().where({ x: param([, 1]) }).toDelete(), 'x[0] is undefined');
+  assert.deepEqual(q().toInsert({ x: null, y: 1e300, z: -0, w: undefined, v: [null, true, 'a', [1.5]] })[1], [null, 1e300, -0, [null, true, 'a', [1.5]]]);
+});
+
+// dinero.js's money is a literal of functions, one of them `toJSON`: refused
+// as the functions it holds, over HTTP and by the builder alone.
+test('a value that says how it is written goes as that', () => {
+  const money = { getAmount: () => 500, toJSON: () => ({ amount: 500, currency: 'EUR' }) };
+  const wrote = { amount: 500, currency: 'EUR' };
+  assert.deepEqual(q().toInsert({ n: 1, price: money, all: [money, { a: money }] })[1], [1, wrote, [wrote, { a: wrote }]]);
+  assert.deepEqual(call('pay', { price: money }).toCall()[1], [{ price: wrote }]);
+  // Its answer is a value as any, and asked once, as JSON asks: what copies
+  // itself with its `toJSON` never asks again.
+  const copy = { amount: 1, toJSON() { return { ...this, amount: 2 }; } };
+  assert.deepEqual(q().toInsert({ price: copy, day: { toJSON: () => '2026-12-25' }, list: { toJSON: () => [1, 2] } })[1], [{ amount: 2 }, '2026-12-25', [1, 2]]);
+  refused(() => q().toInsert({ price: { toJSON: () => null } }), "price writes itself as null (toJSON) -- did you mean 'null'?");
+  refused(() => q().toInsert({ price: { toJSON: () => NaN } }), "price is NaN, a number JSON cannot carry -- did you mean 'null'?");
+  refused(() => q().toInsert({ price: { toJSON: () => ({ pay() {} }) } }), 'price is a function -- did you mean to call it?');
+  // A class's instance stays none of a builder's values, whatever it says.
+  refused(() => q().toInsert({ at: new (class { toJSON() { return 1; } })() }), 'this object cannot be used as a fennecdb value (at)');
+});
+
+// Each is a part of the statement's text: inside a json field `inc(1)` was
+// stored as `{"by":1}` and an `or` as its nodes, and `where(inc(1))` read
+// `by = 1`.
+const NOT_TEXT = [
+  [expr('now()'), 'an expr() where a plain value goes'],
+  [distance('loc', [1, 2]).as('m'), 'an expr() where a plain value goes'],
+  [inc(1), 'an inc() where a plain value goes'],
+  [raw('a = 1'), 'a condition where a plain value goes'],
+  [or({ a: 1 }), 'a condition where a plain value goes'],
+  [param(1), 'a param() inside a value'],
+].map(([v, what]) => [v, `this object cannot be used as a fennecdb value (${what})`]);
+
+test('what is the statement\'s text is refused where a plain value goes', () => {
+  for (const [v, words] of NOT_TEXT) {
+    refused(() => q().toInsert({ meta: [v] }), words);
+    refused(() => q().where('id', 1).toUpdate({ meta: { a: { b: v } } }), words);
+    refused(() => q().where('tags', 'has', [v]).toFennecQL(), words);
+    refused(() => q().where(raw('a = ?', [v])).toDelete(), words);
+    refused(() => call('stamp', { at: [v] }).toCall(), words);
+  }
+  refused(() => q().where('at', '>=', expr('now()')).toDelete(), NOT_TEXT[0][1]);
+  refused(() => q().where(inc(1)).toDelete(), NOT_TEXT[2][1]);
+  // A condition is no expression either, its text a field's own value would be.
+  refused(() => q().where('id', 1).toUpdate({ n: raw('n + 1') }), NOT_TEXT[3][1]);
+  refused(() => call('stamp', or({ a: 1 })), NOT_TEXT[4][1]);
+  // Where each goes, and what a caller's own object may hold.
+  assert.deepEqual(q().where(raw('n < ?', 3)).toUpdate({ n: inc(1), at: expr('now()'), meta: { by: 1, t: 'or' } }), [
+    'set articles {n: coalesce(n, 0) + $1, at: now(), meta: $2} where n < $3',
+    [1, { by: 1, t: 'or' }, 3],
+  ]);
+});
+
+// A comment is to its line's end, and the builder writes one line: it took
+// the `require` after it, and a delete of one row was of every row's.
+test('a comment at the end of a raw or an expr ends there', () => {
+  assert.deepEqual(q().where(raw('n > ? -- the open ones', 3)).toDelete({ require: 1 }), [
+    'del articles where n > $1 -- the open ones\n require 1',
+    [3],
+  ]);
+  assert.equal(q().where('a', 1).where(raw('b = 2 # two')).limit(5).toFennecQL()[0], 'get articles where a = $1 and (b = 2 # two\n) limit $2');
+  assert.equal(q().order(expr('n * 2 -- twice'), 'desc').toFennecQL()[0], 'get articles order n * 2 -- twice\n desc');
+  assert.equal(q().where(raw('b = 2')).toFennecQL()[0], 'get articles where b = 2');
+});
+
 test('write statements do not accept near/offset; an update and a delete pick with order/limit', async () => {
   const exec = () => ({ count: 0 });
   await assert.rejects(() => q().near('embed', [1]).bind(exec).delete({ all: true }), FennecError);
@@ -748,6 +1002,45 @@ test('an insert if absent says whether it wrote, in the module', { skip: wasm ? 
   assert.equal(await take('a'), 1);
   assert.equal(await take('b'), 0);
   assert.equal((await locks.first()).owner, 'a');
+});
+
+// A limit picks the rows an ungrouped aggregate folds, so the one `first`
+// added counted one row of three.
+test('first over an ungrouped aggregate is the one row it answers', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  try {
+    db.run('create collection orders (km int, at int)');
+    db.run('put orders [{km: 10, at: 1}, {km: 5, at: 2}, {km: 20, at: 3}]');
+    const total = db.from('orders').select('count(*)', 'sum(km)');
+    assert.deepEqual(await total.first(), { count: 3, 'sum(km)': 35 });
+    // A limit the caller wrote stays the caller's.
+    assert.deepEqual(await total.order('at', 'desc').limit(2).first(), { count: 2, 'sum(km)': 25 });
+    // Grouped, and with no aggregate, the first row of several.
+    assert.deepEqual(await db.from('orders').select('at', 'count(*)').group('at').order('at', 'desc').first(), { at: 3, count: 1 });
+    assert.equal((await db.from('orders').order('km').first()).km, 5);
+  } finally {
+    db.close();
+  }
+});
+
+// Bare, the `or` in it took the rows the other condition had left out: a
+// delete of one owner's took everyone's.
+test('a raw beside another condition narrows it, whatever it holds', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  try {
+    db.run('create collection docs (owner text, x int)');
+    db.run('put docs [{id: 1, owner: "ada", x: 2}, {id: 2, owner: "bo", x: 2}, {id: 3, owner: "bo", x: 3}, {id: 4, owner: "ada", x: 4}]');
+    const ada = db.from('docs').where('owner', 'ada').where(raw('x = ? or x = ?', 2, 3));
+    assert.deepEqual((await ada.select('id').rows()).map((r) => r.id), [1]);
+    assert.equal(await ada.delete(), 1);
+    assert.deepEqual(db.rows('get docs select id order id').map((r) => r.id), [2, 3, 4]);
+    // A clause is no condition: refused where it ended the statement unread.
+    await assert.rejects(() => db.from('docs').where('owner', 'bo').where(raw('x > 0 limit 1')).rows(), /expected `\)`/);
+  } finally {
+    db.close();
+  }
 });
 
 // A number a statement writes is read as written or refused naming its
@@ -1302,6 +1595,177 @@ test('a batch in the page: each statement its parameters and its answer, one blo
     ['tags', '[text]', null],
   ]);
   assert.equal(db.describe('fennecql').fennecql, 'create collection accounts (name text @unique, balance int, tags [text])\n');
+});
+
+// `JSON.stringify` writes them `null` or leaves a member out, and the page's
+// `run` handed the module that: refused in the words of the way to a server.
+test("the page's run refuses what would go to the module as a null nobody wrote", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  try {
+    db.run('create collection docs (owner text, at timestamp, x float, xs [float], meta json, v vector<2>)');
+    db.run('put docs [{id: 1, owner: "ada", x: 3}, {id: 2, x: 4}]');
+    const kept = db.rows('get docs');
+    const num = (v) => `value is ${v}, a number JSON cannot carry -- did you mean 'null'?`;
+    const call = "is a function -- did you mean to call it?";
+    const cases = [
+      ['del docs where owner != $1', [() => 'ada'], `value ${call}`],
+      ['del docs where owner != $1', [undefined], "value is undefined -- did you mean 'null'?"],
+      ['set docs {x: $1} where id = 1', [NaN], num('NaN')],
+      ['set docs {x: $1} where id = 1', [-Infinity], num('-Infinity')],
+      ['set docs {xs: $1} where id = 1', [[1, NaN]], 'value[1] is NaN, a number JSON cannot carry'],
+      ['set docs {v: $1} where id = 1', [[1, Infinity]], 'value[1] is Infinity, a number JSON cannot carry'],
+      ['set docs {xs: $1} where id = 1', [[1, , 2]], 'value[1] is undefined'],
+      ['put docs $1', [[{ id: 1, xs: [NaN] }]], 'xs[0] is NaN, a number JSON cannot carry'],
+      ['set docs {owner: $1} where id = 1', [Symbol('ada')], 'value is a symbol, which is no value'],
+      ['set docs {at: $1} where id = 1', [new Date('soon')], "value is an invalid Date -- did you mean 'null'?"],
+      // As a library's day that is none writes itself, and a value that writes a NaN.
+      ['put docs $1', [[{ id: 1, at: { toJSON: () => null } }]], "at writes itself as null (toJSON) -- did you mean 'null'?"],
+      ['set docs {x: $1} where id = 1', [{ toJSON: () => NaN }], num('NaN')],
+      ['set docs {meta: $1} where id = 1', [{ toJSON: () => ({ a: [Infinity] }) }], 'a[0] is Infinity, a number JSON cannot carry'],
+      // In a document, by its member's name; the page wrote the row without it.
+      ['put docs $1', [[{ id: 1, at: Date.now }]], `at ${call}`],
+      ['put docs $1', [[{ id: 1, meta: { price: NaN } }]], num('NaN').replace('value', 'price')],
+      ['set docs {meta: $1} where id = 1', [new Map([['a', 1]])], 'expected an object of fields as a value, not a Map'],
+      ['set docs {meta: $1} where id = 1', [Promise.resolve({ a: 1 })], 'expected an object of fields as a value, not a Promise: await it first'],
+      // A server is sent its numbers; here it was stored as `{"0":1,"1":2}`.
+      ['put docs $1', [[{ id: 1, meta: { v: Float32Array.of(1, 2) } }]], 'v is a Float32Array, which JSON writes as an object -- did you mean Array.from(..)?'],
+      // The builder's own, stored as the object each is.
+      ...NOT_TEXT.flatMap(([v, words]) => [
+        ['put docs $1', [[{ id: 1, meta: [v] }]], words],
+        ['set docs {meta: $1} where id = 1', [v], words],
+      ]),
+    ];
+    for (const [text, params, words] of cases) {
+      refused(() => db.run(text, params), words);
+      await assert.rejects(db.query(text, params), { message: words });
+      await assert.rejects(db.batch([[text, params]]), { message: words });
+    }
+    // One holding itself is JSON's to refuse, before the walk meets it.
+    const loop = {};
+    loop.self = loop;
+    assert.throws(() => db.run('set docs {meta: $1}', [loop]), TypeError);
+    assert.deepEqual(db.rows('get docs'), kept);
+    // What JSON carries, and what says itself how it is written, goes on:
+    // an instance's own fields, never what its class gives every one.
+    function Old() {
+      this.a = 1;
+    }
+    Old.prototype.method = () => {};
+    const at = new Date(0);
+    db.run('put docs $1', [[{ id: 3, owner: null, at, x: -0, xs: [1, 2.5], meta: new Old(), v: [1, 0], gone: undefined }]]);
+    db.run('set docs {meta: $1, at: $2} where id = 2', [{ toJSON: () => ({ b: [null, true] }), f() {} }, { toJSON: () => at.toJSON() }]);
+    assert.deepEqual(db.rows('get docs select id, owner, xs, meta where at = $1', [at]), [
+      { id: 2, owner: null, xs: null, meta: { b: [null, true] } },
+      { id: 3, owner: null, xs: [1, 2.5], meta: { a: 1 } },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+// One component runs over a server and over the page: a key or a wait the
+// page dropped was a write made twice, and a claim that did not wait; and a
+// `{ require: 5 }`, or a key misspelt, that a server's client refuses.
+test('a database in the page refuses an idempotency key and a wait on every call', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  try {
+    db.run('create collection docs (n int)');
+    const put = ['put docs {n: $1}', [1]];
+    const key = 'an idempotency key is kept by a server: a database in the page keeps none, and a replica sends each write under one of its own';
+    const wait = 'wait holds a write at a server: a database in the page has no other worker to wait for';
+    const docs = db.from('docs');
+    const calls = [
+      (o) => db.run(...put, o),
+      (o) => db.query(...put, o),
+      (o) => db.rows(...put, o),
+      (o) => db.batch([put], o),
+      (o) => db.call('stamp', {}, o),
+      (o) => docs.where('n', 1).update({ n: 2 }, o),
+      (o) => docs.where('n', 1).delete(o),
+    ];
+    const writes = [(o) => docs.insert({ n: 1 }, o), (o) => docs.insertNew({ n: 1 }, o), (o) => docs.upsert({ id: 1, n: 1 }, { n: 2 }, o)];
+    for (const call of [...calls, ...writes]) await assert.rejects(async () => call({ idempotencyKey: 'k' }), { message: key });
+    for (const call of calls) await assert.rejects(async () => call({ wait: 100 }), { message: wait });
+    for (const call of writes) await assert.rejects(async () => call({ wait: 100 }), /not `wait`$/);
+    const takes = '`idempotencyKey`, `signal`, `wait`, `read` and `after`';
+    for (const [what, i] of [['run', 0], ['query', 1], ['run', 2], ['batch', 3]]) {
+      const said = (o, tail) => assert.rejects(async () => calls[i](o), { message: `${what} takes ${takes}, not ${tail}` });
+      await said({ require: 5 }, '`require`: the statement itself says it, `... require 1`');
+      await said({ idempotencykey: 'k' }, '`idempotencykey` -- did you mean `idempotencyKey`?');
+      await assert.rejects(async () => calls[i]('k'), { message: `${what} takes its options as an object, { idempotencyKey, signal, wait, read, after }, not a string` });
+    }
+    await assert.rejects(db.call('stamp', {}, { claim: {} }), /call takes .* and `claims`, not `claim` -- did you mean `claims`\?$/);
+    // Aborted before the call, a request is never sent: nothing is run here.
+    for (const call of [...calls, ...writes]) await assert.rejects(async () => call({ signal: AbortSignal.abort() }), { name: 'AbortError' });
+    assert.equal(db.rows('get docs count')[0].count, 0);
+    // None given, and what a caller hands over both ways.
+    const both = { read: false, after: { seq: 1, history: null }, signal: new AbortController().signal };
+    for (const o of [undefined, null, {}, { idempotencyKey: null, wait: null }, { idempotencyKey: undefined, wait: undefined, signal: undefined }, both]) db.run(...put, o);
+    assert.equal(db.rows('get docs count')[0].count, 6);
+  } finally {
+    db.close();
+  }
+});
+
+test('a statement of a batch is a text and its parameters, and nothing after', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec, FennecHttp } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  try {
+    db.run('create collection docs (n int)');
+    const item = ['put docs {n: $1}', [1], { require: 1 }];
+    const words = 'batch statement 1: a query, a FennecQL text or [text, params]';
+    await assert.rejects(db.batch([['get docs'], item]), { message: words });
+    let sent = 0;
+    const http = new FennecHttp('http://x', { fetch: async () => (sent++, new Response('{}')) });
+    await assert.rejects(http.batch([['get docs'], item]), { message: words });
+    assert.equal(sent, 0);
+    assert.equal(db.rows('get docs count')[0].count, 0);
+    // An option that is `undefined` is not given, here as elsewhere.
+    assert.deepEqual((await db.batch([['put docs {n: $1}', [1], undefined]])).results, [{ affected: 1 }]);
+    await assert.rejects(db.batch([['get docs', [], undefined, undefined]]), /batch statement 0/);
+  } finally {
+    db.close();
+  }
+});
+
+// The recipe of fennecql-writing.html#transfers: one list of parameters
+// beside each statement, as a `/batch` line takes it, whichever of them the
+// statement names.
+test("a batch's statements share one list of parameters in the page, as over HTTP", { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  try {
+    db.run('create collection accounts (name text @unique, balance int)');
+    db.run('create collection journal (tx text @hash, account text @hash, amount int)');
+    db.run('put accounts [{name: "ada", balance: 100}, {name: "bob", balance: 0}]');
+    const transfer = (amount, tx) => {
+      const params = ['ada', 'bob', amount, tx];
+      return db.batch([
+        ["set accounts {balance: balance - $3} where name = $1 and balance >= $3 require 1 else 'insufficient funds'", params],
+        ["set accounts {balance: balance + $3} where name = $2 require 1 else 'no account to credit'", params],
+        ['insert journal [{tx: $4, account: $1, amount: 0 - $3}, {tx: $4, account: $2, amount: $3}]', params],
+      ]);
+    };
+    assert.deepEqual((await transfer(30, 't1')).results, [{ affected: 1 }, { affected: 1 }, { affected: 2 }]);
+    await assert.rejects(transfer(300, 't2'), (e) => e.at === 0 && e.completed === 0 && e.reason === 'insufficient funds');
+    assert.deepEqual(db.rows('get accounts select balance order name'), [{ balance: 70 }, { balance: 30 }]);
+    assert.equal(db.rows('get journal count')[0].count, 2);
+  } finally {
+    db.close();
+  }
+});
+
+test('migrations given with no schema are refused, never left unrun', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const { rename } = await import('./schema.js');
+  const migrations = [rename('docs', 'n', 'm')];
+  const words = '{ migrations } goes with a schema: { schema, migrations }';
+  await assert.rejects(Fennec.open(wasm, { migrations }), { message: words });
+  await assert.rejects(Fennec.open(wasm, { Schema: 'create collection docs (m int)', migrations }), { message: words });
+  // None to run is nothing passed over.
+  for (const opts of [{}, { migrations: [] }, { schema: 'create collection docs (m int)', migrations: [] }]) (await Fennec.open(wasm, opts)).close();
 });
 
 test('a read that misses its require puts its run back, in the module', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {

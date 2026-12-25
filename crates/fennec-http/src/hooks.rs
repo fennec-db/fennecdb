@@ -1924,7 +1924,7 @@ mod tests {
     /// (`crypto::given_randomness`) so that the seed is known.
     #[test]
     fn the_stand_ins_seed_is_wiped_once_its_key_is_made() {
-        const SEED: [u8; 32] = *b"a stand-in's seed, as it's given";
+        const SEED: [u8; 32] = *b"a stand-in's seed\x2c as it's given";
         let mut made = None;
         let found = crate::crypto::given_randomness(SEED, || {
             crate::crypto::freed::holding(&SEED, || made = stand_in().ok())
@@ -1960,7 +1960,7 @@ mod tests {
     /// go as the hook is made holds the decoded key (`crypto::freed`).
     #[test]
     fn a_hooks_whsec_key_is_wiped_once_its_mac_key_is_made() {
-        const KEY: &[u8] = b"a standard hook's own key, decoded";
+        const KEY: &[u8] = b"a standard hook's own key\x2c decoded";
         let secret = format!("whsec_{}", crate::crypto::b64_encode(KEY));
         let stand_in = HmacKey::new(b"stand-in");
         let file = |_: &str| Ok(secret.as_bytes().to_vec());

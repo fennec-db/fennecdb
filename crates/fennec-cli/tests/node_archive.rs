@@ -343,19 +343,22 @@ fn every_tenant_restores_to_a_moment() {
     exec(&a, "create collection notes (title text, n int @hash)");
     exec(&a, "put notes {title: \"early\", n: 1}");
     let root = d.join("root");
-    let mut archiver = fennec_in_its_group()
-        .args([
-            "archive",
-            "--tenants",
-            &url,
-            root.to_str().unwrap(),
-            "--token",
-            REPL,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let archiving = || {
+        fennec_in_its_group()
+            .args([
+                "archive",
+                "--tenants",
+                &url,
+                root.to_str().unwrap(),
+                "--token",
+                REPL,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut archiver = archiving();
     let at = a.db.read().unwrap().change_seq();
     let probe = d.join("probe.fennec");
     until("`a` was not archived", || {
@@ -403,6 +406,23 @@ fn every_tenant_restores_to_a_moment() {
     let db = fennec_core::fs::open(out.join("a.fennec")).unwrap();
     assert_eq!((db.change_seq(), count(&db)), (at, 1));
     assert!(!out.join("b.fennec").exists());
+    // A moment before the first of them: each passed over, and nothing
+    // restored is a failure, as one database's restore to it is.
+    let before = d.join("before");
+    let (ok, said) = fennec(&[
+        "restore",
+        "--tenants",
+        root.to_str().unwrap(),
+        before.to_str().unwrap(),
+        "--to",
+        "2001-01-01T00:00:00Z",
+    ]);
+    assert!(!ok, "{said}");
+    assert!(
+        said.contains("0 tenants restored, 2 passed over, 0 failed")
+            && said.contains("every tenant was passed over, none restored"),
+        "{said}"
+    );
     // A change names one tenant's: refused for all of them.
     let (ok, said) = fennec(&[
         "restore",
@@ -449,6 +469,34 @@ fn every_tenant_restores_to_a_moment() {
         }
         assert!(!into.join("a.fennec").exists(), "{dir}: a file made");
     }
+
+    // The node's tenants all deleted, it holds none, and so does its
+    // restore to the end: nothing there was to bring back, and nothing
+    // failed. Taken for the moment before the first, it was one.
+    drop((a, b));
+    for name in ["a", "b"] {
+        until("the tenant was not let go of", || {
+            tenants.delete(name).is_ok()
+        });
+    }
+    let mut archiver = archiving();
+    until("the archive was not told both are gone", || {
+        ["a", "b"].iter().all(|n| gone(&root.join(n)).is_some())
+    });
+    let _ = ask_to_stop(&archiver);
+    assert!(archiver.wait().unwrap().success());
+    let (ok, said) = fennec(&[
+        "restore",
+        "--tenants",
+        root.to_str().unwrap(),
+        d.join("left").to_str().unwrap(),
+    ]);
+    assert!(ok, "{said}");
+    assert!(
+        said.contains("0 tenants restored, 2 passed over, 0 failed")
+            && !said.contains("none restored"),
+        "{said}"
+    );
 }
 
 /// A tenant's line restored or verified as one database's -- `fennec

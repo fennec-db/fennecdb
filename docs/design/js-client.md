@@ -6,7 +6,7 @@ The long form of the invariants [web/CLAUDE.md](../../web/CLAUDE.md) lists under
 
 **One module and a client entry, by where the queries run, and a test
 build.** `@fennecdb/web` ships `fennec.wasm` (every index and the schema
-check, 303.9 KB brotli) and `@fennecdb/web/client`, so a user has two
+check, 304.1 KB brotli) and `@fennecdb/web/client`, so a user has two
 clear choices: queries on a server through the client entry and no
 module, or a database in the page or a synced replica through the full
 module. `fennec-lite.wasm` (no index, no schema check, 173 KB brotli; `make
@@ -156,6 +156,125 @@ holds them made. An f16 field's vector goes into the arena as its record
 holds it (`VectorIndex::as_held` in `place`): placed as written, cosine
 made other unit vectors than an open did, and `near ... exact` scored
 differently after a reopen.
+
+## Options
+
+**A call reads each option it is given, or refuses it before anything is
+read or written.** JavaScript passes over a name nobody reads, and
+TypeScript refuses one in a literal alone, never in an object held in a
+variable. So, up to 1.0.0-rc.1, `insert(doc, { ifabsent: true })` wrote over
+the row it was to keep, `delete({ where, all: true })` took every row,
+`near(field, v, { filter })` showed every owner's, a sync shape's `were` put
+the whole collection on the device, and `persist(db, key, { cryptokey })`
+stored the image in the clear, which `restore` given the same read back
+without a word. One helper holds them (`only`, `web/builder.js`): a call
+hands it the names it takes, and the refusal lists them, with the one that
+looks meant -- the same letters but for one or two, whatever their case
+(`alike`) -- or else where the thing is written instead. A name whose value
+is `undefined` is not given. What stands where the options go and holds none
+-- a text, a number, a list, a `CryptoKey`, an `AbortSignal` -- is refused by
+its kind (`kindOf`), never by its value, which may be the key. An option a
+call gains goes in its list, in `fennec.d.ts` and on its page.
+
+Held so: the five writes, `lookup`, `near` and `match`; `run`, `batch` and
+`call`, over HTTP and in the page (`here`), where a server's `read` and
+`after` are taken and mean nothing; a replica's `batch`, which takes none;
+`persist`, `restore`, `openFile` and `putState`; a sync shape; a relation and
+a vector's column of a schema in code; and by checks of their own, since they
+import nothing of the client, the LangChain store's constructor, `search` and
+`delete` and every call of `@fennecdb/cloudflare`. A refusal's hint goes by
+the name it answers (`hints`), never one for all a call does not take:
+`near(.., { limit: 5 })` was told that a filter is `where(...)`.
+Passed over still, which is the language's custom, where speed, order or a
+word is lost and never which rows are written, shown or sealed: `facet`,
+`order`, `fuse`, `rerank`, `highlight`, `snippet`, a read's `require`,
+`live`; and `connect` and `sync`, to which an app hands its whole
+configuration, but for three. `migrate` is `true` or `false` -- the text
+`'false'`, as an environment gives it, applied the code's schema to the
+server -- `migrate` and `migrations` go with a `schema`, and `sync` refuses a
+name near `cryptoKey` where no `cryptoKey` is given.
+
+**A key and a wait are a server's.** A database in the page and a replica
+refuse an `idempotencyKey` and a `wait` on every call (`servers`): one
+component runs over a server and over them, and dropped there, the second
+write under a key was made and a claim held nothing. Over HTTP a builder's
+write hands both on beside its `signal` (`heldOf`), where the types gave it
+a key no request carried. That type came of two interfaces named
+`WriteOptions`, which TypeScript makes one: `run` and `batch` took a
+builder's `{ require: 1 }` beside a text and passed it over, the write made
+whatever it reached. How a statement is sent is `SendOptions` now, and
+`WriteOptions` the builder's own. A key is a text that is not empty or a
+number, `0` among them; `undefined` and `null` are no key; and an empty one,
+the `false` of `ready && key`, a NaN and an object are refused rather than
+sent bare or as their text (`keyed`). A `cryptoKey` is held the same way
+(`sealed`): `''` or `false` stored the image in the clear. And a call of the
+page's or a replica's whose `signal` is aborted throws before anything is
+run, where a request would not have been sent.
+
+**A filter is an object of fields** (`fieldsOf`) -- a condition, a lookup's
+`where`, a shape's, a subscription's -- and so are a replica's document and a
+call's arguments and claims. A promise not awaited, a `Map` and a
+`URLSearchParams` show no field to one who asks an object for its keys, and
+read as `{}` each was no filter, which is every row; on a replica a promise
+given `insert` was a row holding nothing but the key made for it. They are
+refused; an instance with fields of its own is read as them; and a plain `{}`
+(`plain`, of any realm) stays no condition, with `and()` and `or({})`, as a
+search form builds them. A field named by a symbol, `{ [Op.or]: [..] }` as
+Sequelize writes one, is met by no walk of an object's keys either, and
+beside other fields nothing told it from a filter without it: refused in a
+condition, a field's operators, a shape, a subscription and a call's
+arguments (`namedIn`), an enumerable one alone, since MobX marks its objects
+by a hidden one; never in a document or among options, which Immer marks by
+one that shows, and where JSON's rule, to leave it out, writes no other row.
+`or()` of nothing is refused, since of no conditions none holds: left out as
+`and()` is, `or(...teams.map(..))` of a user in no team was every row. `not`
+takes one condition, a second refused but for a number, `map`'s place, so
+that `conds.map(not)` reads as it did; and `select` refuses an empty list,
+which was every field, where a `select()` of nothing asks for them.
+
+**What JSON has no text for is refused wherever a value goes** (`sent`).
+`JSON.stringify` writes `null` for a NaN, an infinity, a function and a
+symbol, or leaves the member out: an update put a null over the value it
+changed, and `del docs where owner != $1` given a function took every row.
+The builder meets it in `normalize`, a request's own parameters in
+`counted`, a shape in `restValue`, and the page's `run` in `written`, which
+refuses an invalid date, an object that shows no fields and a typed array
+inside a value too -- the module stored one as an object of its indices,
+where a server is sent its numbers. A hole in a list is refused with them,
+which `map` skipped and JSON wrote `null`, and a list's element is named by
+its place, `e[1]`, with no `null` proposed: a vector holds none. An object
+that says how it is written, by a `toJSON` of its own, goes as that answers
+(`itself`), asked once as `JSON.stringify` asks: dinero.js's money is a
+literal of functions, refused for one of them over HTTP and stored by the
+page. What answers `null` there, as a library's invalid day does, is
+refused. A stream's rows, which `JSON.parse` made, are walked by no one
+(`PARSED`).
+
+**What it costs.** An app that connects and reads a query's rows went 37 578
+-> 42 168 bytes minified through the client entry, 12 389 -> 13 827 brotli,
+and 16 592 -> 18 355 brotli through `@fennecdb/web`; the three modules a page
+loads with no build step 320 408 -> 343 303 bytes, 83 760 -> 89 918 brotli,
+the insert `if absent` of a replica
+([below](#an-insert-if-absent-on-a-replica)) among them; the studio's first
+load 78 913 -> 83 083 gzipped (esbuild 0.28.2, `brotli -q 11`, both sides
+measured alike). Of the entry's 1 438 brotli the near name's hint is 95, the
+kinds 37, and the rest each call's list, its check and its words.
+
+Every `run` of the page meets `written`, so it copies nothing, holds texts,
+numbers and booleans in its own loop and calls `odd` for the rest. Over 100
+documents of nine fields it takes 94 000 instructions so, 161 000 with a
+call a value, 316 000 by `Object.values` and 815 000 by `Object.entries`,
+where writing them as JSON takes 258 000; and that JSON searched for a
+`null` says nothing of a member it left out. A `put` of those documents went
+6.24 -> 6.34 million instructions (+1.5%), a get by id and a `put` of one row
++0.3 to 0.4% each; a body of the 100 for a server -4% and an insert of a
+384-dim vector as a list -29%, their lists copied by an index, where `map`
+passed over a hole; a builder's query by an object of fields +5% (1 200
+instructions, the look for a symbol in it and in an operator's), its other
+steps and its writes -6 to -2%, a request of the HTTP client -1 to +1% and one
+under a key +4% (900) (instructions retired under Node 26's `--predictable`,
+the difference of 3n runs and n, the median of three; the machine was busy, so
+counted and never timed).
 
 ## Persistence in the page
 
@@ -1421,6 +1540,55 @@ gives back; the module's memory, which it keeps, was within 1 MB of
 238 -> 217 at 100 000. The write alone, apart from the event's parse and
 the rest of a seed, went 1.7x as fast for the first row type (748 -> 429
 ms at 300 000) and 2.6x for points (917 -> 353).
+
+## An insert if absent on a replica
+
+**A replica sends an insert `if absent` as one, a line a document, and
+answers how many the server wrote.** `FennecSync` dropped the option: the
+line went out a bare `put`, and a lock another held was written over, on the
+server and on the device. Now a document whose id, or the shape's key, a row
+of the replica holds is passed over there at once, as the server passes over
+it. The server passes over more: a row outside the shapes, or made since,
+holds an id or a `@unique` value the replica knows nothing of. The row the
+replica made for such a document is no row of the server's, so no change
+ever tells it so; the write's own answer does, and it is a count. A count of
+several documents does not say which, so each goes as a line of its own
+(`#applyAbsent`), one `/batch` under one key and one block. A document's
+undo step names its line, and a line answered 0 has its step undone as a
+refused write's is, the undos of the writes behind it told
+(`#passedOver`, `#rebase`), but where the server sent that id since. The
+promise answers how many lines wrote, 0 or 1 for a lock, which its caller
+awaits; until then the page shows the row, as it shows any optimistic write.
+The lock's name is a `@unique` field, since that is what a server's `if
+absent` looks at beside the id: under `@hash`, two replicas each took it.
+
+An answer relayed to a tab that follows carries its body for this. A leader
+of 1.0.0-rc.1, whose election this version's tabs share (v0.2.0's has another
+name), relays none: the write rejects then, its rows taken back, the stream
+bringing those the server holds (`UNSAID`). It answered the replica's own
+count, and a lock another held was taken for taken.
+
+What is written behind such an insert goes to the server as it is written,
+and by the row's key only where it names the temporary id
+([native-and-sync.md](native-and-sync.md#sync-core)): by the key beside it, a
+delete of `owner = 'b'` behind a lock not taken deleted a's. By that id it
+still does, the id saying nothing else of the row; the page says to await the
+lock first. Weighed and not built: taking the key out of the lines queued
+behind an insert that wrote nothing, in both runners, a leader rewriting its
+followers' stored texts for it, for the one write that is left.
+
+`require n` beside several documents would be asked of each line, so it is
+all of them or 0, and refused otherwise. A document naming neither its id
+nor the shape's key waits for the server, as every insert does.
+`integrations/sync-scenarios.json` holds both runners to what they share --
+the option sent, a held row passed over, a `require` unmet here and there --
+and names where they differ: the native core sends its statement whole, as
+`insert`, and reads no count from its answer, so there a row made under the
+document's own id stays though the server passed it over, and a lock is an
+`insertNew`. Weighed: refusing the option on a replica, one line that a 1.x
+could have lifted. But the docs teach the option for a lock, the types give
+it on a replica's builder, and `insertNew` in its place answers a held row
+with an error to catch where this answers 0.
 
 ## Seeds in parts
 

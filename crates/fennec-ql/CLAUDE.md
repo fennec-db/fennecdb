@@ -113,7 +113,8 @@ statement form or lexer syntax owes a place in fennec-cli's `kind`, a mark in
 `Parser::cut` wherever the text's end decides a reading the parser
 backtracks over, `lexer::Unclosed` taught any new string, comment or
 bracket, and a line in `a_statement_written_over_lines_reads_as_one`'s
-corpus.
+corpus. A script runs to its end past what of it failed, and exits 1 for it
+(`Reader::failed`); a typed session exits 0.
 
 **[A schema declared in code is checked at every open, in the
 engine.](../../docs/design/fennecql.md#declared-schemas)** `declared::plan`

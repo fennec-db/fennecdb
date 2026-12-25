@@ -87,16 +87,25 @@ impl Node {
         body: &str,
         extra: &str,
     ) -> Answer {
+        let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+        self.send(method, target, &format!("{auth}{extra}"), body.as_bytes())
+    }
+
+    /// [`Self::call`] by the root, of a body that may be no text.
+    fn call_bytes(&self, method: &str, target: &str, body: &[u8]) -> Answer {
+        let auth = format!("Authorization: Bearer {ROOT}\r\n");
+        self.send(method, target, &auth, body)
+    }
+
+    fn send(&self, method: &str, target: &str, headers: &str, body: &[u8]) -> Answer {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
-        write!(
-            s,
-            "{method} {target} HTTP/1.1\r\nHost: localhost\r\n{auth}{extra}Content-Length: {}\r\n\
-             Connection: close\r\n\r\n{body}",
+        let head = format!(
+            "{method} {target} HTTP/1.1\r\nHost: localhost\r\n{headers}Content-Length: {}\r\n\
+             Connection: close\r\n\r\n",
             body.len()
-        )
-        .unwrap();
+        );
+        s.write_all(&[head.as_bytes(), body].concat()).unwrap();
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         let (head, body) = out.split_once("\r\n\r\n").unwrap();
@@ -397,6 +406,108 @@ fn what_is_refused() {
         401
     );
     assert_eq!(n.call(None, "GET", "/_replication?since=0", "").status, 401);
+}
+
+/// A page takes `since`, `consumer`, `limit` and `wait`, each once: with
+/// `since` misspelt it began at the last write, its reader taking every
+/// write before it as read, and `collection=` answered every collection's.
+/// `since` beside `consumer` is a place to read from once, the consumer's
+/// own left where it stands; a `limit` past the most is the most.
+#[test]
+fn a_page_reads_its_query_string_or_refuses_it() {
+    let n = start("page-parameters", replication::DEFAULT_BUFFER);
+    n.run("create collection notes (t text)");
+    n.run("put notes {t: \"one\"}");
+    n.run("put notes {t: \"two\"}");
+    let unread = |name: &str| {
+        format!("`/_changes` takes `since`, `consumer`, `limit` and `wait`, not `{name}`")
+    };
+    for (query, words) in [
+        ("sinse=0&wait=0", unread("sinse")),
+        ("since=0&limt=1", unread("limt")),
+        ("since=0&collection=notes", unread("collection")),
+        ("Since=0", unread("Since")),
+        ("since=0&since=1", "`since` is given twice".into()),
+        ("consumer=a&consumer=b", "`consumer` is given twice".into()),
+    ] {
+        let a = n.changes(query);
+        assert_eq!((a.status, a.next), (400, None), "{query}: {}", a.body);
+        assert_eq!(a.body, format!("{{\"error\":\"{words}\"}}"), "{query}");
+    }
+    let end = n.seq();
+    assert_eq!(n.make("idx", "").status, 201);
+    let a = n.changes("consumer=idx&since=0&limit=100000&wait=0");
+    let read: Vec<_> = events(&a.body).into_iter().map(|e| e.4).collect();
+    assert_eq!(read, [None, Some("one".into()), Some("two".into())]);
+    let list = n.call(Some(ROOT), "GET", "/_changes/consumers", "");
+    assert!(
+        list.body.contains(&format!("\"since\":{end}")),
+        "{}",
+        list.body
+    );
+}
+
+/// A consumer's place comes in its body's `since` and nowhere else: under
+/// a name misspelt, or in the query string, it was none given, and the
+/// consumer was made at the last write, every one before it never read.
+#[test]
+fn a_consumer_s_place_is_read_or_refused() {
+    let n = start("consumer-place", replication::DEFAULT_BUFFER);
+    n.run("create collection notes (t text)");
+    n.run("put notes {t: \"one\"}");
+    let body = "the body is {\\\"since\\\": <the last write done with>}";
+    let query = "`/_changes/consumers/<name>` takes no query string: `since` goes in its body";
+    let row = "If-Match and If-None-Match hold a write to one row: PATCH, PUT or DELETE \
+               /<name>/<id>, never /_changes";
+    let consumer = |name: &str| format!("/_changes/consumers/{name}");
+    assert_eq!(n.make("there", "{\"since\": 0}").status, 201);
+    for (method, name) in [("POST", "idx"), ("PATCH", "there")] {
+        for (sent, words) in [
+            ("{\"sinse\": 0}", format!("{body}, not `sinse`")),
+            (
+                "{\"since\": 1, \"collection\": \"notes\"}",
+                format!("{body}, not `collection`"),
+            ),
+            ("{\"since\": \"1\"}", body.to_string()),
+            ("{\"since\": -1}", body.to_string()),
+        ] {
+            let a = n.call(Some(ROOT), method, &consumer(name), sent);
+            let words = format!("{{\"error\":\"{words}\"}}");
+            assert_eq!((a.status, a.body), (400, words), "{method} {sent}");
+        }
+    }
+    // Bytes that are no text were an empty body, which names no place.
+    for (method, name) in [("POST", "idx"), ("PATCH", "there")] {
+        let a = n.call_bytes(method, &consumer(name), b"\xff\xfe");
+        let words = "{\"error\":\"the body is not UTF-8\"}";
+        assert_eq!((a.status, a.body.as_str()), (400, words), "{method}");
+    }
+    for (method, name) in [("POST", "idx"), ("PATCH", "there"), ("DELETE", "there")] {
+        let asked = format!("{}?since=1", consumer(name));
+        let a = n.call(Some(ROOT), method, &asked, "{\"since\": 1}");
+        let words = format!("{{\"error\":\"{query}\"}}");
+        assert_eq!((a.status, a.body), (400, words), "{method}");
+        // Nor is a place a row a precondition holds: a commit under a tag
+        // was made whatever the consumer stood at.
+        for held in ["If-Match: \"x\"\r\n", "If-None-Match: *\r\n"] {
+            let a = n.call_with(Some(ROOT), method, &consumer(name), "{\"since\": 1}", held);
+            let words = format!("{{\"error\":\"{row}\"}}");
+            assert_eq!((a.status, a.body), (400, words), "{method} {held}");
+        }
+    }
+    let list = n.call(Some(ROOT), "GET", "/_changes/consumers", "");
+    assert!(
+        list.body.starts_with("[{\"name\":\"there\",\"since\":0,") && !list.body.contains("idx"),
+        "nothing was made, moved or let go: {}",
+        list.body
+    );
+    // None given is the last write on disk: no body, `{}` and `null`.
+    let end = n.seq();
+    for (name, none) in [("a", ""), ("b", "{}"), ("c", "{\"since\": null}")] {
+        let made = n.make(name, none);
+        assert_eq!(made.status, 201, "{}", made.body);
+        assert!(since(&made) >= end - 1, "{name}: {}", made.body);
+    }
 }
 
 /// The server's own collections are left out of the stream, every one by

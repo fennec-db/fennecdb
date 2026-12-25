@@ -238,7 +238,7 @@ extension Fennec {
             var seed = SystemRandomNumberGenerator()
             r["seed"] = .string(String(format: "%016llx%016llx", seed.next() as UInt64, seed.next() as UInt64))
             r["shapes"] = .array(shapes.map(\.value))
-            let config = Value.object(r).json
+            let config = try Value.object(r).sent()
             let handle = db.handle
             let first = try await background {
                 try call { out, len in

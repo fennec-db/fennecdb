@@ -1044,30 +1044,46 @@ fn a_tenant_deleted_while_the_stream_is_busy_is_gone_from_the_delete() {
 
 /// A tenant deleted and made again while the archiver was away is heard of
 /// as the new tenant alone: the line it moves aside is noted gone, by the
-/// time the node said hello to the new one at the latest.
+/// time the node said hello to the new one at the latest. Past the old
+/// line's end too: the new tenant's image was taken there as that line
+/// going on, one line holding two databases, told apart by the lineage each
+/// was made as.
 #[test]
 fn a_line_moved_aside_while_the_archiver_was_away_is_noted_gone() {
-    let d = scratch("aside-gone");
-    let n = node(&d.join("node"), None);
-    let e = made(&n, "e", 3);
-    let root = d.join("root");
-    let a = archiver(&root, &n.url);
-    archived(&root.join("e"), seq(&e));
-    a.finish();
-    drop(e);
-    n.tenants.delete("e").unwrap();
-    drop(n.tenants.create("e").unwrap());
-    let a = archiver(&root, &n.url);
-    let aside = || {
-        node_archive::lines(&root)
-            .unwrap()
-            .into_iter()
-            .find(|l| l.tenant == "e" && !l.current)
-    };
-    until("the old line was not moved aside", || aside().is_some());
-    archived(&root.join("e"), 0);
-    a.finish();
-    assert!(gone(&aside().unwrap().dir).is_some());
+    for again in [None, Some(9)] {
+        let d = scratch(&format!("aside-gone-{}", again.is_some()));
+        let n = node(&d.join("node"), None);
+        let e = made(&n, "e", 3);
+        let root = d.join("root");
+        let a = archiver(&root, &n.url);
+        archived(&root.join("e"), seq(&e));
+        a.finish();
+        let (end, old) = (seq(&e), rows(&e.db.read().unwrap(), "get notes"));
+        drop(e);
+        n.tenants.delete("e").unwrap();
+        let e = match again {
+            Some(notes) => made(&n, "e", notes),
+            None => n.tenants.create("e").unwrap(),
+        };
+        assert_eq!(seq(&e) > end, again.is_some());
+        let a = archiver(&root, &n.url);
+        let aside = || {
+            node_archive::lines(&root)
+                .unwrap()
+                .into_iter()
+                .find(|l| l.tenant == "e" && !l.current)
+        };
+        until("the old line was not moved aside", || aside().is_some());
+        archived(&root.join("e"), seq(&e));
+        drop(e);
+        a.finish();
+        let aside = aside().unwrap().dir;
+        assert!(gone(&aside).is_some());
+        assert_eq!(
+            rows(&restored(&aside, &d.join("old.fennec")), "get notes"),
+            old
+        );
+    }
 }
 
 /// A tenant made again after a delete, then gone by other means -- its file
@@ -1481,6 +1497,169 @@ fn copied_over(from: &Path, to: &Path) {
         let e = e.unwrap();
         std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
     }
+}
+
+/// Every file under `dir` but an archiver's lock file, which names its last
+/// holder, and what each holds.
+fn whole(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let at = e.unwrap().path();
+            match at.is_dir() {
+                true => dirs.push(at),
+                false if at.ends_with("archiving.lock") => {}
+                false => {
+                    let bytes = std::fs::read(&at).unwrap();
+                    all.insert(at, bytes);
+                }
+            }
+        }
+    }
+    all
+}
+
+/// A node's root is held to its key before the node is asked anything, as
+/// one database's archive is and a node's root in a bucket: a sealed root
+/// gone on with and no key wrote every tenant made since in the clear, the
+/// ones it knew archived no more, and another key, or a key for a plain
+/// root, sealed those apart from the rest. One line that opens is enough:
+/// a line damaged beside it, or a plain one an archiver before this left
+/// there, is that tenant's alone, and the rest go on.
+#[test]
+fn a_root_is_held_to_its_key_before_anything_is_written() {
+    let key = |digits: &str| fennec_archive::seal::Key::from_hex(&digits.repeat(32)).unwrap();
+    let (own, another) = (key("5a"), key("a5"));
+    let d = scratch("root-key");
+    let n = node(&d.join("node"), None);
+    let tenants = ["acme", "beta"].map(|t| made(&n, t, 2));
+    let (sealed, plain) = (d.join("sealed"), d.join("plain"));
+    let a = sealed_archiver(&sealed, &n.url, &own);
+    for (t, name) in tenants.iter().zip(["acme", "beta"]) {
+        sealed_reached(&sealed.join(name), &own, seq(t));
+    }
+    a.finish();
+    let a = archiver(&plain, &n.url);
+    for (t, name) in tenants.iter().zip(["acme", "beta"]) {
+        archived(&plain.join(name), seq(t));
+    }
+    a.finish();
+
+    let refused = |root: &Path, key: Option<&fennec_archive::seal::Key>, why: &str| {
+        let before = whole(root);
+        let e = NodeArchive::new(root, key.cloned())
+            .err()
+            .expect("taken, for all its key");
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+        assert_eq!(e.to_string(), format!("{}: {why}", root.display()));
+        assert!(whole(root) == before, "a refusal changed the root");
+    };
+    let none_opens = "the key given opens none of the archives there, and a node's root is sealed \
+                      whole or not at all: ";
+    let first = sealed.join("acme").join("history");
+    let give = format!(
+        "a sealed root ({}): give the key it was sealed with (--key-file)",
+        first.display()
+    );
+    refused(&sealed, None, &give);
+    refused(
+        &sealed,
+        Some(&another),
+        &format!(
+            "{none_opens}{}: frame 0 does not open: another key, or bytes changed",
+            first.display()
+        ),
+    );
+    refused(
+        &plain,
+        Some(&own),
+        &format!(
+            "{none_opens}{}: not sealed, and a key was given: an archive is sealed whole or not \
+             at all, so make a directory of its own (mkdir) for a sealed one",
+            plain.join("acme").display()
+        ),
+    );
+    drop(NodeArchive::new(&sealed, Some(own.clone())).unwrap());
+    drop(NodeArchive::new(&plain, None).unwrap());
+
+    // One line damaged, and one left plain, beside one that opens.
+    let mut bytes = std::fs::read(&first).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&first, bytes).unwrap();
+    copied_over(&plain.join("acme"), &sealed.join("ajax"));
+    drop(NodeArchive::new(&sealed, Some(own)).unwrap());
+    refused(&sealed, None, &give);
+}
+
+/// A directory holds one database's archive or a node's root, as a prefix
+/// of a bucket does: a backup into a root landed beside the tenants'
+/// directories, where no `--tenants` command reads it, and a root begun in
+/// an archive wrote its tenants' among the images. Each refusal leaves the
+/// directory as it was, a root's lock file not made in an archive, which it
+/// would mark. A root with an image a version before this left there goes
+/// on.
+#[test]
+fn a_directory_is_one_databases_archive_or_a_nodes_root() {
+    use fennec_archive::archive;
+    let d = scratch("one-kind");
+    let n = node(&d.join("node"), None);
+    let t = made(&n, "acme", 2);
+    let root = d.join("root");
+    let a = archiver(&root, &n.url);
+    archived(&root.join("acme"), seq(&t));
+    a.finish();
+    let p = crate::archive::primary(&d.join("p.fennec"), 1 << 20);
+    p.exec("create collection c (x int)");
+    let upstream =
+        fennec_http::replication::Upstream::new(&p.url, crate::archive::TOKEN.into()).unwrap();
+    // Told by its lock file, as 0.2.0's archiver left a root, then by its
+    // node's.
+    for mark in ["archiving.lock", "archiving.node"] {
+        let before = whole(&root);
+        let why = format!(
+            "{}: a node's root (`{mark}`), its tenants' archives each in a directory of its own \
+             there: one database's archive goes into another directory",
+            root.display()
+        );
+        let backup = archive::backup(&upstream, &root, None).unwrap_err();
+        let followed = Archive::new(&root)
+            .unwrap()
+            .follow(&upstream, &AtomicBool::new(false), &|line| {
+                panic!("went on: {line}")
+            })
+            .unwrap_err();
+        for e in [backup, followed] {
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+            assert_eq!(e.to_string(), why);
+        }
+        assert!(whole(&root) == before, "a refusal changed the root");
+        let node = NodeArchive::new(&root, None).unwrap();
+        node.bind_node(&n.url, false, &|_| {}).unwrap();
+    }
+
+    let arch = d.join("arch");
+    std::fs::create_dir_all(&arch).unwrap();
+    archive::backup(&upstream, &arch, None).unwrap();
+    let image = listed(&arch, "image-").remove(0);
+    let e = NodeArchive::new(&arch, None)
+        .err()
+        .expect("a root begun in one database's archive");
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{e}");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "{}: one database's archive (`{}`): a node's root is a directory of its own",
+            arch.display(),
+            image.file_name().unwrap().to_string_lossy()
+        )
+    );
+    assert!(!arch.join("archiving.lock").exists());
+    p.exec("put c {x: 1}");
+    archive::backup(&upstream, &arch, None).unwrap();
+
+    std::fs::copy(&image, root.join(image.file_name().unwrap())).unwrap();
+    drop(NodeArchive::new(&root, None).unwrap());
 }
 
 /// 1.0's review: every tenant of a node is sealed with one key, and a

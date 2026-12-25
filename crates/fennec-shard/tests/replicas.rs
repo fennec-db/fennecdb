@@ -489,15 +489,20 @@ fn a_tenant_is_never_placed_on_or_moved_to_a_standby() {
         assert_eq!(status, 201, "{body}");
         assert!(body.contains("\"node\":\"main\""), "{body}");
     }
-    let (status, body) = call(
-        port,
-        "POST",
-        "/_shard/tenants/t1/move",
-        r#"{"to":"backup"}"#,
-        None,
-    );
+    let onto_backup = |tenant: &str| {
+        let target = format!("/_shard/tenants/{tenant}/move");
+        call(port, "POST", &target, r#"{"to":"backup"}"#, None)
+    };
+    let (status, body) = onto_backup("t1");
     assert_eq!(status, 409, "{body}");
-    assert!(body.contains("standby"), "{body}");
+    assert!(
+        body.contains(
+            "`backup` is a standby: its tenants follow another node's. It takes none until the \
+             pair ends: taken out (DELETE /_shard/nodes/backup), the copies it holds deleted on \
+             it (DELETE /_admin/tenants/<t>), recorded again"
+        ),
+        "{body}"
+    );
     let (_, body) = call(port, "GET", "/_shard/tenants", "", None);
     assert!(!body.contains("\"node\":\"backup\""), "{body}");
     // A node that is nobody's standby takes a move as it always did.
@@ -509,6 +514,22 @@ fn a_tenant_is_never_placed_on_or_moved_to_a_standby() {
         r#"{"to":"other"}"#,
         None,
     );
+    assert_eq!(status, 200, "{body}");
+    // The way the refusal names. The one it named before, `main` recorded
+    // again without its standby, left the pair as it was.
+    register(port, "main", &main, "adm-pmain", None);
+    let (status, body) = onto_backup("t2");
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = call(port, "DELETE", "/_shard/nodes/backup", "", None);
+    assert_eq!(status, 204, "{body}");
+    let admin = Some("adm-pbackup");
+    for t in ["t2", "t3"] {
+        let target = format!("/_admin/tenants/{t}");
+        let (status, body) = call(backup.port, "DELETE", &target, "", admin);
+        assert_eq!(status, 204, "{body}");
+    }
+    register(port, "backup", &backup, "adm-pbackup", None);
+    let (status, body) = onto_backup("t2");
     assert_eq!(status, 200, "{body}");
 }
 

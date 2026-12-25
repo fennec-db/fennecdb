@@ -250,9 +250,20 @@ internal object Json {
     }
 
     /**
+     * What a NaN or an infinity is refused with, in every builder's words:
+     * JSON has no word for one, and sent as `null` it was a null nobody
+     * wrote, over the value it was stored on, and in a filter the rows
+     * whose field is null.
+     */
+    fun unsendable(d: Double, what: String) = FennecException(
+        FennecException.Code.BUILDER,
+        "$what is $d, a number JSON cannot carry -- did you mean 'null'?",
+    )
+
+    /**
      * A `Double` as text that reads back as it, a whole one as an integer as
-     * JavaScript writes it; JSON has no word for a NaN or an infinity, and a
-     * typed field refuses the `null` it goes as.
+     * JavaScript writes it; `null` for a NaN or an infinity, which no
+     * parameter holds ([Values.normalize]).
      */
     fun number(d: Double): String {
         if (d.isNaN() || d.isInfinite()) return "null"
@@ -279,7 +290,7 @@ internal object Json {
      */
     fun decimal(d: BigDecimal): String {
         val s = d.stripTrailingZeros()
-        if (s.scale() > 0) return number(d.toDouble())
+        if (s.scale() > 0) return sent(d.toDouble())
         val n = if (s.precision().toLong() - s.scale() <= 19) s.toBigInteger() else null
         if (n == null || n.bitLength() > 63) throw past(d.toString())
         return n.toString()
@@ -291,7 +302,7 @@ internal object Json {
      * own text where its `Double` cannot be trusted with it. Below 1e15
      * [number] writes a whole double as the integer it is, every digit;
      * from there a double is an integer rounded once past 2^53, and past
-     * its range an infinity that goes as `null`. So a text that is an
+     * its range an infinity, which is refused. So a text that is an
      * integer's digits goes as [integer] does, every digit or refused, and
      * any other -- a point, an exponent, a ratio -- is a fraction or a
      * float, and goes as the `Double` nearest it, as it went before. The
@@ -303,13 +314,16 @@ internal object Json {
         if (Math.abs(d) < 1e15) return number(d)
         val s = v.toString()
         val from = if (s.startsWith('-')) 1 else 0
-        if (s.length == from) return number(d)
-        for (i in from until s.length) if (s[i] !in '0'..'9') return number(d)
+        if (s.length == from) return sent(d)
+        for (i in from until s.length) if (s[i] !in '0'..'9') return sent(d)
         // Its digits counted before a BigInteger is made of them: a Long
         // has 19.
         if (s.length - from - s.substring(from).takeWhile { it == '0' }.length > 19) throw past(s)
         return integer(BigInteger(s))
     }
+
+    /** [number] of a kind [Values.normalize] does not look into. */
+    private fun sent(d: Double): String = if (d.isFinite()) number(d) else throw unsendable(d, "value")
 
     private fun past(n: String) = FennecException(
         FennecException.Code.BUILDER,

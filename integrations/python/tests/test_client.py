@@ -29,6 +29,47 @@ def test_a_statement_and_a_batch(client):
         client.query(f"drop collection if exists {name}")
 
 
+# What `list` takes apart, and what it never was: each refused in `query` and
+# in a statement of a `batch`, the sync client's and the async one's.
+NO_LIST = [
+    ("red", "a str"),
+    ("", "a str"),
+    (b"red", "a bytes"),
+    ({"owner": "red"}, "a dict"),
+    (7, "an int"),
+    (0, "an int"),
+]
+
+
+@pytest.mark.parametrize("params, what", NO_LIST, ids=[repr(p) for p, _ in NO_LIST])
+def test_a_statement_s_parameters_are_a_list(client, params, what):
+    """`del ... where owner != $1` given `"red"` ran with `r`, and deleted
+    red's rows with the others'."""
+    name = fresh("listed")
+    client.query(f"create collection {name} (owner text)")
+    try:
+        client.query(f"put {name} [{{owner: 'red'}}, {{owner: 'blue'}}]")
+        gone = f"del {name} where owner != $1"
+        words = f"^params is a list of values, not {what}: one value is \\[value\\]$"
+        with pytest.raises(TypeError, match=words):
+            client.query(gone, params)
+        with pytest.raises(TypeError, match=words):
+            client.batch([(f"put {name} {{owner: $1}}", ["green"]), (gone, params)])
+        for unordered in ({"red", "blue"}, frozenset({"red"})):
+            with pytest.raises(TypeError, match="^params is a list of values, not a set, which has no order$"):
+                client.query(gone, unordered)
+        assert client.query(f"get {name} count") == [{"count": 2}]
+        # What gives its items one by one is them, and None is no values.
+        for values in (["red"], ("red",), (v for v in ["red"]), {"red": 1}.keys()):
+            assert client.query(f"get {name} select owner where owner = $1", values) == [{"owner": "red"}]
+        assert client.batch([(f"get {name} count", None)])["results"] == [{"rows": [{"count": 2}]}]
+        # So is `{}`, as a wrapper gives it for no parameters.
+        assert client.query(f"get {name} count", {}) == [{"count": 2}]
+        assert client.batch([(f"get {name} count", {})])["results"] == [{"rows": [{"count": 2}]}]
+    finally:
+        client.query(f"drop collection if exists {name}")
+
+
 def test_a_character_past_the_bmp_reads_back_as_itself(client):
     """json.dumps escapes every character past ASCII, one past the BMP as
     its UTF-16 pair (ensure_ascii, on by default): the server reads the
@@ -243,6 +284,22 @@ def test_an_idempotency_key_makes_a_write_once(client):
         assert client.query(f"get {name} count") == [{"count": 4}]
         with pytest.raises(ValueError):
             client.with_idempotency_key("")
+        # An empty key is one the server refuses, never a write sent as one
+        # that may run twice; None is no key.
+        for write in (
+            lambda key: client.query(put, ["d"], idempotency_key=key),
+            lambda key: client.batch([(put, ["d"])], idempotency_key=key),
+        ):
+            with pytest.raises(FennecError, match="an Idempotency-Key is 1 to 255 bytes") as e:
+                write("")
+            assert e.value.status == 400
+            # Nor is `retried and key` where nothing was retried: the key
+            # `False` was every such write's, the second of two alike not made.
+            for none in (False, True):
+                with pytest.raises(TypeError, match="^an idempotency key is a text, not a bool: None is no key$"):
+                    write(none)
+            assert client.query(f"get {name} count") == [{"count": 4}]
+        assert client.query(put, ["d"], idempotency_key=None) == {"affected": 1}
     finally:
         client.query(f"drop collection if exists {name}")
 
@@ -276,6 +333,12 @@ def test_a_schema_is_compared_and_applied_only_when_asked(schema_client):
         with pytest.raises(SchemaError) as e:
             client.schema(v2)
         assert [(r["kind"], r["field"]) for r in e.value.refusals] == [("field_missing", "at")]
+        # `"false"`, as an environment gives it, applied it.
+        for given in ("false", 1):
+            with pytest.raises(FennecError, match=f"^migrate is true or false: {json.dumps(given)}$"):
+                client.schema(v2, migrate=given)
+        with pytest.raises(SchemaError):
+            client.schema(v2, migrate=None)
         # Asked, it is added: the code owns the schema.
         out = client.schema(v2, migrate=True)
         assert out["statements"] == [f"alter collection {name} add field at timestamp"]

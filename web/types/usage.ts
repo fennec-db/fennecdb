@@ -32,6 +32,7 @@ import {
   type Json,
   type Point,
   type Row,
+  type SendOptions,
   type Sparse,
   type Statements,
   type Timestamp,
@@ -511,6 +512,26 @@ export async function remote() {
   void local.batch([42]);
   await http.run('put articles {title: $1}', ['a'], { idempotencyKey: 'k2' });
   expect<FennecHttp<Schema>>(http.withIdempotencyKey('k3'));
+  // How a statement is sent, and nothing a builder's write says for itself:
+  // two interfaces of one name were one, and `run` took them all.
+  const sending: SendOptions = { idempotencyKey: 'k4', wait: 100, signal: new AbortController().signal };
+  expect<client.SendOptions>(sending);
+  await http.run('del articles where id = 1 require 1', [], sending);
+  // @ts-expect-error -- a require is written in the statement
+  void http.run('del articles where id = 1', [], { require: 1 });
+  // @ts-expect-error -- and so is what it answers
+  void http.batch(['del articles where id = 1'], { returning: true });
+  // A builder's write takes a key and a signal of its own; a held one is an
+  // update or a delete.
+  await articles.insert({ title: 'a' }, { idempotencyKey: 'k5', signal: sending.signal });
+  await articles.insertNew({ title: 'a' }, { idempotencyKey: 'k6', signal: sending.signal });
+  await articles.upsert({ title: 'a' }, { year: 1 }, { idempotencyKey: 'k7', signal: sending.signal });
+  await articles.where('id', 1).update({ year: 1 }, sending);
+  await articles.where('id', 1).delete(sending);
+  // @ts-expect-error -- a put waits for nothing
+  void articles.insert({ title: 'a' }, { wait: 100 });
+  // An executor written for the wait and the signal alone is one still.
+  from('articles').bind((sql: string, params: unknown[], held?: { wait?: number; signal?: AbortSignal }) => [sql, params, held]);
   expect<number | null>(http.seq);
 
   // `@fennecdb/web/client`: the same classes and builder, no engine.

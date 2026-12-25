@@ -90,6 +90,10 @@ tool that writes lines to a topic, as above; a webhook:</p>
 <pre data-lang="bash">python -m fennecdb.relay http://127.0.0.1:8080 --consumer search \
   --to https://indexer.internal/hook
 </pre>
+<p>A relay is one consumer's and hands its writes to one place: a second
+<code>--consumer</code> or <code>--to</code> is refused, as is an address that
+is no http(s) URL, before the server is asked for anything. For another
+webhook, start another relay under a consumer of its own.</p>
 </details>
 
 <h2>Delivery and replay</h2>

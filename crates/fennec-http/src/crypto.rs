@@ -1172,12 +1172,32 @@ pub mod freed {
     #[global_allocator]
     static LOOKING: Looking = Looking;
 
+    /// The sources a look is made from. `openapi`'s tests read every source
+    /// of this crate, on threads of their own, and let each go: a look for
+    /// text one of these held found that block, once in some forty runs of
+    /// the lib tests, and called it a secret left behind.
+    const SOURCES: [&str; 3] = [
+        include_str!("crypto.rs"),
+        include_str!("hooks.rs"),
+        include_str!("tenant_hooks.rs"),
+    ];
+
     /// How many blocks of bytes handed back while `f` ran, on any thread,
-    /// held `secret`: 0 where every holder wiped it as it let it go.
+    /// held `secret`: 0 where every holder wiped it as it let it go. What is
+    /// sought stands in no source ([`SOURCES`]): a byte of it is an escape
+    /// there.
     pub fn holding(secret: &[u8], f: impl FnOnce()) -> usize {
         assert!(
             (1..=MOST).contains(&secret.len()),
             "a secret of 1 to 64 bytes"
+        );
+        let stands = |s: &&str| {
+            let mut at = s.as_bytes().windows(secret.len());
+            at.any(|w| super::ct_eq(w, secret))
+        };
+        assert!(
+            !SOURCES.iter().any(stands),
+            "a source file holds what this look seeks: write a byte of it as an escape"
         );
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         struct Off;
