@@ -258,7 +258,8 @@ fn installed(
     body: &mut dyn std::io::Read,
     len: u64,
 ) -> Result<Response, Refused> {
-    proposed(req)
+    in_its_body(req)
+        .and_then(|_| proposed(req))
         .and_then(|id| tenants.import_from(t, body, len, id))
         .and_then(|id| tenants.get(t).map(|tenant| (tenant, id)))
         .map(|(tenant, id)| {
@@ -280,6 +281,46 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
 
     let segs = req.segments();
     let result = match (req.method, &segs[1..]) {
+        // What a change that reads neither was sent in its body or in its
+        // query string was passed over, and the change made: a schema or a
+        // quota with a create is a router's, and the tenant ran on without
+        // either; a thaw naming its move in a body ended whichever move's
+        // freeze held the tenant.
+        (Method::Put, ["tenants", t]) if !bare(req) => Err(Refused(
+            400,
+            format!(
+                "`PUT /_admin/tenants/{t}` takes no query string and no body: the schema goes to \
+                 POST /_admin/tenants/{t}/schema, the quota to PUT /_admin/tenants/{t}/quota"
+            ),
+        )),
+        (Method::Delete, ["tenants", t]) if !bare(req) => Err(Refused(
+            400,
+            format!(
+                "`DELETE /_admin/tenants/{t}` takes no query string and no body: \
+                 POST /_admin/tenants/{t}/reclaim deletes the file of the instances it names"
+            ),
+        )),
+        (Method::Post, ["tenants", t, "thaw"]) if !bare(req) => Err(Refused(
+            400,
+            format!(
+                "`POST /_admin/tenants/{t}/thaw` takes no query string and no body: the move \
+                 whose freeze it ends is the one `{}` names",
+                instance::HEADER
+            ),
+        )),
+        (Method::Delete, ["tenants", t, "hooks", h]) if !bare(req) => Err(Refused(
+            400,
+            format!(
+                "`DELETE /_admin/tenants/{t}/hooks/{h}` takes no query string and no body: it \
+                 takes the hook away with every secret of it"
+            ),
+        )),
+        // The rest are told in their bodies, one added later among them.
+        // `query` reads, and passes over what it does not know, as
+        // `/query` does.
+        (m, path) if m != Method::Get && path.last() != Some(&"query") && !req.query.is_empty() => {
+            in_its_body(req).map(|_| Response::empty(204))
+        }
         (Method::Get, ["stats"]) => Ok(stats(tenants, cfg)),
         (Method::Get, ["open"]) => Ok(open(tenants)),
         (Method::Get, ["tenants"]) => Ok(names(tenants)),
@@ -325,22 +366,6 @@ pub fn handle(tenants: &Tenants, cfg: &Config, req: &Request) -> Response {
                 s.install(t, &req.body, open).map(|v| hooked(t, None, v))
             })
             .map(|body| Response::json(200, body)),
-        // Said in its body, a schema or a quota is a router's create's, and
-        // was passed over here: the tenant ran on without either.
-        (Method::Put, ["tenants", t]) if !bare(req) => Err(Refused(
-            400,
-            format!(
-                "`PUT /_admin/tenants/{t}` takes no query string and no body: the schema goes to \
-                 POST /_admin/tenants/{t}/schema, the quota to PUT /_admin/tenants/{t}/quota"
-            ),
-        )),
-        (Method::Delete, ["tenants", t]) if !bare(req) => Err(Refused(
-            400,
-            format!(
-                "`DELETE /_admin/tenants/{t}` takes no query string and no body: \
-                 POST /_admin/tenants/{t}/reclaim deletes the file of the instances it names"
-            ),
-        )),
         // The lineage the tenant's history is of, which a router binds its
         // read replicas to.
         (Method::Put, ["tenants", t]) => {
@@ -546,15 +571,38 @@ pub fn schema_description(fennecql: &str) -> Result<String, String> {
 }
 
 /// Whether `req` says nothing past its path and its headers: no query
-/// string, and no body but the `{}` some HTTP libraries send with every
-/// request. Asked by a call that reads neither before it does anything: a
-/// condition written there, a `dry_run` or the file meant, was passed over
-/// and the file deleted, or the replica promoted, whichever it was.
+/// string, and no body but the `{}` or the `null` some HTTP libraries send
+/// with every request. Asked by a call that reads neither before it does
+/// anything: a condition written there, a `dry_run` or the file meant, was
+/// passed over and the file deleted, or the replica promoted, whichever it
+/// was.
 pub(crate) fn bare(req: &Request) -> bool {
     let text = String::from_utf8_lossy(&req.body);
     req.query.is_empty()
-        && (text.trim().is_empty()
+        && (says_nothing(&text)
             || fennec_core::json::parse_object(&text).is_ok_and(|members| members.is_empty()))
+}
+
+/// Whether a body is empty, or the `null` a library sends for none.
+fn says_nothing(body: &str) -> bool {
+    matches!(body.trim(), "" | "null")
+}
+
+/// Refuses a query string on a change that is told in its body: a
+/// promotion's `?lineage=` and its `?dry_run=1`, a freeze's `?hold=true`,
+/// was passed over, and the change made without it.
+fn in_its_body(req: &Request) -> Result<(), Refused> {
+    match req.query.first() {
+        None => Ok(()),
+        Some((name, _)) => Err(Refused(
+            400,
+            format!(
+                "`{} {}` takes no query string, not `{name}`: what it is told goes in its body",
+                req.method.name(),
+                req.path
+            ),
+        )),
+    }
 }
 
 /// The identity a router proposes for the file its call makes or changes
@@ -573,17 +621,19 @@ fn proposed(req: &Request) -> Result<Option<u64>, Refused> {
 /// promotion: none of an empty one, as a router from before a member says
 /// nothing. Each says what the call is held to, so one of another kind is
 /// refused: dropped, a `lineage` that was a number promoted a copy of
-/// another tenant. One that is `null` is none given, as a router sends for
-/// a lineage it does not know. A member this node does not know is passed
-/// over: a router is upgraded before its nodes, and a move or a failover
-/// must not stop half way at one that reads less than it is sent.
+/// another tenant. One that is `null` is none given, whichever it is, as a
+/// router sends for a lineage it does not know. A member this node does not
+/// know is passed over: a router is upgraded before its nodes, and a move or
+/// a failover must not stop half way at one that reads less than it is sent.
 fn members(body: &[u8]) -> Result<Vec<(String, Value)>, Refused> {
     let text = String::from_utf8_lossy(body);
-    if text.trim().is_empty() {
+    if says_nothing(&text) {
         return Ok(Vec::new());
     }
-    fennec_core::json::parse_object(&text)
-        .map_err(|e| Refused(400, format!("the body is not a JSON object: {e}")))
+    let mut members = fennec_core::json::parse_object(&text)
+        .map_err(|e| Refused(400, format!("the body is not a JSON object: {e}")))?;
+    members.retain(|(_, v)| !v.is_null());
+    Ok(members)
 }
 
 /// Whether a freeze's body asks it to leave another's freeze as it is
@@ -593,7 +643,6 @@ fn holds(body: &[u8]) -> Result<bool, Refused> {
     for (k, v) in members(body)? {
         match (k.as_str(), v) {
             ("hold", Value::Bool(b)) => hold = b,
-            ("hold", Value::Null) => {}
             ("hold", _) => return Err(Refused(400, "`hold` is true or false".into())),
             _ => {}
         }
@@ -652,10 +701,9 @@ fn from(body: &[u8]) -> Result<FollowBody, Refused> {
     for (k, v) in members(body)? {
         match (k.as_str(), v) {
             ("from", Value::Text(url)) => from = Some(url),
-            ("lineage", v) => lineage = lineage_in(v)?,
+            ("lineage", v) => lineage = Some(lineage_in(v)?),
             ("instances", v) => named = Some(instance::ids_of(v).map_err(|e| Refused(400, e))?),
             ("reader", Value::Bool(b)) => reader = b,
-            (_, Value::Null) => {}
             ("from", _) => return Err(Refused(400, "`from` is a URL, a text".into())),
             ("reader", _) => return Err(Refused(400, "`reader` is true or false".into())),
             _ => {}
@@ -664,15 +712,13 @@ fn from(body: &[u8]) -> Result<FollowBody, Refused> {
     Ok((from, lineage, named, reader))
 }
 
-/// A body's `"lineage": "<8 hex>"`, `null` none given.
-fn lineage_in(v: Value) -> Result<Option<u32>, Refused> {
+/// A body's `"lineage": "<8 hex>"`.
+fn lineage_in(v: Value) -> Result<u32, Refused> {
     let said = match v {
-        Value::Null => return Ok(None),
         Value::Text(l) => crate::replication::parse_lineage(&l),
         _ => None,
     };
-    said.map(Some)
-        .ok_or_else(|| Refused(400, "`lineage` is 8 hex digits".into()))
+    said.ok_or_else(|| Refused(400, "`lineage` is 8 hex digits".into()))
 }
 
 /// A promotion's body: the lineage the tenant is of (`"lineage": "<8
@@ -683,7 +729,7 @@ fn expected(body: &[u8]) -> Result<crate::tenants::Expected, Refused> {
     let mut want = crate::tenants::Expected::default();
     for (k, v) in members(body)? {
         match (k.as_str(), v) {
-            ("lineage", v) => want.lineage = lineage_in(v)?,
+            ("lineage", v) => want.lineage = Some(lineage_in(v)?),
             ("history", Value::Text(h)) if h.len() == 16 => {
                 want.history = Some(
                     u64::from_str_radix(&h, 16)

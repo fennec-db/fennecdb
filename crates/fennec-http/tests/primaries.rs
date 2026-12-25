@@ -756,7 +756,7 @@ fn a_promotion_and_a_follow_drop_no_check_they_are_sent() {
         "`reader` is true or false",
     );
     assert!(!follows(), "a follow refused was made");
-    let more = r#","lineage":null,"reader":null,"later":{"n":1}"#;
+    let more = r#","lineage":null,"reader":null,"instances":null,"later":{"n":1}"#;
     let r = admin(
         copy.port,
         "POST",
@@ -773,7 +773,7 @@ fn a_promotion_and_a_follow_drop_no_check_they_are_sent() {
     let r = admin(copy.port, "POST", "/_admin/tenants/acme/promote", other);
     assert_eq!(r.status, 409, "{}", r.body);
     assert!(follows(), "a promotion refused was made");
-    let more = r#"{"lineage":null,"later":true}"#;
+    let more = r#"{"lineage":null,"history":null,"force":null,"later":true}"#;
     let r = admin(copy.port, "POST", "/_admin/tenants/acme/promote", more);
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(!follows());
