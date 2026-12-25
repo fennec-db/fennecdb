@@ -142,21 +142,19 @@
 # one list, and a part written as two functions to having both).
 #
 # Not driven, each for its reason (compatibility.md says the same):
-# `token_expired` and a seed sent in parts (#665) are the sync client's,
-# the native library's and the browser module's, neither in the release's
-# tarball nor reachable from a shell -- an old client against a new server
-# is T4's; an archive cut from a copy of the other release, restored to a
-# moment by the times that copy kept, is driven by no case (b's archivers
-# follow a primary; a1b, a2b and i2 hold a 1.x copy's times by
-# `/_changes`); a
-# replica's follow record synced before the follow is answered is e's only
-# as far as a graceful restart reads the copy's role the old node wrote,
-# its durability under a kill being the power-cut rig's; a page's store
-# sealed as version 2, which 0.2.0's web client refuses, is the
-# browser module's, not in the machine's tarball; a record 0.2.0's server
-# makes again at a place a kill left, beside this tree's `<file>.times`, is
-# the power-cut rig's (i2 stops each server gracefully); OP_MARK, REC_SPILL
-# and REC_LAND as FORMAT says.
+# `token_expired` and a seed sent in parts (#665) are the sync client's, the
+# native library's and the browser module's, neither in the release's tarball
+# nor reachable from a shell -- an old client against a new server is T4's; an
+# archive cut from a copy of the other release, restored to a moment by the
+# times that copy kept, is driven by no case (b's archivers follow a primary;
+# a1b, a2b and i2 hold a 1.x copy's times by `/_changes`); a replica's follow
+# record synced before the follow is answered is e's only as far as a graceful
+# restart reads the copy's role the old node wrote, its durability under a
+# kill being the power-cut rig's; a page's store sealed as version 2, which
+# 0.2.0's web client refuses, is the browser module's, not in the machine's
+# tarball; a record 0.2.0's server makes again at a place a kill left, beside
+# this tree's `<file>.times`, is the power-cut rig's (i2 stops each server
+# gracefully); OP_MARK, REC_SPILL and REC_LAND as FORMAT says.
 #
 # FORMAT holds every record kind, type tag and op of the tree (every
 # REC_*, TAG_* and OP_* `u8` constant of crates/fennec-core/src, whatever
