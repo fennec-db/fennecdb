@@ -18,20 +18,21 @@
 //!
 //! A tenant whose copy on the node no longer leads from its archive's place
 //! -- restored there to an earlier moment, or another tenant made under the
-//! name -- would land its writes among changes of the same numbers. Its
-//! archive so far is moved aside, to `<root>/<tenant>.<history, hex>/`, and a
-//! new one begins with the node's image: neither line of history is lost. A
-//! restore to a moment takes the line that began last by then, so the old
-//! line answers for the time before the new began; `verify`, `prune` and the
-//! images taken here see every line. A single database's archive refuses
-//! such a primary instead ([`crate::archive::Took::Diverged`]).
+//! name -- would land its writes among changes of the same numbers, or go on
+//! from another tenant's last. Its archive so far is moved aside, to
+//! `<root>/<tenant>.<history, hex>/`, and a new one begins with the node's
+//! image: neither line of history is lost. A restore to a moment takes the
+//! line that began last by then, so the old line answers for the time before
+//! the new began; `verify`, `prune` and the images taken here see every
+//! line. A single database's archive refuses such a primary instead
+//! ([`crate::archive::Took::Diverged`]).
 //!
 //! A root follows one node: `<root>/archiving.node` holds the address
 //! (its host and port) of the node its archiver followed, and an archiver
 //! given another is refused before it connects ([`NodeArchive::bind_node`],
-//! [`bucket::NodeMoved`]) -- another node's tenant of a name the root
-//! holds, ahead of its archive's end, would be taken as that archive going
-//! on -- unless told the node moved.
+//! [`bucket::NodeMoved`]) -- another node's tenants of the names the root
+//! holds would each move that archive aside and begin one of their own, two
+//! nodes in one root -- unless told the node moved.
 //!
 //! ```text
 //! <root>/archiving.lock          held while an archiver writes the root
@@ -65,6 +66,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Where a root records the node it follows: [`NodeArchive::bind_node`].
 pub const NODE_FILE: &str = "archiving.node";
+
+/// What an archiver of the root holds as it writes there: `NodeArchive`'s
+/// lock, of the name `archiving`.
+pub(crate) const LOCK_FILE: &str = "archiving.lock";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -129,6 +134,78 @@ pub fn root_lines(root: &Path) -> io::Result<Vec<Line>> {
         ));
     }
     Ok(lines)
+}
+
+/// Refuses a root begun in one database's archive, before anything of a
+/// root is made there -- its lock file too, which that archive is refused
+/// beside (`Archive::history`): its tenants' directories stood among the
+/// images of a database none of them is. A root is told by the node it
+/// follows ([`NODE_FILE`]) or by a line, and gone on with whatever stands
+/// beside them.
+fn no_databases(root: &Path) -> io::Result<()> {
+    if root.join(NODE_FILE).exists() || !lines(root)?.is_empty() {
+        return Ok(());
+    }
+    match crate::archive::one_databases_file(root)? {
+        Some(file) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "{}: one database's archive (`{file}`): a node's root is a directory of its own",
+                root.display()
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Holds a root to the key it is given, or to none, before anything is
+/// written there or the node is dialled, as one database's archive is held
+/// to its own (`Archive::alike`), and a bucket's root (`Line::open`). Gone
+/// on with, a sealed root whose archiver lost its key had each tenant it
+/// knew "left as it is" and every new one written in the clear; a plain one
+/// given a key, or a sealed one given another, sealed the new ones apart
+/// from the rest; and no one key verified the root after.
+///
+/// With no key, one line sealed refuses it. With one, a line that opens is
+/// enough: a root is sealed whole or not at all, so the key is the root's,
+/// and a line of it that does not open -- damaged, or written under what
+/// this now refuses -- is its tenant's alone, left as it is and said as the
+/// node is followed, the rest going on.
+fn held_to_key(root: &Path, key: Option<&Key>) -> io::Result<()> {
+    let refused = |why: String| {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {why}", root.display()),
+        ))
+    };
+    let mut unopened: Option<io::Error> = None;
+    for line in lines(root)? {
+        let archive = line.archive(key);
+        if key.is_none() {
+            // One that does not read is its tenant's, as above.
+            if let Some(file) = archive.and_then(|a| a.sealed()).ok().flatten() {
+                return refused(format!(
+                    "a sealed root ({}): give the key it was sealed with (--key-file)",
+                    file.display()
+                ));
+            }
+            continue;
+        }
+        match archive.and_then(|a| a.opens()) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => {
+                unopened.get_or_insert(e);
+            }
+        }
+    }
+    match unopened {
+        Some(e) => refused(format!(
+            "the key given opens none of the archives there, and a node's root is sealed whole \
+             or not at all: {e}"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The tenants archived under a root, by name: the lines followed.
@@ -231,6 +308,9 @@ impl NodeArchive {
     pub fn new(root: impl AsRef<Path>, key: Option<Key>) -> io::Result<NodeArchive> {
         let root = root.as_ref().to_path_buf();
         let made = !root.is_dir();
+        if !made {
+            no_databases(&root)?;
+        }
         fennec_core::fs::create_dir_private(&root)?;
         // Its name durable once, at the start: lost to a crash, every
         // tenant's archive went with it. A tenant's own directory is synced
@@ -241,6 +321,7 @@ impl NodeArchive {
         }
         let held = fennec_abi::lock::hold(root.join("archiving"))
             .map_err(|e| io::Error::other(format!("{}: {e}", root.display())))?;
+        held_to_key(&root, key.as_ref())?;
         let parent = Arc::default();
         let mut tenants = BTreeMap::new();
         for (name, dir) in tenant_dirs(&root)? {

@@ -176,9 +176,9 @@ pub(crate) fn node_of(url: &str) -> String {
 /// followed: `by` -- the generation of a bucket's root that put its last
 /// `.start`, or a directory's record of its node -- followed the node at
 /// `was`, and this archiver was given the node at `now`. Another node's
-/// tenant of a name the root holds, ahead of its line's end, would be
-/// taken as that line going on (`Took::judge`), one line then holding two
-/// databases. Told the node moved (`NodeArchiving::node_moved`,
+/// tenants would take the place of the ones the root holds: each of a name
+/// it holds a line of its own, that one's ended (`Took::judge`), the rest
+/// noted gone. Told the node moved (`NodeArchiving::node_moved`,
 /// `NodeArchive::bind_node`), the archiver goes on.
 #[derive(Debug)]
 pub struct NodeMoved {
@@ -202,10 +202,11 @@ impl std::fmt::Display for NodeMoved {
         write!(
             f,
             "{} followed {was}, and {this} was given the node at {}: a root follows one node, \
-             and another node's tenant of a name the root holds would be taken as that tenant's \
-             line going on. Nothing was archived{ended}. Give the address the root's archivers \
-             have named, or, where that node now answers at {} (moved, or named anew), stop every \
-             archiver of the node and start one with --node-moved until it holds the root",
+             and another node's tenants would take the place of those it holds, their lines \
+             ended or noted gone. Nothing was archived{ended}. Give the address the root's \
+             archivers have named, or, where that node now answers at {} (moved, or named anew), \
+             stop every archiver of the node and start one with --node-moved until it holds the \
+             root",
             self.by, self.now, self.now
         )
     }

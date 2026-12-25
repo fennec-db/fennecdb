@@ -1636,14 +1636,17 @@ fn an_archive_is_written_sealed_or_plain_as_it_is() {
             match sealed {
                 true => assert!(
                     e.starts_with(&format!("{}", arch.display()))
-                        && e.ends_with(": sealed; give the key it was sealed with (--key-file)"),
+                        && e.ends_with(
+                            ": sealed; give the key it was sealed with (--key-file, or a server's \
+                             --archive-key-file)"
+                        ),
                     "{e}"
                 ),
                 false => assert_eq!(
                     e,
                     format!(
                         "{}: not sealed, and a key was given: an archive is sealed whole or not \
-                         at all, so a sealed one goes into a directory of its own",
+                         at all, so make a directory of its own (mkdir) for a sealed one",
                         arch.display()
                     )
                 ),
@@ -1847,8 +1850,8 @@ fn not_led(p: &Primary, arch: &Path, end: u64) {
         e.to_string(),
         format!(
             "the primary is at change {} on a history that does not lead from this archive's \
-             change {end}: it was restored to an earlier moment, or is another database; back \
-             it up into a directory of its own",
+             change {end}: it was restored to an earlier moment, or is another database; make a \
+             directory of its own (mkdir) and back it up into that",
             p.seq()
         )
     );
@@ -1929,6 +1932,34 @@ fn a_backup_into_an_archive_goes_on_from_its_end() {
         not_led(&q, arch, end);
     }
 
+    // A replica of the primary promoted, the archive gone on to it, and the
+    // old primary still up, writing its own: that one's image would stand
+    // among the new one's writes, and a restore lay them over it. The
+    // archive's last image is on the history the old primary is on still,
+    // but the new one's writes go past it, so it says nothing of the end.
+    let (at, promoted) = (d.join("old.fennec"), d.join("promoted.fennec"));
+    std::fs::copy(&file, &at).unwrap();
+    let old = primary(&at, replication::DEFAULT_BUFFER);
+    let two = d.join("two");
+    let a = archiver(&two, &old.url);
+    first_image(&two);
+    old.exec("put c {x: 300}");
+    archived(&two, old.seq());
+    a.finish();
+    std::fs::copy(&at, &promoted).unwrap();
+    let new = primary(&promoted, replication::DEFAULT_BUFFER);
+    let a = archiver(&two, &new.url);
+    for i in 0..4 {
+        new.exec(&format!("put c {{x: {}}}", 301 + i));
+    }
+    archived(&two, new.seq());
+    a.finish();
+    assert_eq!(files(&two, "image-"), 1);
+    for i in 0..5 {
+        old.exec(&format!("put c {{x: {}}}", 400 + i));
+        not_led(&old, &two, new.seq());
+    }
+
     // The database opened again on a history of its own from its end, twice
     // over: its nightly backup goes on, the archive's `history` a fork
     // behind the image before it.
@@ -1948,6 +1979,29 @@ fn a_backup_into_an_archive_goes_on_from_its_end() {
         }
         last = copy;
     }
+}
+
+/// What of an archive does not read refuses the backup into it by its own
+/// name, as `verify` names it: a `history` cut short said "corrupt: history
+/// record", of which archive a nightly job's log did not say.
+#[test]
+fn a_damaged_history_is_named_by_the_backup_it_refuses() {
+    let d = dir("history-named");
+    let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x int)");
+    let arch = d.join("archive");
+    let a = archiver(&arch, &p.url);
+    archived(&arch, p.seq());
+    a.finish();
+    let history = arch.join("history");
+    let bytes = std::fs::read(&history).unwrap();
+    std::fs::write(&history, &bytes[..bytes.len() - 1]).unwrap();
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    let e = archive::backup(&upstream, &arch, None).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!("{}: corrupt: history record", history.display())
+    );
 }
 
 /// A copy is written beside its file at the file's whole name and a suffix

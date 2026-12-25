@@ -350,8 +350,6 @@ fn ended(took: io::Result<()>, synced: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// A file of the other kind than the archive: a sealed one with no key, or
-/// a plain one where the archive is sealed.
 /// A restore's refusal of a write between its image and its stop that no
 /// segment holds ([`Archive::plan`], and `assemble_into` as it copies).
 fn lacks(want: u64, image: u64, stop: u64) -> io::Error {
@@ -361,10 +359,16 @@ fn lacks(want: u64, image: u64, stop: u64) -> io::Error {
     ))
 }
 
+/// The flags a sealed archive's key is given with, as its refusals name
+/// them: the shell's, and the one a server reads its own archive's with.
+pub(crate) const KEY_FLAGS: &str = "--key-file, or a server's --archive-key-file";
+
+/// A file of the other kind than the archive: a sealed one with no key, or
+/// a plain one where the archive is sealed.
 fn mixed(path: &Path, sealed: bool) -> io::Error {
     corrupt(match sealed {
         true => format!(
-            "{}: sealed; give the key it was sealed with (--key-file)",
+            "{}: sealed; give the key it was sealed with ({KEY_FLAGS})",
             path.display()
         ),
         false => format!("{}: not sealed, where the archive is", path.display()),
@@ -1869,16 +1873,15 @@ impl Archive {
     /// what is there first, by the head of `history`, or of the newest image
     /// where there is none ([`Self::alike`]): with no look at the images, an
     /// archiver given no key wrote a sealed archive's rows in the clear
-    /// beside its backups, and no restore read either after.
+    /// beside its backups, and no restore read either after. A node's root
+    /// is refused before that ([`Self::no_root`]).
     fn history(&self) -> io::Result<Option<History>> {
+        self.no_root()?;
         let path = self.dir.join("history");
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if let Some(&(seq, time)) = self.images()?.last() {
-                    let path = self.image_path(seq, time);
-                    let mut head = Vec::new();
-                    (File::open(&path)?.take(seal::HEAD_MAX as u64)).read_to_end(&mut head)?;
+                if let Some((path, head)) = self.kind()? {
                     self.alike(&path, &head)?;
                 }
                 return Ok(None);
@@ -1887,7 +1890,78 @@ impl Archive {
         };
         self.alike(&path, &bytes)?;
         let plain = self.opened(&path, bytes, Role::History, 0, 0)?;
-        (History::decode(&plain).map(Some)).map_err(|e| corrupt(e.to_string()))
+        (History::decode(&plain).map(Some)).map_err(|e| corrupt(format!("{}: {e}", path.display())))
+    }
+
+    /// The file that says whether the archive is sealed, and how it begins:
+    /// its `history`, or its newest image where it has none. `None` where it
+    /// holds neither.
+    fn kind(&self) -> io::Result<Option<(PathBuf, Vec<u8>)>> {
+        let head = |path: PathBuf| -> io::Result<Option<(PathBuf, Vec<u8>)>> {
+            let mut head = Vec::new();
+            match File::open(&path) {
+                Ok(f) => f.take(seal::HEAD_MAX as u64).read_to_end(&mut head)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            Ok(Some((path, head)))
+        };
+        if let Some(said) = head(self.dir.join("history"))? {
+            return Ok(Some(said));
+        }
+        match self.images()?.last() {
+            Some(&(seq, time)) => head(self.image_path(seq, time)),
+            None => Ok(None),
+        }
+    }
+
+    /// The file of the archive that says it is sealed, if it is: what a
+    /// node's root given no key is held to ([`NodeArchive::new`]).
+    ///
+    /// [`NodeArchive::new`]: crate::node_archive::NodeArchive::new
+    pub(crate) fn sealed(&self) -> io::Result<Option<PathBuf>> {
+        let said = self.kind()?;
+        Ok(said.and_then(|(path, head)| seal::is_sealed(&head).then_some(path)))
+    }
+
+    /// Whether what the archive holds opens with its key, read as little as
+    /// says so, nothing written: `false` where it holds nothing yet, the
+    /// refusal of what does not open. What a node's root given a key is held
+    /// to, one line of it opening enough.
+    pub(crate) fn opens(&self) -> io::Result<bool> {
+        if self.history()?.is_some() {
+            return Ok(true);
+        }
+        match self.images()?.last() {
+            Some(&(seq, time)) => self.image_history(seq, time).map(|_| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Refuses one database's archive in a node's root, whose tenants'
+    /// archives are each in a directory of their own: written into the root
+    /// itself, a backup was read by no `--tenants` command, and `verify
+    /// --tenants` went on saying every one of them whole. A bucket's prefix
+    /// refuses it too (`bucket_line::Line::open_or_make`), and a root begun
+    /// in one database's archive is refused the other way round
+    /// ([`one_databases_file`]).
+    fn no_root(&self) -> io::Result<()> {
+        if self.tenant.is_some() {
+            return Ok(());
+        }
+        for mark in [
+            crate::node_archive::NODE_FILE,
+            crate::node_archive::LOCK_FILE,
+        ] {
+            if self.dir.join(mark).exists() {
+                return Err(corrupt(format!(
+                    "{}: a node's root (`{mark}`), its tenants' archives each in a directory of \
+                     its own there: one database's archive goes into another directory",
+                    self.dir.display()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the file at `path`, which begins with `head`, is sealed as
@@ -1897,7 +1971,7 @@ impl Archive {
             (true, None) => Err(mixed(path, true)),
             (false, Some(_)) => Err(corrupt(format!(
                 "{}: not sealed, and a key was given: an archive is sealed whole or not at \
-                 all, so a sealed one goes into a directory of its own",
+                 all, so make a directory of its own (mkdir) for a sealed one",
                 self.dir.display()
             ))),
             _ => Ok(()),
@@ -1930,10 +2004,14 @@ impl Archive {
         {
             return Ok(());
         }
+        // `fennec backup` makes a file of a name with nothing at it, where
+        // `fennec archive` makes a directory: told of "a directory of its
+        // own" alone, a user named one, had a file, and was refused the
+        // next night.
         Err(io::Error::other(format!(
             "the primary is at change {seq} on a history that does not lead from this \
              archive's change {end}: it was restored to an earlier moment, or is another \
-             database; back it up into a directory of its own"
+             database; make a directory of its own (mkdir) and back it up into that"
         )))
     }
 
@@ -2778,7 +2856,7 @@ impl Archive {
         // share -- leaves `.saving` whole and done, which the open finishes
         // as a swap's image; at `<stem>.restoring`, which no open looked at,
         // the next open made an empty database beside it.
-        let tmp = side_of(&out, "restoring")?;
+        let tmp = side_of(&out, RESTORING)?;
         let (r, file) = self.assemble_into(&tmp, plan, let_go)?;
         Ok(Restoring {
             given,
@@ -3812,19 +3890,47 @@ pub fn backup_from(upstream: &Upstream) -> io::Result<Taking> {
 }
 
 /// `<out>.<suffix>`, what a copy is written at before it is renamed over
-/// `out`: what a cut left there let go of, and said; one with a lock file
+/// `out`: what a copy cut before this one left there let go of, and said
+/// here alone, the shell's refusals leaving it to this; one with a lock file
 /// beside it, which is a database a user named so
 /// (`fennec_core::fs::remove_left`), kept and the copy refused.
 fn side_of(out: &Path, suffix: &str) -> io::Result<PathBuf> {
     let side = fennec_core::fs::beside(out, suffix);
     if let Some(left) = fennec_core::fs::remove_left(&side) {
-        let said = left.said(&out.display());
         if left.kept {
+            let said = left.said(&out.display());
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, said));
         }
-        fennec_http::log!("{said}");
+        let whose = match suffix {
+            RESTORING => "a restore's",
+            _ => "a backup's",
+        };
+        fennec_http::log!(
+            "{}: {whose} file, cut before it was done ({} bytes): written anew",
+            side.display(),
+            left.bytes
+        );
     }
     Ok(side)
+}
+
+/// The names a copy is written at beside its file ([`side_of`]).
+const RESTORING: &str = "restoring";
+const COPYING: &str = "copying";
+
+/// The first file of one database's archive in `dir`, by name, if any: what
+/// a node's root is not begun beside.
+pub(crate) fn one_databases_file(dir: &Path) -> io::Result<Option<String>> {
+    let mut found: Option<String> = None;
+    for e in fs::read_dir(dir)? {
+        let name = e?.file_name().to_string_lossy().into_owned();
+        let of_one =
+            name == "history" || image_name(&name).is_some() || segment_name(&name).is_some();
+        if of_one && found.as_ref().is_none_or(|f| name < *f) {
+            found = Some(name);
+        }
+    }
+    Ok(found)
 }
 
 /// [`backup`]'s second half: the image `taking` holds, taken into `out`.
@@ -3870,7 +3976,7 @@ pub fn backup_into(taking: Taking, out: &Path, key: Option<&Key>) -> io::Result<
         // removed `app.tmp`, a file of the user's, another server's
         // database among them, and one into `app.sealed` beside it wrote
         // the same side file.
-        let tmp = side_of(out, "copying")?;
+        let tmp = side_of(out, COPYING)?;
         let f = fennec_core::fs::create_like(&tmp, out)?;
         let written = (|| -> io::Result<()> {
             match frames {
@@ -4006,7 +4112,7 @@ pub fn unseal_into_by(
     // refuses -- a backup's image and its records read whole cut between
     // two records -- then `.saving`, done, which it finishes where a cut in
     // the rename left the name gone.
-    let tmp = side_of(out, "restoring")?;
+    let tmp = side_of(out, RESTORING)?;
     let mut f = fennec_core::fs::create_like(&tmp, out)?;
     write(&mut f)?;
     #[cfg(test)]

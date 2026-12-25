@@ -45,10 +45,10 @@ usage: fennec archive <primary> <archive-dir | s3://bucket/prefix> [--token <t>]
   until interrupted; starts with a base image, and takes one of its own end
   every --image-every (1h unless given) without asking the primary, so a
   restore replays at most that much; with --keep, lets go of what no
-  restore within it needs. A primary on a history that does not lead from
-  the archive's end, at or before it -- restored to an earlier moment, or
-  another database -- is refused: its writes would land among the
-  archive's; archive it into a directory of its own.
+  restore within it needs. A primary restored to an earlier moment is
+  refused at or before the archive's end, where its writes would land
+  among the archive's, and another database wherever it stands: an archive
+  holds one; archive it into a directory of its own.
 
   Into a bucket, the archive is a line of objects under the prefix, never
   overwritten, written by one writer at a time: this archiver holds the
@@ -161,9 +161,9 @@ const TENANTS_ARCHIVE: &str = r#"
 
             A root follows one node: an archiver given another address
             than the one the root's last archiver followed archives
-            nothing and exits 2, naming both -- another node's tenant of a
-            name the root holds would be taken as that tenant's line going
-            on.
+            nothing and exits 2, naming both -- another node's tenants
+            would take the place of those the root holds, their lines ended
+            or noted gone.
   --node-moved the node now answers at the address given -- moved, or
             named anew: the root follows it there. Given to one archiver
             started after the move, every other one of the node stopped,
@@ -801,9 +801,10 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // A restore's own file is none of that: where `.restoring` is all that
     // is beside the name, a restore before this one was cut before it was
     // done, and this one writes it anew, as the open's refusal of it says
-    // to ("run the restore again"). Refused here too, a restore killed and
-    // run again exited 2 until given `--force`, the flag that writes over
-    // a database, where the restore before #782 wrote over its file unasked.
+    // to ("run the restore again"), and says so as it does. Refused here
+    // too, a restore killed and run again exited 2 until given `--force`,
+    // the flag that writes over a database, where the restore before #782
+    // wrote over its file unasked.
     let asked = || {
         if force {
             return;
@@ -812,25 +813,18 @@ pub fn main(command: &str, args: &[String]) -> Code {
             there();
         }
         let at = fennec_core::fs::resolved(Path::new(b));
-        let own = match command {
-            "restore" => fennec_core::fs::restore_left_alone(&at),
-            _ => None,
-        };
-        match own {
-            Some((left, bytes)) => eprintln!(
-                "{}: a restore's file, cut before it was done ({bytes} bytes): written anew",
-                left.display()
-            ),
-            None => match fennec_core::fs::finish_swap(&at) {
-                Ok(None) => {}
-                Ok(Some(taken)) => {
-                    eprintln!("{}", taken.said(&b));
-                    there();
-                }
-                Err(e) => fail(&format!(
-                    "fennec {command}: {e}; or give --force to replace what is beside it"
-                )),
-            },
+        if command == "restore" && fennec_core::fs::restore_left_alone(&at).is_some() {
+            return;
+        }
+        match fennec_core::fs::finish_swap(&at) {
+            Ok(None) => {}
+            Ok(Some(taken)) => {
+                eprintln!("{}", taken.said(&b));
+                there();
+            }
+            Err(e) => fail(&format!(
+                "fennec {command}: {e}; or give --force to replace what is beside it"
+            )),
         }
     };
     // The lock comes first where something is at the name -- a file, a

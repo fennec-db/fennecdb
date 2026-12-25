@@ -1296,12 +1296,18 @@ fn a_restore_meets_a_name_a_cut_left_half_swapped() {
     let again = fennec(&["restore", &archive, &out]);
     let said = text(&again.stderr);
     assert_eq!(again.status.code(), Some(0), "{said}");
-    assert!(
-        said.contains(&format!(
+    // One line says it: said by the shell and by the archive both, the
+    // archive's was in the words of a file a process left as it ended.
+    let of_it: Vec<&str> = (said.lines())
+        .filter(|l| l.contains(".restoring"))
+        .collect();
+    assert_eq!(
+        of_it,
+        [format!(
             "{}: a restore's file, cut before it was done ({} bytes): written anew",
             side("restoring"),
             cut.len()
-        )),
+        )],
         "{said}"
     );
     assert!(!Path::new(&side("restoring")).exists());
