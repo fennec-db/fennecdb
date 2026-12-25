@@ -117,11 +117,13 @@ impl Conn {
         self.sent(target, &format!("Idempotency-Key: {key}\r\n"), body)
     }
 
-    /// A `POST` with the header lines `extra`, each ending `\r\n`, answered
-    /// as [`Self::keyed`] is.
+    /// A `POST`, or by the method `target` names before a space, with the
+    /// header lines `extra`, each ending `\r\n`, answered as
+    /// [`Self::keyed`] is.
     fn sent(&mut self, target: &str, extra: &str, body: &str) -> (u16, bool, String) {
+        let (method, target) = target.split_once(' ').unwrap_or(("POST", target));
         let req = format!(
-            "POST {target} HTTP/1.1\r\nHost: localhost\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+            "{method} {target} HTTP/1.1\r\nHost: localhost\r\n{extra}Content-Length: {}\r\n\r\n{body}",
             body.len()
         );
         self.w.write_all(req.as_bytes()).unwrap();
@@ -1181,7 +1183,8 @@ fn refused_beside(
 }
 
 /// A refusal of the request alone reads nothing another write left, and
-/// waits for no fsync: a REST write whose body is no JSON, or sent to a
+/// waits for no fsync: a REST write whose body is no JSON, whose query
+/// string names what its route does not read, or sent to a
 /// path no route takes, routed under the write lock while another write's
 /// fsync is held, is answered then -- it waited for that fsync, which
 /// changes nothing it says.
@@ -1197,6 +1200,12 @@ fn a_refusal_of_the_request_alone_waits_for_no_fsync() {
     for (what, refused, status) in [
         ("a body that is no JSON", ("/pz", "", "{not json"), 400),
         ("a path no route takes", ("/pz/a/b", "", r#"{"n": 2}"#), 404),
+        (
+            "a clause of a write",
+            ("PATCH /pz?n=eq.1&limit=1", "", r#"{"n": 2}"#),
+            400,
+        ),
+        ("a parameter of a post", ("/pz?x=1", "", r#"{"n": 2}"#), 400),
     ] {
         let (early, (made, _, _), (told, _, body)) = refused_beside(&s, first, refused);
         assert!(made < 300, "{what}: the first write {made}");

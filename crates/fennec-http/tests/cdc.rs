@@ -87,16 +87,25 @@ impl Node {
         body: &str,
         extra: &str,
     ) -> Answer {
+        let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+        self.send(method, target, &format!("{auth}{extra}"), body.as_bytes())
+    }
+
+    /// [`Self::call`] by the root, of a body that may be no text.
+    fn call_bytes(&self, method: &str, target: &str, body: &[u8]) -> Answer {
+        let auth = format!("Authorization: Bearer {ROOT}\r\n");
+        self.send(method, target, &auth, body)
+    }
+
+    fn send(&self, method: &str, target: &str, headers: &str, body: &[u8]) -> Answer {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
-        write!(
-            s,
-            "{method} {target} HTTP/1.1\r\nHost: localhost\r\n{auth}{extra}Content-Length: {}\r\n\
-             Connection: close\r\n\r\n{body}",
+        let head = format!(
+            "{method} {target} HTTP/1.1\r\nHost: localhost\r\n{headers}Content-Length: {}\r\n\
+             Connection: close\r\n\r\n",
             body.len()
-        )
-        .unwrap();
+        );
+        s.write_all(&[head.as_bytes(), body].concat()).unwrap();
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         let (head, body) = out.split_once("\r\n\r\n").unwrap();
@@ -466,6 +475,12 @@ fn a_consumer_s_place_is_read_or_refused() {
             let words = format!("{{\"error\":\"{words}\"}}");
             assert_eq!((a.status, a.body), (400, words), "{method} {sent}");
         }
+    }
+    // Bytes that are no text were an empty body, which names no place.
+    for (method, name) in [("POST", "idx"), ("PATCH", "there")] {
+        let a = n.call_bytes(method, &consumer(name), b"\xff\xfe");
+        let words = "{\"error\":\"the body is not UTF-8\"}";
+        assert_eq!((a.status, a.body.as_str()), (400, words), "{method}");
     }
     for (method, name) in [("POST", "idx"), ("PATCH", "there"), ("DELETE", "there")] {
         let asked = format!("{}?since=1", consumer(name));
