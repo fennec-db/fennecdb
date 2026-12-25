@@ -4936,7 +4936,7 @@
    },
    "Freeze": {
     "type": "object",
-    "description": "Left out, a freeze whatever stands.",
+    "description": "Left out, a freeze whatever stands. Open on purpose: a member the node does not know, a newer router's, is passed over; one it knows of another type is refused (400).",
     "properties": {
      "hold": {
       "type": "boolean",
