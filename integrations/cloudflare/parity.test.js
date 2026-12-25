@@ -1,0 +1,1039 @@
+// What a Durable Object's module answers the body of a request
+// (`Fennec.request`, crates/fennec-wasm/src/object.rs) is what fennec-server
+// answers it: one list of requests goes to both, each from the same empty
+// database, and every answer is held to the server's -- the status, the
+// bytes, the change it names (`Fennec-Seq`) and whether it was the one kept
+// for its key (`Idempotent-Replayed`). The module writes its answers with a
+// writer of its own, so this list is what holds the two together: a form of
+// answer, a refusal or a limit either gains is a line here.
+//
+// Bodies are written out rather than made by `JSON.stringify`, which rounds
+// an int past 2^53 and writes 1.0 as 1.
+//
+// Needs the module (`make wasm-object`) and the debug fennec-server (`cargo
+// build -p fennec-server`, or FENNEC_SERVER); skipped without them, and in
+// CI a failure (`make cloudflare-test` builds both).
+
+import { after, before, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Fennec } from '../../web/fennec.js';
+
+const here = (path) => fileURLToPath(new URL(path, import.meta.url));
+const SERVER = process.env.FENNEC_SERVER ?? here('../../target/debug/fennec-server');
+const WASM = here('fennec.wasm');
+const missing = !existsSync(WASM) ? 'fennec.wasm: make wasm-object' : !existsSync(SERVER) ? 'the debug fennec-server: cargo build -p fennec-server' : null;
+if (missing && process.env.CI) throw new Error(`parity.test.js needs ${missing}`);
+const skip = missing ? `needs ${missing}` : false;
+const wasm = missing ? null : new WebAssembly.Module(readFileSync(WASM));
+
+const TOKEN = 'parity-test-server-token';
+const SECRET = 'parity-test-jwt-secret-of-at-least-32-bytes';
+
+const servers = new Set();
+after(() => servers.forEach((s) => s.stop()));
+
+/** A fennec-server over a file of its own, or over the image `file`. */
+async function serve({ extra = [], policy, file } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'fennec-parity-'));
+  writeFileSync(join(dir, 'jwt.secret'), SECRET);
+  if (file) writeFileSync(join(dir, 'data.fennec'), file);
+  if (policy) writeFileSync(join(dir, 'policy.txt'), policy);
+  const args = [
+    '--file', join(dir, 'data.fennec'), '--http', '127.0.0.1:0', '--http-token', TOKEN,
+    '--auth-delay', '0', '--sync', 'off', '--no-checkpoint',
+    ...(policy ? ['--jwt-secret-file', join(dir, 'jwt.secret'), '--policy', join(dir, 'policy.txt')] : []),
+    ...extra,
+  ];
+  const child = spawn(SERVER, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const server = {
+    url: null,
+    stop() {
+      servers.delete(server);
+      child.kill('SIGKILL');
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+  servers.add(server);
+  let log = '';
+  server.url = await new Promise((resolve, reject) => {
+    child.stderr.on('data', (d) => {
+      log += d;
+      const at = /listening on: (http:\/\/\S+)/.exec(log);
+      if (at) resolve(at[1]);
+    });
+    child.on('exit', () => reject(new Error(`fennec-server exited: ${log}`)));
+  });
+  return server;
+}
+
+const text = (bytes) => new TextDecoder().decode(bytes);
+
+/** What the server answers: `Fennec.request`'s form, but `wrote`, which no answer of a server says. */
+async function asked(server, kind, body, { key, token = TOKEN } = {}) {
+  const headers = { authorization: `Bearer ${token}`, 'accept-encoding': 'identity' };
+  if (key !== undefined) headers['idempotency-key'] = key;
+  const res = await fetch(`${server.url}/${kind}`, { method: 'POST', headers, body });
+  const seq = res.headers.get('fennec-seq');
+  return {
+    status: res.status,
+    body: new Uint8Array(await res.arrayBuffer()),
+    seq: seq === null ? null : Number(seq),
+    replayed: res.headers.get('idempotent-replayed') === 'true',
+  };
+}
+
+/** A database in each, and `ask`, which sends both the same and holds the module's answer to the server's. */
+async function pair(opts = {}) {
+  const server = await serve(opts);
+  const db = await Fennec.open(wasm, { memory: 64 << 20 });
+  const ask = async (kind, body, { key, claims, token } = {}) => {
+    const said = `${kind} ${key === undefined ? '' : `under ${key} `}${typeof body === 'string' ? body : `${body.length} bytes`}`;
+    const want = await asked(server, kind, body, { key, token });
+    const before = db.changeSeq;
+    const { wrote, ...got } = db.request(kind, body, { key, claims });
+    assert.equal(text(got.body), text(want.body), said);
+    assert.deepEqual(got, want, said);
+    if (db.changeSeq !== before) assert.ok(wrote, said);
+    return { ...got, wrote, text: text(got.body), json: () => JSON.parse(text(got.body)) };
+  };
+  return {
+    server,
+    db,
+    ask,
+    /** A statement and its parameters, each the JSON it is written as. */
+    q: (query, params, opts) => ask('query', line(query, params), opts),
+    batch: (lines, opts) => ask('batch', lines.map((l) => (Array.isArray(l) ? line(...l) : line(l))).join('\n'), opts),
+    stop: () => server.stop(),
+  };
+}
+
+/** A `/query`'s body; `params` its JSON as it is sent. */
+const line = (query, params) => `{"query":${JSON.stringify(query)}${params === undefined ? '' : `,"params":${params}`}}`;
+
+/** A token of `claims` as an identity provider signs one. */
+function minted(claims) {
+  const part = (v) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+  const head = `${part({ alg: 'HS256', typ: 'JWT' })}.${part(claims)}`;
+  return `${head}.${createHmac('sha256', SECRET).update(head).digest('base64url')}`;
+}
+
+// A schema of every kind of field, index and option, and rows of it.
+const SCHEMA = [
+  'create collection docs (title text required @text, lang text @hash, code text @unique, n int @sorted, at timestamp @ttl(30d), tags [text], meta json, name text collate tr, emb vector<4> @hnsw(cosine, quant=int8), email text nocase @unique @text)',
+  'create index on docs (meta.src) @hash',
+  'create collection notes (doc int @hash, body text, stars int @sorted, words sparse<1000> @inverted, spot geo @geo, ok bool, ratio float, raw bytes, days [int], shares [float])',
+  'create index on notes (doc, stars desc) @sorted',
+];
+const DOCS = Array.from({ length: 30 }, (_, i) => ({
+  title: `document ${i} about ${['deserts', 'foxes', 'vectors'][i % 3]}`,
+  lang: ['en', 'tr', 'de'][i % 3],
+  code: `D-${i}`,
+  n: i,
+  at: new Date(Date.UTC(2035, 0, 1) + i * 3_600_000).toISOString(),
+  tags: ['a', 'b'].slice(0, (i % 2) + 1),
+  meta: { src: i % 2 ? 'web' : 'app', items: [i, 0.5], deep: { list: [[1, 2], [3.25]] } },
+  name: ['çay', 'ırmak', 'Istanbul', 'ilk'][i % 4],
+  emb: [Math.cos(i), Math.sin(i), 0.5, i % 3],
+}));
+
+async function filled(p) {
+  for (const s of SCHEMA) assert.equal((await p.q(s)).status, 200, s);
+  assert.equal((await p.q('put docs $1', JSON.stringify([DOCS]))).text, '{"affected":30}');
+  const notes = [
+    'insert notes {doc: 1, body: "a note", stars: 3, words: "{3:0.5,7:1.25}/1000", spot: [28.97, 41.01], ok: true, ratio: 0.1, raw: "hi", days: [1, 2], shares: [1, 2.5]}',
+    'insert notes [{doc: 1, body: "another", stars: 5, words: "{3:0.1}/1000", spot: [29, 41]}, {doc: 2, body: null, ok: false, ratio: -0.0}]',
+  ];
+  for (const s of notes) assert.equal((await p.q(s)).status, 200, s);
+}
+
+describe('a request answered in the module, and by fennec-server', { skip }, () => {
+  let p;
+  before(async () => {
+    p = await pair();
+    await filled(p);
+  });
+  after(() => p?.stop());
+
+  test('reads', async () => {
+    for (const [query, params] of [
+      ['get docs'],
+      ['get docs limit 5'],
+      ['get docs limit 0'],
+      ['get docs order id desc limit 3 offset 2'],
+      ['get docs limit $1 offset $2', '[2, 1]'],
+      ['get docs select title, n, meta where n > $1 and lang = $2 order n desc limit 3', '[10, "tr"]'],
+      ['get docs select id, meta.src, meta.items, meta.deep.list where id = 3'],
+      ['get docs select title match title "foxes" limit 4'],
+      ['get docs select code near emb $1 exact limit 3', '[[1, 0, 0.5, 1]]'],
+      ['get docs select code match title "fox" fuzzy prefix limit 3'],
+      ['get docs select code near emb [1, 0, 0.5, 1] where lang = "tr" limit 3'],
+      ['get docs select code match title "deserts" near emb $1 fuse limit 3', '[[1, 0, 0.5, 1]]'],
+      ['get docs select highlight(title) match title "vectors" limit 2'],
+      ['get docs where n < 20 limit 0 facet lang, tags top 3'],
+      ['get docs where n < 20 limit 2 facet lang'],
+      ['get docs select name order name collate tr limit 4'],
+      ['get docs select lang, count(*) as c, avg(n) as mean, min(n), max(n), sum(n) group lang order c desc, lang'],
+      ['get docs select bucket(at, 1d) as day, approx_count_distinct(lang) as langs group day having count(*) > 5'],
+      ["get docs select bucket(at, 1mo, 'Europe/Istanbul') as m, count(*) as c group m"],
+      ['get docs count'],
+      ['get docs where n > 1000 count'],
+      ['get docs select code where id <= 2 lookup notes on doc select body'],
+      ['get docs select code where id <= 2 lookup notes on doc select body order stars desc limit 1'],
+      ['get docs select code lookup notes on doc required select body, stars'],
+      ['get docs where meta.src = "web" count'],
+      ['get docs select id where id in $1 order id', '[[3, 1, 2]]'],
+      ['get docs select id where id in (get notes select doc)'],
+      ['get docs select id, n * 2 as twice, upper(lang) as l where n between 3 and 5'],
+      ['get docs select n / 4 as q, n / 4.0 as f, 0 - n as minus, greatest(n, 3) as g, len(title) as l where n < 6'],
+      ['get notes'],
+      ['get notes select words, spot, raw, ratio, days, shares'],
+      ['get notes select body near words $1 limit 2', '["{3:1.0}/1000"]'],
+      ['get notes select body, distance(spot, [29, 41]) as m near spot [29, 41] limit 1'],
+      ['get notes select body where within(spot, [28, 40, 30, 42])'],
+      ['get notes where body = null'],
+      ['get notes select id, case when stars > 3 then "many" else null end as much, coalesce(body, "none") as b'],
+      ['SELECT id, title FROM docs WHERE n >= 3 AND lang = \'en\' ORDER BY n LIMIT 2'],
+      ['SELECT d.code, n.body FROM docs d JOIN notes n ON n.doc = d.id'],
+      ['SELECT lang, COUNT(*) AS c FROM docs GROUP BY lang HAVING COUNT(*) > 1 ORDER BY c DESC, lang'],
+      ['explain get docs where lang = "en" and n >= 3 order n limit 5'],
+      ['explain get docs near emb $1 limit 3', '[[1, 0, 0.5, 1]]'],
+      ['collections'],
+      ['describe docs'],
+      ['describe notes'],
+    ]) {
+      const a = await p.q(query, params);
+      assert.equal(a.status, 200, `${query}: ${a.text}`);
+      // A read says no change, and nothing to store.
+      assert.equal(a.seq, null, query);
+      assert.equal(a.wrote, false, query);
+    }
+  });
+
+  test('numbers, texts and values, in a text, in parameters and in an answer', async () => {
+    await p.q('create collection v (i int, f float, t text, b bool, ts timestamp, j json, xs [int], fs [float], e vector<3>, h vector<2, f16>)');
+    let took = 0;
+    for (const params of [
+      '[{"i": 9007199254740993}]',
+      '[{"i": -9007199254740993}]',
+      '[{"i": 9223372036854775807}]',
+      '[{"i": -9223372036854775808}]',
+      '[{"i": 9223372036854775808}]',
+      '[{"i": 1e3}]',
+      '[{"i": 1.0}]',
+      '[{"i": 1.5}]',
+      '[{"f": 1}]',
+      '[{"f": 1.0}]',
+      '[{"f": 0.1}]',
+      '[{"f": -0.0}]',
+      '[{"f": 1e308}]',
+      '[{"f": 1e309}]',
+      '[{"f": 5e-324}]',
+      '[{"f": 9007199254740993}]',
+      '[{"f": 1e21}]',
+      '[{"f": 123456789012345680000}]',
+      '[{"t": "é ü ñ 漢字 🦊 \\ud83e\\udd8a \\u0000 \\" \\\\ \\/ \\n\\t"}]',
+      '[{"t": "\\ud83e"}]',
+      '[{"t": ""}]',
+      '[{"b": true, "ts": "2026-12-25T10:20:30.123Z"}]',
+      '[{"ts": 1798194030123}]',
+      '[{"ts": "2026-12-25"}]',
+      '[{"ts": "nonsense"}]',
+      '[{"j": null}]',
+      '[{"j": 9007199254740993}]',
+      '[{"j": [1, 2, 3]}]',
+      '[{"j": [1.0, 2.50, 1e2]}]',
+      '[{"j": [9007199254740993, 0.1]}]',
+      '[{"j": [[0.1, 0.2], [16777217, 3]]}]',
+      '[{"j": {"a": [0.1, 1], "b": {"c": [16777217]}, "a b": null, "": 1}}]',
+      '[{"j": "text"}]',
+      '[{"j": {"a": 1, "a": 2}}]',
+      '[{"xs": [16777217, 9007199254740993, -1]}]',
+      '[{"xs": [1.5]}]',
+      '[{"xs": []}]',
+      '[{"fs": [0.1, 16777217, 1e300]}]',
+      '[{"e": [0.1, 0.2, 0.3], "h": [0.1, 1000.5]}]',
+      '[{"e": [0.1, 0.2]}]',
+      '[{"e": [0.1, 0.2, 1e39]}]',
+      '[{"h": [70000, 0]}]',
+      '[{"e": "x"}]',
+      '[{"nope": 1}]',
+      '[[{"i": 1}, {"i": 2}]]',
+      '[{"i": null, "f": null, "t": null, "b": null, "ts": null, "j": null, "xs": null, "fs": null, "e": null, "h": null}]',
+    ]) {
+      if ((await p.q('insert v $1 returning *', params)).status === 200) took++;
+    }
+    assert.ok(took > 25, `${took} of them written`);
+    for (const query of [
+      'insert v {i: 9007199254740993} returning i',
+      'insert v {i: 9223372036854775807, f: 0.1, xs: [9007199254740993]} returning *',
+      'insert v {i: 9223372036854775808}',
+      'insert v {j: {a: [0.1, 16777217, 1.0], b: [[1, 2], [3.5]]}} returning j',
+      'insert v {j: [1.0, 2]} returning j',
+      'get v select i where i = 9007199254740993',
+      'get v select i where i > 9007199254740992 order i',
+      'get v select sum(i), avg(f), max(i), min(i)',
+      'get v select i + 1 where i = 9007199254740993',
+      'get v select i + 1 where i = 9223372036854775807',
+      'get v select i * 1.0 where i = 9007199254740993',
+      'get v select j where j.a = 2',
+      'get v select 1.0, 1, -0.0, 1e21, 1e-7, 0.1 + 0.2, null, true, "é" limit 1',
+      'get v order id',
+    ]) {
+      await p.q(query);
+    }
+    for (const [query, params] of [
+      ['get v select i where i = $1', '[9007199254740993]'],
+      ['get v select i where i in $1 order i', '[[9007199254740993, 9223372036854775807]]'],
+      ['get v select id where j = $1', '[[1.0, 2.50, 1e2]]'],
+      ['set v {j: $1} where i = 9007199254740993 returning i, j', '[[0.1, 16777217]]'],
+      ['set v {i: i + 1} where i = $1 returning i', '[9007199254740993]'],
+      ['get v select $1 as a, $2 as b, $3 as c, $4 as d limit 1', '[1, 1.0, "é", null]'],
+      ['get v select f where f = $1', '0.1'],
+      ['get v select id where t = $1', '{"a": 1}'],
+      ['get v select id where i = $1', '[]'],
+      ['get v select id where i = $1', '[1, 2]'],
+      ['get v select id where i = $1', 'null'],
+      ['get v select id where i = $1'],
+    ]) {
+      await p.q(query, params);
+    }
+  });
+
+  test('writes: the count, the rows and the change each leaves the database at', async () => {
+    for (const [query, params] of [
+      ['insert notes {doc: 9, body: "x"}'],
+      ['insert notes {doc: 9, body: "y"} returning id, body'],
+      ['insert notes $1 returning *', '[[{"doc": 9, "body": "z"}, {"doc": 9, "body": "é", "ratio": 1.0}]]'],
+      ['put notes {id: 1000, doc: 9, body: "put"} returning *'],
+      ['put notes {id: 1000, doc: 9, body: "again"}'],
+      ['insert docs {title: "x", code: "D-1"} if absent'],
+      ['insert docs {title: "x", code: "D-1", n: 7} if absent else set {n: n + 1} returning code, n'],
+      ['set notes {stars: 1} where doc = 9 returning id, stars'],
+      ['set notes {stars: stars + 1} where doc = 9'],
+      ['set notes {stars: 0} where doc = 9 order id desc limit 1 returning id'],
+      ['set notes {stars: 0} where doc = 12345'],
+      ['set notes {stars: 0} where doc = 9 order id limit 3 require 3'],
+      ['set notes {stars: 0} where doc = 9 require 5'],
+      ["set notes {stars: 0} where doc = 9 require 6 else 'too few notes'"],
+      ["get notes where doc = 77 require 1 else 'no such doc'"],
+      ['del notes where doc = 9 order id limit 1 returning id'],
+      ['del notes where doc = 9'],
+      ['del notes where doc = 9'],
+      ['alter collection notes add field extra int'],
+      ['alter collection notes rename field extra to more'],
+      ['alter collection notes drop field more'],
+      ['create collection if not exists notes (doc int)'],
+      ['create collection tmp (a int, b text)'],
+      ['insert tmp [{a: 1, b: "x"}, {a: 2, b: "x"}]'],
+      ['create index on tmp (a) @hash'],
+      ['create index on tmp (a) @hash'],
+      ['create index on tmp (b) @unique'],
+      ['create index on tmp (a, b) @unique'],
+      ['create index on tmp (a, b) @unique'],
+      ['drop index on tmp (a, b)'],
+      ['drop index on tmp (a, b)'],
+      ['drop index on tmp (a)'],
+      ['drop collection tmp'],
+      ['drop collection tmp'],
+      ['drop collection if exists tmp'],
+    ]) {
+      const a = await p.q(query, params);
+      assert.equal(a.seq !== null, a.status < 300, query);
+    }
+  });
+
+  test('refusals: every kind, in the words and the status', async () => {
+    const met = new Set();
+    for (const [query, params] of [
+      ['get nope limit 1'],
+      ['get docs where'],
+      ['get docs where nope = 1'],
+      ['gett docs'],
+      [''],
+      ['   '],
+      ['-- nothing'],
+      ['get docs; get notes'],
+      ['get docs;'],
+      ['get docs where title = "unended'],
+      ['get docs limit 99999999999999999999'],
+      ['get docs near emb [1, 2] limit 1'],
+      ['get docs near title [1, 2] limit 1'],
+      ['get docs near emb $1 limit 1', '["x"]'],
+      ['get docs near emb $1 limit 20000', '[[1, 0, 0, 0]]'],
+      ['get docs where n = "x"'],
+      ['get docs where title > 5'],
+      ['insert docs {title: "x", code: $1}', '["D-1"]'],
+      ['insert docs {code: "none"}'],
+      ['insert docs {title: "x", nope: 1}'],
+      ['insert docs {id: 1, title: "x"}'],
+      ['put docs {n: "not a number"}'],
+      ['set docs {n: "x"} where id = 1'],
+      ['set docs {n: 1} where code = "none" require 1'],
+      ["set docs {n: 1} where code = 'none' require 1 else 'no such code'"],
+      ["del docs where code = 'none' require 1 else 'a \"quoted\" reason é'"],
+      ['set docs {code: "D-2"} where code = "D-1"'],
+      ['get docs select code, distance(emb, $1) as d near emb $1 limit 3', '[[1, 0, 0.5, 1]]'],
+      ['create collection docs (a int)'],
+      ['create collection _mine (a int)'],
+      ['create collection x (a nope)'],
+      ['create collection x (a int, a text)'],
+      ['create collection x (e vector<0>)'],
+      ['create index on docs (lang) @sorted'],
+      ['create index on docs (nope) @hash'],
+      ['drop index on docs (title, n)'],
+      ['alter collection docs add field n int'],
+      ['put _idempotency {key: "x"}'],
+      ['del _statements where id = 1'],
+      ['drop collection _idempotency'],
+      ['compact _idempotency'],
+      ['alter collection _policy add field x int'],
+      ['insert _x {a: 1}'],
+      ['call nope'],
+      ['call nope $1', '[{}]'],
+      ['describe statement nope'],
+      ['drop statement nope'],
+      ['get docs select nope(n)'],
+      ['get docs select n / 0 where id = 1'],
+      ['get docs select highlight(title)'],
+      ['describe nope'],
+      [`get docs where ${'('.repeat(600)}n = 1${')'.repeat(600)}`],
+    ]) {
+      const a = await p.q(query, params);
+      met.add(a.status);
+      assert.equal(a.wrote, false, query);
+    }
+    assert.deepEqual([...met].sort(), [200, 400, 403, 404, 409, 412], 'the statuses this list is for');
+  });
+
+  test('a body that is no query, and one that holds more', async () => {
+    const bytes = (...b) => new Uint8Array(b);
+    for (const body of [
+      '',
+      ' ',
+      'nope',
+      'null',
+      '[]',
+      '"get docs"',
+      '{',
+      '{}',
+      '{"query":"get docs limit 1"',
+      '{"query":"get docs limit 1"}}',
+      '{"query":"get docs limit 1"} x',
+      '{"query":"get docs limit 1",}',
+      "{'query':'get docs'}",
+      '{"query":5}',
+      '{"query":null}',
+      '{"query":["get docs"]}',
+      '{"params":[]}',
+      '{"sql":"get docs limit 1"}',
+      '{"sql":"select id from docs limit 1"}',
+      '{"sql":7}',
+      '{"query":"get docs limit 1","sql":"get notes limit 1"}',
+      '{"sql":"get docs limit 1","query":"get notes limit 1"}',
+      '{"query":"get docs limit 1","query":"get notes limit 1"}',
+      '{"query":"get docs limit 1","params":[],"params":[1]}',
+      '{"query":"get docs limit 1","params":{"a":1}}',
+      '{"query":"get docs limit $1","params":2}',
+      '{"query":"get docs limit $1","params":"2"}',
+      '{"query":"get docs limit $1","params":[2.0]}',
+      '{"query":"get docs limit $1","params":[-1]}',
+      '{"query":"get docs limit 1","other":[1,{"a":2}]}',
+      '{"QUERY":"get docs limit 1"}',
+      '{"qu\\u0065ry":"get docs limit 1"}',
+      '{"query":"get docs limit 1\\u0000"}',
+      '{"query":"get \\ud800 limit 1"}',
+      '\n {"query" : "get docs limit 1" , "params" : [ ] } \n',
+      '{"query":"get docs limit 1"}\n{"query":"get docs limit 1"}',
+      '﻿{"query":"get docs limit 1"}',
+      `{"query":"get docs limit 1","params":[${'['.repeat(200)}${']'.repeat(200)}]}`,
+      `{"query":"get docs where meta = $1 limit 1","params":[${'['.repeat(100)}1${']'.repeat(100)}]}`,
+      '{"query":"get docs limit 1","params":[01]}',
+      '{"query":"get docs limit 1","params":[1.]}',
+      '{"query":"get docs limit 1","params":[NaN]}',
+      '{"query":"get docs limit 1","params":["\\x"]}',
+      bytes(0x7b, 0xff, 0x7d),
+      bytes(...Buffer.from('{"query":"get docs where lang = \''), 0xc3, ...Buffer.from('\'"}')),
+      Buffer.from('{"query":"get docs where lang = \'é\'"}'),
+    ]) {
+      await p.ask('query', body);
+      await p.ask('batch', body);
+    }
+    // The body in a buffer, as a Worker reads one.
+    const { buffer } = new Uint8Array(Buffer.from('{"query":"get docs count"}'));
+    assert.equal(text(p.db.request('query', buffer).body), '[{"count":30}]');
+  });
+
+  test('batches: each answer, and what stops one', async () => {
+    await p.q('create collection b (k text @unique, v int)');
+    const b = p.batch;
+    await b([['insert b {k: $1, v: $2}', '["a", 1]'], ['insert b {k: $1, v: $2} returning *', '["b", 9007199254740993]'], 'get b select k, v order k', 'get b count']);
+    // Reads alone, and beside a schema's.
+    await b(['get b select k', ['get b where v > $1 count', '[1]']]);
+    await b(['get docs limit 2 facet lang', 'collections', 'describe b', 'get b limit 0']);
+    // One line, blank lines, and an end with none.
+    await p.ask('batch', '\n\n{"query":"get b count"}\n\r\n  \n{"query":"get b count"}\n');
+    // Each kind of refusal, first, between and last.
+    for (const bad of [
+      'get nope',
+      'gett b',
+      ['insert b {k: "a"}'],
+      ['insert b {k: 5}'],
+      ["set b {v: 0} where k = 'zz' require 1"],
+      ["set b {v: 0} where k = 'zz' require 1 else 'no such key'"],
+      ['insert _mine {a: 1}'],
+      ['call nope'],
+      ['get b where v = $1'],
+      ['create collection b (k int)'],
+    ]) {
+      await b([bad]);
+      await b([bad, 'get b count']);
+      await b(['insert b {k: "c", v: 3}', bad, 'get b count']);
+      await b(['get b count', bad]);
+      await b(['insert b {k: "c", v: 3}', 'get b count', bad]);
+    }
+    assert.equal((await p.q('get b count')).text, '[{"count":2}]');
+    // Lines of a batch that are no line.
+    for (const body of ['', '\n', '{"query":"get b"}\nnope', '{"query":"get b"}\n{"query":5}', '{"query":"get b"}\n\n{"params":[1]}', '{"query":"get b; get b"}', '[{"query":"get b"}]']) {
+      await p.ask('batch', body);
+    }
+    // A schema's changes and writes, one block.
+    await b(['create collection bb (a int)', 'insert bb {a: 1}', 'create index on bb (a) @hash', 'get bb', 'drop collection bb']);
+    await b(['create collection bb (a int)', 'insert bb {a: 1}', 'get nope']);
+    assert.equal((await p.q('get bb')).status, 404);
+  });
+
+  test('a compact is no block: the statements before one stay', async () => {
+    // Its message says how many bytes a file gave back, which a database in
+    // memory has none of: held by its form.
+    const compacts = async (kind, body) => {
+      const [want, got] = [await asked(p.server, kind, body), p.db.request(kind, body)];
+      const said = (a) => text(a.body).replace(/\d+ bytes reclaimed/, 'N bytes reclaimed');
+      assert.equal(said(got), said(want));
+      assert.deepEqual([got.status, got.seq, got.wrote], [want.status, want.seq, true]);
+      return got;
+    };
+    await compacts('query', line('compact'));
+    await compacts('query', line('compact docs'));
+    await compacts('batch', [line('insert b {k: "d"}'), line('compact'), line('get b count')].join('\n'));
+    const stopped = await compacts('batch', [line('insert b {k: "e"}'), line('compact'), line('get nope'), line('get b')].join('\n'));
+    assert.equal(JSON.parse(text(stopped.body)).completed, 2);
+    await p.q('compact nope');
+    await p.q('get b order id');
+  });
+
+  test('a definition, its call and what it lists', async () => {
+    await p.q('create collection accounts (owner text @hash, balance int)');
+    await p.q('insert accounts [{owner: "u1", balance: 100}, {owner: "u2", balance: 9007199254740993}]');
+    for (const query of [
+      'create statement rich($min int = 1) comment \'Owners with at least min\' as get accounts select owner, balance where owner = "u2" and balance >= $min',
+      'create statement mine() claims (sub text) as get accounts select id, balance where owner = $jwt.sub',
+      'create statement pay($n int) claims (sub text) check $n > 0 as set accounts {balance: balance + $n} where owner = $jwt.sub returning owner, balance',
+      "create statement take($n int) claims (sub text) as begin get accounts select id where owner = $jwt.sub limit 1 require 1 else 'no account'; set accounts {balance: balance - $n} where owner = $jwt.sub and balance >= $n require 1 else 'insufficient funds' returning balance end",
+      'create statement add($owner text) public as insert accounts {owner: $owner, balance: 0}',
+      'create statement mine() claims (sub text) as get accounts',
+      'create or replace statement rich($min int = 2) as get accounts select owner, balance where owner = "u2" and balance >= $min',
+      'create statement unread($n int) as set accounts {balance: 0} where owner = "x"',
+      'create statement bad() as get nope',
+      'create statement scan() as get accounts where balance > 5',
+      'statements',
+      'describe statement rich',
+      'describe statement nope',
+      'call rich',
+      'call rich $1',
+      'call rich {min: 9007199254740994}',
+      'call rich {min: "x"}',
+      'call rich {nope: 1}',
+      'call rich(min => 1)',
+      'call mine',
+      "call mine as {sub: 'u1'}",
+      "call mine as {sub: 'nobody'}",
+      'call mine as {sub: 5}',
+      'call mine as {role: "x"}',
+      "call pay {n: 5} as {sub: 'u1'}",
+      "call pay {n: 0} as {sub: 'u1'}",
+      "call take {n: 1000} as {sub: 'u1'}",
+      "call take {n: 5} as {sub: 'u3'}",
+      "call take {n: 5} as {sub: 'u1'}",
+      "call add {owner: 'u9'}",
+      'explain call rich',
+      'drop statement scan',
+      'drop statement if exists scan',
+    ]) {
+      await p.q(query);
+    }
+    for (const [query, params] of [
+      ['call rich $1', '[{"min": 9007199254740993}]'],
+      ['call rich $1', '[{}]'],
+      ['call rich $1', '[5]'],
+      ['call rich $1', '[]'],
+      ['call pay $1 as $2', '[{"n": 9007199254740993}, {"sub": "u1", "org": 7}]'],
+    ]) {
+      await p.q(query, params);
+    }
+    // In a batch, beside other statements, read and written.
+    await p.batch(['call rich', "call mine as {sub: 'u1'}"]);
+    await p.batch(["call pay {n: 1} as {sub: 'u1'}", 'call rich', 'get accounts']);
+    await p.batch(["call pay {n: 1} as {sub: 'u1'}", "call take {n: 100000000000000000} as {sub: 'u1'}"]);
+  });
+
+  test("an Idempotency-Key: a write once, its answer again, another's request refused", async () => {
+    await p.q('create collection k (a int @unique)');
+    const first = await p.q('insert k {a: 1} returning *', undefined, { key: 'one' });
+    assert.deepEqual([first.replayed, first.wrote], [false, true]);
+    const again = await p.q('insert k {a: 1} returning *', undefined, { key: 'one' });
+    assert.deepEqual([again.replayed, again.wrote, again.text], [true, false, first.text]);
+    // Of another request: other bytes, another place, a batch of the same.
+    assert.equal((await p.q('insert k {a: 2}', undefined, { key: 'one' })).status, 422);
+    assert.equal((await p.ask('query', `${line('insert k {a: 1} returning *')} `, { key: 'one' })).status, 422);
+    assert.equal((await p.batch(['insert k {a: 1} returning *'], { key: 'one' })).status, 422);
+    // A refused write keeps nothing: the key runs again.
+    assert.equal((await p.q('insert k {a: 1}', undefined, { key: 'two' })).status, 409);
+    assert.equal((await p.q('del k where a = 1', undefined, { key: 'undo' })).status, 200);
+    assert.equal((await p.q('insert k {a: 1}', undefined, { key: 'two' })).status, 200);
+    assert.equal((await p.q('insert k {a: 1}', undefined, { key: 'two' })).replayed, true);
+    // A read keeps none, and asks for none.
+    for (let i = 0; i < 2; i++) assert.equal((await p.q('get k count', undefined, { key: 'read' })).replayed, false);
+    assert.equal((await p.q('insert k {a: 5}', undefined, { key: 'read' })).status, 200);
+    // A batch under a key, whole; one refused, and one that reads.
+    const lines = ['insert k {a: 10}', 'insert k {a: 11} returning a', 'get k count'];
+    const made = await p.batch(lines, { key: 'batch' });
+    assert.equal((await p.batch(lines, { key: 'batch' })).text, made.text);
+    assert.equal((await p.batch([...lines, 'get k count'], { key: 'batch' })).status, 422);
+    assert.equal((await p.batch(['insert k {a: 12}', 'insert k {a: 12}'], { key: 'stopped' })).status, 409);
+    assert.equal((await p.batch(['insert k {a: 12}'], { key: 'stopped' })).status, 200);
+    await p.batch(['get k count'], { key: 'batch of reads' });
+    // One that cannot be kept, and what takes none.
+    for (const key of ['', 'x'.repeat(255), 'x'.repeat(256), 'a\tb', 'with space', '"quoted"']) {
+      await p.q(`insert k {a: ${100 + key.length}}`, undefined, { key });
+      await p.batch([`insert k {a: ${1000 + key.length}}`], { key });
+    }
+    await p.q('compact', undefined, { key: 'compact' });
+    await p.batch(['insert k {a: 13}', 'compact'], { key: 'compact' });
+    await p.q('insert _mine {a: 1}', undefined, { key: 'own' });
+    await p.q('gett', undefined, { key: 'unread' });
+    // A schema's change, a definition and a call under one.
+    for (const query of ['create collection kk (a int)', 'create index on kk (a) @hash', "call pay {n: 1} as {sub: 'u1'}", 'call rich', 'drop collection kk']) {
+      await p.q(query, undefined, { key: query });
+      await p.q(query, undefined, { key: query });
+    }
+    // An answer past what is kept: a note in its place.
+    const long = 'x'.repeat(70_000);
+    assert.equal((await p.q('insert docs $1 returning title', `[{"title": "${long}"}]`, { key: 'long' })).text.length > 70_000, true);
+    assert.match((await p.q('insert docs $1 returning title', `[{"title": "${long}"}]`, { key: 'long' })).text, /^{"idempotent":"the first answer was \d+ bytes, more than is kept"}$/);
+    await p.q('get _idempotency select key, request, status, body order id');
+    await p.q('describe _idempotency');
+    await p.q('collections');
+  });
+});
+
+// The statements a caller's claims are read by, and the server's policy that
+// lets every token of its issuer call them.
+const STATEMENTS = [
+  'create collection accounts (owner text @hash, balance int, org int)',
+  'create collection profiles (email text @unique, owner text)',
+  'insert accounts [{owner: "u1", balance: 100, org: 7}, {owner: "u2", balance: 9007199254740993, org: 8}]',
+  'create statement mine() claims (sub text) as get accounts select id, owner, balance where owner = $jwt.sub',
+  'create statement ours($n int = 5) claims (org int) as get accounts select id, owner where org = $jwt.org limit $n',
+  "create statement take($n int) claims (sub text) check $n > 0 as begin get accounts select id where owner = $jwt.sub limit 1 require 1 else 'no account'; set accounts {balance: balance - $n} where owner = $jwt.sub and balance >= $n require 1 else 'insufficient funds' returning balance end",
+  'create statement guarded() claims (sub text) as set accounts {balance: 0} where owner = $jwt.sub require 2',
+  'create statement signup($email text) claims (sub text) as insert profiles {email: $email, owner: $jwt.sub} returning id',
+  'create statement wrong($n int) claims (sub text) as get accounts select id, substring(owner, 1, $n) as o where owner = $jwt.sub',
+  'create statement rich($min int) as get accounts select owner where owner = "u2" and balance >= $min',
+];
+const POLICY = `accounts  read
+mine, ours, take, guarded, signup, wrong, rich, nothing  call
+`;
+
+describe('a caller with claims', { skip }, () => {
+  let p;
+  /** `body` sent by the holder of `claims`: a token's to the server, the claims it holds to the module. */
+  const as = (claims, body, opts) => p.ask('query', body, { ...opts, claims, token: minted(claims) });
+  before(async () => {
+    p = await pair({ policy: POLICY, extra: ['--call-rate', '0', '--jwt-require-exp', 'off'] });
+    for (const s of STATEMENTS) assert.equal((await p.q(s)).status, 200, s);
+  });
+  after(() => p?.stop());
+
+  test('calls as itself, answered and refused as a scoped token is', async () => {
+    const u1 = { sub: 'u1', iss: 'https://id.example', org: 7, roles: ['a', { b: null }], exp: 4102444800 };
+    const said = [];
+    for (const [claims, query, params] of [
+      [u1, 'call mine'],
+      [u1, 'call mine $1', '[{}]'],
+      [u1, 'call mine $1', '[null]'],
+      [u1, 'call mine -- as {sub: "u2"}'],
+      [u1, 'call mine;'],
+      [u1, '  CALL mine  '],
+      [u1, 'call ours'],
+      [u1, 'call ours $1', '[{"n": 1}]'],
+      [u1, 'call ours $1', '[{"n": null}]'],
+      [u1, 'call take $1', '[{"n": 5}]'],
+      [u1, 'call take $1', '[{"n": 0}]'],
+      [u1, 'call take $1', '[{"n": 1000}]'],
+      [u1, 'call take $1', '[{"n": 9007199254740993}]'],
+      [u1, 'call take $1', '[{"n": "5"}]'],
+      [u1, 'call take $1', '[{"n": 5, "sub": "u2"}]'],
+      [u1, 'call take $1', '[{}]'],
+      [u1, 'call take $1', '[5]'],
+      [u1, 'call take $1', '[]'],
+      [u1, 'call take $1'],
+      [u1, 'call take'],
+      [u1, 'call guarded'],
+      [u1, 'call signup $1', '[{"email": "a@x.io"}]'],
+      [u1, 'call signup $1', '[{"email": "a@x.io"}]'],
+      [u1, 'call wrong $1', '[{"n": -1}]'],
+      [u1, 'call rich $1', '[{"min": 9007199254740993}]'],
+      [u1, 'call nothing'],
+      [{ sub: 'u2', org: 8 }, 'call mine'],
+      [{ sub: 'nobody' }, 'call mine'],
+      [{ sub: 'nobody' }, 'call take $1', '[{"n": 1}]'],
+      [{ org: 7 }, 'call mine'],
+      [{ sub: 5 }, 'call mine'],
+      [{ sub: null }, 'call mine'],
+      [{ sub: 'u1', org: '7' }, 'call ours'],
+      [{ sub: 'u1', org: 7.5 }, 'call ours'],
+      [{ 'a "quoted" name é': 1, __proto__: { sub: 'u2' } }, 'call mine'],
+      [{}, 'call mine'],
+      [{}, 'call rich $1', '[{"min": 1}]'],
+    ]) {
+      said.push((await as(claims, line(query, params))).status);
+    }
+    assert.deepEqual([...new Set(said)].sort(), [200, 400, 403, 404, 409, 412], 'the statuses this list is for');
+    // `query` and `sql` in one body, read as the server reads them.
+    for (const body of [
+      '{"sql":"call mine"}',
+      '{"query":"call mine","sql":"del accounts"}',
+      '{"sql":"del accounts","query":"call mine"}',
+      '{"query":"call mine","query":"del accounts"}',
+      '{"query":"del accounts","query":"call mine"}',
+      '{"qu\\u0065ry":"call mine","params":[]}',
+      'nope',
+      '{"query":"gett accounts"}',
+      '{"query":"call mine; call mine"}',
+      '{"query":"call mine; del accounts"}',
+      '{"query":""}',
+    ]) {
+      await as(u1, body);
+    }
+  });
+
+  test('anything but one call of its own is refused, 403, whatever its text looks like', async () => {
+    const held = p.db.changeSeq;
+    const claims = { sub: 'u1', org: 7 };
+    const refused = (kind, body) => {
+      const a = p.db.request(kind, body, { claims });
+      assert.equal(a.status, 403, `${kind} ${body}: ${text(a.body)}`);
+      assert.deepEqual([a.seq, a.wrote, a.replayed], [null, false, false]);
+    };
+    for (const [query, params] of [
+      ["call mine as {sub: 'u2'}"],
+      ["call mine as {sub: 'u1'}"],
+      ['call mine as {}'],
+      ['call mine as $1', '[{"sub": "u2"}]'],
+      ['call mine $1 as $2', '[{}, {"sub": "u2"}]'],
+      ["call mine -- mine\nas {sub: 'u2'}"],
+      ['call take {n: 5}'],
+      ['call take $2', '[{"n": 1}, {"n": 5}]'],
+      ['CALL take(5)'],
+      ['CALL take($1)', '[5]'],
+      ['CALL take(n => 5)'],
+      ['get accounts'],
+      ['get accounts where owner = "u1"'],
+      ['-- call mine\nget accounts'],
+      ['set accounts {balance: 0} where owner = "u1"'],
+      ['insert accounts {owner: "call mine"}'],
+      ['del accounts'],
+      ['statements'],
+      ['collections'],
+      ['describe accounts'],
+      ['describe statement mine'],
+      ['drop statement mine'],
+      ['create statement mine2() as get accounts select owner where owner = "u2"'],
+      ['create collection x (a int)'],
+      ['get _idempotency'],
+      ['get _idempotency_x'],
+      ['compact'],
+      ['explain get accounts'],
+    ]) {
+      refused('query', line(query, params));
+    }
+    // A batch, a call alone in it too.
+    for (const body of [line('call mine'), `${line('call mine')}\n${line('call mine')}`, '', 'nope']) refused('batch', body);
+    assert.equal(p.db.changeSeq, held);
+    // What is no claims stops here, before anything runs as the server's own.
+    for (const opts of [{ claims: null }, { claims: 'u1' }, { claims: [] }, { claim: { sub: 'u1' } }, { Claims: { sub: 'u1' } }, { key: 5 }]) {
+      assert.throws(() => p.db.request('query', line('get accounts'), opts), /request.*(claims|takes|text)/, JSON.stringify(opts));
+    }
+  });
+
+  test('a key is its caller\'s: sent again it replays, and no one else\'s meets it', async () => {
+    const u1 = { sub: 'u1', iss: 'a', org: 7 };
+    const u2 = { sub: 'u2', iss: 'a', org: 7 };
+    const take = line('call take $1', '[{"n": 1}]');
+    const first = await as(u1, take, { key: 'k' });
+    assert.deepEqual([first.status, first.replayed, first.wrote], [200, false, true]);
+    const again = await as({ ...u1, exp: 4102444800, iat: 1 }, take, { key: 'k' });
+    assert.deepEqual([again.text, again.replayed, again.wrote], [first.text, true, false]);
+    assert.equal((await as(u1, line('call take $1', '[{"n": 2}]'), { key: 'k' })).status, 422);
+    // Another's of the same key, and one of another issuer: their own.
+    assert.equal((await as(u2, take, { key: 'k' })).replayed, false);
+    assert.equal((await as({ ...u1, iss: 'b' }, take, { key: 'k' })).replayed, false);
+    assert.equal((await p.q('get accounts count', undefined, { key: 'k' })).status, 200);
+    assert.equal((await p.q('insert accounts {owner: "u3"}', undefined, { key: 'k' })).replayed, false);
+    // Of no subject, or one that is no text.
+    for (const claims of [{ iss: 'a' }, { sub: 5 }, { sub: null }]) await as(claims, take, { key: 'k' });
+    // Refused, it keeps none.
+    assert.equal((await as(u1, line('call take $1', '[{"n": 100000}]'), { key: 'r' })).status, 412);
+    assert.equal((await as(u1, take, { key: 'r' })).replayed, false);
+    // A call that reads keeps none.
+    for (let i = 0; i < 2; i++) assert.equal((await as(u1, line('call mine'), { key: 'read' })).replayed, false);
+    // Kept apart whatever their claims hold: no two callers' names run together.
+    const twins = [{ sub: 'a', iss: 'b"c' }, { sub: 'a"', iss: 'bc' }, { sub: 'ab', iss: 'c' }, { sub: 'a', iss: 'bc' }];
+    for (const c of twins) assert.equal(p.db.request('query', line('call signup $1', `[{"email": "${JSON.stringify(c).replace(/["\\\\]/g, '')}"}]`), { key: 'twin', claims: c }).replayed, false, JSON.stringify(c));
+  });
+});
+
+describe('what a database is held to', { skip }, () => {
+  test('the bytes of a read\'s answer: as --http-max-answer-bytes, each side of it', async () => {
+    const most = 2000;
+    const p = await pair({ extra: ['--http-max-answer-bytes', String(most)] });
+    p.db.hold({ answer: most });
+    try {
+      await p.q('create collection t (g int @hash, s text)');
+      // Rows whose answer is what is left of the ceiling and `more`, the
+      // last row the one that passes it.
+      const rows = (g, n, more, frame) => {
+        const row = (s) => `{"s":"${s}"}`;
+        const each = 'x'.repeat(100);
+        const left = most + more - frame - 2 - (n - 1) * (row(each).length + 1) - row('').length;
+        return JSON.stringify([Array.from({ length: n }, (_, i) => ({ g, s: i < n - 1 ? each : 'y'.repeat(left) }))]);
+      };
+      let g = 0;
+      for (const more of [-1, 0, 1]) {
+        const over = more > 0 ? 413 : 200;
+        for (const n of [1, 5]) {
+          await p.q('insert t $1', rows(++g, n, more, 0));
+          const a = await p.q(`get t select s where g = ${g} order id`);
+          assert.equal(a.status, over, `${n} rows, ${more}`);
+          if (!over) assert.equal(a.text.length, most + more);
+          // A plain get's rows are written from the stored documents, an
+          // ordered one's from its values.
+          assert.equal((await p.q(`get t select s where g = ${g}`)).status, over);
+          assert.equal((await p.q(`get t select upper(s) as s where g = ${g}`)).status, over);
+        }
+        // Facets beside the rows, and a batch's frame, are of the answer.
+        const beside = `{"rows":,"facets":{"g":[{"value":${g + 1},"count":3}]}}`.length;
+        await p.q('insert t $1', rows(++g, 3, more, beside));
+        const f = await p.q(`get t select s where g = ${g} facet g`);
+        assert.equal(f.status, over, `facets, ${more}: ${f.text.slice(-120)}`);
+        const frame = '{"ok":1,"results":[{"rows":}]}'.length;
+        await p.q('insert t $1', rows(++g, 3, more, frame));
+        assert.equal((await p.batch([`get t select s where g = ${g}`])).status, over, `a batch, ${more}`);
+        assert.equal((await p.batch([`get t select s where g = ${g}`, 'get t where g = 0'])).status, 413, `a line more, ${more}`);
+      }
+      // A batch's reads together, each under it.
+      const some = 'get t select s where g = 1';
+      const small = 'get t select s where s = "none"';
+      await p.batch([small, small, small]);
+      await p.batch([some, small]);
+      await p.batch([small, some]);
+      await p.batch([some, some]);
+      // Beside a write, whose rows are not of it: made and said so.
+      const long = JSON.stringify([{ g: 1000, s: 'z'.repeat(3000) }]);
+      assert.equal((await p.q('insert t $1 returning s', long)).status, 200);
+      await p.batch([['insert t $1 returning s', long], small]);
+      const past = await p.batch(['insert t {g: 2000}', some, some, 'insert t {g: 2000}', small]);
+      assert.deepEqual([past.status, past.wrote, past.json().completed], [413, true, 5]);
+      assert.equal((await p.q('get t where g = 2000 count')).text, '[{"count":2}]');
+      // Under a key, the refusal is what is kept: its writes are made once.
+      const lines = ['insert t {g: 3000}', some, some];
+      assert.equal((await p.batch(lines, { key: 'past' })).status, 413);
+      assert.equal((await p.batch(lines, { key: 'past' })).replayed, true);
+      // A call's, read and written.
+      await p.q('create statement all($g int) as get t select s where g = $g');
+      await p.q('create statement made($s text) public as insert t {g: 4000, s: $s} returning s');
+      assert.equal((await p.q('call all $1', '[{"g": 1000}]')).status, 413);
+      assert.equal((await p.q('call made $1', JSON.stringify([{ s: 'z'.repeat(3000) }]))).status, 200);
+      await p.batch([['call all $1', '[{"g": 1000}]']]);
+      await p.batch(['insert t {g: 5000}', ['call all $1', '[{"g": 1000}]']]);
+      await p.batch([['call made $1', JSON.stringify([{ s: 'z'.repeat(3000) }])], small]);
+      for (const query of ['collections', 'describe t', 'explain get t where g = 1', 'get t count', 'statements']) await p.q(query);
+    } finally {
+      p.stop();
+    }
+  });
+
+  test('the rows of one request: as --request-max-rows holds a scoped token', async () => {
+    const p = await pair({ policy: 't  read,write\nu  read\n', extra: ['--request-max-rows', '10', '--jwt-require-exp', 'off'] });
+    p.db.hold({ rows: 10 });
+    const token = minted({ sub: 'u1' });
+    try {
+      const q = (query, params) => p.q(query, params, { token });
+      const batch = (lines) => p.batch(lines, { token });
+      // The server's own token is held to none there, so the rows go in as
+      // batches under the bound.
+      await p.q('create collection t (a int, h int @hash, s text)');
+      await p.q('create collection u (t int @hash)');
+      for (let i = 0; i < 10; i++) assert.equal((await p.q(`insert t {a: ${i}, h: ${i % 2}, s: "x"}`)).status, 200);
+      assert.equal((await q('get t where a >= 0')).status, 200, 'ten of ten');
+      assert.equal((await q('get t where a = 99')).status, 200);
+      await p.q('insert t {a: 10, h: 1, s: "x"}');
+      for (const query of ['get t where a = 99', 'get t where a >= 0', 'get t order s', 'get t select a, count(*) group a', 'get t where a > 1 count', 'get t facet h', 'set t {s: "y"} where a = 3', 'del t where a = 3', 'get t where h = 1', 'get t limit 3', 'get t where id = 1', 'get t']) {
+        await q(query);
+      }
+      assert.equal((await q('get t where a = 99')).status, 400, 'ten of eleven');
+      // A batch's statements share them, and a refusal in one puts it back.
+      await batch(['get t where h = 1', 'get t where h = 0']);
+      await batch(['get t where h = 1', 'get t where h = 1']);
+      await batch(['insert t {a: 11, h: 5}', 'get t where h = 1', 'get t where h = 1']);
+      assert.equal((await p.q('get t where h = 5 count')).text, '[{"count":0}]');
+      // The next request has its own.
+      assert.equal((await q('get t where h = 1')).status, 200);
+      p.db.hold({ rows: 11 });
+      assert.equal(p.db.request('query', line('get t where a = 99')).status, 200);
+      p.db.hold({ rows: 10 });
+      // A call's are of its request's here, where a server hands each call
+      // `--call-max-rows` of its own.
+      p.db.request('query', line('create statement seek($a int) scans as get t select a where a = $a'));
+      const call = p.db.request('query', line('call seek $1', '[{"a": 3}]'));
+      assert.equal(call.status, 400, text(call.body));
+      assert.match(text(call.body), /examines at most 10 rows/);
+      const two = p.db.request('batch', [line('get t where h = 0'), line('call seek $1', '[{"a": 3}]')].join('\n'));
+      assert.deepEqual([two.status, JSON.parse(text(two.body)).at], [400, 1]);
+      p.db.hold({ rows: 11 });
+      assert.equal(p.db.request('query', line('call seek $1', '[{"a": 3}]')).status, 200);
+      // Held by none, as the server's own token.
+      p.db.hold();
+      assert.equal(p.db.request('query', line('get t where a = 99')).status, 200);
+    } finally {
+      p.stop();
+    }
+  });
+
+  test('the bytes of the live records: a write that adds is refused, what takes away is not', async () => {
+    const db = await Fennec.open(wasm, { memory: 64 << 20 });
+    const q = (query, params, opts) => {
+      const a = db.request('query', line(query, params), opts);
+      return { ...a, text: text(a.body) };
+    };
+    q('create collection t (a int @hash, s text)');
+    db.hold({ data: 20_000 });
+    const put = (a) => q('insert t $1', JSON.stringify([{ a, s: 'x'.repeat(1000) }]));
+    let n = 0;
+    while (put(n).status === 200) n++;
+    assert.ok(n > 15 && n < 20, `${n} rows of 1 KB`);
+    const refused = put(n);
+    assert.deepEqual([refused.status, refused.wrote, refused.seq], [507, false, null]);
+    assert.deepEqual(JSON.parse(refused.text), {
+      error: 'the write would take the database past its limit of 20000 bytes: delete rows, or raise the limit',
+      quota: 'bytes',
+    });
+    // As a batch's, and `run`'s, and a schema's.
+    const stopped = db.request('batch', [line('insert t {a: 1000}'), line('insert t $1', JSON.stringify([{ a: 1001, s: 'x'.repeat(1000) }]))].join('\n'));
+    assert.deepEqual([stopped.status, stopped.wrote, JSON.parse(text(stopped.body)).completed], [507, false, 0]);
+    assert.equal(JSON.parse(text(stopped.body)).quota, 'bytes');
+    assert.throws(() => db.run('insert t {a: 1, s: $1}', ['x'.repeat(1000)]), /past its limit of 20000 bytes/);
+    // Reads, a delete, a `set` to less and a drop go on; then there is room.
+    assert.equal(q('get t count').text, `[{"count":${n}}]`);
+    assert.equal(q('set t {s: "short"} where a = 0').status, 200);
+    assert.equal(q('del t where a = 1').status, 200);
+    assert.equal(put(n).status, 200);
+    // Past it already, as a file restored over it: what adds is refused, a
+    // delete -- under a key too, whose row is no row of the app's -- and a
+    // drop go on.
+    db.hold({ data: 1 });
+    assert.equal(put(5000).status, 507);
+    assert.equal(q('insert t {a: 5000}').status, 507);
+    assert.equal(q('set t {s: "x"} where a = 2').status, 200);
+    assert.equal(q('del t where a = 3').status, 200);
+    assert.equal(q('del t where a = 4', undefined, { key: 'k' }).status, 200);
+    assert.equal(q('del t where a = 4', undefined, { key: 'k' }).replayed, true);
+    assert.equal(q('drop collection t').status, 200);
+    db.hold();
+    assert.equal(q('create collection t (a int)').status, 200);
+    // A load is held as the database it replaced was, from where it stands.
+    const image = db.snapshot();
+    db.hold({ data: 1 });
+    db.load(image);
+    assert.equal(q('insert t {a: 1}').status, 507);
+    // Not numbers that hold anything.
+    for (const limits of [{ data: 0 }, { data: -1 }, { data: 1.5 }, { data: NaN }, { data: '5' }, { rows: null }, { bytes: 5 }]) {
+      assert.throws(() => db.hold(limits), /hold/, JSON.stringify(limits));
+    }
+  });
+});
+
+test('a file moved to a fennec-server keeps its keys, its statements and its rows', { skip }, async () => {
+  const db = await Fennec.open(wasm, { memory: 64 << 20 });
+  const ask = (query, params, opts) => db.request('query', line(query, params), opts);
+  ask('create collection t (a int @unique, j json)');
+  ask('create statement two($a int) public as insert t {a: $a} returning id, a');
+  const first = ask('insert t {a: 9007199254740993, j: [1.0, 16777217]} returning *', undefined, { key: 'moved' });
+  ask('call two $1', '[{"a": 2}]', { key: 'called' });
+  const server = await serve({ file: db.snapshot() });
+  try {
+    const again = await asked(server, 'query', line('insert t {a: 9007199254740993, j: [1.0, 16777217]} returning *'), { key: 'moved' });
+    assert.deepEqual([again.status, text(again.body), again.replayed], [200, text(first.body), true]);
+    assert.equal((await asked(server, 'query', line('call two $1', '[{"a": 2}]'), { key: 'called' })).replayed, true);
+    assert.equal((await asked(server, 'query', line('insert t {a: 3}'), { key: 'moved' })).status, 422);
+    for (const query of ['get t', 'statements', 'describe _idempotency', 'get _idempotency']) {
+      assert.equal(text((await asked(server, 'query', line(query))).body), text(ask(query).body), query);
+    }
+  } finally {
+    server.stop();
+  }
+});
+
+test("a schema compared as the server's follow compares it", { skip }, async () => {
+  const p = await pair();
+  try {
+    for (const s of SCHEMA) await p.q(s);
+    const described = p.db.describe();
+    const docs = described.collections.find((c) => c.name === 'docs');
+    const changed = structuredClone(docs);
+    changed.fields.find((f) => f.name === 'lang').index = { kind: 'sorted' };
+    changed.fields.push({ name: 'extra', type: 'float' });
+    const plain = structuredClone(docs);
+    delete plain.fields.find((f) => f.name === 'email').also;
+    for (const description of [
+      described,
+      { format: 1, collections: [] },
+      { format: 1, collections: [docs] },
+      { format: 1, collections: [changed] },
+      { format: 1, collections: [plain] },
+      { format: 1, collections: [{ ...docs, name: 'others' }] },
+      { format: 1, collections: [{ ...docs, fields: docs.fields.slice(1) }] },
+      { format: 1, fennecql: 'create collection docs (title text)' },
+      { format: 1, fennecql: SCHEMA.join(';') },
+      { format: 1, collections: [docs], migrations: [{ id: 'one', fennecql: 'del docs where id = 1' }] },
+      { format: 1, fennecql: 'gett' },
+      { format: 9, collections: [] },
+      {},
+      [],
+      'nope',
+      '',
+      '{"format":1,"collections":[],"collections":[]}',
+      `{"format":1,"collections":[{"name":"docs","fields":[{"name":"n","type":"int","index":{"kind":"nope"}}]}]}`,
+      `{"format":1,"collections":[{"name":"_mine","fields":[]}]}`,
+    ]) {
+      const body = typeof description === 'string' ? description : JSON.stringify(description);
+      const res = await fetch(`${p.server.url}/_schema/plan?mode=follow`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body });
+      const want = await res.json();
+      let got;
+      try {
+        got = p.db.checkSchema(description, 'follow');
+      } catch (e) {
+        got = { error: e.message };
+      }
+      assert.deepEqual(got, want, body);
+    }
+  } finally {
+    p.stop();
+  }
+});

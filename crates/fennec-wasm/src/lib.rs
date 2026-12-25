@@ -731,7 +731,7 @@ pub unsafe extern "C" fn fennec_schema(
         match mode {
             0 | 1 => fennec_abi::schema(db, &request, mode == 1, now).map(|o| o.json()),
             #[cfg(feature = "object")]
-            2 => object::followed(db, &request),
+            2 => Ok(object::followed(db, &request)),
             3 | 4 => Ok(fennec_abi::describe(db, mode == 4)),
             _ => Err(Error::Query(
                 "the schema modes are 0, a plan, 1, an apply, 3 and 4, the database described"

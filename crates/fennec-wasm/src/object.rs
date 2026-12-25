@@ -207,10 +207,9 @@ fn status_of(e: &Error) -> u16 {
     }
 }
 
-/// `e` as a server answers it: its words without their kind, which the
-/// status says, a `require`'s reason and a quota's name beside them.
-fn refusal(e: &Error) -> Answer {
-    let words = match e {
+/// `e`'s words without their kind, which an answer's status says.
+fn words(e: &Error) -> &str {
+    match e {
         Error::NotFound(m)
         | Error::Exists(m)
         | Error::Duplicate(m)
@@ -222,8 +221,14 @@ fn refusal(e: &Error) -> Answer {
         | Error::ReadOnly(m)
         | Error::Denied(m)
         | Error::Unmet(m)
-        | Error::Quota(m) => m.as_str(),
-    };
+        | Error::Quota(m) => m,
+    }
+}
+
+/// `e` as a server answers it: its words, a `require`'s reason and a quota's
+/// name beside them.
+fn refusal(e: &Error) -> Answer {
+    let words = words(e);
     let quota = words
         .strip_prefix(BYTES)
         .filter(|_| matches!(e, Error::Quota(_)));
@@ -1243,18 +1248,30 @@ pub unsafe extern "C" fn fennec_request(
 
 /// `POST /_schema/plan?mode=follow`: `db` compared with a description as
 /// another's, whose owner makes what it lacks -- the collections alone, as a
-/// server compares them.
-pub(crate) fn followed(db: &Database, request: &str) -> Result<String> {
+/// server compares them, a description it does not read refused in the
+/// server's words.
+pub(crate) fn followed(db: &Database, request: &str) -> String {
     use fennec_core::declared::{plan, Mode};
-    let d = fennec_abi::read(request)?;
-    let names = db.collection_names();
-    let mut held = Vec::new();
-    for n in &names {
-        held.push(&*db.collection(n)?.schema);
-    }
-    let o = fennec_abi::Outcome {
-        plan: plan(&held, &d.collections, Mode::Follow),
-        ..Default::default()
+    let compared = || {
+        let d = fennec_abi::read(request)?;
+        let names = db.collection_names();
+        let mut held = Vec::new();
+        for n in &names {
+            held.push(&*db.collection(n)?.schema);
+        }
+        Ok(plan(&held, &d.collections, Mode::Follow))
     };
-    Ok(o.json())
+    match compared() {
+        Ok(plan) => fennec_abi::Outcome {
+            plan,
+            ..Default::default()
+        }
+        .json(),
+        Err(e) => {
+            let mut out = String::from("{\"kind\":\"error\",\"message\":");
+            json::escape_into(&mut out, words(&e));
+            out.push('}');
+            out
+        }
+    }
 }
