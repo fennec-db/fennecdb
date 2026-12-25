@@ -20,6 +20,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import textwrap
 import unittest
@@ -791,7 +792,12 @@ class Assets(unittest.TestCase):
         names = [pathlib.PurePath(p).name for p in str(apple[0]["with"]["path"]).split()]
         swift = self.workflow("swift-binary.yml")["jobs"]
         kept = [s for s in wc.steps(swift["build"]) if str(s.get("uses", "")).startswith("actions/upload-artifact")]
-        self.assertEqual(names, [pathlib.PurePath(p).name for p in str(kept[0]["with"]["path"]).split()])
+        paths = [pathlib.PurePath(p) for p in str(kept[0]["with"]["path"]).split()]
+        self.assertEqual(names, [p.name for p in paths])
+        # Where build-xcframework.sh writes them: a path wrong beside two
+        # right ones fails no upload, and the tag stopped at the third.
+        self.assertIn('\nOUT="$ROOT/integrations/swift/build"\n', self.text("integrations/swift/build-xcframework.sh"))
+        self.assertEqual({str(p.parent) for p in paths}, {"integrations/swift/build"})
         self.assertTrue(any(str(s.get("uses", "")).startswith("actions/attest-build-provenance")
                             for s in wc.steps(swift["pull-request"])))
         publish = self.runs(jobs["publish"])
@@ -915,7 +921,15 @@ class TagsSteps(unittest.TestCase):
             gh = d / "bin/gh"
             gh.write_text("#!/bin/sh\nset -eu\n"
                           'case "$1 $2" in\n'
-                          '"run list") while [ "$1" != -q ]; do shift; done; jq -r "$2" "$RUNS" ;;\n'
+                          '"run list") shift 2; of= json= q= ok=\n'
+                          '    while [ $# -gt 0 ]; do\n'
+                          '      case "$1" in\n'
+                          '        --workflow) of=$2 ;; --status) ok=$2 ;; --json) json=$2 ;; -q) q=$2 ;; -R|-L) ;; *) exit 2 ;;\n'
+                          '      esac; shift 2\n'
+                          '    done\n'
+                          '    [ "$of $ok" = "swift-binary.yml success" ]\n'
+                          '    # The fields asked for and no other, as gh gives them.\n'
+                          '    jq --arg f "$json" \'[.[] | with_entries(select(.key as $k | $f | split(",") | index($k)))]\' "$RUNS" | jq -r "$q" ;;\n'
                           '"run download") [ "$3 $4 $5 $6 $7 $8 $9" = "7 -R o/r -n $ARTIFACT -D dist" ]\n'
                           '    cp "$KEPT"/* dist/ ;;\n'
                           "*) exit 2 ;;\nesac\n")
@@ -966,8 +980,12 @@ class TagsSteps(unittest.TestCase):
             got = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", self.step("wasm", "Build")], env=env, cwd=d,
                                  capture_output=True, text=True, timeout=60)
             self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-            self.assertEqual({p.name for p in (d / f"fennec-web-v{self.VERSION}").iterdir()}, packed | {"README.md", "LICENSE"})
-            self.assertTrue((d / f"dist/fennec-web-v{self.VERSION}.tar.gz").is_file())
+            # The archive's own names, not the folder's it was made from.
+            with tarfile.open(d / f"dist/fennec-web-v{self.VERSION}.tar.gz") as t:
+                held = {pathlib.PurePosixPath(m.name) for m in t.getmembers() if m.isfile()}
+            self.assertEqual({p.parts[0] for p in held}, {f"fennec-web-v{self.VERSION}"})
+            self.assertEqual({p.parts[1] for p in held}, packed | {"README.md", "LICENSE"})
+            self.assertIn("collate/latin.bin", {"/".join(p.parts[1:]) for p in held})
 
 
 AUDIT = "./.github/workflows/audit.yml"
