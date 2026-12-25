@@ -309,9 +309,11 @@ class Run {
     // raw FennecQL is the replica's own database, `local`.
     if (w.text !== undefined) return this.db.local.query(w.text, w.params ?? []);
     const t = on ?? this.db;
-    // `"require": n`, `"reason"` and `"returning"`: the builders'
-    // `{ require: n }`, `{ reason }` and `{ returning }`.
+    // `"require": n`, `"reason"`, `"returning"` and `"if_absent"`: the
+    // builders' `{ require: n }`, `{ reason }`, `{ returning }` and
+    // `{ ifAbsent }`.
     const opts = w.require === undefined ? {} : { require: w.require };
+    if (w.if_absent !== undefined) opts.ifAbsent = w.if_absent;
     if (w.reason !== undefined) opts.reason = w.reason;
     if (w.returning !== undefined) opts.returning = w.returning;
     if (w.insert) {

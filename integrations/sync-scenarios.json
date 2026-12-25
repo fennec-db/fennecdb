@@ -1,7 +1,7 @@
 {
   "about": [
     "One script for both of a replica's syncs: the browser's FennecSync (web/fennec.js, run by web/fennec.sync.scenarios.test.js) and the native core every binding drives (crates/fennec-abi/src/sync, run by crates/fennec-abi/tests/scenarios.rs).",
-    "A scenario starts with no replica and plays its steps in order. `do` says what happens: start, restart (the app opened again over the replica it kept, which a start refused left as it stood; either with `token`, the token it starts with, null for none, t0 unless given), seed / change (a stream event of the shape at index `shape`, 0 by default; a seed's `history` written after its rows, as the server names it in a seed's last part), error (the stream's error event, its `error`, `status`, `code` and `retry_after`), endless (a `change` event whose `data:` line goes on past `answer_most` bytes, never ended), drop (every stream ends), fire (every timer asked for runs out: a backoff's, and the 20 s one a stream answered 200 asks for while its count of attempts stands past 0, which starts the count again where that stream is still open), answer (the oldest write request not yet answered gets `status`, `seq` as Fennec-Seq and `body`; status 0 is no answer at all; `past`, a body one byte past `answer_most`), write (an app's write: insert / insert_new (the builders' insertNew, FennecQL's insert) / update / delete / upsert / batch, a value {\"$inc\": n} as inc(n) and {\"$expr\": text} as expr(text), and get, a read with its require, in a batch; `require` and `reason` as the builders' { require: n, reason }; text, a FennecQL text and its `params` as an app runs it on the replica itself -- a native binding's run, the browser's db.local.query -- never in a batch, and here only one the replica refuses whole), net (whether the server is reached: a stream or GET /collections made while it is not fails at once), stream_status (the next stream opened is answered with its `status` and `body`, {\"error\":\"refused\"} unless given, or one byte past `answer_most` where `past`; `held`, only at the next release, the request still out meanwhile), schema_status (the same for the next GET /collections), release (every answer held is given, in the order held), online (the platform's network signal), token (a token handed over, the same one again among them: the answer of the provider's call out where one is, the app's own handover otherwise), set_token (the app's own token while the provider's call stays out -- a provider that never returns: the core told {\"token\":..}, the page's setToken; a later token or token_failed step is that call's answer, which answers the ask out then), token_failed (the provider asked threw `error`, or handed over none: the core told {\"token_failed\":error}), stop (the replica stopped: the core told {\"stop\":true}, the page's FennecSync closed), schema (what GET /collections answers from now on). A replica is the account of the first token it holds -- a token with three parts whose middle one is a JSON object a JWT, its account its `iss` and `sub` read unverified, any other the server's own token, one account whatever its text -- and a token of another is refused: a start under it before anything is written or sent, a token handed over taken no more than one never given -- the provider's answer to the ask out failing as `token_failed` does, the status's error saying so either way. One ask for a token is out at a time: a runner fails a scenario whose sync asks again before the ask out was answered. A provider is called once at a time, as every binding calls it: an ask made while its call is out calls it no second time, and is that call's to answer.",
+    "A scenario starts with no replica and plays its steps in order. `do` says what happens: start, restart (the app opened again over the replica it kept, which a start refused left as it stood; either with `token`, the token it starts with, null for none, t0 unless given), seed / change (a stream event of the shape at index `shape`, 0 by default; a seed's `history` written after its rows, as the server names it in a seed's last part), error (the stream's error event, its `error`, `status`, `code` and `retry_after`), endless (a `change` event whose `data:` line goes on past `answer_most` bytes, never ended), drop (every stream ends), fire (every timer asked for runs out: a backoff's, and the 20 s one a stream answered 200 asks for while its count of attempts stands past 0, which starts the count again where that stream is still open), answer (the oldest write request not yet answered gets `status`, `seq` as Fennec-Seq and `body`; status 0 is no answer at all; `past`, a body one byte past `answer_most`), write (an app's write: insert / insert_new (the builders' insertNew, FennecQL's insert) / update / delete / upsert / batch, a value {\"$inc\": n} as inc(n) and {\"$expr\": text} as expr(text), and get, a read with its require, in a batch; `require` and `reason` as the builders' { require: n, reason }, an insert's `if_absent` as their { ifAbsent: true }; text, a FennecQL text and its `params` as an app runs it on the replica itself -- a native binding's run, the browser's db.local.query -- never in a batch, and here only one the replica refuses whole), net (whether the server is reached: a stream or GET /collections made while it is not fails at once), stream_status (the next stream opened is answered with its `status` and `body`, {\"error\":\"refused\"} unless given, or one byte past `answer_most` where `past`; `held`, only at the next release, the request still out meanwhile), schema_status (the same for the next GET /collections), release (every answer held is given, in the order held), online (the platform's network signal), token (a token handed over, the same one again among them: the answer of the provider's call out where one is, the app's own handover otherwise), set_token (the app's own token while the provider's call stays out -- a provider that never returns: the core told {\"token\":..}, the page's setToken; a later token or token_failed step is that call's answer, which answers the ask out then), token_failed (the provider asked threw `error`, or handed over none: the core told {\"token_failed\":error}), stop (the replica stopped: the core told {\"stop\":true}, the page's FennecSync closed), schema (what GET /collections answers from now on). A replica is the account of the first token it holds -- a token with three parts whose middle one is a JSON object a JWT, its account its `iss` and `sub` read unverified, any other the server's own token, one account whatever its text -- and a token of another is refused: a start under it before anything is written or sent, a token handed over taken no more than one never given -- the provider's answer to the ask out failing as `token_failed` does, the status's error saying so either way. One ask for a token is out at a time: a runner fails a scenario whose sync asks again before the ask out was answered. A provider is called once at a time, as every binding calls it: an ask made while its call is out calls it no second time, and is that call's to answer.",
     "After each step the runner checks `expect`: requests (the GETs and POSTs made during the step: method, path, auth, key = the Idempotency-Key, body = the lines sent, lines = how many), streams (each stream opened: its path and query, auth, history = its Fennec-History, null for none), rows (the replica's rows of a collection by id, each row's named fields), pending (writes not yet answered), refused (each write refused, as it was told: a status alone is one told with no quota, {status, quota} one a tenant's quota refused, {status, reason} one a require's reason refused), quota (the tenant's quota the status's last error names, null for none), code (the code the status's last error names, token_expired where the server said the token's exp passed, null for none: FennecSync's errorCode), token_asked, token (what the provider was handed during the step, null where it was not called -- an ask made while its call is out calls it no second time: its code, had_token -- whether the refused request carried a token -- and attempt, the asks in a row since the server last took the token held, an expiry of another token than the last one refused for its expiry starting it at 1 again; the core's token action, FennecSync's TokenRefusal as errorCode, hadToken and attempt, whose expired is always its code's), token_wait (what the status says of the token the sync waits on, null where it waits on none: its stage -- delayed while the wait before the next ask runs, asked once the provider, or an app handing its tokens over itself, is asked and has not answered, failed where the provider threw or handed over none -- and the code, had_token and attempt the ask said, or delayed will say; said from where the ask stands, so nothing failing since, a stream ending among them, hides it: the core's status token, FennecSync's status().token as its stage and its refusal's errorCode, hadToken and attempt), status_error (a text the status's error says, null for none, the token's while one is wanted: the core's status error's message, FennecSync's status().error), waits (each timer asked for, [min, max] ms), ready (every shape seeded), error (a start, a write or -- in the page, whose setToken throws -- a token handed over, refused before anything is sent), reason (the reason that error gave, a require's).",
     "An object expected is a subset of the one that came; a list is whole. A string `<name>` is any value, the same wherever the name comes again and another than every other name's: a key made for an insert, an Idempotency-Key. In a step's data a bound `<name>` stands for its value, so the server's copy of a row carries the key the app made. `@name` in rows or puts is a fixture.",
     "Writes are written with their fields in alphabetical order, as the builders render them in the order given: JavaScript keeps an object's order and the native runner's JSON sorts it. A temporary id is 2^52 = 4503599627370496 and up.",
@@ -53,6 +53,22 @@
       "shapes": [{"collection": "tasks", "where": {"key": null, "priority": {"not": {"in": [1, 2]}}, "status": {"in": ["open", "new"]}}}],
       "steps": [
         {"do": "start", "expect": {"streams": [{"path": "/tasks/changes?key=is.null&priority=not.in.%281%2C2%29&status=in.%28open%2Cnew%29"}]}}
+      ]
+    },
+    {
+      "name": "a shape of a member it does not take is refused",
+      "covers": "sync.html#shapes: what a shape leaves out lands on the device, so a misspelt where is an error and never every row",
+      "shapes": [{"collection": "tasks", "were": {"status": "open"}}],
+      "steps": [
+        {"do": "start", "only": "js", "expect": {"error": "a shape takes `collection`, `where`, `select` and `key`, not `were`", "requests": [], "streams": []}}
+      ]
+    },
+    {
+      "name": "a shape's field of no condition is refused",
+      "covers": "sync.html#shapes: {} beside a field was every row, as the builders refuse it",
+      "shapes": [{"collection": "tasks", "where": {"status": {}}}],
+      "steps": [
+        {"do": "start", "only": "js", "expect": {"error": "empty condition object (field: status)", "requests": [], "streams": []}}
       ]
     },
     {
@@ -312,6 +328,46 @@
           "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 7, "title": "seven"}]}, "pending": 1}},
         {"do": "answer", "status": 409, "body": {"error": "`tasks` holds a document 7 already: insert makes new ones, put writes over"}, "expect": {
           "refused": [409], "pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 2}]}}}
+      ]
+    },
+    {
+      "name": "an insert if absent is sent as one, and passes over a row the replica holds",
+      "covers": "fennecql-writing.html#require: a lock taken or not; sent without its words, the line wrote over the row of whoever held it, here and on the server",
+      "shapes": [{"collection": "tasks", "where": {"status": "open"}}],
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 1, "status": "open", "title": "mine"}], "if_absent": true}, "expect": {
+          "requests": [{"path": "/query", "key": "<w1>", "body": [{"query": "put tasks {id: $1, status: $2, title: $3} if absent", "params": [1, "open", "mine"]}]}],
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}, "pending": 1}},
+        {"do": "answer", "status": 200, "seq": 3, "body": {"affected": 0}, "expect": {
+          "refused": [], "pending": 0, "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 1, "status": "open", "title": "mine"}], "if_absent": true, "require": 1, "reason": "taken"}, "expect": {
+          "error": "taken (`insert tasks` wrote 0 rows, and requires 1)", "reason": "taken", "requests": [], "pending": 0,
+          "rows": {"tasks": [{"id": 1, "title": "one"}, {"id": 2, "title": "two"}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 7, "status": "open", "title": "seven"}], "if_absent": true, "require": 1, "reason": "taken"}, "expect": {
+          "requests": [{"path": "/query", "key": "<w2>", "body": [{"query": "put tasks {id: $1, status: $2, title: $3} if absent require 1 else 'taken'", "params": [7, "open", "seven"]}]}],
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 7, "title": "seven"}]}, "pending": 1}},
+        {"do": "answer", "status": 412, "body": {"error": "unmet: taken (`insert tasks` wrote 0 rows, and requires 1)", "reason": "taken"}, "expect": {
+          "refused": [{"status": 412, "reason": "taken"}], "pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 2}]}}},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"id": 7, "status": "open", "title": "seven"}], "if_absent": true}, "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 7, "title": "seven"}]}, "pending": 1}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {
+          "refused": [], "pending": 0, "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 7, "title": "seven"}]}}}
+      ]
+    },
+    {
+      "name": "an insert if absent naming no id gets a key and a temporary id, as an insert does",
+      "covers": "fennecql-writing.html#insert-and-put: the server's copy is matched by the key, whether `if absent` is asked or not",
+      "steps": [
+        {"do": "start"},
+        {"do": "seed", "seq": 3, "rows": "@open"},
+        {"do": "write", "write": {"insert": "tasks", "docs": [{"status": "open", "title": "new"}], "if_absent": true}, "expect": {
+          "requests": [{"path": "/query", "key": "<w1>", "body": [{"query": "put tasks {status: $1, title: $2, key: $3} if absent", "params": ["open", "new", "<k1>"]}]}],
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 4503599627370496, "key": "<k1>", "title": "new"}]}, "pending": 1}},
+        {"do": "answer", "status": 200, "seq": 4, "body": {"affected": 1}, "expect": {"pending": 0, "refused": []}},
+        {"do": "change", "seq": 4, "puts": [{"id": 3, "key": "<k1>", "priority": null, "status": "open", "title": "new"}], "dels": [], "expect": {
+          "rows": {"tasks": [{"id": 1}, {"id": 2}, {"id": 3, "key": "<k1>", "title": "new"}]}}}
       ]
     },
     {
