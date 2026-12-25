@@ -207,7 +207,10 @@ and the security schemes and scopes it takes. It does not see what they
 leave unsaid: a change of behaviour behind the same shapes, or a default --
 the documents state none, what a parameter left out means is in its
 description. A body that takes any field, a document or a hook's event,
-is described as open, and held only to being an object.</p>
+is described as open, and held only to being an object; one the server <a
+href="#whole">reads whole</a> is closed (<code>additionalProperties:
+false</code>), so a contract test finds a member the server would
+refuse.</p>
 
 <div class="tbl">
 <table>

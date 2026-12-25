@@ -2199,14 +2199,9 @@ function restValue(v, field) {
 }
 
 /**
- * A value as the list of `in.(..)` holds it: as it is, or, where the server
- * would read it as something else -- a comma or a bracket in it, a quote
- * before it, a blank at an end, nothing at all -- in double quotes, a `\`
- * before each quote and backslash (fennec-http's `api::listed`). Bare, `Doe,
- * Jane` was the two values `Doe` and `Jane`: a replica followed the wrong
- * rows, and said nothing. Quoted only there, so that a server from before
- * the quotes reads every other list as it did. As the native core quotes it
- * (`fennec_abi::sync::shape`): a blank is what either's `trim` takes.
+ * A value in the list of `in.(..)`: in double quotes where the server would
+ * read it as another, and only there. Why, and the same rule, are the native
+ * core's (`listed`, fennec-abi's sync/shape.rs).
  */
 function listedValue(v) {
   const bare = v !== '' && !/[,()]|^["\s\u0085]|[\s\u0085]$/.test(v);
