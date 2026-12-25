@@ -1187,11 +1187,19 @@ fn two_ways(held: &str) -> bool {
         }
         values = next;
     }
-    let blank = |c: char| c == ',' || c.is_whitespace();
-    (left.split_once('(')).is_some_and(|(_, after)| after.contains(')'))
-        || (left.split(')').skip(1)).any(|after| after.trim_start_matches(blank).starts_with('('))
-        || left.starts_with('(')
-        || left.ends_with(')')
+    // Whether one stands open, and whether one closed with nothing since.
+    let (mut opened, mut closed) = (false, false);
+    for c in left.chars() {
+        match c {
+            '(' if closed => return true,
+            ')' if opened => return true,
+            '(' => opened = true,
+            ')' => closed = true,
+            ',' => {}
+            c => closed &= c.is_whitespace(),
+        }
+    }
+    left.starts_with('(') || left.ends_with(')')
 }
 
 /// The text up to the double quote that closes it, and what follows the

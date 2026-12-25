@@ -209,13 +209,15 @@ fn listed(texts: &[String]) -> String {
         left
     };
     let left: Vec<String> = texts.iter().enumerate().map(without).collect();
-    let all = left.join(",");
-    let begins = |after: &str| {
-        let past = after.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
-        past.starts_with('(')
-    };
-    let two_ways = all.split(')').skip(1).any(begins)
-        || (all.split_once('(')).is_some_and(|(_, after)| after.contains(')'));
+    let (mut two_ways, mut opened, mut closed) = (false, false, false);
+    for c in left.join(",").chars() {
+        match c {
+            '(' => (two_ways, opened) = (two_ways || closed, true),
+            ')' => (two_ways, closed) = (two_ways || opened, true),
+            ',' => {}
+            c => closed &= c.is_whitespace(),
+        }
+    }
     let written = |(t, left): (&String, &String)| {
         if left != "\"" && !(two_ways && left.contains(['(', ')'])) {
             return t.clone();
