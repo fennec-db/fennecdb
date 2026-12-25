@@ -559,6 +559,26 @@ fn a_frozen_tenant_runs_nothing_and_thawed_runs_its_slot() {
     assert_eq!(count(&nd, "acme", "ticks"), 1);
 }
 
+/// So does one whose node was started again in the middle of its move, the
+/// freeze naming it: a slot due as the node came back ran into the source
+/// after its export, its row in no file the move kept. Thawed there, it runs
+/// the slot once.
+#[test]
+fn a_move_s_source_runs_nothing_once_its_node_started_again() {
+    let nd = node("frozen-again");
+    let h = hour();
+    tenant(&nd, "acme", h + 1, &[TICKS, TICK]);
+    nd.tenants.freeze_as("acme", Some(0xa1)).unwrap();
+    let nd = restart(nd, false);
+    assert!(nd.node.pass(h + HOUR + MINUTE).is_empty());
+    assert_eq!(count(&nd, "acme", "ticks"), 0);
+    assert!(!nd.tenants.thaw_as("acme", Some(0xa1)).unwrap());
+    let runs = nd.node.pass(h + HOUR + MINUTE);
+    assert_eq!(names(&runs), ["acme"]);
+    assert_eq!(runs[0].1.slot, h + HOUR);
+    assert_eq!(count(&nd, "acme", "ticks"), 1);
+}
+
 /// The tenant's quota is asked of a run's block as it lands: a run that
 /// grows the tenant at its rows' quota is held (507), its slot left due,
 /// and runs once a client's delete made room; a purge at the quota is let

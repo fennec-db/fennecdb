@@ -1,0 +1,754 @@
+//! A tenant's freeze kept beside its file, `<tenant>.frozen`, until the
+//! move that asked for it ends (docs/design/tenants.md#a-freeze-kept).
+//!
+//! A freeze was the open instance's alone ([`super::Fence`]): its node's
+//! process ending -- an upgrade's restart, a crash -- ended it, while the
+//! move it held the source still for was not settled. The source then took
+//! writes the move's target held none of, acknowledged, and lost with
+//! whichever of the two copies went.
+//!
+//! **Only a freeze naming its move is kept.** Whoever names one ends it: its
+//! router undoes the move (a thaw) or finishes it (the source's `DELETE`),
+//! and marks it until it has. One naming none -- by hand, a 0.2.0 router's --
+//! has nobody bound to end it, and a restart stays the way out of it.
+//!
+//! **Bound to its file by the file's identity** ([`crate::instance`]): made
+//! again, installed, told to follow or promoted since, the file at the place
+//! carries another, and one a hand put there is not the one the sidecar
+//! names, so the freeze holds none of them. A delete puts the identity away
+//! before the file: cut short between the two, or refused the file, it
+//! leaves the source with no identity, and there the note holds the file by
+//! its inode and birth time, as the identity is held.
+//!
+//! **And by the change it was frozen at.** Nothing writes a frozen tenant, so
+//! a file further on was written by a server that keeps no freeze: a node
+//! rolled back to 0.2.0 and upgraded again. Its move ended there or not, the
+//! note was not told, and is let go: held to it, a tenant thawed and written
+//! meanwhile was frozen by the upgrade with nobody to thaw it.
+//!
+//! The note is one line, `1 <move> <identity> <device> <inode> <birth ns>
+//! <change>`: a later layout adds after it, and a number other than 1, or a
+//! line that does not read, is a freeze whose move is not known -- held, for
+//! an operator to thaw. Written beside, synced and renamed in, the directory
+//! synced before the freeze is answered; unlinked, the directory synced,
+//! before a thaw has the tenant take a write.
+
+use super::{dir_synced, listed, step};
+use crate::instance::{self, Binding, Whose};
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+/// The note's layout.
+const LAYOUT: &str = "1";
+
+fn path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.frozen"))
+}
+
+fn writing(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.frozen.writing"))
+}
+
+/// A freeze as its note says it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Note {
+    /// The move whose freeze it is ([`super::Tenants::freeze_as`]).
+    pub(super) by: u64,
+    /// The identity its file carried.
+    pub(super) of: u64,
+    /// That file, for one whose identity a delete put away first.
+    pub(super) file: Binding,
+    /// The change it stood at.
+    pub(super) seq: u64,
+}
+
+impl Note {
+    fn text(&self) -> String {
+        let (by, of) = (instance::text(self.by), instance::text(self.of));
+        let (d, i, b) = self.file;
+        format!("{LAYOUT} {by} {of} {d} {i} {b} {}\n", self.seq)
+    }
+
+    fn read(text: &str) -> Option<Note> {
+        let mut f = text.lines().next()?.split(' ');
+        if f.next()? != LAYOUT {
+            return None;
+        }
+        Some(Note {
+            by: instance::parse(f.next()?)?,
+            of: instance::parse(f.next()?)?,
+            file: instance::words(&mut f)?,
+            seq: f.next()?.parse().ok()?,
+        })
+    }
+}
+
+/// Unlinks `name`'s note, syncing nothing: whether one was there.
+pub(crate) fn unlink(dir: &Path, name: &str) -> io::Result<bool> {
+    match std::fs::remove_file(path(dir, name)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The tenant a file of a node's directory is the note of, where it is one:
+/// what a start gathers as it looks the directory over. One a crash cut
+/// short before its rename, which no freeze was answered for, is removed.
+pub(super) fn noted(dir: &Path, file: &str) -> Option<String> {
+    if let Some(name) = file.strip_suffix(".frozen.writing") {
+        if listed(name, dir, file) {
+            let _ = std::fs::remove_file(dir.join(file));
+        }
+        return None;
+    }
+    let name = file.strip_suffix(".frozen")?;
+    listed(name, dir, file).then(|| name.to_string())
+}
+
+/// The freezes a node keeps for its tenants.
+pub(super) struct Freezes {
+    dir: PathBuf,
+    /// Read as the node starts, so an open asks memory: a sidecar read there
+    /// was 15-20 us of the 67 an empty tenant's open takes. `None` for a
+    /// note that does not read.
+    notes: Mutex<HashMap<String, Option<Note>>>,
+}
+
+impl Freezes {
+    /// The notes of the tenants `noted` in `dir`. One beside no file goes, a
+    /// delete cut short after it -- but where a swap's image a cut left is
+    /// beside the name, kept for a person to put in its place: the file the
+    /// freeze is of.
+    pub(super) fn open(dir: &Path, noted: Vec<String>) -> Freezes {
+        let mut notes = HashMap::new();
+        for name in noted {
+            let file = dir.join(format!("{name}.fennec"));
+            let gone = matches!(std::fs::symlink_metadata(&file),
+                Err(e) if e.kind() == io::ErrorKind::NotFound);
+            if gone && !fennec_core::fs::anything_beside(&file) {
+                let _ = unlink(dir, &name);
+                continue;
+            }
+            let text = std::fs::read_to_string(path(dir, &name)).ok();
+            notes.insert(name, text.and_then(|t| Note::read(&t)));
+        }
+        Freezes {
+            dir: dir.to_path_buf(),
+            notes: Mutex::new(notes),
+        }
+    }
+
+    fn notes(&self) -> MutexGuard<'_, HashMap<String, Option<Note>>> {
+        self.notes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a freeze is kept for `name`'s file, or for one before it.
+    pub(super) fn holds(&self, name: &str) -> bool {
+        self.notes().contains_key(name)
+    }
+
+    /// The move whose freeze is kept for `name`.
+    pub(super) fn by(&self, name: &str) -> Option<u64> {
+        self.notes().get(name).copied().flatten().map(|n| n.by)
+    }
+
+    /// The move holding `name` frozen as its file opens -- found as `file`
+    /// before the open could rename it, at the change `seq`, and `following`
+    /// or not -- 0 where the note does not say. A freeze kept for another
+    /// file, or let go by a server that keeps none, is put away, and said.
+    /// A tenant with none pays a map's look.
+    pub(super) fn standing(
+        &self,
+        name: &str,
+        file: Option<Binding>,
+        seq: u64,
+        following: bool,
+    ) -> Option<u64> {
+        let note = *self.notes().get(name)?;
+        let ended = match note {
+            // Its move's source failed over and made a replica's since, or
+            // under way to be: a copy takes no write but its primary's.
+            _ if following => "it follows another node's now",
+            Some(n) if !self.names(name, &n, file) => "the file there is another",
+            Some(n) if seq > n.seq => "it took writes since, by a server that keeps no freeze",
+            _ => {
+                let by = note.map_or(0, |n| n.by);
+                let whose = match by {
+                    0 => format!("by a move {name}.frozen does not name"),
+                    by => format!("by the move {}", instance::text(by)),
+                };
+                crate::log!(
+                    "tenant `{name}` is frozen still, {whose}: it takes no write until that \
+                     move's router ends it, or POST /_admin/tenants/{name}/thaw"
+                );
+                return Some(by);
+            }
+        };
+        match self.end(name) {
+            Ok(()) => crate::log!("tenant `{name}` is frozen no more: {ended}"),
+            Err(e) => crate::log!(
+                "tenant `{name}` is frozen no more ({ended}), but {name}.frozen was not \
+                 removed: {e}"
+            ),
+        }
+        None
+    }
+
+    /// Whether `note` is of `file`, `name`'s as it stands. One the system
+    /// will not look at is not known to be another.
+    fn names(&self, name: &str, note: &Note, file: Option<Binding>) -> bool {
+        let Some(file) = file else {
+            return true;
+        };
+        match instance::whose(&self.dir, name, file) {
+            Whose::Its(id) => id == note.of,
+            Whose::Another => false,
+            Whose::Untold => instance::same(note.file, file),
+        }
+    }
+
+    /// Keeps `note` for `name`, on disk before it returns, the identity it
+    /// names with it: written by a create, that was synced by nothing. Asked
+    /// again for the move it is kept for -- a router's next look at one it
+    /// may not undo -- nothing is written. One freeze or thaw of a tenant at
+    /// a time ([`super::Fence::noting`]).
+    pub(super) fn keep(&self, name: &str, note: Note) -> io::Result<()> {
+        // Told before anything is synced: an image renamed over the file from
+        // here on has its sidecar synced ([`Self::swapping`]), one before it
+        // by the sync below.
+        let was = {
+            let mut notes = self.notes();
+            let one = |n: &Note| (n.by, n.of) == (note.by, note.of);
+            if matches!(notes.get(name), Some(Some(n)) if one(n)) {
+                return Ok(());
+            }
+            notes.insert(name.to_string(), Some(note))
+        };
+        let (at, tmp) = (path(&self.dir, name), writing(&self.dir, name));
+        let kept = instance::sync(&self.dir, name)
+            .and_then(|_| fennec_core::fs::create_like(&tmp, &at))
+            .and_then(|mut f| {
+                f.write_all(note.text().as_bytes())?;
+                f.sync_all()
+            })
+            .and_then(|_| step("freeze written"))
+            .and_then(|_| std::fs::rename(&tmp, &at))
+            .and_then(|_| step("freeze renamed"))
+            .and_then(|_| dir_synced(&at))
+            .and_then(|_| step("freeze kept"));
+        if kept.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            // As it was: asked again, it is written again. A thaw unlinks
+            // what is there, told of here or not.
+            let mut notes = self.notes();
+            match was {
+                Some(was) => notes.insert(name.to_string(), was),
+                None => notes.remove(name),
+            };
+        }
+        kept
+    }
+
+    /// Keeps no freeze for `name` from here on, on disk before it returns.
+    /// One with none pays an unlink that finds nothing.
+    pub(super) fn end(&self, name: &str) -> io::Result<()> {
+        // Held and not there, its unlink's sync failed the last time.
+        if unlink(&self.dir, name)? || self.holds(name) {
+            step("freeze unlinked")?;
+            dir_synced(&path(&self.dir, name))?;
+            step("freeze ended")?;
+            self.notes().remove(name);
+        }
+        Ok(())
+    }
+
+    /// Before this process renames an image over `name`'s file, its sidecar
+    /// naming both ([`instance::swapping`]): the sidecar on disk, where a
+    /// freeze is kept for the file. The rename is made durable by its
+    /// directory's sync, the sidecar by nothing: a power loss that kept the
+    /// one and not the other left a file its identity did not name, and its
+    /// freeze let go.
+    pub(super) fn swapping(&self, name: &str) {
+        if !self.holds(name) {
+            return;
+        }
+        if let Err(e) = instance::sync(&self.dir, name) {
+            crate::log!(
+                "tenant `{name}`'s identity was not synced before its file's next image, and a \
+                 power loss now may end its freeze: {e}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{killed, replicating, run, scratch};
+    use super::super::{Kept, Refused, Tenants, AT, FAILS};
+    use crate::quota::Set;
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// A registry over a directory of its own, a row in its tenant `t`.
+    fn made(tag: &str) -> (PathBuf, Tenants) {
+        let dir = scratch(tag);
+        let reg = replicating(&dir);
+        let t = reg.create("t").unwrap();
+        run(&t, "create collection n (i int)");
+        run(&t, "put n {i: 1}");
+        t.db.write().unwrap().sync().unwrap();
+        drop(t);
+        (dir, reg)
+    }
+
+    /// Whether a node started over `dir` holds `t` frozen, `None` where it
+    /// has no such tenant; and whether it keeps a note of it after.
+    fn started(dir: &Path) -> (Option<bool>, bool) {
+        let frozen = match replicating(dir).get("t") {
+            Ok(t) => Some(t.is_frozen()),
+            Err(Refused(404, _)) => None,
+            Err(Refused(status, why)) => panic!("{status}: {why}"),
+        };
+        (frozen, dir.join("t.frozen").exists())
+    }
+
+    /// The same of a node killed as its files stand now. Its files are these
+    /// by a second name each ([`killed`]), so what its start appended to the
+    /// tenant's -- the fork of a run that did not stop clean -- is cut off
+    /// again for the registry that still writes it.
+    fn restarted(dir: &Path) -> (Option<bool>, bool) {
+        let left = killed(dir, "frozen-restarted");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(left.join("t.fennec"));
+        let len = file.as_ref().map(|f| f.metadata().unwrap().len());
+        let found = started(&left);
+        if let (Ok(f), Ok(len)) = (&file, len) {
+            f.set_len(len).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(left);
+        found
+    }
+
+    const FROZEN: (Option<bool>, bool) = (Some(true), true);
+    const FREE: (Option<bool>, bool) = (Some(false), false);
+    const GONE: (Option<bool>, bool) = (None, false);
+
+    /// A freeze naming its move is the file's until that move ends: a node
+    /// started again over it takes no write of the tenant's, its quota, its
+    /// hooks and a follow naming no file refused before anything opened it,
+    /// its rows past their time swept by none. In the process's memory
+    /// alone, it went with an upgrade's restart or a crash while its move
+    /// was not settled, and the source took writes the target held none of.
+    #[test]
+    fn a_freeze_naming_its_move_outlives_its_nodes_process() {
+        for asked in ["quota", "hooks", "follow", "a start"] {
+            let (dir, reg) = made("frozen-kept");
+            let t = reg.get("t").unwrap();
+            run(&t, "create collection x (at timestamp @ttl(1s))");
+            run(&t, "put x {at: 1}");
+            t.db.write().unwrap().sync().unwrap();
+            drop(t);
+            let id = reg.freeze_as("t", Some(0xa1)).unwrap();
+            let left = killed(&dir, "frozen-kept-killed");
+            let node = replicating(&left);
+            match asked {
+                "quota" => {
+                    let told = node.set_quota("t", Set::default());
+                    assert!(matches!(told, Err(Refused(409, _))), "{told:?}");
+                }
+                "hooks" => {
+                    let told = node.with_hooks("t", true, &mut |_, _| Ok(String::new()));
+                    assert!(matches!(told, Err(Refused(409, _))), "{told:?}");
+                }
+                "follow" => {
+                    let told = node.follow("t", Some("http://127.0.0.1:9"));
+                    assert!(matches!(told, Err(Refused(409, _))), "{told:?}");
+                }
+                _ => assert!(node.resume_following().is_empty()),
+            }
+            let open = node.stats().open;
+            assert!(matches!(&open[..], [(n, _, true)] if n == "t"), "{open:?}");
+            assert_eq!(node.sweep_expired("t").unwrap(), 0, "swept");
+            assert_eq!(node.close_idle(Duration::ZERO), 0, "closed");
+            assert!(node.thaw_as("t", Some(0xb2)).unwrap(), "another move's");
+            assert_eq!(node.freeze_as("t", Some(0xa1)).unwrap(), id);
+            assert!(!node.thaw_as("t", Some(0xa1)).unwrap());
+            assert_eq!(node.sweep_expired("t").unwrap(), 1, "thawed");
+            assert_eq!(restarted(&left), FREE, "thawed, by its node's next start");
+            drop((node, reg));
+            for d in [dir, left] {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    /// Killed anywhere in a freeze, a thaw or a delete, a node starts again
+    /// over a tenant that is frozen from the note's rename on -- nothing
+    /// was answered before -- and until the note is unlinked: no write is
+    /// taken between, and a file still there as its delete was cut short is
+    /// held by its inode, its identity gone. None leaves a note whose file
+    /// or freeze is gone.
+    #[test]
+    fn a_node_killed_anywhere_in_a_freeze_or_its_end_starts_with_it_whole() {
+        let (dir, reg) = made("frozen-cut");
+        type Cut = Vec<(&'static str, (Option<bool>, bool))>;
+        let cut = |what: &dyn Fn()| -> Cut {
+            let steps: Rc<RefCell<Cut>> = Default::default();
+            let (from, noted) = (dir.clone(), Rc::clone(&steps));
+            let note = move |step| noted.borrow_mut().push((step, restarted(&from)));
+            AT.with(|at| *at.borrow_mut() = Some(Box::new(note)));
+            what();
+            AT.with(|at| *at.borrow_mut() = None);
+            steps.take()
+        };
+        let freeze = |by| cut(&|| assert!(reg.freeze_as("t", Some(by)).unwrap().is_some()));
+        let kept = [
+            ("freeze written", FREE),
+            ("freeze renamed", FROZEN),
+            ("freeze kept", FROZEN),
+        ];
+        assert_eq!(freeze(0xa1), kept);
+        assert_eq!(freeze(0xa1), [], "asked again, written again");
+        // Another move's takes its place, held at every step by one of them.
+        let taken = freeze(0xb2);
+        assert_eq!(taken[0], ("freeze written", FROZEN));
+        assert_eq!(taken[1..], kept[1..]);
+        let thawed = cut(&|| assert!(!reg.thaw_as("t", Some(0xb2)).unwrap()));
+        let ended = [("freeze unlinked", FREE), ("freeze ended", FREE)];
+        assert_eq!(thawed, ended);
+        assert_eq!(freeze(0xc3), kept);
+        let deleted = cut(&|| reg.delete("t").unwrap());
+        let gone = [
+            ("identity put away", FROZEN),
+            ("file removed", GONE),
+            ("freeze unlinked", GONE),
+            ("freeze ended", GONE),
+        ];
+        assert_eq!(deleted, gone);
+        // Its move went with it: the file made there next is none of its.
+        reg.create("t").unwrap();
+        let late = reg.freeze_as("t", Some(0xc3));
+        assert!(matches!(late, Err(Refused(409, _))), "{late:?}");
+        assert_eq!(restarted(&dir), FREE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A freeze naming no move -- by hand, a 0.2.0 router's -- is its
+    /// process's: nobody is bound to end it, and a restart does. Over one
+    /// kept for a move it leaves that one to the next process, and a thaw
+    /// naming none ends both, a freeze of that move after it refused as
+    /// after one naming it.
+    #[test]
+    fn a_freeze_naming_no_move_is_its_processs() {
+        let (dir, reg) = made("frozen-unnamed");
+        reg.freeze("t").unwrap();
+        assert_eq!(restarted(&dir), FREE);
+        reg.thaw("t").unwrap();
+        reg.freeze_as("t", Some(0xa1)).unwrap();
+        reg.freeze("t").unwrap();
+        assert!(reg.thaw_as("t", Some(0xa1)).unwrap(), "left to its hand");
+        assert_eq!(restarted(&dir), FROZEN);
+        reg.thaw("t").unwrap();
+        assert_eq!(restarted(&dir), FREE);
+        reg.freeze_as("t", Some(0xb2)).unwrap();
+        reg.thaw("t").unwrap();
+        let late = reg.freeze_as("t", Some(0xb2));
+        assert!(matches!(late, Err(Refused(409, _))), "{late:?}");
+        assert_eq!(restarted(&dir), FREE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file put in a frozen one's place by hand while its node is down, or
+    /// by a `fennec restore`, is held by no freeze of the one before, whether
+    /// its sidecar was left there or removed with it; and a tenant made
+    /// again, installed or told to follow is another file too.
+    #[test]
+    fn a_later_file_at_the_place_is_held_by_none() {
+        for by in ["hand", "hand, its sidecar removed", "restore", "0.2.0"] {
+            let (dir, reg) = made("frozen-by-hand");
+            reg.freeze_as("t", Some(0xa1)).unwrap();
+            let left = killed(&dir, "frozen-by-hand-killed");
+            let (path, sidecar) = (left.join("t.fennec"), left.join("t.instance"));
+            let other = left.join("other");
+            std::fs::copy(&path, &other).unwrap();
+            match by {
+                "hand" => {}
+                "restore" => crate::instance::put_away_beside(&path).unwrap(),
+                // What a node of it leaves: a tenant deleted and made again,
+                // the note, which it does not know, beside.
+                "0.2.0" => {
+                    std::fs::rename(&other, &path).unwrap();
+                    crate::instance::stamp(&left, "t", &path, 0xb2, None).unwrap();
+                }
+                _ => std::fs::remove_file(&sidecar).unwrap(),
+            }
+            if by != "0.2.0" {
+                std::fs::rename(&other, &path).unwrap();
+            }
+            assert_eq!(started(&left), FREE, "by {by}");
+            for d in [dir, left] {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+        let (dir, reg) = made("frozen-made-again");
+        let image = reg.export("t").unwrap();
+        for by in ["a create", "an install", "a follow"] {
+            let id = reg.freeze_as("t", Some(0xa1)).unwrap().unwrap();
+            assert_eq!(restarted(&dir), FROZEN);
+            // Gone by a hand, or by a binary that knows no note.
+            let gone = || {
+                reg.delete("t").unwrap();
+                std::fs::write(dir.join("t.frozen"), b"1 left behind").unwrap();
+            };
+            match by {
+                "a create" => {
+                    gone();
+                    drop(reg.create("t").unwrap());
+                }
+                "an install" => {
+                    gone();
+                    reg.import("t", &image).unwrap();
+                }
+                _ => {
+                    let url = Some("http://127.0.0.1:9");
+                    let told = reg.follow_as("t", url, None, None, Some(&[id]), false);
+                    assert!(matches!(told, Ok(Some(_))), "{told:?}");
+                }
+            }
+            assert!(!dir.join("t.frozen").exists(), "kept over {by}");
+            assert!(!reg.get("t").unwrap().is_frozen(), "{by}");
+            // Its move ended with the file it held.
+            reg.undone().clear();
+        }
+        for (_, f) in reg.followers() {
+            f.halt();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A move's source failed over since is made its tenant's replica by the
+    /// identity it carries whether or not its node started again since, and
+    /// its freeze goes with what it was.
+    #[test]
+    fn a_frozen_file_follows_by_its_identity_after_a_restart() {
+        let (dir, reg) = made("frozen-followed");
+        let id = reg.freeze_as("t", Some(0xa1)).unwrap().unwrap();
+        let left = killed(&dir, "frozen-followed-killed");
+        let node = replicating(&left);
+        let url = Some("http://127.0.0.1:9");
+        let other = node.follow_as("t", url, None, None, Some(&[id ^ 1]), false);
+        assert!(matches!(other, Err(Kept::Other(Some(had))) if had == id));
+        assert!(node.get("t").unwrap().is_frozen());
+        let told = node.follow_as("t", url, None, Some(0xf0), Some(&[id]), false);
+        assert!(matches!(told, Ok(Some(0xf0))), "{told:?}");
+        assert!(!node.get("t").unwrap().is_frozen());
+        assert!(!left.join("t.frozen").exists());
+        for (_, f) in node.followers() {
+            f.halt();
+        }
+        for d in [dir, left] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// A compact runs beside a frozen tenant as beside any, and the image it
+    /// renames over the file is the file: frozen on either side of the
+    /// rename, and after another in the next process.
+    #[test]
+    fn a_frozen_file_compacted_is_frozen_after_a_kill() {
+        let (dir, reg) = made("frozen-swap");
+        reg.freeze_as("t", Some(0xa1)).unwrap();
+        let path = dir.join("t.fennec");
+        let ino = |p: &Path| crate::instance::binding(p).unwrap();
+        for _ in 0..2 {
+            let t = reg.get("t").unwrap();
+            let image = fennec_core::fs::beside(&path, "beside");
+            std::fs::copy(&path, &image).unwrap();
+            crate::instance::swapping(&mut t.bound(), &path, &image);
+            assert_eq!(restarted(&dir), FROZEN, "before the rename");
+            std::fs::remove_file(&image).unwrap();
+            let was = ino(&path);
+            run(&t, "compact n");
+            assert_ne!(ino(&path), was, "the same file");
+            assert_eq!(restarted(&dir), FROZEN, "after it");
+        }
+        drop(reg);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A delete the disk refused once the file's identity was put away
+    /// leaves a source its move has ended with nothing to be taken back by,
+    /// and its freeze standing: opened again by the next request, it took
+    /// writes no router sends there.
+    #[test]
+    fn a_delete_that_fails_leaves_its_source_frozen() {
+        let (dir, reg) = made("frozen-delete-fails");
+        reg.freeze_as("t", Some(0xa1)).unwrap();
+        FAILS.with(|f| f.set(Some("identity put away")));
+        let refused = reg.delete("t");
+        FAILS.with(|f| f.set(None));
+        assert!(matches!(refused, Err(Refused(500, _))), "{refused:?}");
+        assert!(reg.instance("t").is_none(), "an identity kept");
+        assert!(reg.get("t").unwrap().is_frozen(), "thawed by its delete");
+        assert_eq!(restarted(&dir), FROZEN);
+        reg.delete("t").unwrap();
+        assert!(!dir.join("t.frozen").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A node rolled back to a release that keeps no freeze opens its
+    /// tenant for writes, and is upgraded again over the note: where the
+    /// tenant took writes meanwhile the freeze is let go, its move ended by
+    /// a thaw the note was not told of or no worse for it. Where it took
+    /// none nothing tells, and it is frozen until thawed.
+    #[test]
+    fn a_freeze_a_server_that_keeps_none_wrote_past_is_let_go() {
+        for wrote in [true, false] {
+            let (dir, reg) = made("frozen-rolled-back");
+            reg.freeze_as("t", Some(0xa1)).unwrap();
+            drop(reg);
+            let (note, aside) = (dir.join("t.frozen"), dir.join("aside"));
+            std::fs::rename(&note, &aside).unwrap();
+            {
+                let old = replicating(&dir);
+                let t = old.get("t").unwrap();
+                assert!(!t.is_frozen(), "{wrote}");
+                if wrote {
+                    run(&t, "put n {i: 2}");
+                }
+            }
+            std::fs::rename(&aside, &note).unwrap();
+            let found = started(&dir);
+            assert_eq!(found, if wrote { FREE } else { FROZEN }, "wrote: {wrote}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A note that does not read -- a later release's layout after a
+    /// rollback from it, one damaged -- is a freeze whose move is not known:
+    /// held, and no router's to end by a name, an operator's by none.
+    #[test]
+    fn a_note_that_does_not_read_holds_its_tenant() {
+        for text in ["2 of a later layout\n", "", "1 00a1 00b2\n"] {
+            let (dir, reg) = made("frozen-unread");
+            drop(reg);
+            std::fs::write(dir.join("t.frozen"), text).unwrap();
+            let node = replicating(&dir);
+            assert!(node.get("t").unwrap().is_frozen(), "{text:?}");
+            assert!(node.thaw_as("t", Some(0xa1)).unwrap(), "{text:?}");
+            node.thaw("t").unwrap();
+            assert_eq!(restarted(&dir), FREE, "{text:?}");
+            drop(node);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A line this layout wrote with more after it reads, so that a later
+    /// release may say more of a freeze; and one names a file, a move and an
+    /// identity or is no note.
+    #[test]
+    fn a_note_reads_as_it_was_written() {
+        let note = super::Note {
+            by: 0xa1,
+            of: 0xb2,
+            file: (3, 4, 5),
+            seq: 6,
+        };
+        let line = "1 00000000000000a1 00000000000000b2 3 4 5 6\n";
+        assert_eq!(note.text(), line);
+        for text in [
+            line,
+            line.trim_end(),
+            "1 00000000000000a1 00000000000000b2 3 4 5 6 and\nmore",
+        ] {
+            assert_eq!(super::Note::read(text), Some(note), "{text:?}");
+        }
+        let cut = &line[..line.len() - 3];
+        for text in [
+            "",
+            "\n",
+            cut,
+            "2 00000000000000a1 00000000000000b2 3 4 5 6\n",
+            "1 0000000000000000 00000000000000b2 3 4 5 6\n",
+            "1 00000000000000a1 b2 3 4 5 6\n",
+            "1 00000000000000a1 00000000000000b2 3 0 0 6\n",
+            "1 00000000000000a1 00000000000000b2 3 4 5 -6\n",
+        ] {
+            assert_eq!(super::Note::read(text), None, "{text:?}");
+        }
+    }
+
+    /// A freeze the disk would not keep is answered all the same, in memory
+    /// as every one was: a node whose disk is full is one its tenants are
+    /// moved off. Asked again, it is kept.
+    #[test]
+    fn a_freeze_the_disk_will_not_keep_is_still_one() {
+        for step in ["freeze written", "freeze renamed", "freeze kept"] {
+            let (dir, reg) = made("frozen-unkept");
+            FAILS.with(|f| f.set(Some(step)));
+            let told = reg.freeze_as("t", Some(0xa1));
+            FAILS.with(|f| f.set(None));
+            assert!(matches!(told, Ok(Some(_))), "{step}: {told:?}");
+            assert!(reg.get("t").unwrap().is_frozen(), "{step}");
+            assert!(!dir.join("t.frozen.writing").exists(), "{step}");
+            assert!(reg.freeze_as("t", Some(0xa1)).is_ok(), "{step}");
+            assert_eq!(restarted(&dir), FROZEN, "{step}: asked again");
+            assert!(!reg.thaw_as("t", Some(0xa1)).unwrap());
+            assert_eq!(restarted(&dir), FREE, "{step}: thawed");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A thaw whose note would not go is refused, the tenant frozen still,
+    /// and ends it asked again -- as its router asks at its next look.
+    #[test]
+    fn a_thaw_that_cannot_end_its_note_leaves_the_tenant_frozen() {
+        let (dir, reg) = made("frozen-unthawed");
+        reg.freeze_as("t", Some(0xa1)).unwrap();
+        FAILS.with(|f| f.set(Some("freeze unlinked")));
+        let told = reg.thaw_as("t", Some(0xa1));
+        FAILS.with(|f| f.set(None));
+        assert!(matches!(told, Err(Refused(500, _))), "{told:?}");
+        assert!(reg.get("t").unwrap().is_frozen());
+        assert!(!reg.thaw_as("t", Some(0xa1)).unwrap());
+        assert!(!reg.get("t").unwrap().is_frozen());
+        assert_eq!(restarted(&dir), FREE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A thaw landing while its freeze waits for a request in flight -- its
+    /// router gave the freeze up -- ends it, and leaves no note of a move
+    /// undone: written after the thaw, it froze the tenant at the next start
+    /// with nobody to thaw it.
+    #[test]
+    fn a_thaw_while_its_freeze_waits_leaves_no_note() {
+        let (dir, reg) = made("frozen-raced");
+        let reg = Arc::new(reg);
+        let t = reg.get("t").unwrap();
+        let flying = t.enter();
+        let freezing = {
+            let reg = Arc::clone(&reg);
+            std::thread::spawn(move || reg.freeze_as("t", Some(0xa1)))
+        };
+        let end = Instant::now() + Duration::from_secs(30);
+        while !t.is_frozen() {
+            assert!(Instant::now() < end, "never frozen");
+            std::thread::yield_now();
+        }
+        assert!(!reg.thaw_as("t", Some(0xa1)).unwrap());
+        drop(flying);
+        let told = freezing.join().unwrap();
+        assert!(matches!(told, Err(Refused(409, _))), "{told:?}");
+        assert!(!t.is_frozen());
+        drop(t);
+        assert_eq!(restarted(&dir), FREE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

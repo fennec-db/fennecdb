@@ -22,7 +22,9 @@
 //! POST   /_admin/tenants/<t>/freeze    refuse writes, wait for the ones in
 //!                                      flight: {frozen, instance}; the
 //!                                      move `Fennec-Instance` names, 409
-//!                                      once a thaw named it
+//!                                      once a thaw named it, and kept
+//!                                      beside its file until one does: a
+//!                                      restart ends one naming none
 //! POST   /_admin/tenants/<t>/thaw      {frozen}: true, another move's
 //!                                      freeze left, where it names one
 //! GET    /_admin/tenants/<t>/digest    {version, lineage, seq, collections:
