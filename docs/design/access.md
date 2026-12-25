@@ -1710,10 +1710,14 @@ carries, an `Authorization` line's value ending before it: the start said
 the start (2), the second as a flag too (`given::carried`), as is one holding
 a control character, whose request is 400. A JWT secret and the entry's token
 are keys, whose signer may hold the same bytes: they are held to being text
-alone. The variables are read after the arguments, each where no flag was
-given for it ([conventions.md](conventions.md#what-a-binary-is-given)).
-`tests/tokens.rs` in fennec-server, fennec-shard and fennec-cli fail without
-it.
+alone, and a secret in a file (`--jwt-secret-file`, a hook's, an archive's
+key) to beginning with no byte order mark, which an editor saves and shows no
+one (`given::unmarked`,
+[conventions.md](conventions.md#what-a-binary-is-given)): taken with it, the
+right token was 401, `the token's signature does not match`. The variables are
+read after the arguments, each where no flag was given for it
+([conventions.md](conventions.md#what-a-binary-is-given)). `tests/tokens.rs`
+in fennec-server, fennec-shard and fennec-cli fail without it.
 
 ## Short tokens
 
