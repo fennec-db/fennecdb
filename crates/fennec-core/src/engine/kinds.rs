@@ -36,10 +36,12 @@ enum Says<'e> {
 /// that its field's type answers, and the one side a [`split`] comes to.
 /// Nothing that may fail is let go: an edge compares a field with a value.
 ///
-/// Asked of each `and` and `or` each time a filter is planned and bound, and
-/// told by the second side alone where that is no edge, as nearly all are.
+/// Asked of each node each time a filter is planned and bound, and told by
+/// an `and`'s or an `or`'s second side alone where that is no edge, as nearly
+/// all are: in its callers, since a call each was 170 instructions of a row
+/// read by id and one more term.
 #[cfg(not(target_arch = "wasm32"))]
-#[inline]
+#[inline(always)]
 pub fn seen<'e>(schema: &Schema, e: &'e Expr) -> &'e Expr {
     match e {
         Expr::And(_, b) | Expr::Or(_, b) if may_be_edge(b) => read(schema, e),
@@ -50,7 +52,7 @@ pub fn seen<'e>(schema: &Schema, e: &'e Expr) -> &'e Expr {
 /// Whether `e` may be an edge, by what it is alone: an order beside a bool, a
 /// text or bytes, or a group of them.
 #[cfg(not(target_arch = "wasm32"))]
-#[inline]
+#[inline(always)]
 fn may_be_edge(e: &Expr) -> bool {
     use Value::{Bool, Bytes, Text};
     match e {
@@ -62,6 +64,7 @@ fn may_be_edge(e: &Expr) -> bool {
 
 /// [`seen`] of an `and` or an `or` whose second side may be an edge.
 #[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
 fn read<'e>(schema: &Schema, mut e: &'e Expr) -> &'e Expr {
     loop {
         e = match e {
