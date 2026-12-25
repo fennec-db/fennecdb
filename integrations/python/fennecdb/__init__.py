@@ -1000,7 +1000,10 @@ def _listed(v: Any, what: str) -> list:
 
 
 def _params(params: Any) -> list:
-    """A statement's parameters, `$1` first; `None` is none."""
+    """A statement's parameters, `$1` first; `None` is none. A set has no
+    first: its items were `$1` and `$2` in whichever order it gave them."""
+    if isinstance(params, (set, frozenset)):
+        raise TypeError("params is a list of values, not a set, which has no order")
     return [] if params is None else _listed(params, "params is")
 
 

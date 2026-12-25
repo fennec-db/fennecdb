@@ -54,6 +54,9 @@ def test_a_statement_s_parameters_are_a_list(client, params, what):
             client.query(gone, params)
         with pytest.raises(TypeError, match=words):
             client.batch([(f"put {name} {{owner: $1}}", ["green"]), (gone, params)])
+        for unordered in ({"red", "blue"}, frozenset({"red"})):
+            with pytest.raises(TypeError, match="^params is a list of values, not a set, which has no order$"):
+                client.query(gone, unordered)
         assert client.query(f"get {name} count") == [{"count": 2}]
         # What gives its items one by one is them, and None is no values.
         for values in (["red"], ("red",), (v for v in ["red"]), {"red": 1}.keys()):
