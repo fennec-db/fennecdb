@@ -175,6 +175,9 @@ c(
   ['where', 'k', 'contains', 'y'],
   Q,
 );
+c('like is a pattern, contains the text anywhere', docs, ['where', 'title', 'like', 'old%'], ['where', 'title', 'contains', 'old'], Q);
+c('not like in an operator object', docs, ['where', { title: { not: { like: 'old%' } } }], ['toDelete']);
+c('like with null is refused', docs, ['where', 'title', 'like', null], Q);
 c('an unknown operator is refused', docs, ['where', 'year', 'between', 1], Q);
 c('an operator is no name an object inherits', docs, ['where', 'year', 'constructor', 1], Q);
 c('an operator in an object is no name an object inherits', docs, ['where', { year: { toString: 1 } }], Q);
@@ -226,11 +229,19 @@ c('an and inside an or is parenthesised', docs, ['where', { $or: [{ a: 1, b: 2 }
 c('an or inside an and is parenthesised', docs, ['where', 'year', 2024], ['where', { $or: [{ a: 1 }, { b: 2 }] }], Q);
 c('and inside or, and or inside and', docs, ['where', { $or: [{ $and: [{ a: 1 }, { $or: [{ b: 2 }, { c: 3 }] }] }, { $not: { $or: [{ d: 4 }, { e: 5 }] } }] }], Q);
 c('an or of one is its condition', docs, ['where', { $or: [{ a: 1 }] }], Q);
+c('an or of no condition is refused', docs, ['where', 'owner', 'ada'], ['where', { $or: [] }], ['toDelete']);
+c('an or of an empty object is no condition', docs, ['where', 'owner', 'ada'], ['where', { $or: [{}] }], Q);
+c('an and of no condition is no condition', docs, ['where', 'owner', 'ada'], ['where', { $and: [] }], Q);
 c('orWhere covers everything before it', docs, ['where', 'a', 1], ['where', 'b', 2], ['orWhere', { c: 3 }], Q);
 c('orWhere first is a where', docs, ['orWhere', 'a', '>', 1], Q);
 c('orWhere with three arguments', docs, ['where', 'a', 1], ['orWhere', 'b', '<', 2], Q);
 c('raw binds its placeholders in order', docs, ['where', { $raw: ['cosine(embed, ?) > ?', [0.1, 0.2], 0.5] }], Q);
 c('raw beside the other conditions', docs, ['where', 'a', 1], ['where', { $raw: ['b + ? > c', 2] }], ['where', 'd', 3], Q);
+c('raw holding an or narrows what stands beside it', docs, ['where', 'owner', 'ada'], ['where', { $raw: ['x = ? or x = ?', 1, 2] }], ['toDelete']);
+c('raw in an or', docs, ['where', { $or: [{ $raw: ['a = ? and b = ?', 1, 2] }, { c: 3 }] }], Q);
+c('raw before an orWhere', docs, ['where', { $raw: ['a = ? or b = ?', 1, 2] }], ['orWhere', 'c', 3], Q);
+c('not of a raw', docs, ['where', { $not: { $raw: ['a = ? or b = ?', 1, 2] } }], Q);
+c('raw beside another condition in a lookup', ['from', 'products'], ['lookup', 'reviews', { on: 'product_id', where: { $and: [{ ok: true }, { $raw: ['stars > ? or pinned', 3] }] } }], Q);
 c('raw with more placeholders than parameters', docs, ['where', { $raw: ['a = ? and b = ?', 1] }], Q);
 c('raw with more parameters than placeholders', docs, ['where', { $raw: ['a = ?', 1, 2] }], Q);
 
@@ -278,6 +289,7 @@ c('a later near replaces the earlier', docs, ['near', 'a', [1]], ['near', 'b', [
 const places = ['from', 'places'];
 c('a radius over a point', places, ['where', { loc: { distance: { from: [13.4, 52.5], lte: 500 } } }], Q);
 c('a ring: two comparisons of one distance', places, ['where', { loc: { distance: { from: [13.4, 52.5], gt: 100, '<': 1000 } } }], Q);
+c('a distance is compared by no pattern', places, ['where', { loc: { distance: { from: [13.4, 52.5], like: 500 } } }], Q);
 c('a box over a point', places, ['where', { loc: { within: [13.3, 52.4, 13.5, 52.6] } }], Q);
 c('a box beside other conditions', places, ['where', { kind: 'cafe', loc: { within: [170, -20, -170, -10] } }], Q);
 c('the nearest, the distance a column', places, ['select', 'name', { $as: [{ $distance: ['loc', [13.4, 52.5]] }, 'm'] }], ['where', { loc: { distance: { from: [13.4, 52.5], lte: 2000 } } }], ['near', 'loc', [13.4, 52.5]], ['limit', 10], Q);
@@ -445,6 +457,9 @@ c('a negative lookup limit is refused', ['from', 'products'], ['lookup', 'review
 c('rows sends the query', docs, ['where', 'year', '>=', 2024], ['limit', 5], ['rows']);
 c('first asks for one row', docs, ['where', 'year', 2024], ['first']);
 c('first replaces the limit', docs, ['order', 'year', 'desc'], ['limit', 10], ['first']);
+c('first over an aggregate is its one row', ['from', 'orders'], ['select', 'count(*)', 'sum(total)'], ['first']);
+c('first over an aggregate keeps the rows a limit folds', ['from', 'orders'], ['select', 'avg(km)'], ['order', 'at', 'desc'], ['limit', 50], ['first']);
+c('first over groups asks for one group', ['from', 'orders'], ['select', 'status', 'count(*)'], ['group', 'status'], ['first']);
 c('count is a clause', docs, ['where', 'year', '>=', 2024], ['count']);
 c('count over a required lookup', ['from', 'products'], ['where', 'year', 2024], ['lookup', 'reviews', { on: 'product_id', required: true, where: { stars: 5 } }], ['count']);
 c('count needs a required lookup', ['from', 'products'], ['lookup', 'reviews', { on: 'product_id' }], ['count']);

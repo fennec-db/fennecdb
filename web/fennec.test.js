@@ -42,7 +42,10 @@ test('two-argument where is equality', () => {
 
 test('word operators match the symbols', () => {
   assert.equal(q().where('year', 'gte', 1).toFennecQL()[0], q().where('year', '>=', 1).toFennecQL()[0]);
-  assert.equal(q().where('b', 'like', 'x').toFennecQL()[0], 'get articles where b ~ $1');
+  assert.equal(q().where('b', 'contains', 'x').toFennecQL()[0], 'get articles where b ~ $1');
+  // SQL's pattern and its case: `old%` is what begins with `old`, and was
+  // sent as the text to find.
+  assert.deepEqual(q().where('b', 'like', 'old%').toDelete(), ['del articles where b like $1', ['old%']]);
 });
 
 test('an object condition joins with and', () => {
@@ -888,6 +891,25 @@ test('first over an ungrouped aggregate is the one row it answers', { skip: wasm
     // Grouped, and with no aggregate, the first row of several.
     assert.deepEqual(await db.from('orders').select('at', 'count(*)').group('at').order('at', 'desc').first(), { at: 3, count: 1 });
     assert.equal((await db.from('orders').order('km').first()).km, 5);
+  } finally {
+    db.close();
+  }
+});
+
+// Bare, the `or` in it took the rows the other condition had left out: a
+// delete of one owner's took everyone's.
+test('a raw beside another condition narrows it, whatever it holds', { skip: wasm ? false : 'no web/fennec.wasm (make wasm)' }, async () => {
+  const { Fennec } = await import('./fennec.js');
+  const db = await Fennec.open(wasm);
+  try {
+    db.run('create collection docs (owner text, x int)');
+    db.run('put docs [{id: 1, owner: "ada", x: 2}, {id: 2, owner: "bo", x: 2}, {id: 3, owner: "bo", x: 3}, {id: 4, owner: "ada", x: 4}]');
+    const ada = db.from('docs').where('owner', 'ada').where(raw('x = ? or x = ?', 2, 3));
+    assert.deepEqual((await ada.select('id').rows()).map((r) => r.id), [1]);
+    assert.equal(await ada.delete(), 1);
+    assert.deepEqual(db.rows('get docs select id order id').map((r) => r.id), [2, 3, 4]);
+    // A clause is no condition: refused where it ended the statement unread.
+    await assert.rejects(() => db.from('docs').where('owner', 'bo').where(raw('x > 0 limit 1')).rows(), /expected `\)`/);
   } finally {
     db.close();
   }

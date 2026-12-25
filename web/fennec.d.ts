@@ -365,9 +365,11 @@ export interface Spec<T> {
   '>='?: Writable<T>;
   gte?: Writable<T>;
   ge?: Writable<T>;
+  /** The text anywhere in it, whatever the case; `contains` is the same. */
   '~'?: string;
-  like?: string;
   contains?: string;
+  /** SQL's pattern: `%` for any run of characters, `_` for one. */
+  like?: string;
   has?: Elem<T>;
   /**
    * A list, or a query whose one column is the list: `from('customers')
@@ -428,8 +430,9 @@ export function and<F extends Fields = Fields>(...conds: (Where<Hold<F>> | Cond<
 export function not<F extends Fields = Fields>(cond: Where<Hold<F>> | Cond<Hold<F>>): Cond<F>;
 
 /**
- * Escape hatch for everything the builder cannot express; `?` placeholders
- * are bound to parameters in order.
+ * Escape hatch for everything the builder cannot express: one condition, in
+ * parentheses beside another. `?` placeholders are bound to parameters in
+ * order.
  *
  *   .where(raw('cosine(embed, ?) > ?', vec, 0.5))
  */

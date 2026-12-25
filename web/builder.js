@@ -190,7 +190,9 @@ const OPS = {
   '<=': '<=', lte: '<=', le: '<=',
   '>': '>', gt: '>',
   '>=': '>=', gte: '>=', ge: '>=',
-  '~': '~', like: '~', contains: '~',
+  // `like` is SQL's pattern, `%` and `_`, as FennecQL reads the word;
+  // `contains` finds the text anywhere, whatever the case.
+  '~': '~', contains: '~', like: 'like',
   has: 'has',
   in: 'in',
 };
@@ -536,6 +538,7 @@ export function not(cond) {
  *
  * Every `?` in the fragment counts as a placeholder: if you need a literal
  * one, bind it as a parameter too (`raw('title ~ ?', "?")`), do not quote it.
+ * It is one condition, in parentheses beside another, and never a clause.
  * The text is trusted FennecQL, as `expr`'s is: never a value from a user.
  */
 export function raw(sql, ...params) {
@@ -739,7 +742,7 @@ function distanceCond(field, spec) {
   for (const [k, v] of Object.entries(spec)) {
     if (k === 'from') continue;
     const op = OPS[k];
-    if (!op || op === 'in' || op === 'has' || op === '~' || typeof valueOf(v) !== 'number') {
+    if (!op || ['in', 'has', '~', 'like'].includes(op) || typeof valueOf(v) !== 'number') {
       throw new FennecError(`distance compares metres with lt, lte, gt, gte, eq or ne: ${k} (field: ${field})`);
     }
     items.push({ t: 'dist', field, from: spec.from, op, value: v });
@@ -764,8 +767,8 @@ function inCond(field, values) {
   return { t: 'in', field, values };
 }
 
-// `= null` is always false in FennecQL; the intent is `is null`. Rather than
-// silently returning an empty result, we generate the right expression.
+// `= null` and `is null` find the same rows in FennecQL; SQL's `= null` finds
+// none, so the text says the one both read alike.
 function cmp(field, op, value) {
   if (value === null) {
     if (op === '=') return { t: 'null', field, negated: false };
@@ -830,7 +833,11 @@ export function render(c, bind, parent = null) {
       if (i !== c.params.length) {
         throw new FennecError('raw(): too many parameters given');
       }
-      return out;
+      // Beside another condition it is one of its own: an `or` in it, bare,
+      // took the rows the other had left out -- `del docs where owner = $1
+      // and x = $2 or x = $3` was every owner's -- and a clause or a comment
+      // in it ends at the parenthesis.
+      return parent ? `(${out})` : out;
     }
     default:
       throw new FennecError(`unknown condition node \`${c.t}\``);
