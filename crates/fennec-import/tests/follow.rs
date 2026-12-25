@@ -485,7 +485,11 @@ fn a_stopped_follower_lets_its_slot_go() {
 
 /// A copy whose ids repeat -- a key of `(tenant, id)`, `id` one tenant's
 /// alone -- is refused naming the id and leaves no collection: put, the
-/// second row was written over the first, and the follower went on.
+/// second row was written over the first, and the follower went on. The
+/// slot it leaves holds the server's WAL, and each start says so and how to
+/// drop it, the ones after the start that made it too: a server its
+/// supervisor starts again and again said it once. What the file alone
+/// refuses is refused before a slot is made.
 #[test]
 #[ignore]
 fn a_copy_whose_ids_repeat_is_refused() {
@@ -499,16 +503,40 @@ fn a_copy_whose_ids_repeat_is_refused() {
     ] {
         sql(&q);
     }
-    let mut f = Follower::start(t, Arc::new(RwLock::new(Database::new())));
+    let slots = || {
+        let mut c = Client::connect(&url()).unwrap();
+        let q = format!("select 1 from pg_replication_slots where slot_name = '{t}'");
+        c.query(&q).unwrap().rows.len()
+    };
+    let db = Arc::new(RwLock::new(Database::new()));
+    for start in 1..=2 {
+        let mut f = Follower::start(t, Arc::clone(&db));
+        let e = f.thread.take().unwrap().join().unwrap().unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "duplicate: `id` repeats in the source: `{t}` holds a document 1 already \
+                 (rows 1-3). Name a column that does not with --id. Slot {t} is left there, \
+                 and keeps the server's WAL until it is followed again or dropped: select \
+                 pg_drop_replication_slot('{t}')"
+            ),
+            "start {start}"
+        );
+        assert!(f.db.read().unwrap().collection(t).is_err());
+        assert_eq!(slots(), 1);
+    }
+    drop_slot(t);
+    let made = fennec_ql::parse_one(&format!("create collection {t} (x int)")).unwrap();
+    let other = Arc::new(RwLock::new(Database::new()));
+    other.write().unwrap().execute(&made).unwrap();
+    let mut f = Follower::start(t, other);
     let e = f.thread.take().unwrap().join().unwrap().unwrap_err();
-    assert_eq!(
-        e.to_string(),
-        format!(
-            "duplicate: `id` repeats in the source: `{t}` holds a document 1 already \
-             (rows 1-3). Name a column that does not with --id"
-        )
+    let e = e.to_string();
+    assert!(
+        e.contains("not copied by a follower") && !e.contains("Slot"),
+        "{e}"
     );
-    assert!(f.db.read().unwrap().collection(t).is_err());
+    assert_eq!(slots(), 0);
     sql(&format!("drop table {t}"));
     drop_slot(t);
 }

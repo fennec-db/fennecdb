@@ -174,7 +174,15 @@ pub fn run(
 /// file, and a lock file is never removed
 /// (docs/design/engine.md#single-writer).
 pub fn ask(url: &Url, table: &str, opts: &Options, follow: &Follow) -> Result<Asked> {
-    Source::ask(url, table, opts, follow)
+    Source::ask(url, table, &following(opts), follow)
+}
+
+/// `opts`, a follower's: what is refused of them advises no `--id none`.
+fn following(opts: &Options) -> Options {
+    Options {
+        follows: true,
+        ..opts.clone()
+    }
 }
 
 /// [`run`]'s second half: what [`ask`] found missing made -- the
@@ -190,12 +198,58 @@ pub fn run_asked(
     cut: &AtomicBool,
     report: &mut dyn FnMut(Event),
 ) -> Result<()> {
+    let opts = &following(opts);
+    // What the file alone refuses, before anything is made on the server.
+    fits(
+        &db.read().unwrap_or_else(PoisonError::into_inner),
+        opts,
+        follow,
+    )?;
     let source = asked.prepare(follow)?;
     report(Event::Prepared {
         publication_created: source.publication_created,
         slot_created: source.slot_created,
     });
-    if !ensure_copy(&source, db, opts, follow, stop, report)? {
+    follow_on(&source, db, opts, follow, stop, cut, report).map_err(|e| holding(e, follow))
+}
+
+/// `e`, what ended a follower for good, and the slot it leaves: PostgreSQL
+/// keeps its WAL from the slot's place on until someone follows it or drops
+/// it, and an error no later start gets past -- ids that repeat in the
+/// table, at every start of a `fennec-server --follow` its supervisor
+/// starts again -- said how to drop it at the first start alone, which made
+/// it. A connection's error says nothing of the slot: the next start goes on.
+fn holding(e: Error, follow: &Follow) -> Error {
+    if retryable(&e) {
+        return e;
+    }
+    let slot = &follow.slot;
+    let left = format!(
+        ". Slot {slot} is left there, and keeps the server's WAL until it is followed again or \
+         dropped: select pg_drop_replication_slot('{slot}')"
+    );
+    match e {
+        Error::Type(m) => Error::Type(m + &left),
+        Error::Query(m) => Error::Query(m + &left),
+        Error::Duplicate(m) => Error::Duplicate(m + &left),
+        Error::NotFound(m) => Error::NotFound(m + &left),
+        Error::Exists(m) => Error::Exists(m + &left),
+        other => other,
+    }
+}
+
+/// [`run_asked`] once the slot is there: the copy, then the changes.
+#[allow(clippy::too_many_arguments)]
+fn follow_on(
+    source: &Source,
+    db: &RwLock<Database>,
+    opts: &Options,
+    follow: &Follow,
+    stop: &AtomicBool,
+    cut: &AtomicBool,
+    report: &mut dyn FnMut(Event),
+) -> Result<()> {
+    if !ensure_copy(source, db, opts, follow, stop, report)? {
         return Ok(());
     }
 
@@ -204,7 +258,7 @@ pub fn run_asked(
         if stop.load(Ordering::SeqCst) {
             return Ok(());
         }
-        match stream(&source, db, opts, follow, stop, cut, &mut backoff, report) {
+        match stream(source, db, opts, follow, stop, cut, &mut backoff, report) {
             Ok(()) => return Ok(()),
             Err(Failure::Stream(e)) if retryable(&e) => {
                 report(Event::Reconnecting {
@@ -500,12 +554,33 @@ fn write_marker(
     Ok(marker.map_or(0, |m| m.id))
 }
 
+/// The file's `_follow` entry for the collection, if any, and whether the
+/// collection is there, refused where this run may not follow into it: one
+/// that follows another slot, and one with no entry, which is not the
+/// follower's to replace. Asked before a slot is made, and again as the copy
+/// begins: refused only then, each start left the slot the first had made.
+fn fits(db: &Database, opts: &Options, follow: &Follow) -> Result<(Option<Marker>, bool)> {
+    let exists = db.collection(&opts.into).is_ok();
+    let marker = read_marker(db, &opts.into)?;
+    match &marker {
+        Some(m) if m.slot != follow.slot => Err(Error::Query(format!(
+            "`{}` follows slot `{}`; this run names `{}`",
+            opts.into, m.slot, follow.slot
+        ))),
+        None if exists => Err(Error::Exists(format!(
+            "`{}` is already in the file and was not copied by a follower: \
+             import into another collection or another file",
+            opts.into
+        ))),
+        _ => Ok((marker, exists)),
+    }
+}
+
 /// Makes the copy unless a whole one of this slot is already in the file:
 /// `false` where `stop` came first.
 ///
-/// A collection with no `_follow` entry is not the follower's to replace; one
-/// whose copy never finished, or whose slot is new -- the changes made while
-/// nothing held a slot are lost to it -- is made again.
+/// A collection whose copy never finished, or whose slot is new -- the
+/// changes made while nothing held a slot are lost to it -- is made again.
 ///
 /// What it decides and clears it does under the write lock, at once; the
 /// copy is dialed and read with no lock held and lands a batch at a time,
@@ -529,31 +604,15 @@ fn ensure_copy(
 ) -> Result<bool> {
     let id = {
         let mut g = write(db);
-        let exists = g.collection(&opts.into).is_ok();
-        let marker = read_marker(&g, &opts.into)?;
-        if let Some(m) = &marker {
-            if m.slot != follow.slot {
-                return Err(Error::Query(format!(
-                    "`{}` follows slot `{}`; this run names `{}`",
-                    opts.into, m.slot, follow.slot
-                )));
-            }
-        }
+        let (marker, exists) = fits(&g, opts, follow)?;
         let why = match (&marker, exists) {
-            (None, true) => {
-                return Err(Error::Exists(format!(
-                    "`{}` is already in the file and was not copied by a follower: \
-                     import into another collection or another file",
-                    opts.into
-                )))
-            }
             (Some(m), true) if m.copied && !source.slot_created => {
                 return resume(source, &mut g, opts).map(|()| true);
             }
             (Some(m), true) if m.copied => {
                 "the slot is new, and what changed without one is unknown"
             }
-            (Some(_), true) => "the last copy did not finish",
+            (_, true) => "the last copy did not finish",
             (_, false) => "there is none yet",
         };
         report(Event::Copying(why));
