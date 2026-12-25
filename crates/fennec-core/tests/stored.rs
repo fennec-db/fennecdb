@@ -1691,36 +1691,38 @@ fn a_hidden_rounding_epoch_4_marks_a_stored_definition_broken() {
 /// again.
 #[test]
 fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
-    // Each, what it answers as it reads now and as it read before.
+    // Each past its `create statement`, since a whole one here would be a
+    // text of the corpus that reads as another, which its rule takes with
+    // the epoch raised alone; what it answers as it reads now, and as it
+    // read before.
     let texts = [
         (
             "by1",
-            "create statement by1() scans as get t select a order by 1 desc",
+            "by1() scans as get t select a order by 1 desc",
             r#"[{"a":3},{"a":2},{"a":1}]"#,
             r#"[{"a":1},{"a":2},{"a":3}]"#,
         ),
         (
             "esc",
-            r"create statement esc() scans as get t where b = 'caf\u00e9' select a",
+            r"esc() scans as get t where b = 'caf\u00e9' select a",
             r#"[{"a":2}]"#,
             r#"[{"a":3}]"#,
         ),
         (
             "dis",
-            "create statement dis() scans as get t where a in (select distinct n from u limit 2) \
-             select a",
+            "dis() scans as get t where a in (select distinct n from u limit 2) select a",
             r#"[{"a":1},{"a":2}]"#,
             r#"[{"a":1}]"#,
         ),
         (
             "com",
-            r"create statement com() scans comment 'caf\u00e9' as get t where a = 1 select a",
+            r"com() scans comment 'caf\u00e9' as get t where a = 1 select a",
             r#"[{"a":1}]"#,
             r#"[{"a":1}]"#,
         ),
     ];
-    let bound =
-        r"create statement b1 after insert t where new.b = 'caf\u00e9' as insert log {n: new.a}";
+    let bound = r"b1 after insert t where new.b = 'caf\u00e9' as insert log {n: new.a}";
+    let whole = |text: &str| format!("create statement {text}");
     let tap = Tap::default();
     let mut db = tap.database();
     run(
@@ -1741,14 +1743,15 @@ fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
     };
     // Made now, each says what it says now, and so does its file opened.
     for (_, text, ..) in texts {
-        run(&mut db, text).unwrap();
+        run(&mut db, &whole(text)).unwrap();
     }
-    run(&mut db, bound).unwrap();
+    run(&mut db, &whole(bound)).unwrap();
     let mut again = opened(&tap.bytes());
     for db in [&mut db, &mut again] {
         for (name, text, now, _) in texts {
             let s = db.statements().get(name).unwrap();
-            assert_eq!((&s.broken, s.digest), (&None, digest(text)), "{name}");
+            let now_is = (&None, digest(&whole(text)));
+            assert_eq!((&s.broken, s.digest), now_is, "{name}");
             assert_eq!(answers(db, &format!("call {name}")), now, "{name}");
         }
         let tree = db.statements().get("com").unwrap().tree.clone().unwrap();
@@ -1760,22 +1763,23 @@ fn a_record_is_read_back_by_the_reading_its_digest_is_of() {
     let before = |text: &str| fennec_ql::stored_definition(text).unwrap().0;
     let seq = opened(&file).change_seq();
     for (i, (name, text, ..)) in texts.iter().enumerate() {
-        assert_ne!(before(text), digest(text), "{name}");
+        let text = whole(text);
+        assert_ne!(before(&text), digest(&text), "{name}");
         let mut body = vec![1u8];
         put_uvarint(&mut body, 0);
         put_uvarint(&mut body, seq + 1 + i as u64);
         put_uvarint(&mut body, GRAMMAR_EPOCH as u64);
-        body.extend_from_slice(&before(text).to_le_bytes());
+        body.extend_from_slice(&before(&text).to_le_bytes());
         encode_str(&mut body, name);
         put_uvarint(&mut body, 1);
         encode_str(&mut body, "t");
-        encode_str(&mut body, text);
+        encode_str(&mut body, &text);
         file.extend(fennec_core::engine::record(13, 0, &body));
     }
     let mut db = opened(&file);
     for (name, text, now, was) in texts {
         assert_eq!(answers(&mut db, &format!("call {name}")), was, "{name}");
-        run(&mut db, &text.replace("statement", "or replace statement")).unwrap();
+        run(&mut db, &format!("create or replace statement {text}")).unwrap();
         assert_eq!(answers(&mut db, &format!("call {name}")), now, "{name}");
     }
 }
