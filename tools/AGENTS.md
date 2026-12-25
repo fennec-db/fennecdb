@@ -154,7 +154,8 @@ tag before it reads a sum, verifies each asset with `--signer-workflow`, `--sour
 at any ref -- the image by the digest ghcr.io serves, npm's provenance by
 `dist.attestations` (`npm audit signatures` passes a package with none)
 and PyPI's attestations, and fails at the first thing missing or wrong,
-naming every check it did not make ([provenance](../docs/design/integrations.md#provenance)). A release job that builds runs with `contents: read` and
+naming every check it did not make, or, where it is the app's files alone that
+are missing, once every other check is made ([provenance](../docs/design/integrations.md#provenance)). A release job that builds runs with `contents: read` and
 a checkout keeping no token (`binaries`, `windows`, `linux-ffi`, `wasm`,
 `android`, `linux-packages`, `image`): the crates' build scripts run there, and only
 the jobs that publish write (`publish`, `image-push`, `manifest`,

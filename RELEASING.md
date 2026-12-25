@@ -699,13 +699,16 @@ nothing reaches a registry before the notes have had a read.
    line, `APP_RELEASE = "X.Y.Z-rc.N"` in `site/build.py`, moves the page to
    the candidate's own app. A release's needs none: its version's pull request
    moved it (step 1).
-6. Verify the release, once step 5 has attached the app's downloads:
+6. Verify the release, once `packages.yml`'s run is done and again once
+   step 5 has attached the app's downloads:
    `tools/release-verify.sh vX.Y.Z`, with `gh` logged
    in, `npm`, `curl` and `jq`. It holds the release to what the workflows
    publish and attest ([docs/design/integrations.md](docs/design/integrations.md#provenance)),
    one line an asset, and stops non-zero at the first thing missing or
    wrong, its last lines (`not checked: ...`) naming every check it did
-   not make:
+   not make. While it is the app's downloads alone that are missing it makes
+   every other check first, and then fails naming them (`every other check
+   passed`), so a public release's other files wait for no Mac:
    - the assets are exactly `release.yml`'s 23 -- its own 20, six of them
      the binaries' symbols, and `swift-binary.yml`'s three XCFramework
      files -- `SHA256SUMS` and the app's 5: 29, none missing and none

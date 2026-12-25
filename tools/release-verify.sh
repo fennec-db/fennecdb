@@ -1,6 +1,6 @@
 #!/bin/sh
 # A release held to what its workflows publish and attest, RELEASING.md's
-# step 6, once the app's downloads are attached:
+# step 6, once it is published and again once the app's downloads are attached:
 #
 #   tools/release-verify.sh TAG
 #   tools/release-verify.sh --assets TAG
@@ -48,7 +48,10 @@
 # 740 attestations whose publisher is packages.yml of this repository.
 #
 # One line an asset, and the first thing missing or wrong ends it, non-zero,
-# its last lines naming every check it did not make. gh logged in, npm, curl and jq; REPO and IMAGE name another repository and
+# its last lines naming every check it did not make. But for the app's
+# downloads that are not attached yet: a public release's other files wait for
+# no Mac runner, so everything else is verified first, and then it fails naming
+# them. gh logged in, npm, curl and jq; REPO and IMAGE name another repository and
 # image (tests). POSIX sh, under dash as the other release scripts: a
 # command whose failure matters runs in a substitution of its own, never at
 # a pipeline's head.
@@ -240,7 +243,17 @@ assets "$app" >"$work/want"
 cut -d' ' -f2 "$work/want" | sort >"$work/want-names"
 printf '%s' "$release" | jq -r '.assets[].name' | sort >"$work/have-names"
 missing=$(comm -23 "$work/want-names" "$work/have-names")
-[ -z "$missing" ] || fails "$tag lacks $(joined "$missing"), which $( [ "$app" = yes ] && echo "release.yml and desktop.yml attach" || echo "release.yml attaches")"
+unattached=$(printf '%s\n' "$missing" | grep '^fennec-studio-' || true)
+if [ "$missing" != "$unattached" ]; then
+    fails "$tag lacks $(joined "$missing"), which $( [ "$app" = yes ] && echo "release.yml and desktop.yml attach" || echo "release.yml attaches")"
+fi
+if [ -n "$unattached" ]; then
+    echo "wait $tag lacks $(joined "$unattached"), which desktop.yml attaches (RELEASING.md, step 5): the rest is verified without"
+    printf '%s\n' "$unattached" >"$work/unattached"
+    awk 'NR == FNR { without[$1]; next } !($2 in without)' "$work/unattached" "$work/want" >"$work/there"
+    mv "$work/there" "$work/want"
+    cut -d' ' -f2 "$work/want" | sort >"$work/want-names"
+fi
 extra=$(comm -13 "$work/want-names" "$work/have-names")
 [ -z "$extra" ] || fails "$tag holds $(joined "$extra"), which no workflow attaches: tools/release-verify.sh's list and the workflows part"
 ok "$tag holds its $(wc -l <"$work/want-names" | tr -d ' ') assets, no more"
@@ -283,6 +296,10 @@ while read -r kind name; do
     [ "$want" = "$(sha256 "$work/assets/$name")" ] || fails "SHA256SUMS lists $name with $want, and the asset is $(sha256 "$work/assets/$name")"
     listed=$((listed + 1))
 done <"$work/want"
+if [ -n "$unattached" ]; then
+    gone=$(awk 'NR == FNR { f = $2; sub(/^\*/, "", f); listed[f]; next } $1 in listed' "$sums" "$work/unattached")
+    [ -z "$gone" ] || fails "$tag lacks $(joined "$gone"), which SHA256SUMS lists: attached once, and gone"
+fi
 [ "$(grep -c . "$sums")" -eq "$listed" ] || fails "SHA256SUMS has $(grep -c . "$sums") lines for $listed assets"
 ok "SHA256SUMS lists $listed assets, each by its sum"
 
@@ -403,4 +420,12 @@ for f in $files; do
     ok "PyPI $f: attested, packages.yml of $repo"
 done
 
+[ -z "$unattached" ] || fails "$tag lacks $(joined "$unattached"), which desktop.yml attaches (RELEASING.md, step 5): every other check passed, and this is run again once they are there"
 ok "$tag verified: its assets, the image, npm's four packages and PyPI's files"
+# The download page links the app of the one release this names, moved by a
+# pull request of its own now that the files are there: nothing else says that
+# it was not.
+linked=$(sed -n 's/^APP_RELEASE = "\([^"]*\)"$/\1/p' "$(dirname "$0")/../site/build.py")
+if [ "$app" = yes ] && [ "$linked" != "$version" ]; then
+    echo "note the download page links the app of release $linked: APP_RELEASE in site/build.py moves it to $version (RELEASING.md, step 5)"
+fi

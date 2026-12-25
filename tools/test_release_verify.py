@@ -389,11 +389,21 @@ class ReleaseVerify(unittest.TestCase):
                      "ok   PyPI fennecdb-1.0.0rc2-py3-none-any.whl"):
             self.assertIn(line, out)
 
+    def test_it_says_whose_app_the_download_page_links(self):
+        # The page is moved once the app's files are there, by hand.
+        linked = re.search(r'^APP_RELEASE = "(.+)"$', (ROOT / "site" / "build.py").read_text(encoding="utf-8"), re.M).group(1)
+        self.given("v99.0.0")
+        self.assertIn(f"\nnote the download page links the app of release {linked}: APP_RELEASE in site/build.py moves it to 99.0.0 ",
+                      self.assertVerifies(self.run_it("v99.0.0"), 29))
+        self.given(f"v{linked}")
+        self.assertNotIn("the download page", self.assertVerifies(self.run_it(f"v{linked}"), 29))
+
     def test_the_candidate_from_before_the_app_verifies_without_it(self):
         self.given("v1.0.0-rc.1")
         out = self.assertVerifies(self.run_it("v1.0.0-rc.1"), 24)
         self.assertIn("ok   v1.0.0-rc.1 is a published pre-release, from before a candidate carried the app\n", out)
         self.assertNotIn("fennec-studio", out)
+        self.assertNotIn("the download page", out)
 
     def test_a_draft_verifies_as_far_as_a_draft_goes(self):
         self.given("v1.0.0", draft=True, latest="")
@@ -490,12 +500,53 @@ class ReleaseVerify(unittest.TestCase):
                 self.release["assets"].remove({"name": name})
                 self.write_release()
                 self.assertFails(self.run_it("v1.0.0"), f"v1.0.0 lacks {name}")
-        # A candidate published and its app not attached yet.
+        # Beside one of release.yml's, the app's are named and wait for nothing.
         self.given("v1.0.0-rc.2")
-        self.release["assets"] = [a for a in self.release["assets"] if not a["name"].startswith("fennec-studio-")]
+        self.take_out("fennec-web-v1.0.0-rc.2.tar.gz", "fennec-studio-v1.0.0-rc.2-macos-arm64.dmg")
+        got = self.run_it("v1.0.0-rc.2")
+        self.assertFails(got, "v1.0.0-rc.2 lacks fennec-studio-v1.0.0-rc.2-macos-arm64.dmg, fennec-web-v1.0.0-rc.2.tar.gz,"
+                         " which release.yml and desktop.yml attach")
+        self.assertIn("SHA256SUMS's attestation", self.not_checked(got))
+
+    def take_out(self, *names):
+        """The release and its SHA256SUMS as before those files were there."""
+        files = self.state / "files"
+        for name in names:
+            (files / name).unlink()
+        self.release["assets"] = [a for a in self.release["assets"] if a["name"] not in names]
         self.write_release()
-        self.assertFails(self.run_it("v1.0.0-rc.2"), "v1.0.0-rc.2 lacks fennec-studio-v1.0.0-rc.2-linux-arm64.tar.xz,",
-                         "which release.yml and desktop.yml attach")
+        self.sums("".join(line for line in (files / "SHA256SUMS").read_text().splitlines(True) if line.split()[1] not in names))
+
+    def test_a_release_whose_app_is_not_attached_yet(self):
+        # Public since step 4, while desktop.yml builds, or waits hours for a
+        # Mac: every other file is verified now, and the run fails all the same.
+        for tag in ("v1.0.0-rc.2", "v1.0.0"):
+            app = [name for kind, name in self.listed(tag) if kind == "desktop"]
+            for lacks in (app, app[:1]):
+                with self.subTest(tag=tag, lacks=len(lacks)):
+                    self.given(tag)
+                    self.take_out(*lacks)
+                    got = self.run_it(tag)
+                    self.assertFails(got, f"{tag} lacks {', '.join(sorted(lacks))}, which desktop.yml attaches (RELEASING.md, step 5):"
+                                     " every other check passed")
+                    self.assertEqual(self.not_checked(got), [])
+                    self.assertNotIn(f"{tag} verified", got.stdout)
+                    there = 29 - len(lacks)
+                    self.assertIn(f"ok   {tag} holds its {there} assets, no more", got.stdout)
+                    self.assertIn(f"ok   SHA256SUMS lists {there - 2} assets, each by its sum", got.stdout)
+                    self.assertEqual(sum(1 for line in got.stdout.splitlines() if re.match(r"ok   \S+: \S+\.yml at ", line)), there)
+                    for line in ("ok   npm audit signatures", "ok   PyPI fennecdb-", f"ok   {IMAGE}:{tag[1:]}-arm64 "):
+                        self.assertIn(line, got.stdout)
+        # Nothing wrong with the rest is passed over, and one attached once
+        # and gone since is no file still to come.
+        name = "fennec-v1.0.0-x86_64-unknown-linux-musl.tar.gz"
+        self.given("v1.0.0", skip=[("attest", name)])
+        self.take_out(*app)
+        self.assertFails(self.run_it("v1.0.0"), f"{name}: no attestation by release.yml at refs/tags/v1.0.0")
+        self.given("v1.0.0")
+        self.release["assets"].remove({"name": app[0]})
+        self.write_release()
+        self.assertFails(self.run_it("v1.0.0"), f"v1.0.0 lacks {app[0]}, which SHA256SUMS lists: attached once, and gone")
 
     def test_an_extra_asset(self):
         self.given("v1.0.0")
