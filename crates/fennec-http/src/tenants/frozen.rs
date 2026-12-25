@@ -593,6 +593,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A node stopped as an upgrade stops it keeps a frozen tenant's graph in
+    /// its file, a record on after the change the note names, and starts with
+    /// the tenant frozen: what its own process writes there is no write.
+    #[test]
+    fn a_node_stopped_with_a_frozen_tenants_graph_starts_with_it_frozen() {
+        let (dir, reg) = made("frozen-graph");
+        let t = reg.get("t").unwrap();
+        run(&t, "create collection d (v vector<4> @hnsw(cosine))");
+        for i in 0..20 {
+            run(&t, &format!("put d {{v: [{i}, 1, 0.5, {}]}}", i % 3));
+        }
+        t.db.write().unwrap().sync().unwrap();
+        drop(t);
+        reg.freeze_as("t", Some(0xa1)).unwrap();
+        let file = dir.join("t.fennec");
+        let len = || std::fs::metadata(&file).unwrap().len();
+        let was = len();
+        assert_eq!(reg.shutdown(), 1);
+        assert!(len() > was, "no graph kept");
+        assert_eq!(restarted(&dir), FROZEN);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A delete the disk refused once the file's identity was put away
     /// leaves a source its move has ended with nothing to be taken back by,
     /// and its freeze standing: opened again by the next request, it took
