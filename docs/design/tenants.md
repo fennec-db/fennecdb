@@ -1404,12 +1404,13 @@ none over this release's.
 harmed twice. A node waits out the tenant's requests in flight at each freeze,
 the reads too, and whatever comes after waits behind it: at every look each
 read of the tenant waited for the longest one running, one of a millisecond
-21.9 s beside one of 26. And a source nothing had frozen was frozen: the
-freeze had not reached it as its router stopped, or that router had undone the
-move and this one's directory was behind that. The tenant had taken its writes
-throughout, and was refused them from 9.7 s on, 327 of 412, for as long as the
-move's target was down, where a router of 1.0.0-rc.1 refused none
-(`a_source_no_look_found_frozen_takes_writes`).
+1.2 to 3.0 s on a 0.2.0 node beside reports of three, and 21.9 s on a debug
+build of this one beside one of 26. And a source nothing had frozen was
+frozen: the freeze had not reached it as its router stopped, or that router
+had undone the move and this one's directory was behind that. The tenant had
+taken its writes throughout, and was refused them from 9.7 s on, 327 of 412,
+for as long as the move's target was down, where a router of 1.0.0-rc.1
+refused none (`a_source_no_look_found_frozen_takes_writes`).
 
 Four rules keep the freeze safe. It is sent only where the file there is the
 one the directory names: a node says which in its `lineage`, one of 0.2.0
