@@ -779,11 +779,11 @@ fn a_verify_of_one_file_says_whether_it_is_sealed() {
     assert!(out.status.success(), "{out:?}");
 }
 
-/// A file that is not sealed, restored without a key, is refused (2) naming
-/// what it is -- a database file, which a backup taken without a key is and
-/// which opens as it is, or neither that nor a sealed backup -- never told
-/// to give a key it never had; before `<out>.lock` is taken, as a sealed
-/// one.
+/// A file that is not sealed, restored without a key or with one, is
+/// refused (2) naming what it is -- a database file, which a backup taken
+/// without a key is and which opens as it is, or neither that nor a sealed
+/// backup -- never told to give a key it never had; before `<out>.lock` is
+/// taken, as a sealed one.
 #[test]
 fn an_unsealed_file_restored_is_refused_naming_what_it_is() {
     let scratch = api_dump::Scratch::new(
@@ -805,10 +805,13 @@ fn an_unsealed_file_restored_is_refused_naming_what_it_is() {
             "notes.txt is neither a sealed backup nor a database file",
         ),
     ] {
-        let (code, said) = fennec_clean(&["restore", file, "out.fennec"], cwd);
-        assert_eq!(code, 2, "{file}: {said}");
-        assert!(said.contains(says), "{file}: {said}");
-        assert!(!said.contains("opens with --key-file"), "{file}: {said}");
+        for key in [&[][..], &["--key-file", "archive.key"]] {
+            let args = [&["restore", file, "out.fennec"][..], key].concat();
+            let (code, said) = fennec_clean(&args, cwd);
+            assert_eq!(code, 2, "{args:?}: {said}");
+            assert!(said.contains(says), "{args:?}: {said}");
+            assert!(!said.contains("opens with --key-file"), "{args:?}: {said}");
+        }
     }
     let mut left: Vec<String> = std::fs::read_dir(cwd)
         .unwrap()

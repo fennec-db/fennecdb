@@ -576,12 +576,19 @@ pub fn main(command: &str, args: &[String]) -> Code {
     // file made. Looked at once: the restore below is the one this says.
     let one_file = !tenants && Path::new(&positional[0]).is_file();
     let sealed = command == "restore" && one_file;
-    if sealed && (key_file.is_none() || moment.is_some()) {
+    if sealed {
         // What the file is, from its first bytes: a backup taken without a
         // key is the database itself, which nothing restores, and was told
-        // to give a key it never had.
-        let first = first_of(&positional[0]).unwrap_or_default();
+        // to give a key it never had, or, given one, that it is "not a
+        // sealed file", once its lock was taken.
         let path = &positional[0];
+        let first = match first_of(path) {
+            Ok(first) => first,
+            Err(e) => {
+                eprintln!("fennec restore: {path}: {e}");
+                return Code::Failed;
+            }
+        };
         if first.starts_with(&fennec_core::engine::MAGIC[..]) {
             fail(&format!(
                 "{path} is a database file, not a sealed backup: a backup taken without \
@@ -598,7 +605,9 @@ pub fn main(command: &str, args: &[String]) -> Code {
         if moment.is_some() {
             whole();
         }
-        fail("a sealed backup opens with --key-file");
+        if key_file.is_none() {
+            fail("a sealed backup opens with --key-file");
+        }
     }
     // A file in the clear verified with a key was said whole, the key
     // passed over: a backup meant sealed, and written in the clear.
