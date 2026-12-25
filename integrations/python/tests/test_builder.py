@@ -5,6 +5,7 @@ written by hand."""
 
 import array
 import asyncio
+import inspect
 import json
 import os
 from datetime import datetime
@@ -506,8 +507,21 @@ def test_the_async_builder_awaits_the_same_answers(client, shelf):
             assert await db.collection(notes).where("doc_id", 3).update({"stars": 1}) == 1
             assert await db.collection(notes).insert({"doc_id": 2, "stars": 2}) == 1
             assert await db.collection(notes).where("stars", "<=", 2).delete() == 2
+            # Every write answers its rows, as `Query`'s.
+            held = {"id": 9, "doc_id": 1, "stars": 3}
+            assert await db.collection(notes).insert(held, returning=["id"]) == [{"id": 9}]
+            assert await db.collection(notes).upsert(held, {"stars": 5}, returning=True) == [{**held, "stars": 5}]
+            assert await db.collection(notes).insert([], returning=True) == []
+            assert await db.collection(notes).where("id", 9).delete(returning=["stars"]) == [{"stars": 5}]
 
     asyncio.run(go())
+
+
+def test_the_async_query_takes_what_the_query_takes():
+    """An endpoint of one is the other's, awaited: `insert` and `upsert`
+    lacked `returning` there, a TypeError."""
+    for name in [n for n in vars(Query) if not n.startswith("_")]:
+        assert inspect.signature(getattr(AsyncQuery, name)) == inspect.signature(getattr(Query, name)), name
 
 
 def test_marks_and_facets_come_back_where_the_server_puts_them(client):

@@ -1707,11 +1707,14 @@ class AsyncQuery(_Builder):
         if_absent: bool = False,
         require: int | None = None,
         reason: str | None = None,
-    ) -> int:
+        returning: Any = None,
+    ) -> Any:
         if isinstance(docs, (list, tuple)) and not docs:
-            return 0
-        text = self.to_insert(docs, if_absent=if_absent, require=require, reason=reason)
-        return _affected(await self._client().query(*text))
+            return _written({}, returning)
+        text = self.to_insert(
+            docs, if_absent=if_absent, require=require, reason=reason, returning=returning
+        )
+        return _written(await self._client().query(*text), returning)
 
     async def insert_new(
         self,
@@ -1733,11 +1736,12 @@ class AsyncQuery(_Builder):
         *,
         require: int | None = None,
         reason: str | None = None,
-    ) -> int:
+        returning: Any = None,
+    ) -> Any:
         if isinstance(docs, (list, tuple)) and not docs:
-            return 0
-        text = self.to_upsert(docs, patch, require=require, reason=reason)
-        return _affected(await self._client().query(*text))
+            return _written({}, returning)
+        text = self.to_upsert(docs, patch, require=require, reason=reason, returning=returning)
+        return _written(await self._client().query(*text), returning)
 
     async def update(
         self,
