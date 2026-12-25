@@ -225,7 +225,7 @@ fn select_filter_order_limit() {
 
     // List, text, null.
     assert_eq!(rows(&get(h.port, "/articles?tags=has.rust").body), 2);
-    assert_eq!(rows(&get(h.port, "/articles?title=like.GUIDE").body), 1);
+    assert_eq!(rows(&get(h.port, "/articles?title=contains.GUIDE").body), 1);
     assert_eq!(rows(&get(h.port, "/articles?summary=is.null").body), 1);
     assert_eq!(rows(&get(h.port, "/articles?summary=not.is.null").body), 2);
     assert_eq!(rows(&get(h.port, "/articles?year=in.(1999,2023)").body), 2);
@@ -711,9 +711,202 @@ fn a_list_field_is_filtered_by_has() {
     }
 }
 
+/// An operator that looks into a list or a text is refused over a field of
+/// another kind, and none is a wrong answer behind a `not.`: `n=not.like.1`
+/// was true of every row, and a `DELETE` took them all. A `json` field may
+/// hold either.
+#[test]
+fn an_operator_is_refused_over_a_field_of_another_kind() {
+    let mut db = seeded();
+    for sql in [
+        "create collection kinds (t text, n int, x float, ok bool, at timestamp, b bytes, \
+         j json, p geo, v vector<3>, s sparse<9>, names [text])",
+        "put kinds {t: \"red\", n: 1, x: 1.5, ok: true, at: 0, j: {k: [\"red\"], t: \"red\"}}",
+    ] {
+        db.execute(&fennec_ql::parse_one(sql).unwrap()).unwrap();
+    }
+    let h = start_with(Config::default(), db);
+    let texts = ["like.1", "ilike.1", "contains.1"];
+    let no_list = |field: &str, ty: &str, goes: &str| {
+        format!("`{field}` is {ty}, not a list: use `{field}={goes}`")
+    };
+    let no_text =
+        |field: &str, ty: &str| format!("`{field}` is {ty}, not text: use `{field}=eq.<value>`");
+    let mut cases = vec![(
+        "t".to_string(),
+        "has.red",
+        no_list("t", "text", "contains.<text>"),
+    )];
+    for (field, ty) in [
+        ("n", "int"),
+        ("id", "int"),
+        ("x", "float"),
+        ("ok", "bool"),
+        ("at", "timestamp"),
+        ("b", "bytes"),
+    ] {
+        cases.push((field.into(), "has.1", no_list(field, ty, "eq.<value>")));
+        cases.extend(texts.map(|op| (field.into(), op, no_text(field, ty))));
+    }
+    for op in ["has.1"].into_iter().chain(texts) {
+        for field in ["v", "s"] {
+            let words = format!(
+                "`{field}` is a vector: it cannot be filtered in the query string, use \
+                 `POST /<collection>/near`"
+            );
+            cases.push((field.into(), op, words));
+        }
+        let point = "`p` is a point: filter it with `where=distance(p, [lon, lat]) <= metres` or \
+                     `where=within(p, [west, south, east, north])`";
+        cases.push(("p".into(), op, point.into()));
+    }
+    for op in texts {
+        let words = "`names` is a list: use `names=has.<value>` to look for an element";
+        cases.push(("names".into(), op, words.into()));
+    }
+    for (field, op, words) in &cases {
+        for op in [op.to_string(), format!("not.{op}")] {
+            for method in ["GET", "DELETE"] {
+                let r = call(h.port, method, &format!("/kinds?{field}={op}"), None);
+                assert_eq!(&why(r), words, "{method} {field}={op}");
+            }
+        }
+    }
+    // A `lookup` level's is named as it was sent.
+    let level = "/articles?lookup=remarks&remarks.on=article_id&remarks.stars=not.like.5";
+    assert_eq!(why(get(h.port, level)), no_text("remarks.stars", "int"));
+    for op in [
+        "j.k=has.red",
+        "j.t=like.r%25",
+        "j.t=ilike.R%25",
+        "j.t=contains.ED",
+        "t=contains.ED",
+        "names=not.has.red",
+    ] {
+        let r = get(h.port, &format!("/kinds?{op}&count"));
+        assert_eq!(r.body, "{\"count\":1}", "{op}");
+    }
+}
+
+/// `like` and `ilike` are SQL's patterns, as FennecQL reads them, and
+/// `contains` is its `~`: until 1.0 `like` was, so `like.old%` found no row
+/// and `not.like.old%` every one. A `*` alone, PostgREST's `%`, is refused
+/// rather than looked for as itself, and a `\` makes what follows itself.
+#[test]
+fn like_is_a_pattern_and_contains_a_part() {
+    let mut db = Database::new();
+    let names = [
+        "old", "older", "OLD", "bold", "50%", "500", "a_b", "a*b", r"C:\x", "",
+    ];
+    db.execute(&fennec_ql::parse_one("create collection t (name text, n int)").unwrap())
+        .unwrap();
+    for (n, name) in names.iter().enumerate() {
+        let put = fennec_ql::parse_one("put t {name: $1, n: $2}").unwrap();
+        db.execute_with(&put, &[Value::Text(name.to_string()), Value::Int(n as i64)])
+            .unwrap();
+    }
+    let h = start_with(Config::default(), db);
+    let found = |op: &str| -> Vec<&str> {
+        let r = get(h.port, &format!("/t?select=n&order=n&name={}", enc(op)));
+        assert_eq!(r.status, 200, "{op}: {}", r.body);
+        (r.body.split(|c: char| !c.is_ascii_digit()))
+            .filter_map(|n| n.parse::<usize>().ok())
+            .map(|n| names[n])
+            .collect()
+    };
+    for (op, want) in [
+        ("like.old%", vec!["old", "older"]),
+        ("like.%ld", vec!["old", "bold"]),
+        ("like._ld", vec!["old"]),
+        ("like.old", vec!["old"]),
+        ("ilike.old%", vec!["old", "older", "OLD"]),
+        (r"like.50\%", vec!["50%"]),
+        (r"like.5\%%", vec![]),
+        ("like.50%", vec!["50%", "500"]),
+        (r"like.a\_b", vec!["a_b"]),
+        ("like.a_b", vec!["a_b", "a*b"]),
+        (r"ilike.A\*b", vec!["a*b"]),
+        (r"like.C:\\%", vec![r"C:\x"]),
+        ("like.", vec![""]),
+        ("contains.ld", vec!["old", "older", "OLD", "bold"]),
+        ("contains.%", vec!["50%"]),
+        ("contains.*", vec!["a*b"]),
+        (r"contains.\", vec![r"C:\x"]),
+        ("contains._", vec!["a_b"]),
+    ] {
+        assert_eq!(found(op), want, "{op}");
+        let rest: Vec<&str> = (names.into_iter()).filter(|n| !want.contains(n)).collect();
+        assert_eq!(found(&format!("not.{op}")), rest, "not.{op}");
+    }
+    let star = |op: &str| {
+        format!(
+            "`{op}` takes `%`, `%25` in a URL, for any run of characters, not `*`: a star itself \
+             is `\\*`, and `name=contains.<text>` finds a text anywhere"
+        )
+    };
+    let escape = |op: &str| {
+        format!("in `name={op}.` a `\\` goes before the `%`, `_`, `*` or `\\` it makes itself")
+    };
+    let empty = "`name=contains.` names no text to look for: leave it out for every row";
+    for (op, words) in [
+        ("like.old*", star("like")),
+        ("ilike.*old*", star("ilike")),
+        (r"like.\\*", star("like")),
+        (r"like.C:\x", escape("like")),
+        (r"ilike.old\", escape("ilike")),
+        ("contains.", empty.into()),
+    ] {
+        for op in [op.to_string(), format!("not.{op}")] {
+            for method in ["GET", "DELETE", "PATCH"] {
+                let target = format!("/t?name={}", enc(&op));
+                let r = call(h.port, method, &target, Some(r#"{"n":0}"#));
+                assert_eq!(why(r), words, "{method} {op}");
+            }
+        }
+    }
+    let r = call(h.port, "DELETE", "/t?name=not.like.old%25", None);
+    assert_eq!(r.body, "{\"deleted\":8}");
+}
+
+/// PostgREST's operators this server has not are refused where one stands:
+/// each was an equality with the text it begins, of no row, and no 1.x
+/// could have come to read it. Any other word before a dot is the text's.
+#[test]
+fn an_operator_of_postgrest_s_is_no_text() {
+    let h = start(Config::default());
+    for (value, word) in [
+        ("fts.solid", "fts"),
+        ("fts(english).solid", "fts(english)"),
+        ("plfts.solid", "plfts"),
+        ("phfts.solid", "phfts"),
+        ("wfts.solid", "wfts"),
+        ("match.^sol", "match"),
+        ("imatch.^sol", "imatch"),
+        ("cs.{solid}", "cs"),
+        ("cd.{solid}", "cd"),
+        ("ov.{solid}", "ov"),
+        ("isdistinct.solid", "isdistinct"),
+        ("eq(any).{solid,thin}", "eq(any)"),
+    ] {
+        assert_eq!(
+            why(get(h.port, &format!("/remarks?body={}", enc(value)))),
+            format!(
+                "`{word}` is PostgREST's, no operator here: ask it of /query, or write \
+                 `body=eq.{value}` for the text itself"
+            )
+        );
+        let r = get(h.port, &format!("/remarks?body=eq.{}", enc(value)));
+        assert_eq!((r.status, r.body.as_str()), (200, "[]"));
+    }
+    for value in ["v1.2", "matches.solid", "CS.solid", "f(x).y", "solid"] {
+        let r = get(h.port, &format!("/remarks?body={}", enc(value)));
+        assert_eq!(r.status, 200, "{value}: {}", r.body);
+    }
+}
+
 /// The people `in.(..)` is asked of below, by their ids: names a list
 /// holds as they are, and names that take quotes in one.
-const PEOPLE: [&str; 8] = [
+const PEOPLE: [&str; 9] = [
     "old",
     "new",
     "Doe, Jane",
@@ -1334,13 +1527,13 @@ fn a_write_by_a_filter_takes_no_clause() {
 }
 
 /// `not.` goes before an operator. Read as an equality where none stands
-/// there, `body=not.ilike.sol*` -- an operator there is none of -- was every
+/// there, `body=not.fts.solid` -- an operator there is none of -- was every
 /// row whose text is not that one, and a `DELETE` took them all.
 #[test]
 fn a_not_goes_before_an_operator() {
     let h = start(Config::default());
     for value in [
-        "not.ilike.sol*",
+        "not.fts.solid",
         "not.solid",
         "not.",
         "not.not.solid",
@@ -1355,11 +1548,18 @@ fn a_not_goes_before_an_operator() {
             );
         }
     }
+    // A `lookup` level's is shown as it was sent: without its name before it,
+    // what it showed was a filter of the articles.
+    let level = "/articles?lookup=remarks&remarks.on=article_id&remarks.body=not.solid";
+    assert_eq!(
+        why(get(h.port, level)),
+        "`not.` goes before an operator, as in `remarks.body=not.eq.old`"
+    );
     // Alone, a word that is no operator is the text's own, and `not` a text.
     for (value, n) in [
         ("not.eq.solid", 2),
         ("not.not.eq.solid", 1),
-        ("ilike.sol*", 0),
+        ("neqq.solid", 0),
         ("not", 0),
         ("solid", 1),
     ] {
@@ -1876,7 +2076,7 @@ fn percent_encoded_values_survive() {
     assert_eq!(r.body.trim(), "[{\"year\":2020}]");
 
     // `+` is a space too.
-    let r = get(h.port, "/articles?title=like.inner+space&count");
+    let r = get(h.port, "/articles?title=contains.inner+space&count");
     assert_eq!(r.body.trim(), "{\"count\":1}");
 }
 

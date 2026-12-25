@@ -688,7 +688,7 @@ fn lookup_level(
                 continue;
             }
             other => {
-                let (e, depth) = condition(child, other, raw)?;
+                let (e, depth) = condition(child, key, other, raw)?;
                 parts.push(e, depth)?;
                 continue;
             }
@@ -859,7 +859,7 @@ fn conditions(
             }
             continue;
         }
-        let (e, depth) = condition(schema, key, raw)?;
+        let (e, depth) = condition(schema, key, key, raw)?;
         parts.push(e, depth)?;
     }
     Ok(parts)
@@ -917,17 +917,22 @@ pub(crate) fn lone_condition(schema: &Schema, raw: &str) -> Result<Option<Expr>>
 
 /// `field=op.value` -- when the op is not recognised the whole value counts
 /// as an equality. (Someone writing `?name=v1.2` is not looking for a `v1`
-/// operator.) With how deep its tree is: the test a level, and each
+/// operator.) `key` is the parameter as it was sent, which a refusal writes:
+/// `name`, the field, or `reviews.stars`, a `lookup` level's before it. With
+/// how deep its tree is: the test a level, and each
 /// `not.` before it a `not` over it, read in a loop -- read a call each,
 /// 14 000 of them in a request head under 64 KiB ended a connection's
 /// 8 MiB before its statement ran -- and held to [`MAX_EXPR_DEPTH`].
 ///
 /// After a `not.` comes an operator, always: read as an equality there too,
-/// `status=not.ilike.old*` was every row whose status is not that text, and
+/// `status=not.neqq.old` was every row whose status is not that text, and
 /// a `DELETE` took the whole collection.
-fn condition(schema: &Schema, name: &str, raw: &str) -> Result<(Expr, usize)> {
+fn condition(schema: &Schema, key: &str, name: &str, raw: &str) -> Result<(Expr, usize)> {
     let ty = field(schema, name)?;
-    let (mut op, mut rest) = split_op(raw).unwrap_or(("eq", raw));
+    let (mut op, mut rest) = match split_op(raw) {
+        Some(split) => split,
+        None => ("eq", bare(key, raw)?),
+    };
     let mut nots = 0;
     while op == "not" {
         nots += 1;
@@ -936,19 +941,24 @@ fn condition(schema: &Schema, name: &str, raw: &str) -> Result<(Expr, usize)> {
         }
         (op, rest) = split_op(rest).ok_or_else(|| {
             Error::Query(format!(
-                "`not.` goes before an operator, as in `{name}=not.eq.old`"
+                "`not.` goes before an operator, as in `{key}=not.eq.old`"
             ))
         })?;
     }
-    let mut e = test(name, ty, op, rest)?;
+    let mut e = test(key, name, ty, op, rest)?;
     for _ in 0..nots {
         e = Expr::Not(Box::new(e));
     }
     Ok((e, nots + 1))
 }
 
-/// The test `op.rest` of `field=op.rest`, its `not.`s read.
-fn test(name: &str, ty: &DataType, op: &str, rest: &str) -> Result<Expr> {
+/// The test `op.rest` of `key=op.rest`, its `not.`s read.
+///
+/// An operator reads the kind it looks into, or is refused: over a field of
+/// another it was true of no row and so, behind a `not.`, of every one, and
+/// `DELETE /t?n=not.like.1`, `n` an `int`, took the whole collection. A
+/// `json` field may hold any kind.
+fn test(key: &str, name: &str, ty: &DataType, op: &str, rest: &str) -> Result<Expr> {
     let f = || Box::new(Expr::Field(name.to_string()));
 
     if op == "is" {
@@ -964,7 +974,7 @@ fn test(name: &str, ty: &DataType, op: &str, rest: &str) -> Result<Expr> {
     // row and `not.in` of every one.
     if matches!(ty, DataType::List(_)) && op != "has" {
         return Err(Error::Query(format!(
-            "`{name}` is a list: use `{name}=has.<value>` to look for an element"
+            "`{key}` is a list: use `{key}=has.<value>` to look for an element"
         )));
     }
 
@@ -975,15 +985,87 @@ fn test(name: &str, ty: &DataType, op: &str, rest: &str) -> Result<Expr> {
         "lte" | "le" => Expr::Cmp(CmpOp::Le, f(), boxed(lit(rest, ty, name)?)),
         "gt" => Expr::Cmp(CmpOp::Gt, f(), boxed(lit(rest, ty, name)?)),
         "gte" | "ge" => Expr::Cmp(CmpOp::Ge, f(), boxed(lit(rest, ty, name)?)),
-        "like" => Expr::Like(f(), Box::new(Expr::Lit(Value::Text(rest.to_string())))),
-        "has" => Expr::Has(f(), boxed(lit(rest, ty, name)?)),
+        "has" => match ty {
+            DataType::List(_) | DataType::Json => Expr::Has(f(), boxed(lit(rest, ty, name)?)),
+            _ => return Err(another_kind(key, ty, "a list")),
+        },
         "in" => Expr::In(f(), listed(rest, ty, name)?),
+        "like" | "ilike" | "contains" => match ty {
+            DataType::Text | DataType::Json => text_test(key, op, f(), rest)?,
+            _ => return Err(another_kind(key, ty, "text")),
+        },
         other => {
             return Err(Error::Query(format!(
                 "unknown operator `{other}` (field: {name})"
             )))
         }
     })
+}
+
+/// The refusal of an operator that looks into `wanted`, over a field of
+/// another kind. A vector and a point, which no operator here reads, say
+/// where each is searched ([`lit`]).
+#[cold]
+fn another_kind(key: &str, ty: &DataType, wanted: &str) -> Error {
+    if let Err(e @ Error::Query(_)) = lit("0", ty, key) {
+        return e;
+    }
+    let goes = match ty {
+        DataType::Text => "contains.<text>",
+        _ => "eq.<value>",
+    };
+    Error::Query(format!(
+        "`{key}` is {}, not {wanted}: use `{key}={goes}`",
+        ty.name()
+    ))
+}
+
+/// The test of a text by a part of it. `contains.` finds the text it is
+/// given anywhere, whatever its case, every character itself: FennecQL's
+/// `~`. `like.` is SQL's pattern as FennecQL reads it, `name=like.old%25`
+/// being `name like 'old%'`, and `ilike.` that whatever the case; until 1.0
+/// `like.` was `~`, one word with two meanings in one server.
+///
+/// A `\` in a pattern makes the `%`, `_`, `*` or `\` after it itself, as
+/// PostgREST reads one, whose operators these are. It reads a `*` alone as
+/// `%`, to spare a URL the `%25`: refused here, as a `\` before anything
+/// else is, rather than looked for as a star no text holds, so that a 1.x
+/// may take either. An empty `contains.`, what a template's unset variable
+/// leaves of one, is in every text, and a `DELETE` by it took every row.
+fn text_test(key: &str, op: &str, field: Box<Expr>, raw: &str) -> Result<Expr> {
+    let text = |t: &str| Expr::Lit(Value::Text(t.to_string()));
+    if op == "contains" {
+        return match raw.is_empty() {
+            false => Ok(Expr::Like(field, Box::new(text(raw)))),
+            true => Err(Error::Query(format!(
+                "`{key}=contains.` names no text to look for: leave it out for every row"
+            ))),
+        };
+    }
+    let mut args = vec![*field, text(raw)];
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if matches!(chars.next(), Some('%' | '_' | '*' | '\\')) => {
+                if args.len() == 2 {
+                    args.push(text("\\"));
+                }
+            }
+            '\\' => {
+                return Err(Error::Query(format!(
+                    "in `{key}={op}.` a `\\` goes before the `%`, `_`, `*` or `\\` it makes itself"
+                )))
+            }
+            '*' => {
+                return Err(Error::Query(format!(
+                    "`{op}` takes `%`, `%25` in a URL, for any run of characters, not `*`: a star \
+                     itself is `\\*`, and `{key}=contains.<text>` finds a text anywhere"
+                )))
+            }
+            _ => {}
+        }
+    }
+    Ok(Expr::Call(op.to_string(), args))
 }
 
 fn boxed(v: Value) -> Box<Expr> {
@@ -1064,9 +1146,43 @@ fn unquoted(raw: &str) -> std::result::Result<(String, &str), &'static str> {
     Err("a quote is not closed")
 }
 
-const OPS: [&str; 13] = [
-    "eq", "neq", "ne", "lt", "lte", "le", "gt", "gte", "ge", "like", "has", "in", "is",
+const OPS: [&str; 15] = [
+    "eq", "neq", "ne", "lt", "lte", "le", "gt", "gte", "ge", "like", "ilike", "contains", "has",
+    "in", "is",
 ];
+
+/// PostgREST's operators this server has not, refused where one stands
+/// ([`bare`]).
+const LACKED: [&str; 10] = [
+    "fts",
+    "plfts",
+    "phfts",
+    "wfts",
+    "match",
+    "imatch",
+    "cs",
+    "cd",
+    "ov",
+    "isdistinct",
+];
+
+/// A value with no operator before its first dot, an equality with the
+/// whole of it -- but where one of PostgREST's stands there, or a bracket
+/// after one of ours, `eq(any).{1,2}`: read as the text it is,
+/// `title=fts.red` was of no row, and no 1.x could come to read it.
+fn bare<'a>(key: &str, raw: &'a str) -> Result<&'a str> {
+    let Some((head, _)) = raw.split_once('.') else {
+        return Ok(raw);
+    };
+    let word = head.split('(').next().unwrap_or(head);
+    match LACKED.contains(&word) || (word.len() < head.len() && OPS.contains(&word)) {
+        false => Ok(raw),
+        true => Err(Error::Query(format!(
+            "`{head}` is PostgREST's, no operator here: ask it of /query, or write \
+             `{key}=eq.{raw}` for the text itself"
+        ))),
+    }
+}
 
 /// The operator before the first dot, `not` among them, and what follows
 /// it; `None` where the part there is none ([`condition`] reads the value
