@@ -137,6 +137,10 @@ pub fn main(args: &[String]) -> Code {
                     fail(&e);
                 }
             }
+            // Of two the last alone reached the source, as `--where`'s did.
+            "--source-where" if source_where.is_some() => {
+                fail("--source-where a second time: join the conditions with `and`")
+            }
             "--source-where" => source_where = Some(next(&mut i, "--source-where")),
             "--limit" => opts.limit = Some(number(&next(&mut i, "--limit"), "--limit")),
             "--sample" => sample = number(&next(&mut i, "--sample"), "--sample") as usize,

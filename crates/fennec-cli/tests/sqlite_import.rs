@@ -152,6 +152,16 @@ fn a_flag_that_would_be_passed_over_is_refused_and_leaves_no_file() {
             "--where a second time: join the conditions with `and`",
         ),
         (
+            &[
+                "--source-where",
+                "tenant = 1",
+                "--source-where",
+                "who = 'b'",
+            ],
+            2,
+            "--source-where a second time: join the conditions with `and`",
+        ),
+        (
             &["--table", "t", "--where", "tenant = 1 match who \"b\""],
             2,
             "--where only takes a condition expression",
