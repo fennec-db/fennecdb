@@ -7,7 +7,9 @@
 //! the process exits there, with nothing to sync and no checkpoint to
 //! rewrite a file of vectors with.
 
-use crate::support::{command, documents, ended, start, tmp, Http};
+use crate::api_dump::{self, Scratch};
+use crate::support::{command, count, documents, ended, start, tmp, Http};
+use std::path::Path;
 use std::time::Duration;
 
 /// Long enough for a loaded machine; the exit is waited for, not slept
@@ -232,4 +234,186 @@ fn an_open_endpoint_without_a_token_is_refused_before_the_open() {
     assert_eq!(code, 2, "{log}");
     assert!(log.contains("not a loopback address"), "{log}");
     assert!(!path.exists(), "the file was opened");
+}
+
+/// What the server says of `args`, which it refuses (2) with nothing made:
+/// run in an empty directory, `tag`'s, on a port of its own where it would
+/// serve them after all.
+fn refused(tag: &str, args: &[&str]) -> String {
+    let dir = Scratch::new(tmp("start", tag));
+    let args = [&["--http", "127.0.0.1:0"], args].concat();
+    let exe = Path::new(env!("CARGO_BIN_EXE_fennec-server"));
+    let (code, said) = api_dump::run_clean(exe, &args, &dir.0);
+    assert_eq!(code, 2, "{args:?}: {said}");
+    api_dump::touched_nothing(&args, &dir.0, &said);
+    said
+}
+
+/// A flag that holds one thing is refused a second time, with why: the first
+/// given was dropped in silence, and with it a policy's rules, a hook, a
+/// key, the archive somebody counted on, an origin -- of two logs the
+/// second, which stayed empty. The later of any other flag stands for the
+/// one before: the deploy kit's units put a deployment's flags after theirs,
+/// and examples/collab gives a node another `--idempotency-ttl`.
+#[test]
+fn a_flag_that_holds_one_thing_is_refused_a_second_time() {
+    for (flag, why) in [
+        ("--policy", "one file holds every rule"),
+        ("--hooks", "one file holds every hook"),
+        ("--jwt-keys", "one file holds every key, in its `keys` list"),
+        (
+            "--archive-to",
+            "a server archives into one place, a directory or a bucket",
+        ),
+        ("--audit", "one file takes the log"),
+        ("--http-cors", "it takes one origin, or * for every one"),
+    ] {
+        let args = [
+            "--file", "x.fennec", flag, "one", "--sync", "1", flag, "two",
+        ];
+        let said = refused("twice", &args);
+        assert!(
+            said.contains(&format!("{flag} a second time: {why}")),
+            "{said}"
+        );
+    }
+    let path = tmp("start", "later.fennec");
+    let p = path.to_str().unwrap();
+    let server = start(&["--file", p, "--sync", "250", "--sync", "always"]);
+    let log = server.log.lock().unwrap().clone();
+    assert!(log.contains(&format!("{p}  [sync=every write]")), "{log}");
+}
+
+/// `--dir "$DATA"` with DATA unset: the tenants' files went into the
+/// directory the server was started in, off the volume meant for them.
+#[test]
+fn an_empty_dir_is_refused() {
+    let said = refused("no-dir", &["--dir", "", "--admin-token", "adm"]);
+    assert!(
+        said.contains("--dir is empty: give the directory"),
+        "{said}"
+    );
+}
+
+/// `--sync` promises writes on disk. 0 ms reads as no delay, and was the
+/// 200 ms a syncer waits with no interval; and with no file there is
+/// nothing to sync: `docker run <image> --http ... --sync always`, whose
+/// arguments stand in place of the image's own, left its `--file` out and
+/// served a database that was gone at the stop. `--sync off` promises
+/// nothing, and is taken over one.
+#[test]
+fn a_sync_that_keeps_nothing_is_refused() {
+    let said = refused("sync", &["--file", "x.fennec", "--sync", "0"]);
+    assert!(
+        said.contains("--sync expects off | always | <ms>, 1 at least, got `0`: `always`"),
+        "{said}"
+    );
+    // And before the audit log the line names is made.
+    for policy in ["always", "1"] {
+        let said = refused("sync", &["--sync", policy, "--audit", "audit.log"]);
+        assert!(
+            said.contains("--sync puts writes on disk, and with neither --file nor --dir"),
+            "--sync {policy}: {said}"
+        );
+    }
+    let off = start(&["--sync", "off"]);
+    off.http().run("create collection t (n int)");
+
+    let path = tmp("start", "every-ms.fennec");
+    let p = path.to_str().unwrap();
+    let server = start(&["--file", p, "--sync", "1"]);
+    let log = server.log.lock().unwrap().clone();
+    assert!(log.contains(&format!("{p}  [sync=1 ms]")), "{log}");
+}
+
+/// A number is read as it is written, or refused naming its range: read as
+/// another, a ceiling of 16 EiB was one of 1 MiB, 50 000 rows were 10 000,
+/// and a key kept past an `i64` of milliseconds was kept for no time, as
+/// one kept for 0 s was -- each sending of its write wrote again. A
+/// duration ending in a letter of two bytes was a panic (101).
+#[test]
+fn a_number_past_its_range_is_refused_naming_the_range() {
+    let most = usize::MAX >> 20;
+    let mib = format!("expects MiB, {most} at most, got `{}`", most + 1);
+    let past = (most + 1).to_string();
+    for (flag, value, why) in [
+        (
+            "--idempotency-ttl",
+            "0",
+            "expects seconds, 1 to 9223372036854775, got `0`: a key kept for no time makes no \
+             write once",
+        ),
+        (
+            "--idempotency-ttl",
+            "9223372036854776",
+            "expects seconds, 1 to 9223372036854775, got `9223372036854776`",
+        ),
+        ("--max-memory", &past, &mib),
+        ("--replication-buffer", &past, &mib),
+        ("--mcp-max-rows", "0", "expects rows, 1 to 10000, got `0`"),
+        (
+            "--mcp-max-rows",
+            "10001",
+            "expects rows, 1 to 10000, got `10001`",
+        ),
+        (
+            "--archive-keep",
+            "7ü",
+            "expects a duration like 24h or 7d, 36500d at most, got `7ü`",
+        ),
+    ] {
+        let said = refused("range", &["--file", "x.fennec", flag, value]);
+        assert!(said.contains(&format!("{flag} {why}")), "{said}");
+    }
+
+    // The most of each is taken, and a key kept that long makes its write
+    // once.
+    let path = tmp("start", "most.fennec");
+    let most = most.to_string();
+    let server = start(&[
+        "--file",
+        path.to_str().unwrap(),
+        "--idempotency-ttl",
+        "9223372036854775",
+        "--max-memory",
+        &most,
+        "--mcp-max-rows",
+        "10000",
+    ]);
+    let mut c = server.http();
+    c.run("create collection t (n int)");
+    for _ in 0..2 {
+        let put = c.ask_with(
+            "POST",
+            "/query",
+            r#"{"query": "put t {n: 1}"}"#,
+            &[("Idempotency-Key", "one")],
+        );
+        assert_eq!(put.status, 200, "{}", put.body);
+    }
+    assert_eq!(count(&c.run("get t count")), 1, "written again");
+}
+
+/// A file name in another encoding ended the process in a panic (101): it is
+/// refused with the line, naming it. macOS keeps no such name, and passes
+/// one on a command line all the same.
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = Scratch::new(tmp("start", "no-text"));
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_fennec-server"));
+    cmd.args(["--http", "127.0.0.1:0", "--file"])
+        .arg(std::ffi::OsStr::from_bytes(b"caf\xe9.fennec"))
+        .current_dir(&dir.0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let (code, said) = ended(cmd.spawn().unwrap(), EXIT);
+    assert_eq!(code, 2, "{said}");
+    assert!(
+        said.contains(r#"an argument is not text (UTF-8): "caf\xE9.fennec""#),
+        "{said}"
+    );
+    api_dump::touched_nothing(&["--file"], &dir.0, &said);
 }

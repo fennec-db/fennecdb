@@ -117,9 +117,9 @@ fn bucket(
     endpoint: Option<&str>,
     fence: Option<&Timings>,
 ) -> Result<fennec_bucket::Bucket, Refused> {
-    let var = |n: &str| std::env::var(n).ok();
-    let b =
-        fennec_bucket::Bucket::open(url, endpoint, &var).map_err(|e| Refused(e, Code::Refused))?;
+    let b = fennec_abi::given::reading(|var| fennec_bucket::Bucket::open(url, endpoint, var))
+        .flatten()
+        .map_err(|e| Refused(e, Code::Refused))?;
     Ok(match fence {
         Some(t) => b.patience(t.renew).timeout(t.renew),
         None => b,
