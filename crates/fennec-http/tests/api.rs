@@ -915,6 +915,7 @@ const PEOPLE: [&str; 9] = [
     "",
     r#"say "hi""#,
     r"C:\x",
+    "Smith (Jr)",
 ];
 
 fn people() -> Harness {
@@ -965,11 +966,17 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
         (r#"name=in.("say \"hi\"","C:\\x")"#, vec![6, 7]),
         // A quote past a value's start is its own, as a backslash is.
         (r#"name=in.(say "hi",C:\x)"#, vec![6, 7]),
-        (r#"name=not.in.("old","new")"#, vec![2, 3, 4, 5, 6, 7]),
+        // So are brackets a value opens and closes, as the replicas of
+        // before the quotes send them, wherever it stands.
+        ("name=in.(Smith (Jr),old)", vec![0, 8]),
+        ("name=in.(old, Smith (Jr) )", vec![0, 8]),
+        ("name=in.(Smith (Jr))", vec![8]),
+        ("name=in.((one),old)", vec![0, 3]),
+        (r#"name=not.in.("old","new")"#, vec![2, 3, 4, 5, 6, 7, 8]),
         (r#"n=in.(1,"2")"#, vec![1, 2]),
         // Between quotes a json value is a text, and without them a number.
         (r#"meta.k=in.("5")"#, vec![0]),
-        ("meta.k=in.(5)", vec![1, 2, 3, 4, 5, 6, 7]),
+        ("meta.k=in.(5)", vec![1, 2, 3, 4, 5, 6, 7, 8]),
     ] {
         assert_eq!(ids(filter), want, "{filter}");
     }
@@ -979,6 +986,7 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
         ("in.", "no bracket opens it"),
         ("in.(old,new", "no bracket closes it"),
         ("in.(", "no bracket closes it"),
+        ("in.(old (new)", "no bracket closes it"),
         (r#"in.("old","new""#, "no bracket closes it"),
         ("in.()", "the list is empty (`\"\"` is the empty text)"),
         ("in.( )", "the list is empty (`\"\"` is the empty text)"),
@@ -992,14 +1000,14 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
             r#"in.("old"new)"#,
             "a comma or the bracket comes after a closing quote",
         ),
-        (
-            "in.((old))",
-            "a value holding a bracket goes in double quotes",
-        ),
-        (
-            "in.(old))",
-            "a value holding a bracket goes in double quotes",
-        ),
+        // A list bracketed twice is no list of one text in brackets, nor
+        // a comma between brackets one apart from it.
+        ("in.((old))", BRACKET),
+        ("in.((old,new))", BRACKET),
+        ("in.(old (a,b),new)", BRACKET),
+        ("in.(old))", BRACKET),
+        ("in.(old),(new)", BRACKET),
+        ("in.(old)new)", BRACKET),
     ] {
         for op in [op.to_string(), format!("not.{op}")] {
             let r = call(
@@ -1013,8 +1021,10 @@ fn a_list_of_the_query_string_is_read_as_it_is_quoted() {
             assert_eq!(why(r), words, "{op}");
         }
     }
-    assert_eq!(get(h.port, "/people?count").body, "{\"count\":8}");
+    assert_eq!(get(h.port, "/people?count").body, "{\"count\":9}");
 }
+
+const BRACKET: &str = "a value holding a bracket goes in double quotes";
 
 /// `POST /<name>?returning=...` answers the documents it made, ids and
 /// all, where it otherwise answers their count -- `insert ... returning`.

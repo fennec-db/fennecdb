@@ -1081,12 +1081,19 @@ fn boxed(v: Value) -> Box<Expr> {
 /// row holds, and a `DELETE` took every row -- as a shape's `in` of `Doe,
 /// Jane` followed the rows of `Doe` and of `Jane`, until both sync clients
 /// quoted it (`fennec_abi::sync::shape`, `web/fennec.js`).
+///
+/// A bracket a bare value opens and closes is its own: `Smith (Jr)`, which
+/// the replicas of 0.2.0 and 1.0.0-rc.1 send so, their whole subscription
+/// stopped where it is refused. A comma between the two is refused, and so
+/// is a list of one value that begins with a bracket: `not.in.((old))`, a
+/// list bracketed twice, was read as the list and would be every row.
 fn listed(raw: &str, ty: &DataType, name: &str) -> Result<Vec<Expr>> {
     let bad = |why: &str| {
         Error::Query(format!(
             "`in` takes a list in brackets, `in.(a,\"b,c\")`: {why} (field: {name})"
         ))
     };
+    const BRACKET: &str = "a value holding a bracket goes in double quotes";
     let open = "no bracket closes it";
     let mut rest = (raw.trim().strip_prefix('(')).ok_or_else(|| bad("no bracket opens it"))?;
     let mut out = Vec::new();
@@ -1104,21 +1111,33 @@ fn listed(raw: &str, ty: &DataType, name: &str) -> Result<Vec<Expr>> {
                 after.trim_start()
             }
             None => {
-                let end = rest.find([',', '(', ')']).ok_or_else(|| bad(open))?;
+                let mut within = 0usize;
+                let ends = |b: u8| {
+                    match b {
+                        b'(' => within += 1,
+                        b')' if within > 0 => within -= 1,
+                        b',' | b')' => return true,
+                        _ => {}
+                    }
+                    false
+                };
+                let end = rest.bytes().position(ends).ok_or_else(|| bad(open))?;
                 let (item, after) = rest.split_at(end);
-                if out.is_empty() && item.is_empty() && after.starts_with(')') {
+                let alone = out.is_empty() && after.starts_with(')');
+                if alone && item.is_empty() {
                     return Err(bad("the list is empty (`\"\"` is the empty text)"));
                 }
-                if !after.starts_with('(') {
-                    out.push(Expr::Lit(lit(item.trim_end(), ty, name)?));
+                if within > 0 || (alone && item.starts_with('(')) {
+                    return Err(bad(BRACKET));
                 }
+                out.push(Expr::Lit(lit(item.trim_end(), ty, name)?));
                 after
             }
         };
         rest = match after.chars().next() {
             Some(',') => &after[1..],
             Some(')') if after[1..].trim().is_empty() => return Ok(out),
-            Some('(' | ')') => return Err(bad("a value holding a bracket goes in double quotes")),
+            Some('(' | ')') => return Err(bad(BRACKET)),
             Some(_) => return Err(bad("a comma or the bracket comes after a closing quote")),
             None => return Err(bad(open)),
         };
