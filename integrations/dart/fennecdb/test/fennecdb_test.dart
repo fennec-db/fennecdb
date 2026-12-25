@@ -686,6 +686,32 @@ void main() {
     await db.close();
   });
 
+  test('a NaN is found wherever it stands in a list of numbers', () {
+    for (var at = 0; at < 9; at++) {
+      final from = Float32List(10)..fillRange(0, 10, 3.4e38);
+      // Four at a time where the list lies so, one at a time past them and in
+      // a view that begins between them.
+      List<List<double>> lists() => [
+            Float32List.sublistView(from, 1),
+            from.sublist(1),
+            Float64List.fromList(from.sublist(1)),
+            [...from.sublist(1)],
+          ];
+      for (final l in lists()) {
+        expect(normalize(l, 'v'), l);
+      }
+      from[at + 1] = double.nan;
+      for (final l in lists()) {
+        expect(() => normalize(l, 'v'),
+            throwsA(isA<FennecException>().having((e) => e.message, 'message', startsWith('v is NaN'))),
+            reason: '${l.runtimeType} at $at');
+      }
+    }
+    // A list of the caller's is copied, so one changed after is not the statement's.
+    final mine = [0.5, 1.5];
+    expect(normalize(mine), isNot(same(mine)));
+  });
+
   test('values write as JSON the engine reads', () {
     expect(writeJson({'s': 'a"b\n\u0001ç😀', 'n': -1, 'f': 0.5, 'w': 2024.0, 'ok': true, 'none': null}),
         '{"s":"a\\"b\\n\\u0001ç😀","n":-1,"f":0.5,"w":2024,"ok":true,"none":null}');

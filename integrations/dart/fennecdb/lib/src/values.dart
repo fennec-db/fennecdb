@@ -7,13 +7,19 @@ import 'query.dart' show Param;
 /// JavaScript's `toISOString` writes -- UTC, to the millisecond -- which the
 /// JS builder sends a `Date` as, inside lists and maps too; a typed list as
 /// it is. A map keeps its order, which is a document's. A NaN and an infinity
-/// are refused ([_finite]), named by [what] -- the field the builder binds it
-/// for -- or else by the [member] it stands in.
+/// are refused ([_unsendable]), named by [what] -- the field the builder binds
+/// it for -- or else by the [member] it stands in.
 Object? normalize(Object? v, [String? what, String member = 'value']) => switch (v) {
       null || String() || bool() || int() => v,
-      double() => _finite(v, what ?? member),
-      Float32List() || Float64List() => _finites(v as List<double>, what ?? member),
+      double() when v.isFinite => v,
+      double() => throw _unsendable(v, what ?? member),
+      Float32List() when _finite32(v) => v,
+      Float64List() when _finite(v) => v,
+      Float32List() ||
+      Float64List() =>
+        throw _unsendable((v as List<double>).firstWhere((x) => !x.isFinite), what ?? member),
       TypedData() when v is List => v,
+      List<double>() when _finite(v) => List.of(v),
       DateTime() => iso(v),
       Map() => {for (final e in v.entries) e.key.toString(): normalize(e.value, what, e.key.toString())},
       Iterable() => [for (final x in v) normalize(x, what, member)],
@@ -26,18 +32,42 @@ Object? normalize(Object? v, [String? what, String member = 'value']) => switch 
         throw FennecException(FennecCode.builder, 'this object cannot be used as a fennecdb value: ${v.runtimeType}'),
     };
 
-/// [d], a number JSON can carry. It has no word for a NaN or an infinity:
-/// sent as `null` it was a null nobody wrote, over the value it was stored
-/// on, and in a filter the rows whose field is null. Every builder's words.
-double _finite(double d, String what) => d.isFinite
-    ? d
-    : throw FennecException(FennecCode.builder, "$what is $d, a number JSON cannot carry -- did you mean 'null'?");
+/// What a NaN or an infinity is refused with, in every builder's words: JSON
+/// has no word for one, and sent as `null` it was a null nobody wrote, over
+/// the value it was stored on, and in a filter the rows whose field is null.
+FennecException _unsendable(double d, String what) =>
+    FennecException(FennecCode.builder, "$what is $d, a number JSON cannot carry -- did you mean 'null'?");
 
-List<double> _finites(List<double> v, String what) {
-  for (final x in v) {
-    _finite(x, what);
+// Whether a vector holds finite numbers alone: a finite one times 0 is 0, and
+// a NaN or an infinity times 0 is a NaN, which stays in the sum. A builder's
+// vector is asked twice on its way to the library, so four at a time where it
+// lies so: 768 of them read as a `List<double>`'s, each boxed, took 80 000
+// instructions, one at a time 11 600 -- a near query of 200 rows is 630 000.
+bool _finite32(Float32List v) {
+  var i = 0;
+  var sum = 0.0;
+  if (v.offsetInBytes % 16 == 0) {
+    final fours = v.buffer.asFloat32x4List(v.offsetInBytes, v.length ~/ 4);
+    final zero = Float32x4.zero();
+    var s = zero;
+    for (var k = 0; k < fours.length; k++) {
+      s += fours[k] * zero;
+    }
+    i = fours.length * 4;
+    sum = s.x + s.y + s.z + s.w;
   }
-  return v;
+  for (; i < v.length; i++) {
+    sum += v[i] * 0;
+  }
+  return sum == 0;
+}
+
+bool _finite(List<double> v) {
+  var sum = 0.0;
+  for (var i = 0; i < v.length; i++) {
+    sum += v[i] * 0;
+  }
+  return sum == 0;
 }
 
 /// A vector: a [Float32List] or a [Float64List], or a list of finite
