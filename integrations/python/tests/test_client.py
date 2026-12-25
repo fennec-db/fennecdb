@@ -37,6 +37,7 @@ NO_LIST = [
     (b"red", "a bytes"),
     ({"owner": "red"}, "a dict"),
     (7, "an int"),
+    (0, "an int"),
 ]
 
 
@@ -62,6 +63,9 @@ def test_a_statement_s_parameters_are_a_list(client, params, what):
         for values in (["red"], ("red",), (v for v in ["red"]), {"red": 1}.keys()):
             assert client.query(f"get {name} select owner where owner = $1", values) == [{"owner": "red"}]
         assert client.batch([(f"get {name} count", None)])["results"] == [{"rows": [{"count": 2}]}]
+        # So is `{}`, as a wrapper gives it for no parameters.
+        assert client.query(f"get {name} count", {}) == [{"count": 2}]
+        assert client.batch([(f"get {name} count", {})])["results"] == [{"rows": [{"count": 2}]}]
     finally:
         client.query(f"drop collection if exists {name}")
 
