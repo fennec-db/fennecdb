@@ -3506,6 +3506,8 @@ impl Archive {
         // asked for there is the one before the block.
         let mut last = last_image;
         let mut kept: Option<(u64, u64)> = None;
+        // The first write past the moment asked for.
+        let mut after: Option<u64> = None;
         // The change before the record that holds the one asked for, when
         // that one is not the record's last.
         let mut inside: Option<u64> = None;
@@ -3528,8 +3530,9 @@ impl Archive {
                 if let Target::Time(t) = to {
                     // The first write appended after `t` ends it.
                     past |= time > t;
-                    if !past {
-                        kept = Some((seq, time));
+                    match past {
+                        true => after = after.or(Some(from)),
+                        false => kept = Some((seq, time)),
                     }
                 }
             }
@@ -3543,18 +3546,29 @@ impl Archive {
                 )))
             }
             Target::Change(c) => (inside.unwrap_or(c), None),
-            Target::Time(t) => match kept {
-                Some((seq, time)) => (seq, Some(time)),
-                // Before any write, an image taken by then is the answer.
-                None => match images.iter().rev().find(|i| i.1 <= t) {
-                    Some(i) => (i.0, None),
-                    None => {
+            Target::Time(t) => {
+                // An image taken by then is the answer before any write, and
+                // past the last write kept where no segment holds one between
+                // the two: it ends the gap an archiver left that was away, or
+                // a backup put there, and the writes before the gap are the
+                // older database. Answered by the write alone, a restore to
+                // now of an archiver's archive given a backup since went back
+                // to where the archiver stopped. An image of a change a
+                // segment holds says nothing of the moment: its time is this
+                // machine's clock, the writes' the primary's.
+                let image = (images.iter().rev().find(|i| i.1 <= t))
+                    .filter(|i| after.is_none_or(|first| i.0 < first));
+                match (kept, image) {
+                    (Some((seq, _)), Some(i)) if i.0 > seq => (i.0, None),
+                    (Some((seq, time)), _) => (seq, Some(time)),
+                    (None, Some(i)) => (i.0, None),
+                    (None, None) => {
                         return Err(io::Error::other(
                             "the archive holds nothing from before that time",
                         ))
                     }
-                },
-            },
+                }
+            }
         };
         let Some(&(image, taken)) = images.iter().rev().find(|i| i.0 <= stop) else {
             return Err(io::Error::other(format!(

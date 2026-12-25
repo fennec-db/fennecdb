@@ -2083,6 +2083,69 @@ fn verify_names_a_gap_an_image_alone_ends() {
     assert_eq!(v.gaps, vec![(stopped + 1, p.seq())], "{v:?}");
 }
 
+/// A restore to a moment past a gap is answered by the image that ends it: a
+/// backup put into an archive its archiver had stopped in, here. Answered by
+/// the last write kept, it gave the database as it was when the archiver
+/// stopped, hours or days before, and said nothing of the image. A moment in
+/// the gap is the last write's still, and an image of a change the segments
+/// hold decides nothing by its time, this machine's clock where the writes'
+/// are the primary's: named before a write it holds, as a clock behind names
+/// one, it brings that write into no restore before it. Mutations: the write
+/// kept first whatever image stands; an image taken by then first whatever
+/// the segments hold.
+#[test]
+fn a_moment_past_a_gap_is_answered_by_the_image_that_ends_it() {
+    let moment = || {
+        std::thread::sleep(Duration::from_millis(5));
+        let t = now_ms();
+        std::thread::sleep(Duration::from_millis(5));
+        t
+    };
+    let d = dir("moment-past-a-gap");
+    let p = primary(&d.join("p.fennec"), replication::DEFAULT_BUFFER);
+    p.exec("create collection c (x int)");
+    let arch = d.join("archive");
+    let a = archiver(&arch, &p.url);
+    first_image(&arch);
+    p.exec("put c {x: 0}");
+    let early = moment();
+    p.exec("put c {x: 1}");
+    archived(&arch, p.seq());
+    a.finish();
+    let stopped = p.seq();
+    let archive = Archive::new(&arch).unwrap();
+    assert_eq!(archive.consolidate().unwrap(), Some(stopped));
+    let at = |to: u64| {
+        let (db, r) = restored(&arch, &d.join("out.fennec"), Target::Time(to));
+        (r.seq, rows(&db, "get c").len())
+    };
+    // The image of the end, as a clock behind would have named it.
+    let image = named(&arch, "image-").pop().unwrap();
+    let name = image.file_name().unwrap().to_str().unwrap().to_string();
+    let (change, _) = name.rsplit_once('-').unwrap();
+    std::fs::rename(&image, arch.join(format!("{change}-{early}.fennec"))).unwrap();
+    assert_eq!(at(early), (stopped - 1, 1));
+    assert_eq!(at(now_ms()), (stopped, 2));
+
+    p.exec("put c {x: 2}");
+    p.exec("put c {x: 3}");
+    let gap = moment();
+    let upstream = Upstream::new(&p.url, TOKEN.into()).unwrap();
+    let backed = archive::backup(&upstream, &arch, None).unwrap();
+    assert_eq!(backed, stopped + 2);
+    let after = moment();
+    assert_eq!(at(gap), (stopped, 2));
+    assert_eq!(at(after), (backed, 4));
+    // Gone on with from there: the moment before the next write too.
+    let a = archiver(&arch, &p.url);
+    p.exec("put c {x: 4}");
+    archived(&arch, p.seq());
+    a.finish();
+    assert_eq!(at(gap), (stopped, 2));
+    assert_eq!(at(after), (backed, 4));
+    assert_eq!(at(now_ms()), (p.seq(), 5));
+}
+
 /// A hello's image is renamed in, then the `history` naming its lineage,
 /// and the directory is synced only before the first segment after them
 /// (`Archive::sync_dir`): a crash before it can land the image without the
