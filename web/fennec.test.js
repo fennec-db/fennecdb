@@ -432,7 +432,7 @@ test('a write is held to the options it takes', async () => {
   refused(() => q().toInsert({ id: 1 }, { ifabsent: true }), `insert takes \`ifAbsent\`, ${rest} and \`signal\`, not \`ifabsent\` -- did you mean \`ifAbsent\`?`);
   refused(() => q().toInsertNew({ id: 1 }, { requires: 1 }), `insertNew takes ${rest} and \`signal\`, not \`requires\` -- did you mean \`require\`?`);
   refused(() => q().toUpsert({ id: 1 }, { n: 1 }, { ifAbsent: true }), `upsert takes ${rest} and \`signal\`, not \`ifAbsent\``);
-  // A lock is a \`set\` or a \`del\` held; a \`put\` never is.
+  // What a server holds is a `set` or a `del`, never a `put`.
   refused(() => q().toInsert({ id: 1 }, { wait: 1 }), `insert takes \`ifAbsent\`, ${rest} and \`signal\`, not \`wait\``);
   for (const v of [1, 'true', 'false']) refused(() => q().toInsert({ id: 1 }, { ifAbsent: v }), `ifAbsent is true or false: ${JSON.stringify(v)}`);
   // Something else where the options go.
@@ -447,7 +447,7 @@ test('a write is held to the options it takes', async () => {
     () => bound.delete({ where: 1, all: true }),
   ]) await assert.rejects(write, FennecError);
   assert.deepEqual(sent, []);
-  // None, `null`, and a name whose value is \`undefined\`: options not given.
+  // None, `null`, and a name whose value is `undefined`: options not given.
   for (const none of [undefined, null, {}, { ifAbsent: undefined, wher: undefined }, Object.assign(Object.create(null), { ifAbsent: false })]) {
     assert.equal(q().toInsert({ id: 1 }, none)[0], 'put articles {id: $1}');
   }
