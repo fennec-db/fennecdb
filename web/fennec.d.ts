@@ -528,8 +528,8 @@ export function first(field: string, by?: string): Expression;
 /** `last(field [by key])`: as `first`, the row greatest by `key`. */
 export function last(field: string, by?: string): Expression;
 
-/** Executor: `(sql, params)` -> response. A `Fennec` instance also works. */
-export type Exec = (sql: string, params: unknown[], held?: { wait?: number; signal?: AbortSignal }) => unknown;
+/** Executor: `(sql, params)` -> response, a write's `SendOptions` third. A `Fennec` instance also works. */
+export type Exec = (sql: string, params: unknown[], held?: SendOptions) => unknown;
 
 export declare class FennecError extends Error {
   /**
@@ -662,17 +662,25 @@ export interface BatchResult {
 }
 
 /**
+ * How a statement is sent: what `run`, `batch` and a builder's write take
+ * beside it. Whatever else a write does is said in the statement
+ * (`... require 1`) or in the builder's own options (`WriteOptions`), and
+ * another name given to `run` or `batch` is refused.
+ *
  * `{ idempotencyKey }`: a write sent again with the key is answered as it
  * was the first time and not made twice; the key with another request is
- * refused (422).
+ * refused (422), and an empty one is refused before anything is sent.
  *
  * `{ wait }`, over a server: a `set` or a `del` that writes nothing is held
  * there until it can -- a job enqueued, a delayed one come due, a lease
  * lapsed -- or for that many milliseconds, at most 30 000, and answered
- * then: a claim waiting for a job (`Fennec-Wait`). A database in the page
- * refuses it. `{ signal }` gives the request up, as `fetch`'s.
+ * then: a claim waiting for a job (`Fennec-Wait`). `{ signal }` gives the
+ * request up, as `fetch`'s.
+ *
+ * A database in the page, and a replica (`sync`), refuse the key and the
+ * wait: both are kept by a server.
  */
-export interface WriteOptions {
+export interface SendOptions {
   idempotencyKey?: string;
   wait?: number;
   signal?: AbortSignal;
@@ -1106,10 +1114,15 @@ export interface RequireOptions {
  * An update's or a delete's options: `all` covers every row, on purpose --
  * a `limit` bounds it without -- and `returning` answers the rows written
  * rather than their count: `true` or `['*']` every field, or those named.
+ * `idempotencyKey`, `wait` and `signal` are `SendOptions`'. Another name
+ * is refused, on every write: `{ where }` beside `all` was every row.
  */
 export interface WriteOptions extends RequireOptions {
   all?: boolean;
   returning?: true | readonly string[];
+  idempotencyKey?: string;
+  wait?: number;
+  signal?: AbortSignal;
 }
 
 /**
@@ -1117,14 +1130,25 @@ export interface WriteOptions extends RequireOptions {
  * `@unique` value is held, and `returning` answers the rows written rather
  * than their count, ids and all: `true` or `['*']` every field, or those
  * named.
+ *
+ * On a replica (`sync`) a document whose id or key a row of the replica
+ * holds is passed over at once, and one the server alone finds held is
+ * taken back once it answers: await the count before relying on a row, a
+ * lock's most of all. A `require` beside several documents asks for all of
+ * them, or 0.
  */
 export interface InsertOptions extends UpsertOptions {
   ifAbsent?: boolean;
 }
 
-/** An upsert's options: `require`, and `returning` as an insert's. */
+/**
+ * An upsert's options, and `insertNew`'s: `require`, `returning` as an
+ * insert's, and `SendOptions`' `idempotencyKey` and `signal`.
+ */
 export interface UpsertOptions extends RequireOptions {
   returning?: true | readonly string[];
+  idempotencyKey?: string;
+  signal?: AbortSignal;
 }
 
 /** A patch (`update`): every field optional, a value written or worked out (`inc`, `expr`). */
@@ -1366,12 +1390,12 @@ export interface RetryOptions {
 }
 
 /**
- * `run`'s and `batch`'s options: a write's, and `{ read: true }`, which says
+ * `run`'s and `batch`'s options: `SendOptions`, and `{ read: true }`, which says
  * a text only reads -- on a client reading near, it may be answered by a
  * read replica near it; home, it is a claim nothing checks, never sent again
  * after a reset. A batch of builder queries alone says so on its own.
  */
-export interface RunOptions extends WriteOptions {
+export interface RunOptions extends SendOptions {
   read?: boolean;
   /**
    * A position another client's write answered (`{ seq, history }`): the
@@ -1493,7 +1517,9 @@ export declare class FennecHttp<S extends AnySchema<S> = Schema, Rel extends Rel
 /**
  * A subscription's shape, as the REST surface writes it: a field's filter
  * (`{ team: 'eq.design', year: 'gte.2024' }`), `where` (a FennecQL
- * condition) and `select` (the fields kept, `id` always among them).
+ * condition) and `select` (the fields kept, `id` always among them). A list
+ * is `select`'s alone: a field takes one condition, `in.(a,b)` for several
+ * values.
  */
 export type ShapeFilter = { select?: string | readonly string[]; where?: string } & {
   [field: string]: string | readonly string[] | undefined;

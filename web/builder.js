@@ -49,17 +49,17 @@ export function alike(a, b) {
 export function only(opts, what, takes, hint = '') {
   if (opts === undefined || opts === null) return {};
   let k;
-  let any = false;
   if (typeof opts === 'object') {
     // One loop and no array: `FennecHttp.run` asks it of every write.
     for (const n in opts) {
-      any = true;
       if (!takes.includes(n) && opts[n] !== undefined && Object.hasOwn(opts, n)) {
         k = n;
         break;
       }
     }
-    if (k === undefined && (any || plain(opts))) return opts;
+    // A class's instance is one where it holds names of its own: a
+    // `CryptoKey` and an `AbortSignal` hold none.
+    if (k === undefined && (plain(opts) || Object.keys(opts).length)) return opts;
   }
   if (k === undefined || Array.isArray(opts)) {
     throw new FennecError(`${what} takes its options as an object, { ${takes.join(', ')} }, not ${kindOf(opts)}`);
@@ -345,7 +345,11 @@ export function normalize(v, what = 'value') {
   // refuses it in these words (builder-golden.json).
   if (v instanceof Param) throw new FennecError('this object cannot be used as a fennecdb value (a param() inside a value)');
   if (v instanceof Date) return v.toISOString();
-  if (ArrayBuffer.isView(v) && !(v instanceof DataView)) return Array.from(v);
+  if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
+    const list = Array.from(v);
+    for (let i = 0; i < list.length; i++) if (list[i] - list[i] !== 0) sent(list[i], what);
+    return list;
+  }
   // A vector's numbers, asked here rather than each by a call.
   if (Array.isArray(v)) return v.map((x) => (typeof x === 'number' && x - x === 0 ? x : normalize(x, what)));
   // A plain object is a json field's value, each member as a value is.
