@@ -1042,8 +1042,9 @@ fn a_row_entering_and_leaving_reach_is_told_through_a_select() {
     );
 }
 
-/// A rule's field list parses as `update`'s, and `read` beside it shows
-/// every field.
+/// A rule's field list parses as `update`'s, and `read` beside it is
+/// refused, the list a line's own or let go of; on a line of its own it
+/// shows every field.
 #[test]
 fn a_field_list_is_read_as_updates_is() {
     for bad in [
@@ -1053,11 +1054,13 @@ fn a_field_list_is_read_as_updates_is() {
         "orders read(1a)",
         "orders read(a.b)",
         "orders read(a) where new.x = 1",
+        "orders read(pickup),read where courier = $jwt.sub",
     ] {
         assert!(Access::new(SECRET, bad).is_err(), "{bad}");
     }
     let n = start_with(
-        "orders read(pickup),read where courier = $jwt.sub\n",
+        "orders read(pickup) where courier = $jwt.sub\n\
+         orders read where courier = $jwt.sub\n",
         SETUP,
         false,
     );

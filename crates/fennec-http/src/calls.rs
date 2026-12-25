@@ -188,11 +188,14 @@ pub fn wait_ms_of(message: &str) -> u64 {
 
 /// Logs each `call` line naming a statement `db` does not hold, or holds
 /// bound to writes or run by the clock, which no call of a token's runs,
-/// and each `wake` line naming one it does not hold, or holds callable or
-/// scheduled, which no write wakes: as the server starts, as a tenant
-/// (`tenant`) opens -- but one its open made, empty, which says so once its
-/// schema landed (`POST /_admin/tenants/<t>/schema`) -- and after a `drop`
-/// took one away. A typo in the policy grants nothing, and says so.
+/// each `wake` line naming one it does not hold, or holds callable or
+/// scheduled, which no write wakes, each `append-only` line naming a
+/// collection it does not hold, and each rule ordering a field by a value
+/// of another kind ([`Access::misordered`]): as the server starts, as a
+/// tenant (`tenant`) opens -- but one its open made, empty, which says so
+/// once its schema landed (`POST /_admin/tenants/<t>/schema`) -- and after a
+/// `drop` took a statement away. A typo in the policy grants nothing, or
+/// keeps nothing, and says so.
 pub fn log_unheld(access: Option<&Access>, db: &Database, tenant: Option<&str>) {
     use fennec_core::named::Kind;
     let Some(access) = access else {
@@ -257,6 +260,18 @@ pub fn log_unheld(access: Option<&Access>, db: &Database, tenant: Option<&str>) 
             ),
             Some(Kind::Bound(..)) => {}
         }
+    }
+    for (line, name) in access.append_only() {
+        if name != "*" && db.collection(name).is_err() {
+            crate::log!(
+                "{}policy line {line}: `{name} append-only` names a collection the database \
+                 does not hold: it holds nothing until it does",
+                at()
+            );
+        }
+    }
+    for (line, why) in access.misordered(db) {
+        crate::log!("{}policy line {line}: {why}", at());
     }
 }
 

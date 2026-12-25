@@ -398,12 +398,15 @@ fn a_guarded_read_plans_as_the_server_tokens() {
     let put_people = format!("put people [{}]", people.join(","));
     let n = start(
         "files read where level <= $jwt.clearance\n\
-         people read where name >= $jwt.from\n",
+         people read where name >= $jwt.from\n\
+         fixed read where level <= 5\n",
         &[
             "create collection files (name text, level int @sorted)",
             &put_files,
             "create collection people (name text @sorted)",
             &put_people,
+            "create collection fixed (name text, level int @sorted)",
+            &put_files.replace("files", "fixed"),
         ],
     );
     let clearance = n.token(r#"{"clearance":5}"#);
@@ -416,6 +419,9 @@ fn a_guarded_read_plans_as_the_server_tokens() {
             &clearance,
         ),
         ("get people where name >= \"n01995\"", "get people", &from),
+        // A value the rule writes, held as a claim is.
+        ("get fixed where level <= 5", "get fixed", &from),
+        ("get fixed where level <= 5 count", "get fixed count", &from),
     ] {
         let (root, scoped) = (n.plan(ROOT, root), n.plan(token, scoped));
         assert!(root.contains("the ordered index on"), "{root}");
@@ -752,6 +758,53 @@ fn a_deny_list_over_an_ordered_rule_holds_out_what_main_did() {
         n.rows(min, "get shown select body order id"),
         r#"[{"body":"no"}]"#
     );
+}
+
+/// A value the rule writes is held as a claim of its kind is: quoted, `level
+/// <= '3'` was below every int's rank and read every row, and a year alone,
+/// which reads as no time, was past every time. To read, to delete and to
+/// insert, over a declared field, a path and a call.
+#[test]
+fn a_rule_ordering_by_a_value_of_another_kind_gives_no_row() {
+    let rows = "[{level: 1, at: \"2020-05-01\", tier: \"a\", meta: {level: 1}}, \
+                {level: 9, at: \"2022-05-01\", tier: \"b\", meta: {level: 9}}, \
+                {meta: {level: \"x\"}}]";
+    let one = "{level: 2, at: \"2020-01-01\", tier: \"c\", meta: {level: 2}}";
+    // Each: its collection, the rule, how many of the rows it gives and
+    // whether `one` is a row it lets in. The row with no `level` passes the
+    // `not`, as `not (level > 3)` lets it through.
+    let rules = [
+        ("quoted", "level <= '3'", 0, false),
+        ("bare", "level <= 3", 1, true),
+        ("turned", "'3' >= level", 0, false),
+        ("negated", "not (level > '3')", 1, false),
+        ("year", "at < '2021'", 0, false),
+        ("day", "at < '2021-01-01'", 1, true),
+        ("rank", "tier >= 5", 0, false),
+        ("word", "tier >= 'b'", 1, true),
+        ("path", "meta.level <= '3'", 0, false),
+        ("deep", "meta.level <= 3", 1, true),
+        ("called", "coalesce(level, 0) <= '3'", 0, false),
+    ];
+    let (mut policy, mut setup) = (String::new(), Vec::new());
+    for (c, rule, ..) in rules {
+        policy.push_str(&format!("{c} read,insert,delete where {rule}\n"));
+        let fields = "level int @sorted, at timestamp, tier text, meta json";
+        setup.push(format!("create collection {c} ({fields})"));
+        setup.push(format!("put {c} {rows}"));
+    }
+    let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
+    let n = start(&policy, &setup);
+    let t = n.token(r#"{"sub":"alice"}"#);
+    for (c, rule, given, lets_in) in rules {
+        let count = n.query(&t, &format!("get {c} count")).1;
+        assert_eq!(count, format!(r#"[{{"count":{given}}}]"#), "{rule}");
+        let (status, body) = n.query(&t, &format!("del {c} where id > 0"));
+        let gone = format!(r#"{{"affected":{given}}}"#);
+        assert_eq!((status, body), (200, gone), "{rule}");
+        let (status, body) = n.query(&t, &format!("insert {c} {one}"));
+        assert_eq!(status, if lets_in { 200 } else { 403 }, "{rule}: {body}");
+    }
 }
 
 /// Forms that hold no row of another kind: a claim against a claim,

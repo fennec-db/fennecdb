@@ -28,6 +28,11 @@ fn star_call_is_refused_at_the_start() {
         ("* call for admin\n", "`* call` grants no statement"),
         ("transfer read,call\n", "`call` stands alone"),
         ("transfer call where $from = 1\n", "`call` takes no filter"),
+        // Behind a mark no editor shows, the line held nothing.
+        (
+            "\u{feff}ledger append-only\n",
+            "the file begins with a byte order mark: save it as UTF-8 without one",
+        ),
     ]
     .iter()
     .enumerate()
@@ -85,6 +90,66 @@ fn a_call_line_naming_no_statement_is_logged() {
     assert!(!server.log.lock().unwrap().contains(mine));
     server.http().with_token("root").run("drop statement mine");
     assert!(server.logged(mine, Duration::from_secs(10)));
+}
+
+/// So are an `append-only` line naming no collection of the database's,
+/// which held nothing while every row of the one it meant was changed, and a
+/// rule ordering a field by a value of another kind, which gives no row.
+#[test]
+fn a_line_that_holds_nothing_or_gives_no_row_is_logged() {
+    let file = tmp("calls", "nothing.fennec");
+    let f = file.to_str().unwrap();
+    {
+        let server = start(&["--file", f, "--http-token", "root"]);
+        let mut http = server.http().with_token("root");
+        http.run("create collection ledger (amount int, at timestamp, owner text)");
+        http.run("create collection held (level float)");
+        server.terminate();
+    }
+    let (secret, policy) = policy(
+        "nothing",
+        "ledger read,write where amount <= '3' and (at < '2021' or not (owner > 5))\n\
+         ledgr append-only\n\
+         held append-only\n\
+         held read where level > 3 and level < 9.5 and id < 10\n\
+         held insert where (level > true) = false\n\
+         * read where owner >= 7 for admin\n",
+    );
+    let server = start(&[
+        "--file",
+        f,
+        "--http-token",
+        "root",
+        "--jwt-secret-file",
+        &secret,
+        "--policy",
+        &policy,
+    ]);
+    // The last of them, the rules in their order.
+    let last = "policy line 6: `owner` of `ledger` is a text and 7 is an int: the comparison \
+                holds for no row";
+    assert!(server.logged(last, Duration::from_secs(10)));
+    let log = server.log.lock().unwrap().clone();
+    let said: Vec<&str> = (log.lines())
+        .filter_map(|l| l.find("policy line").map(|at| &l[at..]))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "policy line 2: `ledgr append-only` names a collection the database does not hold: \
+             it holds nothing until it does",
+            "policy line 1: `amount` of `ledger` is an int and \"3\" is a text: the comparison \
+             holds for no row",
+            "policy line 1: `at` of `ledger` is a timestamp and \"2021\" is a text no time is \
+             written as: the comparison holds for no row",
+            "policy line 1: `owner` of `ledger` is a text and 5 is an int: the comparison holds \
+             for no row",
+            "policy line 5: `level` of `held` is a float and true is a bool: the comparison says \
+             the same of every row",
+            last,
+        ],
+        "{log}"
+    );
 }
 
 /// A tenant made with its schema, as a router makes one, is opened empty

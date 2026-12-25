@@ -115,8 +115,10 @@
 //! `owner = $jwt.sub` given `null` read every row with no owner. A rule
 //! only grants, so one that does not apply grants nothing. A claim a rule
 //! orders by (`level <= $jwt.clearance`) holds the other side to its kind,
-//! under a `not` too ([`kind_held`]); one inside a call or a sum, or in
-//! order inside a value, is refused at startup ([`claims_held`]). The
+//! under a `not` too, and so does a value the rule writes there (`level <=
+//! '3'` holds of no int) ([`kind_held`]); a claim inside a call or a sum,
+//! or in order inside a value, is refused at startup ([`claims_held`]), and
+//! so is one inside a text, `owner = '$jwt.sub'`. The
 //! tenant claim is the one whose absence widens (`--jwt-unbound-tenants`):
 //! held as a value naming no tenant, it reaches none. A `sub` of `""` is no
 //! subject.
@@ -239,6 +241,8 @@ pub struct Access {
     /// The JWKS file the keys are read again from as it changes.
     source: Option<Source>,
     rules: Vec<Rule>,
+    /// The line of each collection [`Lines::append_only`] names.
+    append_lines: Vec<usize>,
     /// Whether a rule reads another collection: a token's rules are then
     /// bound for a `not` as well ([`hold`]).
     reaching: bool,
@@ -626,6 +630,8 @@ const WRITES: u8 = INSERT | UPDATE | DELETE;
 pub const MAX_CLAIM_VALUES: usize = fennec_core::named::MAX_CLAIM_VALUES;
 
 struct Rule {
+    /// The line of the policy it stands on.
+    line: usize,
     /// `None` for `*`.
     collection: Option<String>,
     ops: u8,
@@ -896,10 +902,19 @@ impl Access {
         policy: &str,
     ) -> std::result::Result<Access, String> {
         let mut rules = Vec::new();
-        let mut append_only = Vec::new();
+        let (mut append_only, mut append_lines) = (Vec::new(), Vec::new());
         let mut calls = Vec::new();
         let mut wakes = Vec::new();
-        let mut lines = Vec::new();
+        // Few editors show one, and the first line's collection was taken
+        // to begin with it: a grant there reached nothing, and an
+        // `append-only` held nothing.
+        if policy.starts_with('\u{feff}') {
+            return Err(
+                "policy line 1: the file begins with a byte order mark: save it as UTF-8 \
+                 without one"
+                    .into(),
+            );
+        }
         for (n, line) in policy.lines().enumerate() {
             let line = uncommented(line).trim();
             if line.is_empty() {
@@ -930,35 +945,37 @@ impl Access {
                                    every scoped token"
                         .into()));
                 }
+                one_collection(c).map_err(at)?;
                 if fennec_core::declared::own(c) {
                     return Err(servers(c));
                 }
                 append_only.push(c.to_string());
+                append_lines.push(n + 1);
                 continue;
             }
-            let r = rule(line).map_err(at)?;
+            let r = rule(line, n + 1).map_err(at)?;
             let mut named = r.collection.iter().chain(&r.reads);
             if let Some(c) = named.find(|c| fennec_core::declared::own(c)) {
                 return Err(servers(c));
             }
             rules.push(r);
-            lines.push(n + 1);
         }
         // A rule granting what an `append-only` line takes away says two
         // things, and which was meant is not for the server to guess.
         // `write` and `*` stand for more than the one collection, and mean
         // `insert` there.
-        for (r, n) in rules.iter().zip(&lines) {
+        for r in &rules {
             let Some(c) = &r.collection else { continue };
             let named = r.named & (UPDATE | DELETE) != 0;
             if named && append_only.iter().any(|a| a == "*" || a == c) {
                 return Err(format!(
-                    "policy line {n}: `{c}` is append-only, and the rule grants `update` or \
-                     `delete` there"
+                    "policy line {}: `{c}` is append-only, and the rule grants `update` or \
+                     `delete` there",
+                    r.line
                 ));
             }
         }
-        if let Some(why) = ring(&rules, &lines) {
+        if let Some(why) = ring(&rules) {
             return Err(why);
         }
         let authority = authority_claims(&rules, &Demands::default());
@@ -967,6 +984,7 @@ impl Access {
             source,
             reaching: rules.iter().any(|r| !r.reads.is_empty()),
             rules,
+            append_lines,
             lines: Arc::new(Lines {
                 append_only,
                 calls,
@@ -992,6 +1010,36 @@ impl Access {
     /// [`Self::call_grants`]' are.
     pub fn wake_grants(&self) -> impl Iterator<Item = (usize, &str)> {
         (self.lines.wakes.iter()).flat_map(|c| c.names.iter().map(move |n| (c.line, n.as_str())))
+    }
+
+    /// Each collection an `append-only` line names, with its line: logged
+    /// where a database holds none of that name, as [`Self::call_grants`]'
+    /// are -- `ledgr append-only` held nothing, and every `set` and `del`
+    /// of the ledger's rows ran.
+    pub fn append_only(&self) -> impl Iterator<Item = (usize, &str)> {
+        let names = self.lines.append_only.iter().map(String::as_str);
+        self.append_lines.iter().copied().zip(names)
+    }
+
+    /// What the server logs of each order a rule puts between a field `db`
+    /// declares and a value the rule writes of another kind, with the
+    /// rule's line: `level <= '3'` over an int holds of no row
+    /// ([`kind_held`]), and the rule that says it shows nothing, or less
+    /// than it was written to.
+    pub fn misordered(&self, db: &Database) -> Vec<(usize, String)> {
+        let (mut out, names) = (Vec::new(), db.collection_names());
+        for r in &self.rules {
+            let Some(f) = &r.filter else { continue };
+            for name in names.iter().filter(|c| r.covers(c)) {
+                misordered(f, true, db, name, &mut |why| {
+                    // One inner `get`, met from each collection of a `*`.
+                    if !out.contains(&(r.line, why.clone())) {
+                        out.push((r.line, why));
+                    }
+                });
+            }
+        }
+        out
     }
 
     /// The same keys and policy, holding tokens to `demands`. A token kept
@@ -1220,7 +1268,11 @@ impl Access {
                 reaches: !r.reads.is_empty(),
             });
             if self.reaching {
-                negated.push(r.filter.as_ref().map(|f| bind_held(f, &values, false)));
+                negated.push(
+                    r.filter
+                        .as_ref()
+                        .map(|f| bind_held(f, &values, Some(false))),
+                );
             }
         }
         let reaching = rules.iter().any(|r| r.reaches);
@@ -1529,10 +1581,23 @@ fn grant_line(line: &str, at: usize, word: Grant) -> std::result::Result<Option<
     }))
 }
 
-fn rule(line: &str) -> std::result::Result<Rule, String> {
+/// Refuses, in the place of the one collection a line names, a list of them
+/// or a name written as no collection's is: `ledger,docs append-only` was a
+/// collection of that name, which held neither.
+fn one_collection(name: &str) -> std::result::Result<(), String> {
+    match name.contains([',', '"', '\'', '\u{feff}']) || name.ends_with(':') {
+        true => Err(format!(
+            "one collection a line: `{name}` is no collection's name"
+        )),
+        false => Ok(()),
+    }
+}
+
+fn rule(line: &str, at: usize) -> std::result::Result<Rule, String> {
     let (collection, rest) = line
         .split_once(char::is_whitespace)
         .ok_or("no access given")?;
+    one_collection(collection)?;
     let rest = rest.trim_start();
     // The grants end at the first space outside a field list:
     // `read,update(balance, held)`.
@@ -1548,28 +1613,30 @@ fn rule(line: &str) -> std::result::Result<Rule, String> {
     // `update(a, b)`: the fields an update may change, `None` for every one;
     // `read(a, b)` the fields a read shows.
     let mut fields: Option<Vec<String>> = None;
-    let mut every_field = false;
     let mut read_fields: Option<Vec<String>> = None;
-    let mut every_read = false;
+    // The grant of each that names no field, and the one that names some.
+    let (mut every_read, mut some_read) = (None, None);
+    let (mut every_field, mut some_field) = (None, None);
     for g in split_grants(grants)? {
         match g {
             "read" => {
                 ops |= READ;
-                every_read = true;
+                every_read = Some(g);
             }
             "write" => {
                 ops |= WRITES;
-                every_field = true;
+                every_field = Some(g);
             }
             "insert" => named |= INSERT,
             "update" => {
                 named |= UPDATE;
-                every_field = true;
+                every_field = Some(g);
             }
             "delete" => named |= DELETE,
             "expired" => ops |= EXPIRED,
             g if g.starts_with("update(") && g.ends_with(')') => {
                 named |= UPDATE;
+                some_field = Some(g);
                 let list = fields.get_or_insert_with(Vec::new);
                 field_list(g, "update(".len(), list)?;
                 if list.iter().any(|f| f == "id") {
@@ -1580,6 +1647,7 @@ fn rule(line: &str) -> std::result::Result<Rule, String> {
             // is told apart by it, and every write and deletion names it.
             g if g.starts_with("read(") && g.ends_with(')') => {
                 ops |= READ;
+                some_read = Some(g);
                 field_list(g, "read(".len(), read_fields.get_or_insert_with(Vec::new))?;
             }
             other => {
@@ -1591,11 +1659,18 @@ fn rule(line: &str) -> std::result::Result<Rule, String> {
         }
     }
     ops |= named;
-    if every_field {
-        fields = None;
-    }
-    if every_read {
-        read_fields = None;
+    // The list was let go of, and the field it withheld shown or changed:
+    // which was meant is not for the server to guess. Two rules, a line
+    // each, widen each other as any two do.
+    for (every, some, does) in [
+        (every_read, some_read, "shows"),
+        (every_field, some_field, "changes"),
+    ] {
+        if let (Some(every), Some(some)) = (every, some) {
+            return Err(format!(
+                "`{every}` {does} every field and `{some}` some: write one of them"
+            ));
+        }
     }
     let role;
     (rest, role) = role_of(rest)?;
@@ -1627,6 +1702,20 @@ fn rule(line: &str) -> std::result::Result<Rule, String> {
             return Err(format!(
                 "`${n}`: a policy names its parameters by claim, `$jwt.<claim>`, and \
                  numbers none of its own"
+            ));
+        }
+        // A claim in quotes is a text and no claim: `owner = '$jwt.sub'`, a
+        // template's habit, compared every caller's rows with the text the
+        // rewrite below left there, one owner they all shared.
+        let quoted = |at: usize| !unquoted(text).any(|(i, _)| i == at);
+        if let Some((at, _)) = text.match_indices("$jwt.").find(|(at, _)| quoted(*at)) {
+            let name: String = text[at + 5..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            return Err(format!(
+                "`$jwt.{name}` stands inside a text: write the claim bare, as in \
+                 `owner = $jwt.sub`"
             ));
         }
         // `$jwt.sub` becomes parameter $1, the next claim $2, ...
@@ -1717,6 +1806,7 @@ fn rule(line: &str) -> std::result::Result<Rule, String> {
         read_alone(f, &mut alone);
     }
     Ok(Rule {
+        line: at,
         collection: (collection != "*").then(|| collection.to_string()),
         ops,
         named,
@@ -1986,22 +2076,30 @@ fn claim_name(rest: &str) -> std::result::Result<(String, usize), String> {
 /// the rest of its line and its rule failed to parse, as did a filter's
 /// `'#general'`; a quoted role (`for "Team #1"`) is read whole too.
 fn uncommented(line: &str) -> &str {
+    match unquoted(line).find(|(_, c)| *c == '#') {
+        Some((at, _)) => &line[..at],
+        None => line,
+    }
+}
+
+/// The characters of `text` outside double and single quotes, each with its
+/// place.
+fn unquoted(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
     let mut quote = None;
     let mut escaped = false;
-    for (i, c) in line.char_indices() {
+    text.char_indices().filter(move |(_, c)| {
         match quote {
             // FennecQL's texts escape with `\`; a quoted claim name or role
             // holds none, and is refused where it does.
             Some(_) if std::mem::take(&mut escaped) => {}
-            Some(_) if c == '\\' => escaped = true,
-            Some(q) if c == q => quote = None,
+            Some(_) if *c == '\\' => escaped = true,
+            Some(q) if *c == q => quote = None,
             Some(_) => {}
-            None if c == '#' => return &line[..i],
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None => {}
+            None if *c == '"' || *c == '\'' => quote = Some(*c),
+            None => return true,
         }
-    }
-    line
+        false
+    })
 }
 
 /// A rule's `for <role>` and the rule before it: the last word `for`
@@ -2243,15 +2341,14 @@ fn ranking(sel: &Select) -> Option<&'static str> {
 /// answered first, and around a ring none of them can be. A rule on `*`
 /// that reads a collection is one by itself, being a rule of that
 /// collection too.
-fn ring(rules: &[Rule], lines: &[usize]) -> Option<String> {
+fn ring(rules: &[Rule]) -> Option<String> {
     // The collections the rules of `c` read, each with its rule's line:
     // `c`'s own rules' and `*`'s.
     let reads = |c: &str| -> Vec<(&str, usize)> {
         rules
             .iter()
-            .zip(lines)
-            .filter(|(r, _)| r.covers(c))
-            .flat_map(|(r, n)| r.reads.iter().map(move |d| (d.as_str(), *n)))
+            .filter(|r| r.covers(c))
+            .flat_map(|r| r.reads.iter().map(move |d| (d.as_str(), r.line)))
             .collect()
     };
     // Depth first from each collection, the path kept: one met again on it
@@ -2427,13 +2524,15 @@ fn split_grants(grants: &str) -> std::result::Result<Vec<&str>, String> {
     Ok(out)
 }
 
-/// `e` with each parameter replaced by the claim it stands for.
+/// `e`, a rule's filter, with each parameter replaced by the claim it
+/// stands for.
 fn bind(e: &Expr, values: &[Value]) -> Expr {
-    bind_held(e, values, true)
+    bind_held(e, values, Some(true))
 }
 
 /// [`bind`] of `e` standing under an even number of `not`s (`pass`) or an
-/// odd one: an ordered comparison with a claim is held to the claim's kind
+/// odd one, or inside a value (`None`): an ordered comparison with a claim,
+/// or with a value the rule writes, is held to its kind
 /// ([`kind_held`]) as `cmp and held` under the first, and as `cmp or (not
 /// held and other is not null)` under the second, which the `not` above
 /// turns into `not cmp and (held or other is null)` -- so a value of another
@@ -2447,27 +2546,34 @@ fn bind(e: &Expr, values: &[Value]) -> Expr {
 /// a row of another kind is in its list and so held out. The `not`s are
 /// all that negate it: a rule's inner `get` stands under `and`, `or` and
 /// `not` alone ([`inner_gets`]), where `(... in (get ...)) = false` was a
-/// deny list bound as an allow list.
-fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
+/// deny list bound as an allow list. Inside a value -- `(level <= '3') =
+/// false`, a `case`'s condition -- no `not` says which way a comparison
+/// lets a row through, and a guard ANDed in could let in the rows it keeps
+/// out: no claim is ordered there ([`claims_held`]), and the rule's own
+/// order stands as it is written.
+fn bind_held(e: &Expr, values: &[Value], pass: Option<bool>) -> Expr {
     let b = |x: &Expr| Box::new(bind_held(x, values, pass));
+    // What stands inside a value.
+    let v = |x: &Expr| Box::new(bind_held(x, values, None));
     match e {
         Expr::Param(i) => Expr::Lit(values[*i].clone()),
         Expr::Field(_) | Expr::Lit(_) => e.clone(),
         Expr::And(x, y) => Expr::And(b(x), b(y)),
         Expr::Or(x, y) => Expr::Or(b(x), b(y)),
-        Expr::Not(x) => Expr::Not(Box::new(bind_held(x, values, !pass))),
-        Expr::IsNull(x) => Expr::IsNull(b(x)),
+        Expr::Not(x) => Expr::Not(Box::new(bind_held(x, values, pass.map(|p| !p)))),
+        Expr::IsNull(x) => Expr::IsNull(v(x)),
         Expr::Cmp(op, x, y) => {
-            let cmp = Expr::Cmp(*op, b(x), b(y));
+            let cmp = Expr::Cmp(*op, v(x), v(y));
+            let Some(pass) = pass else { return cmp };
             match kind_held(*op, x, y, values, pass) {
                 Some(held) if pass => Expr::And(Box::new(cmp), Box::new(held)),
                 Some(unheld) => Expr::Or(Box::new(cmp), Box::new(unheld)),
                 None => cmp,
             }
         }
-        Expr::Like(x, y) => Expr::Like(b(x), b(y)),
-        Expr::Has(x, y) => Expr::Has(b(x), b(y)),
-        Expr::Arith(op, x, y) => Expr::Arith(*op, b(x), b(y)),
+        Expr::Like(x, y) => Expr::Like(v(x), v(y)),
+        Expr::Has(x, y) => Expr::Has(v(x), v(y)),
+        Expr::Arith(op, x, y) => Expr::Arith(*op, v(x), v(y)),
         // A list claim in an `in` list is its values: `room in [$1]`, the
         // claim `["r1", "r2"]`, is `room in ["r1", "r2"]`.
         Expr::In(x, items) => {
@@ -2478,21 +2584,21 @@ fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
                         Value::List(l) => out.extend(l.iter().cloned().map(Expr::Lit)),
                         v => out.push(Expr::Lit(v.clone())),
                     },
-                    i => out.push(bind_held(i, values, pass)),
+                    i => out.push(bind_held(i, values, None)),
                 }
             }
-            Expr::In(b(x), out)
+            Expr::In(v(x), out)
         }
         // An inner `get` holds its claims in its `where` alone ([`rule`]).
         Expr::InSelect(x, sel) => {
             let mut sel = (**sel).clone();
             sel.filter = sel.filter.as_ref().map(|f| bind_held(f, values, pass));
-            Expr::InSelect(b(x), Box::new(sel))
+            Expr::InSelect(v(x), Box::new(sel))
         }
         // None here, [`any_as_in`] making a rule's the `in [$k]` above, whose
         // list is spread the same.
         Expr::InParam(x, k) => Expr::In(
-            b(x),
+            v(x),
             match &values[*k] {
                 Value::List(l) => l.iter().cloned().map(Expr::Lit).collect(),
                 v => vec![Expr::Lit(v.clone())],
@@ -2500,7 +2606,7 @@ fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
         ),
         Expr::Call(f, args) => Expr::Call(
             f.clone(),
-            args.iter().map(|a| bind_held(a, values, pass)).collect(),
+            args.iter().map(|a| bind_held(a, values, None)).collect(),
         ),
     }
 }
@@ -2512,8 +2618,11 @@ fn bind_held(e: &Expr, values: &[Value], pass: bool) -> Expr {
 const EARLIEST: &str = "0000-01-01";
 
 /// What holds the other side of `x op y` to the kind of the claim on one
-/// side, where `op` orders (`<`, `<=`, `>`, `>=`): `None` where it does not,
-/// or neither side is a claim. A filter orders two values of other kinds by
+/// side, or of the value the rule writes there, where `op` orders (`<`,
+/// `<=`, `>`, `>=`): `None` where it does not, or neither side is either. A
+/// rule's own value is held as a claim is, a number quoted (`level <= '3'`
+/// read every int) being a habit and a year alone (`at < '2021'` every
+/// time) how people write a date. A filter orders two values of other kinds by
 /// kind (`cmp_value`) -- every bool below every number, every number below
 /// every text -- so `level <= $jwt.clearance` given the text `"top"`
 /// admitted every row of an `int` field, and `name >= $jwt.from` given `5`
@@ -2523,7 +2632,8 @@ const EARLIEST: &str = "0000-01-01";
 /// a number, `<= true` (and `>= false`) for a bool, `>= ""` and `<` the
 /// byte `0xFF` for a text: above every text, whose UTF-8 never holds that
 /// byte, and below every kind ranked above texts, bytes ranking with them
-/// (a vector literal, the next kind, is refused beside a json field).
+/// (a vector literal, the next kind, is refused beside a json field). A
+/// list of numbers from 0 to 255 is bytes beside that byte, and passes it.
 ///
 /// A text claim that reads as a time is a time's kind as well, as
 /// `cmp_read` compares a time with a text by reading it: its lower edge
@@ -2552,6 +2662,9 @@ fn kind_held(op: CmpOp, x: &Expr, y: &Expr, values: &[Value], held: bool) -> Opt
         _ if !lower && !upper => return None,
         (o, Expr::Param(k)) => (o, &values[*k], lower),
         (Expr::Param(k), o) => (o, &values[*k], upper),
+        (Expr::Lit(_), Expr::Lit(_)) => return None,
+        (o, Expr::Lit(v)) if !measured(o, v) => (o, v, lower),
+        (Expr::Lit(v), o) if !measured(o, v) => (o, v, upper),
         _ => return None,
     };
     let blank = || Value::Text(String::new());
@@ -2564,7 +2677,7 @@ fn kind_held(op: CmpOp, x: &Expr, y: &Expr, values: &[Value], held: bool) -> Opt
         ),
         _ => return None,
     };
-    let bound = || Box::new(bind(other, values));
+    let bound = || Box::new(bind_held(other, values, None));
     let edge = |(op, v): (CmpOp, Value)| Expr::Cmp(op, bound(), Box::new(Expr::Lit(v)));
     let low = || {
         let first = edge(lo.clone());
@@ -2590,6 +2703,87 @@ fn kind_held(op: CmpOp, x: &Expr, y: &Expr, values: &[Value], held: bool) -> Opt
         (true, true, Value::Bool(_)) => None,
         (true, true, _) => Some(low()),
         (true, false, _) => Some(edge(hi)),
+    }
+}
+
+/// Whether `e` is a number whatever a row holds, `v` another: `distance(loc,
+/// $jwt.at) < 500` has no other kind to hold out, and an index over the
+/// point answers it alone, where a second distance would be worked out.
+fn measured(e: &Expr, v: &Value) -> bool {
+    let measures = ["distance", "cosine", "l2", "dot", "len"];
+    matches!(e, Expr::Call(f, _) if measures.contains(&f.as_str()))
+        && matches!(v, Value::Int(_) | Value::Float(_))
+}
+
+/// Whether the values of a field declared `ty` order against `v`, one a
+/// rule writes, by what they are rather than by their kinds: where they do
+/// not, [`kind_held`] lets none of them through. A json field's are of
+/// every kind, told apart row by row.
+fn ordered_alike(ty: &DataType, v: &Value) -> bool {
+    use DataType::{Bool, Bytes, Float, Int, Json, Text, Timestamp};
+    match v {
+        Value::Int(_) | Value::Float(_) => matches!(ty, Int | Float | Timestamp | Json),
+        Value::Bool(_) => matches!(ty, Bool | Json),
+        Value::Text(t) if *ty == Timestamp => fennec_core::time::parse(t).is_ok(),
+        Value::Text(_) => matches!(ty, Text | Bytes | Json),
+        _ => true,
+    }
+}
+
+/// Says of each order `e`, a filter over `collection`, puts between a field
+/// and a value it writes of another kind what comes of it: no row as a
+/// condition (`cond`), and inside a value, where nothing holds it
+/// ([`bind_held`]), the same of every row.
+fn misordered(e: &Expr, cond: bool, db: &Database, collection: &str, say: &mut dyn FnMut(String)) {
+    let mut under = |x: &Expr, cond: bool| misordered(x, cond, db, collection, say);
+    match e {
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            under(a, cond);
+            under(b, cond);
+        }
+        Expr::Not(a) => under(a, cond),
+        Expr::InSelect(x, sel) => {
+            under(x, false);
+            if let Some(f) = &sel.filter {
+                misordered(f, true, db, &sel.collection, say);
+            }
+        }
+        Expr::Cmp(op, x, y) => {
+            under(x, false);
+            under(y, false);
+            let (field, v) = match (&**x, &**y) {
+                _ if matches!(op, CmpOp::Eq | CmpOp::Ne) => return,
+                (Expr::Field(f), Expr::Lit(v)) | (Expr::Lit(v), Expr::Field(f)) => (f, v),
+                _ => return,
+            };
+            let name = field.strip_prefix(NEW).unwrap_or(field);
+            let declared = db.collection(collection).ok().map(|c| match name {
+                "id" => Some(DataType::Int),
+                name => c.schema.field(name).map(|f| f.ty.clone()),
+            });
+            let Some(ty) = declared.flatten().filter(|ty| !ordered_alike(ty, v)) else {
+                return;
+            };
+            let mut written = String::new();
+            fennec_core::json::value_into(&mut written, v);
+            let a = |kind: &str| match kind {
+                "int" => "an int".to_string(),
+                kind => format!("a {kind}"),
+            };
+            let is = match (&ty, v) {
+                (DataType::Timestamp, Value::Text(_)) => "a text no time is written as".into(),
+                _ => a(v.type_name()),
+            };
+            say(format!(
+                "`{name}` of `{collection}` is {} and {written} is {is}: the comparison {}",
+                a(&ty.name()),
+                match cond {
+                    true => "holds for no row",
+                    false => "says the same of every row",
+                }
+            ));
+        }
+        e => e.each_child(&mut |x| under(x, false)),
     }
 }
 
@@ -5706,11 +5900,86 @@ mod tests {
         assert!(admin.writable("journal", DELETE).is_err());
     }
 
+    /// A line says one thing, and says it as the server reads it: refused at
+    /// the start with what to write where it was taken as less -- a claim in
+    /// a text as the text, a field list beside the whole grant as nothing, a
+    /// list of collections as the name of one, a mark no editor shows as
+    /// the first letter of a name.
+    #[test]
+    fn a_line_that_would_be_read_as_less_is_refused() {
+        let refused = |policy: &str| match Access::new(SECRET, policy) {
+            Err(why) => why,
+            Ok(_) => panic!("{policy:?} was taken"),
+        };
+        let quoted = "stands inside a text: write the claim bare, as in `owner = $jwt.sub`";
+        for (policy, claim) in [
+            ("docs read where owner = \"$jwt.sub\"", "sub"),
+            ("docs read where owner = '$jwt.sub'", "sub"),
+            ("docs read where owner != 'x$jwt.team' for admin", "team"),
+            (
+                "docs read where owner = $jwt.sub or note = 'it\\'s $jwt.sub'",
+                "sub",
+            ),
+            (
+                "docs read where id in (get acl select doc where who = '$jwt.sub')",
+                "sub",
+            ),
+        ] {
+            let why = format!("policy line 1: `$jwt.{claim}` {quoted}");
+            assert_eq!(refused(policy), why, "{policy}");
+        }
+        let one = "write one of them";
+        for (grants, every, some, does) in [
+            ("read,read(title)", "read", "read(title)", "shows"),
+            ("read(title),insert,read", "read", "read(title)", "shows"),
+            (
+                "read,write,update(amount)",
+                "write",
+                "update(amount)",
+                "changes",
+            ),
+            ("update(a, b),update", "update", "update(a, b)", "changes"),
+        ] {
+            let why =
+                format!("policy line 1: `{every}` {does} every field and `{some}` some: {one}");
+            assert_eq!(refused(&format!("docs {grants}")), why, "{grants}");
+        }
+        for (line, name) in [
+            ("ledger,docs append-only", "ledger,docs"),
+            ("ledger,docs read", "ledger,docs"),
+            ("ledger, docs append-only", "ledger,"),
+            ("\"ledger\" append-only", "\"ledger\""),
+            ("'ledger' read", "'ledger'"),
+            ("ledger: append-only", "ledger:"),
+            ("ledger: read", "ledger:"),
+        ] {
+            let why =
+                format!("policy line 2: one collection a line: `{name}` is no collection's name");
+            assert_eq!(refused(&format!("docs read\n{line}\n")), why, "{line}");
+        }
+        assert_eq!(
+            refused("\u{feff}docs append-only\ndocs read,insert,delete for admin\n"),
+            "policy line 1: the file begins with a byte order mark: save it as UTF-8 without one"
+        );
+        // The nearest that stay: a quoted claim's own name, a `$` in a text,
+        // two lines widening each other, a list of each grant, CRLF ends.
+        for policy in [
+            "docs read where grp = $jwt.\"cognito:groups\" and note = 'costs $jwt or more'",
+            "docs read(title)\r\ndocs read for admin\r\n",
+            "ledger read,insert,update(amount)\nledger update for admin",
+            "docs read(a),read(b),update(a),update(b)",
+            "my-coll append-only\nmy-coll read,insert",
+            "transfer, refund call",
+        ] {
+            assert!(Access::new(SECRET, policy).is_ok(), "{policy}");
+        }
+    }
+
     /// What a transition asks of the row before, written out.
     #[test]
     fn a_transition_picks_by_what_the_row_before_can_answer() {
         let before = |filter: &str| {
-            let r = rule(&format!("orders update where {filter}")).unwrap();
+            let r = rule(&format!("orders update where {filter}"), 1).unwrap();
             assert!(r.transition, "{filter}");
             r.before.map(|e| format!("{e:?}"))
         };
@@ -5742,7 +6011,7 @@ mod tests {
         assert_eq!(before("new.n = n + 1 and run_at <= 5"), get("run_at <= 5"));
         // A rule naming no `new.` is no transition.
         assert!(
-            !rule(r#"orders update where status = "new.x""#)
+            !rule(r#"orders update where status = "new.x""#, 1)
                 .unwrap()
                 .transition
         );
@@ -6022,10 +6291,14 @@ mod tests {
         };
         assert_eq!(*v, Expr::Lit(Value::Text("alice".into())));
         // `$jwt."sub"` and `$jwt.sub` are one claim, one parameter.
-        let r = rule(r#"notes read where owner = $jwt."sub" or editor = $jwt.sub"#).unwrap();
+        let r = rule(
+            r#"notes read where owner = $jwt."sub" or editor = $jwt.sub"#,
+            1,
+        )
+        .unwrap();
         assert_eq!(r.claims, vec!["sub".to_string()]);
         // A dot inside the quotes is part of the name.
-        let r = rule(r#"notes read where owner = $jwt."a.b""#).unwrap();
+        let r = rule(r#"notes read where owner = $jwt."a.b""#, 1).unwrap();
         assert_eq!(r.claims, vec!["a.b".to_string()]);
 
         for (bad, says) in [
@@ -6329,6 +6602,108 @@ mod tests {
         );
     }
 
+    /// A value the rule writes is held as a claim of its kind is, on
+    /// either side and under a `not`, and what the start says of a declared
+    /// field ([`ordered_alike`]) is what comes of every value it holds: no
+    /// row where the kinds differ, the plain comparison's rows where they do
+    /// not. Inside a value the comparison stands as written.
+    #[test]
+    fn a_rule_s_own_value_is_held_as_a_claim_is() {
+        let registry = Registry::default();
+        let ctx = EvalCtx {
+            params: &[],
+            registry: &registry,
+            clock: None,
+        };
+        let holds = |e: &Expr, v: &Value| {
+            let doc = Document {
+                id: 1,
+                fields: vec![("x".into(), v.clone())],
+            };
+            let schema = Schema::new("c", vec![Field::new("x", DataType::Json)]).unwrap();
+            truthy(&eval(e, &mut Written(&doc, &schema), &ctx).unwrap())
+        };
+        let samples = [
+            (
+                DataType::Int,
+                vec![Value::Int(i64::MIN), Value::Int(1), Value::Int(i64::MAX)],
+            ),
+            (
+                DataType::Float,
+                vec![Value::Float(-0.5), Value::Float(1e300)],
+            ),
+            (
+                DataType::Timestamp,
+                vec![Value::Timestamp(0), Value::Timestamp(1_700_000_000_000)],
+            ),
+            (DataType::Bool, vec![Value::Bool(false), Value::Bool(true)]),
+            (
+                DataType::Text,
+                ["", "3", "z", "2021-01-01"]
+                    .map(|t| Value::Text(t.into()))
+                    .to_vec(),
+            ),
+            (
+                DataType::Bytes,
+                vec![Value::Bytes(vec![0x20]), Value::Bytes(vec![0x7A])],
+            ),
+            // One of numbers from 0 to 255 is bytes ([`kind_held`]).
+            (
+                DataType::Vector(1, VecPrec::F32),
+                vec![Value::Vector(vec![0.5]), Value::Vector(vec![-1.0])],
+            ),
+        ];
+        let written = [
+            "3",
+            "-3",
+            "2.5",
+            "'3'",
+            "'2021'",
+            "'2021-01-01'",
+            "true",
+            "false",
+        ];
+        for (ty, values) in &samples {
+            for lit in written {
+                for op in ["<", "<=", ">", ">="] {
+                    let one = |text: &str| rule(&format!("c read where {text}"), 1).unwrap();
+                    let plain = one(&format!("x {op} {lit}")).filter.unwrap();
+                    let Expr::Cmp(_, _, v) = &plain else {
+                        panic!("{plain:?}")
+                    };
+                    let Expr::Lit(v) = &**v else { panic!("{v:?}") };
+                    let alike = ordered_alike(ty, v);
+                    let turned = match op {
+                        "<" => ">",
+                        "<=" => ">=",
+                        ">" => "<",
+                        _ => "<=",
+                    };
+                    for value in values {
+                        let as_written = holds(&plain, value);
+                        for text in [format!("x {op} {lit}"), format!("{lit} {turned} x")] {
+                            let held = bind(&one(&text).filter.unwrap(), &[]);
+                            assert_eq!(holds(&held, value), alike && as_written, "{ty:?} {text}");
+                            let not = one(&format!("not ({text})")).filter.unwrap();
+                            let held = bind(&not, &[]);
+                            assert_eq!(
+                                holds(&held, value),
+                                alike && !as_written,
+                                "{ty:?} not {text}"
+                            );
+                        }
+                        let inside = one(&format!("(x {op} {lit}) = true")).filter.unwrap();
+                        assert_eq!(bind(&inside, &[]), inside);
+                    }
+                }
+            }
+        }
+        // A distance is a number whatever the row holds, and is asked once.
+        let near = rule("c read where distance(at, [1, 2]) < 500", 1).unwrap();
+        let near = near.filter.unwrap();
+        assert_eq!(bind(&near, &[]), near);
+    }
+
     /// A claim whose kind a rule cannot hold -- inside a call or a sum, or
     /// compared in order inside a value -- stops the server at startup;
     /// one compared bare, under `and`, `or`, `not` or in an inner `get`'s
@@ -6476,7 +6851,7 @@ mod tests {
             ),
             ("notes read\twhere owner = $jwt.sub\tfor\tops", "ops"),
         ] {
-            let r = rule(uncommented(line).trim());
+            let r = rule(uncommented(line).trim(), 1);
             assert!(r.is_ok(), "{line}: {:?}", r.err());
             assert_eq!(r.unwrap().role.as_deref(), Some(want), "{line}");
         }
@@ -6487,7 +6862,7 @@ mod tests {
             r#"notes read where title = "x for""#,
             "notes read where owner = $jwt.sub or x = platformfor",
         ] {
-            let r = rule(line);
+            let r = rule(line, 1);
             assert_eq!(r.ok().and_then(|r| r.role), None, "{line}");
         }
         let a = access(r#"notes read for "Account Admin""#);
