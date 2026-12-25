@@ -14,7 +14,13 @@ builder tab on the site is a golden case's chain rendered by
 `site/builder_tabs.py`, never written by hand: its statement held to the
 page's or written from the case, the JS and Python tabs run by its
 `--check`, the others tests of their SDKs (`make docs-builder`); a
-builder's API change owes its renderer. Go's and .NET's SDKs bound a request by its context or token, never the HTTP client's
+builder's API change owes its renderer. An SDK and a store send what they
+are given or refuse it, never pass it over
+([what an SDK is given](../docs/design/integrations.md#what-an-sdk-is-given)):
+a `raw` beside another condition stands in parentheses; an `or` of nothing,
+an option a step does not read, and a NaN or an infinity are refused, nothing
+written; bytes go as the list of their numbers, never base64. Go's and .NET's
+SDKs bound a request by its context or token, never the HTTP client's
 timeout; Python's, Go's and .NET's clients, and Swift's, Kotlin's and
 Dart's `FennecRemote`, send a request again by `FennecHttp`'s rule
 (web/CLAUDE.md). A replica's transport bounds each request and stream in

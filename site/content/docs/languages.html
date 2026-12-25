@@ -37,7 +37,10 @@ a number, each indexed, writes two rows, reads them back by a filter and an
 order, searches the words with a typo in them and handles a refusal. Each
 sends one FennecQL statement a request to <code>POST /query</code>, its
 values as <code>$1</code>, <code>$2</code>, ... in <code>params</code>, and
-the token as <code>Authorization: Bearer</code>.</p>
+the token as <code>Authorization: Bearer</code>. <code>/query</code> refuses
+more values than the text names, as it does fewer; the statements of one
+<code>/batch</code> may each be handed the same list and name what they need
+of it.</p>
 
 <h2 id="examples">Connect and search</h2>
 
@@ -612,6 +615,25 @@ a value worked out over the row with <code>inc</code> and <code>expr</code>
 insert <code>if absent</code>.
 A query is immutable, so a base query can be kept and branched from.</p>
 
+<p>What a chain says is what its statement does. A <code>raw</code> beside
+another condition stands in parentheses, so an <code>or</code> in it lets in
+no row the others keep out. <code>contains</code> (<code>~</code>) finds the
+text anywhere, whatever its case, and <code>like</code> is SQL's pattern,
+<code>%</code> and <code>_</code>, as FennecQL reads the word. An
+<code>or</code> of no condition — the teams of a user who has none — is
+refused, where left out it would be every row; an <code>and</code> of none is
+no condition. <code>first</code> is the first row, and over a list that
+aggregates without <code>group</code> the one row it answers, every row
+folded.</p>
+
+<p>A value goes as JSON carries it: a date as its ISO text, a vector as its
+numbers, and bytes — Go's <code>[]byte</code>, .NET's <code>byte[]</code> and
+<code>ReadOnlyMemory&lt;byte&gt;</code>, Swift's <code>Data</code>, Dart's
+<code>Uint8List</code> — as the list of numbers a <code>bytes</code> field
+holds. JSON has no word for a NaN or an infinity, and every SDK's is refused,
+nothing written: taken for a <code>null</code>, one would go over the value a
+field holds, and in a filter find the rows whose field is null.</p>
+
 <p>Every builder also writes an inner query
 as the list of an <code>in</code> (<a href="fennecql-lookup.html#subqueries">Subqueries</a>),
 an <code>order</code> key that is an expression, one value used in two places
@@ -657,7 +679,10 @@ in turn, since a Go map has no order and the order is the text's; a Go
 document keeps its order as a <code>fennecdb.D(...)</code>, and a map's
 fields go in sorted. Options are keyword arguments in Python, named
 arguments in C# and functional options in Go, where a struct could not tell
-<code>limit 0</code> from no limit. A refusal is a <code>FennecError</code>
+<code>limit 0</code> from no limit; Go's options are one type, so a step
+refuses by name an option it does not take: <code>delete takes All, Require,
+Reason and Returning, not Where: it is a step of the chain, Where or
+WhereCond</code>. A refusal is a <code>FennecError</code>
 with status 0 in Python, a <code>*fennecdb.QueryError</code> in Go and a
 <code>FennecQueryException</code> in .NET. Swift's dictionaries have no
 order either, so a document or an object condition is a <code>Value</code>

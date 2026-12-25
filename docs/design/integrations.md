@@ -188,6 +188,76 @@ from a case can be held to it.
   rendered in all seven languages and run through each SDK. Each sent its
   case's text and parameters.
 
+### What an SDK is given
+
+An SDK sends what it is given or refuses it, before anything is written: a
+filter, an option or a value passed over in silence deletes another's rows,
+and an app hears of it from its users. The last look before the freeze found
+these, one rule each in every language it touches.
+
+- **A `raw` beside another condition is in parentheses.** `where owner = $1`
+  joined with `raw('x = ? or x = ?')` was `owner = $1 and x = $2 or x = $3`;
+  `and` binds before `or`, so the delete it filtered was every owner's. The
+  parentheses are written whatever the raw holds, wherever it stands beside
+  another condition -- in an `or`, before an `orWhere`, in a lookup's `where`
+  -- and not where it stands alone or under a `not`, which has its own.
+  Rejected: parentheses only where the raw holds an `or`, for which a builder
+  would have to read FennecQL, strings and comments included. Five of the
+  golden file's 551 texts moved by it, and none holds an `or`: each reads as
+  the tree it was, by its digest. A clause written in a raw (`x > 0 limit 1`)
+  went into the statement after the filter; the parser refuses it now where
+  the parenthesis should close. The renderer of the site's tabs takes a
+  chain's text for a page's where they differ by the parentheses of a raw
+  holding no `or` (`builder_tabs.py`, `made`).
+- **`like` is FennecQL's `like`.** The seven tables of operators gave it as
+  one more name of `~`, the text anywhere whatever its case, where the
+  language and SQL read the word as the pattern of `%` and `_`:
+  `where('name', 'like', 'old%').delete()` looked for a percent sign, and
+  `{ not: { like: 'old%' } }` was every row, the `old` ones among them. What it
+  found is `contains`, which the tables had, and `~`. A condition on a
+  point's distance takes neither.
+- **An `or` of nothing is refused, and `first` asks an aggregate as it is.**
+  `or(...teams)` of a user in no team was left out with its parentheses, and
+  the query answered every row. `and()`, `{}` and `or({})` are still no
+  condition, as a search form builds them. `first` over a list that
+  aggregates without `group` adds no `limit 1`: a limit there picks the rows
+  folded, and `select('count(*)').first()` counted one.
+- **A number JSON has no word for is refused by its field.** `null` went for
+  a NaN and an infinity from JavaScript, Swift, Kotlin and Dart, over the
+  value an update found, and `del docs where x != $1` was every row that had
+  an `x`. The comments that let it through said a typed field refuses the
+  null, and only a `required` one and a vector do. The builder names the
+  field it binds the value for; a text's parameters name the member of the
+  document holding it, or `value`. It is asked where the value is walked
+  anyway: Swift's `Value.sent` as it writes the JSON, Kotlin's and Dart's
+  `normalize` as they copy the value. Python writes a `NaN` the server
+  refuses; Go's and .NET's writers refuse it themselves.
+- **Bytes are the list of their numbers.** Go's and .NET's JSON writers give
+  base64, and a `bytes` field takes a text as its UTF-8, so it held the
+  base64's letters: in Go wherever a `[]byte` went, in .NET inside an object
+  and for a `Memory<byte>`. Go finds them by `encoding/json`'s own rule for a
+  member's name, a type's shape kept once it is read (`shapeOf`), and what
+  writes itself, a `json.RawMessage` or a `net.IP`, stays as it writes; .NET
+  by three converters, which read a field's list back and a text's base64
+  as before.
+- **An option nobody reads is refused.** Go's options are one type, so the
+  compiler lets any stand beside any step: `Delete(ctx, All(), Where(...))`
+  deleted every row. Each step says what it takes, a bit an option, and
+  `gather` refuses the rest by name. LangChain's and LlamaIndex's methods end
+  in `**kwargs`: `delete(filter=...)` emptied the collection. `add_texts`
+  alone stays open, since LangChain's `index` hands it a `batch_size`; run
+  over langchain-core 1.9.6, each search type of a retriever, `index` and
+  `aindex` hand nothing else of their own.
+- **A list is asked to be one.** Python's `list("red")` is three letters, so
+  a text in place of a statement's parameters compared with `r`. One helper
+  refuses a text, bytes and a dict where a list of values is meant, for the
+  parameters and for the stores' ids, texts and `$in`, and does not repeat
+  the value, which may be a secret. A set, which has no first, is refused as
+  the parameters alone.
+- **An empty idempotency key goes to the server,** which refuses it (400).
+  Python and Go took it for none, so a write asked to run once was one that
+  may run twice.
+
 ## Audit of the published packages' dependencies
 
 The `audit` workflow (`.github/workflows/audit.yml`) reads what `packages.yml`
