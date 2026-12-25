@@ -263,12 +263,19 @@ function objects(has, call, opts, names) {
   for (const k of Object.keys(opts)) if (!names.includes(k)) throw new FennecError(`${call} takes ${names.join(', ')}, not ${k}`);
 }
 
-/** A request's key behind its length, all ones for none, and its claims as JSON (`Sent::read`, object.rs). */
-function carried(key, claims) {
+/**
+ * A request's key behind its length, all ones for none, and its claims as JSON
+ * (`Sent::read`, object.rs). `claimed`: claims were named, undefined or not --
+ * a caller whose check of a token gave nothing would have run as the server's
+ * own.
+ */
+function carried({ key, claims }, claimed) {
   if (key != null && typeof key !== 'string') throw new FennecError('request: the key is a text');
-  if (claims !== undefined && (claims === null || typeof claims !== 'object' || Array.isArray(claims))) throw new FennecError("request: the claims are an object, or left out for the server's own token");
+  // Asked of what goes in: a `toJSON` may answer anything.
+  const said = claimed ? jsonOf(claims) : '';
+  if (claimed && !said?.startsWith('{')) throw new FennecError("request: the claims are an object, or left out for the server's own token");
   const k = enc.encode(key ?? '');
-  const c = enc.encode(claims === undefined ? '' : jsonOf(claims));
+  const c = enc.encode(said);
   const out = new Uint8Array(4 + k.length + c.length);
   new DataView(out.buffer).setUint32(0, key == null ? 0xffffffff : k.length, true);
   out.set(k, 4);
@@ -683,7 +690,7 @@ export class Fennec {
     objects(call, 'request', opts, ['key', 'claims']);
     const which = ['query', 'batch'].indexOf(kind);
     if (which < 0) throw new FennecError(`request: 'query' or 'batch', not ${String(kind)}`);
-    const beside = carried(opts.key, opts.claims);
+    const beside = carried(opts, 'claims' in opts);
     const text = body instanceof ArrayBuffer ? new Uint8Array(body) : body;
     if (typeof text !== 'string' && !(text instanceof Uint8Array)) throw new FennecError('request: the body is a text or its bytes');
     const handed = [];

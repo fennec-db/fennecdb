@@ -218,7 +218,9 @@ export class FennecObject extends DurableObject {
     const body = method === 'POST' ? await this.#body(request) : null;
     if (path.startsWith('/_schema')) return this.#run(path, (db) => schema(db, path, url.searchParams, body));
     const key = headers.get('idempotency-key') ?? undefined;
-    return this.#run(path, (db) => (polled && notPolled(db, path, body)) || db.request(path.slice(1), body, { key, claims }), key);
+    // `request` takes no claims that are undefined.
+    const sent = claims ? { key, claims } : { key };
+    return this.#run(path, (db) => (polled && notPolled(db, path, body)) || db.request(path.slice(1), body, sent), key);
   }
 
   /** The request's body, read before a database is held: a client sending one slowly holds none up. */

@@ -1596,7 +1596,7 @@ export interface ObjectRequest {
    * The claims of a token the caller has verified: the body is then one
    * `call <name> $1`, or `call <name>`, with no `as` of its own, and runs
    * with these; anything else is a 403. Left out, the body runs with the
-   * authority of the server's own token.
+   * authority of the server's own token; named and undefined, it throws.
    */
   claims?: { readonly [name: string]: unknown };
 }
